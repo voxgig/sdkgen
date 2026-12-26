@@ -1,6 +1,6 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  fileMethods, entitySession, fileExampleVarName, optionPairs, optionPath,
+  fileMethods, entitySession, fileExampleVarName, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -67,7 +67,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const handle = (slot: string) =>
     '(' + ns + '/binary ' + eVar + ('' === slot ? '' : ' ' + cljString(slot)) + ')'
   const opened = feature ? '(def client (api/make-sdk ' +
-    cljOptions(optionPairs(model, [['feature.binary.active', 'true']])) + '))\n' : ''
+    cljOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + '))\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

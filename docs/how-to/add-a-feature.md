@@ -201,9 +201,11 @@ the generated client, because no case may name an entity that only some
 SDKs have.
 
 Where the feature acts on some operations alone, as `paging` acts on lists,
-name them in an `ops` option with a default in its model. The runner then
-takes both tokens from those operations, and skips the section, by name, in an
-SDK that has none.
+name them in an `ops` option with a default in its model. Where it acts on
+some requests alone, as `cache` acts on a `GET`, name their methods in a
+`methods` option. The runner then takes both tokens from operations that every
+feature of the case acts on. In an SDK that has none it skips the section, by
+name, and it skips a case that needs more of them than the SDK has.
 
 Three conventions matter:
 

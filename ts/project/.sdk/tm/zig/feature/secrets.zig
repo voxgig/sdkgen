@@ -730,16 +730,20 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     // never an unauthenticated send.
     if (st.initerr) |message| return ctx.fail(ERRCODE, message);
 
-    const own = utility.own_headers(ctx);
+    const own = utility.own_names(ctx);
     const owned = owns(st, st.target, own);
     // A call that passes the client's one credential itself needs nothing
     // resolved or bought for it.
-    if (st.lone and owned) return inner.invoke(ctx, url, fetchdef);
+    if (st.lone and owned) {
+        utility.register_query(st.rootctx orelse ctx, url, h.vnull());
+        return inner.invoke(ctx, url, fetchdef);
+    }
 
     try resolve(st, ctx);
     renew(st, ctx);
 
     const sent = place(st, own, url, fetchdef);
+    utility.register_query(st.rootctx orelse ctx, sent, h.vnull());
 
     // A refusal of the call's own credential is not one of an expired token.
     if (st.exchange == null or owned) return inner.invoke(ctx, sent, fetchdef);
@@ -747,7 +751,8 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     return with_refresh(st, ctx, sent, fetchdef, inner);
 }
 
-// Place each resolved credential of the set on THIS request. What
+// Place each resolved credential of the set on THIS request, over what the
+// caller set under a scheme's name and beside what the call passes. What
 // prepare_auth placed came from the options; the chain-resolved values
 // live in feature state instead, so the wrapper places them here - same
 // construction, same suppression rules - and the shared options map
@@ -770,15 +775,16 @@ fn place(st: *State, own: []const []const u8, url: []const u8, fetchdef: Value) 
         }
     }
 
-    if (0 < tokens.items.len and auth_on(st)) {
-        utility.drop_caller_headers(ctx, h.getp(fetchdef, "headers"), own, lacking.items);
-    }
+    if (0 == tokens.items.len or !auth_on(st)) return url;
     var sent = url;
+    for (utility.drop_caller(ctx, h.getp(fetchdef, "headers"), own, lacking.items)) |name| {
+        sent = requery(sent, name, null);
+    }
     for (tokens.items) |token| sent = reauth(st, token.scheme, sent, fetchdef, token.value);
     return sent;
 }
 
-// Whether a call's own headers hold the one a scheme's credential goes in.
+// Whether a call passes a scheme's credential itself.
 fn owns(st: *State, scheme: Value, own: []const []const u8) bool {
     const ctx = st.rootctx orelse return false;
     return scheme == .object and utility.carries(ctx, scheme, st.lone, own);
@@ -1011,18 +1017,18 @@ fn reauth(st: *State, scheme: Value, url: []const u8, fetchdef: Value, token: []
     const asked: []const u8 = if (st.lone) str_of(client_option(st, "auth.name")) else "";
     const name = if (0 < asked.len) asked else declared;
 
-    if (std.mem.eql(u8, where, "header")) {
-        reheader(st, scheme, fetchdef, name, token);
-        return url;
-    }
-
-    // Suppressed auth removes it, as prepare_auth does.
-    const value: ?[]const u8 = if (auth_on(st)) token else null;
-
-    if (std.mem.eql(u8, where, "query")) return requery(url, name, value);
+    if (std.mem.eql(u8, where, "query")) return requery(url, name, token);
 
     const headers = h.getp(fetchdef, "headers");
-    if (headers == .object) recookie(headers, name, value);
+    if (headers != .object) return url;
+    if (std.mem.eql(u8, where, "cookie")) {
+        var cookies: std.ArrayList([]const u8) = .empty;
+        cookies.appendSlice(h.A(), utility.sent_cookies(headers, &.{name})) catch return url;
+        cookies.append(h.A(), std.fmt.allocPrint(h.A(), "{s}={s}", .{ name, token }) catch return url) catch return url;
+        utility.set_cookies(headers, cookies.items);
+        return url;
+    }
+    reheader(st, scheme, headers, name, token);
     return url;
 }
 
@@ -1032,13 +1038,12 @@ fn reauth(st: *State, scheme: Value, url: []const u8, fetchdef: Value, token: []
 // before nothing.
 fn requery(url: []const u8, name: []const u8, token: ?[]const u8) []const u8 {
     const key = h.esc_url(name);
-    const at = std.mem.indexOfScalar(u8, url, '?');
-    const base = url[0 .. at orelse url.len];
+    const parts = utility.part_url(url);
     var fresh: ?[]const u8 = null;
     if (token) |t| fresh = std.fmt.allocPrint(h.A(), "{s}={s}", .{ key, h.esc_url(t) }) catch return url;
     var kept: std.ArrayList([]const u8) = .empty;
-    if (at) |i| {
-        var pairs = std.mem.splitScalar(u8, url[i + 1 ..], '&');
+    if (1 < parts.query.len) {
+        var pairs = std.mem.splitScalar(u8, parts.query[1..], '&');
         while (pairs.next()) |piece| {
             const eq = std.mem.indexOfScalar(u8, piece, '=') orelse piece.len;
             if (!std.mem.eql(u8, piece[0..eq], key)) {
@@ -1050,30 +1055,12 @@ fn requery(url: []const u8, name: []const u8, token: ?[]const u8) []const u8 {
         }
     }
     if (fresh) |f| kept.append(h.A(), f) catch return url;
-    if (0 == kept.items.len) return base;
     const query = std.mem.join(h.A(), "&", kept.items) catch return url;
-    return std.fmt.allocPrint(h.A(), "{s}?{s}", .{ base, query }) catch url;
+    const sep: []const u8 = if (0 == kept.items.len) "" else "?";
+    return std.fmt.allocPrint(h.A(), "{s}{s}{s}{s}", .{ parts.route, sep, query, parts.fragment }) catch url;
 }
 
-// The cookie header with the credential's cookie holding the token, every
-// other cookie kept. No token leaves no cookie of that name, and no header
-// when no cookie is left.
-fn recookie(headers: Value, name: []const u8, token: ?[]const u8) void {
-    var kept: std.ArrayList([]const u8) = .empty;
-    kept.appendSlice(h.A(), h.cookie_keep(h.get_str(headers, "cookie") orelse "", &[_][]const u8{name})) catch return;
-    if (token) |t| kept.append(h.A(), std.fmt.allocPrint(h.A(), "{s}={s}", .{ name, t }) catch return) catch return;
-    if (0 == kept.items.len) {
-        h.del_prop(headers, h.vstr("cookie"));
-        return;
-    }
-    h.setp(headers, "cookie", h.vstr(std.mem.join(h.A(), "; ", kept.items) catch return));
-}
-
-fn reheader(st: *State, scheme: Value, fetchdef: Value, given: []const u8, token: []const u8) void {
-    const headers = h.getp(fetchdef, "headers");
-    // As prepare_auth has it, auth switched off leaves the headers as they are.
-    if (headers != .object or !auth_on(st)) return;
-
+fn reheader(st: *State, scheme: Value, headers: Value, given: []const u8, token: []const u8) void {
     // The header prepare_auth writes, lower-cased.
     const name = std.ascii.allocLowerString(h.A(), given) catch HEADER_AUTH;
     utility.drop_headers(headers, &.{name});

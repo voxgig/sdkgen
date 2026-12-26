@@ -246,9 +246,9 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- origin [^java.net.URI u]
-  (let [scheme (str/lower-case (str (.getScheme u)))
+  (let [scheme (core/lower (str (.getScheme u)))
         port (.getPort u)]
-    [scheme (str/lower-case (str (.getHost u)))
+    [scheme (core/lower (str (.getHost u)))
      (if (neg? port) (get {"http" 80 "https" 443} scheme -1) (long port))]))
 
 ;; Where a redirect keeping method and body (307 or 308) points, on the
@@ -516,28 +516,15 @@
 ;; the URL with no such pair.
 (defn- requery [url name token]
   (let [key (vs/escurl name)
-        at (str/index-of url "?")
-        pairs (if (nil? at) [] (str/split (subs url (inc at)) #"&" -1))
+        [bare query fragment] (core/part-url url)
+        pairs (if (< (count query) 2) [] (str/split (subs query 1) #"&" -1))
         named? (fn [pair] (= key (first (str/split pair #"=" 2))))
         kept (vec (remove named? pairs))
         place (or (first (keep-indexed (fn [i pair] (when (named? pair) i)) pairs)) (count kept))
         kept (if (nil? token)
                kept
-               (vec (concat (subvec kept 0 place) [(str key "=" (vs/escurl token))] (subvec kept place))))
-        bare (if (nil? at) url (subs url 0 at))]
-    (if (empty? kept) bare (str bare "?" (str/join "&" kept)))))
-
-
-;; The cookie header as u-prepare-auth's apply-cookie! writes it: the other
-;; cookies kept in order, the credential's replaced, and no header when none
-;; is left. cookie-keep is private to core, so it is reached through its var.
-(defn- recookie! [headers name token]
-  (let [existing (vs/getprop headers "cookie")
-        kept (cond-> (if (string? existing) (#'core/cookie-keep existing #{name}) [])
-               (some? token) (conj (str name "=" token)))]
-    (if (empty? kept)
-      (vs/delprop headers "cookie")
-      (.put ^java.util.Map headers "cookie" (str/join "; " kept)))))
+               (vec (concat (subvec kept 0 place) [(str key "=" (vs/escurl token))] (subvec kept place))))]
+    (str bare (when (seq kept) (str "?" (str/join "&" kept))) fragment)))
 
 
 ;; Write a scheme's credential, the target's by default, into THIS request
@@ -555,11 +542,12 @@
          where (let [w (vs/getprop auth "in")] (if (contains? #{"query" "cookie"} w) w "header"))
          declared (or (text (vs/getprop auth "name")) "Authorization")
          name (or (when lone (text (opt fa "auth.name"))) declared)
-         header (core/fold-name name)]
+         header (core/lower name)]
      (cond
        (= "query" where) (requery url name token)
        (not (vs/ismap headers)) url
-       (= "cookie" where) (do (recookie! headers name token) url)
+       (= "cookie" where)
+       (do (core/set-cookies! headers (conj (core/sent-cookies headers [name]) (str name "=" token))) url)
        :else
        (let [value (if (= "basic" (vs/getprop scheme "kind")) (pair! fa token scheme) token)
              prefix (let [p (if lone (opt fa "auth.prefix") (vs/getprop auth "prefix"))]
@@ -622,15 +610,16 @@
       (try (buy fa) (catch Throwable _ nil)))))
 
 
-;; Whether a call's own headers hold the one a scheme's credential goes in.
+;; Whether a call passes a scheme's credential itself.
 (defn- owns? [fa scheme own]
   (and (some? scheme) (core/carries? (st fa :rootctx) scheme (st fa :lone) own)))
 
 
 ;; Each credential of the set the chain or the exchange holds goes where
-;; u-prepare-auth placed the scheme's option: that step runs before this seam
-;; and reads the options, and what is held here never lands in them. A signing
-;; scheme's keys are the signer's.
+;; u-prepare-auth placed the scheme's option, over what the caller set under a
+;; scheme's name and beside what the call passes: that step runs before this
+;; seam and reads the options, and what is held here never lands in them. A
+;; signing scheme's keys are the signer's.
 (defn- place! [fa own url fetchdef]
   (let [root (st fa :rootctx)
         signing (true? (core/feature-option root "hmac" "active"))
@@ -644,9 +633,9 @@
                       (or (and signs signing) (owns? fa scheme own)) [tokens lacking]
                       (seq held) [(conj tokens [scheme held]) lacking]
                       :else [tokens (conj lacking scheme)])))
-                [[] []] (st fa :schemes))]
-    (when (seq tokens)
-      (core/drop-caller-headers! root (vs/getprop fetchdef "headers") own lacking))
+                [[] []] (st fa :schemes))
+        gone (when (seq tokens) (core/drop-caller! root (vs/getprop fetchdef "headers") own lacking))
+        url (reduce (fn [url name] (requery url name nil)) url gone)]
     (reduce (fn [url [scheme token]] (reauth! fa url fetchdef token scheme)) url tokens)))
 
 
@@ -657,14 +646,15 @@
   ;; hooks at all - the same credential the entity pipeline gets. A
   ;; provider ERROR refuses the request with the provider's own message,
   ;; and never an unauthenticated send.
-  (let [own (core/own-headers ctx)
+  (let [own (core/own-names ctx)
         owned (owns? fa (st fa :target) own)
         ;; A call that passes the client's one credential itself needs nothing
         ;; resolved or bought for it.
         alone (and owned (st fa :lone) (nil? (st fa :initerr)))
         failed (when-not alone (resolve! fa))]
     (cond
-      alone (inner ctx url fetchdef)
+      alone (do (core/register-query! (st fa :rootctx) url)
+                (inner ctx url fetchdef))
       (core/sdk-error? (core/ex->sdk failed)) [nil (core/ex->sdk failed)]
       (some? failed)
       [nil (core/ctx-error ctx ERROR-CODE (str "secrets: " (core/err-msg failed)))]
@@ -672,6 +662,7 @@
       (do
         (renew! fa)
         (let [url (if (authon? fa) (place! fa own url fetchdef) url)]
+          (core/register-query! (st fa :rootctx) url)
           ;; A refusal of the call's own credential is not one of an expired token.
           (if (or owned (nil? (st fa :exchange)))
             (inner ctx url fetchdef)

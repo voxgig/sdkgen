@@ -407,11 +407,11 @@ object Fetcher {
     while (hit.hasNext) {
       val h = hit.next()
       val vals = h.getValue
-      if (vals.size() == 1) headers.put(h.getKey.toLowerCase, vals.get(0))
-      else headers.put(h.getKey.toLowerCase, String.join(", ", vals))
+      if (vals.size() == 1) headers.put(h.getKey.toLowerCase(java.util.Locale.ROOT), vals.get(0))
+      else headers.put(h.getKey.toLowerCase(java.util.Locale.ROOT), String.join(", ", vals))
     }
 
-    val encoding = resp.headers().firstValue("content-encoding").orElse("").trim.toLowerCase
+    val encoding = resp.headers().firstValue("content-encoding").orElse("").trim.toLowerCase(java.util.Locale.ROOT)
     val bodyText = resp.body() match {
       case null => ""
       case in: java.io.InputStream if 200 <= resp.statusCode() && resp.statusCode() < 300 =>
@@ -454,7 +454,7 @@ object Fetcher {
   // deflate Content-Encoding is undone: HttpClient decodes none, and a server
   // may compress its answer whatever the request asked for.
   def decodedText(): HttpResponse.BodyHandler[String] = (info: HttpResponse.ResponseInfo) => {
-    val encoding = info.headers().firstValue("content-encoding").orElse("").trim.toLowerCase
+    val encoding = info.headers().firstValue("content-encoding").orElse("").trim.toLowerCase(java.util.Locale.ROOT)
     val charset = charsetOf(info.headers().firstValue("content-type").orElse(""))
     HttpResponse.BodySubscribers.mapping[Array[Byte], String](
       HttpResponse.BodySubscribers.ofByteArray(),

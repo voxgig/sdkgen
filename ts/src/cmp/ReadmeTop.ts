@@ -21,7 +21,7 @@ import { mcpTools, MCP_WRITE_OPS } from '../helpers/mcpTools'
 import { targetLanguage, targetWording } from '../helpers/targetLanguage'
 import { definitionName, modelText } from '../helpers/text'
 import { fact } from '../helpers/facts'
-import { optionPairs, optionPath, serverVariableOption } from '../helpers/optionkey'
+import { clientPairs, optionPath, serverVariableOption } from '../helpers/optionkey'
 import type { OptionPairs } from '../helpers/optionkey'
 import { documentOrder, externalName, surfaceOf } from '../helpers/surface'
 import { copyMode, MERGE } from '../helpers/copymerge'
@@ -58,18 +58,20 @@ function pickLeadTarget(sdkTargets: any[]): any | undefined {
 
 
 // What the constructor needs, at the options' paths: the credential where the
-// quick start shows one, and each server variable the URL has no default for.
-function clientNeeds(model: any): OptionPairs {
+// quick start shows one, each server variable the URL has no default for, and
+// each option the model requires.
+function clientNeeds(ctx$: any, target: any): OptionPairs {
+  const { model } = ctx$
   const auth = fact(model.main[KIT], 'auth')
   const key = fact(model.main[KIT], 'quick').top.key
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [first, second] = Object.values(auth.slot ?? {}) as string[]
-  return optionPairs(model, [
+  return clientPairs(model, target, targetLanguage(ctx$, target), [
     ...(key && null != first ? [[first, '...'] as [string, any]] : []),
     ...(key && auth.secret && null != second ? [[second, '...'] as [string, any]] : []),
     ...(0 === svars.length ? [] :
       [[serverVariableOption(model), svars.map((v: any) => [v.name, '...'])] as [string, any]]),
-  ])
+  ], [], (code) => ({ code }))
 }
 
 
@@ -251,12 +253,14 @@ const ReadmeTopEntityModel = cmp(function ReadmeTopEntityModel(props: any) {
     // In the language of the target whose rank is lowest among those that
     // write the example; with none, no example at all.
     const writer = sdkTargets
-      .map((t: any) => ({ intro: targetWording(ctx$, t).intro, fence: targetLanguage(ctx$, t).fence ?? '' }))
+      .map((t: any) => ({
+        target: t, intro: targetWording(ctx$, t).intro, fence: targetLanguage(ctx$, t).fence ?? '',
+      }))
       .filter((w: any) => null != w.intro)
       .sort((a: any, b: any) => a.intro.rank - b.intro.rank)[0]
     const snippet = null == writer ? '' : writer.intro.example({
       model, Name: model.Name, entity: exEnt, op: entityPrimaryOp(exEnt),
-      idF: entityIdField(exEnt), needs: clientNeeds(model),
+      idF: entityIdField(exEnt), needs: clientNeeds(ctx$, writer.target),
     })
     const exBlock = '' === snippet ? '.' :
       `:\n\n\`\`\`${writer.fence}\n${snippet}\n\`\`\``

@@ -21,10 +21,13 @@ class ProjectNameMakeUrl
             return ['', $ctx->make_error('url_no_result', 'Expected context result property to be defined.')];
         }
 
-        $url = \Voxgig\Struct\Struct::join([$spec->base, $spec->prefix, $spec->path, $spec->suffix], '/', true);
-        // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+        // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+        $path = is_string($spec->path) ? $spec->path : '';
+        [$route] = self::partUrl($path);
+        $tail = substr($path, strlen($route));
+        $url = \Voxgig\Struct\Struct::join([$spec->base, $spec->prefix, $route, $spec->suffix], '/', true);
         if ($spec->followed ?? false) {
-            $url = $spec->base . '/' . preg_replace('' === $spec->base ? '~^/+~' : '~^/~', '', $spec->path);
+            $url = $spec->base . '/' . preg_replace('' === $spec->base ? '~^/+~' : '~^/~', '', $route);
         }
         $resmatch = [];
 
@@ -36,8 +39,7 @@ class ProjectNameMakeUrl
         // A followed link keeps its own ending, whatever the route's.
         $orig = $ctx->point && !($spec->followed ?? false)
             ? \Voxgig\Struct\Struct::getprop($ctx->point, 'orig') : null;
-        $slashed = (is_string($orig) && str_ends_with($orig, '/'))
-            || (is_string($spec->path) && str_ends_with($spec->path, '/'));
+        $slashed = (is_string($orig) && str_ends_with(self::partUrl($orig)[0], '/')) || str_ends_with($route, '/');
         if ($slashed && '' === $spec->suffix && !str_ends_with($url, '/')) {
             $url .= '/';
         }
@@ -61,6 +63,7 @@ class ProjectNameMakeUrl
                     }
                     $encoded = \Voxgig\Struct\Struct::escurl($val_str);
                     $url = str_replace($placeholder, $encoded, $url);
+                    $tail = str_replace($placeholder, $encoded, $tail);
                     $resmatch[$key] = $val;
                 }
             }
@@ -70,14 +73,16 @@ class ProjectNameMakeUrl
         // route. The base's own placeholders are server variables, resolved
         // with the options.
         $base = is_string($spec->base) ? rtrim($spec->base, '/') : '';
-        $route = str_starts_with($url, $base) ? substr($url, strlen($base)) : $url;
-        if (preg_match_all('/\{[^{}\/]+\}/', $route, $unfilled) > 0) {
+        $filled = (str_starts_with($url, $base) ? substr($url, strlen($base)) : $url) . $tail;
+        if (preg_match_all('/\{[^{}\/]+\}/', $filled, $unfilled) > 0) {
             return ['', $ctx->make_error('url_param_missing',
                 'URL path has no value for ' . implode(', ', $unfilled[0]) . '.')];
         }
 
         // Append query string from spec.query.
-        $qsep = '?';
+        [, $own, $fragment] = self::partUrl($tail);
+        $url .= $own;
+        $qsep = '' === $own ? '?' : (in_array($own[-1], ['?', '&'], true) ? '' : '&');
         $query_items = \Voxgig\Struct\Struct::items($spec->query ?? null);
         if ($query_items) {
             foreach ($query_items as $item) {
@@ -96,7 +101,19 @@ class ProjectNameMakeUrl
         }
 
         $result->resmatch = $resmatch;
-        return [$url, null];
+        return [$url . $fragment, null];
+    }
+
+    /**
+     * A URL's or a path's route, its query with the ?, and its fragment with the #.
+     *
+     * @return array{string, string, string}
+     */
+    public static function partUrl(string $url): array
+    {
+        $route = strcspn($url, '?#');
+        $query = strcspn($url, '#', $route);
+        return [substr($url, 0, $route), substr($url, $route, $query), substr($url, $route + $query)];
     }
 
     private const QUERY_DELIMITER = [

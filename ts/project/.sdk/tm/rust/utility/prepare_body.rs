@@ -5,12 +5,14 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_bool, get_str, getp, setp};
 use crate::utility::binary::{bytes_body, lift_sources, BodyPlan, Lifted, PlanPart};
 use crate::utility::media::{first_non_byte, is_raw_request, RAW_BODY};
+use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
 pub fn prepare_body_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let op = ctx.op.borrow().clone();
+    let kind = get_str(&getp(&ctx.point.borrow(), "body"), "kind").unwrap_or_default();
 
-    if op.input == "data" {
+    let body = if op.input == "data" {
         lift_sources(ctx)?;
 
         if is_raw_request(&ctx.point.borrow()) {
@@ -19,18 +21,31 @@ pub fn prepare_body_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
 
         let body = crate::utility::transform_request::transform_request_util(ctx);
 
-        let kind = get_str(&getp(&ctx.point.borrow(), "body"), "kind").unwrap_or_default();
         if "form" == kind || "multipart" == kind {
             return encode_body(ctx, &kind, &body);
         }
-        return Ok(body);
-    }
+        body
+    } else if !point_fields(&ctx.point.borrow()).is_empty() {
+        match_body(ctx)
+    } else {
+        Value::Noval
+    };
 
-    if !point_fields(&ctx.point.borrow()).is_empty() {
-        return Ok(match_body(ctx));
-    }
+    Ok(if "none" == kind {
+        undeclared_body(body)
+    } else {
+        body
+    })
+}
 
-    Ok(Value::Noval)
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments.
+fn undeclared_body(body: Value) -> Value {
+    if vs::is_empty(&body) {
+        Value::Noval
+    } else {
+        body
+    }
 }
 
 // A source is sent as its bytes, or streamed when a plugin's; the data's own

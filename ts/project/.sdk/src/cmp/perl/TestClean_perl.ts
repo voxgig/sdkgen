@@ -459,9 +459,10 @@ my @SCENARIOS = (
   }],
   ['notfound', sub { return (response(404, { 'error' => 'no such record' }), undef) }],
   ['server', sub { return (response(500, { 'error' => 'boom' }), undef) }],
+  # The URL of a client whose key goes in the query.
   ['transport', sub {
     my ($url) = @_;
-    return (undef, "socket hang up (URL was: \\"$url\\")");
+    return (undef, "socket hang up (URL was: \\"$url?key=$CANARY{credential}\\")");
   }],
   # The SDK's own error, its code quoting a registered value.
   ['coded', sub { return (undef, ${Name}Error->new("denied_$CANARY{credential}", 'coded failure')) }],
@@ -550,6 +551,7 @@ sub diagnostics {
   $feature{cost} = { 'active' => 1, 'sink' => capture($sinks, 'cost') } if has_feature('cost');
   $feature{metrics} = { 'active' => 1 } if has_feature('metrics');
   $feature{clienttrack} = { 'active' => 1 } if has_feature('clienttrack');
+  $feature{retry} = { 'active' => 1, 'count' => 1, 'delay' => { 'min' => 0 } } if has_feature('retry');
   return \\%feature;
 }
 
@@ -844,6 +846,7 @@ SKIP: {
       $errors{$key} = $err if defined $err;
       $explains{$key} = $ctrl->{explain} if defined $ctrl->{explain};
       push @sinks, forms('sdk', $sdk);
+      push @sinks, forms('retry', $sdk->{_retry}) if defined $sdk->{_retry};
     }
   }
 
@@ -955,13 +958,14 @@ SKIP: {
   } };
 
   # The generated config's own clean block is read beside the caller's, and
-  # is not changed by it.
+  # is not changed by it. In test mode, where a required option is not asked for.
   my $util = $hooked->get_utility();
   my $cfgclean = { 'keys' => ['zzsens'], 'values' => [$CANARY{config}] };
   my $cfgctx = $util->{make_context}->({
     'utility' => $util,
     'config' => { 'options' => ${Name}TestRunner::at_path({ 'clean' => $cfgclean }) },
-    'options' => ${Name}TestRunner::at_path({ 'clean' => { 'values' => [$CANARY{value}] } }),
+    'options' => ${Name}TestRunner::at_path({
+      'clean' => { 'values' => [$CANARY{value}] }, 'test' => { 'active' => Voxgig::Struct::JTRUE() } }),
   }, undef);
   $cfgctx->{options} = $util->{make_options}->($cfgctx);
   my $seeded = $util->{clean}->($cfgctx, "config $CANARY{config} caller $CANARY{value}");
@@ -1065,6 +1069,12 @@ SKIP: {
   my $coded = $errors{'coded/throw'};
   ok(Scalar::Util::blessed($coded) && $coded->isa('${Name}Error')
     && $coded->{code} eq "denied_$MASK", 'the coded error keeps its code, masked');
+
+  if (has_feature('retry')) {
+    my $retried = make_sdk($SCENARIOS[3], []);
+    drive($retried, $target, {}, []);
+    like($retried->{_retry}{retries}[0]{error}, qr/\\?key=\\Q$MASK\\E/, 'the retry record is masked');
+  }
 
   ok(ref $speccopy && !Scalar::Util::blessed($speccopy)
     && Scalar::Util::refaddr($speccopy) != $speclean->{live},

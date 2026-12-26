@@ -13,6 +13,7 @@ using Xunit;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test;
 
@@ -970,10 +971,13 @@ public class PrimaryUtilityTest
         runsection("makeOptions", args =>
         {
             var inMap = args[0] as Dictionary<string, object?>;
-            var ctxmap = new Dictionary<string, object?>();
+            // Test mode, so a case may leave out an option this SDK requires.
+            var options = new Dictionary<string, object?>(
+                inMap?.GetValueOrDefault("options") as Dictionary<string, object?> ?? new());
+            TestRunner.Place(options, TestRunner.PathOf("test.active"), true);
+            var ctxmap = new Dictionary<string, object?> { ["options"] = options };
             if (inMap != null)
             {
-                ctxmap["options"] = inMap.GetValueOrDefault("options");
                 ctxmap["config"] = inMap.GetValueOrDefault("config");
             }
             var ctx = GetUtil().MakeContext(ctxmap, null);
@@ -1233,8 +1237,8 @@ public class PrimaryUtilityTest
         var authClient = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(setupOpts));
         var authUtility = authClient.GetUtility();
 
-        // The probe asks prepareAuth under the scheme this client was pinned to.
-        var scheme = (setupOpts.GetValueOrDefault("auth") as Dictionary<string, object?>)?.GetValueOrDefault("scheme");
+        // The probe asks prepareAuth under the scheme this client chose.
+        var scheme = SdkOption.Walk(authClient.Options(), TestRunner.PathOf("auth.scheme"));
         runsection("prepareAuth", args =>
         {
             var ctx = OmniResolver.OmniCtx(args[0], authClient, authUtility);

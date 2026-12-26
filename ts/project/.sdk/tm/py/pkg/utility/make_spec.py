@@ -7,6 +7,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.utility.graphql import GRAPHQL_CONTENT_TYPE
 from projectname_sdk.utility.option import DERIVED, OPTION, allows, listed, option
 from projectname_sdk.utility.media import chosen_media, declared_media
+from projectname_sdk.utility.prepare_headers import config_sets, credential_names, placed
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -99,16 +100,17 @@ def make_spec_util(ctx: ProjectNameContext) -> tuple[ProjectNameSpec | None, Any
     if ctx.ctrl.explain is not None:
         ctx.ctrl.explain["spec"] = ctx.spec
 
-    # Whatever prepare_auth sets in the query, under whichever name, is the
-    # credential; a key it leaves as it was is the caller's.
+    # Whatever prepare_auth sets in the query, under whichever name, is a
+    # credential, and so is what the caller sends under a scheme's name.
     query = dict(ctx.spec.query or {})
 
     spec, err = utility.prepare_auth(ctx)
     if err is not None:
         return None, err
 
+    names = credential_names(ctx, config_sets(ctx))
     spec.authquery = [k for k, v in (spec.query or {}).items()
-                      if k not in query or query[k] != v]
+                      if k not in query or query[k] != v or placed("query", k) in names]
 
     ctx.spec = spec
     return spec, None

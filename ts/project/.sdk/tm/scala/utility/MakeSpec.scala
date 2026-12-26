@@ -83,19 +83,21 @@ object MakeSpec {
 
     if (ctx.ctrl.explain != null) ctx.ctrl.explain.put("spec", ctx.spec)
 
-    // Whatever prepareAuth sets in the query, under whichever name, is the
-    // credential; a key it leaves as it was is the caller's.
+    // Whatever prepareAuth sets in the query, under whichever name, is a
+    // credential, and so is what the caller sends under a scheme's name.
     val query = new LinkedHashMap[String, Object]()
     if (ctx.spec.query != null) query.putAll(ctx.spec.query)
 
     val spec = utility.prepareAuth(ctx)
+    val names = PrepareHeaders.credentialNames(ctx, PrepareHeaders.configSets(ctx))
     val authquery = new java.util.ArrayList[String]()
     if (spec.query != null) {
       val qit = spec.query.entrySet().iterator()
       while (qit.hasNext) {
         val entry = qit.next()
         if (!query.containsKey(entry.getKey) ||
-          !java.util.Objects.equals(query.get(entry.getKey), entry.getValue)) {
+          !java.util.Objects.equals(query.get(entry.getKey), entry.getValue) ||
+          names.contains(PrepareHeaders.placed("query", entry.getKey))) {
           authquery.add(entry.getKey)
         }
       }

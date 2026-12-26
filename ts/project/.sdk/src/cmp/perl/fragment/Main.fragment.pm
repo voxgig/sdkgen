@@ -3,7 +3,9 @@
 use strict;
 use warnings;
 
+use B ();
 use File::Basename ();
+use File::Compare ();
 use Cwd ();
 use Scalar::Util ();
 
@@ -12,7 +14,20 @@ package ProjectNameSDK;
 our $VERSION = '0.0.1';
 
 our $DIR;
-BEGIN { $DIR = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
+BEGIN {
+  $DIR = File::Basename::dirname(Cwd::abs_path(__FILE__));
+  # Makefile.PL installs the SDK's other files in a folder of its own beside this one.
+  $DIR = "$DIR/ProjectNameSDK/lib" if -d "$DIR/ProjectNameSDK/lib";
+}
+
+# The SDKs of one program each carry the struct library, all under one package name. A copy
+# that is the same as the one in use is not compiled over it.
+{
+  my $own = Cwd::abs_path("$DIR/Voxgig/Struct.pm");
+  my $sub = Voxgig::Struct->can('getpath');
+  my $used = $sub ? B::svref_2object($sub)->FILE : $own;
+  $INC{$own} ||= $used if $used ne $own && 0 == File::Compare::compare($used, $own);
+}
 
 require(Cwd::abs_path("$DIR/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$DIR/../core/helpers.pm"));
@@ -182,6 +197,9 @@ sub prepare {
     'opname' => 'prepare',
     'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
+  $ctx->{out}{direct} = {
+    'query' => ProjectNameHelpers::gp($fetchargs, 'query'), 'path' => ProjectNameHelpers::gp($fetchargs, 'path'),
+  };
 
   my $path = ProjectNameHelpers::gp($fetchargs, 'path');
   $path = '' unless defined $path && !ref $path;
@@ -197,8 +215,7 @@ sub prepare {
   }
   my $params = ProjectNameUtilities::direct_params($ctx, $path,
     ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'params')));
-  my $query = ProjectNameHelpers::to_map(
-    ProjectNameHelpers::gp($fetchargs, 'query')) || {};
+  my $query = { %{ ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'query')) || {} } };
   my $headers = $utility->{prepare_headers}->($ctx);
 
   my $base = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
@@ -284,6 +301,9 @@ sub _raw_request {
     'opname' => 'direct',
     'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
+  $ctx->{out}{direct} = {
+    'query' => ProjectNameHelpers::gp($fetchargs, 'query'), 'path' => ProjectNameHelpers::gp($fetchargs, 'path'),
+  };
 
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my ($fetched, $fetch_err) = $utility->{fetcher}->($ctx, $url, $fetchdef);

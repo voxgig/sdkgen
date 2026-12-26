@@ -47,7 +47,7 @@ import ${kotlinPackage(model)}.core.${SDK}
 ${shown ? `import ${kotlinPackage(model)}.core.SdkEntity\n` : ''}
 `)
 
-  Content(`val client = ${quickClient(model, quickOptions(model, showKey, showSecret))}
+  Content(`val client = ${quickClient(model, quickOptions(model, target, showKey, showSecret))}
 
 `)
 

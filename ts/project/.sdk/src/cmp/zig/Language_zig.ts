@@ -119,10 +119,14 @@ const varName: LanguageCall['varName'] = zigVarName
 const factory: LanguageCall['factory'] = (x) => `client.${zigAccessor(x.ent.name)}(h.vnull())`
 
 
+const jo = (pairs: [string, string][]): string => 0 === pairs.length ? 'h.omap()' :
+  `h.jo(&.{${pairs.map(([k, v]) => `.{ ${jsonString(k)}, ${v} }`).join(', ')}})`
+
+
 const grammar: Grammar = {
   str: (s) => `h.vstr(${jsonString(s)})`, int: 'h.vnum(1)', float: 'h.vnum(1)', bool: 'h.vbool(true)',
   nul: 'h.vnull()', arr: 'h.olist()', obj: 'h.omap()',
-  map: (pairs) => `h.jo(&.{${pairs.map(([k, v]) => `.{ ${jsonString(k)}, ${v} }`).join(', ')}})`,
+  map: jo,
   none: () => 'h.vnull()',
 }
 
@@ -133,6 +137,16 @@ const LANG: Language = {
   string: {
     dollar: '\\x24',
     literal,
+  },
+
+  value: {
+    str: (s) => `h.vstr(${literal(s)})`,
+    num: (n) => `h.${Number.isInteger(n) ? 'vnum' : 'vfloat'}(${n})`,
+    truth: (b) => `h.vbool(${b})`,
+    nul: grammar.nul,
+    list: (items) => 0 === items.length ? grammar.arr :
+      `h.ja(&.{${1 === items.length ? items[0] : ' ' + items.join(', ') + ' '}})`,
+    map: jo,
   },
 
   words: 'snake',

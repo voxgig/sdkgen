@@ -85,8 +85,7 @@ public:
     Value data = payload(ctx, opname);
     std::vector<std::string> content;
     Value checked = liftedContent(ctx, opspec, data, content);
-    std::vector<std::string> errs = check(ctx, data, checked, "request");
-    errs.insert(errs.begin(), content.begin(), content.end());
+    std::vector<std::string> errs = check(ctx, data, checked, "request", content);
     if (errs.empty() || "report" == mode) return;
 
     ctx->out.specError = ctx->makeError("validate_failed",
@@ -285,7 +284,8 @@ private:
   // throws on the first failure unless given an `errs` list, and a caller
   // fixing a payload wants every problem with it, not the first one.
   std::vector<std::string> check(CtxPtr ctx, const Value& data, const Value& sp,
-                                 const std::string& direction) {
+                                 const std::string& direction,
+                                 const std::vector<std::string>& prior = {}) {
     Value collector = vlist();
     Value vopts = vmap();
     map_put(vopts, "errs", collector);
@@ -301,7 +301,7 @@ private:
       }
     }
 
-    std::vector<std::string> errs;
+    std::vector<std::string> errs = prior;
     if (collector.is_list()) {
       for (const auto& e : *collector.as_list()) {
         errs.push_back(e.is_string() ? e.as_string() : vs::stringify(e));
@@ -322,6 +322,7 @@ private:
         for (const auto& e : errs) errlist.as_list()->push_back(Value(e));
         map_put(report, "errs", errlist);
         map_put(report, "data", data);
+        if (ctx->utility && ctx->utility->clean) report = ctx->utility->clean(ctx, report);
         try {
           onInvalid(report);
         } catch (...) {

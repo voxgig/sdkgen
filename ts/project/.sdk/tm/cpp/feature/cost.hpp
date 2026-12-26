@@ -361,14 +361,10 @@ private:
     std::string header = fopt::foptStr(options, "header", "");
     if (!header.empty()) {
       std::string raw = fopt::fresHeader(res, header);
-      if (!raw.empty()) {
-        try {
-          double n = std::stod(raw);
-          source = "header";
-          return n * perUnit();
-        } catch (...) {
-          // Not a number: fall through to the rate table.
-        }
+      double n = 0.0;
+      if (readNumber(raw, n)) {
+        source = "header";
+        return n * perUnit();
       }
     }
 
@@ -418,12 +414,10 @@ private:
       return true;
     }
     if (v.is_string()) {
-      try {
-        out = std::stod(v.as_string()) * perUnit();
-        return true;
-      } catch (...) {
-        return false;
-      }
+      double n = 0.0;
+      if (!readNumber(v.as_string(), n)) return false;
+      out = n * perUnit();
+      return true;
     }
     return false;
   }
@@ -453,13 +447,7 @@ private:
 
   double perUnit() { return fopt::foptNum(options, "perUnit", 0.0); }
 
-  // Render a money amount without an exponent or trailing zeros.
-  static std::string numstr(double n) {
-    std::string s = std::to_string(n);
-    std::size_t last = s.find_last_not_of('0');
-    if (last != std::string::npos && s[last] == '.') last--;
-    return s.substr(0, last + 1);
-  }
+  static std::string numstr(double n) { return Struct::stringify(Value(n)); }
 
   // The body figure is a dot path; Struct::getpath takes segments. (paging
   // carries its own copy for the same reason: feature source is trimmed per

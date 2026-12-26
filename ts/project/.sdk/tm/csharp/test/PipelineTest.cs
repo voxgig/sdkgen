@@ -157,11 +157,12 @@ public class PipelineTest
 
     // ResolveOpts runs makeOptions over an options.feature value (map or list)
     // and returns the options it resolves, and the context whose table holds
-    // the order it derives. The config declares each feature named here:
-    // makeOptions refuses any other.
+    // the order it derives. The config declares each feature named here, and
+    // the server the options name: makeOptions refuses any other.
     private static (Dictionary<string, object?> Opts, Context Ctx) ResolveOpts(object? feature)
     {
         var (client, utility) = PlClient(null);
+        var options = TestRunner.AtPath(new Dictionary<string, object?> { ["feature"] = feature });
         var generated = new Dictionary<string, object?>();
         foreach (var name in new[] { "cache", "metrics", "retry", "test" })
         {
@@ -171,21 +172,32 @@ public class PipelineTest
         {
             ["client"] = client,
             ["utility"] = utility,
-            ["options"] = TestRunner.AtPath(new Dictionary<string, object?> { ["feature"] = feature }),
+            ["options"] = options,
             ["config"] = new Dictionary<string, object?>
             {
                 ["options"] = new Dictionary<string, object?>(),
+                ["servers"] = new List<object?>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["name"] = SdkOption.Walk(options, TestRunner.PathOf("server.name")),
+                        ["url"] = "https://order.example.test",
+                    },
+                },
                 ["feature"] = generated,
             },
         }, client.GetRootCtx());
         return (utility.MakeOptions(ctx), ctx);
     }
 
+    // Of the active ones, as the constructor reads it: an option filled in names
+    // its feature too.
     private static string FeatureOrder((Dictionary<string, object?> Opts, Context Ctx) resolved)
     {
         var raw = SdkOption.Option(resolved.Ctx, SdkOption.DERIVED.FeatureOrder) as List<string>
             ?? new List<string>();
-        return string.Join(",", raw);
+        return string.Join(",", raw.Where(name =>
+            Equals(true, SdkOption.FeatureOption(resolved.Ctx, name, "active"))));
     }
 
     [Fact]
@@ -665,6 +677,114 @@ public class PipelineTest
         Assert.Equal("POST", fetchdef["method"]);
     }
 
+    // --- PrepareBody -----------------------------------------------------------
+
+    private static Dictionary<string, object?> Arg(string kind, string name, string orig) =>
+        new() { ["name"] = name, ["orig"] = orig, ["kind"] = kind };
+
+    // The point is what the generated config holds for an update whose definition
+    // declares no body.
+    private static Spec UndeclaredBodySpec(Dictionary<string, object?> data, Dictionary<string, object?>? call = null)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Op = new Operation(new Dictionary<string, object?> { ["name"] = "update", ["input"] = "data" });
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["method"] = "PUT",
+            ["parts"] = new List<object?> { "thing", "{id}", "seen" },
+            ["params"] = new List<object?> { "id" },
+            ["args"] = new Dictionary<string, object?>
+            {
+                ["params"] = new List<object?> { Arg("param", "id", "id") },
+                ["header"] = new List<object?> { Arg("header", "trace", "X-Trace") },
+                ["query"] = new List<object?> { Arg("query", "full", "full") },
+                ["path"] = new List<object?> { new Dictionary<string, object?> { ["name"] = "id" } },
+            },
+            ["transform"] = new Dictionary<string, object?> { ["req"] = "`reqdata`", ["res"] = "`body`" },
+            ["body"] = new Dictionary<string, object?> { ["kind"] = "none" },
+        };
+        ctx.Reqdata = data;
+        ctx.Ctrl!.Headers = call;
+        ctx.Spec = ReqSpec();
+        ctx.Spec.Headers = OwnHeaders(call);
+        ctx.Spec.Params = utility.PrepareParams(ctx);
+        ctx.Spec.Body = utility.PrepareBody(ctx);
+        utility.MakeFetchDef(ctx);
+        return ctx.Spec;
+    }
+
+    // The call's own headers, or else the client's.
+    private static Dictionary<string, object?> OwnHeaders(Dictionary<string, object?>? call = null) =>
+        new(call ?? new Dictionary<string, object?> { ["content-type"] = "application/json" });
+
+    [Fact]
+    public void PrepareBodyUndeclaredSendsTheArgumentsWithoutOne()
+    {
+        var spec = UndeclaredBodySpec(new Dictionary<string, object?>
+        {
+            ["id"] = "t1", ["trace"] = "a1", ["full"] = true,
+        });
+        Assert.Null(spec.Body);
+        Assert.Empty(spec.Headers);
+        Assert.Equal(new Dictionary<string, object?> { ["id"] = "t1" }, spec.Params);
+    }
+
+    [Fact]
+    public void PrepareBodyWithoutOneTheContentTypeACallPassesItselfStays()
+    {
+        var spec = UndeclaredBodySpec(new Dictionary<string, object?> { ["id"] = "t1" },
+            new Dictionary<string, object?> { ["Content-Type"] = "text/plain" });
+        Assert.Null(spec.Body);
+        Assert.Equal(new Dictionary<string, object?> { ["Content-Type"] = "text/plain" }, spec.Headers);
+    }
+
+    [Fact]
+    public void PrepareBodyUndeclaredIsSentForANameBeyondTheArguments()
+    {
+        var spec = UndeclaredBodySpec(new Dictionary<string, object?>
+        {
+            ["id"] = "t1", ["trace"] = "a1", ["note"] = "n",
+        });
+        Assert.Equal(new Dictionary<string, object?> { ["note"] = "n" }, Assert.IsType<Dictionary<string, object?>>(spec.Body));
+        Assert.Equal(new Dictionary<string, object?> { ["content-type"] = "application/json" }, spec.Headers);
+    }
+
+    // --- MakeFetchDef ----------------------------------------------------------
+
+    private static Dictionary<string, object?> SentHeaders(string method, object? body = null,
+        Dictionary<string, object?>? call = null)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Ctrl!.Headers = call;
+        ctx.Spec = ReqSpec();
+        ctx.Spec.Method = method;
+        ctx.Spec.Body = body;
+        ctx.Spec.Headers = OwnHeaders(call);
+        return Assert.IsType<Dictionary<string, object?>>(utility.MakeFetchDef(ctx)["headers"]);
+    }
+
+    [Fact]
+    public void MakeFetchDefDeleteWithoutABodyStatesNoContentType()
+    {
+        Assert.Empty(SentHeaders("DELETE"));
+    }
+
+    [Fact]
+    public void MakeFetchDefDeleteWithoutABodyKeepsTheContentTypeItsCallPasses()
+    {
+        var own = new Dictionary<string, object?> { ["Content-Type"] = "text/plain" };
+        Assert.Equal(own, SentHeaders("DELETE", null, own));
+    }
+
+    [Fact]
+    public void MakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne()
+    {
+        Assert.Equal(OwnHeaders(), SentHeaders("DELETE", new Dictionary<string, object?> { ["x"] = 1 }));
+        Assert.Equal(OwnHeaders(), SentHeaders("GET"));
+    }
+
     // --- MakeUrl ---------------------------------------------------------------
 
     // With no origin in the base, a path that starts with // names a host.
@@ -680,6 +800,34 @@ public class PipelineTest
         ctx.Spec.Followed = true;
         ctx.Result = new Result(new Dictionary<string, object?>());
         Assert.Equal(url, utility.MakeUrl(ctx));
+    }
+
+    [Theory]
+    [InlineData("/x?page=2", null, null, "http://h/x?page=2")]
+    [InlineData("/x?page=2", "size", 5, "http://h/x?page=2&size=5")]
+    [InlineData("/x?page=2", "api_key", "KEY01", "http://h/x?page=2&api_key=KEY01")]
+    [InlineData("/x?page=2#top", "size", 5, "http://h/x?page=2&size=5#top")]
+    [InlineData("/x?", "size", 5, "http://h/x?size=5")]
+    [InlineData("/x/?next=https://a/b", null, null, "http://h/x/?next=https://a/b")]
+    [InlineData("/x/{id}?user={id}", null, null, "http://h/x/u1?user=u1")]
+    [InlineData("/x?user={name}", null, null, "url_param_missing")]
+    public void MakeUrlTheParametersFollowTheQueryAPathHolds(string path, string? name, object? value, string want)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        var query = new Dictionary<string, object?>();
+        if (null != name) query[name] = value;
+        ctx.Spec = new Spec(new Dictionary<string, object?>
+        {
+            ["base"] = "http://h", ["path"] = path, ["query"] = query,
+            ["params"] = new Dictionary<string, object?> { ["id"] = "u1" },
+        });
+        ctx.Spec.AuthQuery.Add("api_key");
+        ctx.Result = new Result(new Dictionary<string, object?>());
+        var url = "";
+        var code = ErrCode(() => url = utility.MakeUrl(ctx));
+        Assert.Equal(want, "" == code ? url : code);
+        Assert.False(ctx.Result.Resmatch?.ContainsKey("api_key") ?? false);
     }
 
     // --- Done / MakeError -------------------------------------------------------
@@ -858,10 +1006,8 @@ public class PipelineTest
         return AuthCredential.Actual(ctx.Spec!, cred);
     }
 
-    // Where no credential is placed, a header under the scheme's name is the
-    // caller's and goes out; a query or cookie credential is dropped.
-    private static object? Left(AuthCredential? cred) =>
-        cred is { Bag: "headers", Pair: "" } ? "stale" : null;
+    // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+    private static object? Left(AuthCredential? cred) => null == cred ? null : cred.Pair + "stale";
 
     [Fact]
     public void PrepareAuthGuardsMissingSpec()
@@ -941,6 +1087,53 @@ public class PipelineTest
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         Assert.Equal(Left(cred), PlacedOver(sdkopts, cred));
+    }
+
+    // A header's name has no case, the header that holds the cookies included; a
+    // cookie's and a query parameter's name has one. A query argument gives way.
+    [Fact]
+    public void PrepareAuthReplacesTheCallersCredentialAndWhatACallPassesStays()
+    {
+        if (Several()) return;
+        var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["prefix"] = "" }));
+        if (null == sdkopts) return;
+        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
+        if (null == cred) return;
+        var kind = "" != cred.Pair ? "cookie" : "query" == cred.Bag ? "query" : "header";
+        var name = "" == cred.Pair ? cred.Name : cred.Pair[..^1];
+        var upper = name.ToUpperInvariant();
+        if (upper == name) upper = name.ToLowerInvariant();
+        var seeded = kind switch
+        {
+            "header" => new Dictionary<string, object?> { ["x-other"] = "1", [upper] = "stale" },
+            "cookie" => new Dictionary<string, object?> { ["Cookie"] = "other=1; " + upper + "=2; " + name + "=stale" },
+            _ => new Dictionary<string, object?> { ["other"] = "1", [upper] = "2", [name] = "stale" },
+        };
+        var wanted = kind switch
+        {
+            "header" => new Dictionary<string, object?> { ["x-other"] = "1", [name] = Sent(sdkopts, "K") },
+            "cookie" => new Dictionary<string, object?> { ["cookie"] = "other=1; " + upper + "=2; " + name + "=K" },
+            _ => new Dictionary<string, object?> { ["other"] = "1", [upper] = "2", [name] = "K" },
+        };
+        foreach (var passed in new[] { false, true })
+        {
+            var (client, utility) = PlClient(sdkopts);
+            var ctx = PlCtx(client, utility, null);
+            ctx.Spec = AuthSpec(null);
+            ctx.Point = new Dictionary<string, object?>
+            {
+                ["args"] = new Dictionary<string, object?>
+                {
+                    [kind] = new List<object?> { new Dictionary<string, object?> { ["name"] = "own", ["orig"] = name } },
+                },
+            };
+            ctx.Reqmatch = new Dictionary<string, object?>();
+            if (passed) ctx.Reqmatch["own"] = "stale";
+            var bag = cred.Container(ctx.Spec);
+            foreach (var kv in seeded) bag[kv.Key] = kv.Value;
+            utility.PrepareAuth(ctx);
+            Assert.Equal(passed && "query" != kind ? seeded : wanted, bag);
+        }
     }
 
     // HTTP Basic joins the user with a password, which may be empty (RFC 7617):

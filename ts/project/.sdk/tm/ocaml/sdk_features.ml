@@ -1564,25 +1564,7 @@ let paging_foreign (link : string) (base : string) : bool =
   origin <> "" && origin <> paging_origin_of base
 
 let paging_unescape (s : string) : string =
-  let n = String.length s in
-  let b = Buffer.create n in
-  let hex c = match c with
-    | '0'..'9' -> Some (Char.code c - 48)
-    | 'a'..'f' -> Some (Char.code c - 87)
-    | 'A'..'F' -> Some (Char.code c - 55)
-    | _ -> None in
-  let i = ref 0 in
-  while !i < n do
-    (match s.[!i] with
-     | '+' -> Buffer.add_char b ' '
-     | '%' when !i + 2 < n ->
-       (match hex s.[!i + 1], hex s.[!i + 2] with
-        | Some h, Some l -> Buffer.add_char b (Char.chr (h * 16 + l)); i := !i + 2
-        | _ -> Buffer.add_char b '%')
-     | c -> Buffer.add_char b c);
-    incr i
-  done;
-  Buffer.contents b
+  pct_decode (String.map (fun c -> if c = '+' then ' ' else c) s)
 
 let paging_has_scheme (s : string) : bool =
   let n = String.length s in
@@ -1903,17 +1885,6 @@ let url_userinfo (url : string) : string list =
       let ui = String.sub url start (at - start) in
       if String.contains ui '/' then []
       else List.filter (fun s -> s <> "") (String.split_on_char ':' ui)
-
-let pct_decode (s : string) : string =
-  let n = String.length s in
-  let b = Buffer.create n in
-  let i = ref 0 in
-  while !i < n do
-    (match s.[!i], (if !i + 2 < n then int_of_string_opt ("0x" ^ String.sub s (!i + 1) 2) else None) with
-     | '%', Some c -> Buffer.add_char b (Char.chr (c land 0xff)); i := !i + 3
-     | c, _ -> Buffer.add_char b c; incr i)
-  done;
-  Buffer.contents b
 
 let proxy_feature () : feature =
   let options = ref (empty_map ()) in
@@ -2745,6 +2716,7 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
   let fetchargs = if is_noval fetchargs then empty_map () else fetchargs in
   let ctrl = direct_ctrl fetchargs in
   let ctx = u.u_make_context { (default_ctxspec ()) with cs_opname = Some "prepare"; cs_ctrl = Some ctrl } client.cl_rootctx in
+  scratch_set ctx "direct" fetchargs;
   let text id = match Sdk_option.option ctx (Sdk_option.entry id) with Str s -> s | _ -> "" in
   let path = match getp fetchargs "path" with Str s -> s | _ -> "" in
   let method_ = String.uppercase_ascii
@@ -2754,7 +2726,7 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
       ("Method \"" ^ method_ ^ "\" not allowed by SDK option " ^ Sdk_option.path "allow.method"
        ^ " value: \"" ^ Sdk_option.listed (Sdk_option.option ctx (Sdk_option.entry "allow.method")) ^ "\"")));
   let params = direct_params ctx path (to_map (getp fetchargs "params")) in
-  let query = match to_map (getp fetchargs "query") with Map _ as m -> m | _ -> empty_map () in
+  let query = match clone (getp fetchargs "query") with Map _ as m -> m | _ -> empty_map () in
   let headers = u.u_prepare_headers ctx in
   let base = text "base" in
   let prefix = text "path.prefix" in
@@ -2801,6 +2773,7 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
   | `Ok fetchdef ->
     let ctrl = direct_ctrl fetchargs in
     let ctx = u.u_make_context { (default_ctxspec ()) with cs_opname = Some "direct"; cs_ctrl = Some ctrl } client.cl_rootctx in
+    scratch_set ctx "direct" fetchargs;
     let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
     let (fetched, fetch_err) = u.u_fetcher ctx url fetchdef in
     (match fetch_err with

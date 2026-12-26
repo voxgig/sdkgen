@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -166,10 +166,10 @@ Make a direct HTTP request to any API endpoint. Returns a result \`hashref\` wit
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`$fetchargs->{path}\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`$fetchargs->{path}\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`$fetchargs->{method}\` | \`string\` | HTTP method (default: \`'GET'\`). |
 | \`$fetchargs->{params}\` | \`hashref\` | Path parameter values. |
-| \`$fetchargs->{query}\` | \`hashref\` | Query string parameters. |
+| \`$fetchargs->{query}\` | \`hashref\` | Query string parameters, added after a query in the path. |
 | \`$fetchargs->{headers}\` | \`hashref\` | Request headers (merged with defaults). |
 | \`$fetchargs->{body}\` | \`any\` | Request body (hashrefs are JSON-serialized). |
 
@@ -298,12 +298,12 @@ my $result = $client->${ent.Name}->create({
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    ${perlStringLiteral(it.name)} => ${perlLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    # ')
 
             Content(`\`\`\`perl
 my $result = $client->${ent.Name}->${opname}({
-${updateLines}    # ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-});
+${updateLines}});
 \`\`\`
 
 `)

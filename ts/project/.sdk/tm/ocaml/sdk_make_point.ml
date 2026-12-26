@@ -19,8 +19,6 @@ let unfilled_params (ctx : ctx) (point : value) : string list =
         | _ -> None) !r
   | _ -> []
 
-let given (v : value) : bool = match v with Noval | Null -> false | _ -> true
-
 let path_params (point : value) : value list =
   match getp (getp point "args") "params" with List r -> !r | _ -> []
 

@@ -152,33 +152,18 @@ object PrepareHeaders {
     }
 
     // A cookie argument travels in the cookie header, form serialized and
-    // percent-encoded, replacing a cookie of the same name among those the
-    // caller's headers already send.
-    val sent = Param.callArgs(ctx, "cookie").filter { case (_, _, v) => v != null }
-    if (sent.nonEmpty) {
-      val names = sent.flatMap { case (_, wire, v) =>
-        v match {
-          case m: JMap[_, _] => Struct.keysof(m).toArray(Array.empty[String]).toSeq.map(k => Struct.escurl(k))
-          case _ => Seq(wire)
-        }
+    // percent-encoded, replacing a same-named cookie the caller's headers send.
+    val args = Param.callArgs(ctx, "cookie").filter { case (_, _, v) => v != null }
+    val names = args.flatMap { case (_, wire, v) =>
+      v match {
+        case m: JMap[_, _] => Struct.keysof(m).toArray(Array.empty[String]).toSeq.map(k => Struct.escurl(k))
+        case _ => Seq(wire)
       }
-      val kept = scala.collection.mutable.ArrayBuffer[String]()
-      val it = out.entrySet().iterator()
-      while (it.hasNext) {
-        val e = it.next()
-        if (e.getKey != null && "cookie" == e.getKey.toLowerCase(java.util.Locale.ROOT)) {
-          e.getValue match {
-            case s: String => kept ++= cookieKeep(s, names)
-            case _ =>
-          }
-          it.remove()
-        }
-      }
-      sent.foreach { case (_, wire, v) =>
-        val pair = cookiePair(wire, v)
-        if (pair.nonEmpty) kept += pair
-      }
-      if (kept.nonEmpty) out.put("cookie", kept.mkString("; "))
+    }
+    // One cookie header goes out, however often the caller spells its name.
+    if (names.nonEmpty || 1 < out.keySet().toArray(Array.empty[String]).count(k => "cookie".equalsIgnoreCase(k))) {
+      val pairs = args.map { case (_, wire, v) => cookiePair(wire, v) }.filter(_.nonEmpty)
+      setCookies(out, sentCookies(out, names) ++ pairs)
     }
 
     out
@@ -186,13 +171,28 @@ object PrepareHeaders {
 
   // The caller's cookie pieces with the named cookies removed: a cookie is one
   // ;-delimited piece, whatever its value holds.
-  def cookieKeep(header: String, names: Seq[String]): scala.collection.mutable.ArrayBuffer[String] = {
+  private def cookieKeep(header: String, names: Seq[String]): List[String] = {
     val kept = scala.collection.mutable.ArrayBuffer[String]()
     header.split(";").foreach { piece =>
       val cookie = piece.trim
       if (cookie.nonEmpty && !names.contains(cookie.split("=", 2)(0).trim)) kept += cookie
     }
-    kept
+    kept.toList
+  }
+
+  // The cookies these headers send, however the header is spelled, less the named ones.
+  def sentCookies(headers: JMap[String, Object], names: Seq[String]): List[String] = {
+    val cookies = scala.collection.mutable.ArrayBuffer[String]()
+    headers.forEach((name, value) => value match {
+      case text: String if "cookie".equalsIgnoreCase(name) => cookies ++= cookieKeep(text, names)
+      case _ =>
+    })
+    cookies.toList
+  }
+
+  def setCookies(headers: JMap[String, Object], cookies: Seq[String]): Unit = {
+    dropHeaders(headers, List("cookie"))
+    if (cookies.nonEmpty) headers.put("cookie", cookies.mkString("; "))
   }
 
   private def lower(name: String): String = name.toLowerCase(java.util.Locale.ROOT)
@@ -221,58 +221,124 @@ object PrepareHeaders {
     if (map == null) new LinkedHashMap[String, Object]() else new LinkedHashMap[String, Object](map)
   }
 
-  // The lower-case names of the headers a call passes itself.
-  def ownHeaders(ctx: Context): List[String] = {
-    val own = scala.collection.mutable.ArrayBuffer[String]()
-    for ((_, wire, v) <- Param.callArgs(ctx, "header") if v != null) own += lower(wire)
-    val call = if (ctx.ctrl == null) null else ctx.ctrl.headers
-    if (call != null) call.forEach((name, value) => if (value != null) own += lower(String.valueOf(name)))
-    own.toList
+  // A name after the place it is sent in. A header's has no case; a cookie's
+  // and a query parameter's have one.
+  def placed(where: String, name: String): String = where + ":" + (if ("header" == where) lower(name) else name)
+
+  private def parted(pair: String): (String, String) = {
+    val at = pair.split("=", 2)
+    (at(0).trim, if (1 < at.length) at(1).trim else "")
   }
 
-  // The lower-case names of the headers the schemes send a credential in.
-  def schemeHeaders(ctx: Context, schemes: List[JMap[String, Object]], lone: Boolean): List[String] = {
+  private def unescaped(text: String): String =
+    try java.net.URLDecoder.decode(text.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8)
+    catch { case _: IllegalArgumentException => text }
+
+  // The names, decoded, and the values of the query a path holds.
+  private def pathQuery(path: Object): List[(String, String)] = path match {
+    case text: String => MakeUrl.partUrl(text)._2.stripPrefix("?").split("&").toList.filter(_.nonEmpty)
+      .map(pair => parted(pair)).map { case (name, value) => (unescaped(name), value) }
+    case _ => Nil
+  }
+
+  private def namesIn(headers: JMap[String, Object], query: JMap[String, Object], path: Object): List[String] = {
+    val names = scala.collection.mutable.ArrayBuffer[String]()
+    headers.forEach((name, value) => if (value != null) names += placed("header", name))
+    query.forEach((name, value) => if (value != null) names += placed("query", name))
+    names ++= sentCookies(headers, Nil).map(cookie => placed("cookie", parted(cookie)._1))
+    names ++= pathQuery(path).map { case (name, _) => placed("query", name) }
+    names.toList
+  }
+
+  // The names a call passes itself: in its headers, in the header and cookie
+  // arguments its operation declares, and in the query of a direct call or of
+  // the path. A query argument gives way to the client's credential: the types
+  // name it, so a call may pass a placeholder there.
+  def ownNames(ctx: Context): List[String] = {
+    val direct = if (ctx.out == null) null else ctx.out.get("direct")
+    val path = Struct.getprop(direct, "path", null) match {
+      case null => Struct.getprop(ctx.point, "orig", null)
+      case passed => passed
+    }
+    namesIn(copied(if (ctx.ctrl == null) null else ctx.ctrl.headers), copied(Struct.getprop(direct, "query", null)),
+      path) ++ List("header", "cookie").flatMap(where =>
+      Param.callArgs(ctx, where).toList.filter { case (_, _, v) => v != null }.flatMap { case (_, wire, v) =>
+        if ("cookie" == where) cookieKeep(cookiePair(wire, v), Nil).map(cookie => parted(cookie)._1) else List(wire)
+      }.map(name => placed(where, name)))
+  }
+
+  // The names what the request carries is sent under.
+  def sentNames(ctx: Context): List[String] = namesIn(ctx.spec.headers, ctx.spec.query, ctx.spec.path)
+
+  def schemeNames(ctx: Context, schemes: List[JMap[String, Object]], lone: Boolean): List[String] = {
     val asked = if (lone) OptionUtility.option(ctx, OptionUtility.OPTION.get("auth.name")) else null
-    val names: List[Object] = schemes.flatMap { scheme =>
+    schemes.flatMap { scheme =>
       val auth = scheme.get("auth")
-      if ("hmac" == scheme.get("kind")) List(Struct.getprop(scheme.get("hmac"), "header"))
-      else Struct.getprop(auth, "in") match {
-        case where: String if "header" != where => Nil
-        case _ => List(Struct.getprop(auth, "name"), asked)
+      val signs = "hmac" == scheme.get("kind")
+      val where = Struct.getprop(auth, "in", null) match { case s: String if !signs => s; case _ => "header" }
+      val names: List[Object] = if (signs) List(Struct.getprop(scheme.get("hmac"), "header", null))
+        else List(Struct.getprop(auth, "name", null), asked)
+      names.collect { case name: String if name.nonEmpty => placed(where, name) }
+    }
+  }
+
+  // The names these sets and the client's own send a credential under.
+  def credentialNames(ctx: Context, sets: List[Object]): List[String] = {
+    val set = OptionUtility.setSchemes(OptionUtility.declaredSet(ctx))
+    schemeNames(ctx, set, 1 == set.size) ++
+      sets.flatMap(each => schemeNames(ctx, OptionUtility.setSchemes(each), false))
+  }
+
+  // Beside a credential of the client's, what the caller set under a scheme's
+  // name stays only where the call passes it or its scheme lacks a credential.
+  // Takes the rest out of the headers, and returns the query parameters that go.
+  def dropCaller(ctx: Context, headers: JMap[String, Object], own: List[String],
+      lacking: List[JMap[String, Object]]): List[String] = {
+    val lone = 1 == OptionUtility.setSchemes(OptionUtility.declaredSet(ctx)).size
+    val kept = own ++ schemeNames(ctx, lacking, lone)
+    val gone = credentialNames(ctx, configSets(ctx).take(1)).filter(name => !kept.contains(name))
+    def goneFrom(where: String): List[String] =
+      gone.filter(name => name.startsWith(where + ":")).map(name => name.stripPrefix(where + ":"))
+    dropHeaders(headers, goneFrom("header"))
+    val cookies = sentCookies(headers, goneFrom("cookie"))
+    if (cookies.size < sentCookies(headers, Nil).size) setCookies(headers, cookies)
+    goneFrom("query")
+  }
+
+  private def registerNamed(ctx: Context, names: List[String], where: String, name: String, values: Object*): Unit =
+    if (names.contains(placed(where, name)) && ctx.utility != null && ctx.utility.cleanAdd != null) {
+      for (value <- values if value != null) ctx.utility.cleanAdd(ctx, Struct.stringify(value))
+    }
+
+  // A value the caller sends under a scheme's name is a credential: a redirect
+  // to another origin and a cleaned copy drop only what the registry knows. A
+  // parameter the call does not pass itself may yet give way to what the secrets
+  // feature resolves, so that feature registers those it leaves.
+  def registerCaller(ctx: Context, own: List[String]): Unit = {
+    val spec = ctx.spec
+    val names = credentialNames(ctx, configSets(ctx))
+    spec.headers.forEach((name, value) => registerNamed(ctx, names, "header", name, value))
+    for ((name, value) <- sentCookies(spec.headers, Nil).map(cookie => parted(cookie))) {
+      registerNamed(ctx, names, "cookie", name, value, unescaped(value))
+    }
+    val resolves = java.lang.Boolean.TRUE == OptionUtility.featureOption(ctx, "secrets", "active")
+    spec.query.forEach((name, value) =>
+      if (!resolves || own.contains(placed("query", name))) registerNamed(ctx, names, "query", name, value))
+    registerQuery(ctx, spec.path, spec.params)
+  }
+
+  // Registers what the query of a URL or a path carries under a scheme's name.
+  def registerQuery(ctx: Context, url: String, params: JMap[String, Object] = null): Unit = {
+    val names = credentialNames(ctx, configSets(ctx))
+    for ((name, value) <- pathQuery(url)) {
+      if (value.startsWith("{") && value.endsWith("}")) {
+        registerNamed(ctx, names, "query", name, Struct.getprop(params, value.substring(1, value.length - 1), null))
       }
-    }
-    names.collect { case name: String if name.nonEmpty => lower(name) }
-  }
-
-  // Beside a credential of the client's, a caller's header under a scheme's name
-  // stays only where the call passes it or its scheme lacks a credential.
-  def dropCallerHeaders(ctx: Context, headers: JMap[String, Object], own: List[String],
-      lacking: List[JMap[String, Object]]): Unit = {
-    val set = OptionUtility.setSchemes(OptionUtility.declaredSet(ctx))
-    val lone = 1 == set.size
-    val kept = own ++ schemeHeaders(ctx, lacking, lone)
-    val names = schemeHeaders(ctx, firstSchemes(ctx), false) ++ schemeHeaders(ctx, set, lone)
-    dropHeaders(headers, names.filter(name => !kept.contains(name)))
-  }
-
-  // A redirect to another origin drops only the headers the registry knows.
-  def registerHeaders(ctx: Context): Unit = {
-    val set = OptionUtility.setSchemes(OptionUtility.declaredSet(ctx))
-    val names = schemeHeaders(ctx, configSets(ctx).flatMap(each => OptionUtility.setSchemes(each)), false) ++
-      schemeHeaders(ctx, set, 1 == set.size)
-    if (ctx.utility != null && ctx.utility.cleanAdd != null) {
-      ctx.spec.headers.forEach((name, value) =>
-        if (value != null && names.contains(lower(String.valueOf(name)))) {
-          ctx.utility.cleanAdd(ctx, Struct.stringify(value))
-        })
+      else registerNamed(ctx, names, "query", name, value, unescaped(value))
     }
   }
 
-  // The schemes of the API's first set.
-  def firstSchemes(ctx: Context): List[JMap[String, Object]] =
-    OptionUtility.setSchemes(configSets(ctx).headOption.orNull)
-
-  private def configSets(ctx: Context): List[Object] =
+  def configSets(ctx: Context): List[Object] =
     (if (ctx == null || ctx.config == null) null else ctx.config.get("sets")) match {
       case sets: JList[_] => sets.toArray.toList
       case _ => Nil
@@ -300,15 +366,16 @@ object PrepareHeaders {
 }
 
 object PrepareBody {
-  def prepareBody(ctx: Context): Object =
-    if ("data" == ctx.op.input) {
+  def prepareBody(ctx: Context): Object = {
+    val kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")
+    val body: Object = if ("data" == ctx.op.input) {
       Binary.liftSources(ctx)
       if (Media.isRawRequest(ctx.point)) Media.rawBody(ctx, ctx.sources)
       else {
-        val body = ctx.utility.transformRequest(ctx)
-        Struct.getprop(Struct.getprop(ctx.point, "body"), "kind") match {
-          case kind: String if "form" == kind || "multipart" == kind => encodeBody(ctx, kind, body)
-          case _ => body
+        val data = ctx.utility.transformRequest(ctx)
+        kind match {
+          case kind: String if "form" == kind || "multipart" == kind => encodeBody(ctx, kind, data)
+          case _ => data
         }
       }
     }
@@ -316,6 +383,12 @@ object PrepareBody {
       case fields: JList[_] if !fields.isEmpty => matchBody(ctx, fields)
       case _ => null
     }
+    if ("none" == kind) undeclaredBody(body) else body
+  }
+
+  // The definition declares no body, so one goes out only where the call gives
+  // more than the operation's arguments.
+  private def undeclaredBody(body: Object): Object = if (Struct.isempty(body)) null else body
 
   // The encoded body, with its content type replacing any the headers carry:
   // a multipart boundary is the encoder's alone to choose.

@@ -36,8 +36,14 @@ enum SdkRunner {
     }.map { $0.element }
   }
 
-  // Options a test writes at the generator's paths, at this SDK's model paths.
+  // Options a test writes at the generator's paths, at this SDK's model paths,
+  // with each one this SDK requires that the test leaves out.
   static func atPath(_ opts: VMap?) -> VMap {
+    filled(asGiven(opts))
+  }
+
+  // The same with nothing added: for a test whose subject is an option left out.
+  static func asGiven(_ opts: VMap?) -> VMap {
     moved(opts, TO_PATH)
   }
 
@@ -149,10 +155,68 @@ enum SdkRunner {
   }
 
   // Deepest first, each value leaves the maps it emptied and merges into a map
-  // already at its new path. A feature list is moved as the map it names.
+  // already at its new path.
   private static func moved(_ opts: VMap?, _ moves: [(from: String, to: String)]) -> VMap {
-    let out = clone(.map(opts ?? VMap())).asMap ?? VMap()
-    if moves.isEmpty { return out }
+    let given = opts ?? VMap()
+    if moves.isEmpty { return clone(.map(given)).asMap ?? VMap() }
+    return changed(given) { out in
+      for move in moves {
+        if let val = take(out, keys(move.from)) {
+          put(out, keys(move.to), val)
+        }
+      }
+    }
+  }
+
+  // The options the model requires, each with the value a test that leaves it out gives.
+  private static let ASKED = OPTION_ENTRIES.filter { !$0.example.isNoval }
+
+  // Options at their paths, with the example of each required one a live client
+  // lacks: a feature's only where they, or the model, turn the feature on, and
+  // for the scheme the set their own credential chooses.
+  static func filled(_ opts: VMap) -> VMap {
+    if ASKED.isEmpty { return opts }
+    return changed(opts) { out in
+      let mocked = ["test.active", "feature.test.active"].contains {
+        Value.bool(true) == optionWalk(.map(out), pathOf($0))
+      }
+      if mocked { return }
+      for asked in ASKED where vacant(out, asked.path) {
+        if let feature = asked.feature, !turnedOn(out, feature) { continue }
+        var name = ""
+        if "auth.scheme" == asked.id, let set = setOf(out) {
+          name = gp(set, "name").asString ?? ""
+        }
+        put(out, keys(asked.path), name.isEmpty ? clone(asked.example) : .string(name))
+      }
+    }
+  }
+
+  // Whether a value put at a path would replace none.
+  private static func vacant(_ opts: VMap, _ path: String) -> Bool {
+    var node = Value.map(opts)
+    for key in keys(path) {
+      guard let map = node.asMap else { return false }
+      guard let next = map.entries[key] else { return true }
+      node = next
+    }
+    return node.isNoval
+  }
+
+  // The options of a client that sets none, read once.
+  private static let STARTED: VMap? = (try? ProjectNameSDK.testSDK(nil, nil))?.options()
+
+  private static func turnedOn(_ opts: VMap, _ name: String) -> Bool {
+    let path = pathOf("feature." + name + ".active")
+    let given = optionWalk(.map(opts), path)
+    if !isNil(given) { return Value.bool(true) == given }
+    guard let started = STARTED else { return false }
+    return Value.bool(true) == optionWalk(.map(started), path)
+  }
+
+  // A copy of options, changed while a feature list is the map it names.
+  private static func changed(_ opts: VMap, _ change: (VMap) -> Void) -> VMap {
+    let out = clone(.map(opts)).asMap ?? VMap()
     let named = { (item: Value) -> String? in item.asMap?.entries["name"]?.asString }
     let list = out.entries["feature"]?.asList?.items
     if let list = list {
@@ -164,11 +228,7 @@ enum SdkRunner {
       }
       out.entries["feature"] = .map(fmap)
     }
-    for move in moves {
-      if let val = take(out, keys(move.from)) {
-        put(out, keys(move.to), val)
-      }
-    }
+    change(out)
     if let list = list {
       let fmap = out.entries["feature"]?.asMap ?? VMap()
       var listed: [String] = []

@@ -31,6 +31,7 @@ local ProjectNameError = require("core.error")
 local base64 = require("utility.clean").base64
 
 local CONFIG = require("config_shared")()
+local ascii = require("utility.ascii")
 
 
 local ALLOW = {
@@ -44,7 +45,7 @@ local ALLOW = {
 local function transport_resp(status, data, headers)
   local h = {}
   for k, v in pairs(headers or {}) do
-    h[string.lower(k)] = v
+    h[ascii.lower(k)] = v
   end
   return {
     status = status,
@@ -78,14 +79,22 @@ describe("pipeline", function()
     -- or a map (defaults test-first); make_options records the resolved order
     -- in the option table.
 
-    -- The config declares each feature named here: make_options refuses any other.
+    -- The config declares each feature named here, and the server the options
+    -- name: make_options refuses any other. The order is of the active ones, as
+    -- the constructor reads it: an option filled in names its feature too.
     local function resolve(feature)
       local ctx = Context.new({}, nil)
       ctx.utility = Utility.new()
       ctx.options = runner.at_path({ feature = feature })
-      ctx.config = { options = {}, feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
+      local named = runner.walk(ctx.options, runner.path_of("server.name"))
+      ctx.config = { options = {}, servers = { { name = named, url = "https://order.example.test" } },
+        feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
       ctx.utility.make_options(ctx)
-      return table.concat(optionmod.option(ctx, optionmod.DERIVED.featureorder), ",")
+      local active = {}
+      for _, name in ipairs(optionmod.option(ctx, optionmod.DERIVED.featureorder)) do
+        if optionmod.feature_option(ctx, name, "active") == true then active[#active + 1] = name end
+      end
+      return table.concat(active, ",")
     end
 
     it("map form is ordered test-first", function()
@@ -345,9 +354,9 @@ describe("pipeline", function()
       for name in pairs(client:get_root_ctx().config.entity or {}) do
         table.insert(names, name)
       end
-      table.sort(names)
+      table.sort(names, ascii.less)
       for _, name in ipairs(names) do
-        local accessor = name:gsub("_(%l)", string.upper):gsub("^%l", string.upper)
+        local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
         local ok, ent = pcall(function() return client[accessor](client) end)
         if ok and type(ent) == "table" and type(ent.make) == "function" then
           return ent
@@ -553,6 +562,63 @@ describe("pipeline", function()
   end)
 
 
+  describe("prepareBody", function()
+
+    -- The point is what the generated config holds for an update whose
+    -- definition declares no body.
+    local function undeclared_body_spec(data, call)
+      local ctx = base_ctx({
+        opname = "update",
+        op = Operation.new({ name = "update", entity = "x", input = "data" }),
+      })
+      ctx.point = {
+        method = "PUT", parts = { "thing", "{id}", "seen" }, params = { "id" },
+        args = {
+          params = { { name = "id", orig = "id", kind = "param" } },
+          header = { { name = "trace", orig = "X-Trace", kind = "header" } },
+          query = { { name = "full", orig = "full", kind = "query" } },
+          path = { { name = "id" } },
+        },
+        transform = { req = "`reqdata`", res = "`body`" },
+        body = { kind = "none" },
+      }
+      ctx.reqdata = data
+      ctx.ctrl.headers = call
+      local headers = {}
+      for k, v in pairs(call or { ["content-type"] = "application/json" }) do
+        headers[k] = v
+      end
+      ctx.spec = Spec.new({ base = "http://h", path = "a", headers = headers })
+      ctx.spec.params = ctx.utility.prepare_params(ctx)
+      ctx.spec.body = ctx.utility.prepare_body(ctx)
+      local _, err = ctx.utility.make_fetch_def(ctx)
+      assert.is_nil(err)
+      return ctx.spec
+    end
+
+    it("an operation that declares no body sends its arguments without one", function()
+      local spec = undeclared_body_spec({ id = "t1", trace = "a1", full = true })
+      assert.is_nil(spec.body)
+      assert.are.same({}, spec.headers)
+      assert.are.equal("t1", spec.params["id"])
+    end)
+
+    it("without a body, the content type a call passes itself stays", function()
+      local spec = undeclared_body_spec({ id = "t1" }, { ["Content-Type"] = "text/plain" })
+      assert.is_nil(spec.body)
+      assert.are.same({ ["Content-Type"] = "text/plain" }, spec.headers)
+    end)
+
+    it("a name beyond the arguments is sent as the body", function()
+      local spec = undeclared_body_spec({ id = "t1", trace = "a1", note = "n" })
+      assert.are.equal("n", spec.body["note"])
+      assert.is_nil(spec.body["id"])
+      assert.is_nil(spec.body["trace"])
+      assert.are.same({ ["content-type"] = "application/json" }, spec.headers)
+    end)
+  end)
+
+
   describe("makeFetchDef", function()
 
     it("guards a missing spec", function()
@@ -560,6 +626,35 @@ describe("pipeline", function()
       ctx.spec = nil
       local _, err = ctx.utility.make_fetch_def(ctx)
       assert.are.equal("fetchdef_no_spec", err.code)
+    end)
+
+    -- The headers a request goes out with: the call's own, or else the client's.
+    local function sent_headers(method, body, call)
+      local ctx = base_ctx({})
+      ctx.ctrl.headers = call
+      local headers = {}
+      for k, v in pairs(call or { ["content-type"] = "application/json" }) do
+        headers[k] = v
+      end
+      ctx.spec = Spec.new({ method = method, base = "http://h", path = "a", body = body, headers = headers })
+      local fetchdef, err = ctx.utility.make_fetch_def(ctx)
+      assert.is_nil(err)
+      return fetchdef["headers"]
+    end
+
+    it("a DELETE without a body states no content type", function()
+      assert.are.same({}, sent_headers("DELETE"))
+    end)
+
+    it("a DELETE without a body keeps the content type its call passes", function()
+      local own = { ["Content-Type"] = "text/plain" }
+      assert.are.same(own, sent_headers("DELETE", nil, own))
+    end)
+
+    it("a DELETE with a body keeps that of the client, as a GET does without one", function()
+      local client = { ["content-type"] = "application/json" }
+      assert.are.same(client, sent_headers("DELETE", { x = 1 }))
+      assert.are.same(client, sent_headers("GET"))
     end)
 
     it("serialises a table body to JSON and inits a missing result", function()
@@ -609,11 +704,37 @@ describe("pipeline", function()
       assert.are.equal("base-/p", url_for("base-", "p"))
     end)
 
+    -- Many locales write 2.5 as 2,5.
+    it("writes a fraction with a point, whatever the locale", function()
+      assert.are.equal("https://api.test/?rate=2.5", url_for("https://api.test", "", { rate = 2.5 }))
+      assert.are.equal("https://api.test/?rate=0.1", url_for("https://api.test", "", { rate = 0.1 }))
+    end)
+
     -- With no origin in the base, a path that starts with // names a host.
     it("sends a followed link as written, and names no host", function()
       assert.are.equal("http://h/v1//a", url_for("http://h", "/v1//a", nil, true))
       assert.are.equal("http://h//other.test/a", url_for("http://h", "//other.test/a", nil, true))
       assert.are.equal("/other.test/a", url_for("", "//other.test/a", nil, true))
+    end)
+
+    it("puts the parameters after the query a path holds, and its fragment last", function()
+      local function asked(path, query)
+        local ctx = base_ctx({})
+        ctx.spec = Spec.new({ base = "http://h", path = path, params = { id = "u1" }, query = query,
+          authquery = { "api_key" } })
+        ctx.result = Result.new({})
+        local url, err = ctx.utility.make_url(ctx)
+        assert.is_nil((ctx.result.resmatch or {})["api_key"])
+        return err == nil and url or err.code
+      end
+      assert.are.equal("http://h/x?page=2", asked("/x?page=2"))
+      assert.are.equal("http://h/x?page=2&size=5", asked("/x?page=2", { size = 5 }))
+      assert.are.equal("http://h/x?page=2&api_key=KEY01", asked("/x?page=2", { api_key = "KEY01" }))
+      assert.are.equal("http://h/x?page=2&size=5#top", asked("/x?page=2#top", { size = 5 }))
+      assert.are.equal("http://h/x?size=5", asked("/x?", { size = 5 }))
+      assert.are.equal("http://h/x/?next=https://a/b", asked("/x/?next=https://a/b"))
+      assert.are.equal("http://h/x/u1?user=u1", asked("/x/{id}?user={id}"))
+      assert.are.equal("url_param_missing", asked("/x?user={name}"))
     end)
   end)
 
@@ -895,12 +1016,11 @@ describe("pipeline", function()
       assert.are.equal(want, auth_placed(credential_opts("K", nil, { auth = { prefix = "" } })))
     end)
 
-    -- Where no credential is placed, a header under the scheme's name is the
-    -- caller's and goes out; a query or cookie credential is dropped.
+    -- Where no credential is placed, what holds the scheme's name is the
+    -- caller's and goes out.
     local function assert_none_placed(options)
       local cred = auth_credential()
-      local theirs = nil ~= cred and "headers" == cred.where and "" == cred.pair
-      assert.are.equal(theirs and "stale" or nil, auth_placed(options, "stale"))
+      assert.are.equal(nil ~= cred and cred.pair .. "stale" or nil, auth_placed(options, "stale"))
     end
 
     it("an empty credential places none", function()
@@ -913,6 +1033,36 @@ describe("pipeline", function()
 
     it("a missing credential option places no credential", function()
       assert_none_placed({ auth = { prefix = "Bearer" } })
+    end)
+
+    -- A header's name has no case, the header that holds the cookies included; a
+    -- cookie's and a query parameter's name has one. A query argument gives way.
+    it("a credential replaces the caller's under its name, and what a call passes stays", function()
+      local cred = auth_credential()
+      if nil == cred then return end
+      local kind = "" ~= cred.pair and "cookie" or ("query" == cred.where and "query" or "header")
+      local name = "cookie" == kind and cred.pair:sub(1, -2) or cred.name
+      local upper = ascii.upper(name) == name and ascii.lower(name) or ascii.upper(name)
+      local seeded = ({
+        header = { ["x-other"] = "1", [upper] = "stale" },
+        cookie = { Cookie = "other=1; " .. upper .. "=2; " .. name .. "=stale" },
+        query = { other = "1", [upper] = "2", [name] = "stale" },
+      })[kind]
+      local wanted = ({
+        header = { ["x-other"] = "1", [name] = sent("K") },
+        cookie = { cookie = "other=1; " .. upper .. "=2; " .. name .. "=K" },
+        query = { other = "1", [upper] = "2", [name] = "K" },
+      })[kind]
+      local passed = kind == "query" and wanted or seeded
+      for _, case in ipairs({ { "the caller's", {}, wanted }, { "the call's own", { own = "stale" }, passed } }) do
+        local bag = {}
+        for key, val in pairs(seeded) do bag[key] = val end
+        local ctx = auth_ctx(credential_opts("K", nil, { auth = { prefix = "" } }), Spec.new({ [cred.where] = bag }))
+        ctx.point = { args = { [kind] = { { name = "own", orig = name } } } }
+        ctx.reqmatch = case[2]
+        ctx.utility.prepare_auth(ctx)
+        assert.are.same(case[3], auth_bag(ctx.spec, cred.where), case[1])
+      end
     end)
 
     -- HTTP Basic joins the user with a password, which may be empty (RFC 7617):

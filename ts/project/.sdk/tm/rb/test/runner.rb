@@ -226,8 +226,17 @@ module ProjectNameTestRunner
   TO_PATH = DEEPEST.call(MOVED.map { |entry| [entry["home"], entry["path"]] })
   TO_HOME = DEEPEST.call(MOVED.map { |entry| [entry["path"], entry["home"]] })
 
-  # Options a test writes at the generator's paths, at this SDK's model paths.
+  # The options the model requires, each with the value a test that leaves it out gives.
+  ASKED = ProjectNameUtilities::OPTION.select { |_, entry| entry.key?("example") }.freeze
+
+  # Options a test writes at the generator's paths, at this SDK's model paths,
+  # with each one this SDK requires that the test leaves out.
   def self.at_path(opts)
+    filled(as_given(opts))
+  end
+
+  # The same with nothing added: for a test whose subject is an option left out.
+  def self.as_given(opts)
     moved(opts, TO_PATH)
   end
 
@@ -316,19 +325,64 @@ module ProjectNameTestRunner
   end
 
   # Deepest first, each value leaves the maps it emptied and merges into a map
-  # already at its new path. A feature list is moved as the map it names.
+  # already at its new path.
   def self.moved(opts, moves)
-    return opts if moves.empty? || !opts.is_a?(Hash)
+    return opts if moves.empty?
+    changed(opts) do |out|
+      moves.each do |from, to|
+        found, val = take(out, from.split("."))
+        put(out, to.split("."), val) if found
+      end
+    end
+  end
+
+  # Options at their paths, with the example of each required one a live client
+  # lacks but those at `left`: a feature's only where they, or the model, turn
+  # the feature on, and for the scheme the set their own credential chooses.
+  def self.filled(opts, *left)
+    return opts if ASKED.empty?
+    changed(opts || {}) do |out|
+      next if %w[test.active feature.test.active].any? { |id| walk(out, path_of(id)) == true }
+      ASKED.each do |id, entry|
+        next if left.include?(entry["path"]) || !vacant?(out, entry["path"])
+        next unless entry["feature"].nil? || turned_on?(out, entry["feature"])
+        name = id == "auth.scheme" ? (set_of(out) || {})["name"].to_s : ""
+        put(out, entry["path"].split("."), copy(name.empty? ? entry["example"] : name))
+      end
+    end
+  end
+
+  # Whether a value put at a path would replace none.
+  def self.vacant?(node, path)
+    path.split(".").each do |key|
+      return false unless node.is_a?(Hash)
+      return true unless node.key?(key)
+      node = node[key]
+    end
+    false
+  end
+
+  def self.turned_on?(opts, name)
+    path = path_of("feature.#{name}.active")
+    given = walk(opts, path)
+    true == (given.nil? ? walk(started, path) : given)
+  end
+
+  # The options of a client that sets none, read once.
+  def self.started
+    @started ||= ProjectNameSDK.test.options
+  end
+
+  # A copy of options, changed while a feature list is the map it names.
+  def self.changed(opts)
+    return opts unless opts.is_a?(Hash)
     out = copy(opts)
     list = out["feature"].is_a?(Array) ? out["feature"] : nil
     named = ->(item) { item.is_a?(Hash) && item["name"].is_a?(String) }
     unless list.nil?
       out["feature"] = list.select(&named).to_h { |item| [item["name"], copy(item.reject { |k, _| k == "name" })] }
     end
-    moves.each do |from, to|
-      found, val = take(out, from.split("."))
-      put(out, to.split("."), val) if found
-    end
+    yield out
     unless list.nil?
       fmap = out["feature"].is_a?(Hash) ? out["feature"] : {}
       out["feature"] = list.map { |item| named.call(item) ? { "name" => item["name"] }.merge(fmap[item["name"]] || {}) : item } +

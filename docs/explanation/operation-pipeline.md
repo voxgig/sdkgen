@@ -55,6 +55,13 @@ endpoint's alias for it, or the client's `params` option. Any other
 required field counts as given only in the call's argument or in what the
 entity holds for that operation.
 
+An argument that the client sends by itself is not among those fields: its
+own credential, or a header that the project gives every request. So where
+each endpoint requires the key as a parameter, `list({ author_id: 'a1' })`
+reaches `/authors/{author_id}/books` without it.
+[The model reference](../reference/model.md#api-model-attributes) gives the
+rule, and says where such an argument still chooses.
+
 Of the endpoints a call satisfies, it takes the one with the most path
 parameters that its own argument names; among equals, the endpoint
 declared first. What the entity holds and the `params` option satisfy an
@@ -146,7 +153,7 @@ The server decides whether a request needs a credential, so the client
 sends every request it is asked to send and reports the server's answer.
 The auth step runs while the spec is built and puts the credential on the
 request under the scheme's name, from the option the scheme reads, such as
-`apikey` or `token`, or a header the call passed. At its exit it marks the call's own context with what it did, in `ctx.out.credential`, the same per-call slot every
+`apikey` or `token`, unless the call passes one there itself. At its exit it marks the call's own context with what it did, in `ctx.out.credential`, the same per-call slot every
 feature's mark uses. The C++ SDK keeps it in `out.extra`, and the C SDK in
 `ctx_out_extra`. The mark holds `sent`, and where nothing was sent, `needs`,
 the options the scheme takes, read from the scheme's facts in the generated
@@ -166,7 +173,7 @@ request: 401: Unauthorized: auth is switched off for this client
 
 The ending states a fact about the client's options, not about what reached
 the server. A credential the caller puts on the request another way, such as
-another header, a cookie or a transport of its own, does not change it.
+under another name or by a transport of its own, does not change it.
 
 The error keeps its code, its status, and its leading text. A call with no
 mark reads as before. The auth step leaves none for an API with no scheme,
@@ -193,12 +200,15 @@ under a scheme that places the credential in the query, carries the mark of
 the call's first request. So does a request the transport redirects to
 another origin, which may not carry the credential header.
 
-A credential the caller sets in the client's `headers` option under another
-header name, or as a cookie, still gets the ending. One under the scheme's
-own header name, in any case, counts as sent, so the message is bare. That
-header goes out as the caller wrote it while the client places no credential
-of its own, and gives way to one it places, so the request carries one
-header of that name. In a set of several schemes the same holds for each, as
+A credential the caller sets under another name than the scheme's still gets
+the ending. One under the scheme's own name, in the header, the cookie, or the
+query parameter that carries its credential, counts as sent, so the message
+is bare. It goes out as the caller wrote it while the client places no
+credential of its own. Where the client places one, a value from its
+`headers` or `params` option gives way to it, and so does a query argument
+that the operation declares. Any other value that the call passes goes out in
+its place, so the request carries one credential under that name. In a set of
+several schemes the same holds for each, as
 [the model reference](../reference/model.md#sets-of-schemes) describes.
 
 ## Beyond the pipeline: lifecycle and state hooks
@@ -287,7 +297,9 @@ and `body`. A request whose headers name no `accept` asks for
 `application/json`, the format the SDK reads. A `{name}` placeholder in
 `path` that `params` leaves out takes the value the client's `params`
 option gives that name, as an operation's own path parameter does; the
-query is sent as given.
+query is sent as given. `path` can hold a query too, such as
+`/planet?page=2`: the parameters of `query` follow it, and a fragment stays
+at the end of the URL.
 
 `direct()` answers with `ok`, `status`, `headers`, `data`, the parsed
 body, and `text`, the body as the transport read it before parsing, so a

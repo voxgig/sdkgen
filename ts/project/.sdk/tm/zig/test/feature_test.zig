@@ -461,6 +461,24 @@ test "feature retry: retries transport error then returns it" {
     try testing.expect(srv.n == 3);
 }
 
+fn replyQuotesSecret(_: i64, ctx: *sdk.Context, _: Value) fh.E!Value {
+    return ctx.fail("boom", "no answer from http://h.test/item?key=" ++ AK_SECRET);
+}
+
+test "feature retry: the record masks a secret its error quotes" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    const rec = fh.Recorder.new(replyQuotesSecret);
+    const f = sdk.RetryFeature.make();
+    const rf: *sdk.RetryFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
+        .{ "retries", h.vnum(1) },
+        .{ "minDelay", h.vnum(0) },
+    }) }});
+    hh.utility.clean_add(hh.rootctx, AK_SECRET);
+    _ = hh.op(.{ .op = "load" });
+    try testing.expect(std.mem.indexOf(u8, h.stringify(rf.track.retries), "?key=[redacted]") != null);
+}
+
 test "feature retry: retries nil transport result" {
     if (!fh.fh_present(&.{"retry"})) return;
     const srv = fh.NilThenOkServer.new(2);

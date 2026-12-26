@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -168,10 +168,10 @@ escape hatch never raises — branch on \`getp result "ok"\`.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`method\` | \`string\` | HTTP method (default: \`"GET"\`). |
 | \`params\` | \`map\` | Path parameter values. |
-| \`query\` | \`map\` | Query string parameters. |
+| \`query\` | \`map\` | Query string parameters, added after a query in the path. |
 | \`headers\` | \`map\` | Request headers (merged with defaults). |
 | \`body\` | \`value\` | Request body (Maps are JSON-serialized). |
 
@@ -301,12 +301,12 @@ let result_data = result.e_data_get ()
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    ("${ocamlString(it.name)}", ${ocamlLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)});\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)});\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    (* ', ' *)')
 
             Content(`\`\`\`ocaml
 let result = (Sdk_client.${fn} client Noval).e_${opname} (jo [
-${updateLines}    (* ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'} *)
-]) Noval
+${updateLines}]) Noval
 let result_data = result.e_data_get ()
 \`\`\`
 

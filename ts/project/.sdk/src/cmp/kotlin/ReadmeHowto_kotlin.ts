@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, credentialIds, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, credentialIds, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -21,7 +21,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const ENVVAR = fact(model.main[KIT], 'env')
   // A required credential, read as the quick start reads it.
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const fetchOptions = kotlinOptions(optionPairs(model, [
+  const fetchOptions = kotlinOptions(clientPairs(model, target, LANG, [
     ...credentialIds(model).slice(0, 2).map((id, at) => [id, [ENVVAR.apikey, ENVVAR.secret][at]])
       .filter(([id]) => required.includes(optionPath(model, id) as string))
       .map(([id, env]) => [id, `System.getenv("${env}")`] as [string, any]),

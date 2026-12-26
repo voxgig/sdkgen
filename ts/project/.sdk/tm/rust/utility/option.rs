@@ -35,6 +35,8 @@ pub struct OptionEntry {
     /// The value of an option that is off, or a list or integer an active
     /// option holds where the caller gives none, as JSON.
     pub default: Option<&'static str>,
+    /// What a test gives the option where the model requires it, as JSON.
+    pub example: Option<&'static str>,
     pub feature: Option<&'static str>,
     pub key: Option<&'static str>,
     pub(crate) derive: Option<fn(&Value) -> Value>,
@@ -54,6 +56,7 @@ impl OptionEntry {
         unused: None,
         earlier: None,
         default: None,
+        example: None,
         feature: None,
         key: None,
         derive: None,

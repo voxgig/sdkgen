@@ -135,6 +135,11 @@ static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
   return url;
 }
 
+void part_url(const char* url, size_t* route, size_t* query) {
+  *route = strcspn(url, "?#");
+  *query = strcspn(url + *route, "#");
+}
+
 char* make_url_util(Context* ctx, PNError** err) {
   *err = NULL;
   Spec* spec = ctx->spec;
@@ -148,22 +153,29 @@ char* make_url_util(Context* ctx, PNError** err) {
     return NULL;
   }
 
-  // join([base, prefix, path, suffix], "/", url=true)
+  // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+  const char* path = NULL == spec->path ? "" : spec->path;
+  size_t rlen, qlen;
+  part_url(path, &rlen, &qlen);
+  char* tail = strdup(path + rlen);
+  char* route = strdup(path);
+  route[rlen] = '\0';
+
+  // join([base, prefix, route, suffix], "/", url=true)
   voxgig_value* parts = clist(4, v_str(spec->base), v_str(spec->prefix),
-                              v_str(spec->path), v_str(spec->suffix));
+                              v_str(route), v_str(spec->suffix));
   voxgig_value* sep = v_str("/");
   char* joined = voxgig_join_v(parts, sep, v_bool(true));
   char* url = str_append(NULL, joined ? joined : "");
   free(joined);
-  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
   if (spec->followed) {
     const char* base = NULL == spec->base ? "" : spec->base;
-    const char* path = NULL == spec->path ? "" : spec->path;
-    if ('/' == path[0]) path++;
-    while ('\0' == base[0] && '/' == path[0]) path++;
+    const char* rest = '/' == route[0] ? route + 1 : route;
+    while ('\0' == base[0] && '/' == rest[0]) rest++;
     free(url);
-    url = str_append(str_append(str_append(NULL, base), "/"), path);
+    url = str_append(str_append(str_append(NULL, base), "/"), rest);
   }
+  free(route);
 
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
@@ -171,9 +183,8 @@ char* make_url_util(Context* ctx, PNError** err) {
   voxgig_value* orig = getp(ctx->point, "orig");
   if (NULL == spec->suffix || '\0' == spec->suffix[0]) {
     const char* o = !spec->followed && voxgig_is_string(orig) ? voxgig_as_string(orig) : "";
-    const char* p = NULL == spec->path ? "" : spec->path;
-    size_t olen = strlen(o), plen = strlen(p), ulen = strlen(url);
-    if (((0 < olen && '/' == o[olen - 1]) || (0 < plen && '/' == p[plen - 1])) &&
+    size_t olen = strcspn(o, "?#"), ulen = strlen(url);
+    if (((0 < olen && '/' == o[olen - 1]) || (0 < rlen && '/' == path[rlen - 1])) &&
         (0 == ulen || '/' != url[ulen - 1])) {
       url = str_append(url, "/");
     }
@@ -203,6 +214,7 @@ char* make_url_util(Context* ctx, PNError** err) {
           char buf[512];
           snprintf(buf, sizeof(buf), "URL path parameter %s cannot be \"%s\".", key, valstr);
           free(valstr);
+          free(tail);
           free(url);
           *err = context_make_error(ctx, "url_param_invalid", buf);
           return NULL;
@@ -210,8 +222,10 @@ char* make_url_util(Context* ctx, PNError** err) {
         char* sub = voxgig_escurl(v_str(valstr ? valstr : ""));
         free(valstr);
         char* newurl = voxgig_re_replace(pat, url, sub ? sub : "");
+        char* newtail = voxgig_re_replace(pat, tail, sub ? sub : "");
         free(sub);
         if (newurl) { free(url); url = newurl; }
+        if (newtail) { free(tail); tail = newtail; }
         setp(resmatch, key, v_share(val));
       }
     }
@@ -221,18 +235,26 @@ char* make_url_util(Context* ctx, PNError** err) {
   // The base's own placeholders are server variables, resolved with the options.
   size_t blen = NULL == spec->base ? 0 : strlen(spec->base);
   while (0 < blen && '/' == spec->base[blen - 1]) blen--;
-  char* unfilled = placeholders(0 == strncmp(url, NULL == spec->base ? "" : spec->base, blen) ? url + blen : url);
+  bool based = 0 == strncmp(url, NULL == spec->base ? "" : spec->base, blen);
+  char* filled = str_append(str_append(NULL, based ? url + blen : url), tail);
+  char* unfilled = placeholders(filled);
+  free(filled);
   if (NULL != unfilled) {
     char buf[512];
     snprintf(buf, sizeof(buf), "URL path has no value for %s.", unfilled);
     free(unfilled);
+    free(tail);
     free(url);
     *err = context_make_error(ctx, "url_param_missing", buf);
     return NULL;
   }
 
   // Query string.
-  const char* qsep = "?";
+  part_url(tail, &rlen, &qlen);
+  char* fragment = strdup(tail + qlen);
+  tail[qlen] = '\0';
+  url = str_append(url, tail);
+  const char* qsep = 0 == qlen ? "?" : NULL != strchr("?&", tail[qlen - 1]) ? "" : "&";
   if (voxgig_is_map(spec->query)) {
     voxgig_map* qm = voxgig_as_map(spec->query);
     for (size_t i = 0; i < qm->len; i++) {
@@ -245,6 +267,10 @@ char* make_url_util(Context* ctx, PNError** err) {
       }
     }
   }
+
+  url = str_append(url, fragment);
+  free(fragment);
+  free(tail);
 
   result->resmatch = resmatch;
   return url;

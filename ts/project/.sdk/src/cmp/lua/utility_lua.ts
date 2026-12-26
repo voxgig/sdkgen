@@ -12,8 +12,9 @@ import {
   fact,
   litFor,
   mockExample,
-  optionPairs,
+  clientPairs,
   serverVariableOption,
+  targetFeatures,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -25,6 +26,29 @@ import { LANG, luaKey, luaString } from './Language_lua'
 
 function projectPath(suffix?: string): string {
   return Path.normalize(Path.join(__dirname, '../../..', suffix ?? ''))
+}
+
+
+// The folder of the SDK's own modules, beside the main module of the same name.
+function luaPackage(model: any): string {
+  return model.name + '_sdk'
+}
+
+
+// The folders of the template tree that hold those modules, and everything else in it.
+const MODULE_FOLDER = /^(core|entity|feature|utility)(\/|$)/
+const ROOT_FILE = /^(?!(core|entity|feature|utility)(\/|$))/
+
+
+// A template, a project's own or a pack's included, requires a module by its path in the
+// template tree. A Lua program has one table of modules, so the SDK's name goes in front.
+function ownModules(model: any): Record<string, any> {
+  return {
+    'project-name-_sdk': luaPackage(model),
+    ['/require[(, ]*["\'](?=(core|entity|feature|utility)\\.|' +
+      '(config|config_plugins|config_shared|features|schema)["\'])/']:
+      ({ '$&': found }: any) => found + luaPackage(model) + '.',
+  }
 }
 
 
@@ -152,12 +176,12 @@ function luaObject(pairs: OptionPairs, indent?: string, step: string = '  '): st
 
 
 // The client a quick start creates: its credential read from the environment
-// where the start shows one, and each server variable the URL has no default
-// for, every option at its path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, every option at its path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, LANG, [
     ...(showKey && null != credId ?
       [[credId, `os.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
     ...(showSecret && null != secretId ?
@@ -184,8 +208,24 @@ function testExample(model: any, ent: any, op: string | null):
 }
 
 
+// The active provider groups of the secrets feature, whose kinds run a helper written in C.
+function helperGroups(model: any, target: any): { name: string, kinds: string[] }[] {
+  const secrets = targetFeatures(model, target).secrets
+  return Object.entries<any>(secrets?.plugin || {})
+    .filter(([, group]) => true === group.active)
+    .map(([name, group]) => ({ name, kinds: Object.keys(group.def?.lua || {}).sort() }))
+    .filter((group) => 0 < group.kinds.length)
+    .sort((a, b) => a.name < b.name ? -1 : 1)
+}
+
+
 export {
+  MODULE_FOLDER,
+  ROOT_FILE,
+  helperGroups,
   luaLongString,
+  luaPackage,
+  ownModules,
   clean,
   formatLuaTable,
   formatLuaValue,

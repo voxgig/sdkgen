@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, memberNames, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -29,28 +29,22 @@ const RECORD_MAX_COMPONENTS = 254
 
 
 function usableItems(typeName: string, items: any[], log?: any): any[] {
-  const seen = new Set<string>()
-  return items.filter((it: any) => {
+  const usable = items.filter((it: any) => {
     if (!it || null == it.name) {
       return false
     }
-    if (!javaIdent(it.name)) {
-      if (log && log.warn) {
-        log.warn({
-          point: 'entity-types-skip-field', typeName, field: it.name,
-          note: `java: field "${it.name}" of ${typeName} has no legal Java ` +
-            `identifier form; omitted from the typed model (still reachable ` +
-            `via the runtime map)`,
-        })
-      }
-      return false
+    if (!javaIdent(it.name) && log && log.warn) {
+      log.warn({
+        point: 'entity-types-skip-field', typeName, field: it.name,
+        note: `java: field "${it.name}" of ${typeName} has no legal Java ` +
+          `identifier form; omitted from the typed model (still reachable ` +
+          `via the runtime map)`,
+      })
     }
-    if (seen.has(javaComponent(it.name))) {
-      return false
-    }
-    seen.add(javaComponent(it.name))
-    return true
+    return javaIdent(it.name)
   })
+  const components = memberNames(usable.map((it: any) => it.name), javaComponent)
+  return usable.map((it: any, i: number) => ({ ...it, component: components[i] }))
 }
 
 
@@ -59,18 +53,22 @@ function pastParameterLimit(usable: any[]): boolean {
 }
 
 
-// The names left out below, which the wire still carries as they are written.
-function otherNames(items: any[]): string {
+// The names left out below, which the wire still carries as they are written,
+// and the ones a component has another form of.
+function otherNames(items: any[], usable: any[]): string {
   const names = items.filter((it: any) => null != it?.name && !javaIdent(it.name))
     .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
-  return 0 === names.length ? '' :
-    `  // Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`
+  const forms = usable.filter((it: any) => it.name !== it.component)
+    .map((it: any) => `${it.component} is ${JSON.stringify(it.name)}`)
+  return (0 === names.length ? '' :
+    `  // Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`) +
+    (0 === forms.length ? '' : `  // On the wire, ${forms.join(', ')}.\n`)
 }
 
 
 function emitRecord(typeName: string, items: any[], log?: any): void {
   const usable = usableItems(typeName, items, log)
-  Content(otherNames(items))
+  Content(otherNames(items, usable))
 
   if (0 === usable.length) {
     Content(`  public record ${typeName}() {}
@@ -81,7 +79,7 @@ function emitRecord(typeName: string, items: any[], log?: any): void {
 
   if (pastParameterLimit(usable)) {
     const fields = usable
-      .map((it: any) => `    public ${canonToType(it.type, LANG)} ${javaComponent(it.name)};\n`)
+      .map((it: any) => `    public ${canonToType(it.type, LANG)} ${it.component};\n`)
       .join('')
     Content(`  // More components than a record holds: its constructor would take more
   // parameters than a JVM method can.
@@ -93,7 +91,7 @@ ${fields}  }
   }
 
   const params = usable
-    .map((it: any) => `${canonToType(it.type, LANG)} ${javaComponent(it.name)}`)
+    .map((it: any) => `${canonToType(it.type, LANG)} ${it.component}`)
     .join(', ')
   Content(`  public record ${typeName}(${params}) {}
 

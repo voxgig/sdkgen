@@ -74,8 +74,7 @@ function render(spec: AuthSpec): string {
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
-  return head + `${cookie ? `(def ^:private HEADER-COOKIE "cookie")
-` : ''}
+  return head + `
 (defn- auth-text [v] (when (and (string? v) (not= "" v)) v))
 
 ;; Where a scheme sends its credential, and under what name. A set of one
@@ -84,41 +83,26 @@ function render(spec: AuthSpec): string {
 (defn- auth-placement [ctx scheme lone]
   (let [auth (let [a (vs/getprop scheme "auth")] (if (vs/ismap a) a (vs/jm)))
         where (or (auth-text (vs/getprop auth "in")) "header")
-        named (fn [n] (if (= "header" where) (fold-name n) n))
-        declared (named (let [n (vs/getprop auth "name")] (if (nil? n) "" (str n))))
         asked (when lone (auth-text (option ctx (OPTION "auth.name"))))
+        name (or asked (let [n (vs/getprop auth "name")] (if (nil? n) "" (str n))))
         prefix (if lone (option ctx (OPTION "auth.prefix")) (vs/getprop auth "prefix"))]
     {:where where
-     :declared declared
-     :name (if asked (named asked) declared)
+     :name (if (= "header" where) (lower name) name)
      :prefix (if (string? prefix) prefix "")}))
-${cookie ? `
-;; The cookie header with the named pair replaced, or with nil removed, every
-;; other cookie left untouched.
-(defn- auth-cookie! [^java.util.Map headers name value]
-  (let [existing (vs/getprop headers HEADER-COOKIE)
-        kept (if (string? existing) (cookie-keep existing #{name}) [])
-        kept (if (some? value) (conj kept (str name "=" value)) kept)]
-    (if (empty? kept)
-      (vs/delprop headers HEADER-COOKIE)
-      (.put headers HEADER-COOKIE (str/join "; " kept)))))
-` : ''}
-;; Sets the credential under a name, or with nil removes it from the query or
-;; the cookies.
+
+;; Sets the credential where its scheme places it.
 (defn- auth-place! [ctx where name value]
-  (let [spec (oget ctx :spec)]
+  (let [spec (oget ctx :spec)
+        ^java.util.Map headers (oget spec :headers)]
     (cond${query ? `
-      (= "query" where)
-      (let [^java.util.Map query (oget spec :query)]
-        (if (nil? value) (vs/delprop query name) (.put query name value)))
+      (= "query" where) (.put ^java.util.Map (oget spec :query) name value)
 ` : ''}${cookie ? `
       ;; A cookie has no header of its own: its pair sits in the cookie header.
-      (= "cookie" where) (auth-cookie! (oget spec :headers) name value)
+      (= "cookie" where)
+      (set-cookies! headers (conj (sent-cookies headers [name]) (str name "=" value)))
 ` : ''}
       :else
-      (let [^java.util.Map headers (oget spec :headers)]
-        (drop-headers! headers [name])
-        (.put headers name value)))))
+      (do (drop-headers! headers [name]) (.put headers name value)))))
 
 ;; What a scheme sends: its option. The secrets feature resolves at the
 ;; transport, after this step, and places what it holds there; read here, a
@@ -141,8 +125,8 @@ ${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded.
 
 ;; Whether the set's credential went onto this request, kept on the call's
 ;; context for the error a 401 or 403 becomes, with the feature it needed and
-;; lacked. A scheme this step did not place counts as sent where the caller's
-;; own header carries it, and with every one so carried there is no mark. None
+;; lacked. A scheme this step did not place counts as sent where what the
+;; caller set carries it, and with every one so carried there is no mark. None
 ;; where the secrets or station feature places the credential, later and
 ;; perhaps on another thread.
 (defn- credential-mark! [ctx authset lacking carried feature]
@@ -177,19 +161,8 @@ ${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded.
             schemes (set-schemes authset)
             lone (= 1 (count schemes))
             off (false? (option ctx (OPTION "auth.active")))
-            own (own-headers ctx)]
-        (register-headers! ctx)
-        ;; Every query parameter and cookie the API's first set and this set
-        ;; send under is this step's, and what it does not send there goes: a
-        ;; credential left under one would travel beside the set's.
-        (doseq [[each alone] [[(first-schemes ctx) false] [schemes lone]]
-                scheme each
-                :let [at (auth-placement ctx scheme alone)]
-                :when (not= "header" (:where at))
-                name [(:declared at) (:name at)]]
-          (auth-place! ctx (:where at) name nil))
-        (let [headers (oget spec :headers)
-              lack (fn [tally scheme feature]
+            own (own-names ctx)]
+        (let [lack (fn [tally scheme feature]
                      (-> tally (assoc :marked true) (update :lacking conj scheme) (update :feature #(or % feature))))
               ;; A client with auth switched off sends no credential, and is
               ;; marked before its set is read.
@@ -197,7 +170,7 @@ ${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded.
               (reduce
                (fn [tally scheme]
                  (let [signs (= "hmac" (vs/getprop scheme "kind"))
-                       ;; A call's own header under the scheme's name is its credential.
+                       ;; What a call passes itself under the scheme's name is its credential.
                        owned (carries? ctx scheme lone own)]
                    (cond
                      off (if owned tally (lack tally scheme nil))
@@ -222,9 +195,12 @@ ${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded.
                                        value)]
                            (-> tally (assoc :marked true) (update :sends conj [(:where at) (:name at) value]))))))))
                {:marked off :signed false :sends [] :lacking [] :feature nil} schemes)
-              _ (when (or signed (seq sends)) (drop-caller-headers! ctx headers own lacking))
-              ;; What the caller's own headers carry, read before the credentials go in.
-              carried (if (vs/ismap headers) (into #{} (map fold-name) (vs/keysof headers)) #{})]
+              _ (when (or signed (seq sends))
+                  (doseq [name (drop-caller! ctx (oget spec :headers) own lacking)]
+                    (vs/delprop (oget spec :query) name)))
+              ;; What the caller set carries, read before the credentials go in.
+              _ (register-caller! ctx own)
+              carried (sent-names ctx)]
           (doseq [[where name value] sends] (auth-place! ctx where name value))
           (when marked (credential-mark! ctx authset lacking carried feature))
           [spec nil])))))

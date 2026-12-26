@@ -95,10 +95,8 @@ import ${jp}.core.Spec;
 final class PrepareAuth {
 
   private PrepareAuth() {}
-${cookie ? `
-  static final String COOKIE_HEADER = "cookie";
-` : ''}
-  record Placement(String where, String declared, String name, String prefix) {}
+
+  record Placement(String where, String name, String prefix) {}
 
   record Send(Placement at, String value) {}
 
@@ -109,58 +107,38 @@ ${cookie ? `
     Object auth = scheme.get("auth");
     Map<String, Object> amap = auth instanceof Map ? (Map<String, Object>) auth : Map.of();
     String where = amap.get("in") instanceof String in && !in.isEmpty() ? in : "header";
-    String declared = fold(where, amap.get("name") instanceof String n ? n : "");
-    String name = declared;
+    String name = amap.get("name") instanceof String n ? n : "";
     Object prefix = amap.get("prefix");
     if (lone) {
       Object asked = Option.option(ctx, Option.OPTION.get("auth.name"));
       if (asked instanceof String a && !a.isEmpty()) {
-        name = fold(where, a);
+        name = a;
       }
       prefix = Option.option(ctx, Option.OPTION.get("auth.prefix"));
     }
-    return new Placement(where, declared, name, prefix instanceof String p ? p : "");
+    return new Placement(where, "header".equals(where) ? name.toLowerCase(Locale.ROOT) : name,
+        prefix instanceof String p ? p : "");
   }
 
-  private static String fold(String where, String name) {
-    return "header".equals(where) ? name.toLowerCase(Locale.ROOT) : name;
-  }
-
-  // Sets the credential under a name, or with none removes it.
-  static void place(Context ctx, String where, String name, Object value) {
+  // Sets the credential under a name.
+  static void place(Context ctx, String where, String name, String value) {
     Spec spec = ctx.spec;
 ${query ? `
     if ("query".equals(where)) {
-      if (null == value) {
-        spec.query.remove(name);
-      }
-      else {
-        spec.query.put(name, value);
-      }
+      spec.query.put(name, value);
       return;
     }
 ` : ''}${cookie ? `
     // A cookie has no header of its own: its pair sits in the cookie header.
     if ("cookie".equals(where)) {
-      Object existing = spec.headers.get(COOKIE_HEADER);
-      List<String> kept = existing instanceof String text && !text.isEmpty()
-          ? PrepareHeaders.cookieKeep(text, List.of(name)) : new ArrayList<>();
-      if (value instanceof String text) {
-        kept.add(name + "=" + text);
-      }
-      if (kept.isEmpty()) {
-        spec.headers.remove(COOKIE_HEADER);
-      }
-      else {
-        spec.headers.put(COOKIE_HEADER, String.join("; ", kept));
-      }
+      List<String> cookies = PrepareHeaders.sentCookies(spec.headers, List.of(name));
+      cookies.add(name + "=" + value);
+      PrepareHeaders.setCookies(spec.headers, cookies);
       return;
     }
 ` : ''}
     PrepareHeaders.dropHeaders(spec.headers, List.of(name));
-    if (null != value) {
-      spec.headers.put(name, value);
-    }
+    spec.headers.put(name, value);
   }
 
   // What a scheme sends from the options. The secrets feature resolves at the
@@ -191,16 +169,16 @@ ${query ? `
     return value instanceof String text ? text : "";
   }
 
-  // Whether a call's or a caller's headers hold the one a scheme sends its credential in.
+  // Whether one of these names is one the scheme sends under.
   private static boolean carries(Context ctx, Map<String, Object> scheme, boolean lone,
-      List<String> held) {
-    return !Collections.disjoint(PrepareHeaders.schemeHeaders(ctx, List.of(scheme), lone), held);
+      List<String> names) {
+    return !Collections.disjoint(PrepareHeaders.schemeNames(ctx, List.of(scheme), lone), names);
   }
 
   // Whether the set's credential went onto this request, kept on the call's
   // context for the error a 401 or 403 becomes, with the feature it needed and
-  // lacked. A scheme this step did not place counts as sent where the caller's
-  // own header carries it, and with every one so carried there is no mark. None
+  // lacked. A scheme this step did not place counts as sent where what the
+  // caller set carries it, and with every one so carried there is no mark. None
   // where the secrets or station feature places the credential, later and
   // perhaps on another thread.
   static void credentialMark(Context ctx, Map<String, Object> set,
@@ -268,23 +246,8 @@ ${query ? `
     List<Map<String, Object>> schemes = Option.setSchemes(set);
     boolean lone = 1 == schemes.size();
     boolean off = Boolean.FALSE.equals(Option.option(ctx, Option.OPTION.get("auth.active")));
-    List<String> own = PrepareHeaders.ownHeaders(ctx);
-    PrepareHeaders.registerHeaders(ctx);
-${query || cookie ? `
-    // Every query parameter and cookie the API's first set and this set send
-    // under is this step's, and what it does not send there goes: a credential
-    // left under one would travel beside the set's.
-    List<Map<String, Object>> first = PrepareHeaders.firstSchemes(ctx);
-    List<Map<String, Object>> each = new ArrayList<>(first);
-    each.addAll(schemes);
-    for (int i = 0; i < each.size(); i++) {
-      Placement at = placement(ctx, each.get(i), lone && first.size() <= i);
-      if (!"header".equals(at.where())) {
-        place(ctx, at.where(), at.declared(), null);
-        place(ctx, at.where(), at.name(), null);
-      }
-    }
-` : ''}
+    List<String> own = PrepareHeaders.ownNames(ctx);
+
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
     boolean marked = off;
@@ -293,7 +256,7 @@ ${query || cookie ? `
     List<Map<String, Object>> lacking = new ArrayList<>();
     String feature = null;
     for (Map<String, Object> scheme : schemes) {
-      // A call's own header under the scheme's name is its credential.
+      // What a call passes itself under the scheme's name is its credential.
       boolean owned = carries(ctx, scheme, lone, own);
       if (off) {
         if (!owned) {
@@ -337,13 +300,13 @@ ${query || cookie ? `
     }
 
     if (signed || !sends.isEmpty()) {
-      PrepareHeaders.dropCallerHeaders(ctx, spec.headers, own, lacking);
+      for (String name : PrepareHeaders.dropCaller(ctx, spec.headers, own, lacking)) {
+        spec.query.remove(name);
+      }
     }
-    // What the caller's own headers carry, read before the credentials go in.
-    List<String> carried = new ArrayList<>();
-    for (String name : spec.headers.keySet()) {
-      carried.add(String.valueOf(name).toLowerCase(Locale.ROOT));
-    }
+    // What the caller set carries, read before the credentials go in.
+    PrepareHeaders.registerCaller(ctx, own);
+    List<String> carried = PrepareHeaders.sentNames(ctx);
     for (Send send : sends) {
       place(ctx, send.at().where(), send.at().name(), send.value());
     }

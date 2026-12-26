@@ -194,6 +194,10 @@ pub fn make_options_util(ctx: *Context) E!Value {
     if (!testmode) {
         for (&schema.OPTION) |*entry| {
             if (!entry.required) continue;
+            // A feature's option is required only where that feature is active.
+            if (entry.feature) |name| {
+                if (!feature_active(opts, name)) continue;
+            }
             const unset = switch (option.walk(opts, entry.path)) {
                 .null => true,
                 .string => |s| 0 == s.len,
@@ -463,6 +467,11 @@ pub fn make_options_util(ctx: *Context) E!Value {
 /// after the construction check and the auth step.
 pub fn secrets_active(opts: Value) bool {
     return option.secrets_active(Context.new(.{ .options = opts }, null));
+}
+
+/// Whether the constructor turns a feature on, asked before there is a table.
+fn feature_active(opts: Value, name: []const u8) bool {
+    return is_true(option.feature_option(Context.new(.{ .options = opts }, null), name, "active"));
 }
 
 /// A value as a caller passes it at a path: `.a = .{ .b = value }`.

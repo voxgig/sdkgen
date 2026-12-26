@@ -48,6 +48,7 @@ public sealed class OptionEntry : OptionSlot
     public string? Retired { get; init; }
     public OptionEarlier? Earlier { get; init; }
     public object? Default { get; init; }
+    public object? Example { get; init; }
     public string? Feature { get; init; }
     public string? Key { get; init; }
     public string? Unused { get; init; }

@@ -47,22 +47,26 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
   | None, _ -> ("", Some (ctx_make_error ctx "url_no_spec" "Expected context spec property to be defined."))
   | _, None -> ("", Some (ctx_make_error ctx "url_no_result" "Expected context result property to be defined."))
   | Some spec, Some result ->
-    (* join merges the // a followed link may hold; with no origin before it, a leading // names a host. *)
+    (* join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host. *)
+    let (route, own, fragment) = part_url spec.sp_path in
+    let tail = ref (own ^ fragment) in
     let rec unlead count path =
       if 0 < count && path <> "" && path.[0] = '/'
       then unlead (count - 1) (String.sub path 1 (String.length path - 1)) else path in
     let url = ref (
       if spec.sp_followed then
-        spec.sp_base ^ "/" ^ unlead (if spec.sp_base = "" then String.length spec.sp_path else 1) spec.sp_path
+        spec.sp_base ^ "/" ^ unlead (if spec.sp_base = "" then String.length route else 1) route
       else
-        join ~sep:(Str "/") ~url:true (ja [Str spec.sp_base; Str spec.sp_prefix; Str spec.sp_path; Str spec.sp_suffix])) in
+        join ~sep:(Str "/") ~url:true (ja [Str spec.sp_base; Str spec.sp_prefix; Str route; Str spec.sp_suffix])) in
     (* A route ending in a slash keeps it, as defined or as passed to direct(), for
      * Django, and a host with no path takes /, or luasocket reads a query as the host.
      * A followed link keeps its own ending, whatever the route's. *)
     let ends_slash s = String.length s > 0 && '/' = s.[String.length s - 1] in
     let orig_slash = not spec.sp_followed &&
-      (match getp ctx.c_point "orig" with Str o -> ends_slash o | _ -> false) in
-    if (orig_slash || ends_slash spec.sp_path) && spec.sp_suffix = "" && not (ends_slash !url)
+      (match getp ctx.c_point "orig" with
+       | Str o -> let (o, _, _) = part_url o in ends_slash o
+       | _ -> false) in
+    if (orig_slash || ends_slash route) && spec.sp_suffix = "" && not (ends_slash !url)
     then url := !url ^ "/";
     let ulen = String.length !url in
     let rec scheme_end i =
@@ -77,6 +81,7 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
         if not (is_noval v) then begin
           let encoded = escurl_s (vstring v) in
           url := str_replace_all !url ("{" ^ key ^ "}") encoded;
+          tail := str_replace_all !tail ("{" ^ key ^ "}") encoded;
           setp resmatch key v
         end) (keysof spec.sp_params);
     (* A placeholder left in the route would send the request to the wrong
@@ -85,7 +90,7 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
     let rec root s = if ends_slash s then root (String.sub s 0 (String.length s - 1)) else s in
     let base = root spec.sp_base in
     let blen = String.length base in
-    let route =
+    let filled =
       if String.length !url >= blen && String.sub !url 0 blen = base
       then String.sub !url blen (String.length !url - blen) else !url in
     (* A whole . or .. is a dot segment, which moves the request to another route. *)
@@ -97,12 +102,16 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
       ("", Some (ctx_make_error ctx "url_param_invalid"
          ("URL path parameter " ^ key ^ " cannot be \"" ^ vstring (getp spec.sp_params key) ^ "\".")))
     | None ->
-    match placeholders route with
+    match placeholders (filled ^ !tail) with
     | _ :: _ as unfilled ->
       ("", Some (ctx_make_error ctx "url_param_missing"
          ("URL path has no value for " ^ String.concat ", " unfilled ^ ".")))
     | [] ->
-      let qsep = ref "?" in
+      let (_, own, fragment) = part_url !tail in
+      url := !url ^ own;
+      let qsep = ref (
+        if own = "" then "?"
+        else if List.mem own.[String.length own - 1] ['?'; '&'] then "" else "&") in
       List.iter (fun key ->
           let v = getp spec.sp_query key in
           if not (is_noval v) then begin
@@ -113,4 +122,4 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
             if not (List.mem key spec.sp_authquery) then setp resmatch key v
           end) (keysof spec.sp_query);
       result.rt_resmatch <- resmatch;
-      (!url, None)
+      (!url ^ fragment, None)

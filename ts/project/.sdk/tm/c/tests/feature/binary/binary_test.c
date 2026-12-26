@@ -13,10 +13,10 @@
 #endif
 
 #include "ctest.h"
+#include "ascii.h"
 #include "../../../utility/codec/index.h"
 #include "../../../feature/binary/BinaryFeature.h"
 
-#include <ctype.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,7 +106,6 @@ BinaryResumeToken* binary_handle_token(BinaryHandle* h, PNError** err) {
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
-#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -444,7 +443,7 @@ static const char* header_in(const char* head, const char* name, char* out, size
   size_t n = strlen(name);
   out[0] = '\0';
   for (const char* line = strstr(head, "\r\n"); NULL != line; line = strstr(line + 2, "\r\n")) {
-    if (0 == strncasecmp(line + 2, name, n) && ':' == line[2 + n]) {
+    if (0 == ascii_ncasecmp(line + 2, name, n) && ':' == line[2 + n]) {
       const char* v = line + 3 + n;
       while (' ' == *v) v++;
       size_t len = strcspn(v, "\r");
@@ -552,7 +551,7 @@ done:;
     adds(&heads, "content-disposition: attachment; filename*=UTF-8''");
     for (const unsigned char* p = (const unsigned char*)NAME; *p; p++) {
       char enc[4];
-      if (isalnum(*p) || NULL != strchr("-._~", *p)) add(&heads, p, 1);
+      if (ascii_alnum(*p) || NULL != strchr("-._~", *p)) add(&heads, p, 1);
       else {
         snprintf(enc, sizeof(enc), "%%%02X", *p);
         adds(&heads, enc);
@@ -5697,7 +5696,7 @@ static const char* def_header(voxgig_value* def, const char* name) {
   if (!voxgig_is_map(h)) return "";
   voxgig_map* m = voxgig_as_map(h);
   for (size_t i = 0; i < m->len; i++) {
-    if (0 == strcasecmp(m->entries[i].key, name) && voxgig_is_string(m->entries[i].value)) {
+    if (0 == ascii_casecmp(m->entries[i].key, name) && voxgig_is_string(m->entries[i].value)) {
       return voxgig_as_string(m->entries[i].value);
     }
   }
@@ -5764,7 +5763,7 @@ static voxgig_value* scripted_fetch(void* ud, voxgig_value* args) {
   drain_into(def, &body);
   Said said = { 200, NULL, NULL };
   voxgig_value* out = NULL;
-  if (NULL != method && 0 == strcasecmp(method, "POST")) {
+  if (NULL != method && 0 == ascii_casecmp(method, "POST")) {
     const char* sz = strstr(body.data, "\"size\"");
     s->size = NULL == sz ? 0 : strtoll(sz + 7, NULL, 10);
     s->complete = tus(s->ref) && 0 == s->size;
@@ -5776,7 +5775,7 @@ static voxgig_value* scripted_fetch(void* ud, voxgig_value* args) {
     snprintf(json, sizeof(json), "{\"id\":\"s1\",\"size\":%lld,\"offset\":0}", (long long)s->size);
     said = (Said){ 201, cmap(1, "location", v_str(location)), json };
     out = say(s, &said);
-  } else if (NULL == method || 0 == strcasecmp(method, "GET")) {
+  } else if (NULL == method || 0 == ascii_casecmp(method, "GET")) {
     s->reads++;
     if (NULL == s->read || !s->read(s, &said)) {
       said = (Said){ 200, ietf_done(s, s->complete, offset_header((int64_t)s->bytes.len)),

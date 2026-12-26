@@ -157,10 +157,10 @@ hatch never sets \`*err\` for a non-2xx response — branch on
 
 | Key | Value type | Description |
 | --- | --- | --- |
-| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`method\` | \`string\` | HTTP method (default: \`"GET"\`). |
 | \`params\` | \`map\` | Path parameter values. |
-| \`query\` | \`map\` | Query string parameters. |
+| \`query\` | \`map\` | Query string parameters, added after a query in the path. |
 | \`headers\` | \`map\` | Request headers (merged with defaults). |
 | \`body\` | \`any\` | Request body (maps are JSON-serialized). |
 

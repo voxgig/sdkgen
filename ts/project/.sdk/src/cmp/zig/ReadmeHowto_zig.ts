@@ -1,5 +1,5 @@
 
-import { cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -26,7 +26,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `h.vstr(init.environ_map.get("${env}") orelse "")`])
   const baseClient = `sdk.${model.const.Name}SDK.new(` +
-    zigOptions(optionPairs(model, [...credential, ['base', 'h.vstr("http://localhost:8080")']]), '') + ')'
+    zigOptions(clientPairs(model, target, LANG, [...credential, ['base', 'h.vstr("http://localhost:8080")']]), '') + ')'
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op). primaryOp is null only

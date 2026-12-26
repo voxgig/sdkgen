@@ -37,6 +37,7 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
@@ -324,7 +325,7 @@ public class BinaryTest {
 
   static String sha(String alg, byte[] body) throws Exception {
     return alg + "=:" + Base64.getEncoder().encodeToString(
-        MessageDigest.getInstance(alg.toUpperCase()).digest(body)) + ":";
+        MessageDigest.getInstance(alg.toUpperCase(Locale.ROOT)).digest(body)) + ":";
   }
 
   private static byte[] file(String url) {
@@ -393,7 +394,7 @@ public class BinaryTest {
             HttpRequest.newBuilder(URI.create(url)).GET().build(),
             HttpResponse.BodyHandlers.ofByteArray());
         Map<String, Object> headers = new LinkedHashMap<>();
-        res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(), v.get(0)));
+        res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), v.get(0)));
         byte[] all = res.body();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", res.statusCode());
@@ -424,14 +425,14 @@ public class BinaryTest {
         Map<String, Object> sent = mapOf(def, "headers");
         for (Map.Entry<String, Object> e : sent.entrySet()) {
           if (e.getValue() instanceof String && !List.of("content-length", "host", "connection")
-              .contains(e.getKey().toLowerCase())) {
+              .contains(e.getKey().toLowerCase(Locale.ROOT))) {
             req.setHeader(e.getKey(), (String) e.getValue());
           }
         }
         HttpResponse<byte[]> res = HttpClient.newHttpClient().send(req.build(),
             HttpResponse.BodyHandlers.ofByteArray());
         Map<String, Object> headers = new LinkedHashMap<>();
-        res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(), v.get(0)));
+        res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), v.get(0)));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", res.statusCode());
         out.put("statusText", "OK");
@@ -628,7 +629,7 @@ public class BinaryTest {
       }));
     }
 
-    boolean posix = !System.getProperty("os.name").toLowerCase().contains("win");
+    boolean posix = !System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
 
     if (has("fs")) {
       for (String[] unit : new String[][] {{"ASCII", "a"}, {"multi-byte", "\u20ac"}}) {
@@ -1027,7 +1028,7 @@ public class BinaryTest {
     STARTED.incrementAndGet();
     byte[] got = ex.getRequestBody().readAllBytes();
     Map<String, String> headers = new LinkedHashMap<>();
-    ex.getRequestHeaders().forEach((k, v) -> headers.put(k.toLowerCase(), v.get(0)));
+    ex.getRequestHeaders().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), v.get(0)));
     synchronized (ARRIVALS) {
       ARRIVALS.add(new Arrived(ex.getRequestMethod(), url, headers, got));
     }

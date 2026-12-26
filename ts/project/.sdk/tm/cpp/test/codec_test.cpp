@@ -36,7 +36,7 @@ std::string headerOf(const Value& headers, const std::string& name) {
   if (!headers.is_map()) return "";
   for (const auto& kv : *headers.as_map()) {
     std::string key = kv.first;
-    std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+    std::transform(key.begin(), key.end(), key.begin(), ascii::lower);
     if (key == name && kv.second.is_string()) return kv.second.as_string();
   }
   return "";
@@ -733,7 +733,7 @@ std::string unbase64(const std::string& in) {
 // set, which is all an API declaring no auth carries.
 bool carries(const Seen& s) {
   std::string basic = s.authorization.substr(0, 6);
-  std::transform(basic.begin(), basic.end(), basic.begin(), ::tolower);
+  std::transform(basic.begin(), basic.end(), basic.begin(), ascii::lower);
   return std::string::npos != vs::jsonify(s.headers, 0).find(ORIGIN_SECRET) ||
     std::string::npos != s.url.find(ORIGIN_SECRET) ||
     ("basic " == basic && std::string::npos != unbase64(s.authorization.substr(6)).find(ORIGIN_SECRET));

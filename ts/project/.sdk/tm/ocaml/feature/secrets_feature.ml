@@ -239,26 +239,16 @@ let moved (url : string) (at : string) (res : value) : string option =
  * holding the token in place of the one the API refused, or no pair. *)
 let requery (url : string) (name : string) (token : string option) : string =
   let key = escurl_s name in
-  let (base, pairs) = match String.index_opt url '?' with
-    | Some at -> (String.sub url 0 at,
-                  String.split_on_char '&' (String.sub url (at + 1) (String.length url - at - 1)))
-    | None -> (url, []) in
+  let (base, query, fragment) = part_url url in
+  let pairs = if String.length query < 2 then []
+    else String.split_on_char '&' (String.sub query 1 (String.length query - 1)) in
   let pair = Option.to_list (Option.map (fun t -> key ^ "=" ^ escurl_s t) token) in
   let (kept, seen) = List.fold_left (fun (kept, seen) p ->
       if key <> List.hd (String.split_on_char '=' p) then (kept @ [p], seen)
       else if seen then (kept, seen)
       else (kept @ pair, true)) ([], false) pairs in
   let kept = if seen then kept else kept @ pair in
-  if [] = kept then base else base ^ "?" ^ String.concat "&" kept
-
-(* The cookie header with the credential's cookie set or taken out, every
- * other cookie kept in order, as prepare_auth writes it. *)
-let recookie (headers : value) (name : string) (token : string option) : unit =
-  let existing = match getp headers "cookie" with Str s -> s | _ -> "" in
-  let kept = cookie_keep existing [name] in
-  let kept = match token with None -> kept | Some t -> kept @ [name ^ "=" ^ t] in
-  if [] = kept then ignore (delprop headers (Str "cookie"))
-  else setp headers "cookie" (Str (String.concat "; " kept))
+  base ^ (if [] = kept then "" else "?" ^ String.concat "&" kept) ^ fragment
 
 (* Build the feature. `plugins` are the plugin DEFINITIONS the model
  * selected for this feature, emitted by Config_ocaml from the catalogue's
@@ -336,6 +326,11 @@ let make ?(plugins : Defs.definition list = [])
     | Some { cl_rootctx = Some ctx; _ } -> (try (cu ctx).u_clean_add ctx v with _ -> ())
     | _ -> () in
 
+  let register_query (url : string) : unit =
+    match !client with
+    | Some { cl_rootctx = Some rctx; _ } -> Sdk_runtime.register_query rctx url Noval
+    | _ -> () in
+
   let live (id : string) : value =
     match !client with
     | Some { cl_rootctx = Some rctx; _ } -> Sdk_option.option rctx (Sdk_option.entry id)
@@ -378,55 +373,46 @@ let make ?(plugins : Defs.definition list = [])
   let count key = let b = bucket () in locked lock (fun () -> bump_num b key 1.) in
 
   (* Rewrite a scheme's credential on THIS request from the resolved
-   * credential, where prepare_auth places it and the way it builds it:
-   * `auth: null` (Noval or a stored Null - the documented way to send NO
-   * credential) means none, else the prefix + the token in a header, or the
-   * token as it is in the cookie or the query of the URL returned. The
-   * caller's auth.name and auth.prefix apply to a set of one scheme alone. *)
+   * credential, where prepare_auth places it and the way it builds it: the
+   * prefix + the token in a header, or the token as it is in the cookie or the
+   * query of the URL returned. The caller's auth.name and auth.prefix apply to
+   * a set of one scheme alone. *)
   let reauth (scheme : value) (url : string) (fetchdef : value) (token : string) : string =
     let auth = getp scheme "auth" in
-    let where = match getp auth "in" with Str ("query" | "cookie" as w) -> w | _ -> "header" in
     let declared_name = match getp auth "name" with Str s when s <> "" -> s | _ -> !credname in
     let name = match !lone, live "auth.name" with
       | true, Str s when s <> "" -> s
       | _ -> declared_name in
-    if "header" <> where then begin
-      let token = if authon () then Some token else None in
-      if "query" = where then requery url name token
-      else begin
-        (match getp fetchdef "headers" with
-         | Map _ as headers -> recookie headers name token
-         | _ -> ());
-        url
-      end
-    end
-    else begin
-      (match getp fetchdef "headers" with
-       (* As prepare_auth has it, auth switched off leaves the headers as they are. *)
-       | Map _ as headers when authon () ->
-         (* The header prepare_auth writes, lower-cased. *)
-         let name = String.lowercase_ascii name in
-         let value = if getp scheme "kind" = Str "basic" then pair scheme token else token in
-         let prefix = match (if !lone then live "auth.prefix" else getp auth "prefix") with
-           | Str s -> s
-           | _ -> "" in
-         Sdk_runtime.drop_headers headers [name];
-         setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
-       | _ -> ());
+    match getp auth "in", getp fetchdef "headers" with
+    | Str "query", _ -> requery url name (Some token)
+    | Str "cookie", (Map _ as headers) ->
+      let cookies = Sdk_runtime.sent_cookies headers [name] in
+      Sdk_runtime.set_cookies headers (cookies @ [name ^ "=" ^ token]);
       url
-    end in
+    | _, (Map _ as headers) ->
+      (* The header prepare_auth writes, lower-cased. *)
+      let name = String.lowercase_ascii name in
+      let value = if getp scheme "kind" = Str "basic" then pair scheme token else token in
+      let prefix = match (if !lone then live "auth.prefix" else getp auth "prefix") with
+        | Str s -> s
+        | _ -> "" in
+      Sdk_runtime.drop_headers headers [name];
+      setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value));
+      url
+    | _ -> url in
 
-  (* Whether a call's own headers hold the one a scheme's credential goes in. *)
+  (* Whether a call passes a scheme's credential itself. *)
   let owns (scheme : value) (own : string list) : bool =
     match !client, scheme with
     | Some { cl_rootctx = Some rctx; _ }, Map _ -> Sdk_runtime.carries rctx scheme !lone own
     | _ -> false in
 
   (* Each resolved credential of the set, where prepare_auth placed the
-   * options'. A MISS leaves what prepare_auth built. *)
+   * options', over what the caller set under a scheme's name and beside what
+   * the call passes. A MISS leaves what prepare_auth built. *)
   let place (own : string list) (url : string) (fetchdef : value) : string =
     match !client with
-    | Some { cl_rootctx = Some rctx; _ } ->
+    | Some { cl_rootctx = Some rctx; _ } when authon () ->
       let signing = Sdk_option.feature_option rctx "hmac" "active" = Bool true in
       let (tokens, lacking) = List.fold_left (fun (tokens, lacking) scheme ->
           let signs = getp scheme "kind" = Str "hmac" in
@@ -435,8 +421,9 @@ let make ?(plugins : Defs.definition list = [])
             | "" -> (tokens, lacking @ [scheme])
             | token -> (tokens @ [(scheme, token)], lacking))
           ([], []) (Sdk_option.schemes_of !set) in
-      if [] <> tokens && authon () then
-        Sdk_runtime.drop_caller_headers rctx (getp fetchdef "headers") own lacking;
+      let gone = if [] = tokens then []
+        else Sdk_runtime.drop_caller rctx (getp fetchdef "headers") own lacking in
+      let url = List.fold_left (fun url name -> requery url name None) url gone in
       List.fold_left (fun url (scheme, token) -> reauth scheme url fetchdef token) url tokens
     | _ -> url in
 
@@ -729,11 +716,11 @@ let make ?(plugins : Defs.definition list = [])
       count "refusals";
       (Noval, Some (ctx_make_error fctx "secrets_init" msg))
     | None ->
-      let own = Sdk_runtime.own_headers fctx in
+      let own = Sdk_runtime.own_names fctx in
       let owned = owns !target own in
       (* A call that passes the client's one credential itself needs nothing
        * resolved or bought for it. *)
-      if !lone && owned then inner fctx url fetchdef
+      if !lone && owned then (register_query url; inner fctx url fetchdef)
       else match resolve () with
         | Error msg ->
           count "refusals";
@@ -744,6 +731,7 @@ let make ?(plugins : Defs.definition list = [])
         | Ok () ->
           renew ();
           let url = place own url fetchdef in
+          register_query url;
           (match !exchange with
            (* A refusal of the call's own credential is not one of an expired token. *)
            | Some x when not owned -> withrefresh x fctx url fetchdef inner

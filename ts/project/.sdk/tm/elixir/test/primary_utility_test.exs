@@ -345,7 +345,10 @@ defmodule ProjectName.PrimaryUtilityTest do
       vin = argnode(args, 0)
       ctx = livectx(S.jm([]), base)
       S.setprop(ctx, "config", S.getprop(vin, "config"))
-      S.setprop(ctx, "options", S.getprop(vin, "options"))
+      # Test mode, so a case may leave out an option this SDK requires.
+      options = S.clone(S.getprop(vin, "options") || S.jm([]))
+      S.setpath(options, O.path_of("test.active"), true)
+      S.setprop(ctx, "options", options)
       unwrap(U.make_options(ctx))
     end)
 

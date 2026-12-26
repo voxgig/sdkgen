@@ -92,11 +92,11 @@ is for a client with auth switched off:` : `Where the client has auth
 switched off, the message ends by saying so:`}
 \`request: 401: Unauthorized: auth is switched off for this client\`.
 The ending states a fact about the client's options, not about what
-reached the server, so a credential added another way, such as another
-header, a cookie, a hook or the caller's own transport, does not change
+reached the server, so a credential added another way, such as under
+another name, by a hook or by the caller's own transport, does not change
 it. A request gets no ending where ${signed ? `the caller set the
-\`${auth.name}\` header in the \`headers\` option` : `it carries a header the caller set in
-the \`headers\` option under the scheme's own header name`}.${signs ? `
+\`${auth.name}\` header itself` : `it carries a credential the
+caller set under the scheme's own name`}.${signs ? `
 A signed request gets no ending.` : ''}${placed}${endings}
 
 `;
@@ -112,11 +112,9 @@ so:`}
 With auth switched off, it ends \`auth is switched off for this client\`
 instead. The ending states a fact about the client's options, not about
 what reached the server, so a credential added another way, such as
-another header, a cookie, a hook or the caller's own transport, does not
+under another name, by a hook or by the caller's own transport, does not
 change it. A request gets neither ending where the client put a credential
-on it, from its options or from a header the call passed, or where it
-carries a header the caller set in the \`headers\` option under the
-scheme's own header name.${signs ? `
+on it, or where it carries one the caller set under the scheme's own name.${signs ? `
 A signed request gets neither ending.` : ''}${placed}${endings}
 
 `;

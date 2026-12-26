@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -163,10 +163,10 @@ hatch: it does **not** throw. It returns a result array
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`$fetchargs["path"]\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`$fetchargs["path"]\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`$fetchargs["method"]\` | \`string\` | HTTP method (default: \`"GET"\`). |
 | \`$fetchargs["params"]\` | \`array\` | Path parameter values for \`{param}\` substitution. |
-| \`$fetchargs["query"]\` | \`array\` | Query string parameters. |
+| \`$fetchargs["query"]\` | \`array\` | Query string parameters, added after a query in the path. |
 | \`$fetchargs["headers"]\` | \`array\` | Request headers (merged with defaults). |
 | \`$fetchargs["body"]\` | \`mixed\` | Request body (arrays are JSON-serialized). |
 | \`$fetchargs["ctrl"]\` | \`array\` | Control options. |
@@ -301,12 +301,12 @@ $result = $client->${phpEntityAccessor(ent.Name)}()->create([
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `  ${litString(LANG, it.name)} => ${phpLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '  // ')
 
             Content(`\`\`\`php
 $result = $client->${phpEntityAccessor(ent.Name)}()->${opname}([
-${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-]);
+${updateLines}]);
 \`\`\`
 
 `)

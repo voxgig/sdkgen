@@ -13,6 +13,7 @@ local cleanmod = require("utility.clean")
 local media = require("utility.media")
 local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -161,7 +162,7 @@ end
 local function body_bytes(ctx, fetchdef)
   local ctype = media.header_value(fetchdef.headers, "content-type")
   if vs.getpath(ctx, "point.body.kind") == "multipart" or
-    string.find(string.lower(ctype), "^multipart/") ~= nil then
+    string.find(ascii.lower(ctype), "^multipart/") ~= nil then
     return nil, "multipart"
   end
   local body = fetchdef.body
@@ -174,7 +175,7 @@ local function body_bytes(ctx, fetchdef)
   if type(body) == "table" then
     return json.encode(body)
   end
-  return tostring(body)
+  return ascii.text(body)
 end
 
 
@@ -228,7 +229,7 @@ function HmacFeature:init(ctx, options)
   end
 
   -- The signature's header is masked by its name, as a credential header is.
-  local header = string.lower(tostring(self._format.header or ""))
+  local header = ascii.lower(tostring(self._format.header or ""))
   local cfg = ctx.cleancfg
   if type(cfg) == "table" and type(cfg.keys) == "table" and
     not cleanmod.clean_key(ctx, header) then
@@ -294,7 +295,7 @@ function HmacFeature:_sign(ctx, url, fetchdef)
   local host, path, query = split_url(url)
   local nonce = format.nonce or {}
   local values = {
-    method = string.upper(tostring(fetchdef.method or "GET")),
+    method = ascii.upper(tostring(fetchdef.method or "GET")),
     path = path .. ((format.path == "path+query" and query ~= "") and ("?" .. query) or ""),
     query = query,
     host = host,

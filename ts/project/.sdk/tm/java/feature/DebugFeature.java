@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -251,7 +252,7 @@ public class DebugFeature extends BaseFeature {
     for (Map.Entry<String, Object> h : headers.entrySet()) {
       boolean masked = false;
       for (String p : patterns) {
-        if (h.getKey().toLowerCase().equals(p.toLowerCase())) {
+        if (h.getKey().toLowerCase(Locale.ROOT).equals(p.toLowerCase(Locale.ROOT))) {
           masked = true;
           break;
         }

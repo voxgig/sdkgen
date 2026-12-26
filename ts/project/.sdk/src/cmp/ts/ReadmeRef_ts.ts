@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityActions, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityActions, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -164,10 +164,10 @@ Make a direct HTTP request to any API endpoint.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs.path\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs.path\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs.method\` | \`string\` | HTTP method (default: \`GET\`). |
 | \`fetchargs.params\` | \`object\` | Path parameter values for \`{param}\` substitution. |
-| \`fetchargs.query\` | \`object\` | Query string parameters. |
+| \`fetchargs.query\` | \`object\` | Query string parameters, added after a query in the path. |
 | \`fetchargs.headers\` | \`object\` | Request headers (merged with defaults). |
 | \`fetchargs.body\` | \`any\` | Request body (objects are JSON-serialized). |
 | \`fetchargs.ctrl\` | \`object\` | Control options (e.g. \`{ explain: true }\`). |
@@ -354,12 +354,12 @@ const result = await client.${ent.Name}().create({
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `  ${jsKey(it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '  // ')
 
             Content(`\`\`\`ts
 const result = await client.${ent.Name}().${opname}({
-${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-})
+${updateLines}})
 \`\`\`
 
 `)

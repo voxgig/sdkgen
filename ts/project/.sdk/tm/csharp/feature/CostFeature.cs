@@ -179,8 +179,8 @@ public class CostFeature : BaseFeature
         }
 
         var err = ctx.MakeError("cost_budget",
-            "Cost budget of " + limit + " " + Currency + " is spent (" +
-            spent + " " + Currency + " used)");
+            "Cost budget of " + StructUtils.Stringify(limit) + " " + Currency + " is spent (" +
+            StructUtils.Stringify(spent) + " " + Currency + " used)");
 
         // Short-circuit endpoint resolution; MakePoint surfaces this error
         // before any network activity.

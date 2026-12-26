@@ -3,6 +3,8 @@ import {
   codecsUsed,
 } from '@voxgig/sdkgen'
 
+import { ownNames } from './utility_cpp'
+
 
 // GENERATED, NOT COPIED: the codec headers are trimmed to what the model's
 // points use, so the header naming them is written per model. The macros
@@ -16,11 +18,12 @@ const CodecIndex = cmp(function CodecIndex(props: any) {
     .filter((name) => (used as any)[name])
     .map((name) => `#include "${name}.hpp"`)
 
-  const flag = (name: string, on: boolean) => `#define CODEC_HAS_${name} ${on ? 1 : 0}`
+  const flag = (name: string, on: boolean) =>
+    `#undef CODEC_HAS_${name}\n#define CODEC_HAS_${name} ${on ? 1 : 0}`
 
   Folder({ name: 'utility/codec' }, () => {
     File({ name: 'index.hpp' }, () => {
-      Content(`// The body codecs this model's points use; generated per model.
+      Content({ replace: ownNames(model) }, `// The body codecs this model's points use; generated per model.
 
 #pragma once
 

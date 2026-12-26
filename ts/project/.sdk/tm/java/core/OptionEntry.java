@@ -10,8 +10,8 @@ import java.util.Map;
  */
 // `default` is a Java keyword, so the default is dflt.
 public record OptionEntry(int slot, String path, String home, List<String> was, boolean active,
-    boolean required, boolean secret, String retired, String unused, Object dflt, Earlier earlier,
-    String feature, String key) {
+    boolean required, boolean secret, String retired, String unused, Object dflt, Object example,
+    Earlier earlier, String feature, String key) {
 
   /** A form the option took before: a value of kind from at at is refused with code. */
   public record Earlier(String at, String from, String code, String text) {}
@@ -34,7 +34,7 @@ public record OptionEntry(int slot, String path, String home, List<String> was, 
         text(m.get("path")), text(m.get("home")), List.copyOf(was),
         Boolean.TRUE.equals(m.get("active")), Boolean.TRUE.equals(m.get("required")),
         Boolean.TRUE.equals(m.get("secret")), text(m.get("retired")), text(m.get("unused")),
-        m.get("default"),
+        m.get("default"), m.get("example"),
         earlier(Helpers.toMapAny(m.get("earlier"))), text(m.get("feature")), text(m.get("key")));
   }
 

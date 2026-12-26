@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, pickExampleEntity, exampleVarName, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, exampleVarName, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -25,7 +25,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
     .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `os.environ.get("${env}")`])
-  const fetchClient = `${model.const.Name}SDK(${pyObject(optionPairs(model, [...credential,
+  const fetchClient = `${model.const.Name}SDK(${pyObject(clientPairs(model, target, LANG, [...credential,
     ['base', '"http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '')})`
 
   const entity = getModelPath(model, `main.${KIT}.entity`)

@@ -9,6 +9,8 @@ import {
   KIT,
 } from '@voxgig/apidef'
 
+import { luaPackage } from './utility_lua'
+
 
 // The canary sweep, the lua port of TestClean_ts.ts: see that component.
 const TestClean = cmp(function TestClean(props: any) {
@@ -51,10 +53,11 @@ function render(model: any, auth: {
 -- With clean off the canary MUST show.
 
 local json = require("dkjson")
-local vs = require("utility.struct.struct")
+local vs = require("${luaPackage(model)}.utility.struct.struct")
 local sdk = require("${model.name}_sdk")
 local runner = require("test.runner")
-local BaseFeature = require("feature.base_feature")
+local BaseFeature = require("${luaPackage(model)}.feature.base_feature")
+local ascii = require("${luaPackage(model)}.utility.ascii")
 
 
 -- Generated: the credential's wire placement is fixed when the SDK is built.
@@ -134,13 +137,13 @@ local RECORDS = {}
 do
   local filling = runner.credential(CANARY.credential, CANARY.secret)
   local ids = {}
-  for id, entry in pairs(require("schema").OPTION) do
+  for id, entry in pairs(require("${luaPackage(model)}.schema").OPTION) do
     if type(entry) == "table" and entry.active == true and entry.secret == true
       and runner.walk(filling, runner.setting_path(id)) == nil then
       ids[#ids + 1] = id
     end
   end
-  table.sort(ids)
+  table.sort(ids, ascii.less)
   for i, id in ipairs(ids) do
     RECORDS[i] = { id, "CANARY-RECORD" .. (i - 1) .. "-" .. (string.gsub(id, "[^%w]", "")) .. "-q7w3e1" }
     FORMS[#FORMS + 1] = RECORDS[i][2]
@@ -165,7 +168,7 @@ local CARRIERS = {
 -- Header tables keep the caller's spelling; the assertion should not care.
 local function header(map, name)
   for k, v in pairs(map or {}) do
-    if type(k) == "string" and string.lower(k) == string.lower(name) then
+    if type(k) == "string" and ascii.lower(k) == ascii.lower(name) then
       return v
     end
   end
@@ -204,7 +207,7 @@ local function content_leaks(text, marker)
   if string.find(values, table.concat(bytes, ","), 1, true) ~= nil then
     found[#found + 1] = "byte values"
   end
-  if string.find(string.lower(flat), hex, 1, true) ~= nil then
+  if string.find(ascii.lower(flat), hex, 1, true) ~= nil then
     found[#found + 1] = "hex"
   end
   if string.find(flat, base64(marker), 1, true) ~= nil then
@@ -429,7 +432,7 @@ function StepFailFeature:PreResult(ctx) ctx.result = nil end
 local function response(status, data, headers)
   local h = { ["content-type"] = "application/json" }
   for k, v in pairs(headers or {}) do
-    h[string.lower(k)] = v
+    h[ascii.lower(k)] = v
   end
   return {
     status = status,
@@ -466,8 +469,9 @@ local SCENARIOS = {
   { name = "server", respond = function()
     return response(500, { error = "boom" })
   end },
+  -- The URL of a client whose key goes in the query.
   { name = "transport", respond = function(url)
-    return nil, 'socket hang up (URL was: "' .. url .. '")'
+    return nil, 'socket hang up (URL was: "' .. url .. '?key=' .. CANARY.credential .. '")'
   end },
   { name = "notjson", respond = function()
     return {
@@ -599,6 +603,9 @@ local function diagnostics(sinks)
   if has_feature("clienttrack") then
     feature.clienttrack = { active = true }
   end
+  if has_feature("retry") then
+    feature.retry = { active = true, count = 1, delay = { min = 0 } }
+  end
   return feature
 end
 
@@ -639,7 +646,7 @@ local function usable_op()
   local plain = construct(spread(runner.credential(CANARY.credential), {
     utility = { fetcher = function() return response(200, { id = "i1" }) end },
   }))
-  local config = require("config_shared")()
+  local config = require("${luaPackage(model)}.config_shared")()
   local entities = type(config.entity) == "table" and config.entity or {}
 
   local accessors = {}
@@ -648,7 +655,7 @@ local function usable_op()
       accessors[#accessors + 1] = k
     end
   end
-  table.sort(accessors)
+  table.sort(accessors, ascii.less)
 
   local rank = { list = 0, load = 1 }
   for _, accessor in ipairs(accessors) do
@@ -713,7 +720,7 @@ end
 
 local function binary_op()
   local plain = construct(runner.credential(CANARY.credential))
-  local config = require("config_shared")()
+  local config = require("${luaPackage(model)}.config_shared")()
   local entities = type(config.entity) == "table" and config.entity or {}
 
   local accessors = {}
@@ -722,7 +729,7 @@ local function binary_op()
       accessors[#accessors + 1] = k
     end
   end
-  table.sort(accessors)
+  table.sort(accessors, ascii.less)
 
   for _, accessor in ipairs(accessors) do
     local ok, inst = pcall(plain[accessor], plain)
@@ -734,7 +741,7 @@ local function binary_op()
       for op in pairs(opdefs) do
         ops[#ops + 1] = op
       end
-      table.sort(ops)
+      table.sort(ops, ascii.less)
       for _, op in ipairs(ops) do
         local points = type(opdefs[op]) == "table" and opdefs[op].points or nil
         for _, point in ipairs(type(points) == "table" and points or {}) do
@@ -819,7 +826,7 @@ end
 -- read.
 local function binary_slots()
   local plain = construct(runner.credential(CANARY.credential))
-  local config = require("config_shared")()
+  local config = require("${luaPackage(model)}.config_shared")()
   local entities = type(config.entity) == "table" and config.entity or {}
 
   local accessors = {}
@@ -828,7 +835,7 @@ local function binary_slots()
       accessors[#accessors + 1] = k
     end
   end
-  table.sort(accessors)
+  table.sort(accessors, ascii.less)
 
   local function raw(side)
     return type(side) == "table" and side.kind == "raw" and side.binary == true
@@ -938,7 +945,7 @@ local function with_transport(far, slot, hops, fn)
 
   http.request = function(reqt)
     drain(reqt.source)
-    local a = answer(reqt.url, string.upper(reqt.method or "GET"))
+    local a = answer(reqt.url, ascii.upper(reqt.method or "GET"))
     if a.fail ~= nil then
       return nil, a.fail
     end
@@ -967,7 +974,7 @@ local function with_transport(far, slot, hops, fn)
       },
     }
     function conn:sendrequestline(m, uri)
-      method = string.upper(m)
+      method = ascii.upper(m)
       url = "https://" .. host .. ((port == 443 or port == nil) and "" or ":" .. port) .. uri
     end
     function conn:sendheaders() end
@@ -1090,6 +1097,7 @@ describe("clean", function()
           explains[key] = ctrl.explain
         end
         append(sinks, surfaces("sdk", client))
+        append(sinks, surfaces("retry", client._retry))
       end
     end
 
@@ -1226,6 +1234,13 @@ describe("clean", function()
     assert.are.equal("denied:" .. MASK, denied.code)
     assert.are.equal(MASK, header((barerr.spec or {}).headers, "x-custom-token"))
 
+    if has_feature("retry") then
+      local retried = make_sdk(SCENARIOS[4], {})
+      drive(retried, target, {}, {})
+      local kept = retried._retry.retries[1].error
+      assert.is_truthy(string.find(kept, "?key=" .. MASK, 1, true), "the retry record reads: " .. kept)
+    end
+
     local explained = explains["ok/explain"] or {}
     assert.is_not_nil(explained.result, "the explain record should carry the result")
     assert.are.equal(MASK, header(explained.result.headers, "x-session-token"))
@@ -1277,8 +1292,7 @@ describe("clean", function()
   it("a feature's name is read as a name", function()
     local client = construct(spread(runner.credential(CANARY.credential), {
       feature = {
-        secrets = { active = false, name = "ZZNAME-feat123",
-                    providers = { { name = "static", token = "ZZTOKEN-feat456" } } },
+        secrets = { active = false, providers = { { name = "ZZNAME-feat123", token = "ZZTOKEN-feat456" } } },
         rbac = { active = false, rules = { ["zztoken.load"] = "PLAINRULE-k7j5h3g1" } },
         test = { active = false, entity = { zztoken = { ZZTOKEN01 = { note = "PLAINRECORD-t5r3e1w9" } } } },
       },
@@ -1291,6 +1305,7 @@ describe("clean", function()
   end)
 
 
+  -- In test mode, where a required option is not asked for.
   it("the generated config's own clean block is honoured", function()
     local utility = construct({}):get_utility()
     local cfgclean = { keys = { "zzsens" }, values = { "CONFIG-SEEDED-1" } }
@@ -1298,7 +1313,7 @@ describe("clean", function()
     local ctx = {
       utility = utility,
       config = config,
-      options = runner.at_path({ clean = { values = { "CALLER-SEEDED-2" } } }),
+      options = runner.at_path({ clean = { values = { "CALLER-SEEDED-2" } }, test = { active = true } }),
     }
     ctx.options = utility.make_options(ctx)
     assert.are.equal("a " .. MASK .. " b " .. MASK,

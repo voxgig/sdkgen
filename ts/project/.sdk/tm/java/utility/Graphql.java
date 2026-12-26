@@ -3,6 +3,7 @@ package JAVAPACKAGE.utility;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import JAVAPACKAGE.core.Context;
@@ -46,7 +47,7 @@ final class Graphql {
       code = Struct.getprop(ext, "type", null);
     }
 
-    String raw = (code instanceof String) ? ((String) code).toUpperCase() : "";
+    String raw = (code instanceof String) ? ((String) code).toUpperCase(Locale.ROOT) : "";
 
     if (raw.contains("AUTH") || raw.contains("FORBIDDEN")
         || raw.contains("UNAUTHENTICATED")) {

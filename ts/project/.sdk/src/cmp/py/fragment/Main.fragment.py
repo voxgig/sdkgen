@@ -149,6 +149,7 @@ class ProjectNameSDK:
             "opname": "prepare",
             "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
+        ctx.out["direct"] = {"query": vs.getprop(fetchargs, "query"), "path": vs.getprop(fetchargs, "path")}
 
         # #SecretsResolve
 
@@ -168,9 +169,7 @@ class ProjectNameSDK:
                 listed(option(ctx, OPTION["allow.method"])) + '"')
 
         params = direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
-        query = helpers.to_map(vs.getprop(fetchargs, "query"))
-        if query is None:
-            query = {}
+        query = dict(helpers.to_map(vs.getprop(fetchargs, "query")) or {})
 
         headers = utility.prepare_headers(ctx)
 
@@ -255,6 +254,7 @@ class ProjectNameSDK:
             "opname": "direct",
             "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
+        ctx.out["direct"] = {"query": vs.getprop(fetchargs, "query"), "path": vs.getprop(fetchargs, "path")}
 
         url = fetchdef.get("url", "")
         fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)

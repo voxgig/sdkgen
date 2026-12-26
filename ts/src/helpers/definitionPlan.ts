@@ -2,9 +2,11 @@
 
 import { KIT, nom } from '@voxgig/apidef'
 
+import { declaresNoBody } from './media'
 import { CANON_OP_ORDER, answersBytes, entityCollection, entitySlots } from './opShape'
 import type { BinarySlot } from './opShape'
 import { pointSegments } from './pointPath'
+import { pointSelect } from './sentArg'
 import { pointFacts } from './resolved'
 import { isAuthSuppressed, resolveAuthIn, resolveAuthName, resolveAuthScheme } from '../utility'
 
@@ -37,6 +39,7 @@ type DefinitionPoint = {
   ownQuery?: string
   responseMedia?: string[]
   rawBody?: { media: string[], text: boolean }
+  noBody?: true
   slot?: string
 }
 
@@ -68,6 +71,12 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
   const ownCookie = !isAuthSuppressed(model) && 'cookie' === resolveAuthIn(model) ?
     resolveAuthName(model) : null
 
+  const credentialArgs = (g: any): string[] => [
+    ...(g?.header || []).filter((arg: any) => ownHeader === String(arg.or || arg.n).toLowerCase()),
+    ...(g?.cookie || []).filter((arg: any) => ownCookie === String(arg.or || arg.n)),
+    ...(g?.query || []).filter((arg: any) => ownQuery === String(arg.or || arg.n)),
+  ].map((arg: any) => arg.n)
+
   const schemes = describedSchemes(model)
 
   // A model from before apidef recorded media types sends neither header.
@@ -90,9 +99,9 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
         if ('http' !== facts?.protocol) continue
 
         // Points the SDK cannot tell apart are selected by order, not input.
-        const select = point.q || {}
+        const select = pointSelect(point) || {}
         const same = points.filter((p: any) =>
-          JSON.stringify(p.q || {}) === JSON.stringify(select))
+          JSON.stringify(pointSelect(p) || {}) === JSON.stringify(select))
         if (1 !== same.length) continue
 
         const params: any[] = Array.isArray(facts.parameters) ? facts.parameters : []
@@ -103,11 +112,19 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
           return { name: arg.n, wire, value: scalar(def?.example ?? def?.schema?.example) ?? 'p' + (i + 1) }
         })
 
+        // A call's own value can go out in the credential's place, so an argument
+        // under its name is passed only where the call needs it to reach the route.
+        const needs = [...args.map((a: any) => a.name),
+          ...(1 < points.length ? select.exist || [] : [])]
+        const ownNames = credentialArgs(point.g)
+        const given = ownNames.some((name) => needs.includes(name))
+        const left = given ? [] : ownNames
+
         // A header argument is sent too, and must arrive as a header under
         // the definition's name, never in the query.
         const headers = (point.g?.header || [])
-          .filter((arg: any) => false !== arg.a &&
-            ![ownHeader, 'content-type'].includes(String(arg.or || arg.n).toLowerCase()))
+          .filter((arg: any) => false !== arg.a && !left.includes(arg.n) &&
+            'content-type' !== String(arg.or || arg.n).toLowerCase())
           .map((arg: any, i: number) => {
             const wire = String(arg.or || arg.n)
             const def = params.find((p: any) => 'header' === p?.in &&
@@ -116,10 +133,9 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
             return { name: arg.n, wire, value: shared?.value ?? scalar(arg.ex ?? def?.example ?? def?.schema?.example) ?? 'h' + (i + 1) }
           })
 
-        // A cookie argument is sent too, in the cookie header, never in the
-        // query; the credential cookie is left to the credential.
+        // A cookie argument is sent too, in the cookie header, never in the query.
         const cookies = (point.g?.cookie || [])
-          .filter((arg: any) => false !== arg.a && String(arg.or || arg.n) !== ownCookie)
+          .filter((arg: any) => false !== arg.a && !left.includes(arg.n))
           .map((arg: any, i: number) => {
             const wire = String(arg.or || arg.n)
             const def = params.find((p: any) => 'cookie' === p?.in && wire === p?.name)
@@ -129,8 +145,8 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
 
         const selected: Record<string, any> = {}
         for (const key of select.exist || []) {
-          if (args.some((a: any) => a.name === key) || headers.some((h: any) => h.name === key) ||
-            cookies.some((c: any) => c.name === key)) continue
+          if (left.includes(key) || args.some((a: any) => a.name === key) ||
+            headers.some((h: any) => h.name === key) || cookies.some((c: any) => c.name === key)) continue
           const def = params.find((p: any) => key === p?.name)
           selected[key] = scalar(def?.example ?? def?.schema?.example) ?? 'v1'
         }
@@ -139,9 +155,10 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
         // model's spelling fails even where no point selects on it. One that
         // another point selects on would move the SDK to that point.
         const elsewhere = new Set(points.filter((p: any) => p !== point)
-          .flatMap((p: any) => p.q?.exist || []))
+          .flatMap((p: any) => pointSelect(p)?.exist || []))
         for (const arg of point.g?.query || []) {
-          if (false === arg.a || undefined !== selected[arg.n] || elsewhere.has(arg.n)) continue
+          if (false === arg.a || left.includes(arg.n) || undefined !== selected[arg.n] ||
+            elsewhere.has(arg.n)) continue
           const shared = cookies.find((c: any) => c.name === arg.n) ?? headers.find((h: any) => h.name === arg.n)
           const def = params.find((p: any) => 'query' === p?.in && (arg.or || arg.n) === p?.name)
           selected[arg.n] = shared?.value ?? scalar(arg.ex ?? def?.example ?? def?.schema?.example) ?? 'v1'
@@ -183,11 +200,12 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
           cookies,
           ...(0 === responseMedia.length ? {} : { responseMedia }),
           ...(null == rawBody ? {} : { rawBody }),
+          ...(declaresNoBody(point) && !declaresBody(facts) ? { noBody: true as const } : {}),
           ...(null == slot ? {} : { slot }),
           query: params.filter((p: any) => 'query' === p?.in).map((p: any) => p.name),
           queryArgs,
           ...(0 === bodyArgs.length ? {} : { bodyArgs }),
-          auth: unchecked ? null : credentialSets(facts, schemes, own),
+          auth: unchecked || given ? null : credentialSets(facts, schemes, own),
           status: success?.status ?? 200,
           sample: null != slot || null == media ? null :
             boundedSample(fitting(sampleOf(media), media.schema)),
@@ -280,6 +298,12 @@ function successMedia(facts: any): string[] {
     }
   }
   return out
+}
+
+
+function declaresBody(facts: any): boolean {
+  return null != facts.requestBody ||
+    (facts.parameters || []).some((p: any) => ['body', 'formData'].includes(p?.in))
 }
 
 

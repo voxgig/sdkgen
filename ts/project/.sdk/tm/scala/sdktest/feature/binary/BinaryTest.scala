@@ -96,7 +96,7 @@ object SdkBinaryTestMain {
     far.createContext("/", (ex: HttpExchange) => {
       try {
         val headers = scala.collection.mutable.Map[String, String]()
-        ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
+        ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase(java.util.Locale.ROOT), String.join(", ", v)))
         val sent = ex.getRequestBody.readAllBytes()
         farArrivals.synchronized(farArrivals.add(Arrived(ex.getRequestMethod, ex.getRequestURI.toString, headers.toMap, sent)))
         val body = "FAR-BYTES".getBytes(StandardCharsets.UTF_8)
@@ -125,7 +125,7 @@ object SdkBinaryTestMain {
 
     private def serve(ex: HttpExchange): Unit = {
       val headers = scala.collection.mutable.Map[String, String]()
-      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
+      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase(java.util.Locale.ROOT), String.join(", ", v)))
       val sent = ex.getRequestBody.readAllBytes()
       val url = ex.getRequestURI.getPath
       arrivals.synchronized(arrivals.add(Arrived(ex.getRequestMethod, url, headers.toMap, sent)))
@@ -244,7 +244,7 @@ object SdkBinaryTestMain {
 
   private def sha(alg: String, body: Array[Byte]): String =
     alg + "=:" + Base64.getEncoder.encodeToString(
-      MessageDigest.getInstance(alg.toUpperCase).digest(body)) + ":"
+      MessageDigest.getInstance(alg.toUpperCase(java.util.Locale.ROOT)).digest(body)) + ":"
 
   private def unwrapped(err: Throwable): Throwable = err match {
     case e: InvocationTargetException if e.getCause != null => unwrapped(e.getCause)
@@ -408,12 +408,12 @@ object SdkBinaryTestMain {
     val req = HttpRequest.newBuilder(URI.create(url)).GET()
     Helpers.toMapAny(fetchdef.get("headers")) match {
       case null =>
-      case hm => hm.forEach((k, v) => if (!Seq("content-length", "host", "connection").contains(k.toLowerCase))
+      case hm => hm.forEach((k, v) => if (!Seq("content-length", "host", "connection").contains(k.toLowerCase(java.util.Locale.ROOT)))
         req.setHeader(k, String.valueOf(v)))
     }
     val res = HttpClient.newHttpClient().send(req.build(), HttpResponse.BodyHandlers.ofByteArray())
     val headers = new LinkedHashMap[String, Object]()
-    res.headers().map().forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
+    res.headers().map().forEach((k, v) => headers.put(k.toLowerCase(java.util.Locale.ROOT), String.join(", ", v)))
     val all = res.body()
     val json: Supplier[Object] = () => null
     om("status" -> I(res.statusCode()), "statusText" -> "", "headers" -> headers, "json" -> json,
@@ -2097,7 +2097,7 @@ object SdkBinaryTestMain {
         }
         val headers = head.toString.split("\r\n").toSeq.drop(1).flatMap { line =>
           val colon = line.indexOf(':')
-          if (0 < colon) Some(line.substring(0, colon).trim.toLowerCase -> line.substring(colon + 1).trim) else None
+          if (0 < colon) Some(line.substring(0, colon).trim.toLowerCase(java.util.Locale.ROOT) -> line.substring(colon + 1).trim) else None
         }.toMap
         val (v, w, nr, li, cut, plan) = synchronized {
           gets.add(headers)
@@ -2773,7 +2773,7 @@ object SdkBinaryTestMain {
       val dir = scratch()
       val s1 = scripted((s, n, d) => if (1 == n) cut(s, 7000)
         else if (Helpers.toMapAny(d.get("headers")) != null && Helpers.toMapAny(d.get("headers")).keySet().toArray
-          .exists(k => "range" == String.valueOf(k).toLowerCase)) rest(s, 7000)
+          .exists(k => "range" == String.valueOf(k).toLowerCase(java.util.Locale.ROOT))) rest(s, 7000)
         else answer(s, 200, typed("etag" -> "\"k1\""), FULL))
       val h = via(s1, om("attempts" -> I(1)))
       val err = refused(save(h, dir.resolve("a.bin"), om("keepPartial" -> B(true))))
@@ -3029,7 +3029,7 @@ object SdkBinaryTestMain {
       var h = sline(in)
       while (h != null && h.nonEmpty) {
         val colon = h.indexOf(':')
-        if (0 < colon) hb.put(h.substring(0, colon).trim.toLowerCase, h.substring(colon + 1).trim)
+        if (0 < colon) hb.put(h.substring(0, colon).trim.toLowerCase(java.util.Locale.ROOT), h.substring(colon + 1).trim)
         h = sline(in)
       }
       val headers = hb.toMap
@@ -3193,7 +3193,7 @@ object SdkBinaryTestMain {
     def record(): String = "{\"id\":\"s1\",\"size\":" + size + ",\"offset\":" + bytes.length + "}"
 
     val fetch: BiFunction[String, JMap[String, Object], Object] = (url, d) => synchronized {
-      val method = String.valueOf(d.getOrDefault("method", "GET")).toUpperCase
+      val method = String.valueOf(d.getOrDefault("method", "GET")).toUpperCase(java.util.Locale.ROOT)
       val body = drain(d.get("body"))
       val headers = d.get("headers")
       if ("POST" == method) {

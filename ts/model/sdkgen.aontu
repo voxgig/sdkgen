@@ -300,7 +300,9 @@ main: kit: feature: &: {
 
 # An option a caller sets, keyed by its id. `path` is where a caller sets it,
 # and is the id where empty. A record's own defaults are the weaker kind, so a
-# record below may give a default a project can still replace.
+# record below may give a default a project can still replace. `example` is what
+# the documents and the generated tests give an option a project requires where
+# neither its default nor the plainest value of its type serves; null for none.
 main: kit: option: &: {
   name: key()
   active: **true | boolean
@@ -467,12 +469,14 @@ main: kit: option: {
   'path.prefix': {
     was: *['prefix'] | [&: string]
     default: *'' | top
+    example: *'/' | top
     group: *'endpoint' | string
     desc: *'A path added before every request path.' | string
   }
   'path.suffix': {
     was: *['suffix'] | [&: string]
     default: *'' | top
+    example: *'/' | top
     group: *'endpoint' | string
     desc: *'A path added after every request path.' | string
   }
@@ -480,16 +484,17 @@ main: kit: option: {
   headers: {
     type: *{ '`$CHILD`': '`$STRING`' } | top
     group: *'request' | string
-    desc: *'Headers sent with every request, keyed by header name. Where the API takes its credential in a header, one of that name, whatever its case, goes out only while the client places no credential there.' | string
+    desc: *'Headers sent with every request, keyed by header name. Where the API takes its credential in a header, or in a cookie, one of that name goes out only while the client places no credential there.' | string
   }
   params: {
     type: *{ '`$CHILD`': ['`$NOF`', { min: 1 }, '`$STRING`', '`$NUMBER`'] } | top
     group: *'request' | string
-    desc: *'Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare.' | string
+    desc: *'Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare. Where the API takes its credential in a parameter, a default for it goes out only while the client places no credential there.' | string
   }
 
   'system.fetch': {
     type: *'`$ANY`' | top
+    example: *null | top
     group: *'transport' | string
     desc: *'A transport function the client sends every request through, in place of its own.' | string
   }
@@ -510,12 +515,14 @@ main: kit: option: {
   }
   'tls.fingerprint': {
     default: *'' | top
+    example: *'0000000000000000000000000000000000000000000000000000000000000000' | top
     group: *'transport' | string
     desc: *'The SHA-256 fingerprint of the one server certificate to trust.' | string
   }
   'limit.buffer': {
     was: *['maxBuffer'] | [&: string]
     type: *['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`'] | top
+    example: *16777216 | top
     group: *'transport' | string
     desc: *'The most bytes a response body read into memory may hold. Unset, the client allows 16 MiB.' | string
   }

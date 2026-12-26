@@ -866,8 +866,10 @@ final class PrimaryUtilityTest: XCTestCase {
   func testMakeOptionsBasic() {
     runsection("makeOptions") { args in
       let inMap = args.first?.asMap ?? VMap()
-      var nctx: [String: Any?] = [:]
-      if let o = inMap.entries["options"]?.asMap { nctx["options"] = o }
+      // Test mode, so a case may leave out an option this SDK requires.
+      let options = VMap(inMap.entries["options"]?.asMap?.entries ?? [:])
+      SdkRunner.place(options, SdkRunner.pathOf("test.active"), .bool(true))
+      var nctx: [String: Any?] = ["options": options]
       if let c = inMap.entries["config"]?.asMap { nctx["config"] = c }
       let ctx = self.utility.makeContext(nctx, nil)
       ctx.client = self.client

@@ -581,6 +581,83 @@ function guardModel(): any {
 }
 
 
+// A list whose arguments are no identifiers, a keyword beside the form a language
+// gives it, or meet in one identifier.
+function argumentModel(): any {
+  const model: any = makeModel()
+  const args = (names: string[], t: string, r?: string) => names.map((n) => ({ n, t, r: n === r }))
+  model.main[KIT].entity.box = {
+    active: true, name: 'box',
+    fields: { id: { n: 'id', t: '`$STRING`' } },
+    op: {
+      list: {
+        active: true,
+        points: [{
+          m: 'GET', o: '/boxes', g: {
+            query: args(['page[size]', 'pageSize', 'page_size', '$top', 'class', 'class_', '2fa'],
+              '`$INTEGER`', '$top'),
+            header: args(['X-Request-Id'], '`$STRING`', 'X-Request-Id'),
+          },
+        }],
+      },
+    },
+  }
+  return model
+}
+
+// What each emitter declares for them, in that order.
+const COMMENTED = 'Also holds these, whose names are not identifiers: '
+const ARGUMENTS: Record<string, string[]> = {
+  ts: ['  "page[size]"?: number\n', '  pageSize?: number\n', '  page_size?: number\n',
+    '  $top: number\n', '  class?: number\n', '  class_?: number\n', '  "2fa"?: number\n',
+    '  "X-Request-Id": string\n'],
+  js: [' "page[size]"?: number,', ' pageSize?: number,', ' page_size?: number,',
+    ' $top: number,', ' class?: number,', ' class_?: number,', ' "2fa"?: number,', ' "X-Request-Id": string,'],
+  py: ['    "$top": int,\n    "X-Request-Id": str,\n})', '    "page[size]": int,\n    "pageSize": int,\n' +
+    '    "page_size": int,\n    "class": int,\n    "class_": int,\n    "2fa": int,\n}, total=False)'],
+  php: [COMMENTED + '"page[size]", "$top" (required), "2fa", "X-Request-Id" (required).',
+    '  public ?int $pageSize = null;', '  public ?int $page_size = null;', '  public ?int $class = null;',
+    '  public ?int $class_ = null;'],
+  rb: [' :"page[size]",', ' :pageSize,', ' :page_size,', ' :"$top",', ' :class,', ' :class_,', ' :"2fa",',
+    ' :"X-Request-Id",'],
+  lua: ['---@field ["page[size]"]? number\n', '---@field pageSize? number\n', '---@field page_size? number\n',
+    '---@field ["$top"] number\n', '---@field class? number\n', '---@field class_? number\n',
+    '---@field ["2fa"]? number\n',
+    '---@field ["X-Request-Id"] string\n'],
+  go: ['\tPageSize *int `json:"page[size],omitempty"`', '\tPageSize2 *int `json:"pageSize,omitempty"`',
+    '\tPageSize3 *int `json:"page_size,omitempty"`', '\tTop int `json:"$top"`',
+    '\tClass *int `json:"class,omitempty"`', '\tClass2 *int `json:"class_,omitempty"`',
+    '\tF2fa *int `json:"2fa,omitempty"`',
+    '\tXRequestId string `json:"X-Request-Id,omitempty"`'],
+  java: [COMMENTED + '"page[size]", "2fa", "X-Request-Id" (required).',
+    '  // On the wire, class_2 is "class".\n', '(Long pageSize, Long page_size, Long $top, Long class_2, Long class_)'],
+  kotlin: [COMMENTED + '"page[size]", "$top" (required), "2fa", "X-Request-Id" (required).',
+    '(val pageSize: Long?, val page_size: Long?, val `class`: Long?, val class_: Long?)'],
+  scala: [COMMENTED + '"page[size]", "$top" (required), "2fa", "X-Request-Id" (required).',
+    '(pageSize: java.lang.Long, page_size: java.lang.Long, `class`: java.lang.Long, `class_`: java.lang.Long)'],
+  csharp: [COMMENTED + '"page[size]", "$top" (required), "2fa", "X-Request-Id" (required).',
+    ' public long? pageSize {', ' public long? page_size {', ' public long? @class {', ' public long? class_ {'],
+  swift: [' var pageSize2: Int?  // "page[size]"\n', ' var pageSize: Int?\n', ' var pageSize3: Int?  // "page_size"\n',
+    ' var top: Int  // "$top"\n', ' var class_2: Int?  // "class"\n', ' var class_: Int?\n',
+    ' var _2fa: Int?  // "2fa"\n',
+    ' var xRequestId: String  // "X-Request-Id"\n'],
+  rust: [' pub page_size2: Option<i64>,  // "page[size]"\n', ' pub page_size3: Option<i64>,  // "pageSize"\n',
+    ' pub page_size: Option<i64>,\n', ' pub top: i64,  // "$top"\n', ' pub class: Option<i64>,\n',
+    ' pub class_: Option<i64>,\n',
+    ' pub _2fa: Option<i64>,  // "2fa"\n', ' pub x_request_id: String,  // "X-Request-Id"\n'],
+  c: [' page_size2;  // optional; "page[size]"\n', ' page_size3;  // optional; "pageSize"\n',
+    ' page_size;  // optional\n', ' top;  // "$top"\n', ' class;  // optional\n', ' class_;  // optional\n',
+    ' _2fa;  // optional; "2fa"\n', 'char*x_request_id;  // "X-Request-Id"\n'],
+  cpp: [COMMENTED + '"page[size]", "$top" (required), "2fa", "X-Request-Id" (required).',
+    ' int64_t pageSize;  // optional\n', ' int64_t page_size;  // optional\n',
+    ' int64_t class_2;  // optional; "class"\n', ' int64_t class_;  // optional\n'],
+  elixir: ['* `"page[size]"` — integer() (optional)', '* `"pageSize"` — integer() (optional)',
+    '* `"page_size"` — integer() (optional)', '* `"$top"` — integer() (required)',
+    '* `"class"` — integer() (optional)', '* `"class_"` — integer() (optional)', '* `"2fa"` — integer() (optional)',
+    '* `"X-Request-Id"` — String.t() (required)'],
+}
+
+
 // The text from the first mention of a type to the first of `to`, or the end.
 function section(out: string, from: RegExp, to?: RegExp): string {
   const start = out.search(from)
@@ -656,6 +733,14 @@ describe('EntityTypes emitters — the same fixture through every emitter', () =
         const byid = matchSection(out, 'Tenant', 'Workspace', spell)
         ok(memberShape(byid, 'id', 'slug') !== memberShape(byid, 'slug', 'id'),
           `${lang}: TenantLoadMatch id is not required:\n${byid}`)
+      }
+    })
+
+    test(`${lang}: each argument keeps a member or a mention of its own under its declared name`, async () => {
+      const { files } = await render(lang, target, argumentModel())
+      const out = findFile(files, re)
+      for (const member of ARGUMENTS[lang]) {
+        strictEqual(out.split(member).length, 2, `${lang}: not once in the types: ${member}\n${out}`)
       }
     })
   }

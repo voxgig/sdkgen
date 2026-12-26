@@ -11,7 +11,7 @@ import java.util.function.BiFunction
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
-import SCALAPACKAGE.core.{BinarySource, Config, Context, Helpers, ProjectNameSDK, SdkEntity, SdkError}
+import SCALAPACKAGE.core.{BinarySource, Config, Context, Helpers, Operation, ProjectNameSDK, SdkEntity, SdkError}
 
 object SdkCodecTestMain {
 
@@ -37,7 +37,7 @@ object SdkCodecTestMain {
 
     server.createContext("/", (ex: HttpExchange) => {
       val headers = scala.collection.mutable.Map[String, String]()
-      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
+      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase(java.util.Locale.ROOT), String.join(", ", v)))
       val sent = ex.getRequestBody.readAllBytes()
       arrivals.synchronized {
         arrivals.add(Arrived(ex.getRequestMethod, ex.getRequestURI.toString, headers.toMap, sent))
@@ -654,7 +654,7 @@ object CodecJoins {
     server.setExecutor(workers)
     server.createContext("/", (ex: HttpExchange) => {
       val headers = scala.collection.mutable.Map[String, String]()
-      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
+      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase(java.util.Locale.ROOT), String.join(", ", v)))
       val body = ex.getRequestBody.readAllBytes()
       arrivals.synchronized(arrivals.add((ex.getRequestMethod, ex.getRequestURI.toString, headers.toMap, body)))
       val (code, hs, out) = route(ex.getRequestURI.getPath, 0)
@@ -1061,6 +1061,27 @@ object CodecJoins {
       add("F3 a number is not file content") {
         val errs = lifted(I(7))._2
         check(1 == errs.size && errs.head.contains("audio to be file content"), String.valueOf(errs))
+      },
+      add("F5 the callback hears of a wrong file, once and masked") {
+        for (mode <- Seq("throw", "report"); (title, count) <- Seq[(Object, Int)]("t" -> 1, I(5) -> 2)) {
+          val told = new ArrayList[JMap[String, Object]]()
+          val ctx = ctxOf(live(), "create", "reqdata" -> om("title" -> title, "password" -> "hunter22"))
+          ctx.op = new Operation(om("entity" -> "episode", "name" -> "create", "input" -> "data"))
+          ctx.sources = om("audio" -> I(7))
+          val f = new ValidateFeature()
+          f.init(ctx, om("active" -> java.lang.Boolean.TRUE, "mode" -> mode))
+          f.onInvalid = r => { told.add(r); () }
+          val field = classOf[ValidateFeature].getDeclaredField("spec")
+          field.setAccessible(true)
+          field.set(f, om("episode" -> om("op" -> om("create" -> spec))))
+          f.preSpec(ctx)
+          check(("report" == mode) == (ctx.out.get("spec") == null), mode + ": " + ctx.out.get("spec"))
+          check(1 == told.size, mode + ": told " + told.size)
+          val errs = told.get(0).get("errs").asInstanceOf[JList[Object]]
+          check(count == errs.size, mode + ": " + errs)
+          check(String.valueOf(errs.get(0)).contains("audio to be file content"), String.valueOf(errs))
+          same("password", "[redacted]", Helpers.toMapAny(told.get(0).get("data")).get("password"))
+        }
       },
       add("F6 a source in a field that is not binary never reaches validate") {
         val ctx = ctxOf(live(), "create", "reqdata" -> om("title" -> BinarySource.bytes("x")))

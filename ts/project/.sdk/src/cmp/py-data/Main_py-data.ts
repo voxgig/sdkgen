@@ -5,7 +5,7 @@ import {
   entityCollection, entityOps, entityIdField, matchArg, dataArg, idLiteral,
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
   packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
-  packageVersion, credentialIds, optionPath,
+  packageVersion, clientPairs, credentialIds, optionPath, requiredOptions,
   TargetLicense,
   LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
@@ -60,6 +60,12 @@ const Main = cmp(function Main(props: any) {
   const authPath = optionPath(model, 'auth.active')
   const authOff = null == authPath ? null : pyKeyword(authPath, 'False')
   const featureOption = optionPath(model, 'feature') ?? 'feature'
+  // The options the project requires of a live client, as arguments of data(),
+  // which switches paging on only for a caller who sets no option of it.
+  const on = paging ? ['paging'] : []
+  const paged = requiredOptions(model, sdk.name, on).some(([id]) => id.startsWith('feature.paging.'))
+  const asked = clientPairs(model, sdk.name, LANG, paged ? [['feature.paging.active', 'True']] : [], on)
+    .map(([key, value]) => key + '=' + pyValue(value))
 
   const ents = each(entityCollection(model))
     .filter((e: any) => e && null != e.name && false !== e.active)
@@ -99,14 +105,14 @@ const Main = cmp(function Main(props: any) {
   EntityFramesTest({ frameEnts, seriesEnts, lower, sdkModule, sdkClass, dataModule, keyed, secret, needsBase,
     paging })
   if (0 < files.slotted.length) {
-    FilesTest({ files, dataModule, keyed, secret })
+    FilesTest({ files, dataModule, keyed, secret, asked })
   }
   Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk,
-    write, paging, files, quick, authOff, featureOption, stationed })
+    write, paging, files, quick, authOff, featureOption, stationed, asked })
   AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, authOff, stationed })
+    paging, authOff, stationed, asked })
   Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, quick })
+    paging, quick, asked })
 })
 
 
@@ -505,6 +511,18 @@ function pyKeyword(path: string, value: string): string {
 }
 
 
+// Code, or a dict of the pairs nested under a key.
+function pyValue(value: any): string {
+  return Array.isArray(value) ? LANG.value!.map!(value.map(([key, val]) => [key, pyValue(val)])) : value
+}
+
+
+// A call of data(), each argument on a line of its own where there are several.
+function dataCall(args: string[], note = ''): string {
+  return 1 < args.length ? `data(${note}\n${args.map((arg) => `    ${arg},\n`).join('')})` : `data(${args.join('')})${note}`
+}
+
+
 function pyDict(pairs: [string, string][], close = ''): string {
   if (0 === pairs.length) return '{}'
   const member = close + '    '
@@ -796,14 +814,15 @@ class TestPagingOption:
 // Drives the first slot this package saves against a local server whose
 // file name tries to leave the directory.
 const FilesTest = cmp(function FilesTest(props: any) {
-  const { files, dataModule, keyed, secret } = props
+  const { files, dataModule, keyed, secret, asked } = props
   const item = files.slotted[0]
   const ent = item.ent
   const idField = entityIdField(ent)
   const slot = item.slots[0].name
   const method = saveMethod(ent)
   const media = slotMedia(ent, item.slots[0]).read ?? 'application/octet-stream'
-  const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base'].join(', ')
+  const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base',
+    ...asked].join(', ')
 
   File({ name: 'test/test_files.py' }, () => Content(`# Generated file-saving tests, against a local server: a slot is saved
 # whole, under a safe name, never over a file, and never into a cell.
@@ -907,7 +926,7 @@ def test_the_slots_are_described(base):
 
 const Readme = cmp(function Readme(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, files, quick, authOff, featureOption, stationed } = props
+    paging, files, quick, authOff, featureOption, stationed, asked } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -927,7 +946,7 @@ const Readme = cmp(function Readme(props: any) {
   const firstCol = first ? exampleGroupField(entFields(first)) : 'id'
   const said = quickSaid(quick, firstAcc)
 
-  const baseArg = needsBase ? `base_url="https://your-instance.example.com"` : ''
+  const live = dataCall([...(needsBase ? [`base_url="https://your-instance.example.com"`] : []), ...asked])
 
   const accessorTable = frameEnts.map((e: any) => {
     const fs = entFields(e)
@@ -977,7 +996,7 @@ secret \`${ENV}_BASE\`, then the environment variable of that name.
 your instance is required:
 
 \`\`\`python
-ad = data(base_url="https://your-instance.example.com")
+ad = ${live}
 \`\`\`
 `
   const found = 0 < keys.length ? ' Credentials are found automatically (see below).' :
@@ -1005,7 +1024,7 @@ ${install}
 
 from ${dataModule} import data
 
-ad = data(${baseArg})${firstAcc ? `
+ad = ${live}${firstAcc ? `
 df = ad.${firstAcc}()          # ${paging ? 'every page' : 'one page'}, flattened, typed -> DataFrame
 df.groupby("${firstCol}").size()` : ''}
 \`\`\`
@@ -1156,7 +1175,7 @@ ${rows.join('\n')}
 
 const AgentGuide = cmp(function AgentGuide(props: any) {
   const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write, paging,
-    authOff, stationed } = props
+    authOff, stationed, asked } = props
 
   const credentials = keyed ? `Credentials resolve from, in order: the \`token=\` argument, the Colab secret
 \`${ENV}_APIKEY\`, then the environment variable \`${ENV}_APIKEY\`.${secret ? `
@@ -1188,7 +1207,7 @@ ${pySdk(sdk, false)} instead.
 
 \`\`\`python
 from ${dataModule} import data
-ad = data(${needsBase ? 'base_url="https://<instance>.example.com"' : ''})
+ad = ${dataCall([...(needsBase ? ['base_url="https://<instance>.example.com"'] : []), ...asked])}
 \`\`\`
 
 ${[credentials, tenant].filter((text) => '' !== text).join('\n')}${'' === credentials + tenant ?
@@ -1244,7 +1263,7 @@ are overwritten. Change the model and regenerate.
 // the file is diffable and CI can execute it as a smoke test.
 const Quickstart = cmp(function Quickstart(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, quick } = props
+    paging, quick, asked } = props
 
   const pending = 'active' !== registryState(model, target.name)
   const distName = packageName(model, target.name)
@@ -1313,13 +1332,13 @@ const Quickstart = cmp(function Quickstart(props: any) {
     }
   }
 
+  const live = needsBase ? dataCall(['base_url="https://your-instance.example.com"', ...asked], '  # <- replace') :
+    dataCall(asked)
   cells.push(md([`## ${++step}. Connect`]))
   cells.push(code([
     `from ${dataModule} import data`,
     ``,
-    needsBase
-      ? `ad = data(base_url="https://your-instance.example.com")  # <- replace`
-      : `ad = data()`,
+    ...`ad = ${live}`.split('\n'),
     `ad`,
   ]))
 

@@ -78,6 +78,7 @@ BEGIN {
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/make_url.pm"));
 require(Cwd::abs_path("$__dir/../utility/option.pm"));
 require(Cwd::abs_path("$__dir/../utility/prepare_headers.pm"));
 
@@ -445,9 +446,12 @@ sub transport {
 
   # A call that passes the client's one credential itself needs nothing
   # resolved or bought for it.
-  my @own = ProjectNameUtilities::own_headers($ctx);
+  my @own = ProjectNameUtilities::own_names($ctx);
   my $owned = defined $self->{target} && $self->_owns(\@own, $self->{target});
-  return $inner->($ctx, $url, $fetchdef) if !defined $self->{initerr} && $self->{lone} && $owned;
+  if (!defined $self->{initerr} && $self->{lone} && $owned) {
+    ProjectNameUtilities::register_query($self->{ctx}, $url);
+    return $inner->($ctx, $url, $fetchdef);
+  }
 
   # FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
   # direct(), graphql() and the exchange retries all come through this
@@ -464,6 +468,7 @@ sub transport {
   $self->_renew();
 
   $url = $self->_place(\@own, $url, $fetchdef) if $self->_authon();
+  ProjectNameUtilities::register_query($self->{ctx}, $url);
 
   # A refusal of the call's own credential is not one of an expired token.
   return $inner->($ctx, $url, $fetchdef) if !defined $self->{exchange} || $owned;
@@ -472,18 +477,19 @@ sub transport {
 }
 
 
-# Whether a call's own headers hold the one a scheme's credential goes in.
+# Whether a call passes a scheme's credential itself.
 sub _owns {
   my ($self, $own, $scheme) = @_;
   my %own = map { ($_ => 1) } @$own;
   return scalar grep { $own{$_} }
-    ProjectNameUtilities::scheme_headers($self->{ctx}, [$scheme], $self->{lone});
+    ProjectNameUtilities::scheme_names($self->{ctx}, [$scheme], $self->{lone});
 }
 
 
 # Place each credential of the set the chain or the exchange holds, where
-# prepare_auth placed the scheme's option: prepare_auth runs before this
-# seam and reads the options, and what is held here never lands in them.
+# prepare_auth placed the scheme's option, over what the caller set under a
+# scheme's name and beside what the call passes: prepare_auth runs before
+# this seam and reads the options, and what is held here never lands in them.
 # A signing scheme's keys are the signer's to read.
 sub _place {
   my ($self, $own, $url, $fetchdef) = @_;
@@ -504,7 +510,10 @@ sub _place {
     }
   }
 
-  ProjectNameUtilities::drop_caller_headers($self->{ctx}, $fetchdef->{headers}, $own, \@lacking) if @held;
+  if (@held) {
+    $url = _requery($url, $_, undef)
+      for ProjectNameUtilities::drop_caller($self->{ctx}, $fetchdef->{headers}, $own, \@lacking);
+  }
   $url = $self->_reauth($url, $fetchdef, $_->[1], $_->[0]) for @held;
   return $url;
 }
@@ -736,12 +745,7 @@ sub _reauth {
   return $url unless Voxgig::Struct::ismap($headers);
 
   if ('cookie' eq $where) {
-    # As prepare_auth's set_cookie: another cookie the caller set survives.
-    my $existing = $headers->{cookie};
-    my @kept = defined $existing && !ref $existing
-      ? @{ ProjectNameUtilities::cookie_keep($existing, { $name => 1 }) } : ();
-    push @kept, "$name=$token";
-    $headers->{cookie} = join('; ', @kept);
+    ProjectNameUtilities::set_cookies($headers, ProjectNameUtilities::sent_cookies($headers, $name), "$name=$token");
     return $url;
   }
 
@@ -765,9 +769,9 @@ sub _reauth {
 sub _requery {
   my ($url, $name, $token) = @_;
   my $key = Voxgig::Struct::escurl("$name");
-  my ($base, $query) = split /\?/, "$url", 2;
+  my ($base, $query, $fragment) = ProjectNameUtilities::part_url("$url");
   my ($first, @kept);
-  for my $pair (defined $query ? split(/&/, $query) : ()) {
+  for my $pair (split /&/, substr($query, '' eq $query ? 0 : 1)) {
     my ($k) = split /=/, $pair, 2;
     if ($key eq ($k // '')) {
       $first //= scalar @kept;
@@ -778,7 +782,7 @@ sub _requery {
   }
   splice @kept, $first // scalar(@kept), 0, "$key=" . Voxgig::Struct::escurl("$token")
     if defined $token;
-  return @kept ? "$base?" . join('&', @kept) : $base;
+  return $base . (@kept ? '?' . join('&', @kept) : '') . $fragment;
 }
 
 

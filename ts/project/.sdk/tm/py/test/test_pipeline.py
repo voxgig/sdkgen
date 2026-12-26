@@ -26,9 +26,9 @@ from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.option import DERIVED, option
+from projectname_sdk.utility.option import DERIVED, feature_option, option
 
-from test.runner import at_home, at_path, credential
+from test.runner import at_home, at_path, credential, path_of, walk
 
 
 def _client():
@@ -548,6 +548,52 @@ class TestMakeRequest:
         assert out is preset
 
 
+class TestPrepareBody:
+
+    # What the generated config holds for an update whose definition declares no body.
+    POINT = {
+        "method": "PUT", "parts": ["thing", "{id}", "seen"], "params": ["id"],
+        "args": {
+            "params": [{"name": "id", "orig": "id", "kind": "param"}],
+            "header": [{"name": "trace", "orig": "X-Trace", "kind": "header"}],
+            "query": [{"name": "full", "orig": "full", "kind": "query"}],
+            "path": [{"name": "id"}],
+        },
+        "transform": {"req": "`reqdata`", "res": "`body`"},
+        "body": {"kind": "none"},
+    }
+
+    def _spec(self, data, call=None):
+        client = _client()
+        ctx = _ctx(client, opname="update", ctrl={"headers": call})
+        ctx.op = ProjectNameOperation({"name": "update", "entity": "x", "input": "data"})
+        ctx.point = self.POINT
+        ctx.reqdata = data
+        ctx.spec = _full_spec()
+        ctx.spec.headers = dict(call or {"content-type": "application/json"})
+        ctx.spec.params = client._utility.prepare_params(ctx)
+        ctx.spec.body = client._utility.prepare_body(ctx)
+        _, err = client._utility.make_fetch_def(ctx)
+        assert err is None
+        return ctx.spec
+
+    def test_an_operation_that_declares_no_body_sends_its_arguments_without_one(self):
+        spec = self._spec({"id": "t1", "trace": "a1", "full": True})
+        assert spec.body is None
+        assert spec.headers == {}
+        assert spec.params == {"id": "t1"}
+
+    def test_without_a_body_the_content_type_a_call_passes_itself_stays(self):
+        spec = self._spec({"id": "t1"}, {"Content-Type": "text/plain"})
+        assert spec.body is None
+        assert spec.headers == {"Content-Type": "text/plain"}
+
+    def test_a_name_beyond_the_arguments_is_sent_as_the_body(self):
+        spec = self._spec({"id": "t1", "trace": "a1", "note": "n"})
+        assert spec.body == {"note": "n"}
+        assert spec.headers == {"content-type": "application/json"}
+
+
 class TestMakeFetchDef:
 
     def test_guards_a_missing_spec(self):
@@ -572,6 +618,29 @@ class TestMakeFetchDef:
         assert "http://h" in fetchdef["url"]
         assert ctx.result is not None  # result was lazily created
 
+    def _sent(self, method, body=None, call=None):
+        """The headers a request goes out with: the call's own, or else the client's."""
+        client = _client()
+        ctx = _ctx(client, ctrl={"headers": call})
+        ctx.spec = _full_spec()
+        ctx.spec.method = method
+        ctx.spec.body = body
+        ctx.spec.headers = dict(call or {"content-type": "application/json"})
+        fetchdef, err = client._utility.make_fetch_def(ctx)
+        assert err is None
+        return fetchdef["headers"]
+
+    def test_a_delete_without_a_body_states_no_content_type(self):
+        assert self._sent("DELETE") == {}
+
+    def test_a_delete_without_a_body_keeps_the_content_type_its_call_passes(self):
+        own = {"Content-Type": "text/plain"}
+        assert self._sent("DELETE", call=own) == own
+
+    def test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(self):
+        assert self._sent("DELETE", {"x": 1}) == {"content-type": "application/json"}
+        assert self._sent("GET") == {"content-type": "application/json"}
+
 
 class TestMakeUrl:
 
@@ -587,6 +656,27 @@ class TestMakeUrl:
             ctx.result = ProjectNameResult({})
             ctx.spec = ProjectNameSpec({"base": base, "path": path, "followed": True})
             assert client._utility.make_url(ctx) == (url, None)
+
+    def test_the_parameters_follow_the_query_a_path_holds(self):
+        client = _client()
+
+        def asked(path, query=None):
+            ctx = _ctx(client)
+            ctx.result = ProjectNameResult({})
+            ctx.spec = ProjectNameSpec({"base": "http://h", "path": path, "params": {"id": "u1"},
+                                        "query": query or {}, "authquery": ["api_key"]})
+            url, err = client._utility.make_url(ctx)
+            assert "api_key" not in (ctx.result.resmatch or {})
+            return url if err is None else err.code
+
+        assert asked("/x?page=2") == "http://h/x?page=2"
+        assert asked("/x?page=2", {"size": 5}) == "http://h/x?page=2&size=5"
+        assert asked("/x?page=2", {"api_key": "KEY01"}) == "http://h/x?page=2&api_key=KEY01"
+        assert asked("/x?page=2#top", {"size": 5}) == "http://h/x?page=2&size=5#top"
+        assert asked("/x?", {"size": 5}) == "http://h/x?size=5"
+        assert asked("/x/?next=https://a/b") == "http://h/x/?next=https://a/b"
+        assert asked("/x/{id}?user={id}") == "http://h/x/u1?user=u1"
+        assert asked("/x?user={name}") == "url_param_missing"
 
 
 class TestMakeErrorAndDone:
@@ -842,11 +932,10 @@ class TestPrepareAuth:
         expected = None if cred is None else cred["pair"] + self._sent("K")
         assert self._placed(client, {**credential("K"), "auth": {"prefix": ""}}) == expected
 
-    # Where no credential is placed, a header under the scheme's name is the
-    # caller's and goes out; a query or cookie credential is dropped.
+    # Where no credential is placed, what holds the scheme's name is the caller's and goes out.
     def _left(self, client):
         cred = self._credential(client)
-        return "stale" if cred is not None and "headers" == cred["where"] and "" == cred["pair"] else None
+        return None if cred is None else cred["pair"] + "stale"
 
     def test_an_empty_credential_places_none(self):
         client = _client()
@@ -861,6 +950,35 @@ class TestPrepareAuth:
     def test_a_missing_credential_option_places_no_credential(self):
         client = _client()
         assert self._left(client) == self._placed(client, {"auth": {"prefix": "Bearer"}}, "stale")
+
+    # A header's name has no case, the header that holds the cookies included; a
+    # cookie's and a query parameter's name has one. A query argument gives way.
+    def test_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays(self):
+        client = _client()
+        cred = self._credential(client)
+        if cred is None:
+            return
+        kind = "cookie" if "" != cred["pair"] else "query" if "query" == cred["where"] else "header"
+        name = cred["pair"][:-1] if "cookie" == kind else cred["name"]
+        upper = name.lower() if name.upper() == name else name.upper()
+        seeded = {
+            "header": {"x-other": "1", upper: "stale"},
+            "cookie": {"Cookie": "other=1; " + upper + "=2; " + name + "=stale"},
+            "query": {"other": "1", upper: "2", name: "stale"},
+        }[kind]
+        wanted = {
+            "header": {"x-other": "1", name: self._sent("K")},
+            "cookie": {"cookie": "other=1; " + upper + "=2; " + name + "=K"},
+            "query": {"other": "1", upper: "2", name: "K"},
+        }[kind]
+        for given, want in (({}, wanted), ({"own": "stale"}, wanted if "query" == kind else seeded)):
+            ctx = self._auth_ctx(client, {**credential("K"), "auth": {"prefix": ""}}, self._bags())
+            ctx.point = {"args": {kind: [{"name": "own", "orig": name}]}}
+            ctx.reqmatch = given
+            bag = self._bag(ctx.spec, cred["where"])
+            bag.update(seeded)
+            client._utility.prepare_auth(ctx)
+            assert want == bag, given
 
     # HTTP Basic joins the user with a password, which may be empty (RFC
     # 7617): Lob documents its key as the user with a blank password.
@@ -905,18 +1023,24 @@ class TestFeatureOrder:
     # add-order) or a map (defaults test-first); make_options records the
     # resolved order in the option table.
 
-    # The config declares each feature named here: make_options refuses any other.
+    # The config declares each feature named here, and the server the options
+    # name: make_options refuses any other. The order is of the active ones, as
+    # the constructor reads it: an option filled in names its feature too.
     def _resolve(self, feature):
         client = _client()
+        options = at_path({"feature": feature})
         ctx = client._utility.make_context({
             "client": client,
             "utility": client._utility,
-            "options": {"feature": feature},
+            "options": options,
             "config": {"options": {},
+                       "servers": [{"name": walk(options, path_of("server.name")),
+                                    "url": "https://order.example.test"}],
                        "feature": {"cache": {}, "metrics": {}, "retry": {}, "test": {}}},
         }, None)
         client._utility.make_options(ctx)
-        return ",".join(option(ctx, DERIVED["featureorder"]))
+        return ",".join(name for name in option(ctx, DERIVED["featureorder"])
+                        if feature_option(ctx, name, "active") is True)
 
     def test_map_form_is_test_first(self):
         assert self._resolve(

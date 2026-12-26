@@ -20,6 +20,12 @@ class ProjectNameMakeOptions
         return ProjectNameOption::secretsActive((object)['options' => $options]);
     }
 
+    // Whether the constructor turns a feature on, asked before there is a table.
+    private static function feature_active(array $options, string $name): bool
+    {
+        return true === ProjectNameOption::featureOption((object)['options' => $options], $name, 'active');
+    }
+
     private static function to_array_deep(mixed $val): mixed
     {
         if ($val instanceof \Closure) {
@@ -62,8 +68,9 @@ class ProjectNameMakeOptions
     // list among them, replaces what is beneath it.
     private static function overlay(mixed $base, mixed $over): mixed
     {
-        // An empty array over a map is an empty map, which adds nothing.
-        if ([] === $over && self::is_map($base)) {
+        // An empty map adds nothing to a map, which has to stay one: an empty array
+        // reads as a list below.
+        if (self::is_map($base) && (is_array($over) || $over instanceof \stdClass) && [] === (array)$over) {
             return $base;
         }
         if (!self::is_map($base) || !self::is_map($over)) {
@@ -569,7 +576,9 @@ class ProjectNameMakeOptions
 
         foreach ($testmode ? [] : ProjectNameSchema::option() as $entry) {
             $val = self::walk($opts, $entry['path']);
-            if (true === $entry['required'] && (null === $val || '' === $val)) {
+            // A feature's option is required only where that feature is active.
+            if (true === $entry['required'] && (null === $val || '' === $val)
+                && (!isset($entry['feature']) || self::feature_active($opts, $entry['feature']))) {
                 throw ProjectNameClean::call($cleanctx, $ctx->make_error('option_required',
                     $sdkname . ': the ' . $entry['path'] . ' option is required'));
             }

@@ -205,13 +205,22 @@ func (f *ValidateFeature) check(
 	}
 
 	if 0 < len(errs) {
-		fsink(f.options["onInvalid"], map[string]any{
+		report := fclean(ctx, map[string]any{
 			"entity":    validateEntName(ctx),
 			"op":        validateOpName(ctx),
 			"direction": direction,
 			"errs":      errs,
 			"data":      data,
 		})
+		// A sink reads `errs` as a []string, which the copy holds as []any.
+		if masked, ok := report["errs"].([]any); ok {
+			texts := make([]string, 0, len(masked))
+			for _, e := range masked {
+				texts = append(texts, fmt.Sprint(e))
+			}
+			report["errs"] = texts
+		}
+		fsink(f.options["onInvalid"], report)
 	}
 
 	return errs

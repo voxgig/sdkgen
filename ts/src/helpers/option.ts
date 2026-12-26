@@ -5,7 +5,9 @@ import { each } from 'jostraca'
 import { KIT } from '@voxgig/apidef'
 
 import { SdkGenError } from '../utility'
-import { anyOf, byExampleSpec, oneUnionPaths, optionalSpec, sentinel } from './canonSpec'
+import {
+  anyOf, byExampleSpec, oneUnionPaths, optionalSpec, plainValue, sentinel,
+} from './canonSpec'
 import { schemaFile } from './shipped'
 import { validate } from '../vendor/StructUtility'
 
@@ -19,6 +21,9 @@ type OptionRecord = {
   was: string[]
   type?: any
   default?: any
+  // What a document's example and a generated test give the option where the
+  // model requires it and no client starts it; null for a value no JSON can write.
+  example?: any
   required: boolean
   secret: boolean
   group: string
@@ -72,6 +77,7 @@ type OptionEntry = {
   unused?: string
   earlier?: Earlier
   default?: any
+  example?: any
   feature?: string
   key?: string
 }
@@ -244,6 +250,9 @@ function declaredRecord(id: string, rec: any): OptionRecord {
   if (undefined !== rec.default) {
     out.default = clone(rec.default)
   }
+  if (undefined !== rec.example) {
+    out.example = clone(rec.example)
+  }
   const required = rec.when?.required?.desc
   if ('string' === typeof required && '' !== required) {
     out.when = { required: { desc: required } }
@@ -296,6 +305,9 @@ function overridden(base: OptionRecord, rec: any): OptionRecord {
   }
   if (undefined !== own.default) {
     out.default = own.default
+  }
+  if (undefined !== own.example) {
+    out.example = own.example
   }
   if (undefined !== own.when) {
     out.when = own.when
@@ -373,6 +385,9 @@ function featureRecords(feat: any): OptionRecord[] {
     else if ('active' === key) {
       rec.default = false
     }
+    if (undefined !== own.example) {
+      rec.example = clone(own.example)
+    }
     const retyped = retypedOf(own.retyped)
     if (undefined !== retyped) {
       rec.retyped = undefined === retyped.at ? retyped :
@@ -418,10 +433,16 @@ function legacyLeaves(spec: any, path: string[] = []): [string[], any][] {
 }
 
 
+// The keys down to a value of the model, as a project writes them.
+function modelText(keys: string[]): string {
+  return keys.map((key) => (WORD_RE.test(key) ? key : "'" + key + "'") + ': ').join('')
+}
+
+
 // `<id>` stands for an id the project chooses.
 function recordText(id: string | null, fields: Record<string, any>): string {
-  const key = null == id ? '<id>' : WORD_RE.test(id) ? id : "'" + id + "'"
-  return 'main: kit: option: ' + key + ': { ' + Object.entries(fields)
+  return modelText(['main', KIT, 'option']) + (null == id ? '<id>: ' : modelText([id])) +
+    '{ ' + Object.entries(fields)
     .map(([field, val]: [string, any]) => field + ': ' + JSON.stringify(val)).join(', ') + ' }'
 }
 
@@ -533,16 +554,17 @@ function adoptLegacy(records: OptionRecord[], kit: any): Adoption[] {
 
 
 // The struct port vendored at the targets' tag: a client's verdict, whatever
-// struct package the project installed.
-function structValidate(data: any, spec: any): string[] {
+// struct package the project installed, and the options it leaves the client.
+function structValidate(data: any, spec: any): { out: any, errs: string[] } {
   const errs: any[] = []
+  let out: any
   try {
-    validate(clone(data), clone(spec), { errs })
+    out = validate(clone(data), clone(spec), { errs })
   }
   catch (err: any) {
     errs.push(err?.message ?? String(err))
   }
-  return errs.map(String)
+  return { out, errs: errs.map(String) }
 }
 
 
@@ -552,14 +574,42 @@ function checkRecord(rec: OptionRecord): void {
     throw refusal('option `' + rec.name + '` has neither a type nor a default; give it one.')
   }
   checkedSpec('sdkgen options: option `' + rec.name + '`', recordSpec(rec), rec.path)
-  if (undefined === rec.type || undefined === rec.default) {
-    return
+  const checked = {
+    default: undefined === rec.type ? undefined : rec.default,
+    example: rec.example ?? undefined,
   }
-  const errs = structValidate({ value: rec.default }, { value: rec.type })
-  if (0 < errs.length) {
-    throw refusal('option `' + rec.name + '`: the default ' + JSON.stringify(rec.default) +
-      ' does not validate against the type: ' + errs.join(' '))
+  for (const [field, value] of Object.entries(checked)) {
+    if (undefined === value) {
+      continue
+    }
+    const { errs } = structValidate({ value }, { value: recordSpec(rec) })
+    if (0 < errs.length) {
+      throw refusal('option `' + rec.name + '`: the ' + field + ' ' + JSON.stringify(value) +
+        ' does not validate against the type: ' + errs.join(' '))
+    }
   }
+}
+
+
+// What an example gives an option a client starts without: what the record or
+// the API names for it, its default, or the plainest value its type takes.
+function exampleOf(rec: OptionRecord, named?: any): any {
+  if (null === rec.example) {
+    return undefined
+  }
+  const own = [rec.example, named, rec.default].find((val) => !unset(val))
+  if (undefined !== own) {
+    return clone(own)
+  }
+  const value = plainValue(recordSpec(rec), rec.path)
+  return unset(value) || 0 < structValidate({ value }, { value: recordSpec(rec) }).errs.length ?
+    undefined : value
+}
+
+
+// The values the required check takes for an option nobody set.
+function unset(val: any): boolean {
+  return [undefined, null, ''].includes(val)
 }
 
 
@@ -639,9 +689,11 @@ function resolveOptions(model: any): { records: OptionRecord[] } {
   const features = activeFeatures(kit)
 
   const derived = new Map<string, OptionRecord>()
+  const configured = new Map<string, any>()
   for (const [name, feat] of Object.entries(features)) {
     for (const rec of featureRecords({ ...feat, name: feat.name ?? name })) {
       derived.set(rec.name, rec)
+      configured.set(rec.name, rec.default)
     }
   }
 
@@ -673,8 +725,46 @@ function resolveOptions(model: any): { records: OptionRecord[] } {
 
   records.forEach((rec) => checkRecord(rec))
   checkOptionPaths(records, features)
+  configured.forEach((dflt, id) => startFromConfig(derived.get(id) as OptionRecord, dflt))
 
   return { records }
+}
+
+
+// A client starts a feature's option from the feature's own config, so there a
+// record's default only types the option. An option that is off, and that the
+// config gives no default, holds the record's.
+function startFromConfig(rec: OptionRecord, configured: any): void {
+  if (undefined === configured && !rec.active) {
+    return
+  }
+  const spec = recordSpec(rec)
+  if (undefined === configured) {
+    delete rec.default
+  }
+  else {
+    rec.default = configured
+  }
+  if (JSON.stringify(spec) !== JSON.stringify(recordSpec(rec))) {
+    rec.type = spec
+  }
+}
+
+
+// What a client given no option holds: the defaults its config places, then
+// each typed option's own, then what validation fills.
+function startingOptions(
+  records: OptionRecord[], options: any, feature: Record<string, any>, spec: any,
+): any {
+  const start = clone(options)
+  placeDefaults(records, start, clone(feature))
+  for (const rec of records) {
+    if (rec.active && null == rec.feature && undefined !== rec.type && undefined !== rec.default &&
+      undefined === memberAt(start, rec.path)) {
+      place(start, pathKeys(rec), clone(rec.default))
+    }
+  }
+  return structValidate(start, spec).out ?? start
 }
 
 
@@ -824,6 +914,14 @@ function optionalMaps(node: any, above: Set<any>): Record<string, any> {
 }
 
 
+// A required option left out is the required check's to refuse, which test mode
+// is exempt from, so validation takes its absence whatever its type.
+function refusesAbsence(rec: OptionRecord): boolean {
+  return rec.required && undefined === rec.default &&
+    0 < structValidate({}, { value: recordSpec(rec) }).errs.length
+}
+
+
 // The validation spec: each client option at its path, in name order, then
 // the feature map, open to a name the model does not declare. `root` holds
 // the directives of `main.kit.optspec` as a whole.
@@ -835,17 +933,17 @@ function assembleOptionSpec(
   const order = records.filter((rec) => carried(rec, target) &&
     'feature' !== rec.path && !isFeaturePath(rec.path))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
-  const moved: string[][] = []
+  const optional: string[][] = []
   for (const rec of order) {
     place(client, pathKeys(rec), clone(recordSpec(rec)))
-    if (null != rec.feature) {
-      moved.push(pathKeys(rec))
+    if (null != rec.feature || refusesAbsence(rec)) {
+      optional.push(pathKeys(rec))
     }
   }
   // A feature's option the model moves stays optional, as in `featureSpec`.
   // Wrapped once all are placed, deepest first, so an option placed beneath
   // one merges into its map rather than replacing the union.
-  for (const keys of moved.sort((a, b) => b.length - a.length)) {
+  for (const keys of optional.sort((a, b) => b.length - a.length)) {
     optionalAt(client, keys)
   }
 
@@ -923,20 +1021,40 @@ function tableEntries(
     else if (null == rec.feature && undefined !== rec.type && undefined !== rec.default) {
       entry.default = clone(rec.default)
     }
+    if (entry.required && undefined !== rec.example) {
+      entry.example = clone(rec.example)
+    }
     const earlier = rec.active ? earlierForm(rec, free, under) : undefined
     if (undefined !== earlier) {
       entry.earlier = earlier
     }
-    if (null != rec.feature) {
-      entry.feature = rec.feature
-      entry.key = rec.key
-    }
-    else if (null != rec.serves) {
-      entry.feature = rec.serves.feature
-      entry.key = rec.serves.key
+    const of = readBy(rec) ?? (shipped.has(rec.name) ? undefined : placedIn(rec, held))
+    if (undefined !== of) {
+      entry.feature = of.feature
+      entry.key = of.key
     }
     return entry
   })
+}
+
+
+// The feature that reads an option, and the key it reads it under.
+function readBy(rec: OptionRecord): { feature: string, key: string } | undefined {
+  return null != rec.feature ? { feature: rec.feature, key: rec.key as string } : rec.serves
+}
+
+
+// An option a project adds to a feature's entry is that feature's, whether the
+// SDK generates the feature or a caller supplies it.
+function placedIn(rec: OptionRecord, records: OptionRecord[]):
+  { feature: string, key: string } | undefined {
+  const [top, feature, ...rest] = pathKeys(rec)
+  if ('feature' !== top || 0 === rest.length) {
+    return undefined
+  }
+  const key = rest.join('.')
+  const taken = records.map(readBy).some((of) => feature === of?.feature && key === of.key)
+  return taken ? undefined : { feature, key }
 }
 
 
@@ -1053,7 +1171,7 @@ function shippedPath(id: string): string {
 // source reads, a map's member by its dotted key, and a key a client option
 // serves leaves the feature for it.
 function placeDefaults(
-  records: OptionRecord[], options: any, feature: Record<string, any>, target: string,
+  records: OptionRecord[], options: any, feature: Record<string, any>, target?: string,
 ): Map<string, any> {
   const byId = new Map(records.map((rec) => [rec.name, rec]))
   const at = new Map<string, string>()
@@ -1157,11 +1275,14 @@ export {
   activeFeatures,
   assembleOptionSpec,
   checkedSpec,
+  exampleOf,
   featureOptions,
   featureRecords,
   featureSpec,
   isOptionKey,
   legacyRoot,
+  memberAt,
+  modelText,
   optionRecords,
   pathKeys,
   placeClientOptspec,
@@ -1171,5 +1292,7 @@ export {
   schemeBound,
   schemeSlots,
   shippedPath,
+  startingOptions,
+  unset,
   tableEntries,
 }

@@ -156,10 +156,11 @@ static char* validate_join(voxgig_value* errs) {
 // One validate call. Errors are COLLECTED, never returned one at a time:
 // voxgig_validate stops at the first failure unless given an `errs` list, and
 // a caller fixing a payload wants every problem with it, not the first one.
-// Failures are APPENDED to `errs`, which the caller owns.
+// Failures are APPENDED to `errs`, which the caller owns; the callback gets
+// those from `from` on, where a check made before this one put its own.
 static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data,
                            voxgig_value* spec, const char* direction,
-                           voxgig_value* errs) {
+                           voxgig_value* errs, size_t from) {
   voxgig_injection* sub = voxgig_inj_new(NULL, NULL);
   sub->mode = 0;
   voxgig_release(sub->errs);
@@ -168,22 +169,20 @@ static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data
   voxgig_validate(data, spec, sub);
 
   voxgig_list* collected = voxgig_as_list(sub->errs);
-  size_t before = voxgig_list_len(voxgig_as_list(errs));
   for (size_t i = 0; i < collected->len; i++) {
     voxgig_list_push(voxgig_as_list(errs), voxgig_retain(collected->items[i]));
   }
-  size_t added = voxgig_list_len(voxgig_as_list(errs)) - before;
 
   voxgig_inj_free(sub);
 
-  if (0 == added || NULL == vf->on_invalid) return;
+  if (from == voxgig_list_len(voxgig_as_list(errs)) || NULL == vf->on_invalid) return;
 
   // A callback receiving every failure, whatever `mode` does with it, so a
   // client can log or count invalid payloads without changing what the SDK
   // returns.
   voxgig_value* reported = v_list();
   voxgig_list* all = voxgig_as_list(errs);
-  for (size_t i = before; i < all->len; i++) {
+  for (size_t i = from; i < all->len; i++) {
     voxgig_list_push(voxgig_as_list(reported), voxgig_retain(all->items[i]));
   }
 
@@ -193,7 +192,7 @@ static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data
       "direction", v_str(direction),
       "errs", reported,
       "data", voxgig_retain(data));
-  vf->on_invalid(report, vf->on_invalid_ud);
+  vf->on_invalid(clean_util(ctx, report), vf->on_invalid_ud);
 }
 
 // A lifted value as file content: a string's bytes, or a list of them,
@@ -284,7 +283,7 @@ static void validate_pre_spec(ValidateFeature* vf, Context* ctx) {
   voxgig_value* errs = v_list();
   voxgig_value* payload = validate_payload(ctx, opname);
   voxgig_value* checked = lifted_content(ctx, opspec, payload, errs);
-  validate_check(vf, ctx, payload, checked, "request", errs);
+  validate_check(vf, ctx, payload, checked, "request", errs, 0);
 
   if (0 == voxgig_list_len(voxgig_as_list(errs))) return;
   if (0 == strcmp(vf->mode, "report")) return;
@@ -338,10 +337,11 @@ static void validate_pre_done(ValidateFeature* vf, Context* ctx) {
       // A NON-OBJECT IS A FAILURE, not something to skip. A load that
       // answered 42 where the entity's spec wants a record must not pass this
       // feature silently - struct rejects it with the field it could not find.
-      validate_check(vf, ctx, record, dataspec, "response", errs);
+      validate_check(vf, ctx, record, dataspec, "response", errs,
+                     voxgig_list_len(voxgig_as_list(errs)));
     }
   } else {
-    validate_check(vf, ctx, resdata, dataspec, "response", errs);
+    validate_check(vf, ctx, resdata, dataspec, "response", errs, 0);
   }
 
   if (0 == voxgig_list_len(voxgig_as_list(errs))) return;

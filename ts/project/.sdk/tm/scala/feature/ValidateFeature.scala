@@ -1,7 +1,7 @@
 package SCALAPACKAGE.feature
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
-import SCALAPACKAGE.core.{BinarySourceBase, Context, Entity, Schema, SdkClient}
+import SCALAPACKAGE.core.{BinarySourceBase, Context, Entity, Helpers, Schema, SdkClient}
 import SCALAPACKAGE.utility.TransformRequest
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -80,7 +80,7 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
 
     val data = payload(ctx, opname)
     val (checked, contentErrs) = ValidateFeature.liftedContent(ctx, opspec, data)
-    val errs = contentErrs ++ check(ctx, data, checked, "request")
+    val errs = check(ctx, data, checked, "request", contentErrs)
     if (errs.isEmpty || "report" == this.mode) return
 
     ctx.out.put("spec", ctx.makeError("validate_failed",
@@ -210,7 +210,7 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
   // throws on the first failure unless given an `errs` list, and a caller
   // fixing a payload wants every problem with it, not the first one.
   private def check(ctx: Context, data: Object, spec: Object,
-                    direction: String): Seq[String] = {
+                    direction: String, prior: Seq[String] = Nil): Seq[String] = {
     val collected = new ArrayList[Object]()
     val opts = new LinkedHashMap[String, Object]()
     opts.put("errs", collected)
@@ -228,6 +228,7 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
     }
 
     val errs = new ArrayList[String]()
+    prior.foreach(e => errs.add(e))
     val it = collected.iterator()
     while (it.hasNext) errs.add(String.valueOf(it.next()))
 
@@ -241,7 +242,10 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
       report.put("direction", direction)
       report.put("errs", errs)
       report.put("data", data)
-      try { this.onInvalid(report) }
+      val cleaned =
+        if (ctx.utility == null || ctx.utility.clean == null) null
+        else Helpers.toMapAny(ctx.utility.clean(ctx, report))
+      try { this.onInvalid(if (cleaned == null) report else cleaned) }
       catch { case _: RuntimeException => /* a reporting callback must not fail the operation */ }
     }
 

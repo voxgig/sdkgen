@@ -96,6 +96,12 @@ const LANG: Language = {
     literal: JSON.stringify,
   },
 
+  value: {
+    nul: 'nil',
+    list: (items) => `[]any{${items.join(', ')}}`,
+    map: (pairs) => `map[string]any{${pairs.map(([k, v]) => `${JSON.stringify(k)}: ${v}`).join(', ')}}`,
+  },
+
   reserved: RESERVED,
   globals: ['fmt'],
 

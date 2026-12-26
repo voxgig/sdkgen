@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -175,10 +175,10 @@ This escape hatch returns a map even on a non-2xx response — branch on
 
 | Key | Value type | Description |
 | --- | --- | --- |
-| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`method\` | \`string\` | HTTP method (default: \`"GET"\`). |
 | \`params\` | \`map\` | Path parameter values. |
-| \`query\` | \`map\` | Query string parameters. |
+| \`query\` | \`map\` | Query string parameters, added after a query in the path. |
 | \`headers\` | \`map\` | Request headers (merged with defaults). |
 | \`body\` | \`any\` | Request body (maps are JSON-serialized). |
 
@@ -316,12 +316,12 @@ switch (client.${method}(h.vnull()).create(h.jo(&.{
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    .{ ${JSON.stringify(it.name)}, ${zigLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)} },\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)} },\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`zig
 switch (client.${method}(h.vnull()).${opname}(h.jo(&.{
-${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-}), h.vnull())) {
+${updateLines}}), h.vnull())) {
     .ok => |result| std.debug.print("{s}\\n", .{h.stringify(result.asEntity().data(null))}),
     .err => |e| std.debug.print("${opname} failed: {s}\\n", .{e.msg}),
 }

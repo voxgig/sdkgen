@@ -22,18 +22,20 @@ type OptionDoc = {
 }
 
 
-// The server variables of a templated URL, on the row a caller passes them in.
-function withServerVariables(model: any, rows: OptionDoc[]): void {
+// The server variables of a templated URL, on the row a caller passes them in,
+// and a mark on each row a live client is refused without.
+function withRequired(model: any, rows: OptionDoc[]): void {
   const svars = fact(model.main[KIT], 'server')
   const id = serverVariableOption(model)
-  const row = rows.find((o: OptionDoc) => id === o.id)
-  if (0 === svars.length || null == row) {
-    return
+  const row = 0 === svars.length ? undefined : rows.find((o: OptionDoc) => id === o.id)
+  if (null != row) {
+    const named = [...svars.filter((v: any) => v.required).map((v: any) => '`' + v.name + '`'),
+      ...svars.filter((v: any) => !v.required).map((v: any) => '`' + v.name + '` (default `' + v.dflt + '`)')]
+    row.desc = ('' === row.desc ? '' : row.desc + ' ') + 'The base URL\'s variables: ' + named.join(', ') + '.'
   }
-  const named = [...svars.filter((v: any) => v.required).map((v: any) => '`' + v.name + '`'),
-    ...svars.filter((v: any) => !v.required).map((v: any) => '`' + v.name + '` (default `' + v.dflt + '`)')]
-  row.desc = (svars.some((v: any) => v.required) ? '**Required.** ' : '') +
-    ('' === row.desc ? '' : row.desc + ' ') + 'The base URL\'s variables: ' + named.join(', ') + '.'
+  const required = [...fact(model.main[KIT], 'required'), ...(svars.some((v: any) => v.required) ? [id] : [])]
+  rows.filter((o: OptionDoc) => required.includes(o.id))
+    .forEach((o: OptionDoc) => { o.desc = ('**Required.** ' + o.desc).trim() })
 }
 
 
@@ -60,7 +62,7 @@ function optionDocs(model: any, omit: string[] = [], target?: any): OptionDoc[] 
       desc: row.desc?.cell ?? '',
       credential: true === row.credential,
     }))
-  withServerVariables(model, docs)
+  withRequired(model, docs)
   return docs
 }
 

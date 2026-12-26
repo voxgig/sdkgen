@@ -4,6 +4,7 @@ type Language = {
     name: string;
     type?: LanguageTypes;
     string?: LanguageStrings;
+    value?: LanguageValues;
     reserved?: ReadonlySet<string>;
     globals?: readonly string[];
     words?: 'camel' | 'snake' | 'kebab';
@@ -25,6 +26,14 @@ type LanguageTypes = {
 type LanguageStrings = {
     dollar?: string;
     literal?: (text: string) => string;
+};
+type LanguageValues = {
+    str?: (text: string) => string;
+    num?: (n: number) => string;
+    truth?: (b: boolean) => string;
+    nul?: string;
+    list?: (items: string[]) => string;
+    map?: (pairs: [string, string][]) => string;
 };
 type LanguageExample = {
     nul?: string;
@@ -83,5 +92,5 @@ type LanguageCommands = {
     note?: string;
 };
 declare const JSON_LANG: Language;
-export type { Language, LanguageCall, LanguageCommands, LanguageExample, LanguagePackage, LanguageSdk, LanguageStrings, LanguageTypes, PackageInput, };
+export type { Language, LanguageCall, LanguageCommands, LanguageExample, LanguagePackage, LanguageSdk, LanguageStrings, LanguageTypes, LanguageValues, PackageInput, };
 export { JSON_LANG, };

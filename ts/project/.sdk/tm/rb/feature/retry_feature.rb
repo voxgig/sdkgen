@@ -132,7 +132,7 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
     retried = {
       "attempt" => attempt,
       "status" => res.is_a?(Hash) ? res["status"] : nil,
-      "error" => err.nil? ? nil : err.to_s,
+      "error" => err.nil? ? nil : ctx.utility.clean.call(ctx, err.to_s),
       "wait" => wait,
     }
     @lock.synchronize do

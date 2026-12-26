@@ -198,8 +198,9 @@ const SCENARIOS = [
     { 'x-session-token': 'RESP-TOKEN-a1b2c3d4e5' }) },
   { name: 'notfound', respond: () => response(404, { error: 'no such record' }) },
   { name: 'server', respond: () => response(500, { error: 'boom' }) },
+  // The URL of a client whose key goes in the query.
   { name: 'transport', respond: (url) => {
-    throw new Error('socket hang up (URL was: "' + url + '")')
+    throw new Error('socket hang up (URL was: "' + url + '?key=' + CANARY.credential + '")')
   } },
   { name: 'notjson', respond: () => ({
     status: 200, statusText: 'OK',
@@ -274,6 +275,7 @@ function diagnostics(sinks) {
   if (hasFeature('cost')) feature.cost = { active: true, sink: capture('cost') }
   if (hasFeature('metrics')) feature.metrics = { active: true }
   if (hasFeature('clienttrack')) feature.clienttrack = { active: true }
+  if (hasFeature('retry')) feature.retry = { active: true, count: 1, delay: { min: 0 } }
   return feature
 }
 
@@ -651,19 +653,21 @@ describe('clean', () => {
       sinks.push(...forms(name + ':explain', explain))
     }
 
-    // Most callers pass no clean block; the defaults alone must mask.
-    for (const scenario of [SCENARIOS[1], SCENARIOS[3]]) {
+    // Most callers pass no clean block; the defaults alone must mask, where
+    // the client holds the credential the scenario quotes.
+    for (const scenario of [SCENARIOS[1], ...(KEYS.length ? [SCENARIOS[3]] : [])]) {
       const bare = makeSdk(scenario, sinks, null)
       await drive(bare, target, { explain: {} }, sinks)
       sinks.push(...forms('bare', bare))
     }
 
     // The generated config's own clean block is read beside the caller's,
-    // and is not changed by it.
+    // and is not changed by it. In test mode, where a required option is not
+    // asked for.
     const util = makeSdk(SCENARIOS[0], sinks).utility()
     const cfgclean = { keys: ['zzsens'], values: [CANARY.config] }
     const built = { utility: util, config: { options: atPath({ clean: cfgclean }) },
-      options: atPath({ clean: { values: [CANARY.value] } }) }
+      options: atPath({ clean: { values: [CANARY.value] }, test: { active: true } }) }
     built.options = util.makeOptions(built)
     const seeded = util.clean(built, 'config ' + CANARY.config + ' caller ' + CANARY.value)
     sinks.push({ name: 'config-clean', text: seeded })
@@ -742,6 +746,13 @@ describe('clean', () => {
     const coded = errors['coded/throw']
     ok(null != coded, 'the coded scenario must throw')
     equal(coded.code, 'denied_' + MASK)
+
+    if (hasFeature('retry')) {
+      const retried = makeSdk(SCENARIOS[3], [])
+      await drive(retried, target, {}, [])
+      const kept = retried._retry.retries[0].error
+      ok(kept.includes('?key=' + MASK), 'the retry record reads: ' + kept)
+    }
 
     const explained = explains['ok/explain'] || {}
     ok(null != explained.result, 'the explain record should carry the result')

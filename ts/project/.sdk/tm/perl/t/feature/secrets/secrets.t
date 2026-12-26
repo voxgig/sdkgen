@@ -1740,11 +1740,7 @@ SKIP: {
     . "$seen{purchased}, with none: $seen{none}\n";
 }
 
-# --- The caller's own header under the credential's name ----------------------
-#
-# One that a call passes is kept, and one of the client's headers option gives
-# way to a credential the client holds. A query or cookie credential has no
-# header to set.
+# --- What the caller sets under the credential's name --------------------------
 
 # A header name in lower case, and with its first letter upper case.
 sub spellings { return (lc $_[0], ucfirst lc $_[0]) }
@@ -1756,8 +1752,54 @@ sub values_of {
   return [map { "$headers->{$_}" } grep { lc $name eq lc $_ } sort keys %$headers];
 }
 
+# Where a scheme sends its credential, and under what name.
+sub place_of {
+  my ($scheme) = @_;
+  my $auth = 'HASH' eq ref $scheme->{auth} ? $scheme->{auth} : {};
+  return ($auth->{in} // 'header', $auth->{name} // 'Authorization');
+}
+
+# The options that set a value under a scheme's name for every call: a header
+# or a cookie, in each spelling of the header, or a parameter's default.
+sub ways {
+  my ($scheme, $value) = @_;
+  my ($where, $name) = place_of($scheme);
+  return ({ 'params' => { $name => $value } }) if 'query' eq $where;
+  ($name, $value) = ('cookie', "theme=dark; $name=$value") if 'cookie' eq $where;
+  return map { +{ 'headers' => { $_ => $value } } } spellings($name);
+}
+
+sub shown { return Voxgig::Struct::jsonify([@_], { 'indent' => 0 }) }
+
+# Whether a value that went out as a credential is one the cleaned copies mask.
+sub registered {
+  my ($sdk, $value) = @_;
+  return shown($sdk->get_utility->{clean}->($sdk->get_root_ctx, { 'probe' => $value })) !~ /\Q$value\E/;
+}
+
+# An operation that declares the scheme's name as an argument, which its match
+# gives or not, through the steps it takes to its response.
+sub operate {
+  my ($sdk, $scheme, $match) = @_;
+  my ($where, $name) = place_of($scheme);
+  my $utility = $sdk->get_utility;
+  my $ctx = $utility->{make_context}->({
+    'opname' => 'load',
+    'point' => { 'parts' => ['thing'], 'params' => [], 'alias' => {}, 'transform' => {},
+      'args' => { 'params' => [], $where => [{ 'name' => $name, 'orig' => $name, 'kind' => $where }] } },
+    'reqmatch' => $match // {},
+  }, $sdk->get_root_ctx);
+  for my $step (qw(make_spec make_request)) {
+    my (undef, $err) = $utility->{$step}->($ctx);
+    die $err if defined $err;
+  }
+  return;
+}
+
 {
-  my @owned = 'header' eq $CREDIN ? spellings($CREDNAME) : ();
+  # The scheme these clients send.
+  my $owned = { 'auth' => { 'in' => $CREDIN, 'name' => $CREDNAME } };
+  my @ways = ways($owned, 'OWN01');
 
   # A refused client: the key as its option with the feature off, or the feature
   # on with a chain that resolves nothing, the key, or a refresh token that buys
@@ -1777,47 +1819,39 @@ sub values_of {
     return ($stub, secrets_sdk($stub, $sopts, $extra));
   };
 
-  # A call giving the header as an argument that its operation declares.
-  my $by_argument = sub {
-    my ($sdk, $name) = @_;
-    my $utility = $sdk->get_utility;
-    my $ctx = $utility->{make_context}->({
-      'opname' => 'load',
-      'point' => { 'args' => { 'header' => [{ 'name' => 'own', 'orig' => $name }] } },
-      'reqmatch' => { 'own' => 'OWN01' },
-    }, $sdk->get_root_ctx);
-    my (undef, $err) = $utility->{fetcher}->($ctx, "$RAWBASE/thing",
-      { 'method' => 'GET', 'headers' => { $name => 'OWN01' } });
-    is($err, undef, "own: the call with a declared $name is sent");
-  };
-
   my ($own, $kept) = (0, 0);
   for my $state (qw(option empty key token)) {
-    for my $name (@owned) {
+    for my $way (@ways) {
       my ($stub, $sdk) = $with_chain->($state);
-      $sdk->direct({ 'path' => '/thing', 'ctrl' => { 'headers' => { $name => 'OWN01' } } });
-      $sdk->direct({ 'path' => '/thing', 'headers' => { $name => 'OWN01' } });
-      $by_argument->($sdk, $name);
-      is(scalar @{ token_calls($stub) }, 0, "own: $state, $name: no token bought");
-      is(scalar @{ api_calls($stub) }, 3, "own: $state, $name: no refusal retried");
+      my @calls = 'query' ne $CREDIN ? ({ 'ctrl' => $way }, $way)
+        : ({ 'query' => { $CREDNAME => 'OWN01' } }, { 'path' => "/thing?$CREDNAME=OWN01" });
+      $sdk->direct({ 'path' => '/thing', %$_ }) for @calls;
+      # A query argument is not the call's own.
+      operate($sdk, $owned, { $CREDNAME => 'OWN01' }) if 'query' ne $CREDIN;
+      my $which = "own: $state, " . shown($way);
+      is(scalar @{ token_calls($stub) }, 0, "$which: no token bought");
+      is(scalar @{ api_calls($stub) }, 'query' eq $CREDIN ? 2 : 3, "$which: no refusal retried");
       for my $call (@{ api_calls($stub) }) {
         $own++;
-        $kept++ if is_deeply(values_of($call, $name), ['OWN01'], "own: $state, $name: sent as passed");
+        $kept++ if is(carried($call, $owned), 'OWN01', "$which: sent as passed");
       }
     }
   }
-  print STDERR "secrets: the call's own header kept on $kept of $own request(s)\n";
+  print STDERR "secrets: the call's own $CREDIN kept on $kept of $own request(s)\n";
 
   my %count = ('sent' => 0, 'replaced' => 0);
+  my @given = map { [$_, {}] } @ways;
+  # A query argument does as the client's own parameter.
+  push @given, [{}, { $CREDNAME => 'OWN01' }] if 'query' eq $CREDIN;
   for my $off (0, 1) {
     for my $state (qw(option empty key token)) {
-      for my $name (@owned) {
-        my ($stub, $sdk) = $with_chain->($state,
-          { 'headers' => { $name => 'OWN01' }, ($off ? ('auth' => { 'active' => 0 }) : ()) });
-        $sdk->direct({ 'path' => '/thing' });
+      for my $case (@given) {
+        my ($way, $match) = @$case;
+        my ($stub, $sdk) = $with_chain->($state, { %$way, ($off ? ('auth' => { 'active' => 0 }) : ()) });
+        operate($sdk, $owned, $match);
         my $held = !$off && 'empty' ne $state;
         my $refused = $held && 'token' eq $state;
-        my $which = ($off ? 'auth off, ' : '') . "$state, $name";
+        my $which = ($off ? 'auth off, ' : '') . "$state, " . shown($way, $match);
         is(scalar @{ token_calls($stub) }, $refused ? 2 : 0, "client's: $which: the tokens bought");
         my @calls = @{ api_calls($stub) };
         is(scalar @calls, $refused ? 2 : 1, "client's: $which: the requests sent");
@@ -1825,27 +1859,30 @@ sub values_of {
           my $value = !$held ? 'OWN01' : credential(
             $refused ? 'ACCESS0' . (1 + $i) : 'HELDKEY01', 'option' eq $state ? 'PASS01' : '');
           $count{ $held ? 'replaced' : 'sent' }++
-            if is_deeply(values_of($calls[$i], $name), [$value], "client's: $which: one value goes out");
+            if is(carried($calls[$i], $owned), $value, "client's: $which: one value goes out");
         }
+        is(registered($sdk, 'OWN01') ? 1 : 0, $held ? 0 : 1, "client's: $which: a value to clean where it goes out")
+          if %$match;
       }
     }
   }
-  print STDERR "secrets: the client's header sent on $count{sent} request(s), replaced on $count{replaced}\n";
+  print STDERR "secrets: the client's $CREDIN sent on $count{sent} request(s), replaced on $count{replaced}\n";
 
-  # An uncached chain that no longer has the value: the client's header goes
+  # An uncached chain that no longer has the value: what the client sets goes
   # out again.
-  for my $name (@owned) {
+  for my $way (@ways) {
     clear_env();
     my $value = 'REVOCABLE01';
     my $stub = counting_fetch();
     my $sdk = secrets_sdk($stub, { 'cache' => 0, 'providers' => [{
       'lookup' => sub { $CREDID eq $_[0] ? $value : undef }, 'describe' => sub { 'revocable:test' },
-    }] }, { 'headers' => { $name => 'OWN01' } });
-    $sdk->direct({ 'path' => '/thing' });
+    }] }, $way);
+    operate($sdk, $owned);
     $value = undef;
-    $sdk->direct({ 'path' => '/thing' }) for 1 .. 2;
-    is_deeply([map { values_of($_, $name) } @{ api_calls($stub) }],
-      [[credential('REVOCABLE01')], ['OWN01'], ['OWN01']], "client's: $name where an uncached chain stops answering");
+    operate($sdk, $owned) for 1 .. 2;
+    is_deeply([map { carried($_, $owned) } @{ api_calls($stub) }], [credential('REVOCABLE01'), 'OWN01', 'OWN01'],
+      "client's: " . shown($way) . ' where an uncached chain stops answering');
+    ok(registered($sdk, 'OWN01'), "client's: " . shown($way) . ' is then a value to clean');
   }
   clear_env();
 }
@@ -1860,11 +1897,8 @@ my @SETS = grep { 'HASH' eq ref $_ && 'ARRAY' eq ref $_->{scheme} }
 # What a request carries under one scheme of a set, where that scheme places it.
 sub carried {
   my ($call, $scheme) = @_;
-  my $auth = 'HASH' eq ref $scheme->{auth} ? $scheme->{auth} : {};
-  my $where = $auth->{in} // 'header';
-  my $name = defined $auth->{name} ? "$auth->{name}" : 'Authorization';
-  my $headers = 'HASH' eq ref $call->{headers} ? $call->{headers} : {};
-  my @found;
+  my ($where, $name) = place_of($scheme);
+  my @found = 'header' eq $where ? @{ values_of($call, $name) } : ();
   if ('query' eq $where) {
     my (undef, $query) = split /\?/, ($call->{url} // ''), 2;
     for my $pair (split /&/, $query // '') {
@@ -1873,14 +1907,11 @@ sub carried {
     }
   }
   elsif ('cookie' eq $where) {
-    for my $piece (split /;/, $headers->{cookie} // '') {
+    for my $piece (split /;/, join(', ', @{ values_of($call, 'cookie') })) {
       (my $cookie = $piece) =~ s/^\s+|\s+$//g;
       my ($key, $val) = split /=/, $cookie, 2;
       push @found, $val // '' if $name eq ($key // '');
     }
-  }
-  elsif (defined $headers->{ lc $name }) {
-    push @found, $headers->{ lc $name };
   }
   return @found ? join(', ', @found) : undef;
 }
@@ -2080,58 +2111,60 @@ sub token_path {
     delete $ENV{ env_of($_) } for $id, $secret;
   }
 
-  # As the auth step has it for the options' own credentials: the caller's
-  # header stands in for the scheme it names, and under the first set's name
+  # As the auth step has it for the options' own credentials: what the caller
+  # sets stands in for the scheme it names, and under the first set's name
   # gives way to another set the chain resolves.
   SKIP: {
     clear_env();
+    # Where a scheme sends, and under what name, whatever a header's case.
     my $named = sub {
-      my ($scheme) = @_;
-      my $auth = 'HASH' eq ref $scheme->{auth} ? $scheme->{auth} : {};
-      return '' if 'hmac' eq ($scheme->{kind} // '') || 'header' ne ($auth->{in} // 'header');
-      return $auth->{name} // 'Authorization';
+      my ($where, $name) = place_of($_[0]);
+      return "$where:" . ('header' eq $where ? lc $name : $name);
     };
     my @raw = grep {
       $distinct->($_) && !grep { !$rawkind{ $_->{kind} // '' } } @{ $_->{scheme} }
     } @SETS;
     my @several = grep { 1 < @{ $_->{scheme} } } @raw;
-    my @first = grep { '' ne $_ } map { $named->($_) } @SETS ? @{ $SETS[0]{scheme} } : ();
-    my %first = map { (lc $_ => 1) } @first;
+    my @first = grep { 'hmac' ne ($_->{kind} // '') } @SETS ? @{ $SETS[0]{scheme} } : ();
+    my %first = map { ($named->($_) => 1) } @first;
     my @others = !@first ? () : grep {
-      $_ != $SETS[0] && !grep { $first{ lc $named->($_) } } @{ $_->{scheme} }
+      $_ != $SETS[0] && !grep { $first{ $named->($_) } } @{ $_->{scheme} }
     } @raw;
-    skip('no set of this SDK leaves a header for the caller to set', 1) unless @several || @others;
+    skip('no set of this SDK leaves a name for the caller to set', 1) unless @several || @others;
 
     my $send = sub {
-      my ($set, $name, @ids) = @_;
+      my ($set, $scheme, $way, @ids) = @_;
       $ENV{ env_of($_) } = 'CHAINED01' for @ids;
       my $stub = counting_fetch();
-      set_sdk($stub, $set, envchain(), { 'headers' => { $name => 'CALLER01' } })->direct({ 'path' => '/thing' });
+      operate(set_sdk($stub, $set, envchain(), $way), $scheme);
       delete $ENV{ env_of($_) } for @ids;
       is(scalar @{ api_calls($stub) }, 1, "caller's: $set->{name}: one request");
       return api_calls($stub)->[0] // {};
     };
 
     for my $set (@several) {
-      for my $scheme (grep { '' ne $named->($_) } @{ $set->{scheme} }) {
+      for my $scheme (@{ $set->{scheme} }) {
         my @rest = grep { $_ != $scheme } @{ $set->{scheme} };
-        for my $name (spellings($named->($scheme))) {
-          my $call = $send->($set, $name, map { ProjectNameTestRunner::slot_ids($_) } @rest);
-          my $passed = is_deeply(values_of($call, $name), ['CALLER01'], "caller's: $set->{name} keeps $name");
+        for my $way (ways($scheme, 'CALLER01')) {
+          my $call = $send->($set, $scheme, $way, map { ProjectNameTestRunner::slot_ids($_) } @rest);
+          my $which = "caller's: $set->{name}: " . shown($way);
+          my $passed = is(carried($call, $scheme), 'CALLER01', "$which goes out");
           for my $other (@rest) {
-            $passed = is(carried($call, $other), formed($other, 'CHAINED01'),
-              "caller's: $set->{name} sends $other->{name} beside $name") && $passed;
+            $passed = is(carried($call, $other), formed($other, 'CHAINED01'), "$which beside $other->{name}") && $passed;
           }
           $seen{beside}++ if $passed;
         }
       }
     }
     for my $set (@others) {
-      for my $name (map { spellings($_) } @first) {
-        $seen{gave}++ if is_deeply(values_of($send->($set, $name, ProjectNameTestRunner::set_ids($set)), $name),
-          [], "caller's: $name gives way to $set->{name}");
-        $seen{alone}++ if is_deeply(values_of($send->($set, $name), $name),
-          ['CALLER01'], "caller's: $name goes out where $set->{name} resolves nothing");
+      for my $scheme (@first) {
+        for my $way (ways($scheme, 'CALLER01')) {
+          my $which = "caller's: $set->{name}: " . shown($way);
+          $seen{gave}++ if is(carried($send->($set, $scheme, $way, ProjectNameTestRunner::set_ids($set)), $scheme),
+            undef, "$which gives way");
+          $seen{alone}++ if is(carried($send->($set, $scheme, $way), $scheme), 'CALLER01',
+            "$which goes out where the set resolves nothing");
+        }
       }
     }
   }
@@ -2300,7 +2333,7 @@ sub token_path {
     . " set(s), and by the credential's name where that held none in $seen{credname}\n";
   print STDERR "secrets: $seen{given} value(s) given in code reached their own scheme, $seen{scope} token"
     . " request(s) carried their scheme's scope, and $seen{again} set(s) resolved in part were asked again\n";
-  print STDERR "secrets: the caller's header went out beside $seen{beside} set(s) resolved in part, gave way to"
+  print STDERR "secrets: the caller's credential went out beside $seen{beside} set(s) resolved in part, gave way to"
     . " $seen{gave} other set(s), and went out for $seen{alone} that resolved none\n";
 }
 

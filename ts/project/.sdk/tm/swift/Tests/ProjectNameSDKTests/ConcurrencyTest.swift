@@ -328,9 +328,11 @@ final class ConcurrencyTest: XCTestCase {
       let run = ConcurrencyTest.featureRuns[name] ?? FeatureRun()
       let client = try ConcurrencyTest.featureClient(name, run)
       // A feature can refuse a request by its shape, as validate refuses a
-      // list missing a required parameter: list an entity it accepts.
+      // list missing a required parameter: list an entity it accepts. The limit
+      // of a slow run is left out, as a busy machine passes it.
+      let probed = "slow" == run.answer ? FeatureRun() : FeatureRun(options: run.options)
       guard let make = try ConcurrencyTest.lister(
-        ConcurrencyTest.featureClient(name, FeatureRun(options: run.options))) else {
+        ConcurrencyTest.featureClient(name, probed)) else {
         print("features: no entity lists with \(name) active")
         continue
       }

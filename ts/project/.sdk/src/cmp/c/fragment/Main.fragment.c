@@ -1,8 +1,8 @@
 // ProjectNameSDK client (generated — mirrors the rust Main fragment).
 
 #include "api.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>   // snprintf
 #include <stdlib.h>
 #include <string.h>
@@ -112,6 +112,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   cs.opname = "prepare";
   cs.ctrl = direct_ctrl(fetchargs);
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  ctx_out_extra_set(ctx, "direct", v_share(fetchargs));
 
   const char* path = get_str(fetchargs, "path");
   path = path ? path : "";
@@ -119,7 +120,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   if (!given || given[0] == '\0') given = "GET";
   size_t mlen = strlen(given);
   char* upper = (char*)malloc(mlen + 1);
-  for (size_t i = 0; i <= mlen; i++) upper[i] = (char)toupper((unsigned char)given[i]);
+  for (size_t i = 0; i <= mlen; i++) upper[i] = (char)ascii_upper((unsigned char)given[i]);
   voxgig_value* method_v = v_str(upper);
   free(upper);
   const char* method = voxgig_as_string(method_v);
@@ -136,8 +137,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   }
 
   voxgig_value* params = direct_params(ctx, path, to_map(getp(fetchargs, "params")));
-  voxgig_value* query = to_map(getp(fetchargs, "query"));
-  if (!voxgig_is_map(query)) query = voxgig_new_map();
+  voxgig_value* query = map_copied(getp(fetchargs, "query"));
 
   voxgig_value* headers = prepare_headers_util(ctx);
 
@@ -164,7 +164,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
     for (size_t i = 0; i < hm->len && !has_accept; i++) {
       const char* k = hm->entries[i].key;
       const char* a = "accept";
-      while (*k && *a && tolower((unsigned char)*k) == *a) { k++; a++; }
+      while (*k && *a && ascii_lower((unsigned char)*k) == *a) { k++; a++; }
       has_accept = '\0' == *k && '\0' == *a;
     }
     if (!has_accept) setp(spec->headers, "accept", v_str("application/json"));
@@ -215,6 +215,7 @@ static voxgig_value* sdk_raw_request(
   cs.opname = "direct";
   cs.ctrl = direct_ctrl(fetchargs);
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  ctx_out_extra_set(ctx, "direct", v_share(fetchargs));
 
   const char* url = get_str(fetchdef, "url");
   url = url ? url : "";

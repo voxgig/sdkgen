@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -152,10 +152,10 @@ Make a direct HTTP request to any API endpoint. Returns a result
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`string\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`Dictionary\` | Path parameter values. |
-| \`fetchargs["query"]\` | \`Dictionary\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`Dictionary\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`Dictionary\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`object?\` | Request body (dictionaries are JSON-serialized). |
 
@@ -287,13 +287,13 @@ var result = client.${ent.Name}().Create(new Dictionary<string, object?>
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    [${csStringLiteral(it.name)}] = ${csLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`csharp
 var result = client.${ent.Name}().${'patch' === opname ? 'Patch' : 'Update'}(new Dictionary<string, object?>
 {
-${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-});
+${updateLines}});
 \`\`\`
 
 `)

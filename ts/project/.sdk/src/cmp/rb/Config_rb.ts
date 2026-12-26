@@ -62,8 +62,8 @@ function rbPlugins(model: any, feature: any) {
       if (false === plugin.active || null == plugin.active) return
 
       for (const [given, one] of Object.entries(plugin.def?.rb || {})) {
-        // A plugin of the SDK's own is named for the project, as its templates are.
-        const sym = given.replace(/^ProjectName/, model.const.Name)
+        // Each is named for the project, as its templates are.
+        const sym = given.replace(/^(ProjectName|Voxgig(?=Sekreto\b))/, model.const.Name)
         const path = String(one)
         ; (bypath[path] = bypath[path] || []).push(sym)
         syms.push(sym)

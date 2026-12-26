@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -86,7 +87,7 @@ public class CacheFeature extends BaseFeature {
     String method = "GET";
     Object m = fetchdef.get("method");
     if (m instanceof String && !"".equals(m)) {
-      method = ((String) m).toUpperCase();
+      method = ((String) m).toUpperCase(Locale.ROOT);
     }
 
     List<String> methods = FeatureOptions.foptStrList(this.options, "methods");
@@ -95,7 +96,7 @@ public class CacheFeature extends BaseFeature {
     }
     boolean cacheable = false;
     for (String cm : methods) {
-      if (cm.toUpperCase().equals(method)) {
+      if (cm.toUpperCase(Locale.ROOT).equals(method)) {
         cacheable = true;
         break;
       }
@@ -174,7 +175,7 @@ public class CacheFeature extends BaseFeature {
     if (headers instanceof Map) {
       for (Map.Entry<?, ?> h : ((Map<?, ?>) headers).entrySet()) {
         if (h.getValue() != null) {
-          pairs.add(new String[] {String.valueOf(h.getKey()).toLowerCase(), String.valueOf(h.getValue())});
+          pairs.add(new String[] {String.valueOf(h.getKey()).toLowerCase(Locale.ROOT), String.valueOf(h.getValue())});
         }
       }
     }
@@ -209,8 +210,8 @@ public class CacheFeature extends BaseFeature {
   private static long lifetime(Map<String, Object> headers, long ttl) {
     String control = "";
     for (Map.Entry<String, Object> h : headers.entrySet()) {
-      if ("cache-control".equals(h.getKey().toLowerCase())) {
-        control = String.valueOf(h.getValue()).toLowerCase();
+      if ("cache-control".equals(h.getKey().toLowerCase(Locale.ROOT))) {
+        control = String.valueOf(h.getValue()).toLowerCase(Locale.ROOT);
       }
     }
     long life = ttl;
@@ -289,7 +290,7 @@ public class CacheFeature extends BaseFeature {
       Object headers = rm.get("headers");
       if (headers instanceof Map) {
         for (Map.Entry<String, Object> h : ((Map<String, Object>) headers).entrySet()) {
-          snap.headers.put(h.getKey().toLowerCase(), h.getValue());
+          snap.headers.put(h.getKey().toLowerCase(Locale.ROOT), h.getValue());
         }
       }
     }

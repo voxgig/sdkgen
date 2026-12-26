@@ -7,6 +7,7 @@ require_once __DIR__ . '/Graphql.php';
 require_once __DIR__ . '/PrepareMethod.php';
 require_once __DIR__ . '/Option.php';
 require_once __DIR__ . '/Media.php';
+require_once __DIR__ . '/PrepareHeaders.php';
 
 require_once __DIR__ . '/../core/Spec.php';
 
@@ -114,8 +115,8 @@ class ProjectNameMakeSpec
             $ctx->ctrl->explain['spec'] = $ctx->spec;
         }
 
-        // Whatever prepare_auth sets in the query, under whichever name, is
-        // the credential; a key it leaves as it was is the caller's.
+        // Whatever prepare_auth sets in the query, under whichever name, is a
+        // credential, and so is what the caller sends under a scheme's name.
         $query = $ctx->spec->query;
 
         [$spec, $err] = ($utility->prepare_auth)($ctx);
@@ -123,9 +124,11 @@ class ProjectNameMakeSpec
             return [null, $err];
         }
 
+        $names = ProjectNamePrepareHeaders::credentialNames($ctx, ProjectNamePrepareHeaders::configSets($ctx));
         $spec->authquery = [];
         foreach ($spec->query as $key => $val) {
-            if (!array_key_exists($key, $query) || $query[$key] !== $val) {
+            if (!array_key_exists($key, $query) || $query[$key] !== $val
+                || in_array(ProjectNamePrepareHeaders::placed('query', $key), $names, true)) {
                 $spec->authquery[] = $key;
             }
         }

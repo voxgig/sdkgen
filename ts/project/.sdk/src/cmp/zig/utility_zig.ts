@@ -4,7 +4,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { canonScalarKey, credentialIds, envName, fact, optionPairs, requiredItems, serverVariableOption, exampleValue, mockExample } from '@voxgig/sdkgen'
+import { canonScalarKey, credentialIds, envName, fact, clientPairs, requiredItems, serverVariableOption, exampleValue, mockExample } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
@@ -168,12 +168,12 @@ function zigOptions(pairs: OptionPairs, indent?: string, fmt?: boolean): string 
 }
 
 
-// The constructor refuses a templated URL it has no value for.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// The constructor refuses a client without a server variable or an option it requires.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const env = (name: string) => `h.vstr(init.environ_map.get("${envName(model)}_${name}") orelse "")`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
