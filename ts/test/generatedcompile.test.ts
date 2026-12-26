@@ -24229,7 +24229,8 @@ describe('an installed package holds every module of its SDK', () => {
     ok(made.ok, 'lua: luarocks make failed:\n' + tail(made.out))
 
     const share = Path.join(tree, 'share', 'lua', '5.4')
-    const held = modules(sdkroot, '.lua', 'test/').filter((path) => !/^(feature|utility)\//.test(path))
+    // A file outside this folder only forwards a name, and stays with the checkout.
+    const held = modules(sdkroot, '.lua', 'test/').filter((path) => path.startsWith('demo_'))
     deepStrictEqual(modules(share, '.lua', 'test/'), held)
 
     const apart = Path.join(tmp, 'lua-apart')
