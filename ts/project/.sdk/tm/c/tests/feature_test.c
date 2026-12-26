@@ -921,7 +921,7 @@ static void test_cache_hands_on_unread_what_it_will_not_store(void) {
     Counted c = {call_json(getp(cases[i].res, "json")), 0};
     setp(cases[i].res, "json", vfn(counted_read, &c));
     Feature* f = feature_cache_new();
-    FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "maxBytes", v_num(100))}};
+    FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "size", cmap(1, "max", v_num(100)))}};
     FhHarness h = fh_make(fh_recorder(rep_same, cases[i].res, NULL), feats, 1);
     PNError* err = NULL;
     voxgig_value* out = h.utility->fetcher->fn(h.utility->fetcher, h.rootctx, "http://api.test/w/1",
@@ -962,7 +962,7 @@ static void test_cache_bounds_the_text_of_the_store(void) {
   int calls = 0;
   Fetcher srv = {sized_fetch, &calls};
   Feature* f = feature_cache_new();
-  FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "maxBytes", v_num(100))}};
+  FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "size", cmap(1, "max", v_num(100)))}};
   FhHarness h = fh_make(&srv, feats, 1);
   for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
     voxgig_value* data = fh_op(&h, op_load_path(steps[i].path)).data;

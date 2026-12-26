@@ -812,7 +812,7 @@ class FeatureTest < Minitest::Test
       want = res["json"].call
       seen = 0
       res["json"] = -> { seen += 1; want }
-      h = harness([fspec("cache", "ttl" => 10000, "maxBytes" => 100)], server: ->(*_args) { [res, nil] })
+      h = harness([fspec("cache", "ttl" => 10000, "size" => { "max" => 100 })], server: ->(*_args) { [res, nil] })
       out, err = h.utility.fetcher.call(h.rootctx, "http://api.test/w/1", { "method" => "GET" })
       assert_nil err, what
       assert_equal reads, seen, what
@@ -830,7 +830,7 @@ class FeatureTest < Minitest::Test
       calls += 1
       [H.make_texted("\"#{"x" * (sizes[url.sub("http://api.test", "")] - 2)}\""), nil]
     }
-    h = harness([fspec("cache", "ttl" => 10000, "maxBytes" => 100)], server: server)
+    h = harness([fspec("cache", "ttl" => 10000, "size" => { "max" => 100 })], server: server)
     [
       ["/a", 1, 40], ["/b", 2, 80],
       # The oldest goes, and the two newest stay.

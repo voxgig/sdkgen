@@ -1081,7 +1081,7 @@ describe("feature", function()
           return want
         end
         local h = make_client({ features = {
-          { name = "cache", options = { ttl = 10000, maxBytes = 100 } },
+          { name = "cache", options = { ttl = 10000, size = { max = 100 } } },
         }, server = function() return res end })
         local out, err = h.utility.fetcher(h.rootctx, "http://api.test/w/1", { method = "GET" })
         assert.is_nil(err, what)
@@ -1098,7 +1098,7 @@ describe("feature", function()
         return make_texted(quoted(sizes[string.sub(fetchdef.url, #"http://api.test" + 1)]))
       end)
       local h = make_client({ features = {
-        { name = "cache", options = { ttl = 10000, maxBytes = 100 } },
+        { name = "cache", options = { ttl = 10000, size = { max = 100 } } },
       }, server = rec.server })
       for _, step in ipairs({
         { "/a", 1, 40 }, { "/b", 2, 80 },

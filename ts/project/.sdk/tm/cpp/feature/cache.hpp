@@ -185,9 +185,9 @@ private:
       throw err;
     }
 
-    double maxBytes = fopt::foptNum(options, "maxBytes", 33554432);
+    double sizeMax = fopt::foptNum(getp(options, "size"), "max", 33554432);
     long long ttl = 0;
-    if (storable(res, maxBytes)) {
+    if (storable(res, sizeMax)) {
       ttl = lifetime(getp(res, "headers"), fopt::foptInt(options, "ttl", 5000));
     }
     if (ttl > 0) {
@@ -200,10 +200,10 @@ private:
       entry.snapshot = snap;
       {
         std::lock_guard<std::mutex> hold(lock);
-        if (maxBytes < static_cast<double>(entry.size)) {
+        if (sizeMax < static_cast<double>(entry.size)) {
           bypass++;
         } else {
-          put(key, entry, maxBytes);
+          put(key, entry, sizeMax);
           miss++;
         }
       }
@@ -257,11 +257,11 @@ private:
   }
 
   // put and drop run under the lock. The oldest entries go first.
-  void put(const std::string& key, const CacheEntry& entry, double maxBytes) {
+  void put(const std::string& key, const CacheEntry& entry, double sizeMax) {
     drop(key);
     int max = fopt::foptInt(options, "max", 256);
     while (!order.empty() &&
-           ((int) store.size() >= max || maxBytes < static_cast<double>(size + entry.size))) {
+           ((int) store.size() >= max || sizeMax < static_cast<double>(size + entry.size))) {
       drop(std::string(order.front()));
     }
     store[key] = entry;
@@ -341,12 +341,12 @@ private:
 
   // A body the transport could not read as JSON passes through, for the operation to report.
   // A body that declares another type than JSON, or is too long, passes by unread.
-  static bool storable(const Value& res, double maxBytes) {
+  static bool storable(const Value& res, double sizeMax) {
     int status = fopt::fresStatus(res);
     Value unreadable = getp(res, "unreadable");
     Value text = getp(res, "body");
     return status >= 200 && status < 300 && !(unreadable.is_bool() && unreadable.as_bool()) &&
-           json(res) && !(text.is_string() && maxBytes < static_cast<double>(text.as_string().size()));
+           json(res) && !(text.is_string() && sizeMax < static_cast<double>(text.as_string().size()));
   }
 
   static bool json(const Value& res) {

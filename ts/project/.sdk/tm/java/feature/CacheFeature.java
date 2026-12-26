@@ -161,7 +161,7 @@ public class CacheFeature extends BaseFeature {
       entry.size = size(snapshot);
       entry.snapshot = snapshot;
       synchronized (this.lock) {
-        if (maxBytes() < entry.size) {
+        if (sizeMax() < entry.size) {
           this.bypass++;
         }
         else {
@@ -280,7 +280,7 @@ public class CacheFeature extends BaseFeature {
     }
     Map<String, Object> rm = (Map<String, Object>) res;
     return !Boolean.TRUE.equals(rm.get("unreadable")) && json(res)
-        && !(rm.get("body") instanceof String text && maxBytes() < text.length());
+        && !(rm.get("body") instanceof String text && sizeMax() < text.length());
   }
 
   private boolean json(Object res) {
@@ -376,7 +376,7 @@ public class CacheFeature extends BaseFeature {
     drop(key);
     int max = FeatureOptions.foptInt(this.options, "max", 256);
     while (!this.store.isEmpty()
-        && (max <= this.store.size() || maxBytes() < this.size + entry.size)) {
+        && (max <= this.store.size() || sizeMax() < this.size + entry.size)) {
       drop(this.store.keySet().iterator().next());
     }
     this.store.put(key, entry);
@@ -390,7 +390,7 @@ public class CacheFeature extends BaseFeature {
     }
   }
 
-  private long maxBytes() {
-    return (long) FeatureOptions.foptNum(this.options, "maxBytes", 33554432);
+  private long sizeMax() {
+    return (long) FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432);
   }
 }

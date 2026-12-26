@@ -578,7 +578,7 @@ class TestCacheFeature:
         res, seen = make(), []
         want = res["json"]()
         res["json"] = lambda: seen.append(want) or want
-        h = make_client([{"name": "cache", "options": {"ttl": 10000, "maxBytes": 100}}],
+        h = make_client([{"name": "cache", "options": {"ttl": 10000, "size": {"max": 100}}}],
                         server=lambda _ctx, _url, _fd: (res, None))
         out, err = h.utility.fetcher(h.rootctx, "http://api.test/w/1", {"method": "GET"})
         assert err is None and len(seen) == reads
@@ -594,7 +594,7 @@ class TestCacheFeature:
             calls.append(url)
             return make_texted('"' + "x" * (sizes[url.replace("http://api.test", "")] - 2) + '"'), None
 
-        h = make_client([{"name": "cache", "options": {"ttl": 10000, "maxBytes": 100}}],
+        h = make_client([{"name": "cache", "options": {"ttl": 10000, "size": {"max": 100}}}],
                         server=server)
         steps = [
             ("/a", 1, 40), ("/b", 2, 80),

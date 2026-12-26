@@ -316,13 +316,13 @@ static bool json(voxgig_value* res) {
 
 // A body the transport could not read as JSON passes through, for the operation to report.
 // A body that declares another type than JSON, or is too long, passes by unread.
-static bool storable(voxgig_value* res, double max_bytes) {
+static bool storable(voxgig_value* res, double size_max) {
   int64_t status;
   bool unreadable = false;
   get_bool(res, "unreadable", &unreadable);
   const char* text = get_str(res, "body");
   return fres_status(res, &status) && status >= 200 && status < 300 && !unreadable &&
-         json(res) && (!text || (double)strlen(text) <= max_bytes);
+         json(res) && (!text || (double)strlen(text) <= size_max);
 }
 
 // A body of one answer's own.
@@ -438,13 +438,13 @@ static voxgig_value* replay(voxgig_value* snap, voxgig_value* data) {
 
 // The oldest entries go first.
 static void put(CacheTrack* t, voxgig_value* options, const char* key, voxgig_value* entry,
-                int64_t size, double max_bytes) {
+                int64_t size, double size_max) {
   drop_entry(t, key);
   int64_t max = fopt_int(options, "max", 256);
   voxgig_map* store = voxgig_as_map(t->store);
   voxgig_list* order = voxgig_as_list(t->order);
   while (order->len > 0 &&
-         ((int64_t)store->len >= max || max_bytes < (double)(t->size + size))) {
+         ((int64_t)store->len >= max || size_max < (double)(t->size + size))) {
     char* oldest = strdup(voxgig_as_string(order->items[0]));
     drop_entry(t, oldest);
     free(oldest);
@@ -495,16 +495,16 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   PNError* e = NULL;
   voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
 
-  double max_bytes = fopt_num(options, "maxBytes", 33554432);
+  double size_max = fopt_num(fopt_map(options, "size"), "max", 33554432);
   int64_t ttl = 0;
-  if (!e && storable(out, max_bytes)) {
+  if (!e && storable(out, size_max)) {
     ttl = lifetime(getp(out, "headers"), fopt_int(options, "ttl", 5000));
   }
   if (ttl > 0) {
     voxgig_value* own = NULL;
     voxgig_value* snap = snapshot(out, &own);
     int64_t size = size_of(snap);
-    if (max_bytes < (double)size) {
+    if (size_max < (double)size) {
       track->bypass += 1;
     } else {
       char* scope = url_scope(url);
@@ -514,7 +514,7 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
         "size", v_num((double)size),
         "snap", snap);
       free(scope);
-      put(track, options, key, newentry, size, max_bytes);
+      put(track, options, key, newentry, size, size_max);
       track->miss += 1;
     }
     free(key);

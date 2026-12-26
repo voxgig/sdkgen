@@ -544,7 +544,7 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
     let cl = cc ctx in
     let bucket = track_bucket cl "cache" (fun () -> jo [("hit", Num 0.); ("miss", Num 0.); ("bypass", Num 0.)]) in
     locked lock (fun () -> bump_num bucket kind 1.) in
-  let over size = opt_num !options "maxBytes" ~default:33554432. < float_of_int size in
+  let over size = opt_num (getp !options "size") "max" ~default:33554432. < float_of_int size in
   let json res =
     match header_ci (getp res "headers") "content-type" with
     | Str t -> "" = t || is_json_media t

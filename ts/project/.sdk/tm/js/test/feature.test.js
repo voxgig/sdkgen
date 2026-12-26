@@ -578,11 +578,11 @@ describe('feature', () => {
       strictEqual(rec.calls.length, 1)
     })
 
-    test('maxBytes bounds the text of the whole store', async () => {
+    test('size.max bounds the text of the whole store', async () => {
       const sizes = { '/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101 }
       let calls = 0
       const h = makeClient({
-        features: [{ name: 'cache', options: { ttl: 10000, maxBytes: 100 } }],
+        features: [{ name: 'cache', options: { ttl: 10000, size: { max: 100 } } }],
         server: (_ctx, url) => {
           calls++
           return makeTexted(JSON.stringify('x'.repeat(sizes[url.slice(url.lastIndexOf('/'))] - 2)))
