@@ -1351,7 +1351,7 @@ tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
 tm/lua/test/pipeline_test.lua 0df8c8ba54ad
 tm/lua/test/primary_utility_test.lua 1a8410ad8f0a
-tm/lua/test/runner.lua e8359c1e7b8e
+tm/lua/test/runner.lua 47f3119092ca
 tm/lua/test/sdk-test-control.json da0a617f04f6
 tm/lua/test/shared_config_test.lua 6202a3da3e61
 tm/lua/test/struct_utility_test.lua 2d62144f7bc4
