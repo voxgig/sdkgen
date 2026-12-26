@@ -294,6 +294,8 @@ function makeOptions(ctx) {
     set: null == set || authoff ? undefined : struct.clone(set),
     allowmethod: allowSet(read(opts, 'allow.method')),
     allowop: allowSet(read(opts, 'allow.op')),
+    server: { base: 'string' === typeof givenbase && '' !== givenbase,
+      variable: struct.clone(read(given, 'server.variable')) },
   })
 
   return opts

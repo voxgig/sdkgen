@@ -351,8 +351,10 @@ without the `authorization`, `cookie` and `proxy-authorization` headers, and
 without any header the SDK holds as a secret: one whose name `clean.keys`
 covers, such as `x-api-key`, or one whose value holds a registered secret.
 This does not depend on `clean.active`. In `ts` and `js` a hop between two
-of the API's origins, the client's base and the servers the operation
-declares for itself, keeps those headers. A request body is not sent on to
+of the API's origins keeps those headers. They are the client's base and the
+servers the operation declares for itself; a `direct()` call counts the
+client's base, or, on a client without one, the origin of the URL it was
+given. A request body is not sent on to
 another origin either: a `307` or `308` that points a `PUT` elsewhere is the
 answer, and the body goes nowhere. A hop on the same origin keeps every
 header. In `go` the `Referer` header its client adds, which names the URL
@@ -1066,7 +1068,9 @@ attributes the running total to the operation's
 The price of an attempt comes from the first source that answers:
 
 1. **A response header** — `header` names it, `price` converts the
-   reported figure to money. Read per attempt.
+   reported figure to money. Read per attempt, and in `ts` and `js` only
+   from an answer on one of the [API's origins](#redirects-are-followed),
+   so a redirect elsewhere cannot set the price.
 2. **The rate table** — `rates`, looked up by the
    [operation keys](#operation-keys), most specific first, as
    [`rbac`](#rbac) looks up its rules.
@@ -1272,7 +1276,9 @@ as a path and query.
 
 A link to another origin than the SDK's `base` is never followed: the
 record holds it as `foreign`, with `hasMore` false, so the walk ends there
-and the caller can see where the server pointed.
+and the caller can see where the server pointed. In `ts` and `js` a link to
+one of the servers the operation declares for itself is followed as well,
+on that server.
 
 The request keeps the link's path as the server wrote it, with any double
 slash in it. Where `base` names no host, as `/api` does in a web page, the URL
@@ -2675,10 +2681,10 @@ meet, since they sign with SHA-256 alone.
 **Redirects.** Where the SDK follows a redirect itself, it signs each hop
 again, with a new nonce and timestamp, over the hop's own method, path, and
 body, but only while every request of the chain is on the first request's
-origin. A hop to another origin goes unsigned, and so does every later hop,
-even one that comes back to the first origin. It goes without credentials,
-except in `ts` and `js` between two of the API's origins, where it keeps them
-and the signature of the request that drew it. Where
+origin, or in `ts` and `js` on the
+[API's origins](#redirects-are-followed). A hop off them goes unsigned and
+without credentials, and so does every later hop, even one that comes back.
+Where
 the hop never reaches the SDK, nothing signs it again: it is sent with the
 signature of the request that drew it, and an API that verifies it refuses
 the hop. That is so in a browser, which follows a redirect without showing

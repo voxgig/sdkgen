@@ -6684,11 +6684,38 @@ program in another language, for example with `-Duser.language=en` for
 
 ## Upgrade to 5.7.0
 
-5.7.0 changes how a `ts` or `js` client follows a redirect to a server that
-an operation declares for itself: it keeps the client's credential, as a
-redirect on one origin does, as
-[Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server)
-describes.
+5.7.0 sends a `ts` or `js` operation to the servers its definition declares
+for it, and treats those servers as the API's own. Most projects need do
+nothing beyond [the safe path](#the-safe-path). Read the part that names
+your project:
+
+| Your project | Read |
+| --- | --- |
+| has a `ts` or `js` SDK of an API whose definition declares servers for an operation | [Expect a `ts` or `js` operation to go to the server it declares](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares) |
+| has a `ts` or `js` SDK of an API that redirects between its servers | [Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server) |
+| prices calls by a response header with the `cost` feature of a `ts` or `js` SDK | [Expect `cost` to read a price only from the API's answer](#expect-cost-to-read-a-price-only-from-the-apis-answer) |
+
+### Expect a `ts` or `js` operation to go to the server it declares
+
+An operation's definition can declare servers of its own, and apidef records
+them from 11.0.0. The generated config of every SDK target now carries them
+on the operation's point, as `servers`, each with its `url` and the defaults
+of its variables.
+
+A `ts` or `js` client sends such an operation to the first of those servers,
+where it used to send it to the client's base. A client that sets `base`
+still sends every operation there. A variable that the server's URL still
+holds, one its definition gives no default, takes the value of the
+`server.variable` option by its name, as a variable of the base URL does. A
+call that leaves one without a value fails with `server_var_required`,
+naming the variable, and a client in test mode puts `test-` and the
+variable's name in its place.
+
+The `paging` feature follows a link to one of those servers, where the walk
+used to end with the link recorded as `foreign`. A model that an apidef
+older than 11.0.0 built declares no such servers, and the client generated
+from it behaves as before. The other targets still send every operation to
+the client's base.
 
 ### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
 
@@ -6698,19 +6725,23 @@ and without any header the SDK holds as a secret, such as the header an
 `hmac` scheme signs into, so a redirect from the client's base to another
 server of the same API arrived there without the credential.
 
-An operation's definition can declare servers of its own, and apidef records
-them from 11.0.0. The generated config of every SDK target now carries them
-on the operation's point, as `servers`, each with its `url` and the defaults
-of its variables. In `ts` and `js` those servers are origins of the API for
-that operation's requests: a hop from the client's base to one of them, from
-one of them to the base, or between two of them keeps those headers. The
-hop is not signed again, so it carries the signature of the request that
-drew it. A hop to any other origin goes without them as before, and a
-`direct()` call, which has no operation, counts the client's base alone.
+In `ts` and `js` the servers an operation declares are origins of the API
+for that operation's requests: a hop from the client's base to one of them,
+from one of them to the base, or between two of them keeps those headers.
+The `hmac` feature signs such a hop again, as it signs a hop on one origin,
+while the chain stays on the API's origins; once a hop leaves them, no later
+hop is signed, even one that comes back. A hop to any other origin goes
+without the credential as before. A `direct()` call, which has no
+operation, counts the client's base, or, on a client without one, the
+origin of the URL it was given.
 
-The operation is still sent to the client's base. A model that an apidef
-older than 11.0.0 built declares no such servers, and the client generated
-from it behaves as before.
+### Expect `cost` to read a price only from the API's answer
+
+The `cost` feature of a `ts` or `js` SDK reads the response header that
+`header` names only from an answer on one of the API's origins. Where a
+redirect took the request to another origin, the attempt is priced as one
+without the header is: by the rate table, else by `unit`. Another origin
+cannot set the price of a call.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

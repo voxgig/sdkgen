@@ -3,7 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { OPTION, option } from '../../utility/OptionUtility'
+import { apiOrigin, originOf } from '../../utility/OriginUtility'
 
 
 class PagingFeature extends BaseFeature {
@@ -51,7 +51,7 @@ class PagingFeature extends BaseFeature {
     if (null != paging.cursor) {
       spec.query[cursorParam] = paging.cursor
     }
-    else if ('string' === typeof paging.next && !this._foreign(paging.next, spec.base)) {
+    else if ('string' === typeof paging.next && !this._foreign(ctx, paging.next)) {
       this._follow(spec, paging.next)
     }
     else if (null == spec.query[pageParam]) {
@@ -146,12 +146,12 @@ class PagingFeature extends BaseFeature {
       }
     }
 
-    // A link to another origin is recorded, never followed, and ends the walk.
-    const base = null == ctx.spec ? option(ctx, OPTION.base) : ctx.spec.base
+    // A link to an origin that is not the API's is recorded, never followed,
+    // and ends the walk.
     if (null != paging.next) {
       paging.next = this._resolve(paging.next, ctx.spec?.url)
     }
-    if (null != paging.next && this._foreign(paging.next, base)) {
+    if (null != paging.next && this._foreign(ctx, paging.next)) {
       paging.foreign = paging.next
       paging.next = undefined
     }
@@ -229,9 +229,8 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  _foreign(this: any, link: any, base: any): boolean {
-    const origin = this._origin(link)
-    return '' !== origin && origin !== this._origin(base)
+  _foreign(this: any, ctx: any, link: any): boolean {
+    return '' !== this._origin(link) && !apiOrigin(ctx, link)
   }
 
 
@@ -255,10 +254,12 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // The request goes to the link's path and query, on the SDK's own origin.
+  // The request goes to the link's path and query, on its base's origin
+  // unless the link names another of the API's.
   _follow(this: any, spec: any, next: string) {
     const link = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*)?([^?#]*)(?:\?([^#]*))?/i.exec(next) as any
     const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(String(spec.base || ''))
+    const other = originOf(next)
 
     const query: Record<string, any> = {}
     for (const pair of (link[2] || '').split('&')) {
@@ -272,7 +273,8 @@ class PagingFeature extends BaseFeature {
       query[key] = spec.query[key]
     }
 
-    spec.base = null == origin ? '' : origin[0]
+    spec.base = '' !== other && other !== originOf(String(spec.base || '')) ? other :
+      null == origin ? '' : origin[0]
     spec.prefix = ''
     spec.path = link[1]
     spec.suffix = ''

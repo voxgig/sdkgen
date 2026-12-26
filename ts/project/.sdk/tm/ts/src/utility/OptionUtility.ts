@@ -21,6 +21,9 @@ const DERIVED = {
     derive: (options: any) => allowSet(given(options, OPTION['allow.method'])) },
   allowop: { slot: SIZE + 4,
     derive: (options: any) => allowSet(given(options, OPTION['allow.op'])) },
+  // A base the caller gave wins over a point's servers; its variables fill theirs.
+  server: { slot: SIZE + 5,
+    derive: (options: any) => ({ base: true, variable: given(options, OPTION['server.variable']) }) },
 }
 
 // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
@@ -160,14 +163,15 @@ function within(map: any, keys: string[], val: any): any {
 
 // Each option read once at its path, or its default where it is off, then the derived values.
 function makeOptionTable(opts: Record<string, any>, derived: {
-  featureorder: string[], testmode: boolean, set: any, allowmethod: Set<string>, allowop: Set<string>
+  featureorder: string[], testmode: boolean, set: any, allowmethod: Set<string>, allowop: Set<string>,
+  server?: { base: boolean, variable: any }
 }): any[] {
   const table: any[] = []
   for (const entry of ENTRIES) {
     table.push(entry.active ? getpath(opts, entry.path) : clone(entry.default))
   }
   table.push(derived.featureorder, derived.testmode, derived.set,
-    derived.allowmethod, derived.allowop)
+    derived.allowmethod, derived.allowop, derived.server)
   return table
 }
 

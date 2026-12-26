@@ -2,6 +2,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { headerValue, isJsonMedia } = require('../../utility/MediaUtility')
+const { bareOf } = require('../../utility/OriginUtility')
 
 
 // Response caching for safe (read) requests. Wraps the active transport and
@@ -35,8 +36,10 @@ class CacheFeature extends BaseFeature {
     const utility = ctx.utility
     const inner = utility.fetcher
 
+    // A request to another origin is not the API's to keep.
     utility.fetcher = async function (ctx2, url, fetchdef) {
-      return self._through(ctx2, url, fetchdef, inner)
+      return null != bareOf(ctx2, url, fetchdef) ? inner(ctx2, url, fetchdef) :
+        self._through(ctx2, url, fetchdef, inner)
     }
   }
 

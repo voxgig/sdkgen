@@ -1591,6 +1591,33 @@ describe('feature:paging', () => {
     strictEqual(ctrl.paging.foreign, 'https://elsewhere.test/widget?after=b3')
   })
 
+  for (const lang of ['ts', 'js'] as const) {
+    test(lang + ': a link to a server the operation declares is followed there', async () => {
+      const point = { servers: [{ url: 'https://files.api.test/v1' }] }
+      let calls = 0
+      const rec = recordingServer(() => 1 === ++calls ?
+        makeResponse(200, [1], { link: '<https://files.api.test/v1/widget?after=b3>; rel="next"' }) :
+        makeResponse(200, [2]))
+      const h = makeClient({ features: [{ name: 'paging' }], server: rec.server, lang })
+      const ctrl: any = {}
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      strictEqual(ctrl.paging.foreign, undefined)
+      strictEqual(ctrl.paging.hasMore, true)
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      deepStrictEqual(rec.calls.map((c: any) => c.url),
+        ['http://api.test/widget?page=1', 'https://files.api.test/v1/widget?after=b3'])
+      strictEqual(ctrl.paging.hasMore, false)
+
+      const other = recordingServer(() => makeResponse(200, [1],
+        { link: '<https://files.api.test/v1/widget?after=b3>; rel="next"' }))
+      const without = makeClient({ features: [{ name: 'paging' }], server: other.server, lang })
+      const alone: any = {}
+      await without.op({ op: 'list', path: '/widget', ctrl: alone })
+      strictEqual(alone.paging.foreign, 'https://files.api.test/v1/widget?after=b3')
+      strictEqual(alone.paging.hasMore, false)
+    })
+  }
+
   test('next: cursor sends a value starting with / as the cursor', async () => {
     const pages = ['/c3+x', null]
     const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }),
