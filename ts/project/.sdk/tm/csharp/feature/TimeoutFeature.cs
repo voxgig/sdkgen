@@ -1,8 +1,9 @@
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a Task.Delay deadline; if the deadline wins, the request resolves
 // to a `timeout` error instead of hanging. The inner transport is left to
-// finish on its own task (its result is discarded), matching how the ts
-// feature lets the losing racer resolve unobserved.
+// finish on its own task and its own copy of the call (its result is
+// discarded), matching how the ts feature lets the losing racer resolve
+// unobserved.
 
 using ProjectNameSdk.Util;
 
@@ -14,6 +15,7 @@ public class TimeoutFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._timeout record).
     public int Count;
@@ -64,11 +66,12 @@ public class TimeoutFeature : BaseFeature
         var now = FoptNow(_options);
         var start = now();
         long arrived = long.MaxValue;
+        var apart = new Apart(ctx, fetchdef);
         var task = Task.Run(() =>
         {
             try
             {
-                return inner(ctx, url, fetchdef);
+                return inner(apart.Ctx, url, apart.Fetchdef);
             }
             finally
             {
@@ -90,11 +93,67 @@ public class TimeoutFeature : BaseFeature
             {
                 throw TimedOut(ctx, ms);
             }
+            apart.Keep();
             // Unwraps any inner exception.
             return task.GetAwaiter().GetResult();
         }
 
         throw TimedOut(ctx, ms);
+    }
+
+    // An attempt's own copy of what a transport writes on a call: past the
+    // deadline it goes on writing while the caller reads the call. Keep hands
+    // those writes back, once the caller has taken the attempt's answer.
+    private sealed class Apart
+    {
+        public readonly Context Ctx;
+        public readonly Dictionary<string, object?> Fetchdef;
+        private readonly List<Action> _kept = new();
+
+        public Apart(Context live, Dictionary<string, object?> fetchdef)
+        {
+            Ctx = live.Copy();
+            Fetchdef = new Dictionary<string, object?>(fetchdef, fetchdef.Comparer);
+            Ctx.Out = Mine(live.Out);
+            if (live.Ctrl != null)
+            {
+                Ctx.Ctrl = live.Ctrl.Copy();
+                Ctx.Ctrl.Explain = live.Ctrl.Explain == null ? null : Mine(live.Ctrl.Explain);
+            }
+            var headers = Helpers.ToMapAny(fetchdef.GetValueOrDefault("headers"));
+            var own = headers == null ? null : Mine(headers);
+            if (own != null)
+            {
+                Fetchdef["headers"] = own;
+            }
+            if (live.Spec != null)
+            {
+                Ctx.Spec = live.Spec.Copy();
+                if (own != null && live.Spec.Headers == headers)
+                {
+                    Ctx.Spec.Headers = own;
+                }
+            }
+        }
+
+        private Dictionary<string, object?> Mine(Dictionary<string, object?> live)
+        {
+            var own = new Dictionary<string, object?>(live, live.Comparer);
+            _kept.Add(() =>
+            {
+                live.Clear();
+                foreach (var (name, value) in own)
+                {
+                    live[name] = value;
+                }
+            });
+            return own;
+        }
+
+        public void Keep()
+        {
+            _kept.ForEach(hand => hand());
+        }
     }
 
     private Exception TimedOut(Context ctx, int ms)
@@ -105,7 +164,10 @@ public class TimeoutFeature : BaseFeature
 
     private void Track(int ms)
     {
-        Count++;
-        Ms = ms;
+        lock (_lock)
+        {
+            Count++;
+            Ms = ms;
+        }
     }
 }

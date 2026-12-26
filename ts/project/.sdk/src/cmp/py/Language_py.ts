@@ -30,6 +30,7 @@ const LANG: Language = {
       ARRAY: 'list',
       OBJECT: 'dict',
       ANY: 'Any',
+      BINARY: 'bytes | bytearray | memoryview | BinarySourceBase | str',
     },
     any: 'Any',
     union: ' | ',
@@ -48,6 +49,7 @@ const LANG: Language = {
     nul: 'None',
     truth: 'True',
     match: ['{', '}'],
+    bind: (call) => (call.isVoid ? '' : `${call.resultVar} = `) + call.expr,
   },
 
   fence: 'python',

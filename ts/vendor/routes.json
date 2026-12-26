@@ -42,7 +42,14 @@
   "",
   "The ruby struct port is renamed per SDK (`ProjectNameStruct`, which",
   "generation substitutes): a top-level `VoxgigStruct` is one constant per",
-  "process, so a second SDK, or the gem itself, reopened the first's copy."
+  "process, so a second SDK, or the gem itself, reopened the first's copy.",
+  "",
+  "A route's destinations are relative to the scaffold, ts/project/.sdk,",
+  "unless it names a `root`. `generator` is this package, ts/: the route",
+  "there vendors the struct port the generator itself validates an option's",
+  "default with, so its verdicts are the tag's and not whichever struct",
+  "package a project installed. The manifest keys such a route as",
+  "`<root>:<lib>/<port>`, beside the scaffold's copy of the same port."
  ],
  "tag": "sdk-20261216-1154-0",
  "ignorenote": [
@@ -1472,6 +1479,11 @@
      "to": "'../../plugin'"
     },
     {
+     "match": "sekreto/plugins/minivault\\.js$",
+     "from": "'@voxgig/plugin-js'",
+     "to": "'../../plugin'"
+    },
+    {
      "match": "sekreto/plugins/(?!sigv4)[a-z0-9]+\\.js$",
      "from": "'../src/provider/",
      "to": "'../provider/"
@@ -2433,6 +2445,16 @@
    "version": "0.5.3",
    "file": {
     "typescript/src/StructUtility.ts": "tm/ts/src/utility/StructUtility.ts"
+   }
+  },
+  {
+   "lib": "struct",
+   "port": "typescript",
+   "lang": "ts",
+   "root": "generator",
+   "version": "0.5.3",
+   "file": {
+    "typescript/src/StructUtility.ts": "src/vendor/StructUtility.ts"
    }
   },
   {

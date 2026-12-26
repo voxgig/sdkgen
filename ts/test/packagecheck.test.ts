@@ -110,7 +110,10 @@ function editModel(
   dir: string, kind: string, name: string, edit: (src: string) => string,
 ) {
   const file = modelFile(dir, kind, name)
-  Fs.writeFileSync(file, edit(String(Fs.readFileSync(file, 'utf8'))))
+  const src = String(Fs.readFileSync(file, 'utf8'))
+  const edited = edit(src)
+  ok(src !== edited, 'the edit found nothing to change in ' + name + '.aontu')
+  Fs.writeFileSync(file, edited)
 }
 
 
@@ -354,25 +357,54 @@ describe('package check — the model rules', () => {
     provides: { target: ['iotgo'], feature: ['retry'] },
   }
 
-  const surfaced = (word: string, manifest: any = MANIFEST_BASE) => check((dir) => {
+  const TERM = "\n  term: { word: 'Seneca provider', noun: 'Seneca provider' }"
+
+  const surfaced = (word: string, manifest: any = MANIFEST_BASE, term: string = '') => check((dir) => {
     editModel(dir, 'target', 'iotgo', (src) =>
       src.replace('main: kit: target: iotgo: {',
-        "main: kit: target: iotgo: {\n  surface: '" + word + "'"))
+        "main: kit: target: iotgo: {\n  surface: '" + word + "'" + term))
     writeManifest(dir, manifest)
   })
 
 
-  // Generation reads a word it does not know as unknown, so the check names
-  // the release instead of failing a pack whose floor predates the word.
+  // Generation reads a word neither it nor the target words as unknown, so the
+  // check warns instead of failing the pack.
   test('a surface outside the word list warns, naming this release, and fails nothing', () => {
     const odd = surfaced('banana')
     ok(points(odd, 'warn').includes('target-surface-unknown'), points(odd).join(','))
-    ok(/`banana`, which sdkgen \d+\.\d+\.\d+ does not know/.test(noted(odd, 'target-surface-unknown')),
+    ok(/`banana`, which sdkgen \d+\.\d+\.\d+ does not word itself \(sdk, cli, mcp\)/
+      .test(noted(odd, 'target-surface-unknown')),
       noted(odd, 'target-surface-unknown'))
     ok(!points(odd).includes('target-facts'), noted(odd, 'target-facts'))
     strictEqual(odd.ok, true)
 
-    ok(!points(surfaced('seneca-provider')).includes('target-surface-unknown'))
+    ok(points(surfaced('seneca-provider'), 'warn').includes('target-surface-unknown'))
+    ok(!points(surfaced('seneca-provider', MANIFEST_BASE, TERM)).includes('target-surface-unknown'))
+  })
+
+
+  test('a target\'s own term names the release that reads it, while the floor admits older ones', () => {
+    const floor = (range: string) =>
+      surfaced('seneca-provider', { ...MANIFEST_BASE, engines: { sdkgen: range } }, TERM)
+
+    const low = floor('>=4.41.1')
+    ok(points(low, 'info').includes('target-term-since'), points(low).join(','))
+    ok(/`seneca-provider` with its own `term`, which sdkgen reads from 4\.80\.0; `engines.sdkgen` `>=4\.41\.1` admits older releases/
+      .test(noted(low, 'target-term-since')), noted(low, 'target-term-since'))
+    strictEqual(low.ok, true)
+
+    ok(!points(floor('>=4.80.0')).includes('target-term-since'))
+    ok(!points(floor('>=4.41.1')).includes('target-surface-since'))
+  })
+
+
+  test('a term on a surface sdkgen words itself warns that it is ignored', () => {
+    const cli = surfaced('cli', { ...MANIFEST_BASE, engines: { sdkgen: '>=4.80.0' } }, TERM)
+    ok(points(cli, 'warn').includes('target-term-ignored'), points(cli).join(','))
+    ok(/`cli`, which sdkgen words itself, so its `term` is ignored/.test(noted(cli, 'target-term-ignored')),
+      noted(cli, 'target-term-ignored'))
+    strictEqual(cli.ok, true)
+    ok(!points(surfaced('cli')).includes('target-term-ignored'))
   })
 
 
@@ -464,7 +496,7 @@ describe('package check — a feature option with no default', () => {
 
   const withOption = (decl: string) => (dir: string) =>
     editModel(dir, 'feature', 'retry', (src: string) =>
-      src.replace('      retries: 2\n', '      retries: 2\n      ' + decl + '\n'))
+      src.replace('      retries: *2 | number\n', (line: string) => line + '      ' + decl + '\n'))
 
   test('is reported as required, not as a parse failure', () => {
     const report = check(withOption('product: string'))
@@ -660,4 +692,25 @@ describe('package check — feature source', () => {
     }
   })
 
+})
+
+
+describe('package check — the features a target carries', () => {
+
+  const carrying = (map: string) => (dir: string) => editModel(dir, 'target', 'iotgo',
+    (src: string) => src + '\nmain: kit: target: iotgo: feature: carries: ' + map + '\n')
+
+  test('a name no feature has is a warning', () => {
+    const report = check(carrying('{ retyr: true, log: true }'))
+    deepStrictEqual(points(report).filter((p: string) => 'target-carries-unknown' === p),
+      ['target-carries-unknown'])
+    ok(/defines: retyr \(/.test(noted(report, 'target-carries-unknown')),
+      noted(report, 'target-carries-unknown'))
+    strictEqual(report.findings.find((f: any) => 'target-carries-unknown' === f.point).level, 'warn')
+  })
+
+  test('the package\'s own features and sdkgen\'s pass', () => {
+    const report = check(carrying('{ retry: true, log: true, secrets: false }'))
+    ok(!points(report).includes('target-carries-unknown'), noted(report, 'target-carries-unknown'))
+  })
 })

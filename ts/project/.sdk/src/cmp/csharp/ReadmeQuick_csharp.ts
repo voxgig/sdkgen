@@ -189,8 +189,9 @@ catch (Exception err)
 \`\`\`csharp
 `)
       if (opnames.includes('create')) {
+        const given = examplePairs('create').join(', ')
         Content(`// Create — returns the created entity (as object?)
-var created = client.${eName}().Create(new Dictionary<string, object?> { ${examplePairs('create').join(', ')} });
+var created = client.${eName}().Create(new Dictionary<string, object?> {${given && ` ${given} `}});
 
 `)
       }

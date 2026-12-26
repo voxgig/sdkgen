@@ -221,7 +221,7 @@ const report = (path, name, code, message) => console.log('nonjson-' + path + ':
 ;(async () => {
   for (let i = 0; i < cases.length; i++) {
     const c = cases[i]
-    const client = new SDK({ base: base + '/c' + i, apikey: '${NONJSON_SECRET}',
+    const client = new SDK({ base: base + '/c' + i, clean: { values: ['${NONJSON_SECRET}'] },
       ...(c.agent ? { headers: { 'user-agent': c.agent } } : {}) })
     try {
       await client.Cat().list({})
@@ -234,7 +234,7 @@ const report = (path, name, code, message) => console.log('nonjson-' + path + ':
     if (res.ok) report('direct', c.name, 'ok')
     else report('direct', c.name, String(res.err?.code), res.err?.message)
     report('text', c.name, null == res.text ? 'none' : c.body === res.text ? 'same' : 'differs')
-    const cached = new SDK({ base: base + '/c' + i, apikey: '${NONJSON_SECRET}',
+    const cached = new SDK({ base: base + '/c' + i, clean: { values: ['${NONJSON_SECRET}'] },
       feature: { cache: { active: true } },
       ...(c.agent ? { headers: { 'user-agent': c.agent } } : {}) })
     for (const path of ['cache1', 'cache2']) {
@@ -280,7 +280,8 @@ func TestNonjsonProbe(t *testing.T) {
 	}
 	base := os.Getenv("NONJSON_BASE")
 	for i, c := range cases {
-		opts := map[string]any{"base": fmt.Sprintf("%s/c%d", base, i), "apikey": "SECRET_TOKEN"}
+		opts := map[string]any{"base": fmt.Sprintf("%s/c%d", base, i),
+			"clean": map[string]any{"values": []any{"SECRET_TOKEN"}}}
 		if c.Agent != "" {
 			opts["headers"] = map[string]any{"user-agent": c.Agent}
 		}
@@ -296,7 +297,8 @@ func TestNonjsonProbe(t *testing.T) {
 			fmt.Printf("nonjson-direct: %s: none | %v\n", c.Name, res["err"])
 		}
 		nonjsonText(c.Name, c.Body, res["text"])
-		copts := map[string]any{"base": fmt.Sprintf("%s/c%d", base, i), "apikey": "SECRET_TOKEN",
+		copts := map[string]any{"base": fmt.Sprintf("%s/c%d", base, i),
+			"clean":   map[string]any{"values": []any{"SECRET_TOKEN"}},
 			"feature": map[string]any{"cache": map[string]any{"active": true}}}
 		if c.Agent != "" {
 			copts["headers"] = map[string]any{"user-agent": c.Agent}
@@ -363,7 +365,7 @@ def report(path, name, code, message=None):
 
 
 for i, c in enumerate(cases):
-    opts = {'base': '%s/c%d' % (base, i), 'apikey': 'SECRET_TOKEN'}
+    opts = {'base': '%s/c%d' % (base, i), 'clean': {'values': ['SECRET_TOKEN']}}
     if c.get('agent'):
         opts['headers'] = {'user-agent': c['agent']}
     if seam:
@@ -382,7 +384,7 @@ for i, c in enumerate(cases):
         report('direct', c['name'], getattr(err, 'code', 'none'), err)
     text = res.get('text')
     report('text', c['name'], 'none' if text is None else 'same' if text == c['body'] else 'differs')
-    copts = {'base': '%s/c%d' % (base, i), 'apikey': 'SECRET_TOKEN',
+    copts = {'base': '%s/c%d' % (base, i), 'clean': {'values': ['SECRET_TOKEN']},
              'feature': {'cache': {'active': True}}}
     if c.get('agent'):
         copts['headers'] = {'user-agent': c['agent']}
@@ -415,7 +417,7 @@ def code_of(err)
 end
 
 cases.each_with_index do |c, i|
-  opts = { 'base' => "#{base}/c#{i}", 'apikey' => 'SECRET_TOKEN' }
+  opts = { 'base' => "#{base}/c#{i}", 'clean' => { 'values' => ['SECRET_TOKEN'] } }
   opts['headers'] = { 'user-agent' => c['agent'] } if c['agent']
   client = DemoSDK.new(opts)
   begin
@@ -433,7 +435,7 @@ cases.each_with_index do |c, i|
   end
   text = res['text']
   report('text', c['name'], text.nil? ? 'none' : (text == c['body'] ? 'same' : 'differs'))
-  copts = { 'base' => "#{base}/c#{i}", 'apikey' => 'SECRET_TOKEN',
+  copts = { 'base' => "#{base}/c#{i}", 'clean' => { 'values' => ['SECRET_TOKEN'] },
             'feature' => { 'cache' => { 'active' => true } } }
   copts['headers'] = { 'user-agent' => c['agent'] } if c['agent']
   cached = DemoSDK.new(copts)
@@ -469,7 +471,7 @@ function nonjson_message($err): string {
 }
 
 foreach ($cases as $i => $c) {
-    $opts = ['base' => $base . '/c' . $i, 'apikey' => 'SECRET_TOKEN'];
+    $opts = ['base' => $base . '/c' . $i, 'clean' => ['values' => ['SECRET_TOKEN']]];
     if (!empty($c['agent'])) {
         $opts['headers'] = ['user-agent' => $c['agent']];
     }
@@ -489,7 +491,7 @@ foreach ($cases as $i => $c) {
     }
     $text = $res['text'] ?? null;
     nonjson_report('text', $c['name'], null === $text ? 'none' : ($text === $c['body'] ? 'same' : 'differs'));
-    $copts = ['base' => $base . '/c' . $i, 'apikey' => 'SECRET_TOKEN',
+    $copts = ['base' => $base . '/c' . $i, 'clean' => ['values' => ['SECRET_TOKEN']],
         'feature' => ['cache' => ['active' => true]]];
     if (!empty($c['agent'])) {
         $copts['headers'] = ['user-agent' => $c['agent']];
@@ -534,7 +536,7 @@ sub code_of {
 
 my $i = 0;
 for my $c (@$cases) {
-  my $opts = { base => "$base/c$i", apikey => 'SECRET_TOKEN' };
+  my $opts = { base => "$base/c$i", clean => { values => ['SECRET_TOKEN'] } };
   $opts->{headers} = { 'user-agent' => $c->{agent} } if defined $c->{agent};
   my $client = DemoSDK->new($opts);
   if (eval { $client->Cat->list({}); 1 }) {
@@ -554,7 +556,7 @@ for my $c (@$cases) {
   }
   my $text = $res->{text};
   report('text', $c->{name}, !defined $text ? 'none' : $text eq $c->{body} ? 'same' : 'differs');
-  my $copts = { base => "$base/c$i", apikey => 'SECRET_TOKEN',
+  my $copts = { base => "$base/c$i", clean => { values => ['SECRET_TOKEN'] },
     feature => { cache => { active => 1 } } };
   $copts->{headers} = { 'user-agent' => $c->{agent} } if defined $c->{agent};
   my $cached = DemoSDK->new($copts);
@@ -613,7 +615,7 @@ local function message_of(err)
 end
 
 for i, c in ipairs(cases) do
-  local opts = { base = base .. "/c" .. (i - 1), apikey = "SECRET_TOKEN" }
+  local opts = { base = base .. "/c" .. (i - 1), clean = { values = { "SECRET_TOKEN" } } }
   if c.agent ~= nil then opts.headers = { ["user-agent"] = c.agent } end
   if seam then opts.system = { fetch = stub_for(c) } end
   local client = sdk.new(opts)
@@ -633,7 +635,7 @@ for i, c in ipairs(cases) do
   end
   local text = dres.text
   report("text", c.name, text == nil and "none" or (text == c.body and "same" or "differs"))
-  local copts = { base = base .. "/c" .. (i - 1), apikey = "SECRET_TOKEN",
+  local copts = { base = base .. "/c" .. (i - 1), clean = { values = { "SECRET_TOKEN" } },
     feature = { cache = { active = true } } }
   if c.agent ~= nil then copts.headers = { ["user-agent"] = c.agent } end
   if seam then copts.system = { fetch = stub_for(c) } end
@@ -682,7 +684,7 @@ public class NonjsonProbe {
     List<String> lines = Files.readAllLines(Paths.get(System.getenv("NONJSON_TSV")));
     for (int i = 0; i < lines.size(); i++) {
       String[] f = lines.get(i).split("\t", -1);
-      Map<String, Object> opts = map("base", base + "/c" + i, "apikey", "SECRET_TOKEN");
+      Map<String, Object> opts = map("base", base + "/c" + i, "clean", map("values", List.of("SECRET_TOKEN")));
       if (!f[3].isEmpty()) opts.put("headers", map("user-agent", f[3]));
       DemoSDK client = new DemoSDK(opts);
       try {
@@ -697,7 +699,7 @@ public class NonjsonProbe {
       else report("direct", f[0], codeOf(res.get("err")), messageOf(res.get("err")));
       Object text = res.get("text");
       report("text", f[0], text == null ? "none" : text.equals(f[4]) ? "same" : "differs", null);
-      Map<String, Object> copts = map("base", base + "/c" + i, "apikey", "SECRET_TOKEN",
+      Map<String, Object> copts = map("base", base + "/c" + i, "clean", map("values", List.of("SECRET_TOKEN")),
           "feature", map("cache", map("active", true)));
       if (!f[3].isEmpty()) copts.put("headers", map("user-agent", f[3]));
       DemoSDK cached = new DemoSDK(copts);
@@ -744,7 +746,8 @@ class NonjsonProbe {
     val lines = Files.readAllLines(Paths.get(System.getenv("NONJSON_TSV")))
     for ((i, line) in lines.withIndex()) {
       val f = line.split("	")
-      val opts = linkedMapOf<String, Any?>("base" to base + "/c" + i, "apikey" to "SECRET_TOKEN")
+      val opts = linkedMapOf<String, Any?>("base" to base + "/c" + i,
+        "clean" to linkedMapOf<String, Any?>("values" to listOf("SECRET_TOKEN")))
       if (f[3].isNotEmpty()) opts["headers"] = linkedMapOf<String, Any?>("user-agent" to f[3])
       val client = DemoSDK(opts)
       try {
@@ -758,7 +761,8 @@ class NonjsonProbe {
       else report("direct", f[0], codeOf(res["err"]), messageOf(res["err"]))
       val text = res["text"]
       report("text", f[0], if (text == null) "none" else if (text == f[4]) "same" else "differs", null)
-      val copts = linkedMapOf<String, Any?>("base" to base + "/c" + i, "apikey" to "SECRET_TOKEN",
+      val copts = linkedMapOf<String, Any?>("base" to base + "/c" + i,
+        "clean" to linkedMapOf<String, Any?>("values" to listOf("SECRET_TOKEN")),
         "feature" to linkedMapOf<String, Any?>("cache" to linkedMapOf<String, Any?>("active" to true)))
       if (f[3].isNotEmpty()) copts["headers"] = linkedMapOf<String, Any?>("user-agent" to f[3])
       val cached = DemoSDK(copts)
@@ -778,7 +782,7 @@ class NonjsonProbe {
 
 const SCALA_PROBE = String.raw`
 import java.nio.file.{Files, Paths}
-import java.util.{LinkedHashMap, Map => JMap}
+import java.util.{ArrayList, LinkedHashMap, Map => JMap}
 import voxgig.demosdk.core.{DemoSDK, SdkError}
 
 object NonjsonProbeMain {
@@ -802,12 +806,18 @@ object NonjsonProbeMain {
     m
   }
 
+  private def secret(): JMap[String, Object] = {
+    val values = new ArrayList[Object]()
+    values.add("SECRET_TOKEN")
+    map("values" -> values)
+  }
+
   def main(args: Array[String]): Unit = {
     val base = System.getenv("NONJSON_BASE")
     val lines = Files.readAllLines(Paths.get(System.getenv("NONJSON_TSV")))
     for (i <- 0 until lines.size) {
       val f = lines.get(i).split("\t", -1)
-      val opts = map("base" -> (base + "/c" + i), "apikey" -> "SECRET_TOKEN")
+      val opts = map("base" -> (base + "/c" + i), "clean" -> secret())
       if (f(3).nonEmpty) opts.put("headers", map("user-agent" -> f(3)))
       val client = new DemoSDK(opts)
       try {
@@ -822,7 +832,7 @@ object NonjsonProbeMain {
       else report("direct", f(0), codeOf(res.get("err")), messageOf(res.get("err")))
       val text = res.get("text")
       report("text", f(0), if (text == null) "none" else if (text == f(4)) "same" else "differs", null)
-      val copts = map("base" -> (base + "/c" + i), "apikey" -> "SECRET_TOKEN",
+      val copts = map("base" -> (base + "/c" + i), "clean" -> secret(),
         "feature" -> map("cache" -> map("active" -> java.lang.Boolean.TRUE)))
       if (f(3).nonEmpty) copts.put("headers", map("user-agent" -> f(3)))
       val cached = new DemoSDK(copts)
@@ -864,7 +874,8 @@ public static class NonjsonProbe
         for (var i = 0; i < lines.Length; i++)
         {
             var f = lines[i].Split('\t');
-            var opts = new Dictionary<string, object?> { ["base"] = nbase + "/c" + i, ["apikey"] = "SECRET_TOKEN" };
+            var opts = new Dictionary<string, object?> { ["base"] = nbase + "/c" + i,
+                ["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { "SECRET_TOKEN" } } };
             if (f[3] != "") opts["headers"] = new Dictionary<string, object?> { ["user-agent"] = f[3] };
             var client = new DemoSDK(opts);
             try
@@ -883,7 +894,8 @@ public static class NonjsonProbe
             Report("text", f[0], text == null ? "none" : Equals(text, f[4]) ? "same" : "differs", null);
             var copts = new Dictionary<string, object?>
             {
-                ["base"] = nbase + "/c" + i, ["apikey"] = "SECRET_TOKEN",
+                ["base"] = nbase + "/c" + i,
+                ["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { "SECRET_TOKEN" } },
                 ["feature"] = new Dictionary<string, object?>
                 {
                     ["cache"] = new Dictionary<string, object?> { ["active"] = true },
@@ -910,7 +922,7 @@ public static class NonjsonProbe
 
 
 const RUST_PROBE = String.raw`
-use demo_sdk::core::helpers::{getp, jo};
+use demo_sdk::core::helpers::{getp, ja, jo};
 use demo_sdk::{DemoEntity, DemoSDK, Value};
 
 fn report(path: &str, name: &str, code: &str, message: Option<String>) {
@@ -929,7 +941,7 @@ fn nonjson_probe() {
         let f: Vec<&str> = line.split('\t').collect();
         let mut opts = vec![
             ("base", Value::str(format!("{}/c{}", base, i))),
-            ("apikey", Value::str("SECRET_TOKEN")),
+            ("clean", jo(vec![("values", ja(vec![Value::str("SECRET_TOKEN")]))])),
         ];
         if !f[3].is_empty() {
             opts.push(("headers", jo(vec![("user-agent", Value::str(f[3]))])));
@@ -959,7 +971,7 @@ fn nonjson_probe() {
         report("text", f[0], text, None);
         let mut copts = vec![
             ("base", Value::str(format!("{}/c{}", base, i))),
-            ("apikey", Value::str("SECRET_TOKEN")),
+            ("clean", jo(vec![("values", ja(vec![Value::str("SECRET_TOKEN")]))])),
             ("feature", jo(vec![("cache", jo(vec![("active", Value::Bool(true))]))])),
         ];
         if !f[3].is_empty() {
@@ -1007,7 +1019,9 @@ defmodule Demo.NonjsonProbeTest do
     |> Enum.with_index()
     |> Enum.each(fn {line, i} ->
       [name, _status, _type, agent, body | _] = String.split(line, "\t")
-      opts = S.jm(["base", base <> "/c" <> Integer.to_string(i), "apikey", "SECRET_TOKEN"])
+      opts =
+        S.jm(["base", base <> "/c" <> Integer.to_string(i),
+          "clean", S.jm(["values", S.jt(["SECRET_TOKEN"])])])
       if agent != "", do: S.setprop(opts, "headers", S.jm(["user-agent", agent]))
       client = Demo.new(opts)
 
@@ -1037,7 +1051,8 @@ defmodule Demo.NonjsonProbeTest do
         end, nil)
 
       copts =
-        S.jm(["base", base <> "/c" <> Integer.to_string(i), "apikey", "SECRET_TOKEN",
+        S.jm(["base", base <> "/c" <> Integer.to_string(i),
+          "clean", S.jm(["values", S.jt(["SECRET_TOKEN"])]),
           "feature", S.jm(["cache", S.jm(["active", true])])])
 
       if agent != "", do: S.setprop(copts, "headers", S.jm(["user-agent", agent]))
@@ -1088,7 +1103,7 @@ const CLOJURE_PROBE = String.raw`
 
 (doseq [[i line] (map-indexed vector (cstr/split-lines (slurp (System/getenv "NONJSON_TSV"))))]
   (let [[name _status _type agent body] (cstr/split line #"\t" -1)
-        opts (vs/jm "base" (str base "/c" i) "apikey" "SECRET_TOKEN")
+        opts (vs/jm "base" (str base "/c" i) "clean" (vs/jm "values" (vs/jt "SECRET_TOKEN")))
         _ (when (not= "" agent) (vs/setprop opts "headers" (vs/jm "user-agent" agent)))
         sdk (api/make-sdk opts)]
     (try
@@ -1102,7 +1117,7 @@ const CLOJURE_PROBE = String.raw`
         (let [err (vs/getprop res "err")]
           (report "direct" name (code-of err) (message-of err))))
       (report "text" name (cond (nil? text) "none" (= text body) "same" :else "differs") nil))
-    (let [copts (vs/jm "base" (str base "/c" i) "apikey" "SECRET_TOKEN"
+    (let [copts (vs/jm "base" (str base "/c" i) "clean" (vs/jm "values" (vs/jt "SECRET_TOKEN"))
                        "feature" (vs/jm "cache" (vs/jm "active" true)))
           _ (when (not= "" agent) (vs/setprop copts "headers" (vs/jm "user-agent" agent)))
           cached (api/make-sdk copts)]
@@ -1166,7 +1181,7 @@ int main(void) {
     const char* name = get_str(c, "name");
     char url[256];
     snprintf(url, sizeof(url), "%s/c%zu", base, i);
-    voxgig_value* opts = cmap(2, "base", v_str(url), "apikey", v_str("SECRET_TOKEN"));
+    voxgig_value* opts = cmap(2, "base", v_str(url), "clean", cmap(1, "values", clist(1, v_str("SECRET_TOKEN"))));
     if (getenv("NONJSON_SEAM")) setp(opts, "system", cmap(1, "fetch", vfn(stub, c)));
     const char* agent = get_str(c, "agent");
     if (agent) setp(opts, "headers", cmap(1, "user-agent", v_str(agent)));
@@ -1185,7 +1200,7 @@ int main(void) {
     const char* text = get_str(res, "text");
     report("text", name, NULL == text ? "none" :
       0 == strcmp(text, get_str(c, "body")) ? "same" : "differs", NULL);
-    voxgig_value* copts = cmap(3, "base", v_str(url), "apikey", v_str("SECRET_TOKEN"),
+    voxgig_value* copts = cmap(3, "base", v_str(url), "clean", cmap(1, "values", clist(1, v_str("SECRET_TOKEN"))),
       "feature", cmap(1, "cache", cmap(1, "active", v_bool(true))));
     if (getenv("NONJSON_SEAM")) setp(copts, "system", cmap(1, "fetch", vfn(stub, c)));
     if (agent) setp(copts, "headers", cmap(1, "user-agent", v_str(agent)));
@@ -1250,7 +1265,7 @@ int main() {
     };
     Value opts = vmap({
       {"base", Value(base + "/c" + std::to_string(i))},
-      {"apikey", Value("SECRET_TOKEN")},
+      {"clean", vmap({{"values", vlist({Value("SECRET_TOKEN")})}})},
       {"system", vmap({{"fetch", Value(fetch)}})},
     });
     Value agent = getp(c, "agent");
@@ -1281,7 +1296,7 @@ int main() {
       text.as_string() == as_str(getp(c, "body")) ? "same" : "differs", nullptr);
     Value copts = vmap({
       {"base", Value(base + "/c" + std::to_string(i))},
-      {"apikey", Value("SECRET_TOKEN")},
+      {"clean", vmap({{"values", vlist({Value("SECRET_TOKEN")})}})},
       {"system", vmap({{"fetch", Value(fetch)}})},
       {"feature", vmap({{"cache", vmap({{"active", Value(true)}})}})},
     });
@@ -1360,7 +1375,7 @@ test "nonjson probe" {
         const base = std.fmt.allocPrint(h.A(), "http://nonjson.test/c{d}", .{i}) catch unreachable;
         const opts = h.jo(&.{
             .{ "base", h.vstr(base) },
-            .{ "apikey", h.vstr("SECRET_TOKEN") },
+            .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr("SECRET_TOKEN")}) }}) },
             .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(cp), stub) }}) },
         });
         const agent = h.getp(c, "agent");
@@ -1382,7 +1397,7 @@ test "nonjson probe" {
         report("text", name, outcome, null);
         const copts = h.jo(&.{
             .{ "base", h.vstr(base) },
-            .{ "apikey", h.vstr("SECRET_TOKEN") },
+            .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr("SECRET_TOKEN")}) }}) },
             .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(cp), stub) }}) },
             .{ "feature", h.jo(&.{.{ "cache", h.jo(&.{.{ "active", h.vbool(true) }}) }}) },
         });
@@ -1429,7 +1444,7 @@ let () =
   List.iteri (fun i c ->
       let name = match getp c "name" with Str s -> s | _ -> "?" in
       let opts = jo [("base", Str ("http://nonjson.test/c" ^ string_of_int i));
-                     ("apikey", Str "SECRET_TOKEN");
+                     ("clean", jo [("values", ja [Str "SECRET_TOKEN"])]);
                      ("system", jo [("fetch", stub c)])] in
       (match getp c "agent" with Str _ as a -> setp opts "headers" (jo [("user-agent", a)]) | _ -> ());
       let client = Sdk_client.make opts in
@@ -1449,7 +1464,7 @@ let () =
           | Str _, _ -> "differs"
           | _ -> "none") None;
       let copts = jo [("base", Str ("http://nonjson.test/c" ^ string_of_int i));
-                      ("apikey", Str "SECRET_TOKEN");
+                      ("clean", jo [("values", ja [Str "SECRET_TOKEN"])]);
                       ("system", jo [("fetch", stub c)]);
                       ("feature", jo [("cache", jo [("active", Bool true)])])] in
       (match getp c "agent" with Str _ as a -> setp copts "headers" (jo [("user-agent", a)]) | _ -> ());
@@ -1492,13 +1507,13 @@ final class NonjsonProbeTest: XCTestCase {
       let name = gp(c, "name").asString ?? "?"
       let opts = VMap()
       opts.entries["base"] = .string(base + "/c\(i)")
-      opts.entries["apikey"] = .string("SECRET_TOKEN")
+      opts.entries["clean"] = .map(vm(("values", .list([.string("SECRET_TOKEN")]))))
       if let agent = gp(c, "agent").asString {
         let headers = VMap()
         headers.entries["user-agent"] = .string(agent)
         opts.entries["headers"] = .map(headers)
       }
-      let client = DemoSDK(opts)
+      let client = try DemoSDK(opts)
       do {
         _ = try client.Cat(nil).list(VMap(), nil)
         report("probe", name, "ok", nil)
@@ -1518,7 +1533,7 @@ final class NonjsonProbeTest: XCTestCase {
       report("text", name, dtext == nil ? "none" : dtext == gp(c, "body").asString ? "same" : "differs", nil)
       let copts = VMap()
       copts.entries["base"] = .string(base + "/c\(i)")
-      copts.entries["apikey"] = .string("SECRET_TOKEN")
+      copts.entries["clean"] = .map(vm(("values", .list([.string("SECRET_TOKEN")]))))
       if let agent = gp(c, "agent").asString {
         let headers = VMap()
         headers.entries["user-agent"] = .string(agent)
@@ -1529,7 +1544,7 @@ final class NonjsonProbeTest: XCTestCase {
       let feature = VMap()
       feature.entries["cache"] = .map(active)
       copts.entries["feature"] = .map(feature)
-      let cached = DemoSDK(copts)
+      let cached = try DemoSDK(copts)
       for path in ["cache1", "cache2"] {
         do {
           _ = try cached.Cat(nil).list(VMap(), nil)

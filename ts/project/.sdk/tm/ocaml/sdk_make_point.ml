@@ -66,8 +66,7 @@ and select_point (ctx : ctx) : (value * sdk_error option) =
     let allowop = Sdk_option.option ctx Sdk_option.derived_allowop in
     if not (List.exists (Sdk_option.allows allowop) (op_keys ctx)) then
       let action = match op_action ctx with Some a -> ":" ^ a | None -> "" in
-      let allow_op = match Sdk_option.option ctx (Sdk_option.entry "allow.op") with
-        | Str s -> s | _ -> "" in
+      let allow_op = Sdk_option.listed (Sdk_option.option ctx (Sdk_option.entry "allow.op")) in
       (Noval, Some (ctx_make_error ctx "point_op_allow"
         ("Operation \"" ^ op.op_name ^ action ^ "\" not allowed by SDK option " ^
          Sdk_option.path "allow.op" ^ " value: \"" ^ allow_op ^ "\"")))

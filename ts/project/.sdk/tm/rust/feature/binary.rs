@@ -27,7 +27,7 @@ use crate::utility::binary::{
     BinaryExt, BinaryReadStream, BinarySource, SessionCall, Sink, SlotInfos,
 };
 use crate::utility::media::{body_bytes, RAW_BODY};
-use crate::utility::option::{entry, path};
+use crate::utility::option::{feature_path, path};
 use crate::utility::transfer::{
     answered_file, body_failure, content_coding, content_range, header_integer, length_failure,
     numeric_option, range_answered, HeaderInt, SAFE_MAX,
@@ -591,7 +591,7 @@ type SinkFactory = Box<dyn FnOnce(&Rc<Context>, &TransferInfo) -> Res<Box<dyn Ch
 pub struct Expect {
     pub length: Option<u64>,
     pub cap: Option<u64>,
-    pub cap_name: &'static str,
+    pub cap_name: String,
     pub digest: Option<(String, String)>,
     pub coded: bool,
 }
@@ -934,10 +934,12 @@ impl BinaryCore {
         if digest.is_none() && require && !(206 == status && resuming) {
             return refuse(info, err(
                 "binary_digest_required",
-                if encoded {
-                    "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
+                &if encoded {
+                    format!("The server answered a coded file, whose digest cannot be verified, and this SDK \
+                        requires one (option {}).", feature_path("binary", "requireDigest"))
                 } else {
-                    "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest)."
+                    format!("The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option {}).",
+                        feature_path("binary", "requireDigest"))
                 },
             ));
         }
@@ -959,7 +961,7 @@ impl BinaryCore {
         Ok(Expect {
             length,
             cap: if memory { Some(max) } else if length.is_none() { Some(max_bytes) } else { None },
-            cap_name: if memory { entry("limit.buffer").map_or("maxBuffer", |e| e.path) } else { "maxBytes" },
+            cap_name: if memory { path("limit.buffer") } else { feature_path("binary", "maxBytes") },
             digest: if self.plugins.digest.is_some() { digest.map(|d| (d.algorithm, d.value)) } else { None },
             coded: encoded,
         })

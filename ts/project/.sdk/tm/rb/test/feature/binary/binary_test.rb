@@ -59,10 +59,10 @@ class ProjectNameBinaryTest < Minitest::Test
   READ = "this SDK declares no binary slot to read"
   ANY = "this SDK declares no binary slot, only upload sessions"
 
-  PROBE = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => nil }))
+  PROBE = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false } }))
   CONFIG = ProjectNameConfig.shared_config
   # The plugins this SDK was generated with, as the active feature holds them.
-  PLUGINS = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => nil,
+  PLUGINS = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false },
     "feature" => { "binary" => { "active" => true } } }))._binary.plugins.keys.sort
 
   def self.has?(plugin)
@@ -317,7 +317,7 @@ class ProjectNameBinaryTest < Minitest::Test
   end
 
   def self.client(opts = {}, sdkopts = {})
-    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => NET.base, "auth" => nil }.merge(sdkopts)
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => NET.base, "auth" => { "active" => false } }.merge(sdkopts)
       .merge("feature" => { "binary" => { "active" => true }.merge(opts) })))
   end
 
@@ -436,14 +436,14 @@ class ProjectNameBinaryTest < Minitest::Test
       t.assert_equal "binary_truncated", refused { h.bytes }.code
     end)
 
-    add.call("past maxBuffer is refused in memory", lambda do |t|
-      _, h = handle(client({}, { "maxBuffer" => 100 }), slot)
+    add.call("past limit.buffer is refused in memory", lambda do |t|
+      _, h = handle(client({}, { "limit" => { "buffer" => 100 } }), slot)
       t.assert_equal "binary_too_large", refused { h.bytes }.code
     end)
 
-    add.call("past maxBuffer with no declared length is refused as it arrives", lambda do |t|
+    add.call("past limit.buffer with no declared length is refused as it arrives", lambda do |t|
       NET.fault = "chunked"
-      _, h = handle(client({}, { "maxBuffer" => 100 }), slot)
+      _, h = handle(client({}, { "limit" => { "buffer" => 100 } }), slot)
       t.assert_equal "binary_too_large", refused { h.bytes }.code
     end)
 
@@ -465,9 +465,9 @@ class ProjectNameBinaryTest < Minitest::Test
       t.assert_equal({ "algorithm" => "sha-512", "verified" => has?("digest") }, h.info["digest"])
     end)
 
-    add.call("requireDigest refuses a file with no digest", lambda do |t|
+    add.call("digest.required refuses a file with no digest", lambda do |t|
       NET.fault = "nodigest"
-      _, h = handle(client({ "requireDigest" => true }), slot)
+      _, h = handle(client({ "digest" => { "required" => true } }), slot)
       t.assert_equal "binary_digest_required", refused { h.bytes }.code
     end)
 
@@ -586,10 +586,10 @@ class ProjectNameBinaryTest < Minitest::Test
         t.assert_equal [], entries(dir)
       end)
 
-      add.call("an undeclared length past maxBytes fails, and leaves no partial file", lambda do |t|
+      add.call("an undeclared length past size.max fails, and leaves no partial file", lambda do |t|
         NET.fault = "chunked"
         dir = tmpdir
-        _, h = handle(client({ "maxBytes" => 100 }), slot)
+        _, h = handle(client({ "size" => { "max" => 100 } }), slot)
         t.assert_equal "binary_too_large", refused { h.save(File.join(dir, "x.bin")) }.code
         t.assert_equal [], entries(dir)
       end)
@@ -761,8 +761,8 @@ class ProjectNameBinaryTest < Minitest::Test
         t.assert_nil defs[0]["reopen"]
       end)
 
-      add.call("a stream source past maxBuffer still moves, unbuffered", lambda do |t|
-        sdk = client({}, { "maxBuffer" => 1024 })
+      add.call("a stream source past limit.buffer still moves, unbuffered", lambda do |t|
+        sdk = client({}, { "limit" => { "buffer" => 1024 } })
         _, h = handle(sdk, slot)
         h.put(sdk.binary.stream(Enumerator.new { |y| 64.times { |i| y << ([i] * 512).pack("C*") } }))
         t.assert_equal 64 * 512, NET.arrivals[0]["body"].bytesize
@@ -1117,7 +1117,7 @@ class ProjectNameBinaryResumeTest < Minitest::Test
   end
 
   def self.client(opts = {})
-    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => BASE, "auth" => nil, "feature" => { "binary" => { "active" => true }.merge(opts) } }))
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => BASE, "auth" => { "active" => false }, "feature" => { "binary" => { "active" => true }.merge(opts) } }))
   end
 
   def self.handle(sdk)
@@ -1475,7 +1475,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
   end
 
   def self.via(fetch, opts = {}, sdkopts = {})
-    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => nil }.merge(sdkopts)
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => { "active" => false } }.merge(sdkopts)
       .merge("system" => { "fetch" => fetch }, "feature" => { "binary" => { "active" => true }.merge(opts) })))
   end
 
@@ -1568,8 +1568,8 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         [-1, Float::NAN, Float::INFINITY, 1.5].each do |bad|
           _, fetch = scripted { answer(200, typed, FILE) }
           n = 0
-          handle(via(fetch, { "maxBytes" => bad }), READ).stream.each { |chunk| n += chunk.bytesize }
-          t.assert_equal FILE.bytesize, n, "maxBytes #{bad}"
+          handle(via(fetch, { "size" => { "max" => bad } }), READ).stream.each { |chunk| n += chunk.bytesize }
+          t.assert_equal FILE.bytesize, n, "size.max #{bad}"
         end
       end
       calls, fetch = scripted { answer(200, typed, FILE) }
@@ -1698,7 +1698,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       t.assert_equal({ "algorithm" => "sha-256", "verified" => false, "reason" => "coded" }, h.info["digest"])
       _, fetch = scripted { answer(200, typed({ "content-encoding" => "gzip" }.merge(digests)), FILE) }
       t.assert_equal "binary_digest_required",
-        refused { handle(via(fetch, { "identity" => false, "requireDigest" => true }), READ).bytes }.code
+        refused { handle(via(fetch, { "identity" => false, "digest" => { "required" => true } }), READ).bytes }.code
       ["identity, identity", " IDENTITY ,identity"].each do |listed|
         _, fetch = scripted { answer(200, typed("content-encoding" => listed, "repr-digest" => T::NET.sha("sha-256", FILE)), FILE) }
         one = handle(via(fetch), READ)
@@ -2052,7 +2052,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
   if !READ.nil? && T.has?("stream") && defined?(ProjectNameMetricsFeature) && defined?(ProjectNameAuditFeature)
     add("A6: a stream() is recorded as handed over, with no byte count") do |t|
       _, fetch = scripted { answer(200, typed("content-length" => FILE.bytesize.to_s), FILE) }
-      sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => nil, "system" => { "fetch" => fetch },
+      sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => { "active" => false }, "system" => { "fetch" => fetch },
         "feature" => { "binary" => { "active" => true }, "metrics" => { "active" => true }, "audit" => { "active" => true } } }))
       h = handle(sdk, READ)
       size = 0
@@ -2212,7 +2212,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         t.assert_equal "binary_digest_mismatch", r["err"]&.code, "a wrong digest of the part passed"
         t.refute File.exist?(r["k"]["file"])
 
-        r = resumed.call({ "content-digest" => part.call("sha-256") }, { "requireDigest" => true })
+        r = resumed.call({ "content-digest" => part.call("sha-256") }, { "digest" => { "required" => true } })
         t.assert_equal "binary_digest_required", r["err"]&.code, "a digest of the part stood for the file"
         t.refute File.exist?(r["k"]["file"])
         t.assert_equal r["before"], r["k"]["bytes"].call
@@ -2222,7 +2222,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         t.refute_equal true, r["h"].info.dig("digest", "verified"), "a digest of the part verified the file"
 
         ["sha-256", "sha-512"].each do |alg|
-          r = resumed.call({ "repr-digest" => T::NET.sha(alg, FULL) }, { "requireDigest" => true })
+          r = resumed.call({ "repr-digest" => T::NET.sha(alg, FULL) }, { "digest" => { "required" => true } })
           t.assert_nil r["err"], alg
           t.assert_equal FULL, File.binread(r["k"]["file"]), alg
           t.assert_equal({ "algorithm" => alg, "verified" => true }, r["h"].info["digest"], alg)
@@ -2697,7 +2697,7 @@ class ProjectNameBinaryTransportTest < Minitest::Test
   end
 
   def self.client(base, opts = {})
-    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => nil, "feature" => { "binary" => { "active" => true }.merge(opts) } }))
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => { "active" => false }, "feature" => { "binary" => { "active" => true }.merge(opts) } }))
   end
 
   READ = H::READ
@@ -2813,7 +2813,7 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       _, fetch = H.scripted do |url|
         url.include?("/plain") ? H.json('{"id":"p1","pad":"' + "z" * 40 + '"}') : H.answer(200, H.typed, FILE)
       end
-      sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => nil, "system" => { "fetch" => fetch },
+      sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => { "active" => false }, "system" => { "fetch" => fetch },
         "feature" => { "binary" => { "active" => true },
           "netsim" => { "active" => true, "body" => { "cut" => { "after" => 10 }, "corrupt" => { "at" => 2 } } } } }))
       plain = sdk.direct({ "path" => "/plain" })
@@ -2908,7 +2908,7 @@ class ProjectNameBinarySessionTest < Minitest::Test
   end
 
   def self.client(base, opts = {}, sdkopts = {})
-    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => nil }.merge(sdkopts)
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => { "active" => false } }.merge(sdkopts)
       .merge("feature" => { "binary" => { "active" => true }.merge(opts) })))
   end
 

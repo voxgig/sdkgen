@@ -52,7 +52,7 @@ let optspec_data = "${ocamlString(JSON.stringify(optspec))}"
 let entityspec_data = "${ocamlString(JSON.stringify(entityspec))}"
 
 (* Each option in slot order: the path a caller sets it at, the earlier paths
- * a caller is refused at, and its flags. *)
+ * and forms a caller is refused at, and its flags. *)
 let option_table : option_entry array = [|
 ${option}|]
 
@@ -93,8 +93,14 @@ function optionEntry(entry: any): string {
     if (true === entry[flag]) fields.push('oe_' + flag + ' = true')
   }
   if (null != entry.retired) fields.push('oe_retired = ' + some(entry.retired))
+  if (null != entry.unused) fields.push('oe_unused = ' + some(entry.unused))
   if (undefined !== entry.default) {
     fields.push('oe_default = Sdk_json.json_read ' + text(JSON.stringify(entry.default)))
+  }
+  if (null != entry.earlier) {
+    const earlier = entry.earlier
+    fields.push('oe_earlier = Some { ' + ['at', 'from', 'code', 'text']
+      .map((k) => 'oee_' + k + ' = ' + text(earlier[k])).join('; ') + ' }')
   }
   if (null != entry.feature) fields.push('oe_feature = ' + some(entry.feature))
   if (null != entry.key) fields.push('oe_key = ' + some(entry.key))

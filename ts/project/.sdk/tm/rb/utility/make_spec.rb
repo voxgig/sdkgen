@@ -38,7 +38,7 @@ module ProjectNameUtilities
     unless ProjectNameUtilities.allows(ProjectNameUtilities.option(ctx, DERIVED["allowmethod"]), ctx.spec.method)
       return nil, ctx.make_error("spec_method_allow",
         "Method \"#{ctx.spec.method}\" not allowed by SDK option #{OPTION["allow.method"]["path"]} " \
-        "value: \"#{ProjectNameUtilities.option(ctx, OPTION["allow.method"])}\"")
+        "value: \"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(ctx, OPTION["allow.method"]))}\"")
     end
 
     ctx.spec.params = utility.prepare_params.call(ctx)

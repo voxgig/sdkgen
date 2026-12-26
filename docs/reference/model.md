@@ -73,7 +73,10 @@ keeps that name too. `configDefinition` marks such an argument
 `field: true`, and the SDK then sends the call's one value in both places.
 The body keeps a name that `bf` lists, every active field's name on a point
 with no `bf`, and none on a point whose `bf` is `false`. It never keeps the
-name of a field marked `ro`. Pinned by `ts/test/actionstrip.test.ts`, and
+name of a field marked `ro`. A path parameter is left out by the same rule,
+under its own name and under the entity's id alias. `configDefinition` lists
+the names to leave out as the point's `args.path`, less any that the point's
+request transform reads. Pinned by `ts/test/actionstrip.test.ts`, and
 through every target's own SDK by the media probe in
 `ts/test/generatedcompile.test.ts`.
 
@@ -130,7 +133,7 @@ fields out of the request data before a hook, a transform, or validation
 reads it, and refuses a source anywhere else with `binary_source_refused`.
 
 A `raw` success response is read into memory up to the client option
-`maxBuffer`. A text body comes back in the entity's data as the string under
+`limit.buffer`. A text body comes back in the entity's data as the string under
 `$body`. A body of bytes never enters the data: the entity's binary handle
 reads it.
 
@@ -168,8 +171,8 @@ reaches the tier when it carries both.
 | --- | --- |
 | `binary_source_refused` | A source outside a binary field, or a part media type with a line break. |
 | `binary_sink_required` | A plain operation on a route that answers bytes. |
-| `binary_too_large` | A binary handle read past `maxBuffer`. |
-| `response_too_large` | A raw text body past `maxBuffer`. |
+| `binary_too_large` | A binary handle read past `limit.buffer`. |
+| `response_too_large` | A raw text body past `limit.buffer`. |
 | `binary_feature_inactive` | A binary handle method that needs the binary feature. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
 
@@ -273,6 +276,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.test.live.strict` | Whether a live test that does not succeed fails or skips. |
 | `main.kit.http.useragent` | The User-Agent a request carries when the caller sets none. The default is browser-shaped, which several content delivery networks require; some APIs refuse it and others ask for an agent that names the client and a contact. |
 | `main.kit.target.<t>.module.path` / `.package` / `.goversion` | Go-family module identity and the `go` directive. The Go targets' own model files declare these slots. |
+| `main.kit.config.headers` | The headers that every client sends, such as the version of the API it was generated for (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.config.docs_order` | The order the root documents list the languages in, as a list of target names. Unset, each target's own rank decides (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.target.<t>.output.path` / `.repo` / `.create` | Generate this target into ANOTHER repo and optionally require that repo to exist already (see [below](#generating-outside-the-sdk-repo-output)). |
 | `main.kit.target.<t>.active` | Whether the target is generated. `false` keeps it in the model, where a target wrapping it can still read it. |
@@ -281,7 +285,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.target.<t>.publish.registry.package` | The published package name, when it is not the derived one. |
 | `main.kit.feature.<name>.active` | Which features ship. |
 | `main.kit.config.auth.required` | Whether a client made without its credential is refused at construction, with `auth_required`. Unset, it is created and sends no credential, which suits an API that leaves some operations open (see [below](#mainkitconfig-from-apidef)). |
-| `main.kit.info.servers[<i>].name` | The name a client passes as the `server` option to choose that server, in place of the one its description gives. Written as a list, `[{ name: 'live' }, { name: 'cert' }]`, which unifies with the servers apidef records in order. |
+| `main.kit.info.servers[<i>].name` | The name a client passes as the `server.name` option to choose that server, in place of the one its description gives. Written as a list, `[{ name: 'live' }, { name: 'cert' }]`, which unifies with the servers apidef records in order. |
 | `main.kit.target.go-mcp.tool.write` | Whether the MCP server also registers create, update, patch and remove tools. It is off by default, as an agent calling one changes the API's data. |
 
 A project extends a target's CODE the same way — by registering a
@@ -532,13 +536,16 @@ files in `ts/project/.sdk/model/target/`:
 | `base` | string | — | **Provenance.** The `.sdk` folder this copy came from, always `/`-normalised. Project-relative when the source is inside the project (`node_modules/@acme/sdkgen-iot/.sdk`); a source outside it records what the ref resolved to — `../acme-sdkgen-iot/.sdk` for a relative ref, an absolute path for an absolute one, which is then specific to the machine that ran the add. Ships as the literal `'BASE'`; `add` replaces that one line with the preceding block. |
 | `origname` | string | `''` | **Provenance.** The name in the SOURCE, when it differs — i.e. this was installed as `<origname>~<name>`. What makes an alias checkable. |
 | `package` | string | `''` | **Provenance.** The sdkgen package that supplied it, when the source declares a manifest. What `package update` and `package list` act on. |
-| `surface` | string | `''` | What the target is: `sdk`, `cli`, `mcp`, `data` or `seneca-provider`. The bundled `go-cli`, `go-mcp` and `py-data` declare theirs, so a project overlay that declares another word fails to compile. `''` leaves the answer to the origin for a copy or an alias of one of those three made before they declared it, makes a target that generates entities an SDK, and otherwise leaves it unknown, so the documents name the target by its title. A word this release does not know reads as unknown and fails nothing; `package check` warns about it, and notes the release that first reads a known word when `engines.sdkgen` admits older ones, which ignore the slot. |
+| `surface` | string | `''` | What the target is. The generator words `sdk`, `cli` and `mcp` itself; a target words any other surface, such as the `data` of `py-data`, with `term`. The bundled `go-cli`, `go-mcp` and `py-data` declare theirs, so a project overlay that declares another word fails to compile. `''` leaves the answer to the origin for a copy or an alias of one of those three made before they declared it, makes a target that generates entities an SDK, and otherwise leaves it unknown, so the documents name the target by its title. Any other word with no `term` reads as unknown and fails nothing; `package check` warns about it, and notes the release that first reads a word, or a `term`, when `engines.sdkgen` admits older ones, which ignore the slot. |
+| `term.word` | string | `''` | The word for the target's surface in a list of surfaces, such as `data`. Read beside `term.noun`, and only for a surface the generator does not word itself. |
+| `term.noun` | string | `''` | The noun after the target's title in the documents, such as `data package`, with any words the title already ends with said once. A copy of the bundled `py-data` made before it declared `term` keeps the words it had. |
 | `codec.tier` | string | `'none'` | How far the target has come in moving bodies that are not JSON: `none`, `encoded`, `streamed` or `resumable`. Below `encoded`, a form or multipart body is sent as JSON and the target's reference says so. `ts/test/tier.test.ts` checks that a target at `encoded` ships a codec per body kind and a suite that runs them, and that a target at `streamed` carries the `binary` feature, every one of its plugins, its suite and its lane, and declares `provides.binary`; a target at `resumable` also carries the `resume` and session dialect plugins, and its suite prints the resume line its lane requires. |
 | `consumes` | string | `''` | The origin of the target this one builds on, such as `go` for `go-cli`. Generation stops when the model has no active target from that origin. When two installed targets come from it, name one by its installed name in this target's own model file. |
 | `srcfeature` | boolean | `true` | Whether per-feature source is copied into `src/feature/`. |
 | `phase.<name>.active` | boolean | `true` | Switch a standard generation phase off (see below). |
 | `feature.trim` | boolean | `true` | Whether `target add` trims feature source to the model's selection. `false` keeps the complete set (see below). |
 | `feature.fullset` | string[] | `[]` | Templates that only compile with the COMPLETE feature set (the cross-feature test suite), as paths under the target template root. Dropped whenever the set is trimmed. |
+| `feature.carries` | map | `{}` | The features the target carries, for a target that lacks some. Empty, it carries every feature. A feature set to `true` makes the map the whole list, and one set to `false` is never carried. Generation leaves an active feature the target does not carry out of the target's source, configuration and documents, and warns `feature-not-applicable`. An SDK target must carry `test` (see [a target that carries some features](../how-to/add-a-feature.md#a-target-that-carries-some-features)). |
 | `make.unix` | string[] | `[]` | The target Makefile's phony recipes that need a Unix shell. The README names them under "On Windows". A guard test derives the same list from each bundled Makefile and fails when the two differ. |
 | `output.path` | string | `''` | Generate this target into ANOTHER repo (see below). `''` is the ordinary `<sdk-repo>/<target>/`. |
 | `output.root` | boolean | `false` | Generate this target at the project root instead of `<project>/<target>/` (see [below](#generating-at-the-project-root-outputroot)). |
@@ -881,8 +888,8 @@ entities that link to none, and nothing else in generation reads either.
 | `active` | boolean | `false` | Whether the feature ships enabled. |
 | `title` | string | — | Human description. |
 | `version` | string | `'0.0.1'` | Feature version. |
-| `config.options` | object | — | Option DEFAULTS, one key per option: the generated constructor starts each feature's options from these and lays the caller's on top, key by key, so `active: true` here switches the feature on. Also the README's option table, and — read by example — each option's type in the generated option spec. |
-| `config.optspec` | object | `{}` | Types for options a default cannot describe: callbacks and injected values with no default, or an option whose default understates its type (netsim's `latency: 0`, which is also a `{ min, max }` map). Values are `struct.validate` sentinels. A union is written `` ['`$NOF`', {min: 1}, a, b] ``: struct has no `` `$ONE` ``, and generation refuses a spec that names it. A name in both takes its type from here and its default from `config.options`. |
+| `config.options` | object | — | Option DEFAULTS, one key per option: the generated constructor starts each feature's options from these and lays the caller's on top, key by key at every depth, where a list replaces the default whole, so `active: true` here switches the feature on. Also the README's option table, and — read by example — each option's type in the generated option spec. |
+| `config.optspec` | object | `{}` | Types for options a default cannot describe: callbacks and injected values with no default, or an option whose default understates its type (the `secrets` feature's `exchange.url`, whose default `''` is a string, while its spec admits only `''` or an absolute `http` or `https` URL). Values are `struct.validate` sentinels. A union is written `` ['`$NOF`', {min: 1}, a, b] ``: struct has no `` `$ONE` ``, and generation refuses a spec that names it. A name in both takes its type from here and its default from `config.options`. |
 | `config.strict` | boolean | `true` | Reject an option neither map declares at construction, naming it. `false` passes any key through, for a feature that takes keys of its own choosing. |
 | `option.<key>` | object | — | What the option at `config.options.<key>` or `config.optspec.<key>` is called and means: `name`, its canonical name where that differs from the key, and `desc`, one line on what it does. `active` has the description `'Whether the feature is on.'` unless the block gives one. The fact pass reads both into the option's record (see [feature options](#feature-options-are-records-too)). |
 | `hook.<Hook>.active` | boolean | `false` | Enable a pipeline/lifecycle hook. |
@@ -940,9 +947,10 @@ Example (`ts/project/.sdk/model/feature/log.aontu`):
 
 ```jsonic
 main: kit: feature: log: {
-  title: "Structured request and response logging"
+  title: "Logging"
+  description: "Structured request and response logging"
   active: true
-  config: options: active: true
+  config: options: active: *false | boolean
   hook: {
     PreRequest:  active: true
     PreResponse: active: true
@@ -950,6 +958,9 @@ main: kit: feature: log: {
   }
 }
 ```
+
+The two `active` keys differ. The first puts the feature in the generated SDK,
+and `config: options: active` says whether a client starts with it on.
 
 ### The `station` feature's options
 
@@ -980,29 +991,25 @@ The id is the option's canonical name; `path` is where a caller sets it.
 | --- | --- | --- | --- |
 | `name` | string | `key()` | The id. |
 | `active` | boolean | `true` | Whether a caller can set the option. An inactive record stays in the model and out of the spec. |
-| `path` | string | `''` | Where a caller sets the option, as a dotted path. Empty means the id. |
+| `path` | string | `''` | Where a caller sets the option, as a dotted path. Empty means the id. Moving it refuses nothing at the former path unless `was` lists that path. |
 | `type` | any | — | A `struct.validate` spec for the value. |
 | `default` | any | — | The value the client starts from. With no `type` it is the type as well, by example: `'http://localhost:8000'` is a string that defaults to that. A client option has a `type` or a `default`. An option of a feature may have both, since the feature starts from its own `config.options`. |
-| `was` | list | `[]` | Paths the option was set at before. A target that [reads its options through the table](#targets-that-read-options-through-the-table) refuses a caller who sets one, naming the path the option is set at now. Any other target keeps the list unread. |
-| `required` | boolean | `false` | Whether a caller must set the option. A target that reads its options through the table refuses a client with no value for it, unless the client is in test mode. Any other target keeps the flag unread. No target reads it on an option a declared security scheme authenticates with: [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) requires a credential, and generation warns of the flag there (`option-required-credential`). |
+| `was` | list | `[]` | Paths the option was set at before. A constructor refuses a caller who sets one with `option_moved`, naming the path the option is set at now. A path that another of the client's options is set at stays that option's. A project's list replaces the base model's, so a project that moves an option lists each earlier path, the base model's included. |
+| `retyped` | map | — | A type the option had before: `from`, the kind of such a value (`string`, `number` or `null`), `was`, an example of it, and `form`, the same value in the option's type. A constructor refuses a value of that kind with `option_retyped`, quoting both examples. |
+| `required` | boolean | `false` | Whether a caller must set the option. A constructor refuses a client with no value for it, with `option_required`, unless the client is in test mode. Generation refuses the flag on a credential a security scheme reads, since [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) requires a credential. |
 | `secret` | boolean | `false` | The option holds a credential, so the client options table never prints its default. |
 | `group` | string | `''` | The part of the client the option configures, in the order the client options table lists them: `credential`, `auth`, `endpoint`, `request`, `transport`, `policy`, `redaction` or `extension`, and `feature` for an option of a feature. |
 | `desc` | string | `''` | One line of meaning, printed in the client options table. |
 | `when.required.desc` | string | `''` | The line the table prints in place of `desc` where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef). Empty keeps `desc`. |
 | `target` | list | `[]` | The targets whose spec carries the option. Empty means every target. |
-| `reason` | string | `''` | Why the record is off. A target that reads its options through the table refuses a caller who sets an option the generator has on and the project switched off, and the error ends with the reason. |
+| `reason` | string | `''` | Why the record is off. A constructor refuses a caller who sets an option the generator retires, or one the generator has on and the project switched off, with `option_retired`, and the error ends with the reason. |
 
-A record whose canonical name is new keeps the key it replaces as its path,
-so the spec each SDK validates against is the one it was: `password` is set
-at `secret`, `path.prefix` and `path.suffix` at `prefix` and `suffix`,
-`server.name` at `server`, and `limit.buffer` at `maxBuffer`. A record that
-holds others under its path, such as `auth`, has the type `{}`.
-
-The base model also declares records that start inactive. `token`,
-`username`, `key.id`, `key.secret` and `server.variable` share their paths
-with active records; `client.id`, `client.secret`, `client.scope` and
-`refresh` lie inside the `secrets` feature's `exchange` option; and no
-generated client reads `auth.active`.
+Each record is set at its id and lists the keys it replaced in `was`:
+`path.prefix` and `path.suffix` were `prefix` and `suffix`, `limit.buffer`
+was `maxBuffer`, and `server.name` and `server.variable` were `server`, as a
+string and as a map. A record that holds others under its path, such as
+`auth`, has the type `{}`. The base model retires `auth.basic`, `auth.in`,
+`entity` and `test.entity`: each starts inactive, with a `reason`.
 
 Every field of a base record is a default, so a project's own value wins. A
 project writes only the fields it changes, in its own model:
@@ -1015,37 +1022,101 @@ main: kit: option: {
 }
 ```
 
-A project's move of an option's `path` takes effect in a target that reads
-its options through the table, described next. Any other target still reads
-the option at the path the generator gives it, where construction no longer
-accepts it, so its callers cannot set it, and a default the config holds
-there stops every client from being built. Generation warns of the move
-(`option-unread`), naming each such target, and the next major release
-refuses it. `ts/test/option.test.ts` pins an option moved, retired, given a
-new default, and added.
+A project's move of an option's `path` takes effect in every target, since
+each reads its options through the table, described below.
+`ts/test/option.test.ts` pins an option moved, retired, given a new default,
+and added.
+
+### Credentials a scheme reads
+
+The base model declares a credential record for each slot of each kind of
+scheme: `apikey` for an API key, `token` for a bearer token, `username` and
+`password` for HTTP Basic, and `key.id` and `key.secret` for a signing
+scheme, beside `client.id`, `client.secret`, `client.scope` and `refresh`
+for the `secrets` feature's token exchange. Each scheme the API declares
+reads the records of its kind, and the fact pass switches off each
+credential record that no scheme, binding or feature of the SDK reads, so
+an SDK carries only those it uses.
+
+A constructor refuses a caller who sets a scheme's credential record that
+no scheme reads, or a key that only such a record lists in its `was`, with
+`option_unused`. The error ends with the reason the fact pass gives every
+such record of the SDK: `this API declares no credential` where the API
+declares no scheme and the project configures none, `this SDK sends no
+credential` where the project switches auth off, and otherwise `this API's
+credential is set with the apikey option`, naming each option the schemes
+read. A key that an option the SDK carries lists in its `was` is refused as
+moved instead. Where the project gives such a record a `path` of its own,
+generation warns (`credential-unused`), naming the record, the path and
+the reason.
+
+A scheme's kind comes from its type. `apiKey` is a key, and `hmac` signs.
+An `http` scheme is HTTP Basic where it declares Basic and is sent in a
+header; Basic sent anywhere else carries one credential, as a key. Any
+other `http` scheme, `oauth2` and `openIdConnect` send a bearer token. With
+no scheme declared and auth switched on in the project's model, the
+configuration is sent as the kind whose shape it has: HTTP Basic where
+`main.kit.config.auth.basic` is set in a header, a bearer token where the
+prefix is `Bearer` in the `Authorization` header, and a key otherwise.
+
+Where several of the schemes the API declares share a kind, each reads
+options named for it: its declared name in lower case with only its letters
+and digits kept, as `<name>` for a key or a token, `<name>.user` and
+`<name>.pass` for HTTP Basic, and `<name>.id` and `<name>.secret` for a
+signing scheme. A name that another option holds takes the next number, and
+generation warns (`credential-name`). Each such record lists the key it
+replaces, `apikey` or `secret`, in its `was`.
+
+A project chooses the options a scheme reads with
+`main.kit.config.auth.bind`, keyed by the scheme's declared name and then by
+slot: `key` for an API key, `token` for a bearer token, `user` and `pass`
+for HTTP Basic, and `id` and `secret` for a signing scheme. Each value names
+an active string option:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: auth: bind: ApiKeyHeader: { key: 'apikey' }
+```
+
+Generation refuses a binding that names a scheme the API does not declare,
+a slot its kind lacks, or an option that is not an active string option.
+The generated config's `schemes` lists each scheme with its `kind` and,
+under `slot`, the option each slot reads, and
+[`credentialIds(model)`](./api.md#credentialidsmodel--string) names the
+primary's.
 
 ### Targets that read options through the table
 
-A target says that it reads its options through the table with
-`provides: { option: true }` in its model. The `ts`, `js`, `go`, `py`, `rb`,
-`php`, `perl`, `java`, `rust`, `c`, `cpp`, `clojure`, `swift`, `lua`,
-`csharp`, `ocaml`, `kotlin`, `elixir`, `scala` and `zig` targets do. A target
-that wraps another declares it where each option it sets for its client goes
-at the option's path, as `go-cli`, `go-mcp` and `py-data` do.
+A target says that it reads its options through the option table of
+sdkgen 5 with `provides: { option: 5 }` in its model. Every bundled target
+does. A target that wraps another declares it where each option it sets
+for its client goes at the option's path, as `go-cli`, `go-mcp` and
+`py-data` do. Generation refuses an active target that declares another
+table, as `provides: { option: true }` was for sdkgen 4, or none, naming the
+target and how to resync or port it, and `package check` reports such a
+target as `target-option-contract`. An alias that declares no `provides`
+reads as its origin.
 
 The generated `Schema` module of such a target carries `OPTION`, one entry
 for each record the target carries, active or not, keyed by id. An entry
 holds the option's slot in the table, its `path`, the earlier paths a caller
 is refused at, and whether it is `active`, `required` and `secret`. An entry
 whose option is off also holds the value generated code reads in its place,
-as `default`, and `retired`, the record's `reason`, where the generator has
-the option on.
+as `default`, and `retired`, the record's `reason`, where the generator
+retires the option or has it on, or `unused`, the reason a credential no
+scheme reads is refused, with its earlier paths. An entry whose record had
+another type, or whose option sits under a path a value of another kind was
+set at, holds `earlier`: that path, the kind of value refused there, and the
+code and words of the refusal.
 
 Construction reads the options in this order:
 
-1. A caller who sets an option at an earlier path is refused, naming the
-   path it is set at now (`option_moved`), and so is a caller who sets a
-   retired option (`option_retired`).
+1. A caller who sets an option where an earlier release took it is refused
+   before anything else: with a value of its former type, or of the kind
+   its `earlier` names (`option_retyped`, or the code it gives); at an
+   earlier path, naming the path it is set at now (`option_moved`); a
+   retired option (`option_retired`); and a credential no scheme reads
+   (`option_unused`).
 2. The options are validated against the spec, as in every target.
 3. Outside test mode, a client with no value for a required option is
    refused, naming its path (`option_required`).
@@ -1058,27 +1129,32 @@ holds each default at its option's path, and leaves out a default whose
 option is off. Where the records move or switch off a default the config
 holds, the config is written as data, whatever
 `main.kit.config.repr` says, since the literal form writes each default at
-its id. `options()` still returns the validated map, a copy, keyed by path, as
-`options_map()` does in `py`, `php`, `perl`, `rust`, `lua` and `zig`,
-`options_map` in `rb`, `sdk_options_map(client)` in `c`, `optionsMap()` in
-`cpp`, `swift`, `kotlin` and `scala`, `(options-map client)` in `clojure`,
-`OptionsMap()` in `csharp`, `Sdk_helpers.client_options_map client` in
-`ocaml`, and `<Name>.options_map(client)` in `elixir`.
+its id. `options()` still returns the validated map, a copy, keyed by path,
+as it does in `java`, `kotlin`, `scala`, `swift`, `perl`, `lua`, `zig`,
+`rust` and `cpp`, and as `options` does in `py`, `rb` and `php`,
+`Options()` in `go` and `csharp`, `(options client)` in `clojure`,
+`sdk_options(client)` in `c`, `Sdk_helpers.client_options client` in
+`ocaml`, and `<Name>.options(client)` in `elixir`.
 
 ### Feature options are records too
 
 The fact pass derives a record from each option of each active feature: one
 for `active`, and one for each key of the feature's `config.options` and
-`config.optspec`. The id is `feature.<feature>.` followed by the option's
-canonical name, which is the `name` in the feature's `option` block where it
-has one and the key where not. The path is `feature.<feature>.<key>`, the
-key the feature's source reads, so the `retry` feature's `retries` is the
-record `feature.retry.count`, set at `feature.retry.retries`, and the
-`binary` feature's `maxBytes` is `feature.binary.size.max`. The record
-takes its `desc` from the block, its `type` from `config.optspec` and its
-`default` from `config.options`, and two keys of one feature may not share
-a canonical name. An option whose value is a map, such as the `binary`
-feature's `session` or the `secrets` feature's `exchange`, is one record.
+`config.optspec`. The id and the path are `feature.<feature>.` followed by
+the option's canonical name, which is the `name` in the feature's `option`
+block where it has one and the key where not. Where the two differ, the key
+the feature's source reads is in `was`: the `retry` feature's `retries` is
+the record `feature.retry.count`, set there, and `feature.retry.retries` is
+refused, and the `binary` feature's `maxBytes` is
+`feature.binary.size.max`. A canonical name with a dot is set as a nested
+map: `feature: { retry: { delay: { min: 100 } } }`. The record takes its
+`desc` from the block, its `type` from `config.optspec` and its `default`
+from `config.options`, and two keys of one feature may not share a
+canonical name. A map option whose members the block names, such as the
+`binary` feature's `session` or the `secrets` feature's `exchange`, is a
+record for each member. A member that the block reads from a client
+option, as `option`, has no record of its own: the `secrets` feature's
+`exchange.clientid` is the client option `client.id`.
 
 A project changes such a record by its id, as it would a client option's:
 
@@ -1086,12 +1162,16 @@ A project changes such a record by its id, as it would a client option's:
 main: kit: option: 'feature.retry.jitter': active: false
 ```
 
-In a target that reads its options through the table, a feature receives
-its options keyed as its source reads them, wherever the project sets them.
-In any other target the record decides what construction accepts, and no
-more: the feature's source still reads its options at their keys and
-starts from `config.options`. The features section of each document reads
-the feature's model.
+Its `default` is the exception, because the client starts from the feature's
+`config.options`. Set the default there:
+
+```aontu
+main: kit: feature: retry: config: options: retries: 5
+```
+
+A feature receives its options keyed as its source reads them, wherever a
+caller or the project sets them. The features section of each document
+reads the feature's model.
 
 ### What the fact pass refuses
 
@@ -1103,35 +1183,28 @@ record, when:
 - two active records share a path;
 - a path runs through a record, or a part of a record's `type`, that is
   not a map, or lies under a feature that declares `strict: false`;
-- a record moves an option, and the model generates a target that does not
-  read its options through the table, which the error names;
-- a client option's record has both a `type` and a `default`: the spec
-  carries the type, and no target's config starts a client from the default;
-- an option of a feature has a `default` that does not validate against its
-  `type`, checked with the struct port the js target vendors;
+- a record has neither a `type` nor a `default`;
+- a record's `default` does not validate against its `type`, checked with
+  the struct port the generator vendors;
 - a path lies under a record, or a part of a record's `type`, whose keys a
   caller chooses: a map that declares `` `$CHILD` `` or `` `$OPEN` ``, such
   as `headers`;
 - a segment of a path is not a word: letters and digits, starting with a
-  letter.
+  letter;
+- a feature reads a key from a client option the model does not declare, or
+  two features read one client option;
+- a credential that a security scheme reads is marked `required`:
+  [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) is the one
+  switch that requires a credential;
+- the project declares options under `main.kit.optspec` or
+  `main.kit.optdoc`, which the error lists, each with the record to write
+  in its place;
+- `main.kit.config.auth.bind` is not a map, or names a scheme the API does
+  not declare, a slot its kind lacks, or an option that is not an active
+  string option.
 
-The last four hold for every record the model writes under
-`main.kit.option`. A record read from `main.kit.optspec` or
-`main.kit.optdoc`, or derived from a feature's `config` and not written
-under `main.kit.option`, that breaks one of them is generated as it was
-before records: generation warns (`option-deferred`), naming where it is
-declared and the rule, and a later release refuses it.
-
-A key of such a declaration is one segment of its path, dots and all:
-`'api.version'` stays the one key it was, and warns as a segment that is not
-a word. A struct directive on `main.kit.optspec` as a whole, such as
-`` `$OPEN` ``, is generated as before and warns the same way, since no
-record can declare it.
-
-A record under `main.kit.option` with neither a `type` nor a `default` names
-no option: it is left out of the spec and the table, as it was before
-records, and generation warns the same way. A declaration under
-`main.kit.optspec` at its path still adds the option, as before.
+They hold for every record, whether the model writes it under
+`main.kit.option` or the fact pass derives it from a feature's `config`.
 
 ### The client options table
 
@@ -1157,10 +1230,10 @@ A map that declares each of its keys, such as `auth` or `clean`, is a block,
 and each of its members is a row of its own, named by its dotted path:
 `auth.prefix`. A block that is a record of its own, such as `auth`, is also a
 row ahead of its members, with their defaults as its own; its `desc` is where
-to say what the block as a whole takes, such as `auth: null`. A map whose
+to say what the block as a whole takes. A map whose
 keys the caller chooses is one row of type `map`. Such a map declares
-`` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as `headers`, `server` and
-`feature` do.
+`` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as `headers`,
+`server.variable` and `feature` do.
 
 Where the server URL is a template, the row of the option that takes its
 variables ends by naming them, each with its default where it has one, and
@@ -1178,11 +1251,12 @@ both, leaving out any entry that is itself empty, and `none` when no entry is
 left. The cell of a record marked `secret` reads `none` whatever the model
 holds, and a block's default leaves out its secret members.
 
-`apikey` and the `auth` block are listed only where the client takes a
-credential, and `password`, set at `secret`, only where it sends one, by
-rules in `ts/model/fact.aontu` keyed by record id. `auth.scheme` is listed
-only where the API declares more than one named scheme, and `system.now` and
-`system.nonce` only where one of its schemes signs. The targets whose
+The `auth` block is listed only where the client takes a credential, and a
+credential option only where, beside that, a scheme sends it, the primary
+scheme's first option always, by rules in `ts/model/fact.aontu` and the fact
+pass keyed by record id. `auth.scheme` is
+listed only where the API declares more than one named scheme, and
+`system.now` and `system.nonce` only where one of its schemes signs. The targets whose
 options are a closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave
 out the records `extend` and `utility`, by id, since that union holds no
 feature instance or function. `ts/test/generate.test.ts` checks the table in
@@ -1208,47 +1282,41 @@ SDK's own `makeOptions` validates the caller's options against it at
 construction. Add a record and every target accepts it; nothing else needs
 editing.
 
-A project that still declares keys under `main.kit.optspec` has each read
-as a record whose id is its path. A concrete value becomes the record's
-`default`, and a sentinel, a map or a union its `type`, in place of what the
-active record at that path held. A key that is the id of a record set at
-another path, such as `token`, is an option of its own at that key, as it
-was before records, and its record's id is where it is declared:
-`main.kit.optspec.token`. A `feature` key changes nothing, since the
-`feature` map is built from the features. Generation warns
-(`option-adopted`) and names the record to write instead, or the
-declaration to remove where it changes nothing, as one that repeats what
-the generator defines does; a later release refuses these keys.
+A project declares no options here. Generation refuses a key under
+`main.kit.optspec`, naming the [record](#mainkitoptionid) to write in its
+place, or the declaration to remove where it changes nothing, as one that
+repeats what the generator defines does. A concrete value is the record's
+`default`, and a sentinel, a map or a union its `type`.
 
 After the fact pass, `main.kit.optspec` holds the assembled spec without its
-`feature` map, as it did before records, for components that read the spec
-there, such as the language pack's dart and haskell `Schema` components. A
-new component reads the `optspec` fact or calls `optionSpec(model, target)`
-instead. The fact pass reads what a project declares at `main.kit.optspec`
-before it places the spec there, and a second fact pass reads the same
-declarations.
+`feature` map, for components that read the spec there, such as the
+language pack's dart and haskell `Schema` components. A new component reads
+the `optspec` fact or calls `optionSpec(model, target)` instead. The fact
+pass keeps a project's own declaration apart from the spec it placed there,
+so a second fact pass over the same model refuses only what the project
+wrote.
 
 Each option below is named by the path a caller sets, which is the record's
 id except where the [records](#mainkitoptionid) say otherwise.
 
 | Path | Meaning |
 | --- | --- |
-| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. A client is created with or without them, and one without sends no credential. Where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it there too. |
-| `base`, `prefix`, `suffix` | The API base URL and path affixes. |
-| `auth.prefix`, `auth.basic` | Credential scheme. |
-| `auth.scheme` | The security scheme the client uses, by the name the API declares it under, or by a kind only one scheme has: `basic`, `key` or `hmac`. Without it, the chosen server's scheme decides, else the API's primary one. An unknown name is refused at construction, listing the names, and so is a kind several schemes share. See [the `hmac` feature](features.md#hmac). |
-| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
-| `headers` | Extra headers sent with every request. |
+| `apikey`, `token`, `username`, `password`, `key.id`, `key.secret` | Credentials: the options the API's schemes read, as [Credentials a scheme reads](#credentials-a-scheme-reads) describes, named for each scheme where several share a kind. `auth.active: false` switches auth off. A client is created with or without them, and one without sends no credential. Where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` or `station` feature on, and one with `auth.active` false construct without it there too. |
+| `base`, `path.prefix`, `path.suffix` | The API base URL and path affixes. |
+| `auth.active`, `auth.prefix` | Whether the client sends its credential, and the scheme word sent before it. |
+| `auth.scheme` | The set of schemes the client sends, as [Sets of schemes](#sets-of-schemes) describes: the name the API declares for a scheme it sends alone, the names of schemes sent together joined by `+` in any order, or a kind only one set has: `apikey`, `bearer`, `basic`, `hmac`, `client` or `refresh`. A name is matched before a kind. Without it, the chosen server's set decides, else the first set whose every credential option holds a value, else the API's first set. An unknown name is refused at construction with `scheme_unknown`, and a kind several sets share with `scheme_ambiguous`, each listing the sets. See [the `hmac` feature](features.md#hmac). |
+| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a credential sent under a different name is the only one, so nothing goes out under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
+| `headers` | Extra headers sent with every request. One named as the header of a scheme goes out only where the client holds no credential for it, as [Sets of schemes](#sets-of-schemes) describes. |
 | `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. A default for a path parameter lets the call reach an endpoint that requires it, but among the endpoints a call can reach it does not decide which one. `direct()` fills each placeholder of its path that its own `params` leave out, under the model's name for that parameter first and then the placeholder's own; where the model names it more than one way, the first name in sorted order that the option holds wins. |
-| `allow.method`, `allow.op` | Comma-separated allow-lists. A name matches whole and in any case, so `PU` never allows `PUT`. `allow.method` also governs `direct()` and `prepare()`, which send the method in upper case. An `allow.op` entry may be any [operation key](features.md#operation-keys): `<op>`, `<entity>.<op>`, `<entity>.<op>:<action>` or `*`. |
-| `entity` | Per-entity overrides. |
+| `allow.method`, `allow.op` | Allow-lists, each a list of names. A name matches whole and in any case, so `PU` never allows `PUT`. `allow.method` also governs `direct()` and `prepare()`, which send the method in upper case. An `allow.op` entry may be any [operation key](features.md#operation-keys): `<op>`, `<entity>.<op>`, `<entity>.<op>:<action>` or `*`. |
 | `extend` | Feature instances supplied at construction. |
 | `utility`, `system.fetch` | Platform seams. |
 | `system.now`, `system.nonce` | The clock, in seconds since the epoch, and the nonce a signing scheme uses, as plain data. Read in test mode only, to pin a signature. |
-| `test` | Offline test-mode settings. |
-| `clean` | Redaction of everything the SDK emits: `active`, `keys`, `values`, `mask`, `hint`, `min`. See [secret redaction](../explanation/secret-redaction.md). |
-| `server` | The name of a server the API declares, whose URL becomes the base, or values for a templated base URL. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
-| `maxBuffer` | The most bytes a response body read into memory may hold: a raw text body, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. |
+| `test.active` | Test mode: the `test` feature's mock transport answers every request, unless the caller sets `feature.test.active` itself. |
+| `clean` | Redaction of everything the SDK emits: `active`, the lists `keys` and `values`, `mask`, and the integers `hint` and `min`. See [secret redaction](../explanation/secret-redaction.md). |
+| `server.name` | The name of a server the API declares, whose URL becomes the base. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
+| `server.variable` | Values for the variables of a templated base URL, keyed by variable name. |
+| `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
 `feature` holds each active feature's own options, assembled per target
@@ -1283,27 +1351,27 @@ feature, which needs a per-target implementation on top of the module.
 
 ## `main.kit.optdoc`
 
-An entry here, keyed by an option's path, is read into the record set at
-that path: its `desc` becomes the record's `desc`, its `required` text the
-record's `when.required.desc`, and `credential: true` its `secret`. An entry
-with no record at its path becomes a new record, typed `{}`, where records
-lie under its path, and changes nothing where none does. Generation warns
-(`option-adopted`) and names the record to write instead, as it does for
-`main.kit.optspec`.
+A project declares no option documentation here. Generation refuses an
+entry, naming the [record](#mainkitoptionid) to write in its place, as it
+does for `main.kit.optspec`: an entry's `desc` is the record's `desc`, its
+`required` text the record's `when.required.desc`, and `credential: true`
+its `secret`.
 
 ## `main.kit.quickdoc`
 
-What a README's quick start says of the credential where the calls it makes
-do not need one, or where the definition does not say whether they do. Each
-entry is one sentence, and `{credential}` in it names the client's options,
-or the environment variables a consumer reads them from.
+What a README's quick start says of the credential: where the calls it makes
+do not need one, where the definition does not say whether they do, and,
+before its steps, where the project requires one. Each entry is one sentence,
+and `{credential}` in it names the client's options, or the environment
+variables they are read from.
 
 | Field | Type | Default | Said where |
 | --- | --- | --- | --- |
 | `optional` | string | `The calls shown here need no credential, though the API also accepts one, as {credential}.` | The quick start makes the client without the key, and at least one of its calls takes the credential as optional. |
 | `unspecified` | string | `The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.` | The quick start sets the key, and none of its calls needs it, but nothing records whether at least one does: neither the definition nor the guide. The scheme may be the definition's or the guide's. |
+| `required` | string | ``Set {credential} first: making a client without its credential fails with the code `auth_required`.`` | Before the steps, where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the client takes the credential as options. It names the variables the example reads. |
 
-A project writes its own sentence for either in its own model.
+A project writes its own sentence for any of them in its own model.
 `ts/test/quickstart.test.ts` pins that.
 
 ### What a quick start shows of the credential
@@ -1313,7 +1381,7 @@ key and which sentence follows it, for each of four sets of calls:
 
 | Scope | The calls | Read by |
 | --- | --- | --- |
-| `top` | The root README's quick starts: the first active entity's `list`, `load` and primary operation, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
+| `top` | The root README's quick starts: the `list`, `load` and primary operation of the entity the fact's `entity` names, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
 | `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
 | `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
 | `data` | The `list` of the first active entity that has one, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
@@ -1333,6 +1401,15 @@ speaks of the calls shown.
 | `key` | boolean | Whether the quick start sets the key, and the secret where the scheme sends one. |
 | `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
 | `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
+| `before` | map | The `main.kit.quickdoc.required` sentence, which goes before the steps, in the escaped forms every document text has; empty where construction refuses no client for want of a credential, as where the `secrets` or `station` feature is on by default. The consumers word their own. |
+| `entity` | string | In `top` alone: the key, in `main.kit.entity`, of the entity the root README's examples call, or `''` where the model has no active entity. |
+
+`top.entity` is the first active entity with a `list`. Where none has one, it
+is the first with a `load` that needs no parent's id, and then the first with
+any `load`. Where no entity reads, it is the first with a `create`, and then
+the first with any operation, so a quick start always shows a call where the
+API has one. `ts/test/quickentity.test.ts` pins that order, and that every
+SDK target's quick start makes the call.
 
 `key` is false where the SDK carries no credential code (`fact.auth.apikey`
 is false). It is true, with no sentence, where the client does not take the
@@ -1351,7 +1428,9 @@ without a sentence, as before. `ts/test/authshape.test.ts` pins each case
 over four public API definitions, in a default project, one that sets
 `required`, and one whose model records no `cr`, and
 `ts/test/quickstart.test.ts` pins a scheme with a secret and calls that
-differ between the scopes.
+differ between the scopes. Both check where the `before` sentence goes: after
+the root README's two quick start headings, and at the end of the paragraph
+that opens each tutorial.
 
 ## `main.kit.info` (from apidef)
 
@@ -1363,8 +1442,8 @@ The spec's metadata. The README components read their wording through
 needing no authentication, and its SDK carries no credential code unless
 `config.auth.active` is `true`.
 
-Each server in `info.servers` has a name that a client passes as the `server`
-option. It is the `name` the project gives the server, else the server's
+Each server in `info.servers` has a name that a client passes as the
+`server.name` option. It is the `name` the project gives the server, else the server's
 `description` in lower case with each run of characters other than letters
 and digits as one `_`, trimmed of `_` at either end, else its position from
 `0`. A name an earlier server already holds takes the lowest suffix `_2`,
@@ -1399,11 +1478,70 @@ differently from apidef 8:
   token, the exchange stays with that scheme, among the alternatives, so
   the derived `info.security` carries none.
 
-A server's `scheme` may name a set, its names joined by `+`, under
-apidef 9. A client sends one scheme per server, so a server whose set
-names only schemes the API declares has no scheme of its own, and the
-generation warning names both the server and the set. A set that names any
-other scheme fails generation.
+A server's `scheme` may name a set, its names joined by `+` in any order,
+or one scheme's name for the set that holds it alone. A client of that
+server sends the set unless its `auth.scheme` option names another. A name
+holding a scheme the API does not declare fails generation, naming the
+schemes it declares, and so does the name of a scheme that no set holds
+alone, unless it is the primary scheme. A server that names the primary
+scheme where it opens a set of several, a join of declared schemes that
+matches no set, or a scheme only a dropped set holds, chooses no set: its
+clients choose as they would with no default there, and a generation warning
+names the server.
+
+### Sets of schemes
+
+`info.requirement` lists the sets of schemes a call can send, the API's
+first set first. In a model built by apidef 8, the primary scheme alone is
+the first set, and each of its `alternatives` follows. The fact pass writes
+`main.kit.fact.sets` from them, in that order: each set's `name`, its schemes' names joined by `+`, its `scheme`
+names, the `option` records it is sent with and the `credential` records a
+client must hold where the project requires them. `main.kit.fact.schemes`
+lists every scheme that some set names, and the generated config carries
+`sets` beside `schemes`.
+
+A scheme's kind is the shape of what it sends: `apikey`, `bearer`, `basic`
+and `hmac`, as before, `client` for an `oauth2` scheme whose token the
+client buys with its own id and secret, and `refresh` for one whose token
+it buys with a refresh token. A mutual TLS scheme keeps the kind and the
+options that earlier releases gave it, and so does an HTTP scheme other
+than Basic and Bearer, such as Digest, although a client certificate or a
+challenge is not something the SDK sends. The fact pass drops a set it cannot send, and a
+generation warning names the set and the reason:
+
+- a set holding two schemes that each buy a token;
+- a set holding two schemes that each sign a request, since the `hmac`
+  feature signs with one;
+- a set holding a scheme whose own name holds `+`, which joins the names of
+  a set, where another set has the same name once each name is split at
+  `+`.
+
+Where no set is left, the SDK sends no credential, and the warning says so.
+Each scheme of a set is placed where the API declares it, with its own
+header, query parameter or cookie name, and its own prefix. A client whose
+set holds several schemes refuses `auth.name` and `auth.prefix` with
+`set_placement`, naming the set, since one name cannot place them all.
+
+A request carries the client's own credential where the client holds one,
+and otherwise the header the caller wrote. Header names are compared without
+case. Where the client sends a credential for any scheme of its set, be it
+an option's, one the [`secrets`](./features.md#secrets) feature holds, or a
+signature, it drops each header of its `headers` option that is named as a
+scheme's, of that set or of the API's first set. The header of a scheme that
+it holds no credential for stays, and goes out beside the credentials of the
+others. A client that sends no credential sends the `headers` option as
+written. A header that a call passes itself, as an argument its operation
+declares, in the `headers` of its control argument, or in the `headers` of
+`direct()` and `prepare()`, goes out as passed whatever the client holds.
+
+Generation warns where the API's first set needs a feature the model leaves
+off: `hmac` for a scheme that signs, and `secrets` for one that buys its
+token. A client of that set is built, and a `401` or `403` to a request it
+sends without the credential ends by naming the feature, unless the client's
+`secrets` or `station` feature is active. Where the project requires its
+credential, construction refuses instead: a client of a signing set without
+the `hmac` feature, and one of a set that buys its token with neither the
+token nor an active `secrets` or `station` feature, outside test mode.
 
 ## `main.kit.config` (from apidef)
 
@@ -1415,23 +1553,38 @@ declares no security scheme), among others. See
 `config.auth.required` is the project's to set. Unset, a client is created
 with or without the credential its API's scheme takes, and one made without
 it sends none: no header, query parameter, or cookie carries an empty
-credential. Set `true`, a client made outside test mode without the
-`apikey` option, and the `secret` option under HTTP Basic or an HMAC
-scheme, is refused with `auth_required`, naming each missing option. A
-client built with `auth: null`, one in test mode and one with the `secrets`
-feature active are still made. The generated config lists the options a
+credential. Set `true`, a client made outside test mode without the options
+its scheme reads, as [Credentials a scheme reads](#credentials-a-scheme-reads)
+describes, is refused with `auth_required`, naming each missing option. A
+client with `auth.active` false, one in test mode and one with the
+`secrets` or `station` feature active are still made. The generated config lists the options a
 client is refused without in `credential`, and each scheme's in its own
 `credential`; both are empty unless the project sets the key. It lists the
 options that set the credential in `needs`, and each scheme's in its own
 `needs`, whether or not the project sets the key: a `401` or `403` to a
 request that carried no credential names them in its message, except where
-the client's `secrets` feature is active. Set it in the project's own
+the client's `secrets` or `station` feature is active. Set it in the project's own
 model:
 
 ```aontu
 # .sdk/model/project.aontu
 main: kit: config: auth: required: true
 ```
+
+`config.headers` is the project's to set too: a map of header names to the
+values that every generated client sends with each request. The scaffold's
+`config.aontu` sets `content-type`, and a project adds its own:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: headers: 'x-api-version': '2025-01-01'
+```
+
+The map is the default of the client's `headers` option, and the REFERENCE
+prints it there. A client made with a `headers` option adds to the map, and
+replaces a header of the same name, whatever the case of either. A header
+parameter that the map names, in any case, is an optional argument of its
+operation, and the value a call gives it replaces the map's.
 
 `config.docs_order` is the project's to set too: a list of target names, in
 the order the root README, the changelog, and the security policy list the

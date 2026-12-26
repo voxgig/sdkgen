@@ -1,6 +1,7 @@
 # ProjectName SDK timeout feature
 
 from __future__ import annotations
+import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -22,6 +23,7 @@ class ProjectNameTimeoutFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -73,8 +75,9 @@ class ProjectNameTimeoutFeature(ProjectNameBaseFeature):
 
     def _track(self, ctx, ms):
         client = self.client
-        track = getattr(client, "_timeout", None)
-        if track is None:
-            track = {"count": 0, "ms": ms}
-            client._timeout = track
-        track["count"] += 1
+        with self._lock:
+            track = getattr(client, "_timeout", None)
+            if track is None:
+                track = {"count": 0, "ms": ms}
+                client._timeout = track
+            track["count"] += 1

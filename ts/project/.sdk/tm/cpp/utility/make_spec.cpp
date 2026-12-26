@@ -46,7 +46,7 @@ SpecPtr makeSpec(CtxPtr ctx) {
     throw ctx->makeError("spec_method_allow",
         "Method \"" + ctx->spec->method + "\" not allowed by SDK option " +
         optionPath("allow.method") + " value: \"" +
-        as_str(option(ctx, OPTION("allow.method"))) + "\"");
+        allowText(option(ctx, OPTION("allow.method"))) + "\"");
   }
 
   ctx->spec->params = utility->prepareParams(ctx);

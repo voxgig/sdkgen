@@ -161,6 +161,14 @@ sub make_error {
   return ProjectNameError->new($code, $msg, $self);
 }
 
+# A built client's root context keeps the options it holds: assigning
+# another map dies.
+sub fix_options {
+  my ($self) = @_;
+  Internals::SvREADONLY($self->{options}, 1);
+  return $self;
+}
+
 # The serialised context leaves the pipeline (a logger, an error dump), so
 # it is cleaned; the live fields stay raw for the pipeline's own use. The
 # entity goes in as its own record: it holds the client, and the struct's

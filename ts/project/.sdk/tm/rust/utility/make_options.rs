@@ -4,19 +4,21 @@ use std::rc::Rc;
 
 use crate::core::context::{Context, CtxSpec};
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{get_str, getp, ja, setp, to_map};
+use crate::core::helpers::{get_str, getp, setp, to_map};
 use crate::core::schema::OPTION;
 use crate::utility::clean;
 use crate::utility::option::{
-    self, allow_set, feature_path, lookup, make_option_table, path, refused_option, walk, OptionDerived,
+    self, allow_set, feature_path, kind_of, lookup, make_option_table, path, refused_option, walk,
+    OptionDerived,
 };
+use crate::utility::prepare_headers::drop_headers;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
 const CLEAN: [&str; 6] = ["active", "keys", "values", "mask", "hint", "min"];
 
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
-const SCHEME_AUTH: [&str; 4] = ["prefix", "basic", "in", "name"];
+const SCHEME_AUTH: [&str; 2] = ["prefix", "name"];
 
 pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let options = match ctx.options.borrow().clone() {
@@ -24,14 +26,7 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         _ => Value::empty_map(),
     };
 
-    let authpath = path("auth");
-    let auth_suppressed = matches!(lookup(&options, &authpath), Some(Value::Null));
-
     let mut opts = vs::clone(&options);
-
-    if auth_suppressed {
-        unplace(&opts, &authpath);
-    }
 
     let config = ctx.config.borrow().clone();
     let cfgopts = match to_map(&getp(&config, "options")) {
@@ -45,16 +40,22 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
 
     let optspec = crate::core::schema::optspec();
 
-    // The secret registry exists BEFORE validation, fed from the raw input.
-    // Its block is Rc-shared: what is registered here is what the context's
-    // `cleancfg` carries out below.
-    let cleancfg = clean::make_clean_config(&vs::merge(
-        &ja(vec![Value::empty_map(), clean_layer(&optspec), clean_layer(&cfgopts), clean_layer(&opts)]),
-        None,
-    ));
+    // Registered BEFORE validation, so refusing a mistyped credential is clean
+    // too. Its block is Rc-shared: what is registered here is what the
+    // context's `cleancfg` carries out below.
+    let cleanopts = clean::clean_defaults();
+    for layer in [&cfgopts, &opts] {
+        for key in CLEAN {
+            let val = read(layer, &format!("clean.{}", key));
+            if !val.is_noval() && kind_of(&val) == kind_of(&getp(&cleanopts, key)) {
+                setp(&cleanopts, key, vs::clone(&val));
+            }
+        }
+    }
+    let cleancfg = clean::make_clean_config(&cleanopts);
     clean::clean_add_sensitive_cfg(&cleancfg, &settings(&opts));
     for src in [&cfgopts, &opts] {
-        for value in clean::splitvalues(&read(src, "clean.values")) {
+        for value in clean::clean_values(&read(src, "clean.values")) {
             clean::clean_add_cfg(&cleancfg, &value);
         }
     }
@@ -83,29 +84,62 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     }
     add_secrets(&cleancfg, &opts);
 
-    // Refused before validation: a moved or retired option, naming where it is set now.
-    if let Some((entry, at, moved)) = refused_option(&opts) {
-        return Err(if moved {
-            refuse("option_moved", format!("{}: the {} option has moved: set {} instead", sdkname, at, entry.path))
-        } else {
-            refuse("option_retired", format!("{}: the {} option is retired{}", sdkname, at,
-                match entry.retired {
-                    Some(reason) if !reason.is_empty() => format!(": {}", reason),
-                    _ => String::new(),
-                }))
-        });
+    // Refused before validation: an option in a former form, at a former path,
+    // or retired, naming what to set now.
+    if let Some(refused) = refused_option(&opts) {
+        return Err(refuse(refused.code,
+            format!("{}: the {} option {}", sdkname, refused.at, refused.text)));
     }
+
+    // Either switch puts the client in test mode; the mock transport is on
+    // unless the caller switched the feature off itself.
+    let testswitch = feature_path("test", "active");
+    if Value::Bool(true) == read(&opts, "test.active")
+        && !getp(&getp(&config, "feature"), "test").is_nullish()
+        && walk(&opts, &testswitch).is_noval()
+    {
+        place(&opts, &testswitch, Value::Bool(true));
+    }
+
+    // The chosen set's auth options and exchange sit beneath the caller's, as
+    // the primary's do. A set of several schemes places each where the API
+    // declares it.
+    let chosen = auth_set(&config, &options, &opts, &cfgopts, &sdkname).map_err(|(code, msg)| refuse(code, msg))?;
+    let (config, cfgopts) = match &chosen {
+        Some((set, _)) => {
+            let schemes = list(set, "scheme");
+            let lone = if 1 == schemes.len() { Some(schemes[0].clone()) } else { None };
+            let placed = SCHEME_AUTH.iter().find(|key| {
+                lone.is_none() && !matches!(read(&options, &format!("auth.{}", key)), Value::Noval | Value::Null)
+                    && Value::str("") != read(&options, &format!("auth.{}", key))
+            });
+            if let Some(key) = placed {
+                return Err(refuse("set_placement", format!(
+                    "{}: the auth set '{}' places each of its schemes where the API declares it, so it takes no {} option",
+                    sdkname, text(set, "name"), path(&format!("auth.{}", key)))));
+            }
+            let secretname = walk(&opts, &feature_path("secrets", "name"));
+            if lone.is_none() && !getp(&getp(&config, "feature"), "secrets").is_nullish()
+                && matches!(&secretname, Value::Str(name) if !name.is_empty())
+            {
+                return Err(refuse("secrets_name", format!(
+                    "{}: the auth set '{}' asks the secrets feature for each of its credentials by its option's id, \
+                     so it takes no {} option",
+                    sdkname, text(set, "name"), feature_path("secrets", "name"))));
+            }
+            let cfgopts = match &lone {
+                None => scheme_auth(&cfgopts, &Value::empty_map()),
+                Some(lone) if matches!(getp(lone, "auth"), Value::Map(_)) => scheme_auth(&cfgopts, &getp(lone, "auth")),
+                Some(_) => cfgopts,
+            };
+            set_exchange(&config, cfgopts, set)
+        }
+        None => (config, cfgopts),
+    };
 
     if let Some(fdefaults) = feature_defaults(&getp(&config, "feature"), &walk(&opts, &fpath)) {
         place(&opts, &fpath, fdefaults);
     }
-
-    // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-    let scheme = auth_scheme(&config, &options, &sdkname).map_err(|(code, msg)| refuse(code, msg))?;
-    let cfgopts = match getp(&scheme, "auth") {
-        Value::Map(_) => scheme_auth(&cfgopts, &getp(&scheme, "auth")),
-        _ => cfgopts,
-    };
 
     // No function the pipeline calls can be passed in options, so the
     // utility map is kept in `custom`, where a test or project reads it.
@@ -122,25 +156,30 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let sys_fetch = read(&opts, "system.fetch");
 
     // CLONE the config side: `config` is a per-thread singleton
-    // (core::config::shared_config) and merge uses its nested maps as merge
-    // TARGETS, so without this one client's options (headers, server, ...) are
-    // written into the shared config and inherited by every client after it.
-    let merged = vs::merge(
-        &ja(vec![Value::empty_map(), vs::clone(&cfgopts), opts.clone()]), None);
-    add_secrets(&cleancfg, &merged);
-    match vs::validate(&merged, &given_optspec(&optspec, &merged), None) {
+    // (core::config::shared_config), so without this one client's options
+    // (headers, server, ...) are written into the shared config and inherited
+    // by every client after it.
+    let beneath = vs::clone(&cfgopts);
+    // A header of the caller's replaces the default of its name in any case.
+    if let Value::Map(own) = read(&opts, "headers") {
+        let names: Vec<String> =
+            own.borrow().iter().filter(|(_, v)| !v.is_noval()).map(|(k, _)| k.clone()).collect();
+        drop_headers(&read(&beneath, "headers"), &names);
+    }
+    opts = overlay(beneath, &opts);
+    for entry in OPTION.iter().filter(|entry| entry.active && entry.default.is_some()) {
+        if walk(&opts, entry.path).is_noval() {
+            place(&opts, entry.path, entry.default_value());
+        }
+    }
+    add_secrets(&cleancfg, &opts);
+    match vs::validate(&opts, &given_optspec(&optspec, &opts), None) {
         Ok(validated) => {
             if let Value::Map(_) = validated {
                 opts = validated;
             }
         }
-        Err(e) => {
-            let msg = match clean::clean_cfg(&cleancfg, &Value::str(&e.message)) {
-                Value::Str(s) => s,
-                _ => e.message.clone(),
-            };
-            return Err(ProjectNameError::new("options_invalid", &msg));
-        }
+        Err(e) => return Err(refuse("options_invalid", e.message.clone())),
     }
 
     // There is no platform fetch to place as a default.
@@ -148,13 +187,10 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         place(&opts, &path("system.fetch"), sys_fetch);
     }
 
-    // Restore the suppression the optspec default would otherwise erase.
-    if auth_suppressed {
-        place(&opts, &authpath, Value::Null);
-    }
+    let authoff = Value::Bool(false) == read(&opts, "auth.active");
 
     let testmode = Value::Bool(true) == read(&opts, "test.active")
-        || Value::Bool(true) == walk(&opts, &feature_path("test", "active"));
+        || Value::Bool(true) == walk(&opts, &testswitch);
 
     if !testmode {
         let unset = OPTION.iter().find(|entry| entry.required && match walk(&opts, entry.path) {
@@ -168,31 +204,32 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     }
 
     // A server named by the caller gives the base URL, unless the caller gave
-    // one, and its own variables' defaults.
+    // one, and its variables' defaults, beneath the caller's.
     let basepath = path("base");
-    let mut server = read(&opts, "server.name");
-    if let Value::Str(given) = read(&options, "server.name") {
-        let mut named = Value::Noval;
-        let mut names: Vec<String> = Vec::new();
-        if let Value::List(sl) = getp(&config, "servers") {
-            for s in sl.borrow().iter() {
-                if let Value::Str(sn) = getp(s, "name") {
-                    if named.is_noval() && sn == given {
-                        named = s.clone();
-                    }
-                    names.push(sn);
-                }
-            }
-        }
-        if named.is_noval() {
-            let declared = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+    let mut variables = read(&opts, "server.variable");
+    if let Value::Str(named) = read(&options, "server.name") {
+        let servers = match getp(&config, "servers") {
+            Value::List(sl) => sl.borrow().clone(),
+            _ => Vec::new(),
+        };
+        let Some(found) = servers.iter().find(|s| text(s, "name") == named) else {
+            let declared = if servers.is_empty() {
+                "none".to_string()
+            } else {
+                servers.iter().map(|s| text(s, "name")).collect::<Vec<String>>().join(", ")
+            };
             return Err(refuse("server_unknown", format!(
-                "{}: no server is named '{}': the API declares {}", sdkname, given, declared)));
+                "{}: no server is named '{}': the API declares {}", sdkname, named, declared)));
+        };
+        if read_text(&options, "base").is_empty() {
+            place(&opts, &basepath, getp(found, "url"));
         }
-        if !matches!(read(&options, "base"), Value::Str(ref b) if !b.is_empty()) {
-            place(&opts, &basepath, getp(&named, "url"));
-        }
-        server = getp(&named, "variables");
+        let defaults = match getp(found, "variables") {
+            vars @ Value::Map(_) => vs::clone(&vars),
+            _ => Value::empty_map(),
+        };
+        variables = overlay(defaults, &read(&options, "server.variable"));
+        place(&opts, &path("server.variable"), variables.clone());
     }
 
     if let Value::Str(base) = walk(&opts, &basepath) {
@@ -218,7 +255,7 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                     continue;
                 }
                 let name: String = bytes[i + 1..j].iter().collect();
-                let val = match getp(&server, &name) {
+                let val = match getp(&variables, &name) {
                     Value::Str(s) => s,
                     _ => String::new(),
                 };
@@ -226,15 +263,11 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                     if testmode {
                         resolved.push_str(&format!("test-{}", name));
                     } else {
-                        return Err(ProjectNameError::new(
-                            "server_var_required",
-                            &format!(
-                                "{}: the server variable '{}' is required: the API base \
-                                 URL is '{}' - pass {}: {{ \"{}\": \"...\" }} in the \
-                                 SDK options",
-                                sdkname, name, base, path("server.name"), name
-                            ),
-                        ));
+                        return Err(refuse("server_var_required", format!(
+                            "{}: the server variable '{}' is required: the API base URL is '{}' \u{2014} \
+                             pass {} in the SDK options",
+                            sdkname, name, base,
+                            passed(&path("server.variable"), &format!("{{ {}: '...' }}", name)))));
                     }
                 } else {
                     resolved.push_str(&val);
@@ -270,35 +303,42 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         }
     }
 
-    // Refused without the credential the scheme needs, unless auth is off,
-    // the client is in test mode, or the secrets feature supplies it later.
-    let credential = match getp(&scheme, "credential") {
-        Value::List(_) => getp(&scheme, "credential"),
-        _ => getp(&config, "credential"),
+    // Where the project requires its credential, a client is refused without
+    // the chosen set's, unless auth is off, the client is in test mode, or the
+    // secrets or station feature supplies it later. With none chosen, every set
+    // is named.
+    let required: Vec<Value> =
+        list(&config, "sets").into_iter().filter(|s| !strings(&getp(s, "credential")).is_empty()).collect();
+    let credential: Vec<String> = match &chosen {
+        Some((set, _)) => strings(&getp(set, "credential")).iter().map(|id| path(id)).collect(),
+        None => strings(&getp(&config, "credential")),
     };
-    let mut missing: Vec<String> = Vec::new();
-    if let Value::List(cl) = credential {
-        for n in cl.borrow().iter() {
-            if let Value::Str(name) = n {
-                if !matches!(walk(&opts, name), Value::Str(ref v) if !v.is_empty()) {
-                    missing.push(name.clone());
-                }
-            }
-        }
-    }
-    if !missing.is_empty() && !auth_suppressed && !testmode && !secrets_active(&opts) {
+    let missing: Vec<String> = credential
+        .into_iter()
+        .filter(|name| !matches!(walk(&opts, name), Value::Str(ref v) if !v.is_empty()))
+        .collect();
+    if !missing.is_empty() && !authoff && !testmode && !secrets_active(&opts) {
+        let words = if matches!(&chosen, Some((_, "first"))) && 1 < required.len() {
+            format!("set {}", required.iter().map(|s| strings(&getp(s, "credential")).iter()
+                .map(|id| format!("`{}`", path(id))).collect::<Vec<String>>().join(" and "))
+                .collect::<Vec<String>>().join(", or "))
+        } else {
+            format!("set the {} option{}", missing.join(" and "), if 1 < missing.len() { "s" } else { "" })
+        };
         return Err(refuse("auth_required", format!(
-            "{}: the API requires a credential: set the {} option{}, or, for a client \
-             that calls only endpoints needing no credential, pass \"{}\": Value::Null",
-            sdkname, missing.join(" and "), if 1 < missing.len() { "s" } else { "" }, authpath)));
+            "{}: the API requires a credential: {}, or, for a client that calls only endpoints \
+             needing no credential, set {} to false",
+            sdkname, words, path("auth.active"))));
     }
 
-    let mut derived_scheme = Value::Noval;
-    if let (Value::Map(_), false) = (&scheme, auth_suppressed) {
-        let name = get_str(&scheme, "name").unwrap_or_default();
-        place(&opts, &path("auth.scheme"), Value::str(&name));
-        if Some("hmac".to_string()) == get_str(&scheme, "kind") && !testmode {
-            if Value::Bool(true) != walk(&opts, &feature_path("hmac", "active")) {
+    let mut derived_set = Value::Noval;
+    if let (Some((set, _)), false) = (&chosen, authoff) {
+        place(&opts, &path("auth.scheme"), Value::str(text(set, "name")));
+        let signs = list(set, "scheme").into_iter().find(|s| "hmac" == text(s, "kind"));
+        if let (Some(signs), false) = (&signs, testmode) {
+            let name = text(signs, "name");
+            let hmacon = Value::Bool(true) == walk(&opts, &feature_path("hmac", "active"));
+            if !hmacon && !strings(&getp(set, "credential")).is_empty() {
                 let inside = matches!(getp(&getp(&config, "feature"), "hmac"), Value::Map(_));
                 return Err(refuse("hmac_inactive", format!(
                     "{}: the auth scheme '{}' signs every request, and the hmac feature that signs {} \
@@ -311,11 +351,12 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                     },
                     path("auth.scheme"))));
             }
-            if let Some(digest) = uncarried_digest(&scheme) {
+            // Only a signer that signs needs the digest: the vendored crypto has SHA-256 alone.
+            if let (true, Some(digest)) = (hmacon, uncarried_digest(signs)) {
                 return Err(refuse("hmac_digest", digest_refusal(&sdkname, &name, &digest)));
             }
         }
-        derived_scheme = vs::clone(&scheme);
+        derived_set = vs::clone(set);
     }
 
     // Resolve the feature add-order: an explicit List order (above) wins, and
@@ -362,7 +403,7 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let table = make_option_table(&opts, OptionDerived {
         featureorder: feature_order,
         testmode,
-        scheme: derived_scheme,
+        set: derived_set,
         allowmethod: allow_set(&read(&opts, "allow.method")),
         allowop: allow_set(&read(&opts, "allow.op")),
     });
@@ -371,8 +412,8 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     Ok(opts)
 }
 
-/// The secrets feature supplies the credential at the transport, after the
-/// construction check and the auth step.
+/// The secrets and station features supply the credential at the transport,
+/// after the construction check and the auth step.
 pub fn secrets_active(options: &Value) -> bool {
     let ctx = Context::new(CtxSpec { options: Some(options.clone()), ..Default::default() }, None);
     option::secrets_active(&ctx)
@@ -413,32 +454,45 @@ fn read_text(map: &Value, id: &str) -> String {
     }
 }
 
-// Sets a value at a path, making the maps on the way.
+// Sets a value at a path, making the maps absent on the way. A value on the
+// way that is not a map is left for validation to refuse.
 fn place(map: &Value, path: &str, value: Value) {
     let keys: Vec<&str> = path.split('.').collect();
     let mut node = map.clone();
     for key in &keys[..keys.len() - 1] {
         let next = match getp(&node, key) {
             next @ Value::Map(_) => next,
-            _ => {
+            absent if absent.is_nullish() => {
                 let next = Value::empty_map();
                 setp(&node, key, next.clone());
                 next
             }
+            _ => return,
         };
         node = next;
     }
     setp(&node, keys[keys.len() - 1], value);
 }
 
-fn unplace(map: &Value, path: &str) {
-    let (parent, key) = match path.rsplit_once('.') {
-        Some((parent, key)) => (walk(map, parent), key),
-        None => (map.clone(), path),
-    };
-    if let Value::Map(_) = parent {
-        vs::del_prop(parent, &Value::str(key));
+// The over values on base, which it changes: maps merge at every depth, and
+// anything else, a list among them, replaces what is beneath it.
+fn overlay(base: Value, over: &Value) -> Value {
+    match (&base, over) {
+        (Value::Map(_), Value::Map(om)) => {
+            for (k, v) in om.borrow().iter() {
+                let merged = overlay(getp(&base, k), v);
+                setp(&base, k, merged);
+            }
+            base
+        }
+        _ if over.is_noval() => base,
+        _ => over.clone(),
     }
+}
+
+// A value as a caller passes it at a path: `{ a: { b: value } }`.
+fn passed(path: &str, value: &str) -> String {
+    path.split('.').rev().fold(value.to_string(), |inner, key| format!("{{ {}: {} }}", key, inner))
 }
 
 fn add_secrets(cleancfg: &Value, opts: &Value) {
@@ -451,7 +505,6 @@ fn add_secrets(cleancfg: &Value, opts: &Value) {
 // the scheme's, each at its option's path.
 fn scheme_auth(cfgopts: &Value, auth: &Value) -> Value {
     let out = vs::clone(cfgopts);
-    place(&out, &path("auth"), Value::empty_map());
     for key in SCHEME_AUTH {
         let at = path(&format!("auth.{}", key));
         match lookup(auth, key) {
@@ -462,66 +515,196 @@ fn scheme_auth(cfgopts: &Value, auth: &Value) -> Value {
     out
 }
 
-// The caller's scheme, else the named server's, else the default server's
-// where the caller gave no base, else the primary.
-fn auth_scheme(config: &Value, given: &Value, sdkname: &str)
-    -> Result<Value, (&'static str, String)> {
-    let list = |key: &str| match getp(config, key) {
-        Value::List(l) => l.borrow().clone(),
-        _ => Vec::new(),
+fn unplace(map: &Value, path: &str) {
+    let (parent, key) = match path.rsplit_once('.') {
+        Some((parent, key)) => (walk(map, parent), key),
+        None => (map.clone(), path),
     };
-    let schemes = list("schemes");
-    if matches!(lookup(given, &path("auth")), Some(Value::Null)) || schemes.is_empty() {
-        return Ok(Value::Noval);
+    if let Value::Map(_) = parent {
+        vs::del_prop(parent, &Value::str(key));
+    }
+}
+
+// The set the caller names, else the server in use's, else the first whose
+// every credential has a value, else the first.
+fn auth_set(config: &Value, given: &Value, opts: &Value, cfgopts: &Value, sdkname: &str)
+    -> Result<Option<(Value, &'static str)>, (&'static str, String)> {
+    let sets = list(config, "sets");
+    if Value::Bool(false) == read(given, "auth.active") || sets.is_empty() {
+        return Ok(None);
     }
 
-    let servers = list("servers");
+    let servers = list(config, "servers");
     let server = match read(given, "server.name") {
         Value::Str(named) => servers.iter().find(|s| text(s, "name") == named).cloned(),
         _ if read_text(given, "base").is_empty() => servers.first().cloned(),
         _ => None,
     };
     let asked = read_text(given, "auth.scheme");
-    let name = if asked.is_empty() { server.map(|s| text(&s, "scheme")).unwrap_or_default() } else { asked };
-    if name.is_empty() {
-        return Ok(schemes[0].clone());
+    let name = if asked.is_empty() {
+        server.map(|s| match getp(&s, "set") {
+            Value::Str(set) => set,
+            _ => text(&s, "scheme"),
+        }).unwrap_or_default()
+    } else {
+        asked
+    };
+    if !name.is_empty() {
+        return named_set(&sets, &name, sdkname).map(|set| Some((set, "name")));
     }
 
-    // A declared name, else a kind exactly one scheme has.
-    let kinded: Vec<&Value> = schemes.iter().filter(|s| text(s, "kind") == name).collect();
-    let found = schemes.iter().find(|s| text(s, "name") == name).cloned()
-        .or_else(|| if 1 == kinded.len() { Some(kinded[0].clone()) } else { None });
-    let found = match found {
-        Some(f) => f,
-        None if 1 < kinded.len() => {
-            let named: Vec<String> = kinded.iter().map(|s| text(s, "name")).collect();
-            return Err(("scheme_ambiguous", format!("{}: the API declares {} '{}' schemes: name one of {}",
-                sdkname, kinded.len(), name, named.join(", "))));
+    let value = |id: &Value| match id {
+        Value::Str(id) => {
+            let at = path(id);
+            let val = match walk(opts, &at) {
+                Value::Noval | Value::Null => walk(cfgopts, &at),
+                val => val,
+            };
+            matches!(val, Value::Str(s) if !s.is_empty())
         }
-        None => {
-            let names: Vec<String> =
-                schemes.iter().map(|s| text(s, "name")).filter(|n| !n.is_empty()).collect();
-            return Err(("scheme_unknown", format!("{}: no auth scheme is named '{}': the API declares {}",
-                sdkname, name, if names.is_empty() { "none".to_string() } else { names.join(", ") })));
-        }
+        _ => false,
     };
+    let met = sets.iter().find(|set| list(set, "scheme").iter().all(|s| scheme_met(s, &value)));
+    Ok(Some(match met {
+        Some(set) => (set.clone(), "met"),
+        None => (sets[0].clone(), "first"),
+    }))
+}
 
-    // prepare_auth places a credential where the primary scheme does, and nowhere else.
-    let own = match getp(&getp(&found, "auth"), "in") {
-        Value::Str(s) if !s.is_empty() => s,
-        _ => "header".to_string(),
+// A scheme has what it sends with: every slot's credential, or for a kind
+// that buys its token, the token or what buys one.
+fn scheme_met(scheme: &Value, value: &dyn Fn(&Value) -> bool) -> bool {
+    let slot = getp(scheme, "slot");
+    match text(scheme, "kind").as_str() {
+        "client" => value(&getp(&slot, "token")) || (value(&getp(&slot, "id")) && value(&getp(&slot, "secret"))),
+        "refresh" => value(&getp(&slot, "token")) || value(&getp(&slot, "refresh")),
+        _ => match &slot {
+            Value::Map(ids) => ids.borrow().values().all(|id| value(id)),
+            _ => true,
+        },
+    }
+}
+
+// A set by its name, its schemes' names joined by + in any order, else the
+// set a declared scheme, or a kind only one scheme has, is sent alone in.
+fn named_set(sets: &[Value], name: &str, sdkname: &str) -> Result<Value, (&'static str, String)> {
+    let key = |n: &str| {
+        let mut parts: Vec<&str> = n.split('+').collect();
+        parts.sort();
+        parts.join("+")
     };
-    let primary = match read_text(&getp(config, "options"), "auth.in") {
-        s if s.is_empty() => "header".to_string(),
-        s => s,
-    };
-    if "hmac" != text(&found, "kind") && own != primary {
-        return Err(("scheme_placement", format!(
-            "{}: the auth scheme '{}' sends its credential in the {}, and this client places one in the {}",
-            sdkname, name, own, primary)));
+    if let Some(found) = sets.iter().find(|set| key(name) == key(&text(set, "name"))) {
+        return Ok(found.clone());
     }
 
-    Ok(found)
+    let schemes: Vec<Value> = sets.iter().flat_map(|set| list(set, "scheme")).collect();
+    let mut kinded: Vec<String> = Vec::new();
+    for s in schemes.iter().filter(|s| text(s, "kind") == name) {
+        if !kinded.contains(&text(s, "name")) {
+            kinded.push(text(s, "name"));
+        }
+    }
+    let scheme = if schemes.iter().any(|s| text(s, "name") == name) {
+        Some(name.to_string())
+    } else if 1 == kinded.len() {
+        Some(kinded[0].clone())
+    } else {
+        None
+    };
+    let holding = |names: &[String]| -> Vec<String> {
+        sets.iter()
+            .filter(|set| list(set, "scheme").iter().any(|s| names.contains(&text(s, "name"))))
+            .map(|set| text(set, "name"))
+            .collect()
+    };
+
+    if let Some(scheme) = scheme {
+        let alone = sets.iter().find(|set| {
+            let held = list(set, "scheme");
+            1 == held.len() && text(&held[0], "name") == scheme
+        });
+        if let Some(alone) = alone {
+            return Ok(alone.clone());
+        }
+        let sending = holding(&[scheme.clone()]);
+        return Err(("scheme_unknown", format!("{}: no set sends the auth scheme '{}' alone: name {}{}",
+            sdkname, scheme, if 1 == sending.len() { "the set " } else { "one of the sets " },
+            sending.iter().map(|n| format!("'{}'", n)).collect::<Vec<String>>().join(", "))));
+    }
+
+    if 1 < kinded.len() {
+        return Err(("scheme_ambiguous", format!("{}: the API declares {} '{}' schemes: name one of {}",
+            sdkname, kinded.len(), name, holding(&kinded).join(", "))));
+    }
+
+    let names: Vec<String> = sets.iter().map(|set| text(set, "name")).filter(|n| !n.is_empty()).collect();
+    Err(("scheme_unknown", format!("{}: no auth scheme is named '{}': the API declares {}",
+        sdkname, name, if names.is_empty() { "none".to_string() } else { names.join(", ") })))
+}
+
+// The chosen set's exchange in the feature's options, where the model's hold
+// the primary's. A key bound to an option of its own goes to that option.
+fn set_exchange(config: &Value, cfgopts: Value, set: &Value) -> (Value, Value) {
+    let scheme = list(set, "scheme").into_iter().find(|s| matches!(getp(s, "exchange"), Value::Map(_)));
+    let exchange = scheme.as_ref().map(|s| getp(s, "exchange"));
+    let fopts = getp(&getp(&getp(config, "feature"), "secrets"), "options");
+    let (Some(Value::Map(exchange)), Value::Map(_)) = (exchange, &fopts) else {
+        return (config.clone(), cfgopts);
+    };
+    let slot = scheme.as_ref().map_or(Value::Noval, |s| getp(s, "slot"));
+    let block = feature_path("secrets", "exchange");
+    let own = Value::empty_map();
+    let mut placed: Option<Value> = None;
+    for (key, val) in exchange.borrow().iter() {
+        let bound = if "scope" == key { get_str(&slot, "scope") } else { None };
+        let at = match bound {
+            Some(bound) => path(&bound),
+            None => feature_path("secrets", &format!("exchange.{}", key)),
+        };
+        if format!("{}.{}", block, key) == at {
+            setp(&own, key, vs::clone(val));
+        } else {
+            place(placed.get_or_insert_with(|| vs::clone(&cfgopts)), &at, vs::clone(val));
+        }
+    }
+    let options = shallow(&fopts);
+    let beneath = match getp(&fopts, "exchange") {
+        given @ Value::Map(_) => vs::clone(&given),
+        _ => Value::empty_map(),
+    };
+    setp(&options, "exchange", overlay(beneath, &own));
+    let secrets = shallow(&getp(&getp(config, "feature"), "secrets"));
+    setp(&secrets, "options", options);
+    let feature = shallow(&getp(config, "feature"));
+    setp(&feature, "secrets", secrets);
+    let out = shallow(config);
+    setp(&out, "feature", feature);
+    (out, placed.unwrap_or(cfgopts))
+}
+
+// A new map holding the same values; the map is untouched.
+fn shallow(map: &Value) -> Value {
+    let out = Value::empty_map();
+    if let Value::Map(m) = map {
+        for (k, v) in m.borrow().iter() {
+            setp(&out, k, v.clone());
+        }
+    }
+    out
+}
+
+fn list(val: &Value, key: &str) -> Vec<Value> {
+    match getp(val, key) {
+        Value::List(items) => items.borrow().clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn strings(val: &Value) -> Vec<String> {
+    match val {
+        Value::List(items) => items.borrow().iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        _ => Vec::new(),
+    }
 }
 
 // The spec less the optional entries the options leave out, one per set:
@@ -588,10 +771,9 @@ fn optional_entry(spec: &Value) -> bool {
         && matches!(getp(&count, "min"), Value::Num(least) if 1.0 == least)
 }
 
-// The model's options for a feature sit beneath the caller's, key by key: a
-// key the caller sets replaces the default whole, so a list is never merged.
+// The model's options for a feature sit beneath the caller's.
 fn feature_defaults(cfgfeature: &Value, feature: &Value) -> Option<Value> {
-    if !feature.is_noval() && !matches!(feature, Value::Null | Value::Map(_)) {
+    if !feature.is_nullish() && !matches!(feature, Value::Map(_)) {
         return None;
     }
     let out = Value::empty_map();
@@ -604,35 +786,19 @@ fn feature_defaults(cfgfeature: &Value, feature: &Value) -> Option<Value> {
         for (name, fdef) in cm.borrow().iter() {
             let dflt = getp(fdef, "options");
             let given = getp(&out, name);
-            let named = matches!(given, Value::Map(_));
             if !matches!(dflt, Value::Map(_))
-                || (!named && !given.is_noval() && !matches!(given, Value::Null))
-                || (!named && !matches!(getp(&dflt, "active"), Value::Bool(true)))
+                || (given.is_nullish() && !matches!(getp(&dflt, "active"), Value::Bool(true)))
+                || (!given.is_nullish() && !matches!(given, Value::Map(_)))
             {
                 continue;
             }
-            let merged = vs::clone(&dflt);
-            if let Value::Map(gm) = &given {
-                for (k, v) in gm.borrow().iter() {
-                    setp(&merged, k, v.clone());
-                }
-            }
-            setp(&out, name, merged);
+            setp(&out, name, overlay(vs::clone(&dflt), &given));
         }
+    }
+    if feature.is_nullish() && vs::keysof_vec(&out).is_empty() {
+        return None;
     }
     Some(out)
-}
-
-// The clean settings a map holds, by key, each read at its option's path: a
-// missing one is left out, as merge lets it replace everything before it.
-fn clean_layer(map: &Value) -> Value {
-    let out = Value::empty_map();
-    for key in CLEAN {
-        if let Some(val) = lookup(map, &path(&format!("clean.{}", key))) {
-            setp(&out, key, vs::clone(&val));
-        }
-    }
-    out
 }
 
 // The options to scan for secrets, less the clean settings wherever the model
@@ -670,14 +836,14 @@ fn omit(map: &Value, path: &str) -> Value {
 
 // The feature map is keyed by feature names, not field names, so it is
 // scanned as a list: `secrets` must not make every setting of that feature a
-// secret. Entity blocks hold entity settings and seeded records, never a
+// secret. The test feature's entity data holds seeded records, never a
 // credential, so none is scanned, and nor are rbac's rules, keyed by entity
 // and operation names.
 fn without(val: &Value, keys: &[&str]) -> Value {
     let out = Value::empty_map();
     if let Value::Map(m) = val {
         for (k, v) in m.borrow().iter() {
-            if "entity" == k.as_str() || keys.contains(&k.as_str()) {
+            if keys.contains(&k.as_str()) {
                 continue;
             }
             let v = match (k.as_str(), v) {
@@ -686,7 +852,6 @@ fn without(val: &Value, keys: &[&str]) -> Value {
                 }
                 ("feature", Value::List(fl)) => Value::list(
                     fl.borrow().iter().map(|fv| plain(fv, &text(fv, "name"))).collect()),
-                ("test", _) => plain(v, ""),
                 _ => v.clone(),
             };
             setp(&out, k, v);

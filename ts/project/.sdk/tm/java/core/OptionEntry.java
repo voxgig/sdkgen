@@ -10,7 +10,11 @@ import java.util.Map;
  */
 // `default` is a Java keyword, so the default is dflt.
 public record OptionEntry(int slot, String path, String home, List<String> was, boolean active,
-    boolean required, boolean secret, String retired, Object dflt, String feature, String key) {
+    boolean required, boolean secret, String retired, String unused, Object dflt, Earlier earlier,
+    String feature, String key) {
+
+  /** A form the option took before: a value of kind from at at is refused with code. */
+  public record Earlier(String at, String from, String code, String text) {}
 
   /** An entry as the generated schema carries it. */
   public static OptionEntry of(Object entry) {
@@ -29,8 +33,14 @@ public record OptionEntry(int slot, String path, String home, List<String> was, 
     return new OptionEntry(m.get("slot") instanceof Number n ? n.intValue() : -1,
         text(m.get("path")), text(m.get("home")), List.copyOf(was),
         Boolean.TRUE.equals(m.get("active")), Boolean.TRUE.equals(m.get("required")),
-        Boolean.TRUE.equals(m.get("secret")), text(m.get("retired")), m.get("default"),
-        text(m.get("feature")), text(m.get("key")));
+        Boolean.TRUE.equals(m.get("secret")), text(m.get("retired")), text(m.get("unused")),
+        m.get("default"),
+        earlier(Helpers.toMapAny(m.get("earlier"))), text(m.get("feature")), text(m.get("key")));
+  }
+
+  private static Earlier earlier(Map<String, Object> m) {
+    return m == null ? null
+        : new Earlier(text(m.get("at")), text(m.get("from")), text(m.get("code")), text(m.get("text")));
   }
 
   private static String text(Object v) {

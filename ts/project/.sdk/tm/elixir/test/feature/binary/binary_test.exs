@@ -103,7 +103,7 @@ defmodule ProjectName.BinaryTestSlots do
   end
 
   defp module(ename) do
-    probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", nil])))
+    probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
     mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
     if Code.ensure_loaded?(mod), do: mod
   end
@@ -194,11 +194,11 @@ defmodule ProjectName.BinaryFeatureTest do
                 "an undeclared media type is refused",
                 "a compressed answer is refused",
                 "fewer bytes than declared is a failed transfer",
-                "past maxBuffer is refused in memory",
-                "past maxBuffer with no declared length is refused as it arrives",
+                "past limit.buffer is refused in memory",
+                "past limit.buffer with no declared length is refused as it arrives",
                 "a digest that does not match fails closed",
                 "a SHA-512 Content-Digest is verified",
-                "requireDigest refuses a file with no digest",
+                "digest.required refuses a file with no digest",
                 "read false refuses before any request",
                 "progress reports the count, and once at the end",
                 "a progress callback that raises, throws or exits is ignored"
@@ -210,7 +210,7 @@ defmodule ProjectName.BinaryFeatureTest do
                   else: ["stream and pipe name the stream plugin"]) ++
                 if("fs" in @plugins,
                   do: ["save writes the file whole, owner-only, and never over one", "save never writes through a link",
-                    "a failed save leaves no partial file", "an undeclared length past maxBytes fails, and leaves no partial file",
+                    "a failed save leaves no partial file", "an undeclared length past size.max fails, and leaves no partial file",
                     "a cancelled save leaves no partial file"] ++
                     if(@long_names, do: ["a destination name of 255 bytes is saved, and leaves no partial"], else: []) ++
                     Enum.map(["../../etc/passwd", "/abs/x.wav", "C:\\dir\\y.wav", "CON.wav", "a\x01b\r\n.wav", ".."],
@@ -230,7 +230,7 @@ defmodule ProjectName.BinaryFeatureTest do
                    else: ["Binary.path names the fs plugin"]) ++
                  if("stream" in @plugins,
                    do: ["put streams a source once, and refuses it spent", "a stream reaches the transport as a write, with no reopen",
-                     "a source that breaks mid-send fails the put, naming its class", "a stream moves past maxBuffer"],
+                     "a source that breaks mid-send fails the put, naming its class", "a stream moves past limit.buffer"],
                    else: ["Binary.stream names the stream plugin"])
 
   @cases (for s <- @found.read, c <- @read_cases, do: {:read, c, s}) ++
@@ -309,7 +309,7 @@ defmodule ProjectName.BinaryFeatureTest do
 
   defp client(base, opts \\ [], sdkopts \\ []) do
     ProjectName.new(ProjectName.Omni.at_path(
-      jmap([{"base", base}, {"auth", nil} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
+      jmap([{"base", base}, {"auth", ProjectName.Omni.auth_off()} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
   end
 
   defp handle(client, slot) do
@@ -428,14 +428,14 @@ defmodule ProjectName.BinaryFeatureTest do
     assert refused(fn -> BinaryHandle.bytes(h) end).code == "binary_truncated"
   end
 
-  defp run(:read, "past maxBuffer is refused in memory", slot, _net, base) do
-    {_, _, h} = handle(client(base, [], [{"maxBuffer", 100}]), slot)
+  defp run(:read, "past limit.buffer is refused in memory", slot, _net, base) do
+    {_, _, h} = handle(client(base, [], [{"limit", jmap([{"buffer", 100}])}]), slot)
     assert refused(fn -> BinaryHandle.bytes(h) end).code == "binary_too_large"
   end
 
-  defp run(:read, "past maxBuffer with no declared length is refused as it arrives", slot, net, base) do
+  defp run(:read, "past limit.buffer with no declared length is refused as it arrives", slot, net, base) do
     fault(net, "chunked")
-    {_, _, h} = handle(client(base, [], [{"maxBuffer", 100}]), slot)
+    {_, _, h} = handle(client(base, [], [{"limit", jmap([{"buffer", 100}])}]), slot)
     assert refused(fn -> BinaryHandle.bytes(h) end).code == "binary_too_large"
   end
 
@@ -458,9 +458,9 @@ defmodule ProjectName.BinaryFeatureTest do
     assert BinaryHandle.info(h)["digest"] == %{"algorithm" => "sha-512", "verified" => has("digest")}
   end
 
-  defp run(:read, "requireDigest refuses a file with no digest", slot, net, base) do
+  defp run(:read, "digest.required refuses a file with no digest", slot, net, base) do
     fault(net, "nodigest")
-    {_, _, h} = handle(client(base, [{"requireDigest", true}]), slot)
+    {_, _, h} = handle(client(base, [{"digest", jmap([{"required", true}])}]), slot)
     assert refused(fn -> BinaryHandle.bytes(h) end).code == "binary_digest_required"
   end
 
@@ -600,10 +600,10 @@ defmodule ProjectName.BinaryFeatureTest do
     assert File.ls!(dir) == []
   end
 
-  defp run(:read, "an undeclared length past maxBytes fails, and leaves no partial file", slot, net, base) do
+  defp run(:read, "an undeclared length past size.max fails, and leaves no partial file", slot, net, base) do
     fault(net, "chunked")
     dir = tmpdir()
-    {_, _, h} = handle(client(base, [{"maxBytes", 100}]), slot)
+    {_, _, h} = handle(client(base, [{"size", jmap([{"max", 100}])}]), slot)
     assert refused(fn -> BinaryHandle.save(h, Path.join(dir, "x.bin")) end).code == "binary_too_large"
     assert File.ls!(dir) == []
   end
@@ -828,8 +828,8 @@ defmodule ProjectName.BinaryFeatureTest do
     refute err.msg =~ "the source broke mid-send", err.msg
   end
 
-  defp write("a stream moves past maxBuffer", slot, net, base, _content) do
-    sdk = client(base, [], [{"maxBuffer", 1024}])
+  defp write("a stream moves past limit.buffer", slot, net, base, _content) do
+    sdk = client(base, [], [{"limit", jmap([{"buffer", 1024}])}])
     {_, _, h} = handle(sdk, slot)
     BinaryHandle.put(h, Binary.stream(sdk, Stream.map(1..64, fn _ -> :binary.copy(<<7>>, 512) end)))
     assert byte_size(hd(arrivals(net)).body) == 32768
@@ -1410,7 +1410,7 @@ defmodule ProjectName.BinaryHardeningTest do
 
   defp client(base, opts \\ [], sdkopts \\ []) do
     ProjectName.new(ProjectName.Omni.at_path(
-      jmap([{"base", base}, {"auth", nil} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
+      jmap([{"base", base}, {"auth", ProjectName.Omni.auth_off()} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
   end
 
   defp via(fetch, opts \\ [], sdkopts \\ []), do: client("http://api.test", opts, [{"system", jmap([{"fetch", fetch}])} | sdkopts])
@@ -1615,7 +1615,7 @@ defmodule ProjectName.BinaryHardeningTest do
     {big, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-length", "99999999999999999999"}]), @file_) end)
     assert refused(fn -> BinaryHandle.bytes(h(via(big))) end).code == "binary_too_large"
 
-    # Outside memory no maxBuffer stands in for the rule.
+    # Outside memory no limit.buffer stands in for the rule.
     if has("stream") do
       {far, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-length", "99999999999999999999"}]), @file_) end)
       assert refused(fn -> Enum.to_list(BinaryHandle.stream(h(via(far)))) end).code == "binary_too_large"
@@ -1638,9 +1638,8 @@ defmodule ProjectName.BinaryHardeningTest do
   defp run("H5: a numeric option out of range takes its default; a range past 2^53 is invalid", _base) do
     for bad <- [-1, 1.5, 9_007_199_254_740_992] do
       {f, _} = scripted(fn _, _, _ -> answer(200, typed(), [@file_]) end)
-      assert BinaryHandle.bytes(h(via(f, [{"maxBytes", bad}, {"idle", bad}, {"connect", bad}]))) == @file_, inspect(bad)
-      {g, _} = scripted(fn _, _, _ -> answer(200, typed(), @file_) end)
-      assert BinaryHandle.bytes(h(via(g, [], [{"maxBuffer", bad}]))) == @file_, inspect(bad)
+      assert BinaryHandle.bytes(h(via(f, [{"size", jmap([{"max", bad}])}, {"idle", bad}, {"connect", bad}]))) == @file_,
+             inspect(bad)
     end
 
     {f, c} = scripted(fn _, _, _ -> answer(200, typed(), @file_) end)
@@ -1741,7 +1740,7 @@ defmodule ProjectName.BinaryHardeningTest do
     assert BinaryHandle.bytes(hh) == @file_
     assert BinaryHandle.info(hh)["digest"] == %{"algorithm" => "sha-256", "verified" => false, "reason" => "coded"}
     {g, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-encoding", "gzip"} | digests]), @file_) end)
-    assert refused(fn -> BinaryHandle.bytes(h(via(g, [{"identity", false}, {"requireDigest", true}]))) end).code ==
+    assert refused(fn -> BinaryHandle.bytes(h(via(g, [{"identity", false}, {"digest", jmap([{"required", true}])}]))) end).code ==
              "binary_digest_required"
 
     for listed <- ["identity, identity", " IDENTITY ,identity"] do
@@ -1811,7 +1810,7 @@ defmodule ProjectName.BinaryHardeningTest do
     on = @found.recorders
 
     sdk =
-      ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", "http://api.test"}, {"auth", nil}, {"system", jmap([{"fetch", f}])},
+      ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", "http://api.test"}, {"auth", ProjectName.Omni.auth_off()}, {"system", jmap([{"fetch", f}])},
         {"feature", jmap([{"binary", jmap([{"active", true}])} | Enum.map(on, &{&1, jmap([{"active", true}])})])}])))
 
     hh = h(sdk)
@@ -2114,7 +2113,7 @@ defmodule ProjectName.BinaryHardeningTest do
     assert r.err.code == "binary_digest_mismatch", "a wrong digest of the part passed"
     refute File.exists?(r.k.file)
 
-    r = resumed.(%{"content-digest" => part.("sha-256")}, [{"requireDigest", true}])
+    r = resumed.(%{"content-digest" => part.("sha-256")}, [{"digest", jmap([{"required", true}])}])
     assert r.err.code == "binary_digest_required", "a digest of the part stood for the file"
     refute File.exists?(r.k.file)
     assert held(r.k) == r.before
@@ -2124,7 +2123,7 @@ defmodule ProjectName.BinaryHardeningTest do
     assert BinaryHandle.info(r.h)["digest"]["verified"] != true, "a digest of the part verified the file"
 
     for alg <- ["sha-256", "sha-512"] do
-      r = resumed.(%{"repr-digest" => sha(alg, @full)}, [{"requireDigest", true}])
+      r = resumed.(%{"repr-digest" => sha(alg, @full)}, [{"digest", jmap([{"required", true}])}])
       assert r.err == nil, alg
       assert File.read!(r.k.file) == @full, alg
       assert BinaryHandle.info(r.h)["digest"] == %{"algorithm" => alg, "verified" => true}, alg
@@ -2807,7 +2806,7 @@ defmodule ProjectName.BinaryTransportTest do
 
   defp client(base, opts \\ [], sdkopts \\ []) do
     ProjectName.new(ProjectName.Omni.at_path(
-      jmap([{"base", base}, {"auth", nil} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
+      jmap([{"base", base}, {"auth", ProjectName.Omni.auth_off()} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
   end
 
   defp via(fetch), do: client("http://api.test", [], [{"system", jmap([{"fetch", fetch}])}])
@@ -2881,7 +2880,7 @@ defmodule ProjectName.BinaryTransportTest do
     end)
 
     sdk =
-      ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", "http://api.test"}, {"auth", nil}, {"system", jmap([{"fetch", f}])},
+      ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", "http://api.test"}, {"auth", ProjectName.Omni.auth_off()}, {"system", jmap([{"fetch", f}])},
         {"feature", jmap([{"binary", jmap([{"active", true}])},
           {"netsim", ProjectName.Helpers.deep(%{"active" => true, "body" => %{"cut" => %{"after" => 10}, "corrupt" => %{"at" => 2}}})}])}])))
 
@@ -3158,7 +3157,7 @@ defmodule ProjectName.BinaryResumeTest do
   end
 
   defp client(base, opts \\ []) do
-    ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", base}, {"auth", nil}, {"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
+    ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", base}, {"auth", ProjectName.Omni.auth_off()}, {"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
   end
 
   defp h(sdk) do
@@ -3499,7 +3498,7 @@ defmodule ProjectName.BinarySessionTest do
   @found (fn ->
             alias ProjectName.Helpers, as: H
             ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
-            probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", nil])))
+            probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
 
             for {ename, ent} <- Enum.sort_by(ents.(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)),
                 function_exported?(ProjectName, String.to_atom(ename), 2),
@@ -3615,7 +3614,7 @@ defmodule ProjectName.BinarySessionTest do
 
   defp client(base, opts \\ [], sdkopts \\ []) do
     ProjectName.new(ProjectName.Omni.at_path(
-      jmap([{"base", base}, {"auth", nil} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
+      jmap([{"base", base}, {"auth", ProjectName.Omni.auth_off()} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
   end
 
   defp session(chunk, more \\ []), do: [{"session", jmap([{"chunk", chunk} | more])}]

@@ -94,11 +94,6 @@ class FtClient
         $this->options = $options;
     }
 
-    public function options_map(): array
-    {
-        return $this->options;
-    }
-
     public function get_utility(): ProjectNameUtility
     {
         return $this->utility;
@@ -231,8 +226,7 @@ class FtHarness
     {
         if (!$this->rootctx->cleancfg instanceof \stdClass) {
             $this->rootctx->cleancfg =
-                ProjectNameClean::config(\Voxgig\Struct\Struct::getprop(
-                    Runner::atHome(ProjectNameSchema::optspec()), 'clean'));
+                ProjectNameClean::config(ProjectNameClean::defaults());
         }
         return $this->rootctx->cleancfg;
     }
@@ -1005,6 +999,19 @@ class FeatureTest extends TestCase
         $h->op(['op' => 'create', 'path' => '/w']);
         $this->assertSame('K-1', $rec->calls[0]['fetchdef']['headers']['Idempotency-Key']);
         $this->assertSame('K-1', $h->client->_idempotency['last']);
+    }
+
+    public function test_idempotency_an_empty_header_option_reads_as_the_default(): void
+    {
+        $this->needs('idempotency');
+        $rec = new FtRecorder();
+        $h = new FtHarness([
+            ['name' => 'idempotency', 'options' => ['header' => '']],
+        ], $rec->server());
+        $h->op(['op' => 'create', 'path' => '/w']);
+        $this->assertNotNull($rec->calls[0]['fetchdef']['headers']['Idempotency-Key'] ?? null);
+        $this->assertTrue(ProjectNameTransfer::idempotent($h->rootctx,
+            ['method' => 'POST', 'headers' => ['Idempotency-Key' => 'k1']]));
     }
 
 
@@ -1781,6 +1788,31 @@ class FeatureTest extends TestCase
         }
     }
 
+    public function test_proxy_from_env_fills_an_empty_option(): void
+    {
+        $this->needs('proxy');
+        $vars = ['HTTPS_PROXY' => 'http://env-proxy:8080', 'NO_PROXY' => 'api.test'];
+        $prev = [];
+        foreach ($vars as $k => $v) {
+            $prev[$k] = getenv($k);
+            putenv("$k=$v");
+        }
+        try {
+            foreach ([[[], null], [['other.test'], 'http://env-proxy:8080']] as [$no_proxy, $expected]) {
+                $rec = new FtRecorder();
+                $h = new FtHarness([
+                    ['name' => 'proxy', 'options' => ['fromEnv' => true, 'url' => '', 'noProxy' => $no_proxy]],
+                ], $rec->server(), 'http://api.test');
+                $h->op(['op' => 'load']);
+                $this->assertSame($expected, $rec->calls[0]['fetchdef']['proxy'] ?? null);
+            }
+        } finally {
+            foreach ($prev as $k => $v) {
+                putenv($v === false ? $k : "$k=$v");
+            }
+        }
+    }
+
     public function test_proxy_inactive_or_no_url_is_a_no_op(): void
     {
         $this->needs('proxy');
@@ -1797,6 +1829,13 @@ class FeatureTest extends TestCase
         ], $rec2->server());
         $h2->op(['op' => 'load']);
         $this->assertArrayNotHasKey('proxy', $rec2->calls[0]['fetchdef']);
+
+        $rec3 = new FtRecorder();
+        $h3 = new FtHarness([
+            ['name' => 'proxy', 'options' => ['url' => '', 'noProxy' => []]],
+        ], $rec3->server());
+        $h3->op(['op' => 'load']);
+        $this->assertArrayNotHasKey('proxy', $rec3->calls[0]['fetchdef']);
     }
 
 

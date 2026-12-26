@@ -113,7 +113,7 @@ describe('the how-to guides build each client with the credential a project requ
   test('the credential fact names the options each project refuses a client without', () => {
     deepStrictEqual(Object.fromEntries(Object.entries(built).map(([name, { kit }]) =>
       [name, fact(kit, 'auth').credential])),
-      { key: [], keyRequired: ['apikey'], basic: [], basicRequired: ['apikey', 'secret'] })
+      { key: [], keyRequired: ['token'], basic: [], basicRequired: ['username', 'password'] })
   })
 
   for (const name of ['keyRequired', 'basicRequired']) {

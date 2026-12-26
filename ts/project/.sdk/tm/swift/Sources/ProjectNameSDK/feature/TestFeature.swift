@@ -165,25 +165,28 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
       let ka = gp(op.alias, key)
 
       let qor = VList()
-      let qm1 = VMap()
-      qm1.entries[key] = v
-      qor.items.append(.map(qm1))
-      if let kas = ka.asString {
-        let qm2 = VMap()
-        qm2.entries[kas] = v
-        qor.items.append(.map(qm2))
-      }
-
-      // An alternative, never a replacement: a seed keeping the parameter
-      // flat is still found.
-      if let kf = getprop(idfrom, .string(key)).asString, kf != key {
-        var nest: Value = v
-        for seg in kf.split(separator: ".").reversed() {
-          let m = VMap()
-          m.entries[String(seg)] = nest
-          nest = .map(m)
+      // A record's id is its map key, so a number is also tried as its text.
+      for form in v.isNumber ? [v, .string(stringify(v))] : [v] {
+        let qm1 = VMap()
+        qm1.entries[key] = form
+        qor.items.append(.map(qm1))
+        if let kas = ka.asString {
+          let qm2 = VMap()
+          qm2.entries[kas] = form
+          qor.items.append(.map(qm2))
         }
-        qor.items.append(nest)
+
+        // An alternative, never a replacement: a seed keeping the parameter
+        // flat is still found.
+        if let kf = getprop(idfrom, .string(key)).asString, kf != key {
+          var nest: Value = form
+          for seg in kf.split(separator: ".").reversed() {
+            let m = VMap()
+            m.entries[String(seg)] = nest
+            nest = .map(m)
+          }
+          qor.items.append(nest)
+        }
       }
 
       let qorm = VMap()
@@ -424,6 +427,8 @@ private func testMultipartParts(_ bytes: Data, _ type: String) -> [(name: String
 public final class TestFeature: BaseFeature {
   private weak var client: ProjectNameSDK?
   private var options: VMap?
+  // Requests at once share the records and the call count, under mockLock.
+  private let mockLock = NSLock()
   private var netcalls = 0
 
   // A slot's bytes, kept beside the records and never inside one.
@@ -462,7 +467,8 @@ public final class TestFeature: BaseFeature {
     client = ctx.client
     self.options = options
 
-    let entity = gp(options, "entity").asMap ?? VMap()
+    // The records are a copy, since every request clones the client's options.
+    let entity = clone(gp(options, "entity")).asMap ?? VMap()
 
     client?.mode = "test"
 
@@ -484,6 +490,8 @@ public final class TestFeature: BaseFeature {
 
     let testFetcher: FetcherFunc = { ctx2, _fullurl, _fetchdef in
       let op = ctx2.op!
+      self.mockLock.lock()
+      defer { self.mockLock.unlock() }
       // A record created for an entity nothing seeded is kept for the next call.
       let entmap: VMap
       if let found = gp(entity, op.entity).asMap {
@@ -777,7 +785,10 @@ public final class TestFeature: BaseFeature {
     guard let explain = ctx.ctrl.explain else {
       return
     }
-    let test = explain.entries["test"]?.asMap ?? VMap()
+    let test = VMap()
+    if let held = explain.entries["test"]?.asMap {
+      test.entries = held.entries
+    }
     test.entries["slot"] = .map(TestFeature.describeSlot(slot))
     explain.entries["test"] = .map(test)
   }
@@ -807,8 +818,10 @@ public final class TestFeature: BaseFeature {
 
     return { [weak self] ctx, url, fetchdef in
       guard let self = self else { return try inner(ctx, url, fetchdef) }
+      self.mockLock.lock()
       self.netcalls += 1
       let call = self.netcalls
+      self.mockLock.unlock()
 
       if foptBool(net, "offline", false) {
         try sleepMs(ctx, fetchdef, pickLatency())

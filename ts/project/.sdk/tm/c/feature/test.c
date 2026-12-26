@@ -234,30 +234,43 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
       voxgig_value* v = param_value(ctx, ctx->point, key);
       voxgig_value* ka = getp(op->alias, key);
 
-      voxgig_value* qor = clist(1, cmap(1, key, v));
-      if (voxgig_is_string(ka)) {
-        const char* kas = voxgig_as_string(ka);
-        voxgig_list_push(voxgig_as_list(qor), cmap(1, kas, v));
+      voxgig_value* kf = getp(idfrom, key);
+
+      // A record's id is its map key, so a number is also tried as its text.
+      voxgig_value* forms[2] = {v, NULL};
+      if (voxgig_is_number(v)) {
+        char* text = voxgig_stringify(v, -1);
+        forms[1] = v_str(text ? text : "");
+        free(text);
       }
 
-      // An alternative, never a replacement: a seed keeping the parameter
-      // flat is still found.
-      voxgig_value* kf = getp(idfrom, key);
-      if (voxgig_is_string(kf) && 0 != strcmp(voxgig_as_string(kf), key)) {
-        const char* path = voxgig_as_string(kf);
-        voxgig_value* nest = v;
-        const char* end = path + strlen(path);
-        while (end > path) {
-          const char* start = end;
-          while (start > path && '.' != start[-1]) start--;
-          char seg[256];
-          size_t n = (size_t)(end - start) < sizeof(seg) - 1 ? (size_t)(end - start) : sizeof(seg) - 1;
-          memcpy(seg, start, n);
-          seg[n] = '\0';
-          nest = cmap(1, seg, nest);
-          end = start > path ? start - 1 : path;
+      voxgig_value* qor = v_list();
+      for (size_t fi = 0; fi < 2 && NULL != forms[fi]; fi++) {
+        voxgig_value* form = forms[fi];
+        voxgig_list_push(voxgig_as_list(qor), cmap(1, key, form));
+        if (voxgig_is_string(ka)) {
+          const char* kas = voxgig_as_string(ka);
+          voxgig_list_push(voxgig_as_list(qor), cmap(1, kas, form));
         }
-        voxgig_list_push(voxgig_as_list(qor), nest);
+
+        // An alternative, never a replacement: a seed keeping the parameter
+        // flat is still found.
+        if (voxgig_is_string(kf) && 0 != strcmp(voxgig_as_string(kf), key)) {
+          const char* path = voxgig_as_string(kf);
+          voxgig_value* nest = form;
+          const char* end = path + strlen(path);
+          while (end > path) {
+            const char* start = end;
+            while (start > path && '.' != start[-1]) start--;
+            char seg[256];
+            size_t n = (size_t)(end - start) < sizeof(seg) - 1 ? (size_t)(end - start) : sizeof(seg) - 1;
+            memcpy(seg, start, n);
+            seg[n] = '\0';
+            nest = cmap(1, seg, nest);
+            end = start > path ? start - 1 : path;
+          }
+          voxgig_list_push(voxgig_as_list(qor), nest);
+        }
       }
 
       voxgig_list_push(voxgig_as_list(qand), cmap(1, "`$OR`", qor));

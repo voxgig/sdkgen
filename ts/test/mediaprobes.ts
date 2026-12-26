@@ -148,7 +148,9 @@ const MEDIA_MODEL =
           alternatives: [ { kind: "raw", media: "text/plain" } ] }`),
     update: point('PUT', '/picture/{id}', `rb: { kind: "json", media: "application/merge-patch+json" }
         ${ROUTED_BODY}`, undefined, ROUTED_ARGS),
-    patch: point('PATCH', '/picture/{id}', 'rb: { kind: "json", media: "application/merge-patch+json" }'),
+    // The body declares the path parameter too, which the update's does not.
+    patch: point('PATCH', '/picture/{id}', `rb: { kind: "json", media: "application/merge-patch+json" }
+        bf: ["id", "title"]`),
     // A request transform that selects one field, so the body is that field's value.
     create: point('POST', '/picture', 'rb: { kind: "json", media: "application/json" }',
       '`reqdata.payload`'),
@@ -268,7 +270,7 @@ const MEDIA_CASES: MediaCase[] = [
     entity: 'picture', op: 'update', input: { id: 'p01', title: 'Mars' },
     expect: {
       method: 'PUT', path: '/picture/p01', accept: null,
-      contentType: 'application/merge-patch+json', json: { title: 'Mars' },
+      contentType: 'application/merge-patch+json', json: { title: 'Mars' }, absent: ['id'],
     },
   },
   {
@@ -277,6 +279,14 @@ const MEDIA_CASES: MediaCase[] = [
     expect: {
       method: 'PATCH', path: '/picture/p01', accept: null,
       contentType: 'application/merge-patch+json', json: { title: 'Phobos' },
+    },
+  },
+  {
+    name: 'a path parameter the body declares too goes out in both places',
+    entity: 'picture', op: 'patch', input: { id: 'p02', title: 'Deimos' },
+    expect: {
+      method: 'PATCH', path: '/picture/p02', accept: null,
+      contentType: 'application/merge-patch+json', json: { id: 'p02', title: 'Deimos' },
     },
   },
   {
@@ -290,7 +300,7 @@ const MEDIA_CASES: MediaCase[] = [
       method: 'PUT', path: '/picture/p01', accept: null,
       contentType: 'application/merge-patch+json',
       json: { title: 'Mars', locale: 'en', theme: 'dark', lang: 'fr' },
-      absent: ['trace', 'session_id', 'verbose'],
+      absent: ['id', 'trace', 'session_id', 'verbose'],
       headers: { 'x-locale': 'en', 'x-trace': 't1' },
       cookies: ['theme=dark', 'SESSIONID=s1'],
       query: { lang: 'fr', verbose: 'yes' },
@@ -304,7 +314,7 @@ const MEDIA_CASES: MediaCase[] = [
       method: 'PUT', path: '/picture/p01', accept: null,
       contentType: 'application/merge-patch+json',
       json: { title: 'Mars' },
-      absent: ['tag', 'version'],
+      absent: ['id', 'tag', 'version'],
       query: { tag: 'red', version: '2' },
     },
   },
@@ -1121,7 +1131,7 @@ final class MediaProbeTest: XCTestCase {
       opts.entries["base"] = .string(base + "/c" + String(i))
       let headers = gp(c, "headers")
       if !isNil(headers) { opts.entries["headers"] = headers }
-      let client = DemoSDK(opts)
+      let client = try DemoSDK(opts)
       let data = VMap()
       for (k, v) in gp(c, "input").asMap?.entries ?? [:] { data.entries[k] = v }
       if let hex = gp(c, "bodyHex").asString {

@@ -34,11 +34,11 @@ type Slot = { entity: string, accessor: string, slot: string, op: string, point:
 type BinaryCase = { name: string, run: (net: Net) => Promise<void> }
 
 
-const PROBE: any = new (ProjectNameSDK as any)(atPath({ base: 'http://127.0.0.1:1', auth: null }))
+const PROBE: any = new (ProjectNameSDK as any)(atPath({ base: 'http://127.0.0.1:1', auth: { active: false } }))
 const CONFIG: any = PROBE._rootctx.config
 // The plugins this SDK was generated with, as the active feature holds them.
 const PLUGINS: string[] = Object.keys(new (ProjectNameSDK as any)(atPath({
-  base: 'http://127.0.0.1:1', auth: null, feature: { binary: { active: true } },
+  base: 'http://127.0.0.1:1', auth: { active: false }, feature: { binary: { active: true } },
 }))._binary._plugins).sort()
 const has = (plugin: string) => PLUGINS.includes(plugin)
 
@@ -135,7 +135,7 @@ function lacking(block: string, why: string | false): string | false {
 
 function client(base: string, opts: Record<string, any> = {}, sdkopts: Record<string, any> = {}): any {
   return new (ProjectNameSDK as any)(atPath({
-    base, auth: null, ...sdkopts, feature: { binary: { active: true, ...opts } },
+    base, auth: { active: false }, ...sdkopts, feature: { binary: { active: true, ...opts } },
   }))
 }
 
@@ -293,14 +293,14 @@ function readCases(slot: Slot): BinaryCase[] {
     strictEqual((await refused(h.bytes())).code, 'binary_truncated')
   })
 
-  add('past maxBuffer is refused in memory', async (_net, base) => {
-    const { h } = handle(client(base, {}, { maxBuffer: 100 }), slot)
+  add('past limit.buffer is refused in memory', async (_net, base) => {
+    const { h } = handle(client(base, {}, { limit: { buffer: 100 } }), slot)
     strictEqual((await refused(h.bytes())).code, 'binary_too_large')
   })
 
-  add('past maxBuffer with no declared length is refused as it arrives', async (net, base) => {
+  add('past limit.buffer with no declared length is refused as it arrives', async (net, base) => {
     net.fault('chunked')
-    const { h } = handle(client(base, {}, { maxBuffer: 100 }), slot)
+    const { h } = handle(client(base, {}, { limit: { buffer: 100 } }), slot)
     strictEqual((await refused(h.bytes())).code, 'binary_too_large')
   })
 
@@ -323,9 +323,9 @@ function readCases(slot: Slot): BinaryCase[] {
     deepStrictEqual(h.info().digest, { algorithm: 'sha-512', verified: has('digest') })
   })
 
-  add('requireDigest refuses a file with no digest', async (net, base) => {
+  add('digest.required refuses a file with no digest', async (net, base) => {
     net.fault('nodigest')
-    const { h } = handle(client(base, { requireDigest: true }), slot)
+    const { h } = handle(client(base, { digest: { required: true } }), slot)
     strictEqual((await refused(h.bytes())).code, 'binary_digest_required')
   })
 
@@ -453,10 +453,10 @@ function readCases(slot: Slot): BinaryCase[] {
       deepStrictEqual(Fs.readdirSync(dir), [])
     })
 
-    add('an undeclared length past maxBytes fails, and leaves no partial file', async (net, base) => {
+    add('an undeclared length past size.max fails, and leaves no partial file', async (net, base) => {
       net.fault('chunked')
       const dir = tmpdir()
-      const { h } = handle(client(base, { maxBytes: 100 }), slot)
+      const { h } = handle(client(base, { size: { max: 100 } }), slot)
       strictEqual((await refused(h.save(Path.join(dir, 'x.bin')))).code, 'binary_too_large')
       deepStrictEqual(Fs.readdirSync(dir), [])
     })
@@ -623,8 +623,8 @@ function writeCases(slot: Slot): BinaryCase[] {
       strictEqual(seen.defs[0].reopen, undefined)
     })
 
-    add('a stream source past maxBuffer still moves, unbuffered', async (net, base) => {
-      const sdk = client(base, {}, { maxBuffer: 1024 })
+    add('a stream source past limit.buffer still moves, unbuffered', async (net, base) => {
+      const sdk = client(base, {}, { limit: { buffer: 1024 } })
       const { h } = handle(sdk, slot)
       await h.put(sdk.binary.stream((async function* () {
         for (let i = 0; i < 64; i++) yield new Uint8Array(512).fill(i)
@@ -2203,10 +2203,10 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
       if (has('stream')) {
         for (const bad of [-1, NaN, Infinity, 1.5]) {
           const s = scripted(() => answer(200, typed(), FILE))
-          const reader = await handle(via(s.fetch, { maxBytes: bad }), read).h.stream()
+          const reader = await handle(via(s.fetch, { size: { max: bad } }), read).h.stream()
           let n = 0
           for await (const chunk of reader) n += chunk.byteLength
-          strictEqual(n, FILE.length, 'maxBytes ' + bad)
+          strictEqual(n, FILE.length, 'size.max ' + bad)
         }
       }
       const s = scripted(() => answer(200, typed(), FILE))
@@ -2475,6 +2475,30 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         ok(cancelled, 'the caller\'s stream was not cancelled')
       })
 
+      add('a read that lands after its call has ended is not reported', async () => {
+        let land: any = undefined
+        const held = new Promise<void>((done) => { land = done })
+        const sdk = via(scripted(async (_u, def) => {
+          const reader = def.body.getReader()
+          await reader.read()
+          reader.read()
+          return answer(413, { 'content-type': 'application/json' }, '{}')
+        }).fetch)
+        const source = sdk.binary.stream((async function* () {
+          yield new Uint8Array(1024)
+          await held
+          yield new Uint8Array(1024)
+        })())
+        let reports = 0
+        await refused(handle(sdk, write).h.put(source, undefined, { progress: () => { reports++ } }))
+        const during = reports
+        // Reports come at most ten a second.
+        await new Promise((r) => setTimeout(r, 150))
+        land()
+        await new Promise((r) => setTimeout(r, 10))
+        deepStrictEqual([during, reports], [1, 1])
+      })
+
       add('H19: a slow transport holds the upload back', async () => {
         let produced = 0
         let seen = -1
@@ -2601,7 +2625,7 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         deepStrictEqual(Buffer.from(await h.bytes()), FILE)
         deepStrictEqual(h.info().digest, { algorithm: 'sha-256', verified: false, reason: 'coded' })
         const required = scripted(() => answer(200, typed({ 'content-encoding': 'gzip', ...digests }), FILE))
-        strictEqual((await refused(handle(via(required.fetch, { identity: false, requireDigest: true }),
+        strictEqual((await refused(handle(via(required.fetch, { identity: false, digest: { required: true } }),
           read).h.bytes())).code, 'binary_digest_required')
         for (const listed of ['identity, identity', ' IDENTITY ,identity']) {
           const t = scripted(() => answer(200, typed({ 'content-encoding': listed,
@@ -2961,7 +2985,7 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
           strictEqual(r.err?.code, 'binary_digest_mismatch', 'a wrong digest of the part passed')
           ok(!Fs.existsSync(r.k.file))
 
-          r = await resumed({ 'content-digest': part('sha-256') }, { requireDigest: true })
+          r = await resumed({ 'content-digest': part('sha-256') }, { digest: { required: true } })
           strictEqual(r.err?.code, 'binary_digest_required', 'a digest of the part stood for the file')
           ok(!Fs.existsSync(r.k.file))
           deepStrictEqual(r.k.bytes(), r.before)
@@ -2971,7 +2995,7 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
           ok(true !== r.h.info().digest?.verified, 'a digest of the part verified the file')
 
           for (const alg of ['sha-256', 'sha-512']) {
-            r = await resumed({ 'repr-digest': sha(alg, FULL) }, { requireDigest: true })
+            r = await resumed({ 'repr-digest': sha(alg, FULL) }, { digest: { required: true } })
             strictEqual(r.err, undefined, alg)
             deepStrictEqual(Fs.readFileSync(r.k.file), FULL, alg)
             deepStrictEqual(r.h.info().digest, { algorithm: alg, verified: true }, alg)
@@ -3362,7 +3386,7 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
     add('A6: a stream() is recorded as handed over, with no byte count', async () => {
       const s = scripted(() => answer(200, typed({ 'content-length': String(FILE.length) }), FILE))
       const sdk = new (ProjectNameSDK as any)(atPath({
-        base: 'http://api.test', auth: null, system: { fetch: s.fetch },
+        base: 'http://api.test', auth: { active: false }, system: { fetch: s.fetch },
         feature: { binary: { active: true }, metrics: { active: true }, audit: { active: true } },
       }))
       const { h } = handle(sdk, read)
@@ -3595,7 +3619,7 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       add('H38: a simulated body fault touches a transfer and nothing else', async () => {
         const s = scripted((url) => url.includes('/plain') ?
           json('{"id":"p1","pad":"' + 'z'.repeat(40) + '"}') : answer(200, typed(), FILE))
-        const sdk = new (ProjectNameSDK as any)(atPath({ base: 'http://api.test', auth: null,
+        const sdk = new (ProjectNameSDK as any)(atPath({ base: 'http://api.test', auth: { active: false },
           system: { fetch: s.fetch }, feature: { binary: { active: true },
             netsim: { active: true, body: { cut: { after: 10 }, corrupt: { at: 2 } } } } }))
         const plain: any = await sdk.direct({ path: '/plain' })

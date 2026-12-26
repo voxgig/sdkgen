@@ -20,14 +20,7 @@ public static partial class SdkUtility
             CleanAddSensitive(ctx, new Dictionary<string, object?> { ["headers"] = call });
             foreach (var kv in call)
             {
-                var lower = kv.Key.ToLowerInvariant();
-                foreach (var k in new List<string>(own.Keys))
-                {
-                    if (k.ToLowerInvariant() == lower)
-                    {
-                        own.Remove(k);
-                    }
-                }
+                DropHeaders(own, new[] { kv.Key });
                 if (kv.Value != null)
                 {
                     own[kv.Key] = kv.Value;
@@ -43,15 +36,8 @@ public static partial class SdkUtility
         {
             if (arg.Val != null)
             {
-                var key = arg.Wire.ToLowerInvariant();
-                foreach (var k in new List<string>(result.Keys))
-                {
-                    if (k.ToLowerInvariant() == key)
-                    {
-                        result.Remove(k);
-                    }
-                }
-                result[key] = StructUtils.Stringify(arg.Val);
+                DropHeaders(result, new[] { arg.Wire });
+                result[arg.Wire.ToLowerInvariant()] = StructUtils.Stringify(arg.Val);
             }
         }
 
@@ -109,6 +95,101 @@ public static partial class SdkUtility
         }
         return kept;
     }
+
+    // Removes every header of these names, whatever its case.
+    internal static void DropHeaders(Dictionary<string, object?> headers, IEnumerable<string> names)
+    {
+        var drop = names.Select(name => name.ToLowerInvariant()).ToList();
+        foreach (var key in headers.Keys.Where(held => drop.Contains(held.ToLowerInvariant())).ToList())
+        {
+            headers.Remove(key);
+        }
+    }
+
+    // The control of a direct call, with the headers it passes beside it over the control's own.
+    internal static Dictionary<string, object?> DirectCtrl(Dictionary<string, object?>? fetchargs)
+    {
+        var ctrl = Copied(StructUtils.GetProp(fetchargs, "ctrl"));
+        if (Helpers.ToMapAny(StructUtils.GetProp(fetchargs, "headers")) is { } own)
+        {
+            var headers = Copied(StructUtils.GetProp(ctrl, "headers"));
+            DropHeaders(headers, own.Keys);
+            foreach (var kv in own)
+            {
+                headers[kv.Key] = kv.Value;
+            }
+            ctrl["headers"] = headers;
+        }
+        return ctrl;
+    }
+
+    private static Dictionary<string, object?> Copied(object? val)
+        => new(Helpers.ToMapAny(val) ?? new Dictionary<string, object?>());
+
+    // The lower-case names of the headers a call passes itself.
+    internal static List<string> OwnHeaders(Context ctx)
+    {
+        var call = ctx.Ctrl?.Headers ?? new Dictionary<string, object?>();
+        return CallArgs(ctx, "header").Where(arg => null != arg.Val).Select(arg => arg.Wire)
+            .Concat(call.Where(kv => null != kv.Value).Select(kv => kv.Key))
+            .Select(name => name.ToLowerInvariant()).ToList();
+    }
+
+    // The lower-case names of the headers the schemes send a credential in.
+    internal static List<string> SchemeHeaders(Context? ctx, IEnumerable<Dictionary<string, object?>> schemes,
+        bool lone)
+    {
+        var asked = lone ? SdkOption.Option(ctx, SdkOption.OPTION["auth.name"]) : null;
+        var names = new List<object?>();
+        foreach (var scheme in schemes)
+        {
+            var auth = StructUtils.GetProp(scheme, "auth");
+            if ("hmac".Equals(StructUtils.GetProp(scheme, "kind")))
+            {
+                names.Add(StructUtils.GetPath(scheme, StructUtils.Jt("hmac", "header")));
+            }
+            else if ("header" == (StructUtils.GetProp(auth, "in") as string ?? "header"))
+            {
+                names.Add(StructUtils.GetProp(auth, "name"));
+                names.Add(asked);
+            }
+        }
+        return names.OfType<string>().Where(name => "" != name).Select(name => name.ToLowerInvariant()).ToList();
+    }
+
+    // Beside a credential of the client's, a caller's header under a scheme's name
+    // stays only where the call passes it or its scheme lacks a credential.
+    internal static void DropCallerHeaders(Context? ctx, Dictionary<string, object?> headers, List<string> own,
+        List<Dictionary<string, object?>> lacking)
+    {
+        var set = SdkOption.SetSchemes(SdkOption.DeclaredSet(ctx));
+        var lone = 1 == set.Count;
+        var kept = own.Concat(SchemeHeaders(ctx, lacking, lone)).ToList();
+        DropHeaders(headers, SchemeHeaders(ctx, FirstSchemes(ctx), false).Concat(SchemeHeaders(ctx, set, lone))
+            .Where(name => !kept.Contains(name)).ToList());
+    }
+
+    // A redirect to another origin drops only the headers the registry knows.
+    internal static void RegisterHeaders(Context ctx)
+    {
+        var set = SdkOption.SetSchemes(SdkOption.DeclaredSet(ctx));
+        var names = ConfigSets(ctx).SelectMany(each => SchemeHeaders(ctx, SdkOption.SetSchemes(each), false))
+            .Concat(SchemeHeaders(ctx, set, 1 == set.Count)).ToList();
+        foreach (var kv in ctx.Spec!.Headers)
+        {
+            if (null != kv.Value && names.Contains(kv.Key.ToLowerInvariant()))
+            {
+                ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(kv.Value));
+            }
+        }
+    }
+
+    // The schemes of the API's first set.
+    internal static List<Dictionary<string, object?>> FirstSchemes(Context? ctx) =>
+        SdkOption.SetSchemes(ConfigSets(ctx).FirstOrDefault());
+
+    private static IEnumerable<object?> ConfigSets(Context? ctx) =>
+        (StructUtils.GetProp(ctx?.Config, "sets") as IList)?.Cast<object?>() ?? Enumerable.Empty<object?>();
 
     // The form style of a cookie parameter: a list repeats the name, a map
     // sends its own keys, and every value is percent-encoded.

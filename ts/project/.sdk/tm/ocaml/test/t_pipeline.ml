@@ -18,9 +18,8 @@ let mk_ctx ?(ctrl = Noval) (cl : sdk_client) (opname : string) : ctx =
     cl.cl_rootctx
 
 (* A context built by hand reads its own options, not its client's table. *)
-let own_options (ctx : ctx) (opts : value) : unit =
-  ctx.c_options <- at_path opts;
-  ctx.c_optable <- None
+let own_options (ctx : ctx) (opts : value) : ctx =
+  { ctx with c_options = at_path opts; c_optable = None }
 
 let full_spec () : spec =
   new_spec (jo [("base", Str "http://h"); ("prefix", Str ""); ("suffix", Str "");
@@ -61,8 +60,7 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
    make_options refuses any other. Answers the order and the options. *)
 let resolve_order (feature : value) : string * value =
   let cl = client () in
-  let ctx = mk_ctx cl "load" in
-  ctx.c_options <- at_path (jo [("feature", feature)]);
+  let ctx = { (mk_ctx cl "load") with c_options = at_path (jo [("feature", feature)]) } in
   ctx.c_config <- jo [("options", empty_map ());
                       ("feature", jo [("cache", empty_map ()); ("metrics", empty_map ());
                                       ("retry", empty_map ()); ("test", empty_map ())])];
@@ -92,8 +90,7 @@ let () =
 
   test "make_point.rejects_disallowed_op" (fun () ->
       let cl = client () in
-      let ctx = mk_ctx cl "nope" in
-      own_options ctx (jo [("allow", jo [("op", Str "load")])]);
+      let ctx = own_options (mk_ctx cl "nope") (jo [("allow", jo [("op", lst [Str "load"])])]) in
       match cl.cl_utility.u_make_point ctx with
       | (_, Some e) -> check_str "code" e.err_code "point_op_allow"
       | _ -> failwith "expected error");
@@ -105,10 +102,9 @@ let () =
       let audio = jo [("method", Str "GET"); ("parts", ja [Str "episode"; Str "{id}"; Str "audio"]);
                       ("select", jo [("exist", ja [Str "id"]); ("$action", Str "audio")])] in
       let point allow reqmatch =
-        let ctx = mk_ctx cl "load" in
+        let ctx = own_options (mk_ctx cl "load") (jo [("allow", jo [("op", lst [Str allow])])]) in
         ctx.c_op <- new_operation (jo [("name", Str "load"); ("entity", Str "episode");
                                        ("input", Str "match"); ("points", ja [plain; audio])]);
-        own_options ctx (jo [("allow", jo [("op", Str allow)])]);
         ctx.c_reqmatch <- reqmatch;
         ctx.c_match <- empty_map ();
         match cl.cl_utility.u_make_point ctx with
@@ -300,7 +296,7 @@ let () =
   (* Nothing listens on port 9; this target has no transport of its own, so
    * a request the guard let through fails as fetch_no_transport. *)
   test "fetcher.getonly_guard" (fun () ->
-      let cl = Sdk_client.make (at_path (jo [("base", Str "http://127.0.0.1:9"); ("auth", Null)])) in
+      let cl = Sdk_client.make (at_path (jo [("base", Str "http://127.0.0.1:9"); ("auth", auth_off ())])) in
       let ctx = mk_ctx cl "create" in
       let url = "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01" in
       let def m = jo [("method", Str m); ("headers", empty_map ())] in
@@ -368,6 +364,28 @@ let () =
          | Str s -> check_str "every digit" s "{\"n\":[1234567.89,0.1234567890123456]}"
          | _ -> failwith "body not string")
       | _ -> failwith "unexpected");
+
+  (* With no origin in the base, a path that starts with // names a host. *)
+  test "make_url.followed_link_is_sent_as_written_and_names_no_host" (fun () ->
+      let cl = client () in
+      List.iter (fun (base, path, url) ->
+          let ctx = mk_ctx cl "load" in
+          let sp = new_spec (jo [("base", Str base); ("path", Str path)]) in
+          sp.sp_followed <- true;
+          ctx.c_spec <- Some sp;
+          ctx.c_result <- Some (new_result (empty_map ()));
+          match cl.cl_utility.u_make_url ctx with
+          | (got, None) -> check_str path got url
+          | _ -> failwith "unexpected")
+        [("http://h", "/v1//a", "http://h/v1//a");
+         ("http://h", "//other.test/a", "http://h//other.test/a");
+         ("", "//other.test/a", "/other.test/a")]);
+
+  test "json_read.surrogates" (fun () ->
+      match Sdk_json.json_read {|"\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603"|} with
+      | Str s -> check_str "a pair is one character, a lone half U+FFFD" s
+                   "\u{1F600} \u{FFFD} \u{FFFD} \u{FFFD}A \u{E9}\u{2603}"
+      | _ -> failwith "not a string");
 
   test "done.returns_resdata_on_success" (fun () ->
       let cl = client () in
@@ -438,14 +456,13 @@ let () =
    * run instead of assuming the authorization header. The probe answers
    * (query, name, value, pair), where `pair` is the `<scheme>=` lead-in of a
    * cookie credential, which rides the header bag under "cookie". None is a
-   * public API. `basic` is false so an HTTP Basic SDK places the key as is. *)
-  let auth_opts prefix = jo [("prefix", Str prefix); ("basic", Bool false)] in
+   * public API. *)
+  let auth_opts prefix = jo [("prefix", Str prefix)] in
   let auth_bags () = new_spec (jo [("headers", empty_map ()); ("query", empty_map ())]) in
   let auth_bag (sp : spec) (query : bool) = if query then sp.sp_query else sp.sp_headers in
   let auth_run (opts : value) (sp : spec) =
     let cl = client () in
-    let ctx = mk_ctx cl "load" in
-    own_options ctx opts;
+    let ctx = own_options (mk_ctx cl "load") opts in
     ctx.c_spec <- Some sp;
     ignore (cl.cl_utility.u_prepare_auth ctx) in
   let cookie_pair (v : value) =
@@ -467,7 +484,23 @@ let () =
     | Some (k, v), _ -> Some (false, k, v, "")
     | None, Some (k, v) -> Some (true, k, v, "")
     | None, None -> None in
-  let cred = auth_probe (jo [("apikey", Str "K"); ("auth", auth_opts "Bearer")]) in
+  (* A first set of several schemes places each where the API declares it, and
+   * takes no auth.prefix. *)
+  let several = match sets () with
+    | first :: _ when List.length (schemes_of first) > 1 ->
+      Some "the first set of this SDK sends several schemes, each placed where the API declares it"
+    | _ -> None in
+  (match several with Some why -> print_endline ("SKIP pipeline prepare_auth: " ^ why) | None -> ());
+  let auth_test name f = if Option.is_none several then test name f in
+  let cred = if Option.is_some several then None
+    else auth_probe (bound ~key:"K" (jo [("auth", auth_opts "Bearer")])) in
+
+  (* The first scheme decides what goes out: a key or a token as it is, HTTP
+   * Basic the user and password joined and base64-encoded (RFC 7617). *)
+  let first_scheme = match getp (Sdk_config.make_config ()) "schemes" with
+    | List { contents = s :: _ } -> s | _ -> Noval in
+  let basic = getp first_scheme "kind" = Str "basic" in
+  let sent key = if basic then base64_encode (key ^ ":") else key in
 
   (* Runs prepare_auth over fresh bags, seeding the credential's slot first
    * when there is a seed, and returns what is left there. *)
@@ -481,34 +514,96 @@ let () =
       getp (auth_bag sp query) name in
 
   (* Without this every case below could pass on the public-API path. *)
-  test "prepare_auth.probe_finds_the_credential" (fun () ->
-      let any = auth_probe (jo [("apikey", Str "K"); ("secret", Str "S");
-                                ("auth", jo [("prefix", Str "Bearer"); ("basic", Bool true)])]) in
-      check "probe" (Option.is_none cred = Option.is_none any));
+  (* Every credential the scheme takes, a Basic password included, so
+   * something lands unless the API is public. *)
+  auth_test "prepare_auth.probe_finds_the_credential" (fun () ->
+      let any = auth_probe (bound ~key:"K" ~pass:"S" (jo [("auth", auth_opts "Bearer")])) in
+      check "probe" (Option.is_none cred = Option.is_none any);
+      (* A primary scheme that places a credential leaves no public-API path. *)
+      if List.mem (getp first_scheme "kind") [Str "apikey"; Str "bearer"; Str "basic"] then
+        check "the probe finds the primary scheme's credential" (Option.is_some cred));
 
-  test "prepare_auth.apikey_placed_where_this_api_puts_it" (fun () ->
+  auth_test "prepare_auth.credential_placed_where_this_api_puts_it" (fun () ->
       match cred with
       | None ->
-        check "public API" (is_noval (auth_placed (jo [("apikey", Str "K"); ("auth", auth_opts "Bearer")]) None))
+        check "public API" (is_noval (auth_placed (bound ~key:"K" (jo [("auth", auth_opts "Bearer")])) None))
       | Some (_, _, v, pair) when "" <> pair -> check "cookie pair" (cookie_pair v)
       (* A query parameter has nowhere to put a scheme name. *)
-      | Some (query, _, v, _) -> check_vstr "placed" v (if query then "K" else "Bearer K"));
+      | Some (query, _, v, _) -> check_vstr "placed" v (if query then "K" else "Bearer " ^ sent "K"));
 
-  test "prepare_auth.raw_apikey" (fun () ->
-      let got = auth_placed (jo [("apikey", Str "K"); ("auth", auth_opts "")]) None in
+  auth_test "prepare_auth.raw_credential" (fun () ->
+      let got = auth_placed (bound ~key:"K" (jo [("auth", auth_opts "")])) None in
       match cred with
       | None -> check "public API" (is_noval got)
-      | Some (_, _, _, pair) -> check_vstr "raw" got (pair ^ "K"));
+      | Some (_, _, _, pair) -> check_vstr "raw" got (pair ^ sent "K"));
 
-  test "prepare_auth.empty_apikey_drops_credential" (fun () ->
-      check "dropped"
-        (is_noval (auth_placed (jo [("apikey", Str ""); ("auth", auth_opts "Bearer")]) (Some "stale"))));
+  (* Where no credential is placed, a header under the scheme's name is the
+   * caller's and goes out; a query or cookie credential is dropped. *)
+  let none_placed opts =
+    let left = auth_placed opts (Some "stale") in
+    match cred with
+    | Some (false, _, _, "") -> check_vstr "the caller's header" left "stale"
+    | _ -> check "dropped" (is_noval left) in
 
-  test "prepare_auth.missing_apikey_drops_credential" (fun () ->
-      check "dropped" (is_noval (auth_placed (jo [("auth", auth_opts "Bearer")]) (Some "stale"))));
+  auth_test "prepare_auth.empty_credential_places_none" (fun () ->
+      none_placed (bound ~key:"" (jo [("auth", auth_opts "Bearer")])));
 
-  test "prepare_auth.no_auth_block_drops_credential" (fun () ->
-      check "dropped" (is_noval (auth_placed (jo [("apikey", Str "K")]) (Some "stale"))));
+  auth_test "prepare_auth.auth_off_places_no_credential" (fun () ->
+      none_placed (bound ~key:"K" (jo [("auth", auth_off ())])));
+
+  auth_test "prepare_auth.missing_credential_places_none" (fun () ->
+      none_placed (jo [("auth", auth_opts "Bearer")]));
+
+  (* HTTP Basic joins the user with a password, which may be empty (RFC 7617). *)
+  auth_test "prepare_auth.basic_blank_password" (fun () ->
+      match cred with
+      | Some (false, _, _, "") when basic ->
+        let auth = jo [("prefix", Str "Basic")] in
+        let placed ?pass key seed = auth_placed (bound ~key ?pass (jo [("auth", auth)])) seed in
+        check_vstr "user and password" (placed ~pass:"S" "K" None) ("Basic " ^ base64_encode "K:S");
+        check_vstr "user alone" (placed "K" None) ("Basic " ^ base64_encode "K:");
+        check_vstr "blank password" (placed ~pass:"" "K" None) ("Basic " ^ base64_encode "K:");
+        check_vstr "no user" (placed ~pass:"S" "" (Some "stale")) "stale"
+      | _ -> check "a Basic SDK's probe finds its credential in the header" (not basic));
+
+  (* Each scheme a set sends alone, placing a credential, reads it from the
+   * options its slots bind: a key or a token as it is, a Basic user and
+   * password encoded as a pair. Auth off sends none. *)
+  test "prepare_auth.each_scheme_sends_what_its_slots_bind" (fun () ->
+      let where auth = match getp auth "in" with Str s when s <> "" -> s | _ -> "header" in
+      let placed opts =
+        let cl = Sdk_client.test_with Noval (at_path opts) in
+        let ctx = mk_ctx cl "load" in
+        let sp = auth_bags () in
+        ctx.c_spec <- Some sp;
+        ignore (cl.cl_utility.u_prepare_auth ctx);
+        let first bag = match bag with Map { entries = (_, v) :: _ } -> Some v | _ -> None in
+        match first sp.sp_headers with Some v -> Some v | None -> first sp.sp_query in
+      let checked = ref 0 in
+      List.iter (fun set ->
+          match schemes_of set with
+          | [scheme] when List.mem (getp scheme "kind") [Str "apikey"; Str "bearer"; Str "basic"] ->
+            let kind = match getp scheme "kind" with Str k -> k | _ -> "" in
+            let label = "the " ^ kind ^ " scheme " ^ (match getp scheme "name" with Str n -> n | _ -> "") in
+            let auth = getp scheme "auth" in
+            let opts = bound ~key:"BOUND01" ~pass:"PASS01" (jo [("auth", jo [("scheme", getp set "name")])]) in
+            let raw = if kind = "basic" then base64_encode "BOUND01:PASS01" else "BOUND01" in
+            let text key = match getp auth key with Str s -> s | _ -> "" in
+            let want = match where auth with
+              | "query" -> raw
+              | "cookie" -> text "name" ^ "=" ^ raw
+              | _ -> if "" = text "prefix" then raw else text "prefix" ^ " " ^ raw in
+            (match placed opts with
+             | Some v -> check_vstr label v want
+             | None -> failwith (label ^ " placed nothing"));
+            let off = clone opts in
+            place off (id_home "auth.active") (Bool false);
+            check (label ^ " placed a credential with auth off") (Option.is_none (placed off));
+            Printf.printf "credential: %s through %s, none with auth off\n" kind
+              (String.concat ", " (slot_ids scheme));
+            incr checked
+          | _ -> ()) (sets ());
+      Printf.printf "prepare_auth: %d scheme(s) send what their slots bind\n" !checked);
 
   test "result_headers.no_headers_empty_map" (fun () ->
       let cl = client () in
@@ -532,4 +627,4 @@ let () =
           check "no text" (is_noval (getp res "text")))
         [Sdk_client.test ();
          Sdk_client.test_with
-           (jo [("net", jo [("failTimes", Num 1.); ("failStatus", Num 503.)])]) Noval])
+           (jo [("net", jo [("fail", jo [("times", Num 1.); ("status", Num 503.)])])]) Noval])

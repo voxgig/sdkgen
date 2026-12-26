@@ -8,18 +8,21 @@ import {
 
 import {
   canonScalarKey,
+  credentialIds,
   envName,
   fact,
   optionPairs,
   requiredItems,
   serverVariableOption,
+  exampleValue,
+  mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { jvmStringChunks } from './Language_clojure'
+import { LANG, jvmStringChunks } from './Language_clojure'
 
 
 function projectPath(suffix?: string): string {
@@ -216,13 +219,31 @@ function cljOptions(pairs: OptionPairs, indent?: string): string {
 // The quick start's client: each option it shows, at its path.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `(System/getenv "${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ? [['password', `(System/getenv "${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `(System/getenv "${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `(System/getenv "${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])
   return 0 === pairs.length ? '(api/make-sdk nil)' : `(api/make-sdk ${cljOptions(pairs)})`
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'nil' : cljOptions([['entity', [[ent.name, [[key, record]]]]]])
+  return {
+    client: `(api/test-sdk ${seed} nil)`,
+    arg: null == call ? 'nil' : 0 === call.length ? '(vs/jm)' : cljOptions(call),
+    seeded: null != record,
+  }
 }
 
 
@@ -235,4 +256,5 @@ export {
   cljString,
   projectPath,
   quickClient,
+  testExample,
 }

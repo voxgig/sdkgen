@@ -179,7 +179,7 @@ let select (point : value) = match action point with "" -> [] | a -> [("$action"
 (* The entities the generator marked as upload sessions: a session's append
    is its driver's, not a slot. *)
 let session_entities () : string list =
-  let probe = make_client (jo [("base", Str "http://probe.test"); ("auth", Null)]) in
+  let probe = make_client (jo [("base", Str "http://probe.test"); ("auth", Testutil.auth_off ())]) in
   List.filter (fun ename ->
       match Sdk_client.entity probe ename Noval with
       | Some ent -> ent.e_session <> None
@@ -222,7 +222,7 @@ let slots () =
   (!read, !write, !multipart)
 
 let client ?(opts = []) ?(sdk = []) () : sdk_client =
-  make_client (jo ([("base", Str "http://listener.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
+  make_client (jo ([("base", Str "http://listener.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", fetch)]);
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
 let handle (cl : sdk_client) (s : slot) : entity_obj * binary_handle =
@@ -356,14 +356,14 @@ let read_cases (s : slot) =
       let (_, h) = handle (client ()) s in
       check_eq "code" (code (fun () -> h.bh_bytes ())) "binary_truncated");
 
-  add "past maxBuffer is refused in memory, before a byte is read" (fun () ->
-      let (_, h) = handle (client ~sdk:[("maxBuffer", Num 100.)] ()) s in
+  add "past limit.buffer is refused in memory, before a byte is read" (fun () ->
+      let (_, h) = handle (client ~sdk:[("limit", jo [("buffer", Num 100.)])] ()) s in
       check_eq "code" (code (fun () -> h.bh_bytes ())) "binary_too_large";
       check "no chunk read" (!reads = 0));
 
-  add "past maxBuffer with no declared length is refused as it arrives" (fun () ->
+  add "past limit.buffer with no declared length is refused as it arrives" (fun () ->
       fault := "chunked";
-      let (_, h) = handle (client ~sdk:[("maxBuffer", Num 100.)] ()) s in
+      let (_, h) = handle (client ~sdk:[("limit", jo [("buffer", Num 100.)])] ()) s in
       check_eq "code" (code (fun () -> h.bh_bytes ())) "binary_too_large");
 
   add "a digest that does not match fails closed" (fun () ->
@@ -381,9 +381,9 @@ let read_cases (s : slot) =
       ignore (h.bh_bytes ());
       check "digest" ((info_of h).ti_digest = Some ("sha-512", has "digest")));
 
-  add "requireDigest refuses a file with no digest" (fun () ->
+  add "digest.required refuses a file with no digest" (fun () ->
       fault := "nodigest";
-      let (_, h) = handle (client ~opts:[("requireDigest", Bool true)] ()) s in
+      let (_, h) = handle (client ~opts:[("digest", jo [("required", Bool true)])] ()) s in
       check_eq "code" (code (fun () -> h.bh_bytes ())) "binary_digest_required");
 
   add "read: false refuses before any request" (fun () ->
@@ -500,10 +500,10 @@ let read_cases (s : slot) =
         check_eq "code" (code (fun () -> h.bh_save (Filename.concat dir "x.bin"))) "binary_truncated";
         check "empty" (listing dir = []));
 
-    add "an undeclared length past maxBytes fails, and leaves no partial file" (fun () ->
+    add "an undeclared length past size.max fails, and leaves no partial file" (fun () ->
         fault := "chunked";
         let dir = tmpdir () in
-        let (_, h) = handle (client ~opts:[("maxBytes", Num 100.)] ()) s in
+        let (_, h) = handle (client ~opts:[("size", jo [("max", Num 100.)])] ()) s in
         check_eq "code" (code (fun () -> h.bh_save (Filename.concat dir "x.bin"))) "binary_too_large";
         check "empty" (listing dir = []));
 
@@ -712,7 +712,7 @@ let recording fetch_body =
       json_answer 200 [("etag", Str "\"v2\"")] "{\"id\":\"p1\"}")
 
 let join_client ?(sdk = []) fetch =
-  make_client (jo ([("base", Str "http://listener.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
+  make_client (jo ([("base", Str "http://listener.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", fetch)]);
                         ("feature", jo [("binary", jo [("active", Bool true); ("connect", Num 5000.); ("idle", Num 5000.)])])] @ sdk))
 
 let join_cases (s : slot) =
@@ -745,9 +745,9 @@ let join_cases (s : slot) =
         check_eq "code" e.err_code "binary_source_refused";
         check ("message: " ^ e.err_msg) (contains e.err_msg "The stream source failed while it was sent (");
         check ("its own text: " ^ e.err_msg) (not (contains e.err_msg "the source broke mid-send")));
-    add "a stream source moves past maxBuffer" (fun () ->
+    add "a stream source moves past limit.buffer" (fun () ->
         arrivals := [];
-        let cl = join_client ~sdk:[("maxBuffer", Num 1024.)] (recording (fun d -> pull (getp d "body"))) in
+        let cl = join_client ~sdk:[("limit", jo [("buffer", Num 1024.)])] (recording (fun d -> pull (getp d "body"))) in
         let (_, h) = handle cl s in
         ignore (h.bh_put (Sdk_binary.stream cl (chunks 64 512)));
         check "arrived" (String.length (first_arrival ()).a_body = 32768))
@@ -800,7 +800,7 @@ let limit_fetch = Func (fun _ args _ _ ->
 let limit_client ?(timeout = []) opts =
   clock := 0.;
   let now = Func (fun _ _ _ _ -> Num !clock) in
-  make_client (jo [("base", Str "http://limits.test"); ("auth", Null); ("system", jo [("fetch", limit_fetch)]);
+  make_client (jo [("base", Str "http://limits.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", limit_fetch)]);
                        ("feature", jo ([("binary", jo (("now", now) :: opts))]
                                        @ (if timeout = [] then [] else [("timeout", jo (("now", now) :: timeout))])))])
 
@@ -983,7 +983,7 @@ let scripted = Func (fun _ args _ _ ->
     !script !calls url def)
 
 let sclient ?(opts = []) ?(sdk = []) () : sdk_client =
-  make_client (jo ([("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
+  make_client (jo ([("base", Str "http://api.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", scripted)]);
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
 let media_of (s : slot) = get_str_d (getp s.s_point "response") "media" "application/octet-stream"
@@ -1091,7 +1091,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
      add "H5: a numeric option out of range takes its default; a range past 2^53 is invalid" (fun () ->
          List.iter (fun v ->
              script := (fun _ _ _ -> reply media [body]);
-             let (_, h) = handle (sclient ~opts:[("maxBytes", v)] ()) r in
+             let (_, h) = handle (sclient ~opts:[("size", jo [("max", v)])] ()) r in
              check_eq "bytes" (h.bh_bytes ()) body;
              if has "stream" then begin
                let b = Buffer.create 5000 in
@@ -1229,7 +1229,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
              let metrics = ref Noval and audit = ref Noval in
              let keep cell = Func (fun _ v _ _ -> cell := clone v; Noval) in
              script := (fun _ _ _ -> reply media [body]);
-             let cl = make_client (jo [("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
+             let cl = make_client (jo [("base", Str "http://api.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", scripted)]);
                                            ("feature", jo [("binary", jo [("active", Bool true)]);
                                                            ("metrics", jo [("active", Bool true); ("sink", keep metrics)]);
                                                            ("audit", jo [("active", Bool true); ("sink", keep audit)])])]) in
@@ -1279,7 +1279,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
          let i = info_of h in
          check "unverified" (i.ti_digest = Some ("sha-256", false));
          check "coded" (i.ti_digest_reason = Some "coded");
-         let (_, h) = handle (sclient ~opts:[("identity", Bool false); ("requireDigest", Bool true)] ()) r in
+         let (_, h) = handle (sclient ~opts:[("identity", Bool false); ("digest", jo [("required", Bool true)])] ()) r in
          check_eq "required" (code (fun () -> h.bh_bytes ())) "binary_digest_required";
          List.iter (fun enc ->
              script := (fun _ _ _ -> reply ~headers:[("content-encoding", enc); ("repr-digest", field "sha-256" body)] media [body]);
@@ -1609,7 +1609,7 @@ let transport_cases (r : slot option) (w : slot option) (m : slot option) =
         feature's own clock; a network that waits as long lapses. *)
      add "H30: the idle limit times the network, not a reader that waits" (fun () ->
          let clock = ref 0. and wait = 1500. in
-         let cl = make_client (jo [("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
+         let cl = make_client (jo [("base", Str "http://api.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", scripted)]);
                                        ("feature", jo [("binary", jo [("active", Bool true); ("idle", Num 1000.);
                                                                       ("now", Func (fun _ _ _ _ -> Num !clock))])])]) in
          let chunks () = List.init 4 (fun _ -> String.make 50000 'i') in
@@ -1778,7 +1778,7 @@ let resume_fetch = Func (fun _ args _ _ ->
     | None -> reply ~status ~headers:h "" (pieces part))
 
 let rclient ?(opts = []) () : sdk_client =
-  make_client (jo [("base", Str "http://listener.test"); ("auth", Null); ("system", jo [("fetch", resume_fetch)]);
+  make_client (jo [("base", Str "http://listener.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", resume_fetch)]);
                        ("feature", jo [("binary", jo (("active", Bool true) :: opts))])])
 
 let partials dir =
@@ -2157,7 +2157,7 @@ let resume_hardening_cases (r : slot) =
           check "a wrong digest of the part passed" (err = Some "binary_digest_mismatch");
           check "no destination" (not (Sys.file_exists file));
           let (file, part, before, _, err) =
-            resumed ~opts:[("requireDigest", Bool true)] [("content-digest", Some (sha_field "sha-256" tail))] in
+            resumed ~opts:[("digest", jo [("required", Bool true)])] [("content-digest", Some (sha_field "sha-256" tail))] in
           check "a digest of the part stood for the file" (err = Some "binary_digest_required");
           check "no destination, required" (not (Sys.file_exists file));
           check "the partial, required" (read_file part = before);
@@ -2166,7 +2166,7 @@ let resume_hardening_cases (r : slot) =
           check "a digest of the part verified the file"
             (match (info_of h).ti_digest with Some (_, true) -> false | _ -> true);
           List.iter (fun alg ->
-              let (file, _, _, h, err) = resumed ~opts:[("requireDigest", Bool true)] [("repr-digest", Some (sha_field alg full))] in
+              let (file, _, _, h, err) = resumed ~opts:[("digest", jo [("required", Bool true)])] [("repr-digest", Some (sha_field alg full))] in
               check (alg ^ " saved") (err = None);
               check (alg ^ " whole") (read_file file = full);
               let i = info_of h in
@@ -2533,7 +2533,7 @@ let session_content seed = String.init session_size (fun i -> Char.chr ((i * 13 
 
 let session_refs () : sref list =
   let config = getp (Sdk_config.make_config ()) "entity" in
-  let probe = make_client (jo [("base", Str "http://probe.test"); ("auth", Null)]) in
+  let probe = make_client (jo [("base", Str "http://probe.test"); ("auth", Testutil.auth_off ())]) in
   List.filter_map (fun ename ->
       match Sdk_client.entity probe ename Noval with
       | Some { e_session = Some d; _ } ->
@@ -2658,7 +2658,7 @@ let listener = Func (fun _ args _ _ ->
     end)
 
 let session_client ?(opts = []) ?(sdk = []) (fetch : value) : sdk_client =
-  make_client (jo ([("base", Str s_base); ("auth", Null); ("system", jo [("fetch", fetch)]);
+  make_client (jo ([("base", Str s_base); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", fetch)]);
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
 let chunked n = [("session", jo [("chunk", vint_of n)])]

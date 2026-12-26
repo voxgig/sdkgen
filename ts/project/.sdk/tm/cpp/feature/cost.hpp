@@ -28,6 +28,8 @@
 #include <exception>
 #include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -63,7 +65,7 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Aggregates (mirrors the ts client._cost record).
+  // Aggregates (mirrors the ts client._cost record), changed under the lock.
   std::string currency = "USD";
   CostTotal total;
   std::map<std::string, CostBucket> ops;
@@ -88,7 +90,6 @@ public:
     budget.limit = limit;
     budget.remaining = limit;
     last = Value::undef();
-    pending.clear();
     seq = 0;
 
     if (!active) return;
@@ -105,19 +106,22 @@ public:
   void prePoint(CtxPtr ctx) override {
     if (!active) return;
 
-    // Mark the context as running through the pipeline, so charge knows a
-    // preDone is coming and does not commit the spend itself.
-    pending[ctx->id].piped = true;
+    if (!pendingOf(ctx)) ctx->out.held["cost"] = std::make_shared<Pending>();
 
-    if (budget.limit <= 0.0 || total.amount < budget.limit) return;
+    double spent = 0.0;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      spent = total.amount;
+      if (budget.limit <= 0.0 || spent < budget.limit) return;
 
-    budget.exceeded = true;
+      budget.exceeded = true;
+    }
 
     if (fopt::foptStr(options, "onBudget", "warn") != "deny") return;
 
     auto err = ctx->makeError("cost_budget",
                               "Cost budget of " + numstr(budget.limit) + " " + currency +
-                                  " is spent (" + numstr(total.amount) + " " + currency +
+                                  " is spent (" + numstr(spent) + " " + currency +
                                   " used)");
     // Short-circuit endpoint resolution; makePoint surfaces this error.
     ctx->out.pointError = err;
@@ -131,27 +135,36 @@ public:
   // A failed operation still spent the money. When the pipeline throws,
   // preDone never runs, so without this the attempts are counted and the spend
   // is not, and a budget could never see the cost of a failed call. Whichever
-  // hook fires first consumes the pending entry, so it commits exactly once.
+  // hook fires first closes the pending entry, so it commits exactly once.
   void preUnexpected(CtxPtr ctx) override {
     finish(ctx, false);
   }
 
 private:
-  // Per-operation accumulator, keyed by ctx id (the same shape metrics uses
-  // for its start markers).
+  // Per-operation accumulator, held on the call (ctx->out.held).
   struct Pending {
     int attempts = 0;
     double amount = 0.0;
     double reported = 0.0;
     double estimated = 0.0;
     std::string source = "none";
-    // Set by prePoint. Its absence means the call never entered the pipeline
-    // (direct/graphql), so charge commits the spend itself.
-    bool piped = false;
+    // Attempts sent and not yet charged, whether the operation has ended and
+    // whether its call is counted. The record changes under the lock alone:
+    // an attempt that `timeout` sent has a thread of its own.
+    int open = 0;
+    bool closed = false;
+    bool called = false;
   };
 
-  std::map<std::string, Pending> pending;
+  using PendingPtr = std::shared_ptr<Pending>;
+
+  std::mutex lock;
   int seq = 0;
+
+  static PendingPtr pendingOf(const CtxPtr& ctx) {
+    auto at = ctx->out.held.find("cost");
+    return ctx->out.held.end() == at ? nullptr : std::static_pointer_cast<Pending>(at->second);
+  }
 
   // What a spend is filed under. An empty action names none.
   struct Call {
@@ -164,10 +177,20 @@ private:
   void finish(CtxPtr ctx, bool done) {
     if (!active) return;
 
-    auto it = pending.find(ctx->id);
-    if (it == pending.end()) return;
-    Pending p = it->second;
-    pending.erase(it);
+    PendingPtr p = pendingOf(ctx);
+    if (!p) return;
+
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      if (p->closed) return;
+      p->closed = true;
+      // An attempt the deadline gave up on was sent all the same: charged
+      // here, as one that got no answer. It names the source only where no
+      // other did.
+      const std::string source = p->source;
+      for (; 0 < p->open; p->open--) tally(ctx, *p, Value::undef());
+      if ("none" != source) p->source = source;
+    }
 
     // A FAILED operation that made no attempt never reached the network:
     // prePoint creates the pending entry to mark the context as piped, and
@@ -178,8 +201,13 @@ private:
     // A SUCCEEDED operation that made no attempt is the opposite case: it was
     // served from the cache. That is a real call, and the fact that it cost
     // nothing is the whole point of ordering cost inside the cache.
-    if (!done && 0 == p.attempts) return;
+    if (!done && 0 == p->attempts) return;
 
+    commit(ctx, p, callOf(ctx), nullptr);
+  }
+
+  // What the operation's spend is filed under.
+  static Call callOf(const CtxPtr& ctx) {
     Call call;
     call.key = util::opFileKey(ctx);
     if (ctx->op) {
@@ -187,54 +215,62 @@ private:
       if (!ctx->op->name.empty()) call.op = ctx->op->name;
     }
     call.action = util::opAction(ctx);
-    commit(ctx, p, call);
+    return call;
   }
 
-
   // Commit one operation's spend: totals, budget, per-op and per-actor
-  // attribution, and the record. Shared by finish and the raw-request path in
-  // charge, which has no preDone to reach.
-  void commit(CtxPtr ctx, const Pending& p, const Call& call) {
-    double amount = p.amount;
-    double reported = p.reported;
-    double estimated = p.estimated;
-    std::string source = p.source;
+  // attribution, and the record. Shared by finish and by the attempts charge
+  // commits, which have no preDone to reach. `ended` is the operation's own
+  // record, for an attempt sent after its end: it adds its spend, and a call
+  // only where the operation counted none.
+  void commit(CtxPtr ctx, const PendingPtr& p, const Call& call, const PendingPtr& ended) {
+    double amount = p->amount;
+    double reported = p->reported;
+    double estimated = p->estimated;
+    std::string source = p->source;
 
     // A body figure prices the whole call, so it replaces the per-attempt
     // estimate rather than adding to it, and being server-stated the whole
     // amount counts as reported.
     double body = 0.0;
-    if (bodyAmount(ctx, body)) {
+    if (!ended && bodyAmount(ctx, body)) {
       amount = body;
       reported = body;
       estimated = 0.0;
       source = "body";
     }
 
-    spend(amount, reported, estimated);
-
     std::string actor = "anonymous";
     std::string optActor = fopt::foptStr(options, "actor", "");
     if (!optActor.empty()) actor = optActor;
     if (ctx->ctrl && !ctx->ctrl->actor.empty()) actor = ctx->ctrl->actor;
 
-    total.calls++;
-    bump(ops, call.key, amount);
-    bump(actors, actor, amount);
-
-    seq++;
     Value record = vmap();
-    map_put(record, "seq", Value(seq));
+    map_put(record, "seq", Value(0));
     map_put(record, "entity", Value(call.entity));
     map_put(record, "op", Value(call.op));
     map_put(record, "actor", Value(actor));
     map_put(record, "amount", Value(amount));
     map_put(record, "currency", Value(currency));
     map_put(record, "source", Value(source));
-    map_put(record, "attempts", Value(p.attempts));
+    map_put(record, "attempts", Value(p->attempts));
     if (!call.action.empty()) map_put(record, "action", Value(call.action));
-    record = ctx->utility->clean(ctx, record);
-    last = record;
+
+    // The spend, its sequence number and the last record change together.
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      Pending& filed = ended ? *ended : *p;
+      const int calls = filed.called ? 0 : 1;
+      filed.called = true;
+      spend(amount, reported, estimated);
+      total.calls += calls;
+      bump(ops, call.key, amount, calls);
+      bump(actors, actor, amount, calls);
+      seq++;
+      map_put(record, "seq", Value(seq));
+      record = ctx->utility->clean(ctx, record);
+      last = record;
+    }
 
     Value sink = getp(options, "sink");
     if (sink.is_injector()) {
@@ -250,6 +286,18 @@ private:
 
   Value charge(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                const std::function<Value(CtxPtr, const std::string&, const Value&)>& inner) {
+    // prePoint's record. direct() and graphql() reach the transport without
+    // dispatching any pipeline hook, so none will file theirs, and an
+    // operation that has ended is filed already: such an attempt is committed
+    // below, or it would never be counted.
+    PendingPtr op = pendingOf(ctx);
+    PendingPtr p;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      p = !op || op->closed ? std::make_shared<Pending>() : op;
+      p->open++;
+    }
+
     // A throwing transport still costs an attempt. Without this, a run of
     // connection-level failures under `retry` (which catches and tries again)
     // would be charged nothing at all, and an onBudget "deny" ceiling could
@@ -264,6 +312,29 @@ private:
       caught = std::current_exception();
     }
 
+    // An attempt still open when its operation ended was charged then.
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      if (!p->closed) {
+        p->open--;
+        tally(ctx, *p, res);
+      }
+    }
+
+    if (p != op) {
+      commit(ctx, p, op ? callOf(ctx) : Call{"_.direct", "_", "direct", ""}, op);
+    }
+
+    if (threw) {
+      std::rethrow_exception(caught);
+    }
+
+    return res;
+  }
+
+  // Adds one attempt, priced by its answer where one was read; runs under the
+  // lock.
+  void tally(const CtxPtr& ctx, Pending& p, const Value& res) {
     std::string source = "none";
     double amount = price(ctx, res, source);
 
@@ -275,7 +346,6 @@ private:
     // rate table followed by a 200 carrying the cost header is part estimate,
     // part reported, and collapsing both into the final attempt's category
     // would corrupt the split.
-    Pending& p = pending[ctx->id];
     p.attempts++;
     p.amount += amount;
     if ("header" == source || "body" == source) p.reported += amount;
@@ -283,21 +353,6 @@ private:
     p.source = source;
 
     total.attempts++;
-
-    // direct() and graphql() reach the transport without dispatching any
-    // pipeline hooks, so there is no prePoint to gate on and no preDone to
-    // commit. Their spend is committed here, or it would never be counted.
-    if (!p.piped) {
-      Pending copy = p;
-      pending.erase(ctx->id);
-      commit(ctx, copy, Call{"_.direct", "_", "direct", ""});
-    }
-
-    if (threw) {
-      std::rethrow_exception(caught);
-    }
-
-    return res;
   }
 
   // Price one attempt: a reported header figure, else the rate table, else
@@ -373,6 +428,7 @@ private:
     return false;
   }
 
+  // spend and bump run under the lock.
   void spend(double amount, double reported, double estimated) {
     total.amount += amount;
     total.reported += reported;
@@ -389,9 +445,9 @@ private:
   }
 
   void bump(std::map<std::string, CostBucket>& bucket, const std::string& key,
-            double amount) {
+            double amount, int calls) {
     CostBucket& b = bucket[key];
-    b.calls++;
+    b.calls += calls;
     b.amount += amount;
   }
 

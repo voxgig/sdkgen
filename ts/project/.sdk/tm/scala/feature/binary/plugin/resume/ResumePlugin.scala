@@ -4,7 +4,7 @@ import java.io.InputStream
 import java.util.{ArrayList, Collections, IdentityHashMap, LinkedHashMap, List => JList, Map => JMap, TreeMap}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature.{BinaryExpect, BinaryHasher, BinaryPartSink, BinaryResumeEnv, BinaryResumePlugin}
-import SCALAPACKAGE.utility.Transfer
+import SCALAPACKAGE.utility.{OptionUtility, Transfer}
 
 // The binary feature's resume plugin: a save() that survives a broken body,
 // asked again from the verified offset with If-Range, appended where the
@@ -247,7 +247,8 @@ object ResumePlugin extends BinaryResumePlugin {
           release(res)
           out.keep()
           throw ctx.makeError("binary_digest_required", "The server offered no digest of the whole " +
-            "file with the rest of it, and this SDK requires one (option requireDigest).")
+            "file with the rest of it, and this SDK requires one (option " +
+            OptionUtility.featurePath("binary", "requireDigest") + ").")
         }
         partOf(res)
         transfer.put("restarted", java.lang.Boolean.FALSE)

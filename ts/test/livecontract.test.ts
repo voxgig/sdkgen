@@ -4,7 +4,23 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 import { transform } from 'sucrase'
 const { synthesizeInput, validateContract, requestContract } = require('../project/.sdk/tm/js/test/live-contract')
-const { resolveRecipe } = require('../project/.sdk/tm/js/test/live-scenarios')
+
+// The test utility the scenarios read the credential's options from, as an SDK
+// whose primary is an API key has it.
+const UTILITY = { credential: (value: any) => ({ apikey: value }) }
+
+// A js template, its relative requires read beside it, and the stubs given.
+function jsTemplate(name: string, deps: Record<string, any> = {}): any {
+  const dir = Path.resolve(__dirname, '../project/.sdk/tm/js/test')
+  const code = Fs.readFileSync(Path.join(dir, name + '.js'), 'utf8')
+  const mod: any = { exports: {} }
+  const load = (p: string) => deps[p] ?? require(p.startsWith('.') ? Path.resolve(dir, p) : p)
+  new Function('exports', 'require', 'module', code)(mod.exports, load, mod)
+  return mod.exports
+}
+
+const scenarios = jsTemplate('live-scenarios', { './utility/index': UTILITY })
+const { resolveRecipe } = scenarios
 test('request generation separates readonly records and validates nested candidates', () => {
   const schema={type:'object',additionalProperties:false,required:['id','count','nested'],properties:{id:{type:'string',readOnly:true},count:{type:'integer',minimum:2},nested:{type:'array',items:{type:'object',required:['choice'],properties:{choice:{type:'string',enum:['a','b']}}}}}}
   assert.deepEqual(synthesizeInput(schema),{count:2,nested:[{choice:'a'}]})
@@ -32,7 +48,7 @@ test('recipes bind compatible discovered capabilities without inventing missing 
 })
 
 test('GraphQL HTTP 200 errors fail while independent operations continue', async () => {
-  const { runLiveScenarios } = require('../project/.sdk/tm/js/test/live-scenarios')
+  const { runLiveScenarios } = scenarios
   const savedFetch=globalThis.fetch
   const calls: string[]=[]
   globalThis.fetch=async (_url: any, init: any) => {

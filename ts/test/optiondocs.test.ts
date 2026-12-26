@@ -16,18 +16,17 @@ const S = (name: string) => `'${BT}$${name}${BT}'`
 const BEARER = "main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }"
 
 // Options this suite declares in its own model alone: a block, a union with a
-// map member, an internal key, a described row and a credential.
+// map member, a described row and a credential.
 const PROBE = `
-main: kit: optspec: probe: {
-  depth: 2
-  label: 'x'
-  mode: [${S('NOF')}, { min: 1 }, ${S('STRING')}, { ${S('CHILD')}: ${S('NUMBER')} }]
-  token: 'not-printed-1'
+main: kit: option: {
+  'probe.depth': { default: 2, desc: 'How deep the probe goes.' }
+  'probe.label': default: 'x'
+  'probe.mode': type: [${S('NOF')}, { min: 1 }, ${S('STRING')}, { ${S('CHILD')}: ${S('NUMBER')} }]
+  'probe.token': { default: 'not-printed-1', secret: true, desc: 'A credential the probe sends.' }
 }
-main: kit: optspec: '__probe__': 'internal'
-main: kit: optdoc: 'probe.depth': desc: 'How deep the probe goes.'
-main: kit: optdoc: 'probe.token': { credential: true, desc: 'A credential the probe sends.' }
 `
+
+const CREDENTIALS = ['apikey', 'token', 'username', 'password', 'key.id', 'key.secret']
 
 
 async function render(model: any, omit?: string[]): Promise<string> {
@@ -74,54 +73,60 @@ describe('client options table', () => {
     deepStrictEqual(rows['probe.depth'], ['number', '`2`', 'How deep the probe goes.'])
     deepStrictEqual(rows['probe.label'], ['string', "`'x'`", ''])
     deepStrictEqual(rows['probe.mode'], ['string \\| map', 'none', ''])
-    for (const block of ['probe', 'clean', 'allow', 'tls', 'system', 'test']) {
+    for (const block of ['probe', 'clean', 'allow', 'tls', 'system', 'test', 'path', 'limit', 'server']) {
       ok(!names.includes(block), block + ' is a row, not a block of rows')
     }
-    for (const leaf of ['auth.prefix', 'clean.mask', 'allow.op', 'tls.ca', 'system.fetch', 'test.active']) {
+    for (const leaf of ['auth.prefix', 'auth.active', 'clean.mask', 'allow.op', 'tls.ca', 'system.fetch',
+      'test.active', 'server.name', 'path.prefix', 'limit.buffer']) {
       ok(names.includes(leaf), leaf + ' has no row')
     }
 
     // A map the caller keys is one row, whatever it holds.
-    for (const open of ['headers', 'server', 'entity', 'feature', 'utility', 'test.entity']) {
+    for (const open of ['headers', 'server.variable', 'feature', 'utility']) {
       ok(names.includes(open), open + ' has no row')
       ok(!names.some((n: string) => n.startsWith(open + '.')), open + ' is expanded')
     }
     strictEqual(rows.feature[0], 'map')
+    strictEqual(rows['allow.method'][0], 'list')
+    strictEqual(rows['clean.hint'][0], 'integer')
 
-    ok(!names.some((n: string) => n.includes('__')), 'an internal key is listed')
+    // A retired or moved option has no row.
+    for (const gone of ['entity', 'test.entity', 'auth.basic', 'auth.in', 'prefix', 'suffix',
+      'maxBuffer', 'server', 'apikey', 'secret']) {
+      ok(!names.includes(gone), gone + ' has a row')
+    }
+
     deepStrictEqual(names.filter((n: string) => n.startsWith('auth')),
-      ['auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
-    ok(names.indexOf('apikey') < names.indexOf('auth') &&
+      ['auth', 'auth.active', 'auth.name', 'auth.prefix'])
+    ok(names.indexOf('password') < names.indexOf('auth') &&
       names.indexOf('auth.prefix') < names.indexOf('base'), 'rows out of group order')
   })
 
 
-  // `auth: null` is how a client is built without a credential, so the block
-  // the reader passes it as has a row of its own, ahead of its members.
-  test('a block optdoc describes is a row too, with its members\' defaults as its own', async () => {
+  // The block a reader switches the credential off in has a row of its own,
+  // ahead of its members.
+  test('a block a record describes is a row too, with its members\' defaults as its own', async () => {
     const rows = table(await render(makeModel(['ts'], undefined, BASIC_TEMPLATED)))
-    deepStrictEqual(rows.auth.slice(0, 2),
-      ['map', "`{basic: true, in: '', name: '', prefix: 'Basic', scheme: ''}`"])
-    ok(rows.auth[2].includes('Null sends no credential'), rows.auth[2])
+    deepStrictEqual(rows.auth, ['map', "`{active: true, name: '', prefix: 'Basic', scheme: ''}`",
+      'How the client sends its credential, set key by key in the rows that follow it.'])
 
     const described = table(await render(makeModel(['ts'], undefined,
-      PROBE + "main: kit: optdoc: probe: desc: 'The probe.'")))
+      PROBE + "main: kit: option: probe: { type: {}, desc: 'The probe.' }")))
     deepStrictEqual(described.probe, ['map', "`{depth: 2, label: 'x'}`", 'The probe.'])
     ok(described['probe.depth'], 'a described block lost its members')
   })
 
   // A client is refused without its credential only in a project that requires it.
-  test('the auth row says a client is created without a credential only where one is required', async () => {
+  test('the auth.active row says a client is created without a credential only where one is required', async () => {
     const plain = table(await render(makeModel(['ts'], undefined, BASIC_TEMPLATED)))
-    strictEqual(plain.auth[2], 'How the client sends its credential, set key by key in the ' +
-      'rows that follow it. Null sends no credential, even where one is set.')
+    strictEqual(plain['auth.active'][2], 'Whether the client sends its credential. False sends none, ' +
+      'even where one is set.')
 
     const required = table(await render(makeModel(['ts'], undefined,
       BASIC_TEMPLATED + 'main: kit: config: auth: required: true\n')))
-    strictEqual(required.auth[2], 'How the client sends its credential, set key by key in the ' +
-      'rows that follow it. Null sends no credential, so a client that calls only endpoints needing ' +
-      'none is created without one.')
-    strictEqual(fact(makeModel(['ts'], undefined, BASIC_TEMPLATED).main[KIT], 'optdoc').auth.required,
+    strictEqual(required['auth.active'][2], 'Whether the client sends its credential. False sends none, ' +
+      'so a client that calls only endpoints needing none is created without one.')
+    strictEqual(fact(makeModel(['ts'], undefined, BASIC_TEMPLATED).main[KIT], 'optdoc')['auth.active'].required,
       undefined, 'the required text is left beside the desc')
   })
 
@@ -133,22 +138,23 @@ describe('client options table', () => {
     strictEqual(rows.base[1], "`'https://{tenant}.example.test/{region}'`")
     ok(!out.includes('localhost:8000'), 'the schema\'s base shows through the configuration\'s')
     strictEqual(rows['auth.prefix'][1], "`'Basic'`")
-    strictEqual(rows['auth.basic'][1], '`true`')
-    strictEqual(rows.server[1], "`{tenant: '', region: 'eu'}`")
+    strictEqual(rows['auth.active'][1], '`true`')
+    strictEqual(rows['server.variable'][1], "`{tenant: '', region: 'eu'}`")
     strictEqual(rows.headers[1], "`{content-type: 'application/json'}`")
 
     strictEqual(rows['clean.mask'][1], "`'[redacted]'`")
-    strictEqual(rows['auth.in'][1], "`''`")
     strictEqual(rows['test.active'][1], '`false`')
-
-    // The configuration's empty entity entries set nothing.
-    strictEqual(rows.entity[1], 'none')
     strictEqual(rows.extend[1], 'none')
+
+    // A record typed apart from its default shows the default.
+    strictEqual(rows['allow.method'][1], "`['GET', 'PUT', 'POST', 'PATCH', 'DELETE', 'OPTIONS']`")
+    strictEqual(rows['clean.values'][1], '`[]`')
+    strictEqual(rows['clean.min'][1], '`4`')
 
     const token = table(await render(makeModel(['ts'], undefined,
       BEARER.replace("'Bearer'", "'Token'"))))
     strictEqual(token['auth.prefix'][1], "`'Token'`")
-    strictEqual(token['auth.basic'][1], '`false`')
+    strictEqual(token['auth.active'][1], '`true`')
   })
 
   test('a credential\'s default is never printed', async () => {
@@ -156,8 +162,8 @@ describe('client options table', () => {
     const rows = table(out)
     deepStrictEqual(rows['probe.token'], ['string', 'none', 'A credential the probe sends.'])
     ok(!out.includes('not-printed-1'), 'a credential default is printed')
-    strictEqual(rows.apikey[1], 'none')
-    strictEqual(rows.secret[1], 'none')
+    strictEqual(rows.username[1], 'none')
+    strictEqual(rows.password[1], 'none')
     ok(out.includes('A credential\'s default is never printed.'))
 
     const open = await render(makeModel(['ts']))
@@ -166,15 +172,16 @@ describe('client options table', () => {
 
   test('a credential and its placement are listed only where the client takes one', async () => {
     const listed = async (extra: string) => Object.keys(table(await render(makeModel(['ts'], undefined, extra))))
-      .filter((n: string) => ['apikey', 'secret', 'auth'].includes(n) || n.startsWith('auth.'))
+      .filter((n: string) => [...CREDENTIALS, 'auth'].includes(n) || n.startsWith('auth.'))
 
     deepStrictEqual(await listed(''), [])
     deepStrictEqual(await listed(BEARER),
-      ['apikey', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
+      ['token', 'auth', 'auth.active', 'auth.name', 'auth.prefix'])
     deepStrictEqual(await listed(BASIC_TEMPLATED),
-      ['apikey', 'secret', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
+      ['password', 'username', 'auth', 'auth.active', 'auth.name', 'auth.prefix'])
+    // Basic placed outside the header sends its one credential as a key.
     deepStrictEqual(await listed(BASIC_QUERY),
-      ['apikey', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
+      ['apikey', 'auth', 'auth.active', 'auth.name', 'auth.prefix'])
   })
 
   test('a target leaves out what it names, a block with all its members', async () => {
@@ -215,7 +222,7 @@ describe('client options table', () => {
       const names = docs.filter((o: any) => group === o.group).map((o: any) => o.name)
       deepStrictEqual(names, [...names].sort(), group + ' is out of name order')
     }
-    strictEqual(docs.find((o: any) => 'suffix' === o.name)?.id, 'path.suffix')
+    strictEqual(docs.find((o: any) => 'path.suffix' === o.name)?.group, 'zone')
 
     const moved = makeModel(['ts'], undefined, BASIC_TEMPLATED +
       "main: kit: option: utility: path: 'seam.utility'\n")
@@ -243,10 +250,10 @@ describe('client options table', () => {
 
   test('each row escapes its type, default and description beside its fact', () => {
     const rows = fact(makeModel(['ts'], undefined, BASIC_TEMPLATED).main[KIT], 'optdoc')
-    strictEqual(rows.maxBuffer.type.cell, 'number \\| nil')
-    strictEqual(rows.maxBuffer.value, undefined)
-    strictEqual(rows.apikey.value, undefined)
-    strictEqual(rows.apikey.credential, true)
+    strictEqual(rows['limit.buffer'].type.cell, 'number \\| nil')
+    strictEqual(rows['limit.buffer'].value, undefined)
+    strictEqual(rows.password.value, undefined)
+    strictEqual(rows.password.credential, true)
     strictEqual(rows.base.value.codecell, "`'https://{tenant}.example.test/{region}'`")
     ok(rows['allow.op'].desc.cell.includes('`<entity>.<op>`'))
   })

@@ -4,10 +4,12 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption } from '@voxgig/sdkgen'
+import { sdkName, canonScalarKey, credentialIds, requiredItems, envName, fact, optionPairs, serverVariableOption, exampleValue, mockExample } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_ocaml'
 
 
 // OCaml keywords that are illegal as a lowercase identifier. sdkgen's shared
@@ -170,13 +172,20 @@ function ocamlOptions(pairs: OptionPairs, indent?: string): string {
 }
 
 
+// Sys.getenv raises Not_found where the variable is unset, before any client is made.
+function ocamlEnv(name: string): string {
+  return `Str (Option.value (Sys.getenv_opt "${name}") ~default:"")`
+}
+
+
 // The constructor refuses a templated URL it has no value for.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
-  const env = (name: string) => `Str (Sys.getenv "${envName(model)}_${name}")`
+  const env = (name: string) => ocamlEnv(envName(model) + '_' + name)
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', env('APIKEY')] as [string, any]] : []),
-    ...(showSecret ? [['password', env('SECRET')] as [string, any]] : []),
+    ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
+    ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `Str "<${v.name}>"`])] as [string, any]]),
   ])
@@ -184,14 +193,31 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  return {
+    client: null == record ? 'Sdk_client.test ()' :
+      `Sdk_client.test_with (${ocamlOptions([['entity', [[ent.name, [[key, record]]]]]], '  ')}) Noval`,
+    arg: null == call || 0 === call.length ? '(empty_map ())' : `(${ocamlOptions(call)})`,
+    seeded: null != record,
+  }
+}
+
+
 export {
   clean,
   entityModule,
   formatOcamlValue,
+  ocamlEnv,
   ocamlListMatch,
   ocamlOpField,
   ocamlOptions,
   ocamlString,
   ocamlVarName,
   quickClient,
+  testExample,
 }

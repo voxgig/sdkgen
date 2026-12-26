@@ -81,7 +81,7 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
   let allowop = option(ctx, DERIVED.allowop)
   if !opKeys(ctx).contains(where: { allows(allowop, $0) }) {
     let action = opAction(ctx).map { ":" + $0 } ?? ""
-    let allowOp = option(ctx, OPTION["allow.op"]).asString ?? ""
+    let allowOp = listText(option(ctx, OPTION["allow.op"]))
     throw ctx.makeError("point_op_allow",
       "Operation \"\(op.name)\(action)\" not allowed by SDK option " + optionPath("allow.op")
         + " value: \"\(allowOp)\"")
@@ -269,7 +269,7 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
   ctx.spec!.method = utility.prepareMethod(ctx)
 
   if !allows(option(ctx, DERIVED.allowmethod), ctx.spec!.method) {
-    let allowMethod = option(ctx, OPTION["allow.method"]).asString ?? ""
+    let allowMethod = listText(option(ctx, OPTION["allow.method"]))
     throw ctx.makeError("spec_method_allow",
       "Method \"\(ctx.spec!.method)\" not allowed by SDK option " + optionPath("allow.method")
         + " value: \"\(allowMethod)\"")
@@ -334,6 +334,11 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
   }
 
   var url = join(jtp(spec.base, spec.prefix, spec.path, spec.suffix), "/", true)
+  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  if spec.followed {
+    let path = spec.path.hasPrefix("/") ? spec.path.dropFirst() : Substring(spec.path)
+    url = spec.base + "/" + String(spec.base.isEmpty ? path.drop(while: { "/" == $0 }) : path)
+  }
   let resmatch = VMap()
 
   // Sent with the request, never recorded as the entity's match.
@@ -341,7 +346,9 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
 
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
-  let slashed = (gp(ctx.point, "orig").asString?.hasSuffix("/") ?? false) || spec.path.hasSuffix("/")
+  // A followed link keeps its own ending, whatever the route's.
+  let slashed = (!spec.followed && (gp(ctx.point, "orig").asString?.hasSuffix("/") ?? false)) ||
+    spec.path.hasSuffix("/")
   if slashed, spec.suffix.isEmpty, !url.hasSuffix("/") {
     url += "/"
   }

@@ -3,11 +3,11 @@
 // tm/ts/src/feature/secrets/SecretsFeature.ts - same contract, and (for the
 // reasons below) the go file's structure rather than the ts one's.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option the client's scheme binds keeps its meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
+// provider - one named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
@@ -74,15 +74,22 @@ public final class SecretsFeature: BaseFeature {
   private weak var rootctx: Context?
   private var fopts: VMap?
 
-  // What prepareAuth was generated from: the config declares auth only
-  // where it places a credential, and composes Basic where the primary or a
-  // scheme the caller may choose is Basic.
+  // What prepareAuth places: the config declares auth only where it places
+  // a credential, and the client's set gives each scheme's kind and placement.
   private var declared = false
-  private var basic = false
-  private var credin = "header"
-  private var credname = "Authorization"
+  private var target: VMap?
+  private var lone = true
+  private var tokenid: String?
 
-  private var secretname = "apikey"
+  // Each record the chain is asked for, by its option's id, in the set's
+  // order; the records a scheme sends with; and what the chain held for each.
+  private var names: [(id: String, name: String)] = []
+  private var sends = Set<String>()
+  private var held: [String: String] = [:]
+
+  private var secretname = ""
+  private var refreshname = ""
+  private var clientnames = (id: SecretsFeature.clientID, secret: SecretsFeature.clientSecret)
   private var cache = true
   private var sek: Sekreto?
 
@@ -123,7 +130,7 @@ public final class SecretsFeature: BaseFeature {
     let method: String
     let request: String
     let response: String
-    let scope: String
+    var scope: String
     let statuses: [Int]
     let retries: Int
     let sameOrigin: Bool
@@ -170,11 +177,15 @@ public final class SecretsFeature: BaseFeature {
     return sek
   }
 
-  // The resolved credential ("" when none) - the state the transport
-  // injects. Tests and callers read it HERE rather than from the options
-  // map, which this feature never mutates.
-  public func credential() -> String {
-    return getcred()
+  // What the chain resolved for a record, or the token the exchange holds
+  // ("" when none) - the state the transport injects. Tests and callers read
+  // it HERE rather than from the options map, which this feature never
+  // mutates.
+  public func credential(_ id: String? = nil) -> String {
+    guard let id = id, id != tokenid else {
+      return getcred()
+    }
+    return heldValue(id)
   }
 
   // Every value this feature resolves or buys is a secret the SDK handles,
@@ -193,27 +204,43 @@ public final class SecretsFeature: BaseFeature {
     fopts = options
     active = foptBool(options, "active", false)
 
+    // A bought token goes to the scheme that buys one, else to the set's
+    // first that sends a credential, with auth on or off.
+    let schemes = setSchemes(declaredSet(ctx))
+    target = schemes.first(where: { name == gp($0, "feature").asString })
+      ?? schemes.first(where: { "hmac" != gp($0, "kind").asString })
+    lone = 1 == schemes.count
     declared = nil != configOption(ctx, OPTION["auth"]).asMap
-    basic = true == configOption(ctx, OPTION["auth.basic"]).asBool
-      || (gp(ctx.config, "schemes").asList?.items ?? []).contains { "basic" == gp($0, "kind").asString }
-    let authin = configOption(ctx, OPTION["auth.in"]).asString ?? ""
-    credin = "query" == authin || "cookie" == authin ? authin : "header"
-    let authname = configOption(ctx, OPTION["auth.name"]).asString ?? ""
-    credname = "" == authname ? "Authorization" : authname
+    tokenid = slotId(target)
 
     if !active {
       return
     }
 
-    // The hmac feature signs with what this feature holds, without naming it.
-    let held: () -> String = { [weak self] in self?.credential() ?? "" }
-    ctx.shared?.entries["secrets"] = .nat(held)
-
-    secretname = foptStr(options, "name", "apikey")
+    // The provider chain is asked for each credential by its option's id, or
+    // for the one of a set of one scheme by the name the caller gives.
+    let named = foptStr(options, "name", "")
+    func nameOf(_ scheme: VMap?, _ id: String) -> String {
+      lone && "" != named && id == slotId(scheme) ? named : id
+    }
+    if let target = target, let tokenid = tokenid {
+      secretname = nameOf(target, tokenid)
+    } else {
+      secretname = named
+    }
+    // A refresh token is asked for by its record's id, else the credential's name.
+    let refreshid: String? = name == gp(target, "feature").asString
+      ? gpath(target, "slot", "refresh").asString : nil
+    if let refreshid = refreshid {
+      refreshname = lone && "" != named ? named : refreshid
+    } else {
+      refreshname = secretname
+    }
     cache = foptBool(options, "cache", true)
 
+    // A set with no scheme to place a bought token buys none.
     let xopts = foptMap(options, "exchange")
-    if foptBool(xopts, "active", false) {
+    if nil != target && foptBool(xopts, "active", false) {
       var statuses: [Int] = []
       if let list = foptList(xopts, "statuses") {
         for s in list.items {
@@ -249,41 +276,78 @@ public final class SecretsFeature: BaseFeature {
     ctx.utility!.fetcher = { ctx2, url, fetchdef in
       try self.transport(ctx2, url, fetchdef, inner)
     }
+    // The auth step and the signer read each record as this feature holds it.
+    ctx.client?.secrets = { [weak self] id in self?.credential(id) ?? "" }
 
-    // The explicit credential, when set, is the first store in the chain.
+    // The explicit credentials, where set, are the first store in the chain.
     //
-    // WHICH option that is depends on the exchange. Without one, the secret
-    // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token, or the client's own id and
-    // secret, and `apikey` means the opposite thing - an access token the
-    // caller already holds - so the explicit seats belong to the exchange's
-    // options, and apikey is left alone to serve as the starting access
-    // token (see hold).
-    var seats: [(String, String)] = [(secretname, option(ctx, OPTION["apikey"]).asString ?? "")]
-    if let x = exchange {
-      seats = x.client
-        ? [(SecretsFeature.clientID, foptStr(xopts, "clientid", "")),
-           (SecretsFeature.clientSecret, foptStr(xopts, "clientsecret", ""))]
-        : [(secretname, foptStr(xopts, "refresh", ""))]
-    }
-
+    // A scheme that buys its token is asked for that token alone, and with
+    // the exchange on, the chain holds what buys it instead: a REFRESH token,
+    // or the client's own id and secret. The credential option then means the
+    // opposite thing - an access token the caller already holds - and is left
+    // alone to serve as the starting access token (see hold).
     var chain: [Sekreto.ChainItem] = []
-    var seated: [(String, String)] = []
+    var seated: [String: String] = [:]
 
-    for (seat, explicit) in seats where "" != explicit {
+    func give(_ seat: String, _ value: Value) {
+      guard let explicit = value.asString, "" != explicit else {
+        return
+      }
       register(explicit)
+      if seat.isEmpty {
+        return
+      }
       do {
-        seated.append((try envkey(seat), explicit))
+        let key = try checkname(seat)
+        seated[key] = explicit
       } catch {
         initerr = initerr ?? error
       }
     }
+    func value(_ id: String?) -> Value {
+      guard let id = id else { return .noval }
+      return option(ctx, OPTION[id])
+    }
+
+    for scheme in schemes {
+      if nil != exchange && scheme === target {
+        continue
+      }
+      let ids: [String] = name == gp(scheme, "feature").asString
+        ? [slotId(scheme)].compactMap { $0 }
+        : (gp(scheme, "slot").asMap?.entries.values ?? []).compactMap { $0.asString }
+      for id in ids where !names.contains(where: { $0.id == id }) {
+        names.append((id: id, name: nameOf(scheme, id)))
+        give(nameOf(scheme, id), value(id))
+        if id == slotId(scheme) {
+          sends.insert(id)
+        }
+      }
+    }
+
+    // The exchange reads the records of the scheme it buys for, where the
+    // set has one, else the feature's own options.
+    let slot = name == gp(target, "feature").asString ? gp(target, "slot").asMap : nil
+    func slotOf(_ key: String) -> String? {
+      gp(slot, key).asString
+    }
+    if let x = exchange, x.client {
+      clientnames = (id: slotOf("id") ?? SecretsFeature.clientID,
+                     secret: slotOf("secret") ?? SecretsFeature.clientSecret)
+      give(clientnames.id, nil != slotOf("id") ? value(slotOf("id"))
+        : .string(foptStr(xopts, "clientid", "")))
+      give(clientnames.secret, nil != slotOf("secret") ? value(slotOf("secret"))
+        : .string(foptStr(xopts, "clientsecret", "")))
+      if let scope = slotOf("scope") {
+        exchange?.scope = value(scope).asString ?? ""
+      }
+    } else if nil != exchange {
+      give(refreshname, nil != slotOf("refresh") ? value(slotOf("refresh"))
+        : .string(foptStr(xopts, "refresh", "")))
+    }
 
     if !seated.isEmpty {
-      chain.append(.spec(ProviderSpec(
-        kind: "memory",
-        name: "options",
-        values: Ordered<String>(seated))))
+      chain.append(.provider(Given(seated)))
     }
 
     if let providers = foptList(options, "providers") {
@@ -355,11 +419,11 @@ public final class SecretsFeature: BaseFeature {
     }
   }
 
-  // One resolution, shared by every concurrent caller. A settled SUCCESS is
+  // One resolution, shared by every concurrent caller. A settled HIT is
   // kept only when caching is on (`cache: false` means every resolve asks
-  // the chain again); a FAILURE is always cleared, so a transient vault
-  // outage never poisons the client permanently - the next operation asks
-  // the chain again.
+  // the chain again); a miss and a FAILURE are always cleared, so a
+  // transient vault outage never poisons the client permanently - the next
+  // operation asks the chain again.
   func resolve() throws {
     if let e = initerr {
       throw e
@@ -382,8 +446,9 @@ public final class SecretsFeature: BaseFeature {
     cond.unlock()
 
     var err: Error? = nil
+    var hit = false
     do {
-      try resolveonce()
+      hit = try resolveonce()
     } catch {
       err = error
     }
@@ -391,7 +456,7 @@ public final class SecretsFeature: BaseFeature {
     cond.lock()
     call.err = err
     call.done = true
-    if nil != err || !cache {
+    if nil != err || !cache || !hit {
       resolving = nil
     }
     cond.broadcast()
@@ -402,46 +467,69 @@ public final class SecretsFeature: BaseFeature {
     }
   }
 
-  // prepareAuth's decision: auth the config declares, not suppressed by
-  // `auth: null`.
+  // prepareAuth's decision: auth the config declares, not switched off by the caller.
   private func authon() -> Bool {
-    return declared && !isNil(option(rootctx, OPTION["auth"]))
+    return declared && option(rootctx, OPTION["auth.active"]) != .bool(false)
   }
 
-  private func resolveonce() throws {
+  // Resolve once, reporting whether a credential came out of it: that is
+  // what tells a cacheable HIT from a miss resolve must not retain.
+  private func resolveonce() throws -> Bool {
     guard let s = sek, authon() else {
-      return
+      return false
     }
+
+    // A miss after a hit, with caching off, withdraws the credential. A
+    // credential each scheme sends decides the hit. A provider ERROR throws
+    // out of here and fails the op (via the transport gate); only a MISS
+    // (nil) falls through.
+    var hit = true
+    var found: [(id: String, value: String?)] = []
+    for (id, asked) in names {
+      let value = try s.tryget(asked)
+      register(value)
+      found.append((id: id, value: value))
+      if sends.contains(id) && nil == value {
+        hit = false
+      }
+    }
+    mu.lock()
+    for (id, value) in found {
+      held[id] = value
+    }
+    mu.unlock()
 
     if let x = exchange, x.client {
-      clientid = try secret(s, SecretsFeature.clientID)
-      clientsecret = try secret(s, SecretsFeature.clientSecret)
-      return try hold()
+      clientid = try secret(s, clientnames.id)
+      clientsecret = try secret(s, clientnames.secret)
+      try hold()
+      return hit
     }
-
-    // A provider ERROR throws out of here and fails the op (via the
-    // transport gate); only a MISS (nil) falls through.
-    let found = try s.tryget(secretname)
-    register(found)
 
     if nil == exchange {
       // An UNCACHED miss after an earlier hit is a revocation: the chain
       // now says no provider has the secret, so the resolved value must
-      // not keep going out on the wire. (An explicit apikey OPTION is
-      // never lost here - it seats FIRST in the chain as a memory
-      // provider, so the chain HITS while one is set and this branch is
-      // unreachable.)
-      setcred(found ?? "")
-      return
+      // not keep going out on the wire. (An explicit credential OPTION is
+      // never lost here - it seats FIRST in the chain as the `options`
+      // provider, so the chain HITS while one is set.)
+      setcred(heldValue(tokenid))
+      return hit
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
-    // may already hold a usable access token, and the API is what gets to
+    // every later purchase, asked for by its record's id and then by the
+    // credential's name. A miss is not fatal here - the credential the caller
+    // set may already be a usable access token, and the API is what gets to
     // say whether it does.
-    refresh = found ?? ""
+    var token = try s.tryget(refreshname)
+    if nil == token && "" != secretname && secretname != refreshname {
+      token = try s.tryget(secretname)
+    }
+    register(token)
+    refresh = token ?? ""
 
     try hold()
+    return hit
   }
 
   private func secret(_ s: Sekreto, _ name: String) throws -> String {
@@ -455,7 +543,7 @@ public final class SecretsFeature: BaseFeature {
     if "" == apikey {
       // A starting access token supplied as the OPTION: read from the
       // frozen option table (no feature ever writes it).
-      apikey = option(rootctx, OPTION["apikey"]).asString ?? ""
+      apikey = tokenid.flatMap { option(rootctx, OPTION[$0]).asString } ?? ""
       setcred(apikey)
     }
     if "" != apikey {
@@ -481,21 +569,26 @@ public final class SecretsFeature: BaseFeature {
     if let e = initerr {
       throw e
     }
+
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    let own = ownHeaders(ctx)
+    let owned = owns(own, target)
+    if lone && owned {
+      return try inner(ctx, url, fetchdef)
+    }
     try resolve()
     renew()
 
     // Inject the resolved credential into THIS request, where prepareAuth
-    // placed the options apikey; the chain-resolved value lives in feature
+    // placed the credential option; the chain-resolved value lives in feature
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
-    var sendurl = url
-    let token = getcred()
-    if "" != token {
-      sendurl = reauth(sendurl, fetchdef, token)
-    }
+    let sendurl = place(own, url, fetchdef)
 
-    if nil == exchange {
+    // A refusal of the call's own credential is not one of an expired token.
+    if nil == exchange || owned {
       return try inner(ctx, sendurl, fetchdef)
     }
 
@@ -566,7 +659,7 @@ public final class SecretsFeature: BaseFeature {
         }
       }
 
-      sendurl = reauth(sendurl, fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, target, token)
 
       attempt += 1
     }
@@ -592,53 +685,96 @@ public final class SecretsFeature: BaseFeature {
     mu.unlock()
   }
 
-  // Where prepareAuth placed the credential the API refused: a header, the
-  // query of the URL sent again, or the cookie.
-  private func reauth(_ url: String, _ fetchdef: VMap, _ token: String) -> String {
-    // Suppressed auth means NO credential, the same answer prepareAuth gives.
-    // Reached defensively - withrefresh does not retry at all when auth is
-    // nil - but this is the function that writes the credential, so it is
-    // where the rule has to hold. The option table is FROZEN after
-    // construction (this feature never writes it), so the read is safe
-    // on any thread.
-    let on = authon() && nil != option(rootctx, OPTION["auth"]).asMap
-    let given = option(rootctx, OPTION["auth.name"]).asString ?? ""
-    let name = "" == given ? credname : given
+  private func heldValue(_ id: String?) -> String {
+    guard let id = id else {
+      return ""
+    }
+    mu.lock()
+    defer { mu.unlock() }
+    return held[id] ?? ""
+  }
 
-    if "query" == credin {
-      return SecretsFeature.requery(url, name, on ? token : nil)
+  // Puts what the chain resolved, and the exchange bought, where prepareAuth
+  // placed each scheme's credential: the token held for the scheme it goes
+  // to, each other scheme's record. The hmac feature reads a signing scheme's
+  // records itself, beneath this wrapper.
+  private func place(_ own: [String], _ url: String, _ fetchdef: VMap) -> String {
+    let signing = featureOption(rootctx, "hmac", "active") == .bool(true)
+    var tokens: [(scheme: VMap, token: String)] = []
+    var lacking: [VMap] = []
+    for scheme in setSchemes(declaredSet(rootctx)) {
+      let signs = "hmac" == gp(scheme, "kind").asString
+      if (signs && signing) || owns(own, scheme) {
+        continue
+      }
+      let buys = gp(scheme, "name") == gp(target, "name")
+      let token = buys ? getcred() : signs ? "" : heldValue(slotId(scheme))
+      if token.isEmpty {
+        lacking.append(scheme)
+      } else {
+        tokens.append((scheme: scheme, token: token))
+      }
     }
 
+    if !tokens.isEmpty, authon(), let headers = gp(fetchdef, "headers").asMap {
+      dropCallerHeaders(rootctx, headers, own, lacking)
+    }
+    var sendurl = url
+    for (scheme, token) in tokens {
+      sendurl = reauth(sendurl, fetchdef, scheme, token)
+    }
+    return sendurl
+  }
+
+  // Whether a call's own headers hold the one a scheme's credential goes in.
+  private func owns(_ own: [String], _ scheme: VMap?) -> Bool {
+    guard let scheme = scheme else {
+      return false
+    }
+    return schemeHeaders(rootctx, [scheme], lone).contains { own.contains($0) }
+  }
+
+  // A scheme's credential where prepareAuth places it: a header, the query of
+  // the URL sent, or the cookie. A set of one scheme takes the client's
+  // auth.name and auth.prefix options; several, the scheme's own.
+  private func reauth(_ url: String, _ fetchdef: VMap, _ scheme: VMap?, _ token: String) -> String {
+    // Auth switched off means NO credential, the same answer prepareAuth
+    // gives. Reached defensively - withrefresh does not retry at all when
+    // auth is off - but this is the function that writes the credential, so
+    // it is where the rule has to hold. The option table is FROZEN after
+    // construction (this feature never writes it), so the read is safe
+    // on any thread.
+    let on = authon()
+    let auth = gp(scheme, "auth")
+    let given = lone ? (option(rootctx, OPTION["auth.name"]).asString ?? "") : ""
+    let declared = gp(auth, "name").asString ?? ""
+    let name = !given.isEmpty ? given : declared.isEmpty ? "Authorization" : declared
+    let prefix = (lone ? option(rootctx, OPTION["auth.prefix"]) : gp(auth, "prefix")).asString ?? ""
+    let value: String? = !on ? nil : "basic" == gp(scheme, "kind").asString ? pair(scheme, token) : token
+
+    let authin = gp(auth, "in").asString ?? ""
+    if "query" == authin {
+      return SecretsFeature.requery(url, name, value)
+    }
     guard let headers = gp(fetchdef, "headers").asMap else {
       return url
     }
-
-    if "cookie" == credin {
-      SecretsFeature.recookie(headers, name, on ? token : nil)
-      return url
+    if "cookie" == authin {
+      SecretsFeature.recookie(headers, name, value)
+    } else if let value = value {
+      // The header prepareAuth wrote, lower-cased. Empty prefix (raw apiKey
+      // credential) must not add a leading space - prepareAuth's rule,
+      // repeated here because this is the other writer.
+      dropHeaders(headers, [name])
+      headers.entries[name.lowercased()] = .string(prefix.isEmpty ? value : prefix + " " + value)
     }
-
-    guard on else {
-      headers.entries.removeValue(forKey: "authorization")
-      return url
-    }
-
-    // The header prepareAuth writes: auth.name, lower-cased.
-    let header = "" == given ? "authorization" : given.lowercased()
-
-    let value = basic && true == option(rootctx, OPTION["auth.basic"]).asBool ? pair(token) : token
-
-    let prefix = option(rootctx, OPTION["auth.prefix"]).asString ?? ""
-    // Empty prefix (raw apiKey credential) must not add a leading space -
-    // prepareAuth's rule, repeated here because this is the other writer.
-    headers.entries[header] = .string("" == prefix ? value : prefix + " " + value)
     return url
   }
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
-  private func pair(_ token: String) -> String {
-    let secret = option(rootctx, OPTION["password"]).asString ?? ""
-    let pair = Data((token + ":" + secret).utf8).base64EncodedString()
+  // Under Basic the token is the user half: prepareAuth's pair.
+  private func pair(_ scheme: VMap?, _ token: String) -> String {
+    let pass = heldOption(rootctx, slotId(scheme, "pass")).asString ?? ""
+    let pair = Data((token + ":" + pass).utf8).base64EncodedString()
     register(pair)
     return pair
   }
@@ -709,18 +845,27 @@ public final class SecretsFeature: BaseFeature {
   private func buyonce() throws -> String {
     let x = exchange!
 
+    // Each named by the option the caller sets it with.
+    let slot = name == gp(target, "feature").asString ? gp(target, "slot").asMap : nil
+    func pathOf(_ key: String, _ fallback: String) -> String {
+      if let id = gp(slot, key).asString, let entry = OPTION[id] {
+        return entry.path
+      }
+      return featurePath("secrets", fallback)
+    }
     if x.client {
-      for (held, name, option) in [(clientid, SecretsFeature.clientID, "clientid"),
-                                   (clientsecret, SecretsFeature.clientSecret, "clientsecret")]
-      where "" == held {
+      for (value, asked, at) in [(clientid, clientnames.id, pathOf("id", "exchange.clientid")),
+                                 (clientsecret, clientnames.secret, pathOf("secret", "exchange.clientsecret"))]
+      where "" == value {
         throw SekretoError(
-          "secrets: no client credentials: the provider chain has no '" + name +
-            "', and " + featurePath("secrets", "exchange") + "." + option + " is unset")
+          "secrets: no client credentials: the provider chain has no '" + asked +
+            "', and " + at + " is unset")
       }
     } else if "" == refresh {
+      let also = "" != secretname && secretname != refreshname ? "' or '" + secretname : ""
       throw SekretoError(
-        "secrets: no refresh token: the provider chain has no '" +
-          secretname + "', and " + featurePath("secrets", "exchange") + ".refresh is unset")
+        "secrets: no refresh token: the provider chain has no '" + refreshname + also +
+          "', and " + pathOf("refresh", "exchange.refresh") + " is unset")
     }
 
     guard nil != client else {
@@ -902,6 +1047,24 @@ public final class SecretsFeature: BaseFeature {
       return nil
     }
     return "\(scheme)://\(host):\(parts.port ?? (scheme == "https" ? 443 : 80))"
+  }
+
+  // The credentials given in code, each under its record's own name: a store
+  // keyed as the environment would meet two records whose names differ in `.` and `_`.
+  private final class Given: Provider {
+    private let given: [String: String]
+
+    init(_ given: [String: String]) {
+      self.given = given
+    }
+
+    func lookup(_ name: String) throws -> String? {
+      given[name]
+    }
+
+    func describe() -> String {
+      "options"
+    }
   }
 
   // An SDK Value (a plain map from the options) as the plugin host's own

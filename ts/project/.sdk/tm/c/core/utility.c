@@ -69,7 +69,7 @@ void sdk_features_replace(ProjectNameSDK* sdk, size_t i, Feature* f) {
   if (i < sdk->features_len) sdk->features[i] = f;
 }
 
-voxgig_value* sdk_options_map(ProjectNameSDK* sdk) { return voxgig_clone(sdk->_options); }
+voxgig_value* sdk_options(ProjectNameSDK* sdk) { return voxgig_clone(sdk->_options); }
 
 Utility* sdk_get_utility(ProjectNameSDK* sdk) { return utility_copy(sdk->utility); }
 

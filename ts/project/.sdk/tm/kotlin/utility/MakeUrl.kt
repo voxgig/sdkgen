@@ -20,11 +20,16 @@ fun makeUrl(ctx: Context): String {
   joinParts.add(spec.path)
   joinParts.add(spec.suffix)
   var url = Struct.join(joinParts, "/", true)
+  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  if (spec.followed) {
+    url = spec.base + "/" + (if (spec.base.isEmpty()) spec.path.trimStart('/') else spec.path.removePrefix("/"))
+  }
 
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
+  // A followed link keeps its own ending, whatever the route's.
   val point = ctx.point
-  val orig = if (point == null) null else Struct.getprop(point, "orig", null)
+  val orig = if (spec.followed || point == null) null else Struct.getprop(point, "orig", null)
   val slashed = (orig is String && orig.endsWith("/")) || spec.path.endsWith("/")
   if (slashed && spec.suffix.isEmpty() && !url.endsWith("/")) {
     url += "/"

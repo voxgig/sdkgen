@@ -17,21 +17,19 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
 
-  const active = !authFact.suppressed
-  const where = authFact.in
-  const name = authFact.name
-  const prefix = authFact.prefix
-  // A scheme the caller may choose instead of the primary needs its branch too.
-  const schemes = fact(model.main[KIT], 'schemes')
-  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
-  const signed = schemes.some((s: any) => 'hmac' === s.kind)
+  // Every scheme a set names is placed as its entry says, so each placement
+  // one of them uses needs its code. A project's auth alone is the primary's.
+  const placed = fact(model.main[KIT], 'schemes').filter((s: any) => 'hmac' !== s.kind)
+  const wheres = [...new Set([authFact.in, ...placed.map((s: any) => s.in)])] as string[]
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
       Content(HEADER)
     })
     File({ name: 'prepare_auth.cpp' }, () => {
-      Content(render({ active, where, name, prefix, basic, signed }))
+      Content(render({ suppressed: authFact.suppressed, wheres, basic }))
     })
   })
 })
@@ -63,43 +61,15 @@ SpecPtr prepareAuth(CtxPtr ctx);
 
 
 type AuthSpec = {
-  active: boolean
-  where: string
-  name: string
-  prefix: string
+  suppressed: boolean
+  wheres: string[]
   basic: boolean
-  signed: boolean
 }
 
 
 function render(spec: AuthSpec): string {
-  const bag = bagName(spec.where)
-
-  // HTTP Basic is header-only by definition: the scheme is
-  // `Authorization: Basic base64(user:pass)`. It cannot be expressed as a
-  // query parameter or a cookie, so the branch is emitted only where it can
-  // mean something.
-  const withBasic = spec.basic && 'header' === spec.where
-
-  const own = 'header' === spec.where && spec.active
-  const cookie = 'cookie' === spec.where && spec.active
-
-  const head = NOTE + `
-#include "prepare_auth.hpp"
-
-${own ? `#include <algorithm>
-` : ''}#include <string>
-${own || cookie ? `#include <vector>
-` : ''}
-${own ? `#include "clean.hpp"
-` : ''}#include "option.hpp"
-${own ? `#include "param.hpp"
-` : ''}${cookie ? `#include "prepare_headers.hpp"
-` : ''}#include "../core/sdk.hpp"
-
-namespace sdk {
-namespace util {
-`
+  const query = spec.wheres.includes('query')
+  const cookie = spec.wheres.includes('cookie')
 
   const tail = `
 }  // namespace util
@@ -110,8 +80,15 @@ namespace util {
   // about it rather than one that erases a header nobody set. The spec
   // guard stays, because makeSpec calls this unconditionally and the rest
   // of the pipeline relies on the SpecPtr coming back.
-  if (!spec.active) {
-    return head + `
+  if (spec.suppressed) {
+    return NOTE + `
+#include "prepare_auth.hpp"
+
+#include "../core/sdk.hpp"
+
+namespace sdk {
+namespace util {
+
 // This SDK is configured with authentication off, so there is no credential
 // to place.
 // The function stays in the pipeline because makeSpec calls it
@@ -125,198 +102,61 @@ SpecPtr prepareAuth(CtxPtr ctx) {
 ` + tail
   }
 
-  const helpers = markHelper(own ? credLiteral(spec.where, spec.name) : null) + (own ? ownHelper() : '') +
-    (cookie ? cookieHelper() : '')
+  return NOTE + `
+#include "prepare_auth.hpp"
 
+#include <string>
+#include <utility>
+#include <vector>
 
-  const preamble = `SpecPtr prepareAuth(CtxPtr ctx) {
-  SpecPtr spec = ctx->spec;
-  if (!spec) throw ctx->makeError("auth_no_spec", "Expected context spec property to be defined.");
+#include "clean.hpp"
+#include "option.hpp"
+#include "prepare_headers.hpp"
+#include "../core/sdk.hpp"
 
-  static const std::string CRED_NAME = ${cppstr(credLiteral(spec.where, spec.name))};
+namespace sdk {
+namespace util {
 
-  Value ${bag} = spec->${bag};
-${'header' !== spec.where ? '' : `
-  // A call passing the credential header as an argument its operation
-  // declares, or in its own headers, sends that value, under the declared
-  // or the run-time name.
-  std::string declared = as_str(option(ctx, OPTION("auth.name")));
-  std::transform(declared.begin(), declared.end(), declared.begin(),
-    [](char c) { return ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
-  if (callCredential(ctx, CRED_NAME, declared.empty() ? CRED_NAME : declared)) {
-    credentialMark(ctx, true);
-    return spec;
-  }
-`}
-  // Public APIs that need no auth omit the options.auth block entirely, and
-  // \`auth: null\` is the documented way to suppress a credential outright.
-  if (is_nullish(option(ctx, OPTION("auth")))) {
-${clear(spec.where, 'CRED_NAME', 4)}
-    credentialMark(ctx, false);
-    return spec;
-  }
-${!spec.signed ? '' : `
-  // A signing scheme places no credential: the hmac feature signs each attempt.
-  if ("hmac" == as_str(getp(option(ctx, DERIVED().scheme), "kind"))) {
-${clear(spec.where, 'CRED_NAME', 4)}
-    return spec;
-  }
-`}
-  // The client's auth.name option, when set, replaces the name the API declares.
-  std::string name = as_str(option(ctx, OPTION("auth.name")));
-  if (name.empty()) {
-    name = CRED_NAME;
-  }${'header' === spec.where ? ` else {
-    // ASCII rules, as a field name is ASCII: std::tolower follows the C locale.
-    std::transform(name.begin(), name.end(), name.begin(),
-      [](char c) { return ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
-  }` : ''}
+namespace {
 
-  // A credential left under the declared name would travel beside the renamed one.
-  if (name != CRED_NAME) {
-${clear(spec.where, 'CRED_NAME', 4)}
-  }
+// Where a scheme sends its credential, and under what name.
+struct Placement {
+  std::string where;
+  std::string declared;
+  std::string name;
+  std::string prefix;
+};
 
-  Value apikey = option(ctx, OPTION("apikey"));
-  bool skip = is_nullish(apikey) || (apikey.is_string() && apikey.as_string().empty());
-`
-
-  const basicBlock = !withBasic ? '' : `
-  // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-  // token in the header (the branch below) can never authenticate against
-  // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-  // The password may be empty (RFC 7617): Lob, for one, documents the key as
-  // the user with a blank password (\`curl -u key:\`).
-  if (is_true(option(ctx, OPTION("auth.basic")))) {
-    Value secret = option(ctx, OPTION("password"));
-    bool noSecret = is_nullish(secret) || (secret.is_string() && secret.as_string().empty());
-
-    if (skip) {
-${clear(spec.where, 'name', 6)}
-    } else {
-      std::string authPrefix = as_str(option(ctx, OPTION("auth.prefix")));
-      std::string b64 = cleanBase64(
-        (apikey.is_string() ? apikey.as_string() : "") + ":" +
-        (!noSecret && secret.is_string() ? secret.as_string() : ""));
-      // The joined, encoded pair is a wire form neither credential's own
-      // registration covers.
-      ctx->utility->cleanAdd(ctx, Value(b64));
-      if (authPrefix.empty()) {
-        map_put(headers, name, Value(b64));
-      } else {
-        map_put(headers, name, Value(authPrefix + " " + b64));
-      }
-    }
-
-    credentialMark(ctx, !skip);
-    return spec;
-  }
-`
-
-  const privates = '' === helpers ? '' :
-    '\nnamespace {\n\n' + helpers + '}  // namespace\n'
-
-  return head + privates + '\n' + preamble + basicBlock + `
-  if (skip) {
-${clear(spec.where, 'name', 4)}
-  } else {
-${place(spec.where)}
-  }
-
-  credentialMark(ctx, !skip);
-  return spec;
-}
-` + tail
+std::string text(const Value& val, const std::string& key) {
+  Value found = getp(val, key);
+  return found.is_string() ? found.as_string() : "";
 }
 
-
-// A query or cookie scheme names no header of its own, so passes no name.
-function markHelper(header: string | null): string {
-  return (null == header ? '' : `// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
-bool ownSpelled(const CtxPtr& ctx, const Value& headers) {
-  auto fold = [](std::string s) {
-    for (auto& c : s) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    return s;
-  };
-  std::string declared = fold(as_str(option(ctx, OPTION("auth.name"))));
-  if (!headers.is_map()) return false;
-  for (const auto& kv : *headers.as_map()) {
-    std::string key = fold(kv.first);
-    if (key == ${cppstr(header)} || (!declared.empty() && key == declared)) return true;
-  }
-  return false;
+std::vector<Value> listOf(const Value& val, const std::string& key) {
+  Value found = getp(val, key);
+  return found.is_list() ? *found.as_list() : std::vector<Value>{};
 }
 
-`) + `// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes. None where the secrets
-// feature places the credential, later and perhaps on another thread.
-void credentialMark(CtxPtr ctx, bool sent) {
-  if (secretsActive(ctx)) {
-    return;
-  }
-` + (null == header ? '' : `  if (!sent && ctx->spec && ownSpelled(ctx, ctx->spec->headers)) {
-    return;
-  }
-`) + `  if (sent) {
-    ctx->out.extra["credential"] = vmap({{"sent", Value(true)}});
-    return;
-  }
-  Value needs = getp(option(ctx, DERIVED().scheme), "needs");
-  if (!needs.is_list()) needs = getp(ctx->config, "needs");
-  Value listed = needs.is_list() ? Value(std::make_shared<List>(*needs.as_list())) : vlist();
-  auto unset = std::make_shared<List>();
-  for (const auto& need : *listed.as_list()) {
-    Value value = optionAt(ctx, as_str(need));
-    if (!value.is_string() || value.as_string().empty()) unset->push_back(need);
-  }
-  ctx->out.extra["credential"] = vmap({
-    {"sent", Value(false)},
-    {"off", Value(is_nullish(option(ctx, OPTION("auth"))))},
-    {"needs", listed},
-    {"unset", Value(unset)},
-  });
+// A set of one scheme takes the client's auth.name and auth.prefix options,
+// beneath which make-options sets the scheme's own.
+Placement placement(const CtxPtr& ctx, const Value& scheme, bool lone) {
+  Value auth = getp(scheme, "auth");
+  std::string where = text(auth, "in");
+  if (where.empty()) where = "header";
+  auto fold = [&where](const std::string& name) { return "header" == where ? headerLower(name) : name; };
+  std::string declared = fold(text(auth, "name"));
+  Value asked = lone ? option(ctx, OPTION("auth.name")) : Value::undef();
+  Value prefix = lone ? option(ctx, OPTION("auth.prefix")) : getp(auth, "prefix");
+  return {where, declared,
+          asked.is_string() && !asked.as_string().empty() ? fold(asked.as_string()) : declared,
+          prefix.is_string() ? prefix.as_string() : ""};
 }
-
-`
-}
-
-
-function ownHelper(): string {
-  return `// Whether the call passes a value under either lower-cased name, for a header
-// argument its point declares or in its own headers, registering each such
-// value: a redirect to another origin drops what the registry knows.
-bool callCredential(CtxPtr ctx, const std::string& a, const std::string& b) {
-  auto fold = [](std::string s) {
-    for (auto& c : s) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    return s;
-  };
-  std::vector<Value> own;
-  for (const auto& arg : callArgs(ctx, "header")) {
-    std::string wire = fold(arg.wire);
-    if (!is_nullish(arg.val) && (wire == a || wire == b)) own.push_back(arg.val);
-  }
-  Value call = ctx->ctrl ? ctx->ctrl->headers : Value::undef();
-  if (call.is_map()) {
-    for (const auto& kv : *call.as_map()) {
-      std::string key = fold(kv.first);
-      if (!is_nullish(kv.second) && (key == a || key == b)) own.push_back(kv.second);
-    }
-  }
-  for (const auto& val : own) cleanAdd(ctx, Value(Struct::stringify(val)));
-  return !own.empty();
-}
-
-`
-}
-
-
-function cookieHelper(): string {
-  return `// The cookie header without the named pair, then with it again when a value
+${cookie ? `
+// The cookie header without the named pair, then with it again when a value
 // is given; every other cookie is left in place.
 void cookieSet(const Value& headers, const std::string& name, const Value& value) {
   std::vector<std::string> kept = cookieKeep(as_str(getp(headers, "cookie")), {name});
-  if (!is_nullish(value)) kept.push_back(name + "=" + as_str(value));
+  if (!value.is_undef()) kept.push_back(name + "=" + as_str(value));
   if (kept.empty()) {
     map_remove(headers, "cookie");
     return;
@@ -325,55 +165,193 @@ void cookieSet(const Value& headers, const std::string& name, const Value& value
   for (const auto& piece : kept) joined += (joined.empty() ? "" : "; ") + piece;
   map_put(headers, "cookie", Value(joined));
 }
-
-`
-}
-
-
-function credLiteral(where: string, name: string): string {
-  return 'header' === where ? String(name).toLowerCase() : String(name)
-}
-
-
-function bagName(where: string): string {
-  return 'query' === where ? 'query' : 'headers'
-}
-
-
-function clear(where: string, name: string, indent: number): string {
-  const pad = ' '.repeat(indent)
-
-  if ('cookie' === where) {
-    return `${pad}cookieSet(headers, ${name}, Value::undef());`
-  }
-
-  return `${pad}map_remove(${bagName(where)}, ${name});`
-}
-
-
-function place(where: string): string {
-  if ('query' === where) {
-    return `    map_put(query, name, Value(apikey.is_string() ? apikey.as_string() : ""));`
-  }
-
-  if ('cookie' === where) {
-    return `    cookieSet(headers, name, Value(apikey.is_string() ? apikey.as_string() : ""));`
-  }
-
-  return `    std::string authPrefix = as_str(option(ctx, OPTION("auth.prefix")));
-    std::string apikeyVal = apikey.is_string() ? apikey.as_string() : "";
-    // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
-    // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-    if (authPrefix.empty()) {
-      map_put(headers, name, Value(apikeyVal));
+` : ''}
+// Sets the credential under a name, or with none removes it.
+void place(const SpecPtr& spec, const std::string& where, const std::string& name, const Value& value) {
+${query ? `  if ("query" == where) {
+    if (value.is_undef()) {
+      map_remove(spec->query, name);
     } else {
-      map_put(headers, name, Value(authPrefix + " " + apikeyVal));
-    }`
+      map_put(spec->query, name, value);
+    }
+    return;
+  }
+` : ''}${cookie ? `  // A cookie has no header of its own: its pair sits in the cookie header.
+  if ("cookie" == where) {
+    cookieSet(spec->headers, name, value);
+    return;
+  }
+` : ''}${query || cookie ? '' : `  (void)where;
+`}  dropHeaders(spec->headers, {name});
+  if (!value.is_undef()) map_put(spec->headers, name, value);
 }
 
+// A record's option. Where ts reads the secrets feature's value first, here
+// the feature asks its chain at the transport, after this step, and places
+// what that resolves there: a value it held from an earlier call would
+// outlive the chain withdrawing it.
+Value given(const CtxPtr& ctx, const std::string& id) { return option(ctx, OPTION(id)); }
 
-function cppstr(s: string): string {
-  return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+// What a scheme sends.
+std::string credential(const CtxPtr& ctx, const Value& scheme) {${spec.basic ? `
+  // HTTP Basic joins the user and the password, base64-encoded. The password
+  // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+  // a blank password (\`curl -u key:\`).
+  if ("basic" == text(scheme, "kind")) {
+    Value slot = getp(scheme, "slot");
+    Value user = given(ctx, text(slot, "user"));
+    if (!user.is_string() || user.as_string().empty()) return "";
+    Value pass = given(ctx, text(slot, "pass"));
+    std::string b64 = cleanBase64(user.as_string() + ":" + (pass.is_string() ? pass.as_string() : ""));
+    // The joined, encoded pair is a wire form neither credential's own
+    // registration covers.
+    ctx->utility->cleanAdd(ctx, Value(b64));
+    return b64;
+  }
+` : ''}
+  Value cred = given(ctx, slotId(scheme));
+  return cred.is_string() ? cred.as_string() : "";
+}
+
+// Whether one of these header names is one the scheme sends its credential in.
+bool carries(const CtxPtr& ctx, const Value& scheme, bool lone, const std::vector<std::string>& names) {
+  for (const auto& name : schemeHeaders(ctx, {scheme}, lone)) {
+    if (holds(names, name)) return true;
+  }
+  return false;
+}
+
+// Whether the set's credential went onto this request, kept on the call's
+// context for the error a 401 or 403 becomes, with the feature it needed and
+// lacked. A scheme this step did not place counts as sent where the caller's
+// own header carries it, and with every one so carried there is no mark. None
+// where the secrets or station feature places the credential, later and
+// perhaps on another thread.
+void credentialMark(const CtxPtr& ctx, const Value& set, const std::vector<Value>& lacking,
+                    const std::vector<std::string>& carried, const std::string& feature) {
+  if (secretsActive(ctx)) {
+    return;
+  }
+  bool lone = 1 == listOf(set, "scheme").size();
+  std::vector<Value> missing;
+  for (const Value& scheme : lacking) {
+    if (!carries(ctx, scheme, lone, carried)) missing.push_back(scheme);
+  }
+  if (missing.empty()) {
+    if (lacking.empty()) ctx->out.extra["credential"] = vmap({{"sent", Value(true)}});
+    return;
+  }
+  std::vector<std::string> needs;
+  for (const Value& id : listOf(set, "option")) {
+    if (id.is_string()) needs.push_back(optionPath(id.as_string()));
+  }
+  std::vector<std::string> theirs;
+  for (const Value& scheme : missing) {
+    Value slot = getp(scheme, "slot");
+    if (!slot.is_map()) continue;
+    for (const auto& kv : *slot.as_map()) {
+      if (kv.second.is_string()) theirs.push_back(optionPath(kv.second.as_string()));
+    }
+  }
+  Value listed = vlist();
+  Value unset = vlist();
+  for (const auto& need : needs) {
+    listed.as_list()->push_back(Value(need));
+    Value value = optionAt(ctx, need);
+    if (holds(theirs, need) && (!value.is_string() || value.as_string().empty())) {
+      unset.as_list()->push_back(Value(need));
+    }
+  }
+  Value active = option(ctx, OPTION("auth.active"));
+  Value mark = vmap({
+    {"sent", Value(false)},
+    {"off", Value(active.is_bool() && !active.as_bool())},
+    {"needs", listed},
+    {"unset", unset},
+  });
+  if (!feature.empty()) map_put(mark, "feature", Value(feature));
+  ctx->out.extra["credential"] = mark;
+}
+
+}  // namespace
+
+SpecPtr prepareAuth(CtxPtr ctx) {
+  SpecPtr spec = ctx->spec;
+  if (!spec) throw ctx->makeError("auth_no_spec", "Expected context spec property to be defined.");
+
+  Value set = declaredSet(ctx);
+  std::vector<Value> schemes = listOf(set, "scheme");
+  bool lone = 1 == schemes.size();
+  Value active = option(ctx, OPTION("auth.active"));
+  bool off = active.is_bool() && !active.as_bool();
+  std::vector<std::string> own = ownHeaders(ctx);
+  registerHeaders(ctx);
+${query || cookie ? `
+  // Every query parameter and cookie the API's first set and this set send
+  // under is this step's, and what it does not send there goes: a credential
+  // left under one would travel beside the set's.
+  std::vector<Value> sets = listOf(ctx->config, "sets");
+  std::vector<Value> first = sets.empty() ? std::vector<Value>{} : listOf(sets[0], "scheme");
+  for (const auto& each : {std::make_pair(first, false), std::make_pair(schemes, lone)}) {
+    for (const Value& scheme : each.first) {
+      Placement at = placement(ctx, scheme, each.second);
+      if ("header" == at.where) continue;
+      place(spec, at.where, at.declared, Value::undef());
+      place(spec, at.where, at.name, Value::undef());
+    }
+  }
+` : ''}
+  // A client with auth switched off sends no credential, and is marked
+  // before its set is read.
+  bool marked = off;
+  bool signing = false;
+  std::vector<std::pair<Placement, std::string>> sends;
+  std::vector<Value> lacking;
+  std::string feature;
+  for (const Value& scheme : schemes) {
+    // A call's own header under the scheme's name is its credential.
+    bool owned = carries(ctx, scheme, lone, own);
+    if (off) {
+      if (!owned) lacking.push_back(scheme);
+      continue;
+    }
+
+    // The hmac feature writes the signature on each attempt, after this step.
+    bool signs = "hmac" == text(scheme, "kind");
+    if (signs && is_true(featureOption(ctx, "hmac", "active"))) {
+      signing = true;
+      continue;
+    }
+
+    marked = true;
+    if (owned) continue;
+    std::string cred = signs ? "" : credential(ctx, scheme);
+    if (cred.empty()) {
+      lacking.push_back(scheme);
+      // A token is bought by the secrets feature where the caller holds none.
+      if (feature.empty()) feature = signs ? "hmac" : "secrets" == text(scheme, "feature") ? "secrets" : "";
+      continue;
+    }
+    // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+    // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+    Placement at = placement(ctx, scheme, lone);
+    sends.push_back({at, "header" == at.where && !at.prefix.empty() ? at.prefix + " " + cred : cred});
+  }
+
+  if (signing || !sends.empty()) dropCallerHeaders(ctx, spec->headers, own, lacking);
+  // What the caller's own headers carry, read before the credentials go in.
+  std::vector<std::string> carried;
+  if (spec->headers.is_map()) {
+    for (const auto& kv : *spec->headers.as_map()) carried.push_back(headerLower(kv.first));
+  }
+  for (const auto& send : sends) place(spec, send.first.where, send.first.name, Value(send.second));
+
+  if (marked) {
+    credentialMark(ctx, set, lacking, carried, feature);
+  }
+  return spec;
+}
+` + tail
 }
 
 

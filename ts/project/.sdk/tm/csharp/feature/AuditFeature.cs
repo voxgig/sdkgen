@@ -18,9 +18,10 @@ public class AuditFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
-    private int _seq;
 
     // Activity tracking (mirrors the ts client._audit record).
+    private readonly object _lock = new();
+    private int _seq;
     public List<Dictionary<string, object?>> Records = new();
 
     private const string SeenKey = "audit_seen";
@@ -72,8 +73,6 @@ public class AuditFeature : BaseFeature
         }
         ctx.Out[SeenKey] = true;
 
-        _seq++;
-
         var actor = "anonymous";
         var optActor = FoptStr(_options, "actor", "");
         if (optActor != "")
@@ -90,7 +89,7 @@ public class AuditFeature : BaseFeature
 
         var record = new Dictionary<string, object?>
         {
-            ["seq"] = _seq,
+            ["seq"] = 0,
             ["ts"] = FoptNow(_options)(),
             ["actor"] = actor,
             ["entity"] = entity,
@@ -119,13 +118,20 @@ public class AuditFeature : BaseFeature
                 record["streamed"] = true;
             }
         }
-        record = Fclean(ctx, record);
 
-        Records.Add(record);
+        // The sequence number is taken with the append, so the records stay in
+        // its order when requests run at once.
         var max = FoptInt(_options, "max", 1000);
-        while (Records.Count > max)
+        lock (_lock)
         {
-            Records.RemoveAt(0);
+            _seq++;
+            record["seq"] = _seq;
+            record = Fclean(ctx, record);
+            Records.Add(record);
+            while (Records.Count > max)
+            {
+                Records.RemoveAt(0);
+            }
         }
 
         if (Opt(_options, "sink") is Action<Dictionary<string, object?>> sink)

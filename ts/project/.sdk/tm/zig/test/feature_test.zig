@@ -1755,10 +1755,7 @@ test "feature proxy: bypasses noproxy hosts" {
 
 test "feature proxy: fromenv respects explicit url" {
     if (!fh.fh_present(&.{"proxy"})) return;
-    // fromEnv only consults the environment when no explicit url is given, so
-    // an explicit url must win — a deterministic stand-in for the donor's
-    // HTTPS_PROXY env test (zig's captured environ cannot be mutated at
-    // runtime the way rust's std::env::set_var can).
+    // fromEnv only consults the environment when no explicit url is given.
     const rec = fh.Recorder.new(null);
     const f = sdk.ProxyFeature.make();
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
@@ -1767,6 +1764,41 @@ test "feature proxy: fromenv respects explicit url" {
     }) }});
     _ = hh.op(.{ .op = "load" });
     try testing.expect(h.veq(h.getp(fh.rec_fetchdef(rec, 0), "proxy"), h.vstr("http://proxy:8080")));
+}
+
+test "feature proxy: fromenv fills an empty option" {
+    if (!fh.fh_present(&.{"proxy"})) return;
+    const threaded = std.Io.Threaded.global_single_threaded;
+    const saved = threaded.environ.process_environ;
+    if (@TypeOf(saved.block) != std.process.Environ.PosixBlock) return error.SkipZigTest;
+    const vars = [_:null]?[*:0]const u8{ "HTTPS_PROXY=http://env-proxy:8080", "NO_PROXY=api.test" };
+    threaded.environ.process_environ = .{ .block = .{ .slice = &vars } };
+    defer threaded.environ.process_environ = saved;
+
+    for ([_]Value{ h.ja(&.{}), h.ja(&.{h.vstr("other.test")}) }, 0..) |no_proxy, listed| {
+        const rec = fh.Recorder.new(null);
+        const f = sdk.ProxyFeature.make();
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
+            .{ "fromEnv", h.vbool(true) },
+            .{ "url", h.vstr("") },
+            .{ "noProxy", no_proxy },
+        }) }});
+        _ = hh.op(.{ .op = "load" });
+        const proxy = h.getp(fh.rec_fetchdef(rec, 0), "proxy");
+        try testing.expect(if (listed == 0) h.is_noval(proxy) else h.veq(proxy, h.vstr("http://env-proxy:8080")));
+    }
+}
+
+test "feature proxy: an empty url is no url" {
+    if (!fh.fh_present(&.{"proxy"})) return;
+    const rec = fh.Recorder.new(null);
+    const f = sdk.ProxyFeature.make();
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
+        .{ "url", h.vstr("") },
+        .{ "noProxy", h.ja(&.{}) },
+    }) }});
+    _ = hh.op(.{ .op = "load" });
+    try testing.expect(h.is_noval(h.getp(fh.rec_fetchdef(rec, 0), "proxy")));
 }
 
 test "feature proxy: no url is noop" {
@@ -2155,6 +2187,23 @@ test "feature retry: a stream is sent again only from its reopen" {
         try testing.expect(res.ok);
         try testing.expectEqual(@as(usize, 3), server.bodies.items.len);
     }
+}
+
+test "feature retry: an empty idempotency header option reads as the default" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    const opts = h.omap();
+    sdk.option.place(opts, sdk.option.feature_path("idempotency", "header"), h.vstr(""));
+    const server = Reading.make(&.{ 503, 200 });
+    const opens = h.A().create(Opens) catch unreachable;
+    opens.* = .{};
+    const harness = fh.fh_make_with(server.fetcher(), &.{.{ .feat = sdk.RetryFeature.make(), .options = h.jo(&.{
+        .{ "retries", h.vnum(3) },
+        .{ "minDelay", h.vnum(0) },
+        .{ "jitter", h.vbool(false) },
+    }) }}, opts);
+    const res = harness.op(.{ .op = "create", .method = "POST", .body = chunkBody(&.{"x"}), .reopen = h.callable(@ptrCast(opens), Opens.call), .headers = h.jo(&.{.{ "Idempotency-Key", h.vstr("k1") }}) });
+    try testing.expect(res.ok);
+    try testing.expectEqual(@as(usize, 2), server.bodies.items.len);
 }
 
 // D6: a body that fails inside is not requested again: its read comes

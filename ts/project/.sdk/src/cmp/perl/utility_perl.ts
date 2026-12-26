@@ -7,12 +7,15 @@ import {
 } from '@voxgig/struct'
 
 import {
-  targetFeatures, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption,
+  targetFeatures, canonScalarKey, requiredItems, envName, exampleValue, fact, credentialIds,
+  mockExample, optionPairs, serverVariableOption,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_perl'
 
 
 function projectPath(suffix?: string): string {
@@ -103,13 +106,32 @@ function perlObject(pairs: OptionPairs, indent?: string, step: string = '    '):
 // The constructor refuses a templated URL it has no value for.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `$ENV{'${envName(model)}_APIKEY'}`] as [string, any]] : []),
-    ...(showSecret ? [['password', `$ENV{'${envName(model)}_SECRET'}`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `$ENV{'${envName(model)}_APIKEY'}`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `$ENV{'${envName(model)}_SECRET'}`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, perlStringLiteral('<' + v.name + '>')])] as [string, any]]),
   ])
   return `${model.const.Name}SDK->new` + (0 === pairs.length ? '' : `(${perlObject(pairs, '')})`)
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) =>
+    exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'undef' :
+    perlObject([['entity', perlObject([[ent.name, [[key, record]]]])]], '')
+  return {
+    client: `${model.const.Name}SDK->test(${seed}, undef)`,
+    arg: null == call ? '' : 0 === call.length ? '{}' : perlObject(call),
+    seeded: null != record,
+  }
 }
 
 
@@ -118,6 +140,7 @@ export {
   perlObject,
   perlStringLiteral,
   quickClient,
+  testExample,
   clean,
   projectPath,
   minPerl,

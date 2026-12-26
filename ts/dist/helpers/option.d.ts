@@ -19,6 +19,24 @@ type OptionRecord = {
     feature?: string;
     key?: string;
     keys?: string[];
+    unused?: string;
+    retyped?: Retyped;
+    serves?: {
+        feature: string;
+        key: string;
+    };
+};
+type Retyped = {
+    at?: string;
+    from: string;
+    was: string;
+    form: string;
+};
+type Earlier = {
+    at: string;
+    from: string;
+    code: 'option_moved' | 'option_retyped';
+    text: string;
 };
 type OptionEntry = {
     id: string;
@@ -30,6 +48,8 @@ type OptionEntry = {
     required: boolean;
     secret: boolean;
     retired?: string;
+    unused?: string;
+    earlier?: Earlier;
     default?: any;
     feature?: string;
     key?: string;
@@ -37,11 +57,6 @@ type OptionEntry = {
 type AdoptedOption = {
     from: string;
     write: string;
-};
-type DeferredOption = {
-    from: string;
-    path: string;
-    rule: string;
 };
 declare const OPTION_GROUPS: string[];
 declare function isOptionKey(key: string): boolean;
@@ -54,19 +69,15 @@ declare function featureRecords(feat: any): OptionRecord[];
 declare function activeFeatures(kit: any): Record<string, any>;
 declare function resolveOptions(model: any): {
     records: OptionRecord[];
-    adopted: AdoptedOption[];
-    deferred: DeferredOption[];
 };
 declare function optionRecords(model: any): OptionRecord[];
+declare function featureOptions(feat: any, records: OptionRecord[], target?: string): [string, OptionRecord][];
 declare function featureSpec(feat: any, records: OptionRecord[], target?: string): Record<string, any>;
 declare function assembleOptionSpec(records: OptionRecord[], features: Record<string, any>, target?: string, root?: Record<string, any>): Record<string, any>;
 declare function tableEntries(records: OptionRecord[], features: string[], target: string, off?: Map<string, any>, bound?: Set<string>): OptionEntry[];
 declare function schemeBound(kit: any): Set<string>;
-declare function renamedRecords(records: OptionRecord[]): {
-    rec: OptionRecord;
-    from: string;
-}[];
+declare function schemeSlots(kit: any): Set<string>;
+declare function shippedPath(id: string): string;
 declare function placeDefaults(records: OptionRecord[], options: any, feature: Record<string, any>, target: string): Map<string, any>;
-declare function warnAdoptedOptions(model: any, log: any): AdoptedOption[];
-export type { AdoptedOption, DeferredOption, OptionEntry, OptionRecord, };
-export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, featureRecords, featureSpec, isOptionKey, legacyRoot, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, renamedRecords, resolveOptions, schemeBound, tableEntries, warnAdoptedOptions, };
+export type { AdoptedOption, OptionEntry, OptionRecord, };
+export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, featureOptions, featureRecords, featureSpec, isOptionKey, legacyRoot, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, resolveOptions, schemeBound, schemeSlots, shippedPath, tableEntries, };

@@ -284,7 +284,7 @@
             ((:cancel env) response)
             ((:keep out) @st)
             (raise ctx "binary_digest_required" (str "The server offered no digest of the whole file with the rest of it, "
-                                                     "and this SDK requires one (option requireDigest).")))
+                                                     "and this SDK requires one (option " (core/feature-path "binary" "requireDigest") ").")))
           (part-of response)
           (.put transfer "restarted" false))
 

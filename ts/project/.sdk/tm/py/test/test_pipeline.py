@@ -13,11 +13,13 @@
 #   result_body utility (it has no parse guard), so that ts case is
 #   omitted.
 
+import base64
 import re
 
 import pytest
 
 from projectname_sdk import ProjectNameSDK
+from projectname_sdk.config import shared_config
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.operation import ProjectNameOperation
 from projectname_sdk.core.result import ProjectNameResult
@@ -26,7 +28,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import DERIVED, option
 
-from test.runner import at_home, at_path
+from test.runner import at_home, at_path, credential
 
 
 def _client():
@@ -79,7 +81,7 @@ class TestMakePointAndMakeSpec:
 
     def test_make_point_rejects_a_disallowed_operation(self):
         client = _client()
-        ctx = _own(_ctx(client, opname="nope"), {"allow": {"op": "load"}})
+        ctx = _own(_ctx(client, opname="nope"), {"allow": {"op": ["load"]}})
         _, err = client._utility.make_point(ctx)
         assert err is not None
         assert err.code == "point_op_allow"
@@ -136,7 +138,7 @@ class TestMakePointAndMakeSpec:
             ctx.op = ProjectNameOperation({"name": "load", "entity": "episode",
                                            "input": "match",
                                            "points": [plain, audio]})
-            _own(ctx, {"allow": {"op": allow}})
+            _own(ctx, {"allow": {"op": [allow]}})
             ctx.reqmatch = reqmatch
             ctx.match = {}
             out, err = client._utility.make_point(ctx)
@@ -571,6 +573,22 @@ class TestMakeFetchDef:
         assert ctx.result is not None  # result was lazily created
 
 
+class TestMakeUrl:
+
+    # With no origin in the base, a path that starts with // names a host.
+    def test_a_followed_link_is_sent_as_written_and_names_no_host(self):
+        client = _client()
+        for base, path, url in [
+            ("http://h", "/v1//a", "http://h/v1//a"),
+            ("http://h", "//other.test/a", "http://h//other.test/a"),
+            ("", "//other.test/a", "/other.test/a"),
+        ]:
+            ctx = _ctx(client)
+            ctx.result = ProjectNameResult({})
+            ctx.spec = ProjectNameSpec({"base": base, "path": path, "followed": True})
+            assert client._utility.make_url(ctx) == (url, None)
+
+
 class TestMakeErrorAndDone:
 
     def test_done_returns_resdata_on_success(self):
@@ -689,21 +707,41 @@ class TestFeatureOrdering:
         assert order == ["second", "first", "server"]
 
 
+# A first set of several schemes places each where the API declares it, and
+# takes no auth.prefix.
+SEVERAL = 1 < len(((shared_config().get("sets") or [{}])[0] or {}).get("scheme") or [None])
+
+
+@pytest.mark.skipif(SEVERAL, reason="the first set of this SDK sends several schemes, "
+                    "each placed where the API declares it")
 class TestPrepareAuth:
 
     # A cookie credential as prepare_auth writes it: `<scheme>=K` for the
     # probe key, with no scheme prefix and nothing else in the bag.
     COOKIE_PAIR = re.compile(r"^[^=;]+=K$")
 
+    # The first scheme decides what goes out: a key or a token as it is, HTTP
+    # Basic the user and password joined and base64-encoded (RFC 7617).
+    BASIC = "basic" == ((shared_config().get("schemes") or [{}])[0] or {}).get("kind")
+
+    # A key, a token or a Basic pair: a static scheme that does not sign, so
+    # prepare_auth places it.
+    STATIC = ((shared_config().get("schemes") or [{}])[0] or {}).get("kind") in (
+        "apikey", "bearer", "basic")
+
+    @staticmethod
+    def _b64(text):
+        return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+    def _sent(self, key, password=None):
+        return self._b64(key + ":" + (password or "")) if self.BASIC else key
+
     class _AuthClient:
         def __init__(self, options):
-            self._options = options
+            self.options = options
 
-        def options_map(self):
-            return self._options
-
-    # Fake client so the exact options.auth / apikey shape is controlled. A
-    # context with no table and no options of its own reads its client's.
+    # Fake client so the exact options shape is controlled. A context with no
+    # table and no options of its own reads its client's.
     def _auth_ctx(self, client, options, spec):
         utility = client._utility
         ctx = utility.make_context({"opname": "load"}, client.get_root_ctx())
@@ -722,14 +760,6 @@ class TestPrepareAuth:
         # A cookie credential rides the header bag, because a cookie IS a
         # header.
         return spec.query if "query" == where else spec.headers
-
-    @staticmethod
-    def _auth(prefix):
-        # `basic: false` is explicit: an HTTP Basic API's generated config
-        # carries `auth.basic: true`, and a client that merges it in takes a
-        # branch that needs a secret as well. With none supplied that branch
-        # deliberately writes nothing, which the probe reads as a public API.
-        return {"prefix": prefix, "basic": False}
 
     # Run prepare_auth with both containers present and see which one the
     # generated utility writes to, and under what name. None means this SDK
@@ -753,16 +783,12 @@ class TestPrepareAuth:
         return None
 
     def _credential(self, client):
-        return self._probe(
-            client, {"apikey": "K", "auth": self._auth("Bearer")})
+        return self._probe(client, {**credential("K"), "auth": {"prefix": "Bearer"}})
 
-    # Every credential this SDK could possibly place: both credentials and
-    # Basic switched on, so whichever branch the API has, something lands
-    # unless the API is public.
+    # Every credential this SDK could place: each slot its scheme binds set,
+    # so something lands unless the API is public.
     def _any_credential(self, client):
-        return self._probe(client, {
-            "apikey": "K", "secret": "S",
-            "auth": {"prefix": "Bearer", "basic": True}})
+        return self._probe(client, {**credential("K", "S"), "auth": {"prefix": "Bearer"}})
 
     def _placed(self, client, options, seed=None):
         cred = self._credential(client)
@@ -779,8 +805,7 @@ class TestPrepareAuth:
 
     def test_guards_a_missing_spec(self):
         client = _client()
-        ctx = self._auth_ctx(client,
-                             {"auth": self._auth(""), "apikey": "K"}, None)
+        ctx = self._auth_ctx(client, {"auth": {"prefix": ""}, **credential("K")}, None)
         _, err = client._utility.prepare_auth(ctx)
         assert err.code == "auth_no_spec"
 
@@ -788,16 +813,18 @@ class TestPrepareAuth:
     # probe misses: every one of them takes the public-API path instead.
     def test_the_probe_finds_the_credential_this_sdk_places(self):
         client = _client()
-        assert (self._credential(client) is None) == (
-            self._any_credential(client) is None)
+        cred = self._credential(client)
+        assert (cred is None) == (self._any_credential(client) is None)
+        assert cred is not None or not self.STATIC, \
+            "the probe found nothing where the primary scheme places a credential"
 
-    def test_the_apikey_is_placed_where_this_api_puts_it(self):
+    def test_the_credential_is_placed_where_this_api_puts_it(self):
         client = _client()
         cred = self._credential(client)
         if cred is None:
             # A public API places nothing, and that is the whole assertion.
             assert self._placed(
-                client, {"apikey": "K", "auth": self._auth("Bearer")}) is None
+                client, {**credential("K"), "auth": {"prefix": "Bearer"}}) is None
             return
         assert cred["where"] in ("headers", "query")
         if "" != cred["pair"]:
@@ -807,29 +834,50 @@ class TestPrepareAuth:
             return
         # A header credential is prefix-joined; a query credential is the raw
         # key, because a query parameter has nowhere to put a scheme name.
-        assert cred["value"] == ("K" if "query" == cred["where"] else "Bearer K")
+        assert cred["value"] == ("Bearer " + self._sent("K") if "headers" == cred["where"] else "K")
 
-    def test_a_raw_apikey_goes_in_as_is(self):
+    def test_a_raw_credential_goes_in_as_is(self):
         client = _client()
         cred = self._credential(client)
-        expected = None if cred is None else cred["pair"] + "K"
-        assert self._placed(
-            client, {"apikey": "K", "auth": self._auth("")}) == expected
+        expected = None if cred is None else cred["pair"] + self._sent("K")
+        assert self._placed(client, {**credential("K"), "auth": {"prefix": ""}}) == expected
 
-    def test_an_empty_apikey_drops_the_credential(self):
-        client = _client()
-        assert self._placed(
-            client, {"apikey": "", "auth": self._auth("Bearer")},
-            "stale") is None
+    # Where no credential is placed, a header under the scheme's name is the
+    # caller's and goes out; a query or cookie credential is dropped.
+    def _left(self, client):
+        cred = self._credential(client)
+        return "stale" if cred is not None and "headers" == cred["where"] and "" == cred["pair"] else None
 
-    def test_a_public_api_with_no_auth_block_drops_the_credential(self):
+    def test_an_empty_credential_places_none(self):
         client = _client()
-        assert self._placed(client, {"apikey": "K"}, "stale") is None
+        assert self._left(client) == self._placed(
+            client, {**credential(""), "auth": {"prefix": "Bearer"}}, "stale")
 
-    def test_a_missing_apikey_option_drops_the_credential(self):
+    def test_auth_switched_off_places_no_credential(self):
         client = _client()
-        assert self._placed(
-            client, {"auth": self._auth("Bearer")}, "stale") is None
+        assert self._left(client) == self._placed(
+            client, {**credential("K"), "auth": {"active": False}}, "stale")
+
+    def test_a_missing_credential_option_places_no_credential(self):
+        client = _client()
+        assert self._left(client) == self._placed(client, {"auth": {"prefix": "Bearer"}}, "stale")
+
+    # HTTP Basic joins the user with a password, which may be empty (RFC
+    # 7617): Lob documents its key as the user with a blank password.
+    def test_http_basic_sends_the_user_with_a_blank_password(self):
+        if not self.BASIC:
+            return
+        client = _client()
+        cred = self._credential(client)
+        assert cred is not None and "headers" == cred["where"] and "" == cred["pair"], \
+            "the probe did not find the Basic credential in the headers: " + repr(cred)
+        basic = {"prefix": "Basic"}
+        assert self._placed(client, {**credential("K", "S"), "auth": basic}) == \
+            "Basic " + self._b64("K:S")
+        assert self._placed(client, {**credential("K"), "auth": basic}) == "Basic " + self._b64("K:")
+        assert self._placed(client, {**credential("K", ""), "auth": basic}) == \
+            "Basic " + self._b64("K:")
+        assert self._placed(client, {**credential("", "S"), "auth": basic}, "stale") == "stale"
 
 
 class TestResultHelpers:

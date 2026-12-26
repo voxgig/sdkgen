@@ -4,16 +4,16 @@ require_relative '../schema'
 require_relative 'clean'
 require_relative 'option'
 module ProjectNameUtilities
-  CLEAN_SETTINGS = %w[active keys values mask hint min].freeze
-
   # The auth options a scheme sets, by the key after `auth.` in each option's id.
-  SCHEME_AUTH = %w[prefix basic in name].freeze
+  SCHEME_AUTH = %w[prefix name].freeze
 
   # A credential is one by its record, wherever the model moves it.
   SECRET_OPTIONS = OPTION_ENTRIES.select { |entry| entry["active"] == true && entry["secret"] == true }.freeze
 
-  # The model's options for a feature sit beneath the caller's, key by key: a
-  # key the caller sets replaces the default whole, so a list is never merged.
+  # The options whose type the spec cannot default: lists and integers.
+  TYPED_OPTIONS = OPTION_ENTRIES.select { |entry| entry["active"] == true && entry.key?("default") }.freeze
+
+  # The model's options for a feature sit beneath the caller's.
   # @param cfgfeature [Hash, nil]
   # @param feature [Hash, nil]
   # @return [Hash, nil]
@@ -26,23 +26,29 @@ module ProjectNameUtilities
       next unless dflt.is_a?(Hash)
       next if given.nil? && dflt["active"] != true
       next unless given.nil? || given.is_a?(Hash)
-      out[name] = ProjectNameStruct.clone(dflt).merge(given || {})
+      out[name] = out.key?(name) ? overlay(ProjectNameStruct.clone(dflt), given) : ProjectNameStruct.clone(dflt)
     end
     out
   end
 
-  # The caller's scheme, else the named server's, else the default server's
-  # where the caller gave no base, else the primary.
-  # @param ctx [ProjectNameContext]
-  # @param cleanctx [ProjectNameContext, #cleancfg]
-  # @param config [Hash]
-  # @param given [Hash]
-  # @param sdkname [String]
-  # @return [Hash, nil]
-  def self.auth_scheme(ctx, cleanctx, config, given, sdkname)
-    schemes = config["schemes"].is_a?(Array) ? config["schemes"].select { |s| s.is_a?(Hash) } : []
-    authpath = OPTION["auth"]["path"]
-    return nil if (present?(given, authpath) && walk(given, authpath).nil?) || schemes.empty?
+  # The over values on base, which it changes: maps merge at every depth, and
+  # anything else, a list among them, replaces what is beneath it.
+  # @param base [Object]
+  # @param over [Object]
+  # @return [Object]
+  def self.overlay(base, over)
+    return over unless base.is_a?(Hash) && over.is_a?(Hash)
+    over.each { |key, val| base[key] = overlay(base[key], val) }
+    base
+  end
+
+  # The set the caller names, else the server in use's, else the first whose
+  # every credential has a value, else the first; and which of those it was.
+  # Named apart from option.rb's auth_set, the held set: one module holds both.
+  # @return [Array(Hash, String), nil]
+  def self.choose_auth_set(ctx, cleanctx, config, given, opts, cfgopts, sdkname)
+    sets = config["sets"].is_a?(Array) ? config["sets"].select { |s| s.is_a?(Hash) } : []
+    return nil if read(given, "auth.active") == false || sets.empty?
 
     servers = config["servers"].is_a?(Array) ? config["servers"].select { |s| s.is_a?(Hash) } : []
     named = read(given, "server.name")
@@ -53,35 +59,98 @@ module ProjectNameUtilities
       servers[0]
     end
     asked = read(given, "auth.scheme")
-    name = asked.is_a?(String) && !asked.empty? ? asked : (server || {})["scheme"]
-    return schemes[0] if name.nil? || name == ""
+    served = server || {}
+    name = asked.is_a?(String) && !asked.empty? ? asked : (served["set"].nil? ? served["scheme"] : served["set"])
+    return [named_set(ctx, cleanctx, sets, name, sdkname), "name"] if name.is_a?(String) && !name.empty?
 
-    # A declared name, else a kind exactly one scheme has.
-    kinded = schemes.select { |s| name == s["kind"] }
-    found = schemes.find { |s| name == s["name"] } || (kinded.length == 1 ? kinded[0] : nil)
-    names = schemes.map { |s| s["name"] }.reject { |n| n == "" }
-    if found.nil? && 1 < kinded.length
+    value = ->(id) {
+      next false unless id.is_a?(String)
+      val = walk(opts, option_path(id))
+      val = walk(cfgopts, option_path(id)) if val.nil?
+      val.is_a?(String) && !val.empty?
+    }
+    met = sets.find { |set| (set["scheme"] || []).all? { |scheme| scheme_met(scheme, value) } }
+    met.nil? ? [sets[0], "first"] : [met, "met"]
+  end
+
+  # A scheme has what it sends with: every slot's credential, or for a kind
+  # that buys its token, the token or what buys one.
+  def self.scheme_met(scheme, value)
+    slot = scheme["slot"].is_a?(Hash) ? scheme["slot"] : {}
+    case scheme["kind"]
+    when "client" then value.(slot["token"]) || (value.(slot["id"]) && value.(slot["secret"]))
+    when "refresh" then value.(slot["token"]) || value.(slot["refresh"])
+    else slot.values.all? { |id| value.(id) }
+    end
+  end
+
+  # A set by its name, its schemes' names joined by + in any order, else the
+  # set a declared scheme, or a kind only one scheme has, is sent alone in.
+  def self.named_set(ctx, cleanctx, sets, name, sdkname)
+    key = ->(n) { n.to_s.split("+", -1).sort.join("+") }
+    found = sets.find { |set| key.(name) == key.(set["name"]) }
+    return found unless found.nil?
+
+    schemes = sets.flat_map { |set| set["scheme"] || [] }
+    kinded = schemes.select { |s| name == s["kind"] }.map { |s| s["name"].to_s }.uniq
+    scheme = schemes.any? { |s| name == s["name"] } ? name : (kinded.length == 1 ? kinded[0] : nil)
+    holding = ->(names) {
+      sets.select { |set| (set["scheme"] || []).any? { |s| names.include?(s["name"]) } }.map { |set| set["name"].to_s }
+    }
+
+    unless scheme.nil?
+      alone = sets.find { |set| (set["scheme"] || []).length == 1 && scheme == set["scheme"][0]["name"] }
+      return alone unless alone.nil?
+      sending = holding.([scheme])
+      raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_unknown",
+        "#{sdkname}: no set sends the auth scheme '#{scheme}' alone: name " +
+        (sending.length == 1 ? "the set " : "one of the sets ") +
+        sending.map { |n| "'#{n}'" }.join(", "))), cause: nil
+    end
+
+    if 1 < kinded.length
       raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_ambiguous",
         "#{sdkname}: the API declares #{kinded.length} '#{name}' schemes: name one of " +
-        kinded.map { |s| s["name"] }.join(", "))), cause: nil
-    end
-    if found.nil?
-      raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_unknown",
-        "#{sdkname}: no auth scheme is named '#{name}': the API declares " +
-        (names.empty? ? "none" : names.join(", ")))), cause: nil
+        holding.(kinded).join(", "))), cause: nil
     end
 
-    # prepare_auth places a credential where the primary scheme does, and nowhere else.
-    where = ->(auth) { (auth.is_a?(Hash) && auth["in"].is_a?(String) && !auth["in"].empty?) ? auth["in"] : "header" }
-    primary = read(config["options"], "auth.in")
-    primary = "header" unless primary.is_a?(String) && !primary.empty?
-    if found["kind"] != "hmac" && where.(found["auth"]) != primary
-      raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_placement",
-        "#{sdkname}: the auth scheme '#{name}' sends its credential in the " \
-        "#{where.(found["auth"])}, and this client places one in the #{primary}")), cause: nil
-    end
+    names = sets.map { |set| set["name"].to_s }.reject(&:empty?)
+    raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_unknown",
+      "#{sdkname}: no auth scheme is named '#{name}': the API declares " +
+      (names.empty? ? "none" : names.join(", ")))), cause: nil
+  end
 
-    found
+  # The chosen set's exchange in the feature's options, where the model's hold
+  # the primary's. A key bound to an option of its own goes to that option.
+  # @return [Array(Hash, Hash)]
+  def self.set_exchange(config, cfgopts, set)
+    scheme = (set["scheme"] || []).find { |s| s["exchange"].is_a?(Hash) }
+    exchange = scheme.nil? ? nil : scheme["exchange"]
+    secrets = ProjectNameStruct.getprop(config["feature"], "secrets")
+    fopts = ProjectNameStruct.getprop(secrets, "options")
+    return [config, cfgopts] if exchange.nil? || !fopts.is_a?(Hash)
+    block = feature_path("secrets", "exchange")
+    own = {}
+    placed = cfgopts
+    exchange.each do |key, val|
+      bound = "scope" == key ? ProjectNameStruct.getprop(scheme["slot"], "scope") : nil
+      at = bound.is_a?(String) ? option_path(bound) : feature_path("secrets", "exchange.#{key}")
+      if "#{block}.#{key}" == at
+        own[key] = ProjectNameStruct.clone(val)
+      else
+        placed = ProjectNameStruct.clone(cfgopts) if placed.equal?(cfgopts)
+        place(placed, at, ProjectNameStruct.clone(val))
+      end
+    end
+    given = fopts["exchange"]
+    options = fopts.merge("exchange" => overlay(ProjectNameStruct.clone(given.is_a?(Hash) ? given : {}), own))
+    feature = config["feature"].merge("secrets" => secrets.merge("options" => options))
+    [config.merge("feature" => feature), placed]
+  end
+
+  # Where a caller sets an option, by its id.
+  def self.option_path(id)
+    OPTION[id].nil? ? id : OPTION[id]["path"]
   end
 
   # The spec less the optional entries the options leave out, one per set:
@@ -135,7 +204,6 @@ module ProjectNameUtilities
   # the scheme's, each at its option's path.
   def self.scheme_auth(cfgopts, auth)
     out = ProjectNameStruct.clone(cfgopts)
-    place(out, OPTION["auth"]["path"], {})
     SCHEME_AUTH.each do |key|
       path = OPTION["auth.#{key}"]["path"]
       auth.key?(key) ? place(out, path, auth[key]) : drop(out, path)
@@ -161,24 +229,18 @@ module ProjectNameUtilities
     SECRET_OPTIONS.each { |entry| CleanSupport.add_sensitive(cleanctx, walk(opts, entry["path"]), true) }
   end
 
-  # The clean settings a map holds, by key, each read at its option's path.
-  def self.clean_layer(node)
-    CLEAN_SETTINGS.each_with_object({}) do |key, out|
-      val = read(node, "clean.#{key}")
-      out[key] = val unless val.nil?
-    end
-  end
-
-  # A value as a caller passes it at a path: `{ "a" => { "b" => value } }`.
+  # A value as a caller passes it at a path: `{ a: { b: value } }`.
   def self.passed(path, value)
-    path.split(".").reverse.reduce(value) { |inner, key| "{ \"#{key}\" => #{inner} }" }
+    path.split(".").reverse.reduce(value) { |inner, key| "{ #{key}: #{inner} }" }
   end
 
-  # Sets a value at a path, making the maps on the way.
+  # Sets a value at a path, making the maps absent on the way. A value on the
+  # way that is not a map is left for validation to refuse.
   def self.place(node, path, value)
     keys = path.split(".")
     keys[0...-1].each do |key|
-      node[key] = {} unless node[key].is_a?(Hash)
+      node[key] = {} if node[key].nil?
+      return unless node[key].is_a?(Hash)
       node = node[key]
     end
     node[keys[-1]] = value
@@ -190,24 +252,14 @@ module ProjectNameUtilities
     node.delete(keys[-1]) if node.is_a?(Hash)
   end
 
-  private_class_method :scheme_auth, :read, :walk, :add_secrets, :clean_layer, :passed,
-                       :place, :drop
+  private_class_method :scheme_auth, :read, :walk, :add_secrets, :passed, :place, :drop,
+                       :scheme_met, :named_set, :set_exchange, :option_path
 
   # @param ctx [ProjectNameContext]
   # @return [Hash]
   MakeOptions = ->(ctx) {
     options = ctx.options || {}
     options = {} unless options.is_a?(Hash)
-
-    # `auth: nil` is the documented way to disable auth outright, and
-    # prepare_auth honours it before it ever reads the apikey. It cannot
-    # survive validate: depending on the struct port a stored null is either
-    # REPLACED by the optspec default - transmitting the credential the
-    # caller withheld - or REJECTED outright. Withhold it for validate, then
-    # put the nil back. Suppliedness cannot be recovered after validate, and
-    # only a present nil, not an absent auth, is a suppression.
-    authpath = OPTION["auth"]["path"]
-    authsuppressed = present?(options, authpath) && walk(options, authpath).nil?
 
     opts = ProjectNameStruct.clone(options)
     opts = {} unless opts.is_a?(Hash)
@@ -218,20 +270,21 @@ module ProjectNameUtilities
     sdkname = "SDK" unless sdkname.is_a?(String) && !sdkname.empty?
     given = options
 
-    # The secret registry exists BEFORE validation, fed from the raw input, so
-    # the constructor's own rejection of a mistyped credential is clean too.
-    # An absent setting is left out, or merge would erase the defaults.
-    cleancfg = CleanSupport.make_config(ProjectNameStruct.merge([
-      {}, clean_layer(ProjectNameSchema::OPTSPEC), ProjectNameStruct.clone(clean_layer(cfgopts)),
-      clean_layer(opts)]))
+    # Registered BEFORE validation, so refusing a mistyped credential is clean too.
+    cleanopts = CleanSupport.defaults
+    [cfgopts, opts].each do |layer|
+      CleanSupport.defaults.each do |key, dflt|
+        val = read(layer, "clean.#{key}")
+        cleanopts[key] = val if !val.nil? && kind_of(val) == kind_of(dflt)
+      end
+    end
+    cleancfg = CleanSupport.make_config(cleanopts)
     cleanctx = { "cleancfg" => cleancfg }
     CleanSupport.add_options(cleanctx, opts)
-    (CleanSupport.splitvalues(read(cfgopts, "clean.values")) +
-      CleanSupport.splitvalues(read(opts, "clean.values"))).each do |raw|
+    (CleanSupport.clean_values(read(cfgopts, "clean.values")) +
+      CleanSupport.clean_values(read(opts, "clean.values"))).each do |raw|
       CleanSupport.add(cleanctx, raw)
     end
-
-    drop(opts, authpath) if authsuppressed
 
     # Feature add-order. The feature option may be given as an ordered ARRAY
     # of { "name" => ..., "active" => ..., ... } entries (the array position
@@ -255,25 +308,53 @@ module ProjectNameUtilities
     end
     add_secrets(cleanctx, opts)
 
-    # Refused before validation: a moved or retired option, naming where it is set now.
+    # Refused before validation: an option in a former form, at a former path,
+    # retired, or a credential no scheme reads, saying why.
     refused = refused_option(opts)
     unless refused.nil?
-      entry, at, moved = refused
-      retired = entry["retired"]
-      err = moved ?
-        ctx.make_error("option_moved",
-          "#{sdkname}: the #{at} option has moved: set #{entry["path"]} instead") :
-        ctx.make_error("option_retired",
-          "#{sdkname}: the #{at} option is retired" + (retired == "" ? "" : ": #{retired}"))
-      raise CleanSupport.clean(cleanctx, err), cause: nil
+      raise CleanSupport.clean(cleanctx, ctx.make_error(refused["code"],
+        "#{sdkname}: the #{refused["at"]} option #{refused["text"]}")), cause: nil
     end
 
-    fdefaults = ProjectNameUtilities.feature_defaults(config["feature"], walk(opts, fpath))
-    place(opts, fpath, fdefaults) unless fdefaults.nil?
+    cfgfeature = config["feature"]
 
-    # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-    scheme = ProjectNameUtilities.auth_scheme(ctx, cleanctx, config, given, sdkname)
-    cfgopts = scheme_auth(cfgopts, scheme["auth"]) if scheme.is_a?(Hash) && scheme["auth"].is_a?(Hash)
+    # Either switch puts the client in test mode; the mock transport is on
+    # unless the caller switched the feature off itself.
+    testpath = feature_path("test", "active")
+    if read(opts, "test.active") == true && cfgfeature.is_a?(Hash) && !cfgfeature["test"].nil? &&
+       !present?(opts, testpath)
+      place(opts, testpath, true)
+    end
+
+    # The chosen set's auth options and exchange sit beneath the caller's, as
+    # the primary's do. A set of several schemes places each where the API
+    # declares it.
+    set, chosenby = ProjectNameUtilities.choose_auth_set(ctx, cleanctx, config, given, opts, cfgopts, sdkname)
+    unless set.nil?
+      schemes = set["scheme"] || []
+      lone = schemes.length == 1 ? schemes[0] : nil
+      placed = lone.nil? ? SCHEME_AUTH.find { |key| ![nil, ""].include?(read(given, "auth.#{key}")) } : nil
+      unless placed.nil?
+        raise CleanSupport.clean(cleanctx, ctx.make_error("set_placement",
+          "#{sdkname}: the auth set '#{set["name"]}' places each of its schemes where the API " \
+          "declares it, so it takes no #{OPTION["auth.#{placed}"]["path"]} option")), cause: nil
+      end
+      secretname = walk(opts, feature_path("secrets", "name"))
+      if lone.nil? && cfgfeature.is_a?(Hash) && !cfgfeature["secrets"].nil? &&
+         secretname.is_a?(String) && !secretname.empty?
+        raise CleanSupport.clean(cleanctx, ctx.make_error("secrets_name",
+          "#{sdkname}: the auth set '#{set["name"]}' asks the secrets feature for each of its " \
+          "credentials by its option's id, so it takes no #{feature_path("secrets", "name")} option")), cause: nil
+      end
+      if lone.nil? || lone["auth"].is_a?(Hash)
+        cfgopts = scheme_auth(cfgopts, lone.nil? || !lone["auth"].is_a?(Hash) ? {} : lone["auth"])
+      end
+      config, cfgopts = set_exchange(config, cfgopts, set)
+      cfgfeature = config["feature"]
+    end
+
+    fdefaults = ProjectNameUtilities.feature_defaults(cfgfeature, walk(opts, fpath))
+    place(opts, fpath, fdefaults) unless fdefaults.nil?
 
     # A key naming a real utility member REPLACES it; anything else is
     # attached as a custom extra, as one setprop does both in ts. Option keys
@@ -305,24 +386,27 @@ module ProjectNameUtilities
 
     sys_fetch = read(opts, "system.fetch")
 
-    # Clone the config side before merging: `config` is a process-wide
-    # singleton (see Config.shared_config), and merge would otherwise use its
-    # nested hashes as merge TARGETS - one instance's options (server,
-    # headers, ...) would contaminate every instance constructed after it.
-    merged = ProjectNameStruct.merge([{}, ProjectNameStruct.clone(cfgopts), opts])
+    # Cloned: the process-wide config must not carry one client's options into the next.
+    beneath = ProjectNameStruct.clone(cfgopts)
+    # A header of the caller's replaces the default of its name in any case.
+    own = read(opts, "headers")
+    drop_headers(read(beneath, "headers"), own.keys.map { |name| name.to_s.downcase }) if own.is_a?(Hash)
+    merged = overlay(beneath, opts)
+    TYPED_OPTIONS.each do |entry|
+      place(merged, entry["path"], ProjectNameStruct.clone(entry["default"])) unless present?(merged, entry["path"])
+    end
     add_secrets(cleanctx, merged)
     begin
       validated = ProjectNameStruct.validate(merged, ProjectNameUtilities.given_optspec(optspec, merged))
     rescue StandardError => e
       # Not a cause: the raw error would print beneath the cleaned one.
-      raise CleanSupport.clean(cleanctx, e), cause: nil
+      raise CleanSupport.clean(cleanctx, ctx.make_error("options_invalid", e.message)), cause: nil
     end
     opts = validated.is_a?(Hash) ? validated : {}
 
     place(opts, OPTION["system.fetch"]["path"], sys_fetch) unless sys_fetch.nil?
 
-    # Restore the suppression the optspec default would otherwise erase.
-    place(opts, authpath, nil) if authsuppressed
+    authoff = read(opts, "auth.active") == false
 
     testmode = read(opts, "test.active") == true || read(opts, "feature.test.active") == true
 
@@ -335,11 +419,11 @@ module ProjectNameUtilities
     end
 
     # A server named by the caller gives the base URL, unless the caller gave
-    # one, and its own variables' defaults.
+    # one, and its variables' defaults, beneath the caller's.
     basepath = OPTION["base"]["path"]
     named = read(given, "server.name")
     givenbase = read(given, "base")
-    server = read(opts, "server.name")
+    variables = read(opts, "server.variable")
     if named.is_a?(String)
       servers = config["servers"].is_a?(Array) ? config["servers"].select { |s| s.is_a?(Hash) } : []
       found = servers.find { |s| named == s["name"] }
@@ -350,29 +434,31 @@ module ProjectNameUtilities
           (names.empty? ? "none" : names.join(", ")))), cause: nil
       end
       place(opts, basepath, found["url"]) unless givenbase.is_a?(String) && !givenbase.empty?
-      server = found["variables"]
+      own = found["variables"]
+      variables = ProjectNameStruct.clone(own.is_a?(Hash) ? own : {})
+      caller = read(given, "server.variable")
+      variables = overlay(variables, caller) unless caller.nil?
+      place(opts, OPTION["server.variable"]["path"], variables)
     end
 
-    # Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io). Every
-    # placeholder must resolve to a non-empty value, from the caller's server
-    # variables, else the config default. One that resolves to "" is a
-    # construction ERROR in live mode - the URL cannot work - but in test mode
-    # is the value "test-<name>", so offline tests need no configuration.
+    # A templated base URL (e.g. https://{tenant_id}.hanko.io) takes each
+    # variable from the caller, else the server's default. One left empty
+    # refuses a live client; test mode fills "test-<name>".
     base = read(opts, "base")
     if base.is_a?(String) && base.include?("{")
-      server = {} unless server.is_a?(Hash)
+      values = variables.is_a?(Hash) ? variables : {}
       place(opts, basepath, base.gsub(/\{([A-Za-z0-9_]+)\}/) do
         name = Regexp.last_match(1)
-        val = server[name]
+        val = values[name]
         val = "" unless val.is_a?(String)
         if val.empty?
           if testmode
             "test-#{name}"
           else
-            raise ArgumentError,
+            raise CleanSupport.clean(cleanctx, ctx.make_error("server_var_required",
               "#{sdkname}: the server variable '#{name}' is required: " \
               "the API base URL is '#{base}' — pass " \
-              "#{passed(OPTION["server.name"]["path"], "{ \"#{name}\" => \"...\" }")} in the SDK options"
+              "#{passed(OPTION["server.variable"]["path"], "{ #{name}: '...' }")} in the SDK options")), cause: nil
           end
         else
           val
@@ -382,7 +468,7 @@ module ProjectNameUtilities
 
     # An active feature is one this SDK generates, or one an extend instance
     # carries (station's adopt path): the constructor can add no other.
-    generated = config["feature"].is_a?(Hash) ? config["feature"].keys.map(&:to_s).sort : []
+    generated = cfgfeature.is_a?(Hash) ? cfgfeature.keys.map(&:to_s).sort : []
     extend = read(opts, "extend")
     extended = (extend.is_a?(Array) ? extend : [])
       .select { |f| f.respond_to?(:get_name) }.map(&:get_name)
@@ -399,28 +485,41 @@ module ProjectNameUtilities
         (generated.empty? ? "none" : generated.join(", ")))), cause: nil
     end
 
-    # Refused without the credential the scheme needs, unless auth is off,
-    # the client is in test mode, or the secrets feature supplies it later.
-    credential = config["credential"].is_a?(Array) ? config["credential"] : []
-    credential = scheme["credential"] if scheme.is_a?(Hash) && scheme["credential"].is_a?(Array)
+    # Where the project requires its credential, a client is refused without
+    # the chosen set's, unless auth is off, the client is in test mode, or the
+    # secrets or station feature supplies it later. With none chosen, every set
+    # is named.
+    required = (config["sets"].is_a?(Array) ? config["sets"] : [])
+      .select { |s| s.is_a?(Hash) && s["credential"].is_a?(Array) && !s["credential"].empty? }
+    credential = if set.nil?
+      config["credential"].is_a?(Array) ? config["credential"] : []
+    else
+      (set["credential"] || []).map { |id| option_path(id) }
+    end
     missing = credential.reject do |path|
       val = walk(opts, path)
       val.is_a?(String) && !val.empty?
     end
-    if !missing.empty? && !authsuppressed && !testmode && !secrets_active?(opts)
+    if !missing.empty? && !authoff && !testmode && !secrets_active?(opts)
+      words = if "first" == chosenby && 1 < required.length
+        "set " + required.map { |s| s["credential"].map { |id| "`#{option_path(id)}`" }.join(" and ") }.join(", or ")
+      else
+        "set the #{missing.join(" and ")} option#{1 < missing.length ? "s" : ""}"
+      end
       raise CleanSupport.clean(cleanctx, ctx.make_error("auth_required",
-        "#{sdkname}: the API requires a credential: set the #{missing.join(" and ")} " \
-        "option#{1 < missing.length ? "s" : ""}, or, for a client that calls only endpoints " \
-        "needing no credential, pass \"#{authpath}\" => nil")), cause: nil
+        "#{sdkname}: the API requires a credential: #{words}, or, for a client that calls only " \
+        "endpoints needing no credential, set #{OPTION["auth.active"]["path"]} to false")), cause: nil
     end
 
-    if !scheme.nil? && !authsuppressed
-      place(opts, OPTION["auth.scheme"]["path"], scheme["name"])
-      if scheme["kind"] == "hmac" && !testmode && read(opts, "feature.hmac.active") != true
+    if !set.nil? && !authoff
+      place(opts, OPTION["auth.scheme"]["path"], set["name"])
+      signs = (set["scheme"] || []).find { |s| s["kind"] == "hmac" }
+      if !(set["credential"] || []).empty? && !signs.nil? && !testmode &&
+         read(opts, "feature.hmac.active") != true
         which = generated.include?("hmac") ?
           "is not active: set #{feature_path("hmac", "active")}, or" : "is not in this SDK:"
         raise CleanSupport.clean(cleanctx, ctx.make_error("hmac_inactive",
-          "#{sdkname}: the auth scheme '#{scheme["name"]}' signs every request, and the hmac " \
+          "#{sdkname}: the auth scheme '#{signs["name"]}' signs every request, and the hmac " \
           "feature that signs #{which} choose another scheme with " +
           OPTION["auth.scheme"]["path"])), cause: nil
       end
@@ -448,7 +547,7 @@ module ProjectNameUtilities
     end
     featureorder += names
 
-    # Beside the options, not in them: options_map hands them to callers.
+    # Beside the options, not in them: `options` hands them to callers.
     ctx.cleancfg = cleancfg
 
     # Again over the merged result: the config's own defaults can carry one.
@@ -457,7 +556,7 @@ module ProjectNameUtilities
     # Last, once the options are final: each is read here, once, by its path.
     ctx.optable = make_option_table(opts, {
       "featureorder" => featureorder, "testmode" => testmode,
-      "scheme" => scheme.nil? || authsuppressed ? nil : ProjectNameStruct.clone(scheme),
+      "set" => set.nil? || authoff ? nil : ProjectNameStruct.clone(set),
       "allowmethod" => allow_set(read(opts, "allow.method")),
       "allowop" => allow_set(read(opts, "allow.op")),
     })

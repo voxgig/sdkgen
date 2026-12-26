@@ -77,10 +77,17 @@ std::string makeUrl(CtxPtr ctx) {
 
   Value joinParts = vlist({Value(spec->base), Value(spec->prefix), Value(spec->path), Value(spec->suffix)});
   std::string url = Struct::join(joinParts, "/", true);
+  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  if (spec->followed) {
+    size_t lead = 0 == spec->path.rfind('/', 0) ? 1 : 0;
+    while (spec->base.empty() && lead < spec->path.size() && '/' == spec->path[lead]) lead++;
+    url = spec->base + "/" + spec->path.substr(lead);
+  }
 
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
-  Value orig = ctx->point.is_map() ? getp(ctx->point, "orig") : Value::undef();
+  // A followed link keeps its own ending, whatever the route's.
+  Value orig = !spec->followed && ctx->point.is_map() ? getp(ctx->point, "orig") : Value::undef();
   const bool slashed = (orig.is_string() && !orig.as_string().empty() && '/' == orig.as_string().back()) ||
     (!spec->path.empty() && '/' == spec->path.back());
   if (slashed && spec->suffix.empty() && (url.empty() || '/' != url.back())) {

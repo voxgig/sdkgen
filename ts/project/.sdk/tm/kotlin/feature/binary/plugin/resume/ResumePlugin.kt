@@ -10,6 +10,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.BinaryFeature
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Transfer
 
 private const val ATTEMPTS = 5L
@@ -233,7 +234,8 @@ class ResumePlugin : BinaryFeature.Resumes {
           release(res)
           out.keep()
           throw ctx.makeError("binary_digest_required", "The server offered no digest of the " +
-            "whole file with the rest of it, and this SDK requires one (option requireDigest).")
+            "whole file with the rest of it, and this SDK requires one (option " +
+            Option.featurePath("binary", "requireDigest") + ").")
         }
         partOf(res)
         transfer["restarted"] = false

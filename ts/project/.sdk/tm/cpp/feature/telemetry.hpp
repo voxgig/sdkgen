@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <random>
 #include <string>
 
@@ -26,7 +27,8 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Activity tracking (mirrors the ts client._telemetry record).
+  // Activity tracking (mirrors the ts client._telemetry record), changed
+  // under the lock.
   Value spans = vlist();
   int activeSpans = 0;
 
@@ -54,6 +56,7 @@ public:
     map_put(span, "correlationId", Value(ctx->id));
     map_put(span, "name", Value(entity + "." + opname));
     map_put(span, "start", Value((long long) fopt::foptNow(options)()));
+    std::lock_guard<std::mutex> hold(lock);
     pending[ctx->id] = span;
     activeSpans++;
   }
@@ -84,9 +87,11 @@ public:
   }
 
 private:
+  std::mutex lock;
   std::map<std::string, Value> pending;
 
   Value getPending(CtxPtr ctx) {
+    std::lock_guard<std::mutex> hold(lock);
     auto it = pending.find(ctx->id);
     return it == pending.end() ? Value::undef() : it->second;
   }
@@ -94,9 +99,14 @@ private:
   void close(CtxPtr ctx, bool ok) {
     // Close once per operation; a PreDone followed by a pipeline failure
     // (non-2xx) fires PreUnexpected too, which then finds no open span.
-    Value span = Helpers::toMapAny(getPending(ctx));
-    if (!span.is_map()) return;
-    pending.erase(ctx->id);
+    Value span;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      auto it = pending.find(ctx->id);
+      if (it == pending.end() || !it->second.is_map()) return;
+      span = it->second;
+      pending.erase(it);
+    }
 
     long long end = fopt::foptNow(options)();
     long long start = Helpers::toLong(getp(span, "start"), 0);
@@ -108,8 +118,11 @@ private:
 
     Value out = ctx->utility->clean(ctx, span);
 
-    activeSpans--;
-    spans.as_list()->push_back(out);
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      activeSpans--;
+      spans.as_list()->push_back(out);
+    }
 
     Value exporter = getp(options, "exporter");
     if (exporter.is_injector()) {

@@ -112,7 +112,11 @@ lowercased plus `.apikey`, so `voxgig-solardemo` reads
 `VOXGIG_SOLARDEMO_APIKEY` (the env var the generated README already
 documents, unchanged) and `voxgig-solardemo$test` reads
 `VOXGIG_SOLARDEMO_TEST_APIKEY`. Pin a name instead with `secret` on
-the instance, or at the api level for a shared key.
+the instance, or at the api level for a shared key. An instance whose
+credential is two values, as HTTP Basic's username and password are,
+reads the second under `.secret` in place of `.apikey`, so
+`voxgig-solardemo` reads `VOXGIG_SOLARDEMO_SECRET` beside it. A pinned
+`secret` names the first, and the second keeps its derived name.
 
 SDK features are configured in the same file — fleet-wide
 (profile-level `feature`), per api, or per instance — rather than per

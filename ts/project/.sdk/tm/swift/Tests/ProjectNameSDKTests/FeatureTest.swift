@@ -229,7 +229,7 @@ enum Fh {
   // real clean utility with a registered secret.
   static func makeWith(_ sdkopts: VMap?, _ server: FetcherFunc?,
                        _ features: [(BaseFeature, VMap?)]) -> FhHarness {
-    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
+    let client = try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
     client.features = []
 
     let utility = client.getUtility()
@@ -496,6 +496,33 @@ final class FeatureTimeoutTest: XCTestCase {
     if Fh.skipWithout("timeout") { return }
     let h = Fh.make(nil, (TimeoutFeature(), vm(("ms", .int(0)))))
     XCTAssertTrue(h.op(FhOpSpec(op: "load")).ok)
+  }
+
+  // The attempt the deadline gave up on is priced with no answer to read.
+  func testCostNamesTheSourceOfAnAnsweredAttempt() {
+    if Fh.skipWithout("timeout", "cost", "retry") { return }
+    let release = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var sent = 0
+    let server: FetcherFunc = { _, _, _ in
+      lock.lock()
+      sent += 1
+      let held = 1 == sent
+      lock.unlock()
+      if held { release.wait() }
+      return Fh.response(200, mapv(("ok", .bool(true))), vm(("x-cost", .string("2"))))
+    }
+    let f = CostFeature()
+    let h = Fh.make(server,
+      (f, vm(("header", .string("x-cost")), ("perUnit", .int(1)), ("unit", .int(5)))),
+      (TimeoutFeature(), vm(("ms", .int(250)))),
+      (RetryFeature(), vm(("retries", .int(1)), ("minDelay", .int(0)))))
+    let res = h.op(FhOpSpec(op: "load"))
+    release.signal()
+    XCTAssertTrue(res.ok, "expected the second attempt to answer")
+    XCTAssertEqual(f.last?.source, "header")
+    XCTAssertEqual(f.last?.amount, 7)
+    XCTAssertEqual(f.last?.attempts, 2)
   }
 
   func testInactiveDoesNotWrap() {
@@ -1221,7 +1248,7 @@ final class FeatureActionKeysTest: XCTestCase {
 
   // A caller's action may hold a registered secret: what a consumer reads is
   // cleaned, while the lookup still matches the raw action.
-  private func secretOpts() -> VMap { vm(("apikey", .string(actionSecret))) }
+  private func secretOpts() -> VMap { vm(("clean", .map(vm(("values", .list([.string(actionSecret)])))))) }
   private func secretArg() -> VMap { vm(("$action", .string(actionSecret)), ("id", .string("e1"))) }
 
   func testRbacRecordCleansTheAction() {
@@ -1276,7 +1303,7 @@ final class FeatureActionKeysTest: XCTestCase {
     let rbac = RbacFeature()
     let metrics = MetricsFeature()
     let cost = CostFeature()
-    let h = Fh.makeWith(vm(("clean", .map(vm(("keys", .string("action")))))), nil, [
+    let h = Fh.makeWith(vm(("clean", .map(vm(("keys", .list([.string("action")])))))), nil, [
       (rbac, vm(
         ("rules", .map(vm(("episode.load:audio", .string("audio"))))),
         ("permissions", .list([.string("audio")])))),
@@ -1613,6 +1640,35 @@ final class FeatureProxyTest: XCTestCase {
     let h = Fh.make(rec.fetch, (ProxyFeature(), vm(("fromEnv", .bool(true)))))
     _ = h.op(FhOpSpec(op: "load"))
     XCTAssertEqual(rec.fetchdef(0).entries["proxy"], .string("http://env-proxy:8080"))
+  }
+
+  func testFromenvFillsAnEmptyOption() {
+    if Fh.skipWithout("proxy") { return }
+    let prev = ProcessInfo.processInfo.environment
+    for (key, value) in [("HTTPS_PROXY", "http://env-proxy:8080"), ("NO_PROXY", "api.test")] {
+      setenv(key, value, 1)
+    }
+    defer {
+      for key in ["HTTPS_PROXY", "NO_PROXY"] {
+        if let value = prev[key] { setenv(key, value, 1) } else { unsetenv(key) }
+      }
+    }
+    let cases: [([Value], Value?)] = [([], nil), ([.string("other.test")], .string("http://env-proxy:8080"))]
+    for (noProxy, expected) in cases {
+      let rec = FhRecorder()
+      let h = Fh.make(rec.fetch, (ProxyFeature(), vm(
+        ("fromEnv", .bool(true)), ("url", .string("")), ("noProxy", .list(VList(noProxy))))))
+      _ = h.op(FhOpSpec(op: "load"))
+      XCTAssertEqual(rec.fetchdef(0).entries["proxy"], expected)
+    }
+  }
+
+  func testAnEmptyUrlIsNoUrl() {
+    if Fh.skipWithout("proxy") { return }
+    let rec = FhRecorder()
+    let h = Fh.make(rec.fetch, (ProxyFeature(), vm(("url", .string("")), ("noProxy", .list(VList())))))
+    _ = h.op(FhOpSpec(op: "load"))
+    XCTAssertNil(rec.fetchdef(0).entries["proxy"], "an empty url must not route")
   }
 
   func testNoUrlIsNoop() {

@@ -28,6 +28,8 @@ public class TestFeature extends BaseFeature {
 
   private SdkClient client;
   private Map<String, Object> options;
+  // Requests at once share the records and the call count, under the lock.
+  private final Object lock = new Object();
   private int netcalls = 0;
 
   // A slot's bytes, beside the record store and never in it.
@@ -143,8 +145,11 @@ public class TestFeature extends BaseFeature {
       options.put("entity", entities);
     }
 
-    Utility.FetcherFn testFetcher = (fctx, fullurl, fetchdef) ->
-        this.serve(fctx, entities, fetchdef);
+    Utility.FetcherFn testFetcher = (fctx, fullurl, fetchdef) -> {
+      synchronized (this.lock) {
+        return this.serve(fctx, entities, fetchdef);
+      }
+    };
 
     // Optional network behaviour simulation over the mock transport. Enable
     // per test via `testSDK({"net": ...}, null)`. When `net` is absent the
@@ -737,8 +742,11 @@ public class TestFeature extends BaseFeature {
         (ms) -> FeatureOptions.fwait(net, null, ms));
 
     return (ctx, url, fetchdef) -> {
-      this.netcalls++;
-      int call = this.netcalls;
+      int call;
+      synchronized (this.lock) {
+        this.netcalls++;
+        call = this.netcalls;
+      }
 
       if (FeatureOptions.foptBool(net, "offline", false)) {
         netSleep(ctx, fetchdef, net, pickLatency(net));
@@ -863,21 +871,26 @@ public class TestFeature extends BaseFeature {
         Object v = Param.paramValue(ctx, ctx.point, key);
         Object ka = Struct.getprop(op.alias, key);
 
-        List<Object> qor = Struct.jt(Struct.jm(key, v));
-        if (ka instanceof String) {
-          qor.add(Struct.jm((String) ka, v));
-        }
-
-        // An alternative, never a replacement: a seed keeping the parameter
-        // flat is still found.
         Object kf = Struct.getprop(idfrom, key);
-        if (kf instanceof String && !key.equals(kf)) {
-          Object nest = v;
-          String[] segs = ((String) kf).split("\\.");
-          for (int i = segs.length - 1; 0 <= i; i--) {
-            nest = Struct.jm(segs[i], nest);
+
+        List<Object> qor = Struct.jt();
+        // A record's id is its map key, so a number is also tried as its text.
+        for (Object form : v instanceof Number ? Struct.jt(v, Struct.stringify(v)) : Struct.jt(v)) {
+          qor.add(Struct.jm(key, form));
+          if (ka instanceof String) {
+            qor.add(Struct.jm((String) ka, form));
           }
-          qor.add(nest);
+
+          // An alternative, never a replacement: a seed keeping the parameter
+          // flat is still found.
+          if (kf instanceof String && !key.equals(kf)) {
+            Object nest = form;
+            String[] segs = ((String) kf).split("\\.");
+            for (int i = segs.length - 1; 0 <= i; i--) {
+              nest = Struct.jm(segs[i], nest);
+            }
+            qor.add(nest);
+          }
         }
 
         qand.add(Struct.jm("`$OR`", qor));

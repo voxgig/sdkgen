@@ -59,9 +59,6 @@ defmodule ProjectName.Feature.Audit do
     else
       S.setprop(ctx, "_audit_seen", true)
 
-      seq = S.getprop(f, "seq") + 1
-      S.setprop(f, "seq", seq)
-
       opts = Feature.opts(f)
 
       ctrl = S.getprop(ctx, "ctrl")
@@ -76,9 +73,8 @@ defmodule ProjectName.Feature.Audit do
       result = S.getprop(ctx, "result")
       status = if result != nil, do: S.getprop(result, "status"), else: nil
 
-      record =
-        Feature.clean(ctx, S.jm([
-          "seq", seq,
+      fields =
+        [
           "ts", Feature.now(f),
           "actor", actor,
           "entity", entity_v,
@@ -86,15 +82,24 @@ defmodule ProjectName.Feature.Audit do
           "outcome", outcome,
           "status", status,
           "correlationId", S.getprop(ctx, "id")
-        ] ++ action_kv(ctx) ++ moved_kv(ctx)))
+        ] ++ action_kv(ctx) ++ moved_kv(ctx)
 
       client = S.getprop(f, "client")
-      records = S.getprop(S.getprop(client, "_audit"), "records")
-      Feature.list_push(records, record)
-
       mxv = S.getprop(opts, "max")
       mx = if mxv == nil, do: 1000, else: mxv
-      trim(records, mx)
+
+      # The sequence number is taken with the append, so the records stay in
+      # its order when requests run at once.
+      record =
+        Feature.locked(f, fn ->
+          seq = S.getprop(f, "seq") + 1
+          S.setprop(f, "seq", seq)
+          record = Feature.clean(ctx, S.jm(["seq", seq] ++ fields))
+          records = S.getprop(S.getprop(client, "_audit"), "records")
+          Feature.list_push(records, record)
+          trim(records, mx)
+          record
+        end)
 
       sink = S.getprop(opts, "sink")
 

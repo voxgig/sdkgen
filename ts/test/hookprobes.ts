@@ -45,7 +45,7 @@ const { SDK } = require('SDK_MODULE')
 
 ;(async () => {
   for (const kind of ${JSON.stringify(HOOK_KINDS)}) {
-    const client = SDK.test(undefined, { apikey: 'CANARY_SECRET' })
+    const client = SDK.test(undefined, { clean: { values: ['CANARY_SECRET'] } })
     let fired = 0
     let done = 0
     let seen = 'none'
@@ -109,7 +109,7 @@ func (f *hookProbe) PreDone(ctx *sdk.Context) {
 
 func TestHookProbe(t *testing.T) {
 	for _, kind := range []string{"load", "hook", "refuse", "late", "latethrow"} {
-		client := sdk.TestSDK(nil, map[string]any{"apikey": "CANARY_SECRET"})
+		client := sdk.TestSDK(nil, map[string]any{"clean": map[string]any{"values": []any{"CANARY_SECRET"}}})
 		probe := &hookProbe{BaseFeature: *sdk.NewBaseFeature(), kind: kind}
 		client.Features = append(client.Features, probe)
 		var ctrl map[string]any
@@ -164,7 +164,7 @@ class HookProbe:
 
 
 for kind in ['load', 'hook', 'refuse', 'late', 'latethrow']:
-    client = DemoSDK.test(None, {'apikey': 'CANARY_SECRET'})
+    client = DemoSDK.test(None, {'clean': {'values': ['CANARY_SECRET']}})
     probe = HookProbe(kind)
     client.features.append(probe)
     seen = 'none'
@@ -209,7 +209,7 @@ class HookProbe
 end
 
 %w[load hook refuse late latethrow].each do |kind|
-  client = DemoSDK.test(nil, { 'apikey' => 'CANARY_SECRET' })
+  client = DemoSDK.test(nil, { 'clean' => { 'values' => ['CANARY_SECRET'] } })
   probe = HookProbe.new(kind)
   client.features << probe
   seen = 'none'
@@ -265,7 +265,7 @@ class HookProbe
 }
 
 foreach (['load', 'hook', 'refuse', 'late', 'latethrow'] as $kind) {
-    $client = DemoSDK::test(null, ['apikey' => 'CANARY_SECRET']);
+    $client = DemoSDK::test(null, ['clean' => ['values' => ['CANARY_SECRET']]]);
     $probe = new HookProbe($kind);
     $client->features[] = $probe;
     $seen = 'none';
@@ -309,7 +309,7 @@ sub PreDone {
 package main;
 
 for my $kind (qw(load hook refuse late latethrow)) {
-  my $client = DemoSDK->test(undef, { apikey => 'CANARY_SECRET' });
+  my $client = DemoSDK->test(undef, { clean => { values => ['CANARY_SECRET'] } });
   my $probe = HookProbe->new($kind);
   push @{ $client->{features} }, $probe;
   my $seen = 'none';
@@ -329,7 +329,7 @@ const LUA_PROBE = String.raw`
 local sdk = require("demo_sdk")
 
 for _, kind in ipairs({ "load", "hook", "refuse", "late", "latethrow" }) do
-  local client = sdk.test(nil, { apikey = "CANARY_SECRET" })
+  local client = sdk.test(nil, { clean = { values = { "CANARY_SECRET" } } })
   local probe = { fired = 0, done = 0 }
   function probe:PrePoint(ctx)
     if kind == "refuse" or kind:sub(1, 4) == "late" then
@@ -369,7 +369,7 @@ defmodule Demo.HookProbeTest do
     for kind <- ["load", "hook", "refuse", "late", "latethrow"] do
       Process.put(:hook_probe, 0)
       Process.put(:hook_probe_done, 0)
-      sdk = Demo.test(nil, S.jm(["apikey", "CANARY_SECRET"]))
+      sdk = Demo.test(nil, S.jm(["clean", S.jm(["values", S.jt(["CANARY_SECRET"])])]))
       late = String.starts_with?(kind, "late")
 
       probe =
@@ -415,7 +415,7 @@ const CLOJURE_PROBE = String.raw`
          '[sdk.entity.cat :as e-cat])
 
 (doseq [kind ["load" "hook" "refuse" "late" "latethrow"]]
-  (let [sdk (api/test-sdk nil (vs/jm "apikey" "CANARY_SECRET"))
+  (let [sdk (api/test-sdk nil (vs/jm "clean" (vs/jm "values" (vs/jt "CANARY_SECRET"))))
         late (.startsWith ^String kind "late")
         seen (atom "none")
         fired (atom 0)
@@ -445,7 +445,7 @@ open Sdk_helpers
 
 let () =
   List.iter (fun kind ->
-    let client = Sdk_client.test_with Noval (jo [("apikey", Str "CANARY_SECRET")]) in
+    let client = Sdk_client.test_with Noval (jo [("clean", jo [("values", ja [Str "CANARY_SECRET"])])]) in
     let late = String.length kind >= 4 && String.sub kind 0 4 = "late" in
     let fired = ref 0 in
     let done_ = ref 0 in
@@ -520,7 +520,7 @@ public class HookProbe {
       Map<String, Object> opts = new LinkedHashMap<>();
       opts.put("feature", feature);
       opts.put("extend", new ArrayList<Object>(List.of(probe)));
-      opts.put("apikey", "CANARY_SECRET");
+      opts.put("clean", new LinkedHashMap<>(Map.of("values", List.of("CANARY_SECRET"))));
       Map<String, Object> match = new LinkedHashMap<>();
       match.put("id", "nope");
       Map<String, Object> ctrl = null;
@@ -579,7 +579,7 @@ class HookProbe {
       val client = DemoSDK(linkedMapOf<String, Any?>(
         "feature" to linkedMapOf<String, Any?>("test" to linkedMapOf<String, Any?>("active" to true)),
         "extend" to mutableListOf<Any?>(probe),
-        "apikey" to "CANARY_SECRET",
+        "clean" to linkedMapOf<String, Any?>("values" to listOf("CANARY_SECRET")),
       ))
       val ctrl = if ("late" == kind) linkedMapOf<String, Any?>("throw" to false) else null
       var seen = "none"
@@ -632,7 +632,11 @@ object HookProbeMain {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("feature", feature)
       opts.put("extend", extend)
-      opts.put("apikey", "CANARY_SECRET")
+      val values = new ArrayList[Object]()
+      values.add("CANARY_SECRET")
+      val clean = new LinkedHashMap[String, Object]()
+      clean.put("values", values)
+      opts.put("clean", clean)
       val matcher = new LinkedHashMap[String, Object]()
       matcher.put("id", "nope")
       val ctrl: LinkedHashMap[String, Object] =
@@ -700,7 +704,7 @@ public static class HookProbe
                     ["test"] = new Dictionary<string, object?> { ["active"] = true },
                 },
                 ["extend"] = new List<object?> { probe },
-                ["apikey"] = "CANARY_SECRET",
+                ["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { "CANARY_SECRET" } },
             });
             var ctrl = "late" == kind ? new Dictionary<string, object?> { ["throw"] = false } : null;
             var seen = "none";
@@ -894,7 +898,7 @@ int main() {
   for (const std::string kind : { "load", "hook", "refuse", "late", "latethrow" }) {
     auto client = std::make_shared<DemoSDK>(vmap({
       {"feature", vmap({{"test", vmap({{"active", Value(true)}})}})},
-      {"apikey", Value(std::string("CANARY_SECRET"))}}));
+      {"clean", vmap({{"values", vlist({Value(std::string("CANARY_SECRET"))})}})}}));
     auto probe = std::make_shared<Probe>(kind);
     client->getRootCtx()->utility->featureAdd(client->getRootCtx(), probe);
     std::string seen = "none";

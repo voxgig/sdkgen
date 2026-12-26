@@ -287,7 +287,7 @@ final class ProjectNameOmni
         $ctx->utility = $utility;
 
         if ($ctx->options === null) {
-            $ctx->options = $client->options_map();
+            $ctx->options = $client->options;
         }
 
         // A context starts with no step output; a case may set some, such as the auth step's mark.

@@ -4,12 +4,12 @@
 // SecretsFeature.ts, following the GO port's structure
 // (tm/go/feature/secrets_feature.go) - same contract, C++ idiom.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option keeps exactly its old meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
-// wins, by sekreto's own first-hit rule rather than by special-case logic.
+// provider - a store named `options` - so an explicit value always wins, by
+// sekreto's own first-hit rule rather than by special-case logic.
 //
 // MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
 // op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -30,10 +30,10 @@
 // and the raw paths alike, with one implementation.
 //
 // WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
-// every port, this feature never writes `options.apikey`. prepareAuth places
+// every port, this feature never writes the credential option. prepareAuth places
 // the credential from the client's options on every request, and this
 // feature re-places it at the seam from a value it holds itself - same
-// construction, same suppression rules - so `optionsMap()` stays exactly
+// construction, same suppression rules - so `options()` stays exactly
 // what the caller passed, and the raw paths and the entity path cannot
 // disagree about it. go's structural rule, and in cpp it is load-bearing:
 // the timeout feature runs the inner transport on a DETACHED thread
@@ -105,6 +105,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -173,6 +174,25 @@ private:
 };
 
 
+// ---- the values given in code -----------------------------------------------
+
+class SecretsGivenProvider : public sekreto::Provider {
+public:
+  explicit SecretsGivenProvider(std::map<std::string, std::string> values) : values_(std::move(values)) {}
+
+  std::optional<std::string> lookup(const std::string& name) override {
+    auto it = values_.find(name);
+    if (values_.end() == it) return std::nullopt;
+    return it->second;
+  }
+
+  std::string describe() const override { return "options"; }
+
+private:
+  std::map<std::string, std::string> values_;
+};
+
+
 class SecretsFeature : public BaseFeature {
 public:
   using Fetcher = std::function<Value(CtxPtr, const std::string&, const Value&)>;
@@ -219,19 +239,22 @@ public:
     // A context built without a client keeps its own options: read them there.
     initctx_ = nullptr == client ? ctx : CtxPtr();
 
-    // What prepareAuth was generated from: the config declares auth only
-    // where it places a credential, and composes Basic where the primary or
-    // a scheme the caller may choose is Basic.
-    declared_ = !is_nullish(util::configOption(ctx, util::OPTION("auth")));
-    basic_ = is_true(util::configOption(ctx, util::OPTION("auth.basic")));
-    Value schemes = Struct::getpath(ctx->config, {"schemes"});
-    for (size_t i = 0; schemes.is_list() && i < schemes.as_list()->size(); i++) {
-      if ("basic" == as_str(getp((*schemes.as_list())[i], "kind"))) basic_ = true;
+    // What prepareAuth places: the config declares auth only where it places
+    // a credential, and the client's set gives each scheme's kind and
+    // placement, with auth on or off. A bought token goes to the scheme that
+    // buys one, else to the set's first that sends a credential.
+    Value listed = getp(util::declaredSet(ctx), "scheme");
+    schemes_ = listed.is_list() ? *listed.as_list() : std::vector<Value>{};
+    for (size_t i = 0; i < schemes_.size() && 0 > target_; i++) {
+      if (getName() == as_str(getp(schemes_[i], "feature"))) target_ = static_cast<int>(i);
     }
-    std::string where = as_str(util::configOption(ctx, util::OPTION("auth.in")));
-    where_ = "query" == where || "cookie" == where ? where : "header";
-    std::string credname = as_str(util::configOption(ctx, util::OPTION("auth.name")));
-    credname_ = credname.empty() ? "Authorization" : credname;
+    for (size_t i = 0; i < schemes_.size() && 0 > target_; i++) {
+      if ("hmac" != as_str(getp(schemes_[i], "kind"))) target_ = static_cast<int>(i);
+    }
+    Value tscheme = 0 > target_ ? Value::undef() : schemes_[target_];
+    lone_ = 1 == schemes_.size();
+    declared_ = !is_nullish(util::configOption(ctx, util::OPTION("auth")));
+    tokenid_ = util::slotId(tscheme);
 
     // WRAP FIRST. The fail-closed gate needs the seam whatever happens
     // below - a chain that fails to build must still refuse to send - so
@@ -246,13 +269,24 @@ public:
       return self->transport(ctx2, url, fetchdef, inner);
     };
 
-    secretname_ = fopt::foptStr(options, "name", "apikey");
+    // The provider chain is asked for each credential by its option's id, or
+    // for the one of a set of one scheme by the name the caller gives.
+    std::string named = fopt::foptStr(options, "name", "");
+    auto nameOf = [this, &named](const Value& scheme, const std::string& id) {
+      return lone_ && !named.empty() && id == util::slotId(scheme) ? named : id;
+    };
+    secretname_ = 0 > target_ || tokenid_.empty() ? named : nameOf(tscheme, tokenid_);
+    // A refresh token is asked for by its record's id, else the credential's name.
+    std::string refreshid = getName() == as_str(getp(tscheme, "feature"))
+      ? as_str(getp(getp(tscheme, "slot"), "refresh")) : "";
+    refreshname_ = refreshid.empty() ? secretname_ : lone_ && !named.empty() ? named : refreshid;
     cache_ = fopt::foptBool(options, "cache", true);
 
     // Exchange config, normalised once. Null when off, so every later
-    // decision is a null check.
+    // decision is a null check. A set with no scheme to place a bought token
+    // buys none.
     Value xopts = fopt::foptMap(options, "exchange");
-    if (fopt::foptBool(xopts, "active", false)) {
+    if (0 <= target_ && fopt::foptBool(xopts, "active", false)) {
       auto x = std::make_shared<Exchange>();
       x->client = GRANT_CLIENT == fopt::foptStr(xopts, "grant", "refresh_token");
       x->scope = as_str(getp(xopts, "scope"));
@@ -273,46 +307,68 @@ public:
       exchange_ = x;
     }
 
-    // The explicit credential, when set, is the first store in the chain.
+    // The credentials the caller set are the first store in the chain, each
+    // under the name the chain is asked for it by, so an explicit value wins
+    // by sekreto's first-hit rule.
     //
-    // WHICH option that is depends on the exchange. Without one, the secret
-    // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token and `apikey` means the
-    // opposite thing - an access token the caller already holds - so the
-    // explicit seat belongs to `exchange.refresh`, and apikey is left alone
-    // to serve as the starting access token (see resolve).
-    //
-    // Read as set, not through foptStr: an explicitly EMPTY apikey means
+    // Read as set, not through foptStr: an explicitly EMPTY credential means
     // "defer to the chain", and foptStr would answer its default for it.
-    // The client grant seats its client id and secret there instead.
-    std::vector<std::pair<std::string, Value>> seated;
-    if (!exchange_) {
-      seated.push_back({secretname_, util::option(ctx, util::OPTION("apikey"))});
-    } else if (exchange_->client) {
-      seated.push_back({CLIENT_ID, getp(xopts, "clientid")});
-      seated.push_back({CLIENT_SECRET, getp(xopts, "clientsecret")});
-    } else {
-      seated.push_back({secretname_, getp(xopts, "refresh")});
-    }
-
     std::vector<sekreto::ProviderSpec> specs;
 
-    sekreto::ProviderSpec seat;
-    seat.kind = "memory";
-    seat.name = "options";
-    bool seats = false;
-    for (const auto& given : seated) {
-      if (!given.second.is_string() || given.second.as_string().empty()) continue;
-      std::string explicitcred = given.second.as_string();
-      registerSecret(explicitcred);
-      try {
-        seat.values.set(sekreto::envkey(given.first, ""), explicitcred);
-        seats = true;
-      } catch (const std::exception& e) {
-        fail(e.what());
+    std::map<std::string, std::string> given;
+    auto give = [&](const std::string& name, const Value& value) {
+      if (!value.is_string() || value.as_string().empty()) return;
+      registerSecret(value.as_string());
+      if (!name.empty()) given[name] = value.as_string();
+    };
+    auto value = [&ctx](const std::string& id) {
+      return id.empty() ? Value::undef() : util::option(ctx, util::OPTION(id));
+    };
+
+    // A scheme that buys its token is asked for that token alone, and with
+    // the exchange on, the chain holds what buys it instead.
+    for (size_t i = 0; i < schemes_.size(); i++) {
+      const Value& scheme = schemes_[i];
+      if (exchange_ && static_cast<int>(i) == target_) continue;
+      std::vector<std::string> ids;
+      Value slot = getp(scheme, "slot");
+      if (getName() == as_str(getp(scheme, "feature"))) {
+        ids.push_back(util::slotId(scheme));
+      } else if (slot.is_map()) {
+        for (const auto& kv : *slot.as_map()) {
+          if (kv.second.is_string()) ids.push_back(kv.second.as_string());
+        }
+      }
+      for (const std::string& id : ids) {
+        if (id.empty() || recorded(id)) continue;
+        names_.push_back({id, nameOf(scheme, id)});
+        give(nameOf(scheme, id), value(id));
+        if (id == util::slotId(scheme)) sends_.push_back(id);
       }
     }
-    if (seats) specs.push_back(seat);
+
+    // The exchange reads the records of the scheme it buys for, where the
+    // set has one, else the feature's own options.
+    Value slot = getName() == as_str(getp(tscheme, "feature")) ? getp(tscheme, "slot") : Value::undef();
+    auto slotOf = [&slot](const char* key) { return as_str(getp(slot, key)); };
+    if (exchange_ && exchange_->client) {
+      std::string id = slotOf("id");
+      std::string secret = slotOf("secret");
+      clientnames_ = {id.empty() ? std::string(CLIENT_ID) : id,
+                      secret.empty() ? std::string(CLIENT_SECRET) : secret};
+      give(clientnames_.first, id.empty() ? getp(xopts, "clientid") : value(id));
+      give(clientnames_.second, secret.empty() ? getp(xopts, "clientsecret") : value(secret));
+      std::string scope = slotOf("scope");
+      if (!scope.empty()) exchange_->scope = as_str(value(scope));
+    } else if (exchange_) {
+      std::string refresh = slotOf("refresh");
+      give(refreshname_, refresh.empty() ? getp(xopts, "refresh") : value(refresh));
+    }
+    if (!given.empty()) {
+      sekreto::ProviderSpec seat;
+      seat.kind = "options";
+      specs.push_back(seat);
+    }
 
     Value providers = fopt::foptList(options, "providers");
     if (providers.is_list()) {
@@ -369,6 +425,14 @@ public:
       defs.push_back(std::static_pointer_cast<plugin::Definition>(erased));
     }
     if (!customs_.empty()) defs.push_back(customDefinition());
+    // The chain takes specs alone, so the values given in code join it as a
+    // kind of their own.
+    if (!given.empty()) {
+      defs.push_back(sekreto::providerplugin("options",
+        [given](const sekreto::ProviderSpec&) -> std::shared_ptr<sekreto::Provider> {
+          return std::make_shared<SecretsGivenProvider>(given);
+        }));
+    }
 
     sekreto::SekretoOptions sopts;
     sopts.providers = specs;
@@ -415,6 +479,16 @@ public:
     return cred_;
   }
 
+  // What the chain resolved for a record, or the token the exchange holds:
+  // the signer and this feature's seam read it (util::heldOption), so the
+  // options keep only what the caller set.
+  Value heldCredential(const std::string& id) override {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    if (id.empty() || id == tokenid_) return cred_.empty() ? Value::undef() : Value(cred_);
+    auto it = held_.find(id);
+    return held_.end() == it ? Value::undef() : Value(it->second);
+  }
+
   // sekreto's own message when the chain could not be built (an unknown
   // kind, a malformed providers entry, a provider refusing its
   // configuration), or "". While it is set the transport wrapper refuses
@@ -444,13 +518,22 @@ public:
 
 private:
   CtxPtr initctx_;
+  // What prepareAuth places: the config declares auth only where it places a
+  // credential, and the client's set gives each scheme. A bought token goes to
+  // the scheme at target_, its index in the set; -1 where none sends one.
   bool declared_ = false;
-  bool basic_ = false;
-  // Where it places the credential, "header", "query" or "cookie", and the
-  // name the config declares for it.
-  std::string where_ = "header";
-  std::string credname_ = "Authorization";
-  std::string secretname_ = "apikey";
+  std::vector<Value> schemes_;
+  int target_ = -1;
+  bool lone_ = true;
+  std::string tokenid_;
+  // Each record's id and the name the chain is asked for it by, the ids a
+  // scheme sends, which decide a hit, and what the chain resolved for each.
+  std::vector<std::pair<std::string, std::string>> names_;
+  std::vector<std::string> sends_;
+  std::map<std::string, std::string> held_;
+  std::string secretname_;
+  std::string refreshname_;
+  std::pair<std::string, std::string> clientnames_{CLIENT_ID, CLIENT_SECRET};
   bool cache_ = true;
 
   std::shared_ptr<sekreto::Sekreto> sek_;
@@ -484,6 +567,13 @@ private:
   // The FIRST failure stands: it names the entry the caller has to fix.
   void fail(const std::string& msg) {
     if (initerr_.empty()) initerr_ = msg;
+  }
+
+  bool recorded(const std::string& id) const {
+    for (const auto& record : names_) {
+      if (id == record.first) return true;
+    }
+    return false;
   }
 
   // Every value this feature resolves or buys is a secret the SDK handles,
@@ -546,41 +636,98 @@ private:
 
   // ---- credential injection ---------------------------------------------------
 
-  // Write the resolved credential into THIS request's credential header,
-  // the way prepareAuth builds it (same options auth name and prefix, same
-  // suppression rule), so the two cannot drift.
-  //
-  // `auth: null` is the documented way to send NO credential, and
-  // prepareAuth honours it by removing the header; so does this, and it
-  // never writes one - which is what keeps the exchange from transmitting
-  // exactly the credential the caller suppressed on a retry. Read with
-  // mapget + is_nullish exactly as prepareAuth reads it. An EMPTY
-  // credential leaves prepareAuth's header alone: nothing was resolved, so
-  // there is nothing to inject and nothing to retract that prepareAuth did
-  // not already decide.
-  void reheader(const Value& fetchdef) {
+  // Whether the call passes this scheme's header itself.
+  bool owns(const std::vector<std::string>& own, const Value& scheme) const {
+    std::vector<std::string> names = util::schemeHeaders(rootctx(), {scheme}, lone_);
+    return std::any_of(names.begin(), names.end(),
+                       [&own](const std::string& name) { return util::holds(own, name); });
+  }
+
+  // prepareAuth runs before the chain is asked here, at the transport, so
+  // each scheme of the set whose credential the chain resolved, or the
+  // exchange holds, is placed again where prepareAuth places it. A signing
+  // scheme is the hmac feature's, which reads the resolved key itself.
+  // Nothing is placed with auth off, as prepareAuth places nothing. Answers
+  // the URL to send. Called under mu_.
+  std::string place(const std::vector<std::string>& own, const std::string& url, const Value& fetchdef) {
+    if (authSuppressed()) return url;
+    bool signing = is_true(util::featureOption(rootctx(), "hmac", "active"));
+    std::vector<std::string> tokens(schemes_.size());
+    std::vector<Value> lacking;
+    for (size_t i = 0; i < schemes_.size(); i++) {
+      const Value& scheme = schemes_[i];
+      std::string kind = as_str(getp(scheme, "kind"));
+      bool signs = "hmac" == kind;
+      if ((signs && signing) || owns(own, scheme)) continue;
+      std::string& token = tokens[i];
+      if (exchange_ && static_cast<int>(i) == target_) {
+        token = cred_;
+      } else if ("basic" == kind) {
+        Value slot = getp(scheme, "slot");
+        std::string user = as_str(getp(slot, "user"));
+        if (0 < held_.count(user) || 0 < held_.count(as_str(getp(slot, "pass")))) {
+          token = as_str(util::heldOption(rootctx(), user));
+        }
+      } else if (!signs) {
+        auto it = held_.find(util::slotId(scheme));
+        if (held_.end() != it) token = it->second;
+      }
+      if (token.empty()) lacking.push_back(scheme);
+    }
+
+    if (std::any_of(tokens.begin(), tokens.end(), [](const std::string& token) { return !token.empty(); })) {
+      util::dropCallerHeaders(rootctx(), getp(fetchdef, "headers"), own, lacking);
+    }
+    std::string sent = url;
+    for (size_t i = 0; i < schemes_.size(); i++) {
+      if (!tokens[i].empty()) sent = replace(sent, fetchdef, schemes_[i], tokens[i]);
+    }
+    return sent;
+  }
+
+  // Where prepareAuth placed the credential the API refused, the target
+  // scheme's: a header, the query of the URL sent again, or the cookie.
+  std::string reauth(const std::string& url, const Value& fetchdef) {
+    if (0 > target_ || cred_.empty()) return url;
+    return replace(url, fetchdef, schemes_[target_], cred_);
+  }
+
+  // A scheme's credential where prepareAuth places it: a set of one scheme
+  // takes the client's auth.name and auth.prefix options. With auth off a
+  // query parameter or cookie is removed, as prepareAuth places none. Answers
+  // the URL to send.
+  std::string replace(const std::string& url, const Value& fetchdef, const Value& scheme,
+                      const std::string& cred) {
+    Value auth = getp(scheme, "auth");
+    std::string where = as_str(getp(auth, "in"));
+    if ("query" != where && "cookie" != where) where = "header";
+    std::string name = as_str(getp(auth, "name"));
+    if (name.empty()) name = "Authorization";
+    std::string given = lone_ ? as_str(util::option(rootctx(), util::OPTION("auth.name"))) : "";
+    if (!given.empty()) name = given;
+
+    std::optional<std::string> token;
+    if (!authSuppressed()) token = cred;
+
+    if ("query" == where) return requery(url, name, token);
+
     Value headers = getp(fetchdef, "headers");
-    if (!headers.is_map()) return;
+    if (!headers.is_map()) return url;
 
-    // The header prepareAuth writes: auth.name, lower-cased.
-    std::string name = as_str(util::option(rootctx(), util::OPTION("auth.name")));
-    if (name.empty()) name = "authorization";
-    for (auto& c : name) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-
-    if (authSuppressed()) {
-      map_remove(headers, name);
-      return;
+    if ("cookie" == where) {
+      recookie(headers, name, token);
+      return url;
     }
 
-    if (cred_.empty()) return;
+    if (!token) return url;
 
-    std::string value = cred_;
-    if (basic_ && is_true(util::option(rootctx(), util::OPTION("auth.basic")))) {
-      value = pair(cred_);
-    }
-
-    std::string prefix = as_str(util::option(rootctx(), util::OPTION("auth.prefix")));
-    map_put(headers, name, Value(prefix.empty() ? value : prefix + " " + value));
+    util::dropHeaders(headers, {name});
+    std::string value = "basic" == as_str(getp(scheme, "kind")) ? pair(scheme, *token) : *token;
+    Value prefix = lone_ ? util::option(rootctx(), util::OPTION("auth.prefix")) : getp(auth, "prefix");
+    std::string pre = as_str(prefix);
+    // An empty prefix (a raw apiKey credential) adds no leading space.
+    map_put(headers, util::headerLower(name), Value(pre.empty() ? value : pre + " " + value));
+    return url;
   }
 
   // The URL with the credential's pair in its query, as makeUrl writes one:
@@ -627,55 +774,20 @@ private:
     map_put(headers, "cookie", Value(joined));
   }
 
-  // Place the resolved credential where prepareAuth places it for the declared
-  // scheme: a header, the query of the URL sent, or the cookie. Answers the
-  // URL to send.
-  std::string reauth(const std::string& url, const Value& fetchdef) {
-    if ("header" == where_) {
-      reheader(fetchdef);
-      return url;
-    }
-
-    // As in a header: removed with auth off, left alone when nothing resolved.
-    bool off = authSuppressed();
-    if (!off && cred_.empty()) return url;
-    std::optional<std::string> token;
-    if (!off) token = cred_;
-    std::string name = as_str(util::option(rootctx(), util::OPTION("auth.name")));
-    if (name.empty()) name = credname_;
-
-    if ("query" == where_) return requery(url, name, token);
-
-    Value headers = getp(fetchdef, "headers");
-    if (headers.is_map()) recookie(headers, name, token);
-    return url;
-  }
-
   // prepareAuth's decision: suppressed where the config declares no auth,
-  // or where `auth` is null.
+  // or where the caller switched auth off.
   bool authSuppressed() const {
-    return !declared_ || is_nullish(util::option(rootctx(), util::OPTION("auth")));
+    Value active = util::option(rootctx(), util::OPTION("auth.active"));
+    return !declared_ || (active.is_bool() && !active.as_bool());
   }
 
   // The client's root context, which carries its option table.
   CtxPtr rootctx() const { return nullptr != client ? client->getRootCtx() : initctx_; }
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
-  std::string pair(const std::string& token) {
-    static const char* ALPHABET =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string in = token + ":" + as_str(util::option(rootctx(), util::OPTION("password")));
-    std::string out;
-    out.reserve(((in.size() + 2) / 3) * 4);
-    for (size_t i = 0; i < in.size(); i += 3) {
-      unsigned int v = static_cast<unsigned char>(in[i]) << 16;
-      if (i + 1 < in.size()) v |= static_cast<unsigned int>(static_cast<unsigned char>(in[i + 1])) << 8;
-      if (i + 2 < in.size()) v |= static_cast<unsigned int>(static_cast<unsigned char>(in[i + 2]));
-      out += ALPHABET[(v >> 18) & 0x3f];
-      out += ALPHABET[(v >> 12) & 0x3f];
-      out += (i + 1 < in.size()) ? ALPHABET[(v >> 6) & 0x3f] : '=';
-      out += (i + 2 < in.size()) ? ALPHABET[v & 0x3f] : '=';
-    }
+  // Under Basic the token is the user half: prepareAuth's pair.
+  std::string pair(const Value& scheme, const std::string& token) {
+    std::string pass = as_str(util::heldOption(rootctx(), as_str(getp(getp(scheme, "slot"), "pass"))));
+    std::string out = base64(token + ":" + pass);
     registerSecret(out);
     return out;
   }
@@ -764,20 +876,29 @@ private:
       return "";
     }
 
+    // Each named by the option the caller sets it with.
+    Value tscheme = 0 > target_ ? Value::undef() : schemes_[target_];
+    Value slot = getName() == as_str(getp(tscheme, "feature")) ? getp(tscheme, "slot") : Value::undef();
+    auto optionAt = [&slot](const char* slotkey, const char* key) {
+      std::string id = as_str(getp(slot, slotkey));
+      return !id.empty() && nullptr != util::OPTION(id) ? util::optionPath(id)
+                                                         : util::featurePath("secrets", key);
+    };
     if (x.client) {
       const std::string* held[2] = {&clientid_, &clientsecret_};
-      const char* names[2] = {CLIENT_ID, CLIENT_SECRET};
-      const char* given[2] = {"clientid", "clientsecret"};
+      const std::string* names[2] = {&clientnames_.first, &clientnames_.second};
+      const char* slotkeys[2] = {"id", "secret"};
+      const char* given[2] = {"exchange.clientid", "exchange.clientsecret"};
       for (int i = 0; i < 2; i++) {
         if (held[i]->empty()) {
-          return std::string("secrets: no client credentials: the provider chain has no '") +
-                 names[i] + "', and " + util::featurePath("secrets", "exchange") + "." +
-                 given[i] + " is unset";
+          return "secrets: no client credentials: the provider chain has no '" + *names[i] +
+                 "', and " + optionAt(slotkeys[i], given[i]) + " is unset";
         }
       }
     } else if (refresh_.empty()) {
-      return "secrets: no refresh token: the provider chain has no '" + secretname_ +
-             "', and " + util::featurePath("secrets", "exchange") + ".refresh is unset";
+      return "secrets: no refresh token: the provider chain has no '" + refreshname_ +
+             (!secretname_.empty() && secretname_ != refreshname_ ? "' or '" + secretname_ : "") +
+             "', and " + optionAt("refresh", "exchange.refresh") + " is unset";
     }
 
     CtxPtr root = rootctx();
@@ -968,74 +1089,95 @@ private:
     if (cache_ && resolved_) return "";
     if (!sek_ || authSuppressed()) return "";
 
-    // The client-credentials grant asks the chain for the client's pair, not
-    // for `name`.
+    // A miss after a hit, with caching off, withdraws the credential. A
+    // credential each scheme sends decides the hit.
+    bool hit = true;
+    std::string err;
+    for (const auto& record : names_) {
+      std::optional<std::string> found;
+      if (!lookup(record.second, found, err)) return err;
+      if (found.has_value()) {
+        held_[record.first] = found.value();
+      } else {
+        held_.erase(record.first);
+        if (sends_.end() != std::find(sends_.begin(), sends_.end(), record.first)) hit = false;
+      }
+    }
+
+    // The client-credentials grant asks the chain for the client's pair.
     if (exchange_ && exchange_->client) {
       std::optional<std::string> id;
       std::optional<std::string> secret;
-      refused_ = nullptr;
-      try {
-        id = sek_->tryget(CLIENT_ID);
-        secret = sek_->tryget(CLIENT_SECRET);
-      } catch (const std::exception& e) {
-        return e.what();
+      if (!lookup(clientnames_.first, id, err) || !lookup(clientnames_.second, secret, err)) {
+        return err;
       }
       track_.resolves++;
       clientid_ = id.value_or("");
       clientsecret_ = secret.value_or("");
-      if (!clientid_.empty()) registerSecret(clientid_);
-      if (!clientsecret_.empty()) registerSecret(clientsecret_);
-      return hold();
+      return hold(hit);
     }
-
-    std::optional<std::string> found;
-    refused_ = nullptr;
-    try {
-      found = sek_->tryget(secretname_);
-    } catch (const std::exception& e) {
-      // A provider ERROR fails the op (via the transport gate); only a MISS
-      // falls through.
-      return e.what();
-    }
-    track_.resolves++;
-    if (found.has_value()) registerSecret(found.value());
 
     if (!exchange_) {
       // A hit is the credential. An UNCACHED miss after an earlier hit is a
       // revocation: the chain now says no provider has the secret, so the
-      // resolved value must not keep going out on the wire. (An explicit
-      // apikey OPTION is never lost here - it seats FIRST in the chain as a
-      // memory provider, so the chain HITS while one is set.)
-      cred_ = found.has_value() ? found.value() : "";
-      resolved_ = true;
+      // resolved value must not keep going out on the wire. A miss is never
+      // kept, so the next request asks again. (An explicit credential OPTION
+      // is never lost here - it seats FIRST in the chain as the `options`
+      // provider, so the chain HITS while one is set.)
+      track_.resolves++;
+      auto it = tokenid_.empty() ? held_.end() : held_.find(tokenid_);
+      cred_ = held_.end() == it ? "" : it->second;
+      resolved_ = hit;
       return "";
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
-    // may already hold a usable access token, and the API is what gets to
-    // say whether it does.
-    refresh_ = found.has_value() ? found.value() : "";
+    // every later purchase, asked for by its record's id, else by the
+    // credential's name. A miss is not fatal here - the credential the
+    // caller set may already be a usable access token, and the API is what
+    // gets to say whether it does.
+    std::optional<std::string> found;
+    if (!lookup(refreshname_, found, err)) return err;
+    if (!found.has_value() && !secretname_.empty() && secretname_ != refreshname_) {
+      if (!lookup(secretname_, found, err)) return err;
+    }
+    track_.resolves++;
+    refresh_ = found.value_or("");
 
-    return hold();
+    return hold(hit);
   }
 
-  std::string hold() {
-    if (cred_.empty()) {
+  // One lookup, a hit registered as a secret. A provider ERROR answers false
+  // with the provider's own message and fails the op (via the transport
+  // gate); only a MISS falls through.
+  bool lookup(const std::string& name, std::optional<std::string>& found, std::string& err) {
+    refused_ = nullptr;
+    try {
+      found = sek_->tryget(name);
+    } catch (const std::exception& e) {
+      err = e.what();
+      return false;
+    }
+    if (found.has_value()) registerSecret(found.value());
+    return true;
+  }
+
+  std::string hold(bool hit) {
+    if (cred_.empty() && !tokenid_.empty()) {
       // A starting access token supplied as the OPTION (no feature ever writes it).
-      Value held = util::option(rootctx(), util::OPTION("apikey"));
+      Value held = util::option(rootctx(), util::OPTION(tokenid_));
       if (held.is_string()) cred_ = held.as_string();
     }
     if (!cred_.empty()) {
       // Spend it: if it is stale the API answers with an expiry status and
       // the wrapper buys another, which is the same path expiry takes anyway.
-      resolved_ = true;
+      resolved_ = hit;
       return "";
     }
 
     std::string berr = buy();
     if (!berr.empty()) return berr;
-    resolved_ = true;
+    resolved_ = hit;
     return "";
   }
 
@@ -1043,6 +1185,12 @@ private:
 
   Value transport(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                   const Fetcher& inner) {
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    std::vector<std::string> own = util::ownHeaders(ctx);
+    bool owned = 0 <= target_ && owns(own, schemes_[target_]);
+    if (lone_ && owned && initerr_.empty()) return inner(ctx, url, fetchdef);
+
     bool suppressed = false;
     std::string sent = url;
     {
@@ -1069,18 +1217,19 @@ private:
 
       if (exchange_) renew();
 
-      // Inject the resolved credential into THIS request (prepareAuth placed
-      // it from the options apikey; the chain-resolved value lives in feature
-      // state instead). A credential in the query rides in the URL sent.
-      sent = reauth(url, fetchdef);
+      // Inject the resolved credentials into THIS request (prepareAuth placed
+      // them from the options; the chain-resolved values live in feature state
+      // instead). A credential in the query rides in the URL sent.
+      sent = place(own, url, fetchdef);
       suppressed = authSuppressed();
     }
 
     if (!exchange_) return inner(ctx, sent, fetchdef);
 
-    // A refusal of an unauthenticated request is not an expired token, and
-    // retrying would transmit the credential that auth off withholds.
-    if (suppressed) return inner(ctx, sent, fetchdef);
+    // A refusal of an unauthenticated request, or of the call's own credential,
+    // is not an expired token, and retrying would transmit the credential that
+    // auth off withholds.
+    if (suppressed || owned) return inner(ctx, sent, fetchdef);
 
     int max = exchange_->retries;
     int attempt = 0;

@@ -47,6 +47,7 @@ my $_run = $_runner->('primary');
 my $spec = $_run->{spec};
 my $runset = $_run->{runset};
 my $runsetflags = $_run->{runsetflags};
+translated_corpus($spec);
 
 # Under the old inline runner the suite drove the SDK directly; under omni
 # the runpack's client is the provider wrapping it. This suite treats the
@@ -107,6 +108,40 @@ my %PENDING = map { $_ => 1 } qw(
 
 
 # === Helpers ===
+
+# The options a case gives, by id or by an earlier path, where this SDK sets
+# them (D36), with what make_options returns; an error naming an option by an
+# earlier name names it by today's.
+sub translated_corpus {
+  my ($corpus) = @_;
+  return unless ref($corpus) eq 'HASH';
+  for my $name (sort keys %$corpus) {
+    my $section = $corpus->{$name};
+    next unless ref($section) eq 'HASH';
+    my $setup = ref($section->{DEF}) eq 'HASH' ? $section->{DEF}{setup} : undef;
+    if (ref($setup) eq 'HASH') {
+      $setup->{$_} = ProjectNameTestRunner::translated($setup->{$_}) for sort keys %$setup;
+    }
+    for my $group (values %$section) {
+      next unless ref($group) eq 'HASH' && ref($group->{set}) eq 'ARRAY';
+      for my $kase (grep { ref($_) eq 'HASH' } @{ $group->{set} }) {
+        my $in = $kase->{in};
+        # Read by value: a foreach alias would create the keys a case lacks.
+        my @holders = grep { ref($_) eq 'HASH' }
+          map { $_->[0] } [$kase->{ctx}], [$in], [ref($in) eq 'HASH' ? $in->{config} : undef];
+        for my $holder (@holders) {
+          $holder->{options} = ProjectNameTestRunner::translated($holder->{options})
+            if ref($holder->{options}) eq 'HASH';
+        }
+        $kase->{match}{out} = ProjectNameTestRunner::translated($kase->{match}{out})
+          if 'makeOptions' eq $name && ref($kase->{match}) eq 'HASH' && defined $kase->{match}{out};
+        $kase->{err} = ProjectNameTestRunner::renamed_text($kase->{err})
+          if defined $kase->{err} && !ref $kase->{err};
+      }
+    }
+  }
+  return;
+}
 
 # Run one corpus section, failing loudly when it would run ZERO cases. A
 # renamed section or a fixture that compiled to an empty `set` used to
@@ -212,8 +247,6 @@ sub _auth_credential {
     'utility' => $auth_utility,
     'opname' => 'load',
   }, undef);
-  # The DEF setup this client is built from carries `auth.basic: false`, so
-  # the single-token branch runs and there is a credential to find.
   $ctx->{spec} = ProjectNameSpec->new({
     'headers' => {}, 'query' => {}, 'step' => 's' });
   my (undef, $err) = $auth_utility->{prepare_auth}->($ctx);
@@ -381,7 +414,7 @@ runsection('makeError', sub {
 {
   my $calls = [];
   my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
-    'auth' => undef,
+    'auth' => { 'active' => 0 },
     # Concrete base: a live construction must satisfy any server variables
     # a templated base URL declares; a literal base sidesteps the
     # requirement.
@@ -410,7 +443,7 @@ runsection('makeError', sub {
 
 {
   my $blocked_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
-    'auth' => undef,
+    'auth' => { 'active' => 0 },
     'base' => 'http://localhost:8080',
     'system' => {
       'fetch' => sub { return ({}, undef) },
@@ -463,7 +496,7 @@ SKIP: {
   my $base = 'http://127.0.0.1:' . $server->sockport;
   close $server;
 
-  my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => $base, 'auth' => undef }));
+  my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => $base, 'auth' => { 'active' => 0 } }));
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({
     'opname' => 'load',
@@ -503,8 +536,9 @@ sub redirect_headers {
 
 # The API's origin redirects; the other origin, another port, records what
 # reaches it. One child serves both, recording each request, until it is told
-# to stop. The secret is registered as a caller's is: as the apikey. Answers
-# the response, the error and what arrived.
+# to stop. The secret is registered as a caller registers a value to mask, in
+# clean.values, which every SDK takes. Answers the response, the error and
+# what arrived.
 sub redirect_fetch {
   my ($options, $path, $fetchdef) = @_;
   require IO::Socket::INET;
@@ -557,7 +591,8 @@ sub redirect_fetch {
 
   my $base = "http://127.0.0.1:$apiport";
   my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => $base,
-    'apikey' => $REDIRECT_SECRET, 'auth' => undef, %$options }));
+    'auth' => { 'active' => 0 }, %$options,
+    'clean' => { %{ $options->{clean} || {} }, 'values' => [$REDIRECT_SECRET] } }));
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({ 'opname' => 'load' }, $live_client->get_root_ctx);
   my ($res, $err) = $live_utility->{fetcher}->($ctx, "$base$path", $fetchdef);
@@ -628,7 +663,7 @@ for my $method ('PUT', 'GET') {
 # Nothing listens on port 9: a request the guard let through fails there.
 {
   my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
-    { 'base' => 'http://127.0.0.1:9', 'auth' => undef }));
+    { 'base' => 'http://127.0.0.1:9', 'auth' => { 'active' => 0 } }));
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({
     'opname' => 'create',
@@ -759,16 +794,10 @@ runsection('makeContext', sub {
 runsection('makeOptions', sub {
   my ($vin) = @_;
   $vin = {} unless ref($vin) eq 'HASH';
-  my $config = $vin->{config};
-  $config = { %$config, 'options' => ProjectNameTestRunner::at_path($config->{options}) }
-    if ref($config) eq 'HASH' && defined $config->{options};
-  my $ctx = $utility->{make_context}->({
-    'options' => ProjectNameTestRunner::at_path($vin->{options}),
-    'config' => $config,
-  }, undef);
+  my $ctx = $utility->{make_context}->({ 'options' => $vin->{options}, 'config' => $vin->{config} }, undef);
   $ctx->{client} = $client;
   $ctx->{utility} = $utility;
-  return ProjectNameTestRunner::at_home($utility->{make_options}->($ctx));
+  return $utility->{make_options}->($ctx);
 });
 
 
@@ -777,7 +806,7 @@ runsection('makeOptions', sub {
 runsection('makeRequest', sub {
   my ($view) = @_;
   my $ctx = ProjectNameOmni::livectx($view);
-  $ctx->{options} = $client->options_map;
+  $ctx->{options} = $client->options;
   return _unwrap($utility->{make_request}->($ctx));
 });
 
@@ -840,13 +869,13 @@ runsection('makeResponse', sub {
 # === makeSpec ===
 
 {
-  my $spec_client = ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(_def_setup('makeSpec')));
+  my $spec_client = ProjectNameSDK->test(undef, _def_setup('makeSpec'));
 
   runsection('makeSpec', sub {
     my ($view) = @_;
     my $ctx = ProjectNameOmni::livectx($view);
     $ctx->{client} = $spec_client;
-    $ctx->{options} = $spec_client->options_map;
+    $ctx->{options} = $spec_client->options;
     return _unwrap($utility->{make_spec}->($ctx));
   });
 }
@@ -859,7 +888,6 @@ runsection('makeResponse', sub {
 runsection('makePoint', sub {
   my ($view) = @_;
   my $ctx = ProjectNameOmni::livectx($view);
-  $ctx->{options} = ProjectNameTestRunner::at_path($ctx->{options});
   my ($point, $err) = $utility->{make_point}->($ctx);
   # The corpus asserts refusals by code (`match: {out: {code: ...}}`), so
   # an error is the RESULT here, flattened to the map the corpus reads.
@@ -928,9 +956,12 @@ SKIP: {
   skip("this SDK's config declares no auth, so it places no credential", 2)
     unless exists ProjectNameTestRunner::at_home(ProjectNameConfig::make_config()->{options} // {})->{auth};
 
-  my $setup = ProjectNameTestRunner::keyed(_def_setup('prepareAuth'));
-  skip(ProjectNameTestRunner::UNKEYED(), 2) unless defined $setup;
-  my $auth_client = ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path($setup));
+  # The case sends its key as given: a scheme that encodes or signs it cannot.
+  my $given = _def_setup('prepareAuth') // {};
+  my $setup = ProjectNameTestRunner::keyed($given, ProjectNameTestRunner::RAW());
+  skip(defined ProjectNameTestRunner::keyed($given) ? ProjectNameTestRunner::UNRAW()
+    : ProjectNameTestRunner::UNKEYED(), 2) unless defined $setup;
+  my $auth_client = ProjectNameSDK->test(undef, $setup);
 
   # The corpus writes the credential as `headers.authorization`: a
   # PLACEHOLDER each runner points at the container and name this API
@@ -948,8 +979,10 @@ SKIP: {
   runsection('prepareAuth', sub {
     my ($view) = @_;
     my $ctx = ProjectNameOmni::livectx($view);
+    # The client's own option table, scheme and all, not the options the
+    # harness filled in from its own client.
     $ctx->{client} = $auth_client;
-    $ctx->{options} = $auth_client->options_map;
+    $ctx->{options} = undef;
     return _unwrap($utility->{prepare_auth}->($ctx));
   });
 
@@ -1028,7 +1061,6 @@ for my $kind (qw(form multipart raw)) {
   runcodec('prepareBody', $kind, ('raw' eq $kind ? undef : $kind), sub {
     my ($view) = @_;
     my $ctx = ProjectNameOmni::livectx($view);
-    $ctx->{options} = ProjectNameTestRunner::at_path($ctx->{options});
     local $ctx->{utility}{multipart_boundary} = sub { 'BOUNDARY' };
     $ctx->{reqdata} = sourced($ctx->{reqdata});
     $ctx->{reqmatch} = sourced($ctx->{reqmatch});
@@ -1042,7 +1074,6 @@ for my $kind (qw(form multipart raw)) {
 runcodec('resultBody', 'raw', 'raw', sub {
   my ($view) = @_;
   my $ctx = ProjectNameOmni::livectx($view);
-  $ctx->{options} = ProjectNameTestRunner::at_path($ctx->{options});
   $ctx->{response}{body} = sourced($ctx->{response}{body});
   my $result = $ctx->{utility}{result_body}->($ctx);
   _raise($result->{err});

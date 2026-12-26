@@ -1,6 +1,7 @@
 # ProjectName SDK streaming feature
 
 from __future__ import annotations
+import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -21,6 +22,7 @@ class ProjectNameStreamingFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -45,11 +47,12 @@ class ProjectNameStreamingFeature(ProjectNameBaseFeature):
         result.stream = lambda: self._iterate(result)
 
         client = self.client
-        track = getattr(client, "_streaming", None)
-        if track is None:
-            track = {"opened": 0}
-            client._streaming = track
-        track["opened"] += 1
+        with self._lock:
+            track = getattr(client, "_streaming", None)
+            if track is None:
+                track = {"opened": 0}
+                client._streaming = track
+            track["opened"] += 1
 
     def _iterate(self, result):
         chunk_delay = self.options.get("chunkDelay") or 0
@@ -71,7 +74,9 @@ class ProjectNameStreamingFeature(ProjectNameBaseFeature):
             yield item
 
     def _streamable(self, ctx):
-        ops = self.options.get("ops") or ["list"]
+        ops = self.options.get("ops")
+        if ops is None:
+            ops = ["list"]
         opname = ctx.op.name if ctx.op is not None else None
         return opname in ops
 

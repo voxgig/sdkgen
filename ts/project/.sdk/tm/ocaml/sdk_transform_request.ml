@@ -125,12 +125,13 @@ let field_arg (ctx : ctx) (name : string) : bool =
     ["header"; "cookie"; "query"]
 
 (* A header, cookie or query argument travels where prepare_headers_util or
-   prepare_query_util sends it, so the body is built from the request data
-   without it, unless the point marks it as a field the body keeps. *)
+   prepare_query_util sends it, and a `path` one in the URL, so the body is
+   built from the request data without it, unless the point marks it as a field
+   the body keeps. *)
 let routed_arg_names (ctx : ctx) : string list =
   List.filter (fun name -> not (field_arg ctx name))
     (List.map (fun (name, _, _) -> name)
-       (call_args ctx "header" @ call_args ctx "cookie" @ call_args ctx "query"))
+       (List.concat_map (call_args ctx) ["header"; "cookie"; "query"; "path"]))
 
 let transform_request_util (ctx : ctx) : value =
   (match ctx.c_spec with Some s -> s.sp_step <- "reqform" | None -> ());

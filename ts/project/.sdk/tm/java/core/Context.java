@@ -11,7 +11,7 @@ import JAVAPACKAGE.utility.struct.Struct;
 
 /** Per-operation context threaded through the pipeline and feature hooks. */
 @SuppressWarnings({"unchecked"})
-public class Context {
+public class Context implements Cloneable {
 
   public String id;
   public Map<String, Object> out = new LinkedHashMap<>();
@@ -23,6 +23,8 @@ public class Context {
   public Map<String, Object> point;
   public Map<String, Object> config;
   public Map<String, Object> entopts;
+  // A context built by hand sets it, so Java cannot close it: the root
+  // context's is a copy, and neither a write nor a new map reaches a request.
   public Map<String, Object> options;
   // The option table make-options builds; read it through utility/Option.
   public Object[] optable;
@@ -318,6 +320,17 @@ public class Context {
     // the Operation stored first.
     Operation stored = this.opmap.putIfAbsent(cacheKey, op);
     return null == stored ? op : stored;
+  }
+
+  // Field for field: what a field holds is shared.
+  @Override
+  public Context clone() {
+    try {
+      return (Context) super.clone();
+    }
+    catch (CloneNotSupportedException e) {
+      throw new AssertionError(e);
+    }
   }
 
   public SdkError makeError(String code, String msg) {

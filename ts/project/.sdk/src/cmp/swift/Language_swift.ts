@@ -7,7 +7,8 @@ import { camelify, entityName, names, typeNames } from '@voxgig/sdkgen'
 const SWIFT_SDK_TYPES = new Set<string>([
   'Context', 'Control', 'Entity', 'Operation', 'ParamDef', 'Point', 'Response',
   'Result', 'SdkConfig', 'SdkSchema', 'Spec', 'Utility',
-  'OptionDerived', 'OptionEntry', 'OptionSlot',
+  'OptionDerived', 'OptionEarlier', 'OptionEntry', 'OptionSlot',
+  'AuthPlacement',
   'CondenseView', 'Injection', 'Injector', 'JSON', 'JSONParseError', 'Modify',
   'OrderedDictionary', 'Sentinel', 'StructError', 'Value', 'VList', 'VMap',
   'WalkApply',
@@ -117,6 +118,7 @@ const LANG: Language = {
       ARRAY: '[Value]',
       OBJECT: 'VMap',
       ANY: 'Value',
+      BINARY: 'Data',
     },
     any: 'Value',
   },
@@ -136,7 +138,7 @@ const LANG: Language = {
   },
 
   sdk: {
-    testClient: (Name) => Name + 'SDK.testSDK(nil, nil)',
+    testClient: (Name) => 'try ' + Name + 'SDK.testSDK(nil, nil)',
   },
 }
 

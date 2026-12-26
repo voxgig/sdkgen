@@ -20,6 +20,7 @@ public class PagingFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._paging record).
     public Dictionary<string, object?>? Last;
@@ -328,7 +329,10 @@ public class PagingFeature : BaseFeature
         }
 
         result.Paging = paging;
-        Last = paging;
+        lock (_lock)
+        {
+            Last = paging;
+        }
 
         if (ctx.Ctrl != null)
         {
@@ -430,6 +434,7 @@ public class PagingFeature : BaseFeature
         spec.Prefix = "";
         spec.Path = path;
         spec.Suffix = "";
+        spec.Followed = true;
         spec.Query = query;
     }
 

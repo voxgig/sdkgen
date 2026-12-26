@@ -63,7 +63,7 @@ defmodule ProjectName.Feature.Telemetry do
       S.setprop(ctx, "_telemetry_span", span)
 
       telemetry = S.getprop(S.getprop(f, "client"), "_telemetry")
-      S.setprop(telemetry, "active", S.getprop(telemetry, "active") + 1)
+      F.locked(f, fn -> S.setprop(telemetry, "active", S.getprop(telemetry, "active") + 1) end)
       nil
     end
   end
@@ -135,8 +135,11 @@ defmodule ProjectName.Feature.Telemetry do
       out = F.clean(ctx, span)
 
       telemetry = S.getprop(S.getprop(f, "client"), "_telemetry")
-      S.setprop(telemetry, "active", S.getprop(telemetry, "active") - 1)
-      F.list_push(S.getprop(telemetry, "spans"), out)
+
+      F.locked(f, fn ->
+        S.setprop(telemetry, "active", S.getprop(telemetry, "active") - 1)
+        F.list_push(S.getprop(telemetry, "spans"), out)
+      end)
 
       exporter = S.getprop(F.opts(f), "exporter")
 

@@ -527,6 +527,7 @@ pub fn idempotent(ctx: &Rc<Context>, fetchdef: &Value) -> bool {
     }
     let name = feature_option(ctx, "idempotency", "header")
         .as_str()
+        .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_else(|| "idempotency-key".to_string());
     match getp(fetchdef, "headers") {

@@ -2,21 +2,26 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
 const { cancelBody } = require('../../utility/TransferUtility')
-const { OPTION, configOption, featurePath, option } = require('../../utility/OptionUtility')
-const { cookieKeep } = require('../../utility/PrepareHeadersUtility')
+const {
+  OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
+} = require('../../utility/OptionUtility')
+const {
+  cookieKeep, dropHeaders, ownHeaders, schemeHeaders,
+} = require('../../utility/PrepareHeadersUtility')
 const { escurl } = require('../../utility/StructUtility')
-const { Sekreto, envkey } = require('./sekreto')
+const { Sekreto } = require('./sekreto')
 
 
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
 // access-token exchange some APIs require on top of it.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option the client's scheme reads is an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider — a `memory` store named `options` — so an explicit value always
-// wins, by sekreto's own first-hit rule rather than by special-case logic.
+// provider — one named `options`, holding each value under its record's name —
+// so an explicit value always wins, by sekreto's own first-hit rule rather
+// than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
@@ -42,7 +47,7 @@ const { Sekreto, envkey } = require('./sekreto')
 // before calling makeSpec, so the PreSpec hook below resolves the secret
 // once and holds it, and prepareAuth reads it through credential().
 // ProjectNameSDK.prepare() bypasses feature hooks entirely, so it awaits
-// client._secrets.resolve() itself — which is what defends the raw
+// client._secrets.PreSpec(ctx) itself — which is what defends the raw
 // direct()/graphql() paths, since both reach the wire through prepare().
 //
 // The credential is never written into the options, so client.options()
@@ -123,11 +128,25 @@ class SecretsFeature extends BaseFeature {
 
   _client
   _declared = false
+  /** @type {any} */
+  _target
+  _lone = true
   _basic = false
   _where = 'header'
   _credname = 'Authorization'
+  _prefix = ''
   _sekreto
-  _secretname = 'apikey'
+  /** @type {string | undefined} */
+  _tokenid
+  /** @type {Map<string, string>} */
+  _names = new Map()
+  /** @type {Set<string>} */
+  _sends = new Set()
+  /** @type {Record<string, string | undefined>} */
+  _held = {}
+  _secretname = ''
+  _refreshname = ''
+  _clientnames = [CLIENT_ID, CLIENT_SECRET]
   _resolving
   _cache = true
 
@@ -173,24 +192,43 @@ class SecretsFeature extends BaseFeature {
 
     this._client = client
 
-    // What PrepareAuth was generated from: the config declares auth only
-    // where it places a credential, and composes Basic where the primary or
-    // a scheme the caller may choose is Basic.
+    // What PrepareAuth places: the config declares auth only where it places
+    // a credential, and the client's set gives each scheme's kind and
+    // placement, with auth on or off. A bought token goes to the scheme that
+    // buys one, else to the set's first that sends a credential.
+    const set = declaredSet(ctx)
+    /** @type {any[]} */
+    const schemes = Array.isArray(set?.scheme) ? set.scheme : []
+    const target = schemes.find((s) => this.name === s.feature) ??
+      schemes.find((s) => 'hmac' !== s.kind)
+    this._target = target
+    this._lone = 1 === schemes.length
     this._declared = null != configOption(ctx, OPTION.auth)
-    this._basic = true === configOption(ctx, OPTION['auth.basic']) ||
-      (ctx.config?.schemes || []).some((s) => 'basic' === s?.kind)
-    const where = configOption(ctx, OPTION['auth.in'])
+    this._basic = 'basic' === target?.kind
+    const where = target?.auth?.in
     this._where = 'query' === where || 'cookie' === where ? where : 'header'
-    const credname = configOption(ctx, OPTION['auth.name'])
+    const credname = target?.auth?.name
     this._credname = 'string' === typeof credname && '' !== credname ? credname : 'Authorization'
+    this._prefix = 'string' === typeof target?.auth?.prefix ? target.auth.prefix : ''
+    this._tokenid = slotId(target)
 
-    this._secretname = 'string' === typeof fopts.name &&
-      '' !== fopts.name ? fopts.name : 'apikey'
+    // The provider chain is asked for each credential by its option's id, or
+    // for the one of a set of one scheme by the name the caller gives.
+    const named = 'string' === typeof fopts.name && '' !== fopts.name ? fopts.name : undefined
+    const nameOf = (/** @type {any} */ scheme, /** @type {string} */ id) =>
+      this._lone && null != named && id === slotId(scheme) ? named : id
+    this._secretname = null == target || null == this._tokenid ? named ?? '' :
+      nameOf(target, this._tokenid)
+    // A refresh token is asked for by its record's id, else the credential's name.
+    const refreshid = this.name === target?.feature ? target?.slot?.refresh : undefined
+    this._refreshname = 'string' !== typeof refreshid ? this._secretname :
+      this._lone && null != named ? named : refreshid
 
     // Exchange config, normalised once. Null when off, so every later
     // decision is a null check rather than a repeated `true === ...active`.
+    // A set with no scheme to place a bought token buys none.
     const xopts = fopts.exchange
-    this._exchange = (null != xopts && true === xopts.active) ? {
+    this._exchange = (null != target && null != xopts && true === xopts.active) ? {
       grant: GRANT_CLIENT === xopts.grant ? GRANT_CLIENT : 'refresh_token',
       path: 'string' === typeof xopts.path ? xopts.path : 'auth/token',
       url: 'string' === typeof xopts.url ? xopts.url : '',
@@ -208,33 +246,60 @@ class SecretsFeature extends BaseFeature {
     // The explicit credential, when set, is the first store in the chain.
     //
     // WHICH option that is depends on the exchange. Without one, the secret
-    // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token and `apikey` means the
-    // opposite thing — an access token the caller already holds — so the
-    // explicit seat belongs to `exchange.refresh`, and apikey is left alone
-    // to serve as the starting access token (see resolve below). The
-    // client-credentials grant seats its client id and secret there instead.
-    const given = {}
+    // being resolved IS the credential the transport sends, so the
+    // credential option is it. With one, the secret is a REFRESH token and
+    // the credential option means the opposite thing — an access token the
+    // caller already holds — so the explicit seat belongs to `refresh`, and
+    // the credential option is left to serve as the starting access token
+    // (see resolve below). The client-credentials grant seats its client id
+    // and secret there instead.
+    const given = Object.create(null)
     const give = (name, value) => {
       if ('string' === typeof value && '' !== value) {
         this._register(value)
-        given[envkey(name)] = value
+        if ('' !== name) {
+          given[name] = value
+        }
+      }
+    }
+    const value = (/** @type {string | undefined} */ id) =>
+      null == id ? undefined : option(ctx, OPTION[id])
+
+    // A scheme that buys its token is asked for that token alone, and with
+    // the exchange on, the chain holds what buys it instead.
+    for (const scheme of schemes) {
+      if (null != this._exchange && scheme === target) {
+        continue
+      }
+      const ids = this.name === scheme.feature ? [slotId(scheme)] : Object.values(scheme.slot ?? {})
+      for (const id of ids) {
+        if ('string' === typeof id && !this._names.has(id)) {
+          this._names.set(id, nameOf(scheme, id))
+          give(nameOf(scheme, id), value(id))
+          if (id === slotId(scheme)) {
+            this._sends.add(id)
+          }
+        }
       }
     }
 
-    if (null == this._exchange) {
-      give(this._secretname, option(ctx, OPTION.apikey))
+    // The exchange reads the records of the scheme it buys for, where the
+    // set has one, else the feature's own options.
+    const slot = this.name === target?.feature ? target.slot ?? {} : {}
+    if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
+      this._clientnames = [slot.id ?? CLIENT_ID, slot.secret ?? CLIENT_SECRET]
+      give(this._clientnames[0], null != slot.id ? value(slot.id) : xopts.clientid)
+      give(this._clientnames[1], null != slot.secret ? value(slot.secret) : xopts.clientsecret)
+      if (null != slot.scope) {
+        this._exchange.scope = String(value(slot.scope) ?? '')
+      }
     }
-    else if (GRANT_CLIENT === this._exchange.grant) {
-      give(CLIENT_ID, xopts.clientid)
-      give(CLIENT_SECRET, xopts.clientsecret)
-    }
-    else {
-      give(this._secretname, xopts.refresh)
+    else if (null != this._exchange) {
+      give(this._refreshname, null != slot.refresh ? value(slot.refresh) : xopts.refresh)
     }
 
     if (0 < Object.keys(given).length) {
-      providers.push({ kind: 'memory', name: 'options', values: given })
+      providers.push({ lookup: (name) => given[name], describe: () => 'options' })
     }
 
     for (const p of (fopts.providers || [])) {
@@ -252,8 +317,12 @@ class SecretsFeature extends BaseFeature {
     })
 
     // Seam for ProjectNameSDK.prepare() (no feature hooks on that path)
-    // and for the public secrets() accessor.
-    client._secrets = this
+    // and for the public secrets() accessor. It holds what the chain
+    // resolved, so a spread or a logger walking the client's own properties
+    // must not reach it.
+    Object.defineProperty(client, '_secrets', {
+      value: this, enumerable: false, writable: true, configurable: true
+    })
 
     // Wrap the transport ONLY when there is an exchange to defend. A spent
     // access token is discovered from the response, and this is the one
@@ -284,17 +353,21 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  // The credential this feature holds (undefined when none): the state
-  // prepareAuth places. Tests and callers read it here, as the options
-  // never carry it.
-  credential() {
-    return this._cred
+  // What the chain resolved for a record, or the token the exchange holds
+  // (undefined when none): the state prepareAuth places. Tests and callers
+  // read it here, as the options never carry it.
+  /**
+   * @param {string} [id]
+   * @returns {string | undefined}
+   */
+  credential(id) {
+    return null == id || id === this._tokenid ? this._cred : this._held[id]
   }
 
 
-  // PrepareAuth's decision: auth the config declares, not suppressed by `auth: null`.
+  // PrepareAuth's decision: auth the config declares, not switched off by the caller.
   _authon() {
-    return this._declared && null != option(this._client._rootctx, OPTION.auth)
+    return this._declared && false !== option(this._client._rootctx, OPTION['auth.active'])
   }
 
 
@@ -308,12 +381,20 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  PreSpec(_ctx) {
-    return this.resolve()
+  // A call that passes the client's one credential itself needs none resolved.
+  PreSpec(ctx) {
+    return this._lone && this._owns(ctx) ? undefined : this.resolve()
   }
 
 
-  // Resolve the apikey before the first request. Concurrent ops share the
+  _owns(ctx) {
+    const target = null == this._target ? [] : [this._target]
+    const own = ownHeaders(ctx)
+    return schemeHeaders(this._client._rootctx, target, this._lone).some((name) => own.includes(name))
+  }
+
+
+  // Resolve the credential before the first request. Concurrent ops share the
   // one IN-FLIGHT promise; a settled one is not reused unless caching is
   // on. A provider ERROR (unreachable vault, bad creds) rejects and fails
   // the op — sekreto's miss-vs-error rule: never fall through to an
@@ -361,33 +442,45 @@ class SecretsFeature extends BaseFeature {
       return false
     }
 
+    // Each record is asked of the chain by its id. An UNCACHED miss after an
+    // earlier hit is a revocation: the chain now says no provider has the
+    // secret, so the value it gave before must not keep going out on the
+    // wire. (An explicit credential option is never lost here: it seats
+    // FIRST in the chain, so the chain hits while one is set.) A credential
+    // each scheme sends decides the hit.
+    let hit = true
+    for (const [id, name] of this._names) {
+      this._held[id] = await this._secret(name)
+      if (this._sends.has(id) && undefined === this._held[id]) {
+        hit = false
+      }
+    }
+
     // The client-credentials grant asks the chain for the client's pair, not for `name`.
     if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
-      this._clientid = await this._secret(CLIENT_ID)
-      this._clientsecret = await this._secret(CLIENT_SECRET)
-      return this._hold()
+      this._clientid = await this._secret(this._clientnames[0])
+      this._clientsecret = await this._secret(this._clientnames[1])
+      return (await this._hold()) && hit
     }
-
-    const found = await this._sekreto.try(this._secretname)
-    this._register(found)
 
     if (null == this._exchange) {
-      // An UNCACHED miss after an earlier hit is a revocation: the chain now
-      // says no provider has the secret, so the value it gave before must
-      // not keep going out on the wire. (An explicit apikey OPTION is never
-      // lost here: it seats FIRST in the chain, so the chain hits while one
-      // is set.)
-      this._cred = found
-      return undefined !== found
+      this._cred = null == this._tokenid ? undefined : this._held[this._tokenid]
+      return hit
     }
 
+    let found = await this._sekreto.try(this._refreshname)
+    if (undefined === found && '' !== this._secretname && this._secretname !== this._refreshname) {
+      found = await this._sekreto.try(this._secretname)
+    }
+    this._register(found)
+
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here — an explicit
-    // `apikey` may already hold a usable access token, and the API is
+    // every later purchase. A miss is not fatal here — the credential the
+    // caller set may already be a usable access token, and the API is
     // what gets to say whether it does.
     this._refresh = undefined === found ? undefined : String(found)
 
-    return this._hold()
+    return (await this._hold()) && hit
   }
 
 
@@ -407,8 +500,9 @@ class SecretsFeature extends BaseFeature {
     // API answers 401 and the transport wrapper buys another, which is the
     // same path expiry takes anyway. It is read from the options, and held
     // here, so a token bought later never lands in them.
-    const apikey = option(this._client._rootctx, OPTION.apikey)
-    this._cred = 'string' === typeof apikey && '' !== apikey ? apikey : await this._buy()
+    const rootctx = this._client._rootctx
+    const given = null == this._tokenid ? undefined : option(rootctx, OPTION[this._tokenid])
+    this._cred = 'string' === typeof given && '' !== given ? given : await this._buy()
 
     return true
   }
@@ -477,23 +571,29 @@ class SecretsFeature extends BaseFeature {
     const x = this._exchange
     const client = GRANT_CLIENT === x.grant
 
+    // Each named by the option the caller sets it with.
+    const slot = this.name === this._target?.feature ? this._target.slot ?? {} : {}
+    const path = (/** @type {string | undefined} */ id, /** @type {string} */ key) =>
+      null != id && null != OPTION[id] ? OPTION[id].path : featurePath('secrets', key)
     if (client) {
       const held = [
-        [this._clientid, CLIENT_ID, 'clientid'],
-        [this._clientsecret, CLIENT_SECRET, 'clientsecret'],
+        [this._clientid, this._clientnames[0], path(slot.id, 'exchange.clientid')],
+        [this._clientsecret, this._clientnames[1], path(slot.secret, 'exchange.clientsecret')],
       ]
-      for (const [value, name, option] of held) {
+      for (const [value, name, at] of held) {
         if (null == value || '' === value) {
           throw new Error(
             "secrets: no client credentials: the provider chain has no '" +
-            name + "', and " + featurePath('secrets', 'exchange') + '.' + option + ' is unset')
+            name + "', and " + at + ' is unset')
         }
       }
     }
     else if (null == this._refresh || '' === this._refresh) {
       throw new Error(
-        "secrets: no refresh token: the provider chain has no '" +
-        this._secretname + "', and " + featurePath('secrets', 'exchange') + ".refresh is unset")
+        "secrets: no refresh token: the provider chain has no '" + this._refreshname +
+        ('' !== this._secretname && this._secretname !== this._refreshname ?
+          "' or '" + this._secretname : '') +
+        "', and " + path(slot.refresh, 'exchange.refresh') + ' is unset')
     }
 
     const rootctx = this._client._rootctx
@@ -599,7 +699,7 @@ class SecretsFeature extends BaseFeature {
 
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
-    if (!this._authon()) {
+    if (!this._authon() || this._owns(ctx)) {
       return inner(ctx, url, fetchdef)
     }
 
@@ -664,7 +764,7 @@ class SecretsFeature extends BaseFeature {
   // query of the URL sent again, or the cookie.
   _reauth(url, fetchdef, token) {
     const rootctx = this._client._rootctx
-    const given = option(rootctx, OPTION['auth.name'])
+    const given = this._lone ? option(rootctx, OPTION['auth.name']) : undefined
     const name = 'string' === typeof given && '' !== given ? given : this._credname
 
     if ('query' === this._where) {
@@ -684,17 +784,19 @@ class SecretsFeature extends BaseFeature {
       return url
     }
 
-    const value = this._basic && true === option(rootctx, OPTION['auth.basic']) ? this._pair(token) : token
-    const prefix = option(rootctx, OPTION['auth.prefix'])
+    const value = this._basic ? this._pair(token) : token
+    const prefix = this._lone ? option(rootctx, OPTION['auth.prefix']) : this._prefix
+    dropHeaders(headers, [name.toLowerCase()])
     headers[name.toLowerCase()] = prefix ? prefix + ' ' + value : value
     return url
   }
 
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  // Under Basic the token is the user half: prepareAuth's pair.
   _pair(token) {
-    const secret = option(this._client._rootctx, OPTION.password)
-    const pair = Buffer.from(token + ':' + (null == secret ? '' : secret)).toString('base64')
+    const rootctx = this._client._rootctx
+    const pass = heldOption(rootctx, this._target?.slot?.pass)
+    const pair = Buffer.from(token + ':' + (null == pass ? '' : pass)).toString('base64')
     this._register(pair)
     return pair
   }

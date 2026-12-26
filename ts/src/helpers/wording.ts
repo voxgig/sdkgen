@@ -14,6 +14,9 @@ type EntityExample = ExampleInput & {
 type ErrorsWording = {
   entity?: (x: EntityExample) => string
   direct: string | ((route: DirectRoute, model: any) => string)
+  // The client is built where its set needs a feature that is off, and an
+  // unauthorized answer names the feature.
+  feature?: boolean
 }
 
 
@@ -23,6 +26,7 @@ type StateExample = ExampleInput & {
   arg: string
   matchIdF: string | null
   idLit: string
+  matchHeld: string | null
 }
 
 
@@ -47,6 +51,9 @@ type StationWording = {
   // null where the loader imports no module for the package.
   loader?: null | ((Name: string) => string)
   bootstrap?: (pkg: string) => string
+  // The client's methods, where not `options()` and `prepare()`.
+  options?: string
+  prepare?: string
 }
 
 

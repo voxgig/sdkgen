@@ -3,7 +3,7 @@
 # The client is a reference-stable struct map node (mode/features/options
 # plus the root ctx and utility). Functional API: build one with new/1 or
 # test/2, then call entity factories or direct/2. The options a request reads
-# are fixed at construction: `options` and options_map/1 are copies.
+# are fixed at construction: the root context's and options/1's are copies.
 
 defmodule ProjectName do
   alias Voxgig.Struct, as: S
@@ -15,7 +15,6 @@ defmodule ProjectName do
     client = S.jm([])
     S.setprop(client, "mode", "live")
     S.setprop(client, "features", [])
-    S.setprop(client, "options", nil)
 
     utility = Utility.new()
     S.setprop(client, "_utility", utility)
@@ -38,12 +37,14 @@ defmodule ProjectName do
 
     S.setprop(client, "_rootctx", rootctx)
 
+    # The validated options, the client's own, whose maps the option table
+    # shares: options/1 copies them. A struct map node takes any write,
+    # so nothing stops one here or in the root context's copy.
     opts = Utility.make_options(rootctx)
     S.setprop(client, "_options", opts)
-    S.setprop(client, "options", S.clone(opts))
 
     if O.feature_option(rootctx, "test", "active") == true, do: S.setprop(client, "mode", "test")
-    S.setprop(rootctx, "options", opts)
+    S.setprop(rootctx, "options", S.clone(opts))
 
     # Add features in the resolved order (make_options records an explicit
     # array order, else defaults to test-first). Ordering matters: the `test`
@@ -113,7 +114,7 @@ defmodule ProjectName do
     client
   end
 
-  def options_map(client) do
+  def options(client) do
     out = S.clone(S.getprop(client, "_options"))
     if S.ismap(out), do: out, else: S.jm([])
   end
@@ -144,8 +145,7 @@ defmodule ProjectName do
 
   defp prepare_(client, fetchargs) do
     fetchargs = if S.ismap(fetchargs), do: fetchargs, else: S.jm([])
-    ctrl = H.or_(H.to_map(S.getprop(fetchargs, "ctrl")), S.jm([]))
-
+    ctrl = ProjectName.PrepareHeaders.direct_ctrl(fetchargs)
     ctx = Context.new(S.jm(["opname", "prepare", "ctrl", ctrl]), get_root_ctx(client))
 
     path0 = H.or_(S.getprop(fetchargs, "path"), "")
@@ -157,7 +157,7 @@ defmodule ProjectName do
 
       raise Context.make_error(ctx, "spec_method_allow",
               "Method \"" <> method <> "\" not allowed by SDK option " <> allow_method["path"] <>
-                " value: \"" <> H.str_or(O.option(ctx, allow_method), "") <> "\"")
+                " value: \"" <> O.listed(O.option(ctx, allow_method)) <> "\"")
     end
 
     params = Utility.direct_params(ctx, path, H.to_map(S.getprop(fetchargs, "params")))
@@ -187,17 +187,11 @@ defmodule ProjectName do
 
     S.setprop(ctx, "spec", spec)
 
-    uh = S.getprop(fetchargs, "headers")
-
-    if S.ismap(uh) do
-      Enum.each(H.entries(uh), fn {k, v} -> S.setprop(S.getprop(spec, "headers"), k, v) end)
-    end
+    spec_headers = S.getprop(spec, "headers")
 
     # A raw request has no point to declare its response type, so it asks
     # for the JSON it reads: an API that negotiates on Accept otherwise
     # answers in its own default format. A caller's own accept wins.
-    spec_headers = S.getprop(spec, "headers")
-
     if S.ismap(spec_headers) and
          not Enum.any?(H.entries(spec_headers), fn {k, _} -> String.downcase(to_string(k)) == "accept" end) do
       S.setprop(spec_headers, "accept", "application/json")
@@ -230,8 +224,7 @@ defmodule ProjectName do
 
   defp op_denied(client, op) do
     allow_op = O.entry("allow.op")
-    allow = O.option(get_root_ctx(client), allow_op)
-    allow = if is_binary(allow), do: allow, else: ""
+    allow = O.listed(O.option(get_root_ctx(client), allow_op))
 
     S.jm([
       "ok",
@@ -262,8 +255,7 @@ defmodule ProjectName do
         S.jm(["ok", false, "err", err])
 
       _ ->
-        fetchargs = if S.ismap(fetchargs), do: fetchargs, else: S.jm([])
-        ctrl = H.or_(H.to_map(S.getprop(fetchargs, "ctrl")), S.jm([]))
+        ctrl = ProjectName.PrepareHeaders.direct_ctrl(fetchargs)
         ctx = Context.new(S.jm(["opname", "direct", "ctrl", ctrl]), get_root_ctx(client))
 
         url = H.or_(S.getprop(fetchdef, "url"), "")

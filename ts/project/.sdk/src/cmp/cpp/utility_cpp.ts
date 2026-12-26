@@ -5,12 +5,15 @@ import {
 } from '@voxgig/struct'
 
 import {
-  canonScalarKey, envName, fact, optionPairs, optionPath, requiredItems, serverVariableOption,
+  canonScalarKey, envName, fact, optionPairs, requiredItems, serverVariableOption, credentialIds,
+  exampleValue, mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_cpp'
 
 
 const CPP_RESERVED = new Set<string>([
@@ -141,11 +144,12 @@ function cppOptionValue(value: any): string {
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const SDK = model.const.Name + 'SDK'
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const key = showKey && null != optionPath(model, 'apikey')
-  const secret = showSecret && null != optionPath(model, 'password')
+  const [credId, secretId] = credentialIds(model)
+  const key = showKey && null != credId
+  const secret = showSecret && null != secretId
   const pairs: OptionPairs = optionPairs(model, [
-    ...(key ? [['apikey', 'Value(key ? key : "")'] as [string, any]] : []),
-    ...(secret ? [['password', 'Value(secret ? secret : "")'] as [string, any]] : []),
+    ...(key ? [[credId, 'Value(key ? key : "")'] as [string, any]] : []),
+    ...(secret ? [[secretId, 'Value(secret ? secret : "")'] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, 'Value("<' + v.name + '>")'])] as [string, any]]),
   ])
@@ -155,6 +159,22 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
     'auto client = std::make_shared<' + SDK + '>(vmap({' +
     pairs.map(([k, v]) => '\n    {"' + cppEscape(k) + '", ' + cppOptionValue(v) + '},').join('') +
     '\n}));'
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? '' :
+    `vmap({\n    {"entity", ${cppOptionValue([[ent.name, [[key, record]]]])}},\n}), Value::undef()`
+  return {
+    client: `${model.const.Name}SDK::testSDK(${seed})`,
+    arg: null == call ? 'Value::undef()' : 0 === call.length ? 'vmap()' : cppOptionValue(call),
+    seeded: null != record,
+  }
 }
 
 
@@ -168,4 +188,5 @@ export {
   cppOptionValue,
   cppVarName,
   quickClient,
+  testExample,
 }

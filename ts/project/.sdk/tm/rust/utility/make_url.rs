@@ -36,7 +36,7 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
         ctx.make_error("url_no_result", "Expected context result property to be defined.")
     })?;
 
-    let (base, prefix, path, suffix, params, query) = {
+    let (base, prefix, path, suffix, params, query, followed) = {
         let s = spec.borrow();
         (
             s.base.clone(),
@@ -45,25 +45,33 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
             s.suffix.clone(),
             s.params.clone(),
             s.query.clone(),
+            s.followed,
         )
     };
 
     let suffixless = suffix.is_empty();
     let path_slash = path.ends_with('/');
-    let mut url = vs::join(
-        &Value::list(vec![
-            Value::str(base.clone()),
-            Value::str(prefix),
-            Value::str(path),
-            Value::str(suffix),
-        ]),
-        Some("/"),
-        true,
-    );
+    // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+    let mut url = if followed {
+        let path = path.strip_prefix('/').unwrap_or(&path);
+        format!("{}/{}", base, if base.is_empty() { path.trim_start_matches('/') } else { path })
+    } else {
+        vs::join(
+            &Value::list(vec![
+                Value::str(base.clone()),
+                Value::str(prefix),
+                Value::str(path),
+                Value::str(suffix),
+            ]),
+            Some("/"),
+            true,
+        )
+    };
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
-    let orig_slash = matches!(getp(&ctx.point.borrow().clone(), "orig"),
+    // A followed link keeps its own ending, whatever the route's.
+    let orig_slash = !followed && matches!(getp(&ctx.point.borrow().clone(), "orig"),
         Value::Str(orig) if orig.ends_with('/'));
     if (orig_slash || path_slash) && suffixless && !url.ends_with('/') {
         url.push('/');

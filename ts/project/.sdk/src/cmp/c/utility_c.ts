@@ -5,12 +5,15 @@ import {
 } from '@voxgig/struct'
 
 import {
-  sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption,
+  sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption, credentialIds,
+  exampleValue, mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_c'
 
 
 // C reserved keywords illegal as identifiers.
@@ -187,13 +190,29 @@ function cOptions(pairs: OptionPairs, nested: boolean = false): string {
 // no value for.
 function quickClient(model: any, ident: string, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `v_str(getenv("${envName(model)}_APIKEY"))`] as [string, any]] : []),
-    ...(showSecret ? [['password', `v_str(getenv("${envName(model)}_SECRET"))`] as [string, any]] : []),
+    ...(showKey && null != credId ? [[credId, `v_str(getenv("${envName(model)}_APIKEY"))`] as [string, any]] : []),
+    ...(showSecret && null != secretId ? [[secretId, `v_str(getenv("${envName(model)}_SECRET"))`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `v_str(${cString('<' + v.name + '>')})`])] as [string, any]]),
   ])
   return `${ident}_sdk_new(` + (0 === pairs.length ? 'NULL' : cOptions(pairs)) + ', &err)'
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'NULL' : cOptions([['entity', [[ent.name, [[key, record]]]]]])
+  return {
+    client: `test_sdk(${seed}, NULL)`,
+    arg: null == call || 0 === call.length ? 'NULL' : cOptions(call, true),
+    seeded: null != record,
+  }
 }
 
 
@@ -209,4 +228,5 @@ export {
   cName,
   cVarName,
   formatCValue,
+  testExample,
 }

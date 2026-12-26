@@ -1,5 +1,18 @@
 {
  "library": {
+  "generator:struct/typescript": {
+   "repo": "https://github.com/voxgig/struct",
+   "commit": "3e976d1eb66000e7c0e33f8854a37b0acc9d53bf",
+   "version": "0.5.3",
+   "tag": "sdk-20261216-1154-0",
+   "root": "generator",
+   "file": {
+    "src/vendor/StructUtility.ts": {
+     "sha256": "d9559121fc2dba56ffe75eee48d1c9fb606df087e8d22d9f668bc741c59ce578",
+     "upstream": "typescript/src/StructUtility.ts"
+    }
+   }
+  },
   "omni/c": {
    "repo": "https://github.com/voxgig/omni",
    "commit": "f9c0720177a8c52ee5316ea1f1afca81b2d2e097",
@@ -3711,9 +3724,13 @@
      ]
     },
     "tm/js/src/feature/secrets/sekreto/plugins/minivault.js": {
-     "sha256": "8e36c4b7c186259508429eaca294600b45b405da6aca493aa5c45f4b3d6fe569",
+     "sha256": "fd670a55f2b83763096c40cca3d4bf1f0f7149c597b5ab5645d79c97ffd323c4",
      "upstream": "javascript/plugins/minivault.js",
      "adapt": [
+      {
+       "from": "'@voxgig/plugin-js'",
+       "to": "'../../plugin'"
+      },
       {
        "from": "'../src/provider/",
        "to": "'../provider/"

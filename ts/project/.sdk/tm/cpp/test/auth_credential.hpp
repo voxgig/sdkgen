@@ -25,12 +25,20 @@ inline Value authBag(SpecPtr spec, const AuthCredential& cred) {
 }
 
 // An empty name is a public API, a legitimate shape. A `scheme` given pins
-// the probe's client to it.
-inline AuthCredential authProbe(bool basic, const Value& scheme = Value::undef()) {
-  Value auth = fhMap({{"prefix", Value("Bearer")}, {"basic", Value(basic)}});
-  if (scheme.is_string()) setp(auth, "scheme", scheme);
-  auto client = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(fhMap({
-    {"apikey", Value("K")}, {"secret", Value(basic ? "S" : "")}, {"auth", auth}})));
+// the probe's client to it; each slot that scheme binds is set, the second
+// only where asked.
+inline AuthCredential authProbe(bool second, const Value& scheme = Value::undef()) {
+  Value auth = fhMap({{"prefix", Value("Bearer")}});
+  Value chosen = Value::undef();
+  if (scheme.is_string()) {
+    setp(auth, "scheme", scheme);
+    for (const auto& s : sdktest::schemes()) {
+      if (as_str(getp(s, "name")) == scheme.as_string()) chosen = s;
+    }
+  }
+  Value opts = sdktest::credential("K", second ? "S" : nullptr, chosen);
+  map_put(opts, "auth", auth);
+  auto client = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(opts));
   auto utility = client->getUtility();
   CtxSpec cs;
   cs.client = client.get();
@@ -55,12 +63,18 @@ inline AuthCredential authProbe(bool basic, const Value& scheme = Value::undef()
   return {};
 }
 
-// The second probe switches Basic on: an HTTP Basic API's config carries
-// `auth.basic: true`, whose branch writes nothing without a secret, so a
-// probe left on that branch would read an auth-active SDK as public.
+// The second probe sets every slot, so a scheme needing more than its first
+// cannot read as public.
 inline AuthCredential authCredential(const Value& scheme = Value::undef()) {
   auto cred = authProbe(false, scheme);
   ASSERT_EQ(cred.name.empty(), authProbe(true, scheme).name.empty(), "credential probe missed Basic auth");
+  // A static scheme that does not sign places a credential, so the probe finds one.
+  Value chosen = sdktest::primary();
+  for (const auto& s : sdktest::schemes()) {
+    if (scheme.is_string() && as_str(getp(s, "name")) == scheme.as_string()) chosen = s;
+  }
+  ASSERT_TRUE(!sdktest::kinded(chosen, sdktest::PLACING) || !cred.name.empty(),
+              "the probe found no credential, where the scheme places one");
   return cred;
 }
 
@@ -74,12 +88,6 @@ inline Value authActual(SpecPtr spec, const AuthCredential& cred) {
   if (!cred.name.empty()) return getp(authBag(spec, cred), cred.name);
   ASSERT_TRUE(spec->headers.as_map()->empty() && spec->query.as_map()->empty(), "public API placed a credential");
   return Value::undef();
-}
-
-inline bool authContains(SpecPtr spec, const AuthCredential& cred) {
-  if (!cred.name.empty()) return map_contains(authBag(spec, cred), cred.name);
-  authActual(spec, cred);
-  return false;
 }
 
 inline SpecPtr authSeed(const AuthCredential& cred) {

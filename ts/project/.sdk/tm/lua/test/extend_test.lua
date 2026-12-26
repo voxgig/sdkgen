@@ -3,7 +3,7 @@
 -- The `extend` option hands feature INSTANCES to the constructor. Every
 -- shipped feature's init keeps `self.client = ctx.client`, so an instance
 -- left in `options.extend` after construction made the options map
--- CYCLIC (client.options.extend[1].client == client), and options_map()'s
+-- CYCLIC (client:options().extend[1].client == client), and options()'s
 -- clone - which has no cycle guard - blew the stack on the first
 -- prepare_auth of any client built that way. Nobody had hit it because no
 -- shipped feature is added through extend; the secrets suite is.
@@ -40,12 +40,12 @@ end
 
 
 -- A LIVE client, so the request path runs prepare_auth for real: the test
--- feature's mock would not change the options_map call, but the live path
+-- feature's mock would not change the options() call, but the live path
 -- is the one every consumer takes. The transport records and answers.
 local function live_client(extend)
   local calls = 0
   local client = sdk.new(runner.at_path({
-    auth = false,
+    auth = { active = false },
     base = "http://extend.test/api",
     system = {
       fetch = function(_url, _fetchdef)
@@ -91,7 +91,7 @@ describe("extend", function()
     local client = live_client({ probe })
 
     -- Before the fix this was `stack overflow` out of struct.lua's clone.
-    local opts = client:options_map()
+    local opts = client:options()
     assert.is_table(opts)
     assert.is_nil(opts.extend,
       "options.extend must be consumed by the constructor, not kept")

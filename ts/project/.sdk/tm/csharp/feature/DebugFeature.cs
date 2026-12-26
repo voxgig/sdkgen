@@ -11,6 +11,7 @@ public class DebugFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._debug record).
     public List<Dictionary<string, object?>> Entries = new();
@@ -220,11 +221,14 @@ public class DebugFeature : BaseFeature
         // above never saw.
         entry = Fclean(ctx, entry);
 
-        Entries.Add(entry);
         var max = FoptInt(_options, "max", 100);
-        while (Entries.Count > max)
+        lock (_lock)
         {
-            Entries.RemoveAt(0);
+            Entries.Add(entry);
+            while (Entries.Count > max)
+            {
+                Entries.RemoveAt(0);
+            }
         }
 
         if (Opt(_options, "onEntry") is Action<Dictionary<string, object?>> onEntry)

@@ -1,7 +1,7 @@
 
 import type { Language, OptionPairs } from '@voxgig/sdkgen'
 
-import { matchTypeNames, typeNames } from '@voxgig/sdkgen'
+import { deriveEntityNames, matchTypeNames, opTypeName, opTypeShape, typeNames } from '@voxgig/sdkgen'
 
 
 const RESERVED = new Set<string>([
@@ -102,6 +102,27 @@ function tsMatchTypeName(ent: any, entityColl: any): string {
 }
 
 
+// What a call that selects an action of `opname` takes: only an entity's own
+// type can end as this name does.
+function tsActionTypeName(ent: any, opname: string, entityColl: any): string {
+  const held = deriveEntityNames(entityColl).map((e: any) => tsTypeName(e, entityColl))
+  const name = opTypeName(ent.Name, opname).replace(/(?:Data|Match)$/, 'Action')
+  let safe = name
+  for (let n = 2; held.includes(safe); n++) {
+    safe = name + n
+  }
+  return safe
+}
+
+
+// The types an operation's argument takes: the plain call's, and its actions'
+// where the plain call may ask for more than they do.
+function tsRequestTypes(ent: any, opname: string, entityColl: any): string[] {
+  return [opTypeName(ent.Name, opname), ...(0 < opTypeShape(ent, opname).actions.length ?
+    [tsActionTypeName(ent, opname, entityColl)] : [])]
+}
+
+
 const LANG: Language = {
   name: 'ts',
 
@@ -115,6 +136,7 @@ const LANG: Language = {
       ARRAY: 'any[]',
       OBJECT: 'Record<string, any>',
       ANY: 'any',
+      BINARY: 'Uint8Array | ArrayBuffer | globalThis.Blob | BinarySourceBase | string',
     },
     any: 'any',
     union: ' | ',
@@ -131,6 +153,7 @@ const LANG: Language = {
   example: {
     nul: 'null',
     pair: (name, value) => `${jsKey(name)}: ${value}`,
+    bind: (call) => (call.isVoid ? 'await ' : `const ${call.resultVar} = await `) + call.expr,
   },
 
   fence: 'ts',
@@ -167,4 +190,6 @@ export {
   tsSafeTypeName,
   tsTypeName,
   tsMatchTypeName,
+  tsActionTypeName,
+  tsRequestTypes,
 }

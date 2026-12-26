@@ -7,6 +7,25 @@ LogFeature.__index = LogFeature
 setmetatable(LogFeature, { __index = BaseFeature })
 
 
+local LEVELS = { trace = 10, debug = 20, info = 30, warn = 40, error = 50, fatal = 60 }
+
+
+-- A function for each level the built-in logger writes, and none for one below
+-- the level configured. An unknown name is read as info.
+local function stderr_logger(level)
+  local floor = level == "silent" and math.huge or LEVELS[level] or LEVELS.info
+  local logger = {}
+  for name, num in pairs(LEVELS) do
+    if floor <= num then
+      logger[name] = function(_, msg, ...)
+        io.stderr:write("[" .. name:upper() .. "] " .. msg .. "\n")
+      end
+    end
+  end
+  return logger
+end
+
+
 function LogFeature.new()
   local self = setmetatable(BaseFeature.new(), LogFeature)
   self.version = "0.0.1"
@@ -33,12 +52,7 @@ function LogFeature:init(ctx, options)
     if type(options["logger"]) == "table" then
       self.logger = options["logger"]
     else
-      self.logger = {
-        info = function(_, msg, ...) io.stderr:write("[INFO] " .. msg .. "\n") end,
-        debug = function(_, msg, ...) io.stderr:write("[DEBUG] " .. msg .. "\n") end,
-        warn = function(_, msg, ...) io.stderr:write("[WARN] " .. msg .. "\n") end,
-        error = function(_, msg, ...) io.stderr:write("[ERROR] " .. msg .. "\n") end,
-      }
+      self.logger = stderr_logger(options["level"])
     end
   end
 end
@@ -49,7 +63,11 @@ function LogFeature:_loghook(hook, ctx, level)
     return
   end
 
-  level = level or "info"
+  local log_fn = self.logger[level or "info"]
+  if type(log_fn) ~= "function" then
+    return
+  end
+
   local opname = ""
   if ctx.op ~= nil then
     opname = ctx.op.name
@@ -57,11 +75,7 @@ function LogFeature:_loghook(hook, ctx, level)
 
   -- A log line leaves the pipeline, so it is cleaned like every record.
   local msg = ctx.utility.clean(ctx, "hook=" .. hook .. " op=" .. opname)
-
-  local log_fn = self.logger[level]
-  if type(log_fn) == "function" then
-    log_fn(self.logger, msg)
-  end
+  log_fn(self.logger, msg)
 end
 
 

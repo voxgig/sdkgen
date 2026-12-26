@@ -44,9 +44,9 @@ const HOOK_NAMES = [
 ]
 
 
-function compileFeatureModel(): any {
+function compileFeatureModel(project = ''): any {
   const p = Path.join(FEATURE_MODEL, 'feature-index.aontu')
-  const src = readFileSync(p, 'utf8')
+  const src = readFileSync(p, 'utf8') + '\n' + project
   const errs: any[] = []
   const model: any = new Aontu().generate(src, { path: p, errs })
   return { model, errs }
@@ -81,6 +81,24 @@ describe('feature-model', () => {
     const { model } = compileFeatureModel()
     const feature = model.main.kit.feature
     deepStrictEqual(Object.keys(feature).filter((name: string) => true !== feature[name].active), [])
+  })
+
+  // A default written as a plain value cannot be changed: aontu unifies the
+  // project's value with it, which refuses another scalar and keeps the end of
+  // a longer list without a word.
+  test('a project can replace every default a bundled feature declares', () => {
+    const replace = (v: any): any => Array.isArray(v) ? v.slice(0, -1) :
+      null != v && 'object' === typeof v ?
+        Object.fromEntries(Object.entries(v).map(([k, sub]) => [k, replace(sub)])) :
+        'boolean' === typeof v ? !v : 'number' === typeof v ? v + 1 : v + 'x'
+
+    const { model } = compileFeatureModel()
+    for (const [name, feature] of Object.entries<any>(model.main.kit.feature)) {
+      const own = replace(feature.config.options)
+      const set = compileFeatureModel(
+        `main: kit: feature: ${name}: config: options: ${JSON.stringify(own)}\n`)
+      deepStrictEqual(set.model.main.kit.feature[name].config.options, own, name)
+    }
   })
 
   test('Config generator comma-separates the feature maps', () => {

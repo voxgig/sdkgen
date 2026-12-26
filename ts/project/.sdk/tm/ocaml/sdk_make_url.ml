@@ -47,11 +47,21 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
   | None, _ -> ("", Some (ctx_make_error ctx "url_no_spec" "Expected context spec property to be defined."))
   | _, None -> ("", Some (ctx_make_error ctx "url_no_result" "Expected context result property to be defined."))
   | Some spec, Some result ->
-    let url = ref (join ~sep:(Str "/") ~url:true (ja [Str spec.sp_base; Str spec.sp_prefix; Str spec.sp_path; Str spec.sp_suffix])) in
+    (* join merges the // a followed link may hold; with no origin before it, a leading // names a host. *)
+    let rec unlead count path =
+      if 0 < count && path <> "" && path.[0] = '/'
+      then unlead (count - 1) (String.sub path 1 (String.length path - 1)) else path in
+    let url = ref (
+      if spec.sp_followed then
+        spec.sp_base ^ "/" ^ unlead (if spec.sp_base = "" then String.length spec.sp_path else 1) spec.sp_path
+      else
+        join ~sep:(Str "/") ~url:true (ja [Str spec.sp_base; Str spec.sp_prefix; Str spec.sp_path; Str spec.sp_suffix])) in
     (* A route ending in a slash keeps it, as defined or as passed to direct(), for
-     * Django, and a host with no path takes /, or luasocket reads a query as the host. *)
+     * Django, and a host with no path takes /, or luasocket reads a query as the host.
+     * A followed link keeps its own ending, whatever the route's. *)
     let ends_slash s = String.length s > 0 && '/' = s.[String.length s - 1] in
-    let orig_slash = match getp ctx.c_point "orig" with Str o -> ends_slash o | _ -> false in
+    let orig_slash = not spec.sp_followed &&
+      (match getp ctx.c_point "orig" with Str o -> ends_slash o | _ -> false) in
     if (orig_slash || ends_slash spec.sp_path) && spec.sp_suffix = "" && not (ends_slash !url)
     then url := !url ^ "/";
     let ulen = String.length !url in

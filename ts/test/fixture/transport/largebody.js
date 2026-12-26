@@ -16,7 +16,7 @@ async function main() {
     setTimeout(() => req.socket.destroy(), 50)
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const sdk = new DemoSDK({ base: 'http://127.0.0.1:' + server.address().port, apikey: 'x' })
+  const sdk = new DemoSDK({ base: 'http://127.0.0.1:' + server.address().port })
   try {
     const list = await sdk.Planet().list({})
     assert.equal(list.length, items.length)

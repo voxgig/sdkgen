@@ -7,8 +7,11 @@ import {
 } from '@voxgig/struct'
 
 import {
+  credentialIds,
   envName,
   fact,
+  litFor,
+  mockExample,
   optionPairs,
   serverVariableOption,
 } from '@voxgig/sdkgen'
@@ -17,7 +20,7 @@ import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { luaKey, luaString } from './Language_lua'
+import { LANG, luaKey, luaString } from './Language_lua'
 
 
 function projectPath(suffix?: string): string {
@@ -153,13 +156,31 @@ function luaObject(pairs: OptionPairs, indent?: string, step: string = '  '): st
 // for, every option at its path.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `os.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ? [['password', `os.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `os.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `os.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => ['[' + luaString(v.name) + ']', `"<${v.name}>"`])] as [string, any]]),
   ])
   return `sdk.new(${0 === pairs.length ? '' : luaObject(pairs, '')})`
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' :
+    luaObject([['entity', luaObject([[ent.name, [[key, record]]]])]], '')
+  return {
+    client: `sdk.test(${seed})`,
+    arg: null == call ? '' : 0 === call.length ? '{}' : luaObject(call),
+    seeded: null != record,
+  }
 }
 
 
@@ -171,4 +192,5 @@ export {
   luaObject,
   projectPath,
   quickClient,
+  testExample,
 }

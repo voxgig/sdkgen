@@ -459,7 +459,7 @@ function M.idempotent(ctx, fetchdef)
     return true
   end
   local name = optionmod.feature_option(ctx, "idempotency", "header")
-  name = string.lower(type(name) == "string" and name or "idempotency-key")
+  name = string.lower(type(name) == "string" and name ~= "" and name or "idempotency-key")
   for k in pairs(fetchdef["headers"] or {}) do
     if type(k) == "string" and string.lower(k) == name then
       return true

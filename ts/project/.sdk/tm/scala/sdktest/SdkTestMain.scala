@@ -487,6 +487,21 @@ object SdkTestMain {
       check("timeout.zero", h.op(fhOp("load")).ok, "expected ok") }
     { val h = fhMake(null, fhF(new TimeoutFeature(), om("active" -> B(false))))
       check("timeout.inactive", h.op(fhOp("load")).ok, "expected ok") }
+    // The attempt the deadline gave up on is priced with no answer to read.
+    { val f = new CostFeature(); val release = new java.util.concurrent.CountDownLatch(1)
+      val sent = new java.util.concurrent.atomic.AtomicInteger()
+      val srv: FetcherFn = (c, u, fd) => {
+        if (1 == sent.incrementAndGet()) release.await()
+        fhResponse(200, om("ok" -> B(true)), om("x-cost" -> "2"))
+      }
+      val h = fhMake(srv, fhF(f, om("header" -> "x-cost", "perUnit" -> I(1), "unit" -> I(5))),
+        fhF(new TimeoutFeature(), om("ms" -> I(250))), fhF(new RetryFeature(), om("retries" -> I(1), "minDelay" -> I(0))))
+      val r = h.op(fhOp("load")); release.countDown()
+      check("timeout.source.ok", r.ok, "err=" + r.err)
+      eq("timeout.source", "header 7.0 2", f.last.source + " " + f.last.amount + " " + f.last.attempts) }
+    { val explain = java.util.Collections.unmodifiableMap(om("mark" -> I(1)))
+      val r = fhMake(null, fhF(new TimeoutFeature(), om("ms" -> I(1000)))).op(fhOp("load").withCtrl(om("explain" -> explain)))
+      check("timeout.explain", r.ok, "err=" + r.err) }
   }
 
   private def testRatelimit(): Unit = {
@@ -682,26 +697,27 @@ object SdkTestMain {
     def withSecret(): JMap[String, Object] = om("$action" -> secret, "id" -> "e1")
     def audio(): JMap[String, Object] = om("$action" -> "audio", "id" -> "e1")
     def load(): FhOpSpec = fhOp("load").withEntity("episode")
+    def registered(h: FhHarness): FhHarness = { h.utility.cleanAdd(h.rootctx, secret); h }
     def noSecret(name: String, keys: java.util.Set[String]): Unit = {
       val it = keys.iterator()
       while (it.hasNext) { val k = it.next(); check(name, !k.contains(secret), "names the secret: " + k) }
     }
     { val f = new RbacFeature()
-      val h = fhMakeWith(om("apikey" -> secret), null, fhF(f, om(
-        "rules" -> om(("episode.load:" + secret) -> "audio"), "permissions" -> jl())))
+      val h = registered(fhMake(null, fhF(f, om(
+        "rules" -> om(("episode.load:" + secret) -> "audio"), "permissions" -> jl()))))
       eq("actionKeysClean.rbac.rule", "rbac_denied", fhErrCode(h.op(load().withReqmatch(withSecret())).err))
       check("actionKeysClean.rbac.last", !String.valueOf(f.last.get("action")).contains(secret),
         "the recorded action is the secret: " + f.last.get("action"))
       eq("actionKeysClean.rbac.mask", "[redacted]", f.last.get("action")) }
     { val f = new MetricsFeature()
-      val h = fhMakeWith(om("apikey" -> secret), null, fhF(f, null))
+      val h = registered(fhMake(null, fhF(f, null)))
       h.op(load().withReqmatch(withSecret())); h.op(load().withReqmatch(audio()))
       noSecret("actionKeysClean.metrics.keys", f.ops.keySet())
       check("actionKeysClean.metrics.mask", f.ops.get("episode.load:[redacted]") != null, "keys " + f.ops.keySet())
       check("actionKeysClean.metrics.plain", f.ops.get("episode.load:audio") != null, "keys " + f.ops.keySet()) }
     { val f = new CostFeature()
-      val h = fhMakeWith(om("apikey" -> secret), null, fhF(f, om(
-        "rates" -> om(("episode.load:" + secret) -> I(7), "episode.load" -> I(1)))))
+      val h = registered(fhMake(null, fhF(f, om(
+        "rates" -> om(("episode.load:" + secret) -> I(7), "episode.load" -> I(1))))))
       h.op(load().withReqmatch(withSecret())); h.op(load().withReqmatch(audio()))
       noSecret("actionKeysClean.cost.keys", f.ops.keySet())
       val masked = f.ops.get("episode.load:[redacted]")
@@ -709,7 +725,7 @@ object SdkTestMain {
       val plain = f.ops.get("episode.load:audio")
       check("actionKeysClean.cost.plain", plain != null && 1.0 == plain.amount, "keys " + f.ops.keySet()) }
     { val rbac = new RbacFeature(); val metrics = new MetricsFeature(); val cost = new CostFeature()
-      val h = fhMakeWith(om("clean" -> om("keys" -> "action")), null,
+      val h = fhMakeWith(om("clean" -> om("keys" -> jl("action"))), null,
         fhF(rbac, om("rules" -> om("episode.load:audio" -> "audio"), "permissions" -> jl("audio"))),
         fhF(metrics, null),
         fhF(cost, om("rates" -> om("episode.load:audio" -> I(5)))))
@@ -733,7 +749,7 @@ object SdkTestMain {
       val ctx = utility.makeContext(ctxmap, client.getRootCtx())
       ctx.op = new Operation(om("name" -> "load", "entity" -> "episode", "input" -> "match", "points" -> jl(plain, audio)))
       ctx.optable = null
-      ctx.options = SdkTestSupport.atPath(om("allow" -> om("op" -> allow)))
+      ctx.options = SdkTestSupport.atPath(om("allow" -> om("op" -> jl(allow))))
       ctx.reqmatch = reqmatch
       ctx.matchData = new LinkedHashMap[String, Object]()
       try utility.makePoint(ctx)
@@ -1025,14 +1041,32 @@ object SdkTestMain {
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new ProxyFeature(), null))
       h.op(fhOp("load")); check("proxy.noUrl", rec.fetchdef(0).get("proxy") == null, "expected no annotation") }
     { val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new ProxyFeature(), om("url" -> "", "noProxy" -> jl())))
+      h.op(fhOp("load")); check("proxy.emptyUrl", rec.fetchdef(0).get("proxy") == null, "an empty url must not route") }
+    testProxyFromEnv()
+    { val rec = new FhRecorder()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new ProxyFeature(), om("active" -> B(false), "url" -> "http://proxy:8080")))
       h.op(fhOp("load")); check("proxy.inactive", rec.fetchdef(0).get("proxy") == null, "inactive must not route") }
+  }
+
+  // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  private def testProxyFromEnv(): Unit = {
+    val pb = new ProcessBuilder(ProcessHandle.current().info().command().orElse("java"),
+      s"-Xmx${Runtime.getRuntime.maxMemory / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
+      "-cp", System.getProperty("java.class.path"), "SdkProxyEnvProbe")
+    pb.environment().put("HTTPS_PROXY", "http://env-proxy:8080")
+    pb.environment().put("NO_PROXY", "api.test")
+    pb.redirectError(ProcessBuilder.Redirect.INHERIT)
+    val proc = pb.start()
+    val out = new String(proc.getInputStream.readAllBytes(), "UTF-8")
+    eqI("proxy.fromEnv.exit", 0, proc.waitFor())
+    eq("proxy.fromEnv", "[] null\n[other.test] http://env-proxy:8080\n", out)
   }
 
   private def testMockOffersNoText(): Unit = {
     val clients = Seq(
       ProjectNameSDK.testSDK(),
-      ProjectNameSDK.testSDK(om("net" -> om("failTimes" -> I(1), "failStatus" -> I(503))), null))
+      ProjectNameSDK.testSDK(om("net" -> om("fail" -> om("times" -> I(1), "status" -> I(503)))), null))
     clients.foreach { client =>
       val res = client.direct(om("path" -> "/ping"))
       check("netsim.mockOffersNoText", !res.containsKey("text"), "a test-mode result has no text: " + res)
@@ -1158,6 +1192,24 @@ object SdkTestMain {
       utility.makeFetchDef(ctx).get("body"))
   }
 
+  // With no origin in the base, a path that starts with // names a host.
+  private def testMakeUrlFollowed(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    for ((base, path, url) <- Seq(
+      ("http://h", "/v1//a", "http://h/v1//a"),
+      ("http://h", "//other.test/a", "http://h//other.test/a"),
+      ("", "//other.test/a", "/other.test/a"))) {
+      val ctxmap = new LinkedHashMap[String, Object]()
+      ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+      val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+      ctx.spec = new Spec(om("base" -> base, "path" -> path))
+      ctx.spec.followed = true
+      ctx.result = new Result(om())
+      eq("makeUrl.followed " + path, url, utility.makeUrl(ctx))
+    }
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1255,7 +1307,7 @@ object SdkTestMain {
     try {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
-      opts.put("auth", null)
+      opts.put("auth", om("active" -> B(false)))
       val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()
@@ -1301,7 +1353,7 @@ object SdkTestMain {
     try {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
-      opts.put("auth", null)
+      opts.put("auth", om("active" -> B(false)))
       val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()
@@ -1364,11 +1416,13 @@ object SdkTestMain {
       server
     }
 
-    // Sent by a live client that holds the secret as its apikey, which is
-    // how a caller's reaches the registry.
+    // Sent by a live client that holds the secret as a caller's is registered:
+    // as its credential, and as a value to clean where this SDK binds none.
     def send(cleanactive: Boolean, method: String, path: String, body: String): JMap[String, Object] = {
-      val client = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> apibase, "apikey" -> REDIRECT_SECRET,
-        "auth" -> null, "clean" -> om("active" -> B(cleanactive)))))
+      val opts = SdkTestSupport.credential(REDIRECT_SECRET, REDIRECT_SECRET)
+      opts.putAll(om("base" -> apibase, "auth" -> om("active" -> B(false)),
+        "clean" -> om("active" -> B(cleanactive), "values" -> jl(REDIRECT_SECRET))))
+      val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
       val utility = client.getUtility()
       val ctx = utility.makeContext(om("opname" -> "load"), client.getRootCtx())
       val headers = om(
@@ -1652,6 +1706,23 @@ object SdkTestMain {
       taken + " bytes, one making its control " + ctrl + ", one making its meta " + meta)
   }
 
+  // A buffer limit that is not a whole number of bytes is no limit: a stream
+  // given as a raw body is read within the default.
+  private def testStreamBodyFractionalMaxBuffer(): Unit = {
+    val client = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://127.0.0.1:9",
+      "auth" -> om("active" -> B(false)), "limit" -> om("buffer" -> java.lang.Double.valueOf(2.5)))))
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "create"), client.getRootCtx())
+    ctx.op = new Operation(om("input" -> "data"))
+    ctx.point = om("body" -> om("kind" -> "raw"))
+    ctx.reqdata = om("$body" -> new java.io.ByteArrayInputStream("0123456789".getBytes("UTF-8")))
+    val body = try utility.prepareBody(ctx) catch { case e: SdkError => e.msg }
+    check("streamBodyFractionalMaxBuffer", body match {
+      case bytes: Array[Byte] => "0123456789" == new String(bytes, "UTF-8")
+      case _ => false
+    }, "expected the stream read whole, got " + body)
+  }
+
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
       "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
@@ -1672,9 +1743,9 @@ object SdkTestMain {
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
-      "fetchDefNumberDigits" -> testFetchDefNumberDigits,
+      "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
-      "contextTakesBase" -> testContextTakesBase)
+      "contextTakesBase" -> testContextTakesBase, "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 
     suites.foreach { case (name, fn) =>
       try fn()
@@ -1693,12 +1764,28 @@ object SdkTestMain {
 }
 
 
+// The proxy environment test's child: each noProxy, and the proxy its call was given.
+object SdkProxyEnvProbe {
+  import SdkTestMain._
+  import SdkTestSupport.{B, jl, om}
+
+  def main(args: Array[String]): Unit =
+    for (noProxy <- Seq(jl(), jl("other.test"))) {
+      val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd),
+        fhF(new ProxyFeature(), om("fromEnv" -> B(true), "url" -> "", "noProxy" -> noProxy)))
+      h.op(fhOp("load"))
+      print(s"$noProxy ${rec.fetchdef(0).get("proxy")}\n")
+    }
+}
+
+
 // The GET-only guard test's child: a POST, then a GET, to a closed port.
 object SdkGetOnlyProbe {
   def probe(): String = {
     val opts = new LinkedHashMap[String, Object]()
     opts.put("base", "http://127.0.0.1:9")
-    opts.put("auth", null)
+    opts.put("auth", SdkTestSupport.om("active" -> java.lang.Boolean.FALSE))
     val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
     val utility = client.getUtility()
     val cm = new LinkedHashMap[String, Object]()

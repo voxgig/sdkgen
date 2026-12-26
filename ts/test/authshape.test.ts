@@ -100,10 +100,11 @@ describe('a real definition, generated: a client without its credential', () => 
         }
         throws(() => new SDK(), (err: any) => {
           strictEqual(err.code, 'auth_required', err.message)
-          for (const name of shape.needs) {
+          for (const name of null == shape.either ? shape.needs : []) {
             ok(err.message.includes('the ' + name + ' option'), err.message)
           }
-          ok(err.message.includes('auth: null'), err.message)
+          ok(err.message.includes(shape.either ?? 'auth.active'), err.message)
+          ok(err.message.includes('auth.active'), err.message)
           return true
         })
       })
@@ -128,33 +129,42 @@ const SAY: Record<string, (named: string) => string> = {
 }
 const SAID = /need no credential|does not record which calls need it/
 
+// What goes above the steps where construction refuses a client without its
+// credential: only where the project requires one the scheme takes.
+const REFUSED = 'making a client without its credential fails with the code `auth_required`'
+const sayBefore = (shape: { needs: string[] }, mode: string, env: string): string =>
+  'required' === mode && 0 < shape.needs.length ?
+    `Set the \`${env}\` environment variable first: ${REFUSED}.` : ''
+
 type Shows = { key: boolean, note: '' | 'optional' | 'unspecified' }
 
 // Worked out by hand from each definition. `sdk` is what the quick starts of
 // the SDK READMEs call: the first entity's one load. `surface` is every call a
 // consumer can make, ip-intelligence's required usage load among them.
-const QUICK: Record<string, { name: string, sdk: Shows, surface: Shows, placement: string }> = {
+// `option` is the credential option the scheme binds: where API key schemes
+// share the kind, each takes its own name.
+const QUICK: Record<string, { name: string, option: string, sdk: Shows, surface: Shows, placement: string }> = {
   'random-fox': {
-    name: 'RandomFoxSDK', placement: '',
+    name: 'RandomFoxSDK', option: '', placement: '',
     sdk: { key: false, note: '' }, surface: { key: false, note: '' },
   },
   agifyio: {
-    name: 'AgifyioSDK', placement: 'The client sends the API key as the `apikey` query parameter.',
+    name: 'AgifyioSDK', option: 'apikey', placement: 'The client sends the API key as the `apikey` query parameter.',
     sdk: { key: true, note: 'unspecified' }, surface: { key: true, note: 'unspecified' },
   },
   'ip-intelligence': {
-    name: 'IpIntelligenceSDK', placement: 'The client sends the API key in the `X-API-Key` header.',
+    name: 'IpIntelligenceSDK', option: 'apikeyauth', placement: 'The client sends the API key in the `X-API-Key` header.',
     sdk: { key: false, note: 'optional' }, surface: { key: true, note: '' },
   },
   'hq-live-sports': {
-    name: 'HqLiveSportsSDK', placement: '',
+    name: 'HqLiveSportsSDK', option: 'token', placement: '',
     sdk: { key: true, note: '' }, surface: { key: true, note: '' },
   },
 }
 
 // A model the project requires the credential in, or one built by an apidef
 // that recorded nothing per operation, shows the key wherever the scheme
-// takes one, and says nothing more.
+// takes one, and says nothing of what the calls need.
 function expected(shape: { slug: string, needs: string[] }, mode: string, scope: 'sdk' | 'surface'): Shows {
   return 'default' === mode ? QUICK[shape.slug][scope] : { key: 0 < shape.needs.length, note: '' }
 }
@@ -229,6 +239,8 @@ describe('a real definition, generated: the quick start shows the key its calls 
         for (const scope of ['top', 'readme', 'surface'] as const) {
           strictEqual(quick[scope].key, want[scope].key, scope + ' key')
           strictEqual(quick[scope].note, want[scope].note, scope + ' note')
+          strictEqual(quick[scope].before.text, sayBefore(shape, mode, fact(model[key].main[KIT], 'env').apikey),
+            scope + ' before')
           ok(0 < quick[scope].calls.length, scope + ': no call judged')
           if ('unrecorded' === mode) {
             deepStrictEqual(quick[scope].calls.map((c: any) => c.credential),
@@ -242,12 +254,14 @@ describe('a real definition, generated: the quick start shows the key its calls 
         const env = fact(model[key].main[KIT], 'env').apikey
         const lead = section(docs[key]['README.md'], '## Quickstart')
         const ctor = want.key ?
-          `const client = new ${QUICK[shape.slug].name}({\n  apikey: process.env.${env},\n})\n` :
+          `const client = new ${QUICK[shape.slug].name}({\n  ${QUICK[shape.slug].option}: process.env.${env},\n})\n` :
           `const client = new ${QUICK[shape.slug].name}()\n`
-        ok(lead.startsWith('## Quickstart\n\n### TypeScript\n'), lead)
+        const first = sayBefore(shape, mode, env)
+        ok(lead.startsWith('## Quickstart\n\n' + ('' === first ? '' : first + '\n\n') + '### TypeScript\n'), lead)
         ok(lead.includes(ctor), 'expected ' + JSON.stringify(ctor) + ' in:\n' + lead)
 
-        const said = [want.key ? QUICK[shape.slug].placement : '', SAY[want.note]('the `apikey` option')]
+        const said = [want.key ? QUICK[shape.slug].placement : '',
+          SAY[want.note]('the `' + QUICK[shape.slug].option + '` option')]
           .filter((part: string) => '' !== part).join(' ')
         const after = lead.slice(lead.indexOf('```\n', lead.indexOf('```ts')) + 4).trim()
         strictEqual(after.startsWith('See the [TypeScript README]') ? '' :
@@ -260,9 +274,13 @@ describe('a real definition, generated: the quick start shows the key its calls 
         const env = fact(kit, 'env').apikey
         const root = docs[key]['README.md']
         const others = section(root, '## Quickstart in other languages')
-        const said = SAY[want.note]('the `apikey` option')
+        const said = SAY[want.note]('the `' + QUICK[shape.slug].option + '` option')
+        const first = sayBefore(shape, mode, env)
         const intro = 'This tutorial walks through creating a client and loading a specific record.' +
-          [want.key ? QUICK[shape.slug].placement : '', said].filter((p) => '' !== p).map((p) => ' ' + p).join('')
+          [want.key ? QUICK[shape.slug].placement : '', said, first]
+            .filter((p) => '' !== p).map((p) => ' ' + p).join('')
+        ok(others.startsWith('## Quickstart in other languages\n\n' + ('' === first ? '' : first + '\n\n') + '### '),
+          others)
 
         for (const t of QUICK_TARGETS) {
           const title = fact(kit.target[t], 'title')
@@ -275,10 +293,14 @@ describe('a real definition, generated: the quick start shows the key its calls 
           strictEqual(tutorial.split('\n')[2], intro, t)
           strictEqual(tutorial.includes(env), want.key, t + ' README quick start:\n' + tutorial)
           strictEqual((readme.match(new RegExp(SAID, 'g')) ?? []).length, '' === said ? 0 : 1, t)
+          strictEqual(readme.split(REFUSED).length, '' === first ? 1 : 2, t)
         }
 
-        strictEqual(section(root, '## Entities, not endpoints').includes('apikey'), want.key)
+        const option = QUICK[shape.slug].option
+        strictEqual('' !== option && new RegExp('\\b' + option + '\\b')
+          .test(section(root, '## Entities, not endpoints')), want.key)
         strictEqual((root.match(new RegExp(SAID, 'g')) ?? []).length, '' === said ? 0 : 1, 'root README')
+        strictEqual(root.split(REFUSED).length, '' === first ? 1 : 3, 'root README')
       })
 
       test(label + 'the consumers set the key before a first call exactly where expected', () => {
@@ -342,7 +364,7 @@ describe('a scheme only the guide declares, generated: the quick start says what
     }
 
     const env = fact(kit, 'env').apikey
-    const said = SAY.unspecified('the `apikey` option')
+    const said = SAY.unspecified('the `token` option')
     const root = docs['README.md']
     ok(section(root, '## Quickstart').includes(said), 'root README:\n' + section(root, '## Quickstart'))
     strictEqual((root.match(new RegExp(SAID, 'g')) ?? []).length, 1, 'root README')

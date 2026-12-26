@@ -19,6 +19,7 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
     @active = false
     @client = nil
     @options = {}
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -128,17 +129,20 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
   end
 
   def _track(ctx, attempt, res, err, wait)
-    track = @client.instance_variable_get(:@_retry)
-    if track.nil?
-      track = { "attempts" => 0, "retries" => [] }
-      @client.instance_variable_set(:@_retry, track)
-    end
-    track["attempts"] += 1
-    track["retries"] << {
+    retried = {
       "attempt" => attempt,
       "status" => res.is_a?(Hash) ? res["status"] : nil,
       "error" => err.nil? ? nil : err.to_s,
       "wait" => wait,
     }
+    @lock.synchronize do
+      track = @client.instance_variable_get(:@_retry)
+      if track.nil?
+        track = { "attempts" => 0, "retries" => [] }
+        @client.instance_variable_set(:@_retry, track)
+      end
+      track["attempts"] += 1
+      track["retries"] << retried
+    end
   end
 end

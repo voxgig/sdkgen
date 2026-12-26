@@ -1,11 +1,14 @@
 # ProjectName SDK concurrency test
 #
 # Requests in flight at once on one client. Each resolves its operation
-# through the cache the client's root context shares with every request, and
-# registers and cleans secrets through the one registry the client holds.
+# through the cache the client's root context shares with every request,
+# registers and cleans secrets through the one registry the client holds, and
+# updates what each active feature keeps for the client.
 #
 # The interpreter switches threads about every 100ms, so each test runs long
-# enough to be switched in the middle of a resolution or a registration.
+# enough to be switched in the middle of a resolution or a registration. A
+# feature's update is a few lines long, so the tests of features switch
+# threads at random lines of feature code instead.
 
 require "minitest/autorun"
 require_relative "../ProjectName_sdk"
@@ -18,6 +21,30 @@ class ConcurrencyTest < Minitest::Test
   SEEDED = 1000
   ADDED = 400
   MASKED = "a [redacted] b [redacted] c"
+
+  # A feature's requests and what it keeps for the client: options set beside
+  # active, the transport's answer ("fail" with a 503, "slow" after the
+  # deadline), the path in its record that counts each request once, and the
+  # one holding the records, or the last record's number, that numbers each once.
+  FEATURE_RUNS = {
+    "audit" => { "count" => "records", "seq" => "records" },
+    "clienttrack" => { "count" => "requests" },
+    "cost" => { "count" => "total.calls", "seq" => "last.seq" },
+    "idempotency" => { "options" => { "methods" => ["GET"] }, "count" => "issued" },
+    "log" => { "options" => { "logger" => {} } },
+    "metrics" => { "count" => "total.count" },
+    "netsim" => { "count" => "calls" },
+    "proxy" => { "options" => { "url" => "http://proxy.concurrency.test:3128" }, "count" => "routed" },
+    "ratelimit" => { "options" => { "rate" => 1_000_000 } },
+    "rbac" => { "options" => { "rules" => { "*" => "read" }, "permissions" => ["read"] }, "count" => "allowed" },
+    "retry" => { "options" => { "count" => 1, "delay" => { "min" => 0, "max" => 0 } }, "answer" => "fail",
+                 "count" => "attempts" },
+    "streaming" => { "count" => "opened" },
+    "telemetry" => { "count" => "spans" },
+    "timeout" => { "options" => { "ms" => 1 }, "answer" => "slow", "count" => "count" },
+  }.freeze
+  FEATURE_ROUNDS = 20
+  LISTS = 100
 
   # Runs the block on WIDTH threads, released once every one is waiting, and
   # returns what they raised.
@@ -71,9 +98,9 @@ class ConcurrencyTest < Minitest::Test
   # A live client whose transport answers at once.
   def live_client
     ProjectNameSDK.new(ProjectNameTestRunner.at_path({
-      "auth" => nil,
+      "auth" => { "active" => false },
       "base" => "http://concurrency.test/api",
-      "allow" => { "op" => "direct" },
+      "allow" => { "op" => ["direct"] },
       "system" => {
         "fetch" => lambda { |_url, _fetchdef|
           [{ "status" => 200, "statusText" => "OK", "headers" => {},
@@ -158,5 +185,196 @@ class ConcurrencyTest < Minitest::Test
     assert_empty raised, "raised: #{raised.inspect}"
     assert_empty requests, "a request failed: #{requests.inspect}"
     assert_every_secret_masked(utility, root)
+  end
+
+  # Runs the block with threads switching at random lines of the client's
+  # feature code, which the interpreter's lock would otherwise run unswitched.
+  # Switching at every line would keep the threads in step.
+  def switching(client)
+    traces = []
+    if defined?(RubyVM::InstructionSequence)
+      client.features.map(&:class).uniq.each do |klass|
+        (klass.instance_methods(false) + klass.private_instance_methods(false)).each do |name|
+          code = klass.instance_method(name)
+          next if RubyVM::InstructionSequence.of(code).nil?
+          trace = TracePoint.new(:line) { Thread.pass if rand(2).zero? }
+          trace.enable(target: code)
+          traces << trace
+        end
+      end
+    end
+    yield
+  ensure
+    traces.each(&:disable)
+  end
+
+  # Answers each request with a list of one record, or as answer says.
+  def feature_fetch(answer)
+    lambda { |_url, _fetchdef|
+      sleep(0.05) if "slow" == answer
+      failed = "fail" == answer
+      [{ "status" => failed ? 503 : 200, "statusText" => failed ? "Service Unavailable" : "OK",
+         "headers" => { "content-type" => "application/json" },
+         "json" => lambda { [{ "id" => "c1" }] } }, nil]
+    }
+  end
+
+  # A live client with the named feature active, or with none where name is nil.
+  def feature_client(name, run)
+    options = {
+      "auth" => { "active" => false },
+      "base" => "http://concurrency.test/api",
+      "system" => { "fetch" => feature_fetch(run["answer"]) },
+    }
+    options["feature"] = { name => (run["options"] || {}).merge("active" => true) } unless name.nil?
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path(options))
+  end
+
+  # The client's entity accessors, by entity name.
+  def accessors(client)
+    found = {}
+    ProjectNameSDK.public_instance_methods(false).each do |accessor|
+      next unless accessor.to_s.match?(/\A[A-Z]/)
+      entity = begin
+        client.public_send(accessor)
+      rescue StandardError
+        nil
+      end
+      found[entity.get_name] = accessor if entity.respond_to?(:get_name)
+    end
+    found
+  end
+
+  # The accessor of the first of the SDK's entities, by name, whose list
+  # succeeds on client.
+  def lister(client)
+    accessors(client).sort.each do |_name, accessor|
+      begin
+        client.public_send(accessor).list
+      rescue StandardError
+        next
+      end
+      return accessor
+    end
+    nil
+  end
+
+  # The value at a dotted path in what the named feature keeps for the client.
+  def kept(client, name, path)
+    path.split(".").reduce(client.instance_variable_get("@_#{name}")) do |at, key|
+      at.is_a?(Hash) ? at[key] : nil
+    end
+  end
+
+  # What is wrong with what the named feature kept after total requests, if anything.
+  def miscounted(client, name, run, total)
+    count = run["count"]
+    unless count.nil?
+      counted = kept(client, name, count)
+      got = counted.is_a?(Array) ? counted.length : counted
+      return "#{name}: #{count} is #{got.inspect} after #{total} requests" if total != got
+    end
+    seq = run["seq"]
+    return nil if seq.nil?
+    numbered = kept(client, name, seq)
+    if numbered.is_a?(Array)
+      distinct = numbered.map { |rec| rec["seq"] }.uniq.length
+      if numbered.length != distinct
+        return "#{name}: #{numbered.length} records carry #{distinct} distinct sequence numbers"
+      end
+    elsif total != numbered
+      return "#{name}: #{seq} is #{numbered.inspect} after #{total} requests"
+    end
+    nil
+  end
+
+  # Requests at once on one client with each of the SDK's features active:
+  # what a feature keeps for the client is shared by every request, and
+  # counts each request once.
+  def test_concurrent_features_count_each_request_once
+    accessor = lister(feature_client(nil, {}))
+    skip "no entity of this SDK lists" if accessor.nil?
+
+    # The test feature answers in place of the transport.
+    names = (ProjectNameConfig.shared_config["feature"] || {}).keys.reject { |name| "test" == name }.sort
+
+    total = FEATURE_ROUNDS * WIDTH
+    wrong = []
+    ran = 0
+    names.each do |name|
+      run = FEATURE_RUNS[name] || {}
+      client = feature_client(name, run)
+      # A feature can refuse a request by its shape, as validate refuses a
+      # list missing a required parameter: list an entity it accepts.
+      accepted = lister(feature_client(name, { "options" => run["options"] }))
+      if accepted.nil?
+        puts "\nfeatures: no entity lists with #{name} active"
+        next
+      end
+      outcomes = Queue.new
+      raised = []
+      switching(client) do
+        FEATURE_ROUNDS.times do
+          round = at_once do
+            client.public_send(accepted).list
+            outcomes << nil
+          rescue StandardError => e
+            outcomes << e
+          end
+          raised.concat(round)
+        end
+      end
+
+      failed = Array.new(outcomes.size) { outcomes.pop }.compact
+      answer = run["answer"]
+      if !raised.empty?
+        wrong << "#{name}: raised #{raised.first.inspect}"
+      elsif answer.nil? && !failed.empty?
+        wrong << "#{name}: #{failed.length} request(s) failed: #{failed.first.inspect}"
+      elsif !answer.nil? && failed.length != total
+        wrong << "#{name}: #{total - failed.length} request(s) succeeded against a #{answer} transport"
+      else
+        problem = miscounted(client, name, run, total)
+        if problem.nil?
+          ran += 1
+        else
+          wrong << problem
+        end
+      end
+    end
+
+    # Minitest's progress output shares stdout, so the line starts a line of its own.
+    puts "\nfeatures: ran #{ran} of #{names.length}"
+    assert_empty wrong
+  end
+
+  # Requests at once on one test-mode client: the mock serves each from the
+  # records it holds, which a list marks as it reads them.
+  def test_concurrent_test_mode_requests_succeed
+    seeded = ->(name) { ProjectNameSDK.test({ "entity" => { name => { "c1" => {} } } }, nil) }
+    found = accessors(ProjectNameSDK.test(nil, nil)).sort.find do |name, accessor|
+      1 == seeded.call(name).public_send(accessor).list.length
+    rescue StandardError
+      false
+    end
+    skip "no entity of this SDK lists in test mode" if found.nil?
+
+    name, accessor = found
+    client = seeded.call(name)
+    wrong = Queue.new
+    raised = switching(client) do
+      at_once do
+        LISTS.times do |i|
+          listed = client.public_send(accessor).list.map(&:data_get)
+          next if 1 == listed.length && "c1" == listed[0]["id"] && !listed[0].key?("$KEY")
+          wrong << "list #{i} answered #{listed.inspect}"
+          break
+        end
+      end
+    end
+
+    answered = Array.new(wrong.size) { wrong.pop }
+    assert_empty raised, "raised: #{raised.inspect}"
+    assert_empty answered
   end
 end

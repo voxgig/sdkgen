@@ -86,29 +86,28 @@ func (f *HmacFeature) sign(ctx *core.Context, fullurl string,
 	fetchdef map[string]any) (map[string]any, error) {
 	format := f.Format
 	testmode := true == core.Option(ctx, core.DERIVED.TestMode)
-	apikey, password := core.OptionPath("apikey"), core.OptionPath("password")
-
-	id := f.held()
-	if "" == id {
-		id, _ = core.Option(ctx, core.OPTION["apikey"]).(string)
-	}
-	secret, _ := core.Option(ctx, core.OPTION["password"]).(string)
+	scheme := signingScheme(ctx)
+	// Each read as the secrets feature resolved it, where it is on.
+	secret, _ := core.HeldOption(ctx, core.SlotId(scheme, "secret")).(string)
+	id, _ := core.HeldOption(ctx, core.SlotId(scheme, "id")).(string)
 	if "" == id || "" == secret {
 		if testmode {
 			return fetchdef, nil
 		}
-		missing := apikey
+		missing := "id"
 		if "" != id {
-			missing = password
+			missing = "secret"
 		}
-		return nil, f.refuse(ctx, "hmac_credential", "the hmac scheme signs with the "+apikey+
-			" and "+password+" options, and "+missing+" is not set")
+		return nil, f.refuse(ctx, "hmac_credential", "the hmac scheme signs with the "+
+			slotPath(scheme, "id")+" and "+slotPath(scheme, "secret")+" options, and "+
+			slotPath(scheme, missing)+" is not set")
 	}
 
 	decode, _ := format["decode"].(string)
 	key := keyBytes(secret, decode)
 	if key == nil {
-		return nil, f.refuse(ctx, "hmac_secret", "the "+password+" option is not "+decode)
+		return nil, f.refuse(ctx, "hmac_secret", "the "+slotPath(scheme, "secret")+
+			" option is not "+decode)
 	}
 
 	signparts := partsOf(format["sign"])
@@ -182,19 +181,6 @@ func (f *HmacFeature) sign(ctx *core.Context, fullurl string,
 	return signed, nil
 }
 
-// The credential the secrets feature resolved, where it holds one.
-func (f *HmacFeature) held() string {
-	if f.client == nil {
-		return ""
-	}
-	for _, other := range f.client.Features {
-		if holder, ok := other.(interface{ Credential() string }); ok && "secrets" == other.GetName() {
-			return holder.Credential()
-		}
-	}
-	return ""
-}
-
 func (f *HmacFeature) refuse(ctx *core.Context, code string, why string) error {
 	f.track(&f.Refused)
 	return ctx.MakeError(code, why)
@@ -206,13 +192,28 @@ func (f *HmacFeature) track(counter *int) {
 	f.mu.Unlock()
 }
 
-// The chosen scheme's format; none where the client authenticates some other way.
-func signingFormat(ctx *core.Context) map[string]any {
-	scheme := core.ToMapAny(core.Option(ctx, core.DERIVED.Scheme))
-	if nil == core.Option(ctx, core.OPTION["auth"]) || "hmac" != scheme["kind"] {
-		return nil
+// The client's set's signing scheme; none where it signs no request.
+func signingScheme(ctx *core.Context) map[string]any {
+	for _, scheme := range core.SetSchemes(core.AuthSet(ctx)) {
+		if "hmac" == scheme["kind"] {
+			return scheme
+		}
 	}
-	return core.ToMapAny(scheme["hmac"])
+	return nil
+}
+
+// The signing scheme's format; none where the client authenticates some other way.
+func signingFormat(ctx *core.Context) map[string]any {
+	return core.ToMapAny(signingScheme(ctx)["hmac"])
+}
+
+// Where a caller sets the option a slot of the scheme reads.
+func slotPath(scheme map[string]any, slot string) string {
+	id := core.SlotId(scheme, slot)
+	if "" == id {
+		id = slot
+	}
+	return core.OptionPath(id)
 }
 
 func partsOf(raw any) []string {

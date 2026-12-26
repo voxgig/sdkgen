@@ -328,6 +328,30 @@ function say(line) {
 }
 
 
+// One shard's units of a lane file, under the plan that says which are its own:
+// how the run ended, what it kept and what it reported.
+function runPlan(plan, file, { tmp = Os.tmpdir(), env = process.env, stdio = 'inherit' } = {}) {
+  const dir = Fs.mkdtempSync(Path.join(tmp, 'sdkgen-lane-'))
+  try {
+    const planFile = Path.join(dir, 'plan.json')
+    const record = Path.join(dir, 'kept.jsonl')
+    const tap = Path.join(dir, 'lanes.tap')
+    Fs.writeFileSync(record, '')
+    Fs.writeFileSync(planFile, JSON.stringify({ ...plan, record }))
+    const done = spawnSync(process.execPath, ['--enable-source-maps', '--test',
+      '--test-name-pattern=' + namePattern([plan.target]),
+      '--test-reporter=spec', '--test-reporter-destination=stdout',
+      '--test-reporter=tap', '--test-reporter-destination=' + tap,
+      file], { cwd: TS, stdio, encoding: 'utf8', env: { ...env, SDKGEN_LANE_PLAN: planFile } })
+    const kept = Fs.readFileSync(record, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    return { done, kept, ...readTap(Fs.existsSync(tap) ? Fs.readFileSync(tap, 'utf8') : '') }
+  }
+  finally {
+    Fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+
 async function run(argv) {
   const [target, part = '1/1', reportPath] = argv
   const config = readConfig()
@@ -343,26 +367,13 @@ async function run(argv) {
   const fp = fingerprints('HEAD', config)[target]
   const artifact = artifactName(target, fp, k, n)
   const bins = assignment(target, n, config)
-  const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-lane-'))
-  const planFile = Path.join(dir, 'plan.json')
-  const record = Path.join(dir, 'kept.jsonl')
-  const tap = Path.join(dir, 'lanes.tap')
-  Fs.writeFileSync(record, '')
-  Fs.writeFileSync(planFile, JSON.stringify({
-    target, k, n, known: bins.flatMap((b) => b.units), mine: bins[k - 1].units, record,
-  }))
 
   await say('lane ' + target + ' ' + part + ': fingerprint ' + fp + ', ' +
     bins[k - 1].units.length + ' weighed unit(s) of about ' + Math.round(bins[k - 1].load / 60) +
     ' min, and the unweighed units its hash takes')
-  const done = spawnSync(process.execPath, ['--enable-source-maps', '--test',
-    '--test-name-pattern=' + namePattern([target]),
-    '--test-reporter=spec', '--test-reporter-destination=stdout',
-    '--test-reporter=tap', '--test-reporter-destination=' + tap,
-    LANES], { cwd: TS, stdio: 'inherit', env: { ...process.env, SDKGEN_LANE_PLAN: planFile } })
-
-  const kept = Fs.readFileSync(record, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-  const { points, counts } = readTap(Fs.existsSync(tap) ? Fs.readFileSync(tap, 'utf8') : '')
+  const { done, kept, points, counts } = runPlan({
+    target, k, n, known: bins.flatMap((b) => b.units), mine: bins[k - 1].units,
+  }, LANES)
   const verdict = judge({ status: done.status, kept, points })
   const gone = bins[k - 1].units.filter((u) => !kept.includes(u))
 
@@ -385,15 +396,17 @@ async function run(argv) {
     ' failed, ' + (counts.skipped ?? 0) + ' skipped of ' + (counts.tests ?? 0) + ' test(s)')
 
   const byName = new Map(points.map((p) => [p.name, p]))
-  Fs.writeFileSync(reportPath ?? Path.join(dir, 'report.json'), JSON.stringify({
-    schema: SCHEMA, target, part, fingerprint: fp, artifact, ok: verdict.ok,
-    sha: git(['rev-parse', 'HEAD']).trim(), node: process.version,
-    platform: process.platform + '-' + process.arch,
-    whole: process.env.SDKGEN_WHOLE_SUITES ?? '', counts,
-    units: kept.map((name) => ({ name, ms: byName.get(name)?.ms ?? null,
-      status: byName.get(name)?.status ?? 'missing' })),
-    skips: points.filter((p) => 'skip' === p.status).map(({ name, reason }) => ({ name, reason })),
-  }, null, 2) + '\n')
+  if (null != reportPath) {
+    Fs.writeFileSync(reportPath, JSON.stringify({
+      schema: SCHEMA, target, part, fingerprint: fp, artifact, ok: verdict.ok,
+      sha: git(['rev-parse', 'HEAD']).trim(), node: process.version,
+      platform: process.platform + '-' + process.arch,
+      whole: process.env.SDKGEN_WHOLE_SUITES ?? '', counts,
+      units: kept.map((name) => ({ name, ms: byName.get(name)?.ms ?? null,
+        status: byName.get(name)?.status ?? 'missing' })),
+      skips: points.filter((p) => 'skip' === p.status).map(({ name, reason }) => ({ name, reason })),
+    }, null, 2) + '\n')
+  }
   if (verdict.ok && null != process.env.GITHUB_OUTPUT) {
     Fs.appendFileSync(process.env.GITHUB_OUTPUT, 'artifact=' + artifact + '\n')
   }
@@ -483,5 +496,5 @@ if (require.main === module) {
 module.exports = {
   CONFIG_FILE, EXPECTED_SKIPS, HARNESS, OWNED, SCHEMA, SIBLINGS, TRUSTED_BRANCH, VERSIONED,
   artifactName, assignment, fingerprints, fingerprintsOf, judge, ownerOf, parsePart, readConfig,
-  readTap, reweigh, shardsOf, targetsOf, toRun, trackedFiles, trusted,
+  readTap, reweigh, runPlan, shardsOf, targetsOf, toRun, trackedFiles, trusted,
 }

@@ -98,18 +98,17 @@ const TestEntity = cmp(function TestEntity(props: any) {
     : ''
   const apikeyLiveField = authActive
     ? `
-        apikey: env.${ENVVAR.apikey},${authBasic ? `
-        secret: env.${ENVVAR.secret},` : ''}`
+        ...credential(env.${ENVVAR.apikey}${authBasic ? `, env.${ENVVAR.secret}` : ''}),`
     : ''
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
     .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe(LANG, JSON.stringify(v.dflt))},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-        server: {${svars
+        server: { variable: {${svars
       .map((v: any) => `
           ${jsKey(v.name)}: ${jsProp('env', ENVVAR.server[v.name])},`).join('')}
-        },`
+        } },`
 
   const ff = projectPath('src/cmp/ts/fragment/')
 

@@ -1,5 +1,7 @@
 import { featureApplies } from '../helpers/applicability'
 import { fact } from '../helpers/facts'
+import { featureOptions } from '../helpers/option'
+import type { OptionRecord } from '../helpers/option'
 import { languageFor } from '../helpers/targetLanguage'
 
 import { camelify, each } from 'jostraca'
@@ -20,9 +22,12 @@ type FeatureDoc = {
   on: boolean
   // Active hooks, which a wrapping feature such as cost may also declare.
   hooks: string[]
+  // Each option by the name a caller sets it under: those with a default, then
+  // those with none.
   options: Array<{ name: string, code: string }>
-
   extras: Array<{ name: string, type: string }>
+  // The names set outside the feature's entry, as client options of their own.
+  outside: string[]
 }
 
 
@@ -38,17 +43,14 @@ function featureDocs(model: any, target?: any): FeatureDoc[] {
     .filter((f: any) => false !== f.active && 'base' !== f.name)
     .filter((f: any) => null == target || featureApplies(f, target))
     .map((f: any) => {
-      const opts = (f.config && f.config.options) || {}
-      const options = Object.keys(opts).sort().map((k) => ({
-        name: k,
-        code: fact(f, 'option')[k].value.codecell,
-      }))
-
-      const extra = (f.config && f.config.optspec) || {}
-      const extras = Object.keys(extra)
-        .filter((k) => null == opts[k])
-        .sort()
-        .map((k) => ({ name: k, type: fact(f, 'option')[k].type.cell }))
+      const own = featureOptions(f, Object.values(fact(model.main[KIT], 'option')) as OptionRecord[],
+        target?.name).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      const texts = 0 === own.length ? {} : fact(f, 'option')
+      const options = own.filter(([name]) => null != texts[name].value)
+        .map(([name]) => ({ name, code: texts[name].value.codecell }))
+      const extras = own.filter(([name]) => null == texts[name].value)
+        .map(([name]) => ({ name, type: texts[name].type.cell }))
+      const outside = own.filter(([name, rec]) => name === rec.path).map(([name]) => name)
       return {
         name: f.name,
         Name: f.Name || camelify(f.name),
@@ -62,6 +64,7 @@ function featureDocs(model: any, target?: any): FeatureDoc[] {
         hooks: Object.keys(f.hook || {}).filter((h: string) => true === f.hook[h]?.active).sort(),
         options,
         extras,
+        outside,
       }
     })
     .sort((a: FeatureDoc, b: FeatureDoc) => a.name.localeCompare(b.name))
@@ -78,6 +81,29 @@ function codeList(names: string[]): string {
 }
 
 
+// What a dotted name in the feature tables means, by one they hold; '' where
+// they hold none.
+function dottedNote(features: FeatureDoc[]): string {
+  const name = features.flatMap((f) => [...f.options, ...f.extras])
+    .map((o) => o.name).find((n) => n.includes('.'))
+  if (null == name) {
+    return ''
+  }
+  const at = name.lastIndexOf('.')
+  return `A dotted name is a key inside a block, so \`${name}\` is the
+\`${name.slice(at + 1)}\` key of \`${name.slice(0, at)}\`.`
+}
+
+
+// Where to set the options a project's model moves out of the feature's entry.
+function outsideNote(f: FeatureDoc): string {
+  return 0 === f.outside.length ? '' :
+    `Set ${codeList(f.outside)} at the top of the client options, not in the \`${f.name}\` entry.
+
+`
+}
+
+
 // Whether a target's features run in the order they were added.
 function honoursActivationOrder(model: any, name: string): boolean {
   return false !== languageFor(model, name).sdk?.ordered
@@ -87,6 +113,8 @@ function honoursActivationOrder(model: any, name: string): boolean {
 export {
   featureDocs,
   codeList,
+  dottedNote,
+  outsideNote,
   honoursActivationOrder,
 }
 

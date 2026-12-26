@@ -371,6 +371,15 @@ function liveEntity(ctx$, entity) {
                     return point;
                 const facts = (0, resolved_1.pointFacts)(ctx$, point);
                 const g = { ...point.g };
+                for (const kind of ['header', 'cookie'].filter((kind) => Array.isArray(g[kind]))) {
+                    g[kind] = g[kind].map((arg) => {
+                        if (null == arg?.fact)
+                            return arg;
+                        filled = true;
+                        const { fact: _fact, ...rest } = arg;
+                        return rest;
+                    });
+                }
                 for (const kind of ['params', 'query'].filter((kind) => Array.isArray(g[kind]))) {
                     g[kind] = g[kind].map((arg) => {
                         const ex = !arg?.r || undefined !== scalarExample(arg) ? undefined : enumExample(facts, arg);

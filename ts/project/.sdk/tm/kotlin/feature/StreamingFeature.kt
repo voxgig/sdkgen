@@ -19,6 +19,7 @@ class StreamingFeature : BaseFeature("streaming", "0.0.1", true) {
   private var options: MutableMap<String, Any?>? = null
 
   // Activity tracking (mirrors the ts client._streaming record).
+  private val lock = Any()
   var opened = 0
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
@@ -40,7 +41,9 @@ class StreamingFeature : BaseFeature("streaming", "0.0.1", true) {
     result.streaming = true
     result.stream = Supplier { iterate(result) }
 
-    this.opened++
+    synchronized(this.lock) {
+      this.opened++
+    }
   }
 
   private fun iterate(result: Result): Iterator<Any?> {

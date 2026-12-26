@@ -51,7 +51,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   php: {
     file: 'php/test/PrimaryUtilityTest.php',
-    reads: /if \(!array_key_exists\('auth', Runner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->markTestSkipped\(/,
+    reads: /if \(!array_key_exists\('auth', Runner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->skipPrepareAuth\(/,
     runs: /runsection\('prepareAuth'/,
   },
   perl: {
@@ -107,12 +107,12 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   scala: {
     file: 'scala/sdktest/PrimaryCorpus.scala',
     reads: /if \(SdkTestSupport\.atHome\(SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\)\s*\.containsKey\("auth"\)\) \{[\s\S]*?runset\("prepareAuth"[\s\S]*?\}\s*\}\s*else REPORT\.skip\("prepareAuth", /,
-    runs: /runset\("prepareAuth", ProjectNameSDK\.testSDK\(null, SdkTestSupport\.atPath\(pinned\)\)\)/,
+    runs: /val authClient = ProjectNameSDK\.testSDK\(null, SdkTestSupport\.atPath\(pinned\)\)\s*placed\(authClient\) match \{\s*case Some\(\(where, name\)\) =>\s*runset\("prepareAuth", authClient, retarget\(_, where, name\)\)/,
   },
   swift: {
     file: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',
     reads: /guard nil != SdkRunner\.atHome\(gp\(SdkConfig\.sharedConfig\(\), "options"\)\.asMap\)\.entries\["auth"\] else \{\s*throw XCTSkip\(/,
-    runs: /runsection\("prepareAuth"\)/,
+    runs: /runsection\("prepareAuth", scheme: /,
   },
   elixir: {
     file: 'elixir/test/primary_utility_test.exs',
@@ -121,7 +121,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   clojure: {
     file: 'clojure/test/sdk/test/primary.clj',
-    reads: /\(if \(vs\/ismap \(vs\/getprop \(t\/at-home \(vs\/getprop \(config\/shared-config\) "options"\)\) "auth"\)\)\s*\(if \(some\? auth-sdk\)\s*\(runset "prepareAuth"[^\n]*\n\s*\(println \(str "PRIMARY-SKIP prepareAuth - " t\/UNKEYED\)\)\)\s*\(println "PRIMARY-SKIP prepareAuth - /,
+    reads: /\(if \(vs\/ismap \(vs\/getprop \(t\/at-home \(vs\/getprop \(config\/shared-config\) "options"\)\) "auth"\)\)\s*\(if \(some\? auth-sdk\)[\s\S]{0,1500}?\(runset "prepareAuth" auth-sdk[\s\S]{0,1000}?\(println \(str "PRIMARY-SKIP prepareAuth - "\s*\(if \(some\? \(t\/keyed auth-setup\)\) t\/UNRAW t\/UNKEYED\)\)\)\)\s*\(println "PRIMARY-SKIP prepareAuth - /,
     runs: /\(runset "prepareAuth" auth-sdk/,
   },
 }

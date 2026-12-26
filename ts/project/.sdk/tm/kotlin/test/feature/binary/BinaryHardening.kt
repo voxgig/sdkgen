@@ -151,7 +151,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
   private fun at(base: String, opts: Map<String, Any?>, sdkopts: Map<String, Any?>): ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    val options = linkedMapOf<String, Any?>("auth" to null)
+    val options = linkedMapOf<String, Any?>("auth" to mapOf("active" to false))
     options.putAll(sdkopts)
     options["base"] = base
     val features = linkedMapOf<String, Any?>()
@@ -321,8 +321,8 @@ internal class BinaryHardening(private val t: BinaryTest) {
         if (t.has("stream")) {
           for (bad in listOf<Any>(-1, Double.NaN, Double.POSITIVE_INFINITY, 1.5)) {
             val s = Scripted { _, _, _ -> answer(200, typed(read), FILE) }
-            val reader = t.H(via(s, map("maxBytes", bad)), read).stream()
-            assertEquals(FILE.size, readAll(reader).size, "maxBytes $bad")
+            val reader = t.H(via(s, map("size", map("max", bad))), read).stream()
+            assertEquals(FILE.size, readAll(reader).size, "size.max $bad")
           }
         }
         val s = Scripted { _, _, _ -> answer(200, typed(read), FILE) }
@@ -452,7 +452,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
           answer(200, typed(read, "content-encoding", "gzip", *digests), FILE)
         }
         assertEquals("binary_digest_required", t.refused {
-          t.H(via(required, map("identity", false, "requireDigest", true)), read).bytes()
+          t.H(via(required, map("identity", false, "digest", map("required", true))), read).bytes()
         }.code)
         for (listed in listOf("identity, identity", " IDENTITY ,identity")) {
           val u = Scripted { _, _, _ ->
@@ -763,6 +763,48 @@ internal class BinaryHardening(private val t: BinaryTest) {
           val source = quick.binary.stream(caller)
           assertEquals(413, t.refused { t.H(quick, write).put(source) }.status)
           assertTrue(caller.closed.get(), "the caller's stream was not closed")
+        }
+
+        add("a read that lands after its call has ended is not reported") {
+          val asked = CountDownLatch(1)
+          val land = CountDownLatch(1)
+          val held = object : InputStream() {
+            private var reads = 0
+
+            override fun read() = throw UnsupportedOperationException()
+
+            override fun read(buf: ByteArray, off: Int, len: Int): Int {
+              if (2 == ++this.reads) {
+                asked.countDown()
+                land.await(30, TimeUnit.SECONDS)
+              }
+              return minOf(len, 1024)
+            }
+          }
+          lateinit var reading: CompletableFuture<Void>
+          val early = BiFunction<String, MutableMap<String, Any?>, Any?> { _, def ->
+            reading = CompletableFuture.runAsync {
+              try {
+                (def["body"] as InputStream).readNBytes(2048)
+              } catch (err: IOException) {
+                // The call was over.
+              }
+            }
+            asked.await(30, TimeUnit.SECONDS)
+            answer(413, map("content-type", "application/json"), "{}")
+          }
+          val sdk = at("http://api.test", mapOf(), map("system", map("fetch", early)))
+          val reports = AtomicInteger()
+          val progress: (Map<String, Any?>) -> Unit = { reports.incrementAndGet() }
+          assertEquals(413, t.refused {
+            t.H(sdk, write).put(sdk.binary.stream(held), null, map("progress", progress))
+          }.status)
+          val during = reports.get()
+          // Reports come at most ten a second.
+          Thread.sleep(150)
+          land.countDown()
+          reading.get(30, TimeUnit.SECONDS)
+          assertEquals("1, 1", "$during, ${reports.get()}")
         }
 
         add("H19: a slow transport holds the upload back") {

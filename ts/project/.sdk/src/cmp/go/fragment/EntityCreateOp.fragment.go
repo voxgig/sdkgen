@@ -36,7 +36,7 @@ func (e *EntyClass) Create(reqdata map[string]any, ctrl map[string]any) (any, er
 // EntityNameCreateData and returns an EntityName. It delegates to the untyped
 // Create (identical runtime) and converts at the typed boundary.
 func (e *EntyClass) CreateTyped(reqdata EntityNameCreateData, ctrl map[string]any) (EntityName, error) {
-	res, err := e.Create(asMap(reqdata), ctrl)
+	res, err := e.Create(asData(reqdata), ctrl)
 	if err != nil {
 		return EntityName{}, err
 	}

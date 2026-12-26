@@ -23,11 +23,12 @@ function makeUrl(ctx) {
     return ctx.error('url_no_result', 'Expected context result property to be defined.')
   }
 
-  let url = join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true)
+  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  let url = spec.followed ? spec.base + '/' + (spec.path || '').replace(spec.base ? /^\// : /^\/+/, '') :
+    join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true)
 
-  // A route ending in a slash keeps it, as defined or as passed to direct(), for
-  // Django, and a host with no path takes /, or luasocket reads a query as the host.
-  const orig = ctx.point && ctx.point.orig
+  // A route's final / is kept, for Django; a host with no path takes /, or luasocket reads a query as the host.
+  const orig = spec.followed ? undefined : ctx.point && ctx.point.orig
   const slashed = ('string' === typeof orig && orig.endsWith('/')) ||
     ('string' === typeof spec.path && spec.path.endsWith('/'))
   if (slashed && !spec.suffix && !url.endsWith('/')) {

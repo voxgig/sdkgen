@@ -19,12 +19,12 @@ from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.feature.hmac_feature import hmac
 
-from test.runner import at_path
+from test.runner import at_path, credential
 
 
 # The vendor's published example request, and the same request as a POST.
 VENDOR = {
-    "apikey": "api_0c169931aa624727a6d7202ab1e9d320",
+    "id": "api_0c169931aa624727a6d7202ab1e9d320",
     "secret": "6bf6b48e1794489598bbef89aab69948",
     "nonce": "42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67",
     "now": 1664932648,
@@ -74,6 +74,11 @@ NO_VENDOR = NO_SCHEME or (None if SCHEME["hmac"] == VENDOR_FORMAT else
 
 HASHES = SCHEME is not None and "bodyhash" in SCHEME["hmac"]["sign"] + SCHEME["hmac"]["value"]
 
+# Whether the project requires the credential of the set the scheme is sent alone in.
+REQUIRED = SCHEME is not None and 0 < len(next(
+    (s for s in shared_config().get("sets") or [] if 1 == len(s.get("scheme") or [])
+     and SCHEME["name"] == s["scheme"][0].get("name")), {}).get("credential") or [])
+
 
 def without(*names):
     features = shared_config().get("feature") or {}
@@ -85,7 +90,7 @@ def skip_unless(reason):
     return pytest.mark.skipif(reason is not None, reason=reason or "")
 
 
-def client(feature=None, statuses=None, seam=None, test=True, apikey=None, secret=None):
+def client(feature=None, statuses=None, seam=None, test=True, id=None, secret=None):
     """A client of the hmac scheme, in test mode unless told otherwise, whose
     transport records what it is sent and answers with the statuses given."""
     sent = []
@@ -104,14 +109,24 @@ def client(feature=None, statuses=None, seam=None, test=True, apikey=None, secre
                                         if seam is None else seam))
     sdk = ProjectNameSDK(at_path({
         "test": {"active": test},
-        "apikey": VENDOR["apikey"] if apikey is None else apikey,
-        "secret": VENDOR["secret"] if secret is None else secret,
-        "base": VENDOR["base"], "prefix": "", "suffix": "",
+        **credential(VENDOR["id"] if id is None else id,
+                     VENDOR["secret"] if secret is None else secret, SCHEME),
+        "base": VENDOR["base"], "path": {"prefix": "", "suffix": ""},
         "auth": {"scheme": None if SCHEME is None else SCHEME["name"]},
         "system": system,
-        "feature": {"hmac": {"active": True}} if feature is None else feature,
+        "feature": unmocked({"hmac": {"active": True}} if feature is None else feature),
     }))
     return sdk, sent
+
+
+def unmocked(feature):
+    """Test mode answers from the mock unless the test feature is switched
+    off, as these clients' own transport must answer."""
+    if "test" not in (shared_config().get("feature") or {}):
+        return feature
+    if isinstance(feature, list):
+        return list(feature) + [{"name": "test", "active": False}]
+    return dict({"test": {"active": False}}, **feature)
 
 
 def signing_as(sdk, fmt):
@@ -191,8 +206,8 @@ def serving(redirects=None, seen=None):
 def live_client(base, **system):
     return ProjectNameSDK(at_path({
         "test": {"active": False},
-        "apikey": VENDOR["apikey"], "secret": VENDOR["secret"],
-        "base": base, "prefix": "", "suffix": "",
+        **credential(VENDOR["id"], VENDOR["secret"], SCHEME),
+        "base": base, "path": {"prefix": "", "suffix": ""},
         "auth": {"scheme": SCHEME["name"]},
         "system": system,
         "feature": {"hmac": {"active": True}},
@@ -209,11 +224,17 @@ def transports():
     return out
 
 
-def usable_op(only=None):
+OPS = ["create", "list", "load", "patch", "remove", "update"]
+
+
+def usable_op(only=OPS):
     """The first operation, of those named, that completes against a plain
-    200: with no arguments, else with every path parameter its points declare."""
+    200: with no arguments, else with every path parameter its points declare.
+    Where none does, an error not the SDK's own, or nothing tried, fails the
+    search."""
     probe, _ = client(feature={})
     entities = shared_config().get("entity") or {}
+    failures = []
     for attr in sorted(dir(probe)):
         if not attr[:1].isupper() or not callable(getattr(probe, attr, None)):
             continue
@@ -223,7 +244,7 @@ def usable_op(only=None):
             continue
         name = inst.get_name() if callable(getattr(inst, "get_name", None)) else None
         opdefs = ((entities.get(name) or {}).get("op")) or {}
-        for op in sorted(o for o in opdefs if only is None or o in only):
+        for op in (o for o in only if o in opdefs):
             filled = {}
             for point in opdefs[op].get("points") or []:
                 for p in ((point or {}).get("args") or {}).get("params") or []:
@@ -233,10 +254,16 @@ def usable_op(only=None):
                 try:
                     fresh, _ = client(feature={})
                     getattr(getattr(fresh, attr)(), op)(dict(match), {})
-                except Exception:
+                except Exception as err:
+                    failures.append(err)
                     continue
                 return lambda sdk, attr=attr, op=op, match=match: \
                     getattr(getattr(sdk, attr)(), op)(dict(match), {})
+    for err in failures:
+        if not getattr(err, "is_sdk_error", False):
+            raise err
+    assert failures or not any(op in (e.get("op") or {}) for e in entities.values() for op in only), \
+        "the search tried none of the operations this SDK declares"
     return None
 
 
@@ -303,7 +330,7 @@ def test_a_hex_key_signs_as_the_bytes_it_spells():
 
 @skip_unless(NO_SCHEME or without("retry"))
 def test_a_retry_is_signed_afresh_wherever_hmac_is_activated():
-    retry = {"name": "retry", "active": True, "minDelay": 1, "jitter": False}
+    retry = {"name": "retry", "active": True, "delay": {"min": 1}, "jitter": False}
     signer = {"name": "hmac", "active": True}
     for feature in ([signer, retry], [retry, signer]):
         sdk, sent = client(feature=feature, statuses=[503, 200], seam={"now": VENDOR["now"]})
@@ -356,7 +383,7 @@ def test_a_retried_write_keeps_its_idempotency_key_and_is_signed_afresh():
         pytest.skip("no write of this SDK completes against a plain 200")
     sdk, sent = client(statuses=[503, 200], seam={"now": VENDOR["now"]}, feature=[
         {"name": "idempotency", "active": True},
-        {"name": "retry", "active": True, "minDelay": 1, "jitter": False},
+        {"name": "retry", "active": True, "delay": {"min": 1}, "jitter": False},
         {"name": "hmac", "active": True},
     ])
     write(sdk)
@@ -407,22 +434,39 @@ def test_the_time_and_nonce_options_are_read_in_test_mode_only():
 
 @skip_unless(NO_SCHEME)
 def test_a_test_client_without_its_credentials_is_sent_unsigned():
-    sdk, sent = client(apikey="", secret="")
+    sdk, sent = client(id="", secret="")
     assert sdk.direct({"method": "GET", "path": VENDOR["path"]})["ok"] is True
     assert SCHEME["hmac"]["header"] not in sent[0]["headers"]
     assert sdk._hmac == {"signed": 0, "refused": 0}
 
 
 # Switched off by name: an empty map keeps a model default that turns it on.
+# Where the project requires the credential the client is refused; else it
+# sends the request unsigned, and the refusal names the feature.
 @skip_unless(NO_SCHEME)
-def test_a_live_client_of_the_scheme_without_the_feature_is_refused():
-    with pytest.raises(Exception, match="hmac_inactive|signs every request"):
-        client(test=False, feature={"hmac": {"active": False}})
+def test_a_live_client_of_the_scheme_without_the_feature_is_refused_only_where_its_credential_is_required():
+    if REQUIRED:
+        with pytest.raises(Exception, match="hmac_inactive|signs every request"):
+            client(test=False, feature={"hmac": {"active": False}})
+        return
+    sdk, sent = client(test=False, feature={"hmac": {"active": False}}, statuses=[401])
+    utility = sdk.get_utility()
+    point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
+    ctx = utility.make_context({"opname": "list", "point": point}, sdk.get_root_ctx())
+    for step in (utility.make_spec, utility.make_request, utility.make_response):
+        _, err = step(ctx)
+        if err is not None:
+            raise err
+    assert 1 == len(sent)
+    assert SCHEME["hmac"]["header"].lower() not in [str(k).lower() for k in sent[0]["headers"]]
+    assert 401 == ctx.result.status
+    assert re.search(r": the hmac feature is not active$", str(ctx.result.err)), str(ctx.result.err)
+    print("hmac: a client without the feature constructed and its 401 named the feature")
 
 
 @skip_unless(NO_SCHEME)
 def test_neither_a_credential_nor_a_signature_reaches_a_diagnostic():
-    canary = {"apikey": "CANARY-ID-r4t7y1u3i9", "secret": "CANARY-SECRET-o2p5a8s1d4"}
+    canary = {"id": "CANARY-ID-r4t7y1u3i9", "secret": "CANARY-SECRET-o2p5a8s1d4"}
     forms = [f for v in canary.values()
              for f in (v, base64.b64encode(v.encode("utf-8")).decode("ascii"), quote(v, safe=""))]
     records = []
@@ -435,7 +479,7 @@ def test_neither_a_credential_nor_a_signature_reaches_a_diagnostic():
         feature["log"] = {"active": True, "logger": {
             level: sink for level in ("trace", "debug", "info", "warn", "error", "fatal")}}
     if without("debug") is None:
-        feature["debug"] = {"active": True, "trace": True, "onEntry": sink}
+        feature["debug"] = {"active": True, "trace": True, "sink": sink}
     if without("audit") is None:
         feature["audit"] = {"active": True, "sink": sink}
     if without("telemetry") is None:
@@ -443,7 +487,7 @@ def test_neither_a_credential_nor_a_signature_reaches_a_diagnostic():
 
     # Each call is answered once with success and once with a failure.
     op = usable_op()
-    sdk, sent = client(apikey=canary["apikey"], secret=canary["secret"], feature=feature,
+    sdk, sent = client(id=canary["id"], secret=canary["secret"], feature=feature,
                        statuses=[200, 401, 200, 401])
     results = []
     for call in ([] if op is None else [op, op]):
@@ -455,6 +499,7 @@ def test_neither_a_credential_nor_a_signature_reaches_a_diagnostic():
         res = sdk.direct({"method": "GET" if body is None else "POST", "path": VENDOR["path"],
                           "body": body})
         results.extend([res, res.get("err")])
+    print("hmac: swept %d operation call(s), 2 direct call(s)" % (0 if op is None else 2))
 
     header = SCHEME["hmac"]["header"]
     assert 0 < len(sent) and all(isinstance(req["headers"].get(header), str) for req in sent)

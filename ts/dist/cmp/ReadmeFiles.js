@@ -66,10 +66,37 @@ function coreSentence(lang, feature, token, buffer) {
 // The sections of an entity's REFERENCE entry on its files: its slots, or
 // the upload session it is. Called from inside a target's own reference.
 const ReadmeRefFiles = (0, component_1.cmp)(function ReadmeRefFiles(props) {
+    ReadmeRefCarried(props);
     ReadmeRefSlots(props);
     ReadmeRefSession(props);
 });
 exports.ReadmeRefFiles = ReadmeRefFiles;
+// The arguments of an entity's operations that go out as a header or a cookie.
+const ReadmeRefCarried = (0, component_1.cmp)(function ReadmeRefCarried(props) {
+    const carried = (0, opShape_1.carriedUses)(props.entity);
+    if (0 === carried.length) {
+        return;
+    }
+    const code = (text) => '`' + text.replace(/\|/g, '\\|') + '`';
+    (0, jostraca_1.Content)(`### Headers and cookies
+
+Pass each of these beside the operation's other arguments, under the name in
+the first column. The request sends it as the header or cookie named.
+
+| Argument | Sent as | Operations | Required |
+| --- | --- | --- | --- |
+`);
+    for (const it of carried) {
+        const uses = it.uses.map((use) => code(use.op) +
+            (null == use.action ? '' : ' (action ' + code(use.action) + ')')).join(', ');
+        const required = !it.optional ? 'Yes' :
+            null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(code).join(', ');
+        (0, jostraca_1.Content)(`| ${code(it.name)} | ${it.in} ${code(it.wire)} | ${uses} | ${required} |
+`);
+    }
+    (0, jostraca_1.Content)(`
+`);
+});
 // An entity's slots, the handle's methods, and a read and a write.
 const ReadmeRefSlots = (0, component_1.cmp)(function ReadmeRefSlots(props) {
     const { target, entity, ctx$ } = props;

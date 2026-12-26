@@ -103,8 +103,6 @@ voxgig_value* getpath_c(voxgig_value* store, const char** keys);
 // Convenience: up to a few string keys.
 voxgig_value* getpath2(voxgig_value* store, const char* a, const char* b);
 voxgig_value* getpath3(voxgig_value* store, const char* a, const char* b, const char* c);
-// Whether a comma-separated allow option names the item: whole names, any case.
-bool allow_list_has(voxgig_value* names, const char* item);
 // Property write (no-op when val is not a node). Borrows newval.
 void setp(voxgig_value* val, const char* key, voxgig_value* newval);
 
@@ -279,7 +277,7 @@ BinaryHandle entity_binary(Entity* e, const char* slot);
 // `signal` (binary_signal). Without the binary feature only bytes() and
 // put() of in-memory content answer.
 
-// The whole body, or one range of it, within maxBuffer. Malloc'd, *len
+// The whole body, or one range of it, within limit.buffer. Malloc'd, *len
 // bytes, owned by the caller; an empty body is a zero-length buffer, NULL
 // only with *err set.
 uint8_t* binary_handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
@@ -636,6 +634,8 @@ struct Spec {
   // List: the query parameters prepare_auth placed, the credential the
   // request sends and the entity's match leaves out.
   voxgig_value* authquery;
+  // Whether the path is a followed link's, not the route's.
+  bool followed;
   // A body that streams from its sources, in place of `body`.
   BodyPlan* plan;
 };
@@ -662,7 +662,7 @@ struct Response {
   PNError* err;
   // Set by a transport that could not read a non-blank body as JSON.
   bool unreadable;
-  // Set by a transport that stopped reading a success body past maxBuffer.
+  // Set by a transport that stopped reading a success body past limit.buffer.
   bool overflow;
   // The transport contract's reader of the body (a function value: each
   // call answers the next chunk, or Noval at the end; called with "cancel"
@@ -903,6 +903,8 @@ struct Context {
   voxgig_value* point;
   voxgig_value* config;
   voxgig_value* entopts;
+  // The validated options, as a hook sees them. C cannot stop a write here;
+  // a context made from a client reads its option table instead.
   voxgig_value* options;
   // The clean registry, beside the options rather than in them.
   voxgig_value* cleancfg;
@@ -951,9 +953,8 @@ void ctx_out_extra_set(Context* ctx, const char* key, voxgig_value* v);
 
 struct ProjectNameSDK {
   char* mode;             // "live" | "test"
-  // A copy of the options, made at construction: a write to it reaches no
-  // request. The client reads _options, its own.
-  voxgig_value* options;
+  // The validated options, the client's own: the option table shares their
+  // maps, and sdk_options copies them. C cannot stop a write here.
   voxgig_value* _options;
   Utility* utility;
   // feature list (dynamic array of Feature*).
@@ -973,7 +974,7 @@ void sdk_features_push(ProjectNameSDK* sdk, Feature* f);
 void sdk_features_insert(ProjectNameSDK* sdk, size_t i, Feature* f);
 void sdk_features_replace(ProjectNameSDK* sdk, size_t i, Feature* f);
 
-voxgig_value* sdk_options_map(ProjectNameSDK* sdk); // a copy of what the client reads
+voxgig_value* sdk_options(ProjectNameSDK* sdk); // a copy of what the client reads
 Utility* sdk_get_utility(ProjectNameSDK* sdk);      // utility_copy
 Context* sdk_get_root_ctx(ProjectNameSDK* sdk);
 
@@ -1004,6 +1005,15 @@ Feature* make_feature(const char* name);
 // Option table (core/schema.c, utility/option.c)
 // ===========================================================================
 
+// A former form of an option, refused before validation: where it was set,
+// the kind of value it took there, and the code and words of the refusal.
+typedef struct OptionEarlier {
+  const char* at;
+  const char* from;
+  const char* code;
+  const char* text;
+} OptionEarlier;
+
 // An option as the generated table holds it, by its record: its slot in the
 // table make_options builds, the path a caller sets it at, and, where the
 // model moved it, the generator's path as `home`.
@@ -1017,7 +1027,10 @@ typedef struct OptionEntry {
   bool required;
   bool secret;
   const char* retired;     // Why a caller may not set it, else NULL
-  const char* dflt;        // An off option's default, as JSON, else NULL
+  const char* unused;      // Why no scheme of the SDK reads it, else NULL
+  const OptionEarlier* earlier; // A former form a caller is refused, else NULL
+  const char* dflt;        // An off option's default, or the list or integer an
+                           // active one holds where the caller gives none, as JSON
   const char* feature;     // A feature option's feature, and the key its source reads
   const char* key;
   int derived;             // 1 + the place of a derived value; 0 for an option
@@ -1031,7 +1044,7 @@ extern const size_t OPTION_COUNT;
 typedef struct OptionDerivedEntries {
   const OptionEntry* featureorder;
   const OptionEntry* testmode;
-  const OptionEntry* scheme;
+  const OptionEntry* set;
   const OptionEntry* allowmethod;
   const OptionEntry* allowop;
 } OptionDerivedEntries;
@@ -1041,7 +1054,7 @@ extern const OptionDerivedEntries DERIVED;
 typedef struct OptionDerived {
   voxgig_value* featureorder;
   voxgig_value* testmode;
-  voxgig_value* scheme;
+  voxgig_value* set;
   voxgig_value* allowmethod;
   voxgig_value* allowop;
 } OptionDerived;
@@ -1062,16 +1075,40 @@ bool secrets_active(Context* ctx);
 voxgig_value* feature_options(Context* ctx, const char* name);
 voxgig_value* make_option_table(voxgig_value* opts, OptionDerived derived);
 
+// A refusal of an option set in a former form or path, retired or unused: its
+// code, the path a caller set, and the words that follow it, malloc'd.
 typedef struct OptionRefusal {
-  const OptionEntry* entry;
+  const char* code;
   const char* at;
-  bool moved;
+  char* text;
 } OptionRefusal;
 
+// The refusal for the deepest path a caller set in a former form or path, or
+// at all where retired or unused, the first by slot of paths as deep.
 bool refused_option(voxgig_value* opts, OptionRefusal* out);
-// A map of the names a comma-separated allow option lists, upper-cased.
+// A value's kind as the table's former forms name it.
+const char* option_kind(voxgig_value* val);
+// The client's set of schemes, borrowed: NULL where auth is off, the first
+// for a context built by hand.
+voxgig_value* option_auth_set(Context* ctx);
+// The client's set whether or not auth is off, borrowed. NULL where the API
+// declares none.
+voxgig_value* option_declared_set(Context* ctx);
+// A credential's value, owned: what the secrets feature resolved, else the option's.
+voxgig_value* option_held(Context* ctx, const char* id);
+// Unused here, kept for a project's own code: the set's first scheme, borrowed.
+voxgig_value* option_auth_scheme(Context* ctx);
+voxgig_value* option_declared_scheme(Context* ctx);
+// The id of the option a slot of a scheme reads, borrowed; the credential's
+// slot where slot is NULL. NULL where the scheme has none.
+const char* option_slot_id(voxgig_value* scheme, const char* slot);
+// The value of the option a slot of a scheme reads, owned.
+voxgig_value* option_slot_value(Context* ctx, voxgig_value* scheme, const char* slot);
+// A map of the names an allow option lists, upper-cased.
 voxgig_value* allow_set(voxgig_value* list);
 bool allows(voxgig_value* set, const char* item);
+// An allow option's names joined by commas, as a refusal quotes them; malloc'd.
+char* allow_text(voxgig_value* list);
 // A value at a dotted path: borrowed by option_lookup, which says whether it
 // is set, null included; owned from option_walk.
 bool option_lookup(voxgig_value* node, const char* path, voxgig_value** out);
@@ -1102,7 +1139,10 @@ bool clean_key_util(Context* ctx, const char* key);
 bool clean_secret_util(Context* ctx, const char* key, const char* value);
 voxgig_value* clean_cfg(voxgig_value* cleancfg, voxgig_value* val);
 voxgig_value* clean_make_config(voxgig_value* cleanopts);
-voxgig_value* clean_split_values(voxgig_value* values);
+// The strings a list holds; anything else holds none.
+voxgig_value* clean_values(voxgig_value* values);
+// Each clean setting's default, by the key after `clean.`.
+voxgig_value* clean_defaults(void);
 void clean_add_sensitive_cfg(voxgig_value* cleancfg, voxgig_value* val);
 void clean_add_secret_cfg(voxgig_value* cleancfg, voxgig_value* val);
 void clean_add_sensitive_util(Context* ctx, voxgig_value* val);
@@ -1117,8 +1157,8 @@ void feature_init_util(Context* ctx, Feature* f);
 voxgig_value* make_fetch_def_util(Context* ctx, PNError** err);
 Context* make_context_util(CtxSpec spec, Context* basectx);
 voxgig_value* make_options_util(Context* ctx, PNError** err);
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 bool make_options_secrets_active(voxgig_value* options);
 // The first digest a signing scheme needs that this SDK cannot compute, or NULL.
 const char* make_options_uncarried_digest(voxgig_value* scheme);
@@ -1156,7 +1196,24 @@ voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params
 voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val]
 Spec* prepare_auth_util(Context* ctx, PNError** err);
 voxgig_value* prepare_body_util(Context* ctx, PNError** err);
-// The caller's cookie pieces with every owned cookie removed (utility/prepare_headers.c).
+// Lower-case header names, each malloc'd (utility/prepare_headers.c).
+typedef struct {
+  char** items;
+  size_t len;
+} HeaderNames;
+void header_names_add(HeaderNames* names, const char* name);
+bool header_names_has(const HeaderNames* names, const char* name); // name lower-case
+void header_names_free(HeaderNames* names);
+char* header_lower(const char* name); // malloc'd
+void drop_header(voxgig_value* headers, const char* name);
+voxgig_value* direct_ctrl(voxgig_value* fetchargs);
+HeaderNames own_headers(Context* ctx);
+HeaderNames scheme_headers(Context* ctx, voxgig_value** schemes, size_t n, bool lone);
+bool scheme_carried(Context* ctx, voxgig_value* scheme, bool lone, const HeaderNames* held);
+void drop_caller_headers(Context* ctx, voxgig_value* headers, const HeaderNames* own,
+                         voxgig_value** lacking, size_t nlacking);
+void register_headers(Context* ctx);
+// The caller's cookie pieces with every owned cookie removed.
 char* cookie_keep(const char* header, bool (*named)(const char* name, size_t nlen, void* ud), void* ud); // malloc'd, NULL when none
 // The media types a point declares (utility/media.c).
 bool media_is_json(const char* media);
@@ -1224,9 +1281,9 @@ char* binary_item_text(voxgig_value* val, size_t* len);
 voxgig_value* binary_names(voxgig_value* point);
 PNError* binary_lift_sources(Context* ctx);
 PNError* binary_bytes_refused(Context* ctx);
-// The client option maxBuffer, else the option spec's default.
+// The client option limit.buffer, else the option spec's default.
 size_t binary_max_buffer(Context* ctx);
-// Whether a successful response to this point is read raw, to maxBuffer.
+// Whether a successful response to this point is read raw, to limit.buffer.
 bool binary_raw_response(voxgig_value* point);
 // The lifted value under a name (the given source wins), NULL for none.
 const BinarySource* binary_lifted_source(Context* ctx, const char* name);

@@ -26,7 +26,9 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import OPTION
+from test.runner import path_of, place, translated as translate_options
 
 _TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -125,107 +127,67 @@ def _scripted_fetcher(res, sent=None, at=None, got=None):
     return fetcher
 
 
-# Each option by its id and by each path it was set at, and each feature's
-# options by the key its source reads.
-BYNAME = {}
-BYKEY = {}
-for _id, _entry in OPTION.items():
-    BYNAME[_id] = _entry
-    for _was in _entry.get("was") or []:
-        BYNAME[_was] = _entry
-    if _entry.get("feature") is not None:
-        BYKEY[_entry["feature"] + "." + str(_entry.get("key"))] = _entry
-NAMES = list(BYNAME.keys())
-
-
-def _path_of(name):
-    """Where this SDK sets an option, by its id; a name no option has, beneath
-    one that has, follows it."""
-    heads = sorted([n for n in NAMES if name == n or name.startswith(n + ".")], key=lambda n: -len(n))
-    return name if not heads else BYNAME[heads[0]]["path"] + name[len(heads[0]):]
-
-
-def _place(node, path, value, replace=False):
-    """A value at a dotted path, merged with a map already there unless it replaces it."""
-    keys = path.split(".")
-    for key in keys[:-1]:
-        if not isinstance(node.get(key), dict):
-            node[key] = {}
-        node = node[key]
-    here = node.get(keys[-1])
-    node[keys[-1]] = {**here, **value} \
-        if not replace and isinstance(here, dict) and isinstance(value, dict) else value
-
-
 def _translated(kase):
-    """A case names an option by its id, or a path it was set at (D36): each
-    is placed where this SDK sets it, before tokens are read, so a token stays
-    as the case wrote it. A feature's own key is renamed within its entry
-    while the option stays in the feature's block."""
-    options = {}
-
-    def visit(node, prefix):
-        for key, value in node.items():
-            name = key if "" == prefix else prefix + "." + key
-            if isinstance(value, dict) and 0 < len(value) and \
-                    any(n.startswith(name + ".") for n in NAMES):
-                visit(value, name)
-            else:
-                _place(options, _path_of(name), value)
-
-    visit(kase.get("options") or {}, "")
-
-    block = _path_of("feature") + "."
-
-    def entry(item):
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
-            return item
-        own = block + item["name"] + "."
-        out = {}
-        for key, val in item.items():
-            opt = None if "name" == key else (
-                BYNAME.get("feature." + item["name"] + "." + key) or BYKEY.get(item["name"] + "." + key))
-            if opt is None:
-                out[key] = val
-            elif opt["path"].startswith(own):
-                _place(out, opt["path"][len(own):], val)
-            else:
-                _place(options, opt["path"], val)
-        return out
-
-    feature = kase.get("feature")
-    if isinstance(feature, list):
-        feature = [entry(item) for item in feature]
+    """A case names an option by its id, or a path it was set at, and may give
+    it in a former form: each is placed where this SDK sets it, before tokens
+    are read, so a token stays as the case wrote it."""
+    options = translate_options(dict(kase.get("options") or {}, feature=kase.get("feature")))
+    keys = path_of("feature").split(".")
+    holder = options
+    for key in keys[:-1]:
+        holder = holder.get(key) if isinstance(holder, dict) else None
+    feature = holder.pop(keys[-1], None) if isinstance(holder, dict) else None
     return dict(kase, options=options, feature=feature)
+
+
+def _scripted(feature):
+    """A case's features, with the mock transport off where the case names no
+    test feature itself, so test mode answers from the case's script."""
+    if "test" not in (shared_config().get("feature") or {}) or \
+            (feature is not None and not isinstance(feature, list)) or \
+            any(isinstance(item, dict) and "test" == item.get("name") for item in feature or []):
+        return feature
+    return list(feature or []) + [{"name": "test", "active": False}]
 
 
 def _client(kase, sent=None, at=None, got=None):
     """Build a client the way a caller would.
 
-    ProjectNameSDK(...), not ProjectNameSDK.test(...): the `test` feature is
-    transport: 'base' and REPLACES the transport, so a client in test mode
-    would shadow the script.
+    A case's `options` are client options beside its features: a credential,
+    a seam, even `test` itself. A key a token became is a dotted path.
     """
-    # "test" here is the OPTION, not the `test` FEATURE. It says "this
-    # client is not live", which is what makes a REQUIRED OpenAPI server
-    # variable resolve to a deterministic test-<name> rather than raise at
-    # construction (see make_options). It installs no transport, so the
-    # scripted fetcher still stands - the FEATURE is transport: 'base' and
-    # would shadow it, which is why this cannot just turn the feature on.
-    # A case's `options` are client options beside its features: a
-    # credential, a seam, even `test` itself. A key a token became is a
-    # dotted path.
     opts = {}
-    _place(opts, _path_of("test.active"), True)
+    place(opts, path_of("test.active"), True)
     given = {}
     for key, val in (kase.get("options") or {}).items():
-        _place(given, key, val)
+        place(given, key, val)
+    _extended(given)
     opts.update(given)
-    if kase.get("feature") is not None:
-        _place(opts, _path_of("feature"), kase["feature"], True)
-    _place(opts, _path_of("utility"),
-           {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}, True)
+    _server_variables(opts)
+    place(opts, path_of("feature"), _scripted(kase.get("feature")), True)
+    place(opts, path_of("utility"),
+          {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}, True)
     return ProjectNameSDK(opts)
+
+
+def _server_variables(opts):
+    """A live client is refused without a server variable its base URL names
+    and the API leaves empty, so each one a case leaves out takes test mode's
+    value."""
+    def at(node, path):
+        for key in path.split("."):
+            node = node.get(key) if isinstance(node, dict) else None
+        return node
+    if at(opts, path_of("test.active")) is not False:
+        return
+    own = shared_config().get("options") or {}
+    base = at(opts, path_of("base"))
+    if base is None:
+        base = at(own, path_of("base"))
+    for name in re.findall(r"\{([A-Za-z0-9_]+)\}", base if isinstance(base, str) else ""):
+        path = path_of("server.variable") + "." + name
+        if at(opts, path) in (None, "") and at(own, path) in (None, ""):
+            place(opts, path, "test-" + name)
 
 
 def _candidates(client):
@@ -297,7 +259,7 @@ def _usable_item(accessor):
     return None
 
 
-def _usable_ops(want):
+def _usable_ops(want, acts=None):
     """Pick operations by DRIVING them.
 
     An op is usable when it completes against a plain 200 with no feature
@@ -307,6 +269,8 @@ def _usable_ops(want):
     """
     picked = []
     for cand in _candidates(_client({})):
+        if acts is not None and cand["op"] not in acts:
+            continue
         try:
             _invoke(_client({}), cand, {})
         except Exception:
@@ -421,17 +385,165 @@ def _stream(client, op, ctrl, args=None):
 
 
 def _signing_scheme(client, fmt):
-    """#HMAC: the name of a declared scheme that signs; where the case carries
-    `format`, one that signs with exactly that compiled format."""
-    return next((s for s in (client._rootctx.config.get("schemes") or [])
-                 if "hmac" == s.get("kind") and (fmt is None or s.get("hmac") == fmt)), None)
+    """#HMAC: the name of a declared scheme that signs, sent alone; where the
+    case carries `format`, one that signs with exactly that compiled format."""
+    config = client._rootctx.config
+    sets = config.get("sets")
+    alone = [s["scheme"][0].get("name") for s in sets if 1 == len(s.get("scheme") or [])] \
+        if isinstance(sets, list) else None
+    return next((s for s in (config.get("schemes") or [])
+                 if "hmac" == s.get("kind") and (alone is None or s.get("name") in alone)
+                 and (fmt is None or s.get("hmac") == fmt)), None)
 
 
-def _check_sent(sent, got, expect, label):
+# The other scheme tokens: the first declared scheme of the kind that a set
+# sends alone, read from the sets, where a scheme that buys its token has its
+# own kind.
+_KIND_TOKENS = {"#APIKEY": "apikey", "#BEARER": "bearer", "#BASIC": "basic",
+                "#CLIENT": "client", "#REFRESH": "refresh"}
+
+_SCHEME_TOKENS = list(_KIND_TOKENS) + ["#HMAC"]
+
+
+def _sets(client):
+    sets = client._rootctx.config.get("sets")
+    return sets if isinstance(sets, list) else []
+
+
+def _scheme_tokens(client, fmt):
+    alone = [s["scheme"][0] for s in _sets(client) if 1 == len(s.get("scheme") or [])]
+    tokens = {}
+    for tok, kind in _KIND_TOKENS.items():
+        scheme = next((s for s in alone if kind == s.get("kind")), None)
+        if scheme is not None:
+            tokens[tok] = scheme["name"]
+    signing = _signing_scheme(client, fmt)
+    if signing is not None:
+        tokens["#HMAC"] = signing["name"]
+    return tokens
+
+
+def _declared_schemes(client):
+    """Every scheme a set sends, once."""
+    out = []
+    for s in _sets(client):
+        for scheme in s.get("scheme") or []:
+            if all(scheme.get("name") != o.get("name") for o in out):
+                out.append(scheme)
+    return out
+
+
+def _credential_options(client, credential, tokens):
+    """A case's `credential` gives values by scheme token and slot, each set by
+    the id of the option the slot binds; or names the first token whose scheme
+    binds no option for a slot the case gives."""
+    options = {}
+    for tok, slots in (credential or {}).items():
+        scheme = next((s for s in _declared_schemes(client) if tokens.get(tok) == s.get("name")), None)
+        for slot, value in (slots or {}).items():
+            id = ((scheme or {}).get("slot") or {}).get(slot)
+            if not isinstance(id, str):
+                return options, tok
+            options[id] = value
+    return options, None
+
+
+def _required_lacking(client, kase):
+    """A case with `required: true` runs only where a client made without its
+    credential is refused: a set lists one, and no feature the model switches
+    on supplies it later. With `required: false`, only where the sets list
+    none."""
+    if not isinstance(kase.get("required"), bool):
+        return None
+    config = client._rootctx.config
+    sets = _sets(client)
+    listed = any(0 < len(s.get("credential") or []) for s in sets)
+    supplied = any(True is (((config.get("feature") or {}).get(f) or {}).get("options") or {}).get("active")
+                   for f in ("secrets", "station"))
+    if kase["required"]:
+        return None if listed and not supplied else "a credential the project requires"
+    return None if 0 < len(sets) and not listed else "a credential the project does not require"
+
+
+def _header_of(headers, name):
+    key = next((k for k in (headers or {}) if k.lower() == name.lower()), None)
+    return None if key is None else headers[key]
+
+
+def _carried(url, headers, scheme):
+    """What a request carries where a scheme places its credential: a header,
+    query parameter or cookie by name, or the header a signature goes in."""
+    signs = "hmac" == scheme.get("kind")
+    auth = scheme.get("auth") if isinstance(scheme.get("auth"), dict) else {}
+    where = "header" if signs else ("header" if auth.get("in") is None else auth["in"])
+    name = str((scheme.get("hmac") or {}).get("header") if signs else
+               ("Authorization" if auth.get("name") is None else auth["name"]))
+    if "query" == where:
+        found = [v for k, v in parse_qsl(url.query, keep_blank_values=True) if k == name]
+    elif "cookie" == where:
+        found = [piece.strip()[len(name) + 1:] for piece in str(_header_of(headers, "cookie") or "").split(";")
+                 if piece.strip().startswith(name + "=")]
+    else:
+        have = _header_of(headers, name)
+        found = [] if have is None else [str(have)]
+    held = [value for value in found if "" != value]
+    return ", ".join(held) if held else None
+
+
+def _formed(scheme, value):
+    auth = scheme.get("auth") if isinstance(scheme.get("auth"), dict) else {}
+    where = "header" if auth.get("in") is None else auth["in"]
+    prefix = auth["prefix"] if "header" == where and isinstance(auth.get("prefix"), str) else ""
+    return value if "" == prefix else prefix + " " + value
+
+
+def _decoded(headers, body):
+    """A body stated as a map is compared as the map the request's body
+    encodes, by the content type it names."""
+    text = body if isinstance(body, str) else ""
+    if re.match(r"application/x-www-form-urlencoded\b", str(_header_of(headers, "content-type") or ""), re.I):
+        return dict(parse_qsl(text, keep_blank_values=True))
+    try:
+        return json.loads(text)
+    except ValueError:
+        return body
+
+
+def _exchange_fetch(res, sent, got):
+    """A token endpoint scripted as the case's own `res` scripts the API. A
+    feature asks it through system.fetch, beneath the transport."""
+    answer = _scripted_fetcher(res or [{"status": 200, "body": {}}], sent, None, got)
+    return lambda url, fetchdef: answer(None, url, fetchdef)
+
+
+def _extended(given):
+    """An `extend` entry a case names becomes a feature of that name whose
+    stages do nothing, as an instance a caller extends the client with."""
+    keys = path_of("extend").split(".")
+    holder = given
+    for key in keys[:-1]:
+        holder = holder.get(key) if isinstance(holder, dict) else None
+    entries = holder.get(keys[-1]) if isinstance(holder, dict) else None
+    if not isinstance(entries, list):
+        return
+
+    def carrier(entry):
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            return entry
+        feature = ProjectNameBaseFeature()
+        feature.version = "0.0.0"
+        for key, value in entry.items():
+            setattr(feature, key, value)
+        return feature
+
+    holder[keys[-1]] = [carrier(entry) for entry in entries]
+
+
+def _check_sent(sent, got, expect, label, schemes=()):
     """Each request a case expects, in order: its path, its whole query, the
     headers it names, matched in any case and None where one must be absent,
-    and its body as the text sent. A path is compared without its leading
-    slash, which an SDK with no base omits."""
+    its body, and the credential each scheme it names places. A path is
+    compared without its leading slash, which an SDK with no base omits."""
     assert len(sent) == len(expect), \
         "{}: {} request(s) sent, want {}: {}".format(label, len(sent), len(expect), " | ".join(sent))
     for i, want in enumerate(expect):
@@ -450,8 +562,25 @@ def _check_sent(sent, got, expect, label):
                 "{}: request {} header {}: got {!r}, want {!r}".format(
                     label, i, hname, None if key is None else have[key], hwant)
         if want.get("body") is not None:
-            assert got[i]["body"] == want["body"], \
-                "{}: request {} body: got {!r}, want {!r}".format(label, i, got[i]["body"], want["body"])
+            body = got[i]["body"] if isinstance(want["body"], str) else \
+                _decoded(got[i]["headers"], got[i]["body"])
+            assert body == want["body"], \
+                "{}: request {} body: got {!r}, want {!r}".format(label, i, body, want["body"])
+        if "credential" in want:
+            # None: no declared scheme's place carries anything.
+            each = [(s.get("name"), None) for s in schemes] if want["credential"] is None \
+                else list(want["credential"].items())
+            for sname, value in each:
+                scheme = next((s for s in schemes if sname == s.get("name")), None)
+                assert scheme is not None, "{}: request {}: no declared scheme {}".format(label, i, sname)
+                has = _carried(url, got[i]["headers"], scheme)
+                if value is True:
+                    assert has is not None, \
+                        "{}: request {} carries no credential for {}".format(label, i, sname)
+                else:
+                    wanted = None if value is None else _formed(scheme, str(value))
+                    assert has == wanted, "{}: request {} credential for {}: got {!r}, want {!r}".format(
+                        label, i, sname, has, wanted)
 
 
 def _step(client, op, step, ctrl):
@@ -593,12 +722,18 @@ def _generated(name):
     return isinstance(feature, dict) and feature.get(name) is not None
 
 
+def _acts_on(name):
+    """The operations a feature acts on, where its `ops` option names them."""
+    acts = (shared_config()["feature"][name].get("options") or {}).get("ops")
+    return acts if isinstance(acts, list) else None
+
+
 def _record(client, name):
     return getattr(client, "_" + name, None)
 
 
-# The first feature a case composes that this SDK does not generate. Such a
-# case is skipped rather than failed.
+# The first feature a case composes that this SDK neither generates nor is
+# extended with by the case. Such a case is skipped rather than failed.
 def _missing_feature(kase, have):
     spec = kase.get("feature")
     if isinstance(spec, list):
@@ -607,14 +742,51 @@ def _missing_feature(kase, have):
         names = sorted(spec.keys())
     else:
         names = []
+    extend = (kase.get("options") or {}).get("extend")
+    carried = [f.get("name") for f in extend if isinstance(f, dict)] if isinstance(extend, list) else []
     for name in names:
-        if not isinstance(name, str):
+        if not isinstance(name, str) or name in carried:
             continue
         if name not in have:
             have[name] = _generated(name)
         if not have[name]:
             return name
     return None
+
+
+# The first option a case sets that the model switched off: one retired, or a
+# feature's own, which validation refuses. The case is skipped too. It may name
+# the option by the key the feature's source reads.
+def _missing_option(kase):
+    given = set()
+
+    def visit(node, prefix):
+        for key, value in node.items() if isinstance(node, dict) else []:
+            given.add(prefix + key)
+            visit(value, prefix + key + ".")
+
+    feature = kase.get("feature")
+    visit(kase.get("options"), "")
+    visit(feature, "feature.")
+    for item in feature if isinstance(feature, list) else []:
+        visit(item, "feature.{}.".format(item.get("name")))
+
+    def off(entry):
+        return entry.get("retired") is not None or (
+            entry.get("feature") is not None and not entry.get("active"))
+
+    def names(id, entry):
+        return {id, entry["path"], "feature.{}.{}".format(entry.get("feature"), entry.get("key"))}
+
+    return next((id for id in sorted(OPTION)
+                 if off(OPTION[id]) and given & names(id, OPTION[id])), None)
+
+
+# Every case of a section was skipped, each for the reason printed: this SDK
+# lacks what they need, which is no failure of it.
+def _inert(section):
+    print("{}: inert (this SDK can drive none of its cases)".format(section))
+    pytest.skip("this SDK can drive no {} case".format(section))
 
 
 # A binary slot the corpus can drive: the first read slot, by entity then
@@ -739,11 +911,11 @@ def _run_binary_case(kase, ref):
     sent = []
     opts = {}
     for key, val in (kase.get("options") or {}).items():
-        _place(opts, key, val)
-    _place(opts, _path_of("test.active"), True)
-    _place(opts, _path_of("feature"), kase.get("feature"), True)
-    _place(opts, _path_of("utility"),
-           {"fetcher": _bytes_fetcher(kase.get("res") or [{"status": 200, "body": ""}], sent)}, True)
+        place(opts, key, val)
+    place(opts, path_of("test.active"), True)
+    place(opts, path_of("feature"), _scripted(kase.get("feature")), True)
+    place(opts, path_of("utility"),
+          {"fetcher": _bytes_fetcher(kase.get("res") or [{"status": 200, "body": ""}], sent)}, True)
     client = ProjectNameSDK(opts)
 
     ent = getattr(client, ref["accessor"])()
@@ -798,6 +970,11 @@ def _run_binary(cases):
     ran = 0
     failed = []
     for raw in cases:
+        off = _missing_option(raw)
+        if off is not None:
+            print('skip "{}": needs the {} option, which this SDK does not have'.format(
+                raw.get("name"), off))
+            continue
         kase = _resolve(_translated(raw), {"#SLOT1": ref["slot"], "#MEDIA": ref["media"]})
         label = kase.get("name")
         ran += 1
@@ -806,9 +983,10 @@ def _run_binary(cases):
         except Exception as err:
             msg = str(err)
             failed.append(msg if msg.startswith(str(label)) else "{}: {}".format(label, msg))
+    if 0 == ran:
+        _inert("feature.binary")
     print("feature.binary: ran {} of {} case(s) against slot {}".format(
         ran, len(cases), json.dumps(ref["slot"])))
-    assert ran > 0, "every feature.binary case was skipped"
     assert not failed, "feature.binary: {} case(s) failed:\n  {}".format(
         len(failed), "\n  ".join(failed))
 
@@ -826,7 +1004,13 @@ def _run_case(kase, by_key, feature=None):
     at = []
     got = []
     sunk = []
-    client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk)), sent, at, got)
+    xsent = []
+    xgot = []
+    options = dict(kase.get("options") or {})
+    if kase.get("exchange") is not None:
+        place(options, path_of("system.fetch"), _exchange_fetch(kase["exchange"].get("res"), xsent, xgot))
+    client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk), options=options), sent, at, got)
+    schemes = _declared_schemes(client)
 
     # A case-level ctrl is one control object every step shares.
     shared = kase.get("ctrl")
@@ -860,7 +1044,9 @@ def _run_case(kase, by_key, feature=None):
                 label, most, pace["ms"], pace["max"])
 
     if kase.get("sent") is not None:
-        _check_sent(sent, got, kase["sent"], label)
+        _check_sent(sent, got, kase["sent"], label, schemes)
+    if (kase.get("exchange") or {}).get("sent") is not None:
+        _check_sent(xsent, xgot, kase["exchange"]["sent"], "{}: exchange".format(label), schemes)
     if kase.get("sink") is not None:
         _subset(sunk, kase["sink"], "{}: sink".format(label))
     if feature is not None:
@@ -868,18 +1054,32 @@ def _run_case(kase, by_key, feature=None):
 
 
 def _option_tokens():
-    """#WAS and #NOW: an option's earlier path and the path it is set at now;
-    #RETIRED: an option that is retired; #REQUIRED: one that is required."""
+    """#WAS and #NOW: a former path of one option alone, and the path that
+    option is set at now; #RETIRED: an option that is retired; #REQUIRED: one
+    that is required. Each is one a case's options can hold: none is in the
+    feature or utility map, which its client is given whole."""
+    whole = [path_of("feature"), path_of("utility")]
+
+    def held(path):
+        return not any(path == at or path.startswith(at + ".") for at in whole)
+
     entries = [OPTION[id] for id in sorted(OPTION)]
+
+    def sole(path):
+        return held(path) and 1 == len([e for e in entries
+                                        if e["active"] is True and path in (e.get("was") or [])])
+
     tokens = {}
-    moved = next((e for e in entries if e["active"] is True and 0 < len(e.get("was") or [])), None)
+    moved = next((e for e in entries if e["active"] is True and held(e["path"])
+                  and any(sole(was) for was in e.get("was") or [])), None)
     if moved is not None:
-        tokens["#WAS"] = moved["was"][0]
+        tokens["#WAS"] = next(was for was in moved["was"] if sole(was))
         tokens["#NOW"] = moved["path"]
-    retired = next((e for e in entries if e.get("retired") is not None), None)
+    retired = next((e for e in entries if e.get("retired") is not None and held(e["path"])), None)
     if retired is not None:
         tokens["#RETIRED"] = retired["path"]
-    required = next((e for e in entries if e["active"] is True and e["required"] is True), None)
+    required = next((e for e in entries if e["active"] is True and e["required"] is True
+                     and held(e["path"])), None)
     if required is not None:
         tokens["#REQUIRED"] = required["path"]
     return tokens
@@ -896,9 +1096,8 @@ class TestFeatureCorpus:
         # The strict check belongs where the corpus is CONTROLLED: sdkgen's own
         # end-to-end lane supplies one and requires the cases to actually run.
         if _load_corpus().get("feature") is None:
-            pytest.skip("this project's test.json has no `feature` section "
-                        "- recompile the corpus (create-sdkgen "
-                        ".sdk/test/feature/) to run these cases")
+            pytest.skip("this project's test.json has no `feature` section - re-scaffold the "
+                        "project with the current create-sdkgen to add it")
 
     def test_sdk_has_an_operation_the_corpus_can_drive(self):
         # With every operation needing an argument there is nothing to drive:
@@ -943,11 +1142,24 @@ class TestFeatureCorpus:
             if found is not None:
                 by_key[found[0]["key"]] = found[0]
 
+        acts = _acts_on(name)
+        if acts is not None:
+            ops = _usable_ops(2, acts)
+            by_key.update((o["key"], o) for o in ops)
+            if not ops:
+                print("feature.{}: inert (this SDK has no usable operation the feature acts on: {})".format(
+                    name, ", ".join(acts)))
+                pytest.skip("this SDK has no usable operation the {} feature acts on".format(name))
+
         ran = 0
         failed = []
         have = {}
         probe = _client({})
         for raw in cases:
+            unmet = _required_lacking(probe, raw)
+            if unmet is not None:
+                print('skip "{}": needs {}, which this SDK does not have'.format(raw.get("name"), unmet))
+                continue
             need = _tokens_used(raw)
             if need > len(ops):
                 print('skip "{}": needs {} operations, this SDK offers {}'.format(
@@ -959,19 +1171,30 @@ class TestFeatureCorpus:
                 print('skip "{}": needs a read and a write of one entity, this SDK offers none'.format(
                     raw.get("name")))
                 continue
+            schemes = _scheme_tokens(probe, raw.get("format"))
             lacking = next((tok for tok, found in (
                 ("#ITEM", pair and pair["item"]), ("#OTHER", pair and pair["other"]),
-                ("#ACTION", action), ("#ACTNAME", action), ("#ALT", alt), ("#ACCEPT", alt),
-                ("#HMAC", _signing_scheme(probe, raw.get("format"))))
+                ("#ACTION", action), ("#ACTNAME", action), ("#ALT", alt), ("#ACCEPT", alt))
+                + tuple((tok, schemes.get(tok)) for tok in _SCHEME_TOKENS)
                 if found is None and re.search(tok + r"\b", json.dumps(raw))), None)
             if lacking is not None:
                 print('skip "{}": needs {}, which this SDK cannot drive'.format(raw.get("name"), lacking))
                 continue
+            credential, unslotted = _credential_options(probe, raw.get("credential"), schemes)
+            if unslotted is not None:
+                print('skip "{}": needs {}, which this SDK cannot drive'.format(raw.get("name"), unslotted))
+                continue
+            raw = dict(raw, options=dict(raw.get("options") or {}, **credential))
 
             missing = _missing_feature(raw, have)
             if missing is not None:
                 print('skip "{}": needs the {} feature, which this SDK does not generate'.format(
                     raw.get("name"), missing))
+                continue
+            off = _missing_option(raw)
+            if off is not None:
+                print('skip "{}": needs the {} option, which this SDK does not have'.format(
+                    raw.get("name"), off))
                 continue
 
             tokens = {}
@@ -987,9 +1210,7 @@ class TestFeatureCorpus:
                 tokens["#ACTION"], tokens["#ACTNAME"] = action[0]["key"], action[1]
             if alt is not None:
                 tokens["#ALT"], tokens["#ACCEPT"] = alt[0]["key"], alt[1]
-            signing = _signing_scheme(probe, raw.get("format"))
-            if signing is not None:
-                tokens["#HMAC"] = signing["name"]
+            tokens.update(schemes)
             kase = _resolve(_translated(raw), tokens)
             label = kase.get("name")
             ran += 1
@@ -1008,21 +1229,22 @@ class TestFeatureCorpus:
             print("feature.{}: inert (every case needs a feature this SDK does not generate: {})".format(
                 name, ", ".join(sorted(set(absent)))))
             pytest.skip("every {} case needs a feature this SDK was generated without".format(name))
+        if 0 == ran:
+            _inert("feature." + name)
 
         # Say how many ran. A partial run is legitimate (an SDK with one
         # operation skips the cases needing two) but it should be visible
         # rather than inferred from a green tick.
         print("feature.{}: ran {} of {} case(s) against {} operation(s)".format(
             name, ran, len(cases), len(ops)))
-        assert ran > 0, "every feature.{} case was skipped".format(name)
         assert not failed, "feature.{}: {} case(s) failed:\n  {}".format(
             name, len(failed), "\n  ".join(failed))
 
 
     def test_corpus_carries_an_option_section(self):
         if _load_corpus().get("option") is None:
-            pytest.skip("this project's test.json has no `option` section - recompile the "
-                        "corpus to run its cases")
+            pytest.skip("this project's test.json has no `option` section - re-scaffold the "
+                        "project with the current create-sdkgen to add it")
 
     # A case needing an option this SDK does not have (#WAS, #RETIRED,
     # #REQUIRED) skips by name, and a section whose every case does is inert.
@@ -1035,6 +1257,7 @@ class TestFeatureCorpus:
         options = _option_tokens()
         ops = _usable_ops(2)
         by_key = {o["key"]: o for o in ops}
+        probe = _client({})
         ran = 0
         lacking = []
         failed = []
@@ -1042,12 +1265,25 @@ class TestFeatureCorpus:
         for raw in cases:
             text = json.dumps(raw)
             need = _tokens_used(raw)
+            unmet = _required_lacking(probe, raw)
+            if unmet is not None:
+                print('skip "{}": needs {}, which this SDK does not have'.format(raw.get("name"), unmet))
+                continue
             absent = next((tok for tok in ("#WAS", "#NOW", "#RETIRED", "#REQUIRED")
                            if tok not in options and re.search(tok + r"\b", text)), None)
             if absent is not None:
                 print('skip "{}": needs {}, which this SDK does not have'.format(raw.get("name"), absent))
                 lacking.append(absent)
                 continue
+            schemes = _scheme_tokens(probe, raw.get("format"))
+            unschemed = next((tok for tok in _SCHEME_TOKENS
+                              if tok not in schemes and re.search(tok + r"\b", text)), None)
+            credential, unslotted = _credential_options(probe, raw.get("credential"), schemes)
+            undriven = unschemed if unschemed is not None else unslotted
+            if undriven is not None:
+                print('skip "{}": needs {}, which this SDK cannot drive'.format(raw.get("name"), undriven))
+                continue
+            raw = dict(raw, options=dict(raw.get("options") or {}, **credential))
             if need > len(ops):
                 print('skip "{}": needs {} operations, this SDK offers {}'.format(
                     raw.get("name"), need, len(ops)))
@@ -1057,8 +1293,13 @@ class TestFeatureCorpus:
                 print('skip "{}": needs the {} feature, which this SDK does not generate'.format(
                     raw.get("name"), missing))
                 continue
+            off = _missing_option(raw)
+            if off is not None:
+                print('skip "{}": needs the {} option, which this SDK does not have'.format(
+                    raw.get("name"), off))
+                continue
 
-            tokens = dict(options)
+            tokens = dict(options, **schemes)
             for i in range(need):
                 tokens["#OP{}".format(i + 1)] = ops[i]["key"]
             kase = _resolve(_translated(raw), tokens)
@@ -1074,7 +1315,8 @@ class TestFeatureCorpus:
             print("option.{}: inert (every case needs an option this SDK does not have: {})".format(
                 name, ", ".join(sorted(set(lacking)))))
             pytest.skip("every option.{} case needs an option this SDK does not have".format(name))
+        if 0 == ran:
+            _inert("option." + name)
         print("option.{}: ran {} of {} case(s)".format(name, ran, len(cases)))
-        assert ran > 0, "every option.{} case was skipped".format(name)
         assert not failed, "option.{}: {} case(s) failed:\n  {}".format(
             name, len(failed), "\n  ".join(failed))

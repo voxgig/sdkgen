@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, entityCollection, exampleVarName, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { elixirLit, elixirOptions, elixirString } from './utility_elixir'
+import { elixirOptions, testExample } from './utility_elixir'
 
 import { LANG, elixirAccessor } from './Language_elixir'
 
@@ -22,8 +22,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const ENVVAR = fact(model.main[KIT], 'env')
   // The options a required credential needs, read as the quick start reads them.
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-    .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `System.get_env("${env}")`])
   const fetchClient = `${model.const.Name}.new(H.deep(${elixirOptions(optionPairs(model, [...credential,
     ['base', '"http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '')}))`
@@ -37,34 +38,17 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   const eVar = exampleEntity ? exampleVarName(exampleEntity.name, LANG) : 'entity'
   const eCall = exampleEntity ? elixirAccessor(exampleEntity, entityCollection(model)) : 'entity'
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'H.deep(%{})'
-  if (exampleEntity && isMatchOp) {
-    const items = matchExampleItems(exampleEntity, primaryOp, idF)
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = `H.deep(%{${items.map((it: any) =>
-      `${elixirString(it.name)} => ${it.name === idF ? '"test01"' : elixirLit(it.type)}`).join(', ')}})`
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = requiredItems(exampleEntity, 'list')
-    testArg = `H.deep(%{${chosen.map((it: any) => `${elixirString(it.name)} => ${elixirLit(it.type)}`).join(', ')}})`
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `H.deep(%{${chosen.map((it: any) => `${elixirString(it.name)} => ${elixirLit(it.type)}`).join(', ')}})`
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   const testModeExample = primaryOp
     ? `# Entity ops return the entity${'list' === primaryOp ? ', and list one per record' : ''} (raise on error).
 ${eVar} = ${Name}.${eCall}(sdk)
 ${'list' === primaryOp
-  ? `${entityListVar(eVar, LANG)} = ${Name}.Entity.${eName}.list(${eVar}, ${testArg})
+  ? `${entityListVar(eVar, LANG)} = ${Name}.Entity.${eName}.list(${eVar}, ${test.arg})
 for i <- 0..(Voxgig.Struct.size(${entityListVar(eVar, LANG)}) - 1)//1 do
   IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${entityListVar(eVar, LANG)}, i))))
 end`
-  : `${eVar} = ${Name}.Entity.${eName}.${primaryOp}(${eVar}, ${testArg})
+  : `${eVar} = ${Name}.Entity.${eName}.${primaryOp}(${eVar}, ${test.arg})
 IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(${eVar})))`}`
     : `result = ${Name}.direct(sdk, H.deep(%{"path" => "/api/resource", "method" => "GET"}))
 IO.inspect(result)`
@@ -112,12 +96,13 @@ IO.inspect(Voxgig.Struct.getprop(fetchdef, "method"))
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`elixir
 alias ${Name}.Helpers, as: H
 
-sdk = ${Name}.test()
+sdk = ${test.client}
 
 ${testModeExample}
 \`\`\`

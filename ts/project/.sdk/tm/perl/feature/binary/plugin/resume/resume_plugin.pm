@@ -195,7 +195,8 @@ sub receive {
         $let_go->($res);
         $out->{keep}->();
         die $ctx->make_error('binary_digest_required', 'The server offered no digest of the whole '
-          . 'file with the rest of it, and this SDK requires one (option requireDigest).');
+          . 'file with the rest of it, and this SDK requires one (option '
+          . ProjectNameOption::feature_path('binary', 'requireDigest') . ').');
       }
       $part_of->($res);
       $transfer->{restarted} = 0;

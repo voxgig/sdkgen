@@ -18,6 +18,7 @@ class IdempotencyFeature : BaseFeature("idempotency", "0.0.1", true) {
   private var options: MutableMap<String, Any?>? = null
 
   // Activity tracking (mirrors the ts client._idempotency record).
+  private val lock = Any()
   var issued = 0
   var last = ""
 
@@ -48,8 +49,10 @@ class IdempotencyFeature : BaseFeature("idempotency", "0.0.1", true) {
     val key = genkey()
     spec.headers[header] = key
 
-    this.issued++
-    this.last = key
+    synchronized(this.lock) {
+      this.issued++
+      this.last = key
+    }
   }
 
   private fun mutating(ctx: Context): Boolean {

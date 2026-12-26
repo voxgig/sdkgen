@@ -15,30 +15,11 @@ import {
 
 import { javaPackage } from './utility_java'
 
-import { LANG } from './Language_java'
-
-
-// Java keywords and reserved literals, which a record component takes with a
-// trailing underscore: Java has no escaped form.
-const JAVA_KEYWORDS = new Set<string>([
-  'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char',
-  'class', 'const', 'continue', 'default', 'do', 'double', 'else', 'enum',
-  'extends', 'final', 'finally', 'float', 'for', 'goto', 'if', 'implements',
-  'import', 'instanceof', 'int', 'interface', 'long', 'native', 'new',
-  'package', 'private', 'protected', 'public', 'return', 'short', 'static',
-  'strictfp', 'super', 'switch', 'synchronized', 'this', 'throw', 'throws',
-  'transient', 'try', 'void', 'volatile', 'while',
-  'true', 'false', 'null', 'var', 'record', 'yield',
-])
+import { LANG, javaComponent } from './Language_java'
 
 
 function javaIdent(name: string): boolean {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)
-}
-
-
-function javaComponent(name: string): string {
-  return JAVA_KEYWORDS.has(name) ? name + '_' : name
 }
 
 
@@ -78,8 +59,18 @@ function pastParameterLimit(usable: any[]): boolean {
 }
 
 
+// The names left out below, which the wire still carries as they are written.
+function otherNames(items: any[]): string {
+  const names = items.filter((it: any) => null != it?.name && !javaIdent(it.name))
+    .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
+  return 0 === names.length ? '' :
+    `  // Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`
+}
+
+
 function emitRecord(typeName: string, items: any[], log?: any): void {
   const usable = usableItems(typeName, items, log)
+  Content(otherNames(items))
 
   if (0 === usable.length) {
     Content(`  public record ${typeName}() {}

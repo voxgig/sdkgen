@@ -6,6 +6,7 @@ import (
 	"fmt"
 	neturl "net/url"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,13 +27,25 @@ type SecretsFeature struct {
 	options map[string]any
 
 	declared bool
-	basic    bool
-	where    string
-	credname string
 
-	secretname string
-	cache      bool
-	sek        *sekreto.Sekreto
+	// The set's schemes, the target's index among them (-1: none), and whether it is alone.
+	schemes  []map[string]any
+	targetat int
+	lone     bool
+	tokenid  string
+	slot     map[string]any
+
+	// The chain's name per record asked, the records each scheme sends, and what resolved.
+	names map[string]string
+	ids   []string
+	sends map[string]bool
+	held  map[string]string
+
+	secretname  string
+	refreshname string
+	clientnames [2]string
+	cache       bool
+	sek         *sekreto.Sekreto
 
 	exchange     *secretsExchange
 	refresh      string
@@ -83,6 +96,16 @@ type secretsBuy struct {
 	err   error
 }
 
+// The credentials the client was given in code, each under its record's own name.
+type givenProvider map[string]string
+
+func (given givenProvider) Lookup(name string) (string, bool, error) {
+	value, has := given[name]
+	return value, has, nil
+}
+
+func (given givenProvider) Describe() string { return "options" }
+
 func NewSecretsFeature() *SecretsFeature {
 	return &SecretsFeature{
 		BaseFeature: BaseFeature{
@@ -107,37 +130,52 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	f.options = options
 	f.Active = foptBool(options, "active", false)
 
-	// PrepareAuth's generation inputs: auth where it places, Basic where the
-	// primary or a scheme the caller may choose composes it.
+	// The client's set gives each scheme's kind and placement, auth on or off. A
+	// bought token goes to the scheme that buys one, else the first that sends one.
+	f.schemes = core.SetSchemes(core.DeclaredSet(ctx))
+	f.targetat = slices.IndexFunc(f.schemes, func(s map[string]any) bool { return f.Name == s["feature"] })
+	if f.targetat < 0 {
+		f.targetat = slices.IndexFunc(f.schemes, func(s map[string]any) bool { return "hmac" != s["kind"] })
+	}
+	target := f.target()
+	f.lone = 1 == len(f.schemes)
 	f.declared = nil != core.ConfigOption(ctx, core.OPTION["auth"])
-	f.basic, _ = core.ConfigOption(ctx, core.OPTION["auth.basic"]).(bool)
-	schemes, _ := ctx.Config["schemes"].([]any)
-	for _, s := range schemes {
-		if scheme, _ := s.(map[string]any); "basic" == scheme["kind"] {
-			f.basic = true
-		}
-	}
-	f.where, _ = core.ConfigOption(ctx, core.OPTION["auth.in"]).(string)
-	if "query" != f.where && "cookie" != f.where {
-		f.where = "header"
-	}
-	f.credname, _ = core.ConfigOption(ctx, core.OPTION["auth.name"]).(string)
-	if "" == f.credname {
-		f.credname = "Authorization"
+	f.tokenid = core.SlotId(target, "")
+	f.slot = map[string]any{}
+	if f.Name == target["feature"] {
+		f.slot = core.ToMapAny(target["slot"])
 	}
 
 	if !f.Active {
 		return
 	}
 
-	f.secretname = foptStr(options, "name", "apikey")
-	if "" == f.secretname {
-		f.secretname = "apikey"
+	// The provider chain is asked for each credential by its option's id, or
+	// for the one of a set of one scheme by the name the caller gives.
+	named := foptStr(options, "name", "")
+	nameOf := func(scheme map[string]any, id string) string {
+		if f.lone && "" != named && id == core.SlotId(scheme, "") {
+			return named
+		}
+		return id
+	}
+	f.secretname = named
+	if nil != target && "" != f.tokenid {
+		f.secretname = nameOf(target, f.tokenid)
+	}
+	// A refresh token is asked for by its record's id, else the credential's name.
+	f.refreshname = f.secretname
+	if refreshid := f.slotid("refresh"); "" != refreshid {
+		f.refreshname = refreshid
+		if f.lone && "" != named {
+			f.refreshname = named
+		}
 	}
 	f.cache = foptBool(options, "cache", true)
 
+	// A set with no scheme to place a bought token buys none.
 	xopts := foptMap(options, "exchange")
-	if foptBool(xopts, "active", false) {
+	if nil != target && foptBool(xopts, "active", false) {
 		statuses := []int{}
 		for _, s := range foptList(xopts, "statuses") {
 			statuses = append(statuses, core.ToInt(s))
@@ -171,29 +209,74 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 			return
 		}
 		f.register(value)
-		if key, err := sekreto.EnvKey(name, ""); nil == err {
-			given[key] = value
+		if "" != name {
+			given[name] = value
+		}
+	}
+	value := func(id string) string {
+		if "" == id {
+			return ""
+		}
+		text, _ := core.Option(ctx, core.OPTION[id]).(string)
+		return text
+	}
+
+	// With the exchange on, the chain holds what buys a buying scheme's token.
+	f.names = map[string]string{}
+	f.ids = []string{}
+	f.sends = map[string]bool{}
+	for i, scheme := range f.schemes {
+		if nil != f.exchange && i == f.targetat {
+			continue
+		}
+		ids := []string{core.SlotId(scheme, "")}
+		if f.Name != scheme["feature"] {
+			slot := core.ToMapAny(scheme["slot"])
+			ids = []string{}
+			for _, key := range slotOrder(slot) {
+				id, _ := slot[key].(string)
+				ids = append(ids, id)
+			}
+		}
+		for _, id := range ids {
+			if _, has := f.names[id]; "" != id && !has {
+				f.names[id] = nameOf(scheme, id)
+				f.ids = append(f.ids, id)
+				give(nameOf(scheme, id), value(id))
+				if id == core.SlotId(scheme, "") {
+					f.sends[id] = true
+				}
+			}
 		}
 	}
 
-	if nil == f.exchange {
-		apikey, _ := core.Option(f.rootctx, core.OPTION["apikey"]).(string)
-		give(f.secretname, apikey)
-	} else if secretsGrantClient == f.exchange.grant {
-		give(secretsClientID, foptStr(xopts, "clientid", ""))
-		give(secretsClientSecret, foptStr(xopts, "clientsecret", ""))
-	} else {
-		give(f.secretname, foptStr(xopts, "refresh", ""))
+	// The exchange reads the records of the scheme it buys for, where the
+	// set has one, else the feature's own options.
+	f.clientnames = [2]string{secretsClientID, secretsClientSecret}
+	if nil != f.exchange && secretsGrantClient == f.exchange.grant {
+		for i, key := range []string{"id", "secret"} {
+			if id := f.slotid(key); "" != id {
+				f.clientnames[i] = id
+				give(id, value(id))
+			} else {
+				give(f.clientnames[i], foptStr(xopts, "client"+key, ""))
+			}
+		}
+		if id := f.slotid("scope"); "" != id {
+			f.exchange.scope = value(id)
+		}
+	} else if nil != f.exchange {
+		if id := f.slotid("refresh"); "" != id {
+			give(f.refreshname, value(id))
+		} else {
+			give(f.refreshname, foptStr(xopts, "refresh", ""))
+		}
 	}
 
 	specs := []*sekreto.ProviderSpec{}
 
 	if 0 < len(given) {
-		specs = append(specs, &sekreto.ProviderSpec{
-			Kind:   "memory",
-			Name:   "options",
-			Values: given,
-		})
+		specs = append(specs, &sekreto.ProviderSpec{Provider: givenProvider(given)})
 	}
 
 	for _, p := range foptList(options, "providers") {
@@ -252,9 +335,23 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	}
 }
 
-// authon is PrepareAuth's decision: declared auth, not suppressed by `auth: nil`.
+// target is the scheme a bought or resolved token goes to, if the set has one.
+func (f *SecretsFeature) target() map[string]any {
+	if f.targetat < 0 || len(f.schemes) <= f.targetat {
+		return nil
+	}
+	return f.schemes[f.targetat]
+}
+
+// slotid is the record a slot of the scheme this feature buys for reads, if any.
+func (f *SecretsFeature) slotid(key string) string {
+	id, _ := f.slot[key].(string)
+	return id
+}
+
+// authon is PrepareAuth's decision: auth the config declares, not switched off by the caller.
 func (f *SecretsFeature) authon() bool {
-	return f.declared && nil != core.Option(f.rootctx, core.OPTION["auth"])
+	return f.declared && false != core.Option(f.rootctx, core.OPTION["auth.active"])
 }
 
 // Every value this feature resolves or buys is a secret the SDK handles,
@@ -305,50 +402,62 @@ func (f *SecretsFeature) resolveonce() (bool, error) {
 		return false, nil
 	}
 
-	// The client-credentials grant asks the chain for the client's pair, not for `name`.
-	if nil != f.exchange && secretsGrantClient == f.exchange.grant {
-		id, err := f.secret(secretsClientID)
+	// A miss after a hit, with caching off, withdraws the credential. A
+	// credential each scheme sends decides the hit.
+	hit := true
+	held := map[string]string{}
+	for _, id := range f.ids {
+		found, err := f.secret(f.names[id])
 		if nil != err {
 			return false, err
 		}
-		secret, err := f.secret(secretsClientSecret)
+		held[id] = found
+		if f.sends[id] && "" == found {
+			hit = false
+		}
+	}
+	f.mu.Lock()
+	f.held = held
+	f.mu.Unlock()
+
+	if nil != f.exchange && secretsGrantClient == f.exchange.grant {
+		id, err := f.secret(f.clientnames[0])
+		if nil != err {
+			return false, err
+		}
+		secret, err := f.secret(f.clientnames[1])
 		if nil != err {
 			return false, err
 		}
 		f.clientid = id
 		f.clientsecret = secret
-		return f.hold()
-	}
-
-	found, has, err := f.sek.Try(f.secretname)
-	if nil != err {
-		return false, err
-	}
-	if has {
-		f.register(found)
+		ok, err := f.hold()
+		return ok && hit, err
 	}
 
 	if nil == f.exchange {
 		f.mu.Lock()
-		if has {
-			f.cred = found
-		} else {
-			f.cred = ""
-		}
+		f.cred = held[f.tokenid]
 		f.mu.Unlock()
-		return has, nil
+		return hit, nil
+	}
+
+	found, err := f.secret(f.refreshname)
+	if nil == err && "" == found && "" != f.secretname && f.secretname != f.refreshname {
+		found, err = f.secret(f.secretname)
+	}
+	if nil != err {
+		return false, err
 	}
 
 	// Exchanging: what the chain resolved is the REFRESH token, kept for
-	// every later purchase. A miss is not fatal here - an explicit
-	// `apikey` may already hold a usable access token, and the API is
+	// every later purchase. A miss is not fatal here - the credential the
+	// caller set may already be a usable access token, and the API is
 	// what gets to say whether it does.
-	f.refresh = ""
-	if has {
-		f.refresh = found
-	}
+	f.refresh = found
 
-	return f.hold()
+	ok, err := f.hold()
+	return ok && hit, err
 }
 
 func (f *SecretsFeature) secret(name string) (string, error) {
@@ -362,15 +471,16 @@ func (f *SecretsFeature) secret(name string) (string, error) {
 
 func (f *SecretsFeature) hold() (bool, error) {
 	f.mu.Lock()
-	apikey := f.cred
+	given := f.cred
 	f.mu.Unlock()
-	if "" == apikey {
-		apikey, _ = core.Option(f.rootctx, core.OPTION["apikey"]).(string)
+	if "" == given && "" != f.tokenid {
+		// A starting access token is spent first; a refusal buys another.
+		given, _ = core.Option(f.rootctx, core.OPTION[f.tokenid]).(string)
 		f.mu.Lock()
-		f.cred = apikey
+		f.cred = given
 		f.mu.Unlock()
 	}
-	if "" != apikey {
+	if "" != given {
 		return true, nil
 	}
 
@@ -395,21 +505,27 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	if nil != f.initerr {
 		return nil, f.initerr
 	}
+	// A call that passes the client's one credential itself needs nothing
+	// resolved or bought for it.
+	own := utility.OwnHeaders(ctx)
+	owned := f.owns(own, f.target())
+	if f.lone && owned {
+		return inner(ctx, url, fetchdef)
+	}
 	if err := f.resolve(); nil != err {
 		return nil, err
 	}
 	f.renew()
 
-	// Inject the resolved credential into THIS request, where prepareAuth
-	// placed the options apikey; the chain-resolved value lives in feature
-	// state instead (see `cred`), so the wrapper writes it here - same
+	// Inject the resolved credentials into THIS request, where prepareAuth
+	// placed the caller's; the chain-resolved values live in feature state
+	// instead (see `cred` and `held`), so the wrapper writes them here - same
 	// construction, same suppression rules - and the shared options map
 	// stays untouched.
-	if token := f.getcred(); "" != token {
-		url = f.reauth(url, fetchdef, token)
-	}
+	url = f.place(own, url, fetchdef)
 
-	if nil == f.exchange {
+	// A refusal of the call's own credential is not one of an expired token.
+	if nil == f.exchange || owned {
 		return inner(ctx, url, fetchdef)
 	}
 
@@ -483,58 +599,114 @@ func (f *SecretsFeature) getcred() string {
 	return v
 }
 
-// Credential exposes the resolved credential (empty when none) - the
-// state the transport injects; tests and callers read it here rather
-// than from the options map, which this feature never mutates.
-func (f *SecretsFeature) Credential() string {
-	return f.getcred()
+// Credential is what the chain resolved for a record, or with none named the
+// token held: what the transport injects, as the options map is never changed.
+func (f *SecretsFeature) Credential(id ...string) string {
+	if 0 == len(id) || ("" != f.tokenid && id[0] == f.tokenid) {
+		return f.getcred()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held[id[0]]
 }
 
-// reauth places the token where prepareAuth placed the credential the API
-// refused: a header, the query of the URL it returns, or the cookie. With
-// auth off it takes the credential away instead.
-func (f *SecretsFeature) reauth(url string, fetchdef map[string]any, token string) string {
-	headers, _ := fetchdef["headers"].(map[string]any)
+// owns says whether a call's own headers hold the one a scheme's credential goes in.
+func (f *SecretsFeature) owns(own []string, scheme map[string]any) bool {
+	if nil == scheme {
+		return false
+	}
+	return slices.ContainsFunc(
+		utility.SchemeHeaders(f.rootctx, []map[string]any{scheme}, f.lone),
+		func(name string) bool { return slices.Contains(own, name) })
+}
 
-	if "header" != f.where {
-		name, _ := core.Option(f.rootctx, core.OPTION["auth.name"]).(string)
-		if "" == name {
-			name = f.credname
+// place writes what the chain resolved where prepareAuth placed each scheme's
+// credential, over the caller's headers under a scheme's name and beside the
+// call's own. The hmac feature reads a signing scheme's records itself.
+func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any) string {
+	signing := true == core.FeatureOption(f.rootctx, "hmac", "active")
+	tokens := make([]string, len(f.schemes))
+	placed := false
+	lacking := []map[string]any{}
+	for i, scheme := range f.schemes {
+		signs := "hmac" == scheme["kind"]
+		if (signs && signing) || f.owns(own, scheme) {
+			continue
 		}
-		if !f.authon() {
-			token = ""
+		if i == f.targetat {
+			tokens[i] = f.getcred()
+		} else if !signs {
+			tokens[i] = f.Credential(core.SlotId(scheme, ""))
 		}
-		if "query" == f.where {
-			return requery(url, name, token)
+		if "" == tokens[i] {
+			lacking = append(lacking, scheme)
+		} else {
+			placed = true
 		}
-		if nil != headers {
-			recookie(headers, name, token)
-		}
-		return url
 	}
 
+	if headers, _ := fetchdef["headers"].(map[string]any); placed && f.authon() {
+		utility.DropCallerHeaders(f.rootctx, headers, own, lacking)
+	}
+	for i, scheme := range f.schemes {
+		if "" != tokens[i] {
+			url = f.reauthAt(url, fetchdef, scheme, tokens[i])
+		}
+	}
+	return url
+}
+
+// reauth places a bought token where prepareAuth placed the credential the API refused.
+func (f *SecretsFeature) reauth(url string, fetchdef map[string]any, token string) string {
+	return f.reauthAt(url, fetchdef, f.target(), token)
+}
+
+// reauthAt places a token where prepareAuth placed a scheme's credential (a
+// header, the URL's query, the cookie). With auth off it takes a query
+// parameter or a cookie away, and leaves the caller's headers. Only a set of
+// one scheme takes the client's auth.name and auth.prefix options.
+func (f *SecretsFeature) reauthAt(url string, fetchdef map[string]any,
+	scheme map[string]any, token string) string {
+	headers, _ := fetchdef["headers"].(map[string]any)
+	auth := core.ToMapAny(scheme["auth"])
+	where, _ := auth["in"].(string)
+	name, _ := auth["name"].(string)
+	if "" == name {
+		name = "Authorization"
+	}
+	prefix, _ := auth["prefix"].(string)
+	if f.lone {
+		if asked, _ := core.Option(f.rootctx, core.OPTION["auth.name"]).(string); "" != asked {
+			name = asked
+		}
+		prefix, _ = core.Option(f.rootctx, core.OPTION["auth.prefix"]).(string)
+	}
+	if !f.authon() {
+		token = ""
+	}
+
+	if "query" == where {
+		return requery(url, name, token)
+	}
 	if nil == headers {
 		return url
 	}
-
-	if !f.authon() {
-		delete(headers, "authorization")
+	if "cookie" == where {
+		recookie(headers, name, token)
 		return url
 	}
 
-	// The header prepareAuth wrote: auth.name, lower-cased.
-	name, _ := core.Option(f.rootctx, core.OPTION["auth.name"]).(string)
-	if "" == name {
-		name = "authorization"
+	if "" == token {
+		return url
 	}
+
+	// The header prepareAuth wrote, lower-cased.
 	name = strings.ToLower(name)
-
+	core.DropHeaders(headers, name)
 	value := token
-	if basic, _ := core.Option(f.rootctx, core.OPTION["auth.basic"]).(bool); f.basic && basic {
-		value = f.pair(token)
+	if "basic" == scheme["kind"] {
+		value = f.pair(scheme, token)
 	}
-
-	prefix, _ := core.Option(f.rootctx, core.OPTION["auth.prefix"]).(string)
 	if "" == prefix {
 		headers[name] = value
 	} else {
@@ -594,10 +766,10 @@ func recookie(headers map[string]any, name string, token string) {
 	}
 }
 
-// pair is prepareAuth's Basic pair, with the token as its key half.
-func (f *SecretsFeature) pair(token string) string {
-	secret, _ := core.Option(f.rootctx, core.OPTION["password"]).(string)
-	pair := base64.StdEncoding.EncodeToString([]byte(token + ":" + secret))
+// pair is prepareAuth's Basic pair, with the token as its user half.
+func (f *SecretsFeature) pair(scheme map[string]any, token string) string {
+	pass, _ := core.HeldOption(f.rootctx, core.SlotId(scheme, "pass")).(string)
+	pair := base64.StdEncoding.EncodeToString([]byte(token + ":" + pass))
 	f.register(pair)
 	return pair
 }
@@ -644,22 +816,32 @@ func (f *SecretsFeature) buyonce() (string, error) {
 	x := f.exchange
 	client := secretsGrantClient == x.grant
 
+	// Each named by the option the caller sets it with.
+	path := func(key string, at string) string {
+		if entry := core.OPTION[f.slotid(key)]; nil != entry {
+			return entry.Path
+		}
+		return core.FeaturePath("secrets", at)
+	}
 	if client {
 		for _, held := range [][3]string{
-			{f.clientid, secretsClientID, "clientid"},
-			{f.clientsecret, secretsClientSecret, "clientsecret"},
+			{f.clientid, f.clientnames[0], path("id", "exchange.clientid")},
+			{f.clientsecret, f.clientnames[1], path("secret", "exchange.clientsecret")},
 		} {
 			if "" == held[0] {
 				return "", sekreto.Fail(
 					"secrets: no client credentials: the provider chain has no '" +
-						held[1] + "', and " + core.FeaturePath("secrets", "exchange") + "." + held[2] +
-						" is unset")
+						held[1] + "', and " + held[2] + " is unset")
 			}
 		}
 	} else if "" == f.refresh {
+		also := ""
+		if "" != f.secretname && f.secretname != f.refreshname {
+			also = "' or '" + f.secretname
+		}
 		return "", sekreto.Fail(
-			"secrets: no refresh token: the provider chain has no '" +
-				f.secretname + "', and " + core.FeaturePath("secrets", "exchange") + ".refresh is unset")
+			"secrets: no refresh token: the provider chain has no '" + f.refreshname + also +
+				"', and " + path("refresh", "exchange.refresh") + " is unset")
 	}
 
 	base, _ := core.Option(f.rootctx, core.OPTION["base"]).(string)
@@ -855,4 +1037,19 @@ func secretsOrigin(u *neturl.URL) string {
 		port = map[string]string{"http": "80", "https": "443"}[scheme]
 	}
 	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
+
+// A scheme's slots in the order its kind declares them, where a config map keeps none.
+var secretsSlots = []string{"key", "token", "user", "id", "pass", "secret", "refresh", "scope"}
+
+func slotOrder(slot map[string]any) []string {
+	keys := vs.KeysOf(slot)
+	rank := func(key string) int {
+		if at := slices.Index(secretsSlots, key); 0 <= at {
+			return at
+		}
+		return len(secretsSlots)
+	}
+	sort.SliceStable(keys, func(i, j int) bool { return rank(keys[i]) < rank(keys[j]) })
+	return keys
 }

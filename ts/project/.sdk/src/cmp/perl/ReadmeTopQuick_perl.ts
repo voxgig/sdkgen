@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -32,9 +32,10 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   const ctor = quickClient(model, showKey, showSecret)
 
@@ -50,6 +51,7 @@ my $client = ${ctor};
     const eName = nom(exampleEntity, 'Name')
     const eVar = eName.toLowerCase()
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
@@ -77,6 +79,14 @@ for my $${eVar} (@$${entityListVar(eVar, LANG)}) {
 # Load a specific ${eName.toLowerCase()} (returns the entity; data_get reads its record; dies on error)
 my $${eVar} = $client->${eName}->load(${loadArg});
 print $${eVar}->data_get->{id}, "\\n";
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`# ${entityOpPhrase(primary, eName.toLowerCase())} (returns the entity; data_get reads its record; dies on error)
+my $${v} = ${factory}->${primary}(${arg});
+print $${v}->data_get->{id}, "\\n";
 `)
     }
   }

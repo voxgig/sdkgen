@@ -5,7 +5,7 @@ import {
   entityCollection, entityOps, entityIdField, matchArg, dataArg, idLiteral,
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
   packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
-  packageVersion, optionPath,
+  packageVersion, credentialIds, optionPath,
   TargetLicense,
   LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
@@ -54,9 +54,11 @@ const Main = cmp(function Main(props: any) {
   // With the SDK's paging feature, data() switches it on and an accessor
   // fetches every page; without it there is one page to fetch.
   const paging = null != targetFeatures(model, sdk.name).paging
+  // Station, like secrets, places the credential after the SDK's construction check.
+  const stationed = null != targetFeatures(model, sdk.name).station
   // The options the text names, as a caller sets them where the model puts them.
-  const authPath = optionPath(model, 'auth')
-  const authNone = null == authPath ? null : pyKeyword(authPath, 'None')
+  const authPath = optionPath(model, 'auth.active')
+  const authOff = null == authPath ? null : pyKeyword(authPath, 'False')
   const featureOption = optionPath(model, 'feature') ?? 'feature'
 
   const ents = each(entityCollection(model))
@@ -87,7 +89,7 @@ const Main = cmp(function Main(props: any) {
       replace: { ...ctx$.stdrep },
     })
     DataClient({ model, name, lower, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write,
-      paging, authNone, featureOption })
+      paging, authOff, featureOption, stationed })
     EntityFrames({ model, frameEnts, seriesEnts, lower, dataModule, paging, files, sdkModule })
   })
 
@@ -100,9 +102,9 @@ const Main = cmp(function Main(props: any) {
     FilesTest({ files, dataModule, keyed, secret })
   }
   Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk,
-    write, paging, files, quick, authNone, featureOption })
+    write, paging, files, quick, authOff, featureOption, stationed })
   AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, authNone })
+    paging, authOff, stationed })
   Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
     paging, quick })
 })
@@ -238,8 +240,8 @@ include = ["${dataModule}*"]
 // The DataClient module: `data()` plus the wrapper that owns credential
 // discovery and exposes the raw SDK as an escape hatch.
 const DataClient = cmp(function DataClient(props: any) {
-  const { name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write, paging, authNone,
-    featureOption } = props
+  const { model, name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write, paging,
+    authOff, featureOption, stationed } = props
 
   const baseCheck = needsBase
     ? `
@@ -259,8 +261,8 @@ const DataClient = cmp(function DataClient(props: any) {
       3. environment    — ${found.join(' / ')}
 ${!keyed ? '' : 0 < refused.length ? `
     Where the SDK refuses a client without its credential, data() raises
-    ValueError, which says where to set it. ${null == authNone ? 'Test mode' : authNone + ', test mode'} and an
-    active secrets feature build the client without one, as the SDK does.
+    ValueError, which says where to set it. ${null == authOff ? 'Test mode' : authOff + ', test mode'} and an
+    active ${stationed ? 'secrets or station' : 'secrets'} feature build the client without one, as the SDK does.
 ` : `
     A credential found nowhere is left out, and the client sends none.
 `}`
@@ -270,7 +272,9 @@ ${!keyed ? '' : 0 < refused.length ? `
 `
   const resolveSecret = secret ? `    secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
 ` : ''
-  const given = [...(keyed ? [['apikey', 'token']] : []), ...(secret ? [['password', 'secret']] : [])]
+  const [credId, secretId] = credentialIds(model)
+  const given = [...(keyed && null != credId ? [[credId, 'token']] : []),
+    ...(secret && null != secretId ? [[secretId, 'secret']] : [])]
   const whereFound = given.map(([id, arg]) =>
     `    if ${arg}:\n        opts = with_default(opts, OPTION["${id}"]["path"], ${arg})\n`).join('')
   // Whether a client without its credential is refused is the SDK's rule, with
@@ -903,7 +907,7 @@ def test_the_slots_are_described(base):
 
 const Readme = cmp(function Readme(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, files, quick, authNone, featureOption } = props
+    paging, files, quick, authOff, featureOption, stationed } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -950,8 +954,8 @@ const Readme = cmp(function Readme(props: any) {
 3. **environment variables** — the same names
 
 ${0 < refused.length ? `This project requires the credential, so where \`data()\` finds none it raises
-an error that says where to set it, unless ${null == authNone ? '' : '\`' + authNone + '\`, '}test mode or an active
-\`secrets\` feature lets the SDK build the client without one.` : `Where \`data()\` finds no credential it still builds the client, which then
+an error that says where to set it, unless ${null == authOff ? '' : '\`' + authOff + '\`, '}test mode or an active
+${stationed ? '\`secrets\` or \`station\`' : '\`secrets\`'} feature lets the SDK build the client without one.` : `Where \`data()\` finds no credential it still builds the client, which then
 sends none: set one for the calls that need it.`}${'' === said ? '' : `
 ${said}`} In Colab, open the key panel in
 the left sidebar, add ${named(keys)}, and switch on notebook access for
@@ -1152,14 +1156,15 @@ ${rows.join('\n')}
 
 const AgentGuide = cmp(function AgentGuide(props: any) {
   const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write, paging,
-    authNone } = props
+    authOff, stationed } = props
 
   const credentials = keyed ? `Credentials resolve from, in order: the \`token=\` argument, the Colab secret
 \`${ENV}_APIKEY\`, then the environment variable \`${ENV}_APIKEY\`.${secret ? `
 The secret resolves the same way, from \`secret=\` and \`${ENV}_SECRET\`.` : ''}
 ${0 < refused.length ? 'This project requires the credential: without it, `data()` raises, as the SDK\n' +
-    'refuses, unless ' + (null == authNone ? '' : '`' + authNone + '`, ') +
-    'test mode or an active `secrets` feature exempts the client.' :
+    'refuses, unless ' + (null == authOff ? '' : '`' + authOff + '`, ') +
+    'test mode or an active ' + (stationed ? '`secrets` or `station`' : '`secrets`') +
+    ' feature exempts the client.' :
     'Without a credential, `data()` still builds the client, and it sends none.'}` : ''
   const tenant = needsBase ? `This API is multi-tenant: \`base_url\` (or \`${ENV}_BASE\`) is REQUIRED.` : ''
 

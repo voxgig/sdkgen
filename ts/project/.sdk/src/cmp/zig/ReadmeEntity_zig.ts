@@ -9,7 +9,7 @@ import {
 import { zigVarName, zigListMatch } from './utility_zig'
 import { fileLang } from './fileexample_zig'
 
-import { LANG } from './Language_zig'
+import { LANG, zigAccessor } from './Language_zig'
 
 
 // Canonical type sentinel -> a zig type name for the field/param tables.
@@ -77,7 +77,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     const fields = Object.values(entity.fields || {})
     const idF = entityIdField(entity)
     const eVar = zigVarName(entity.name)
-    const method = zigVarName(entity.name)
+    const method = zigAccessor(entity.name)
 
     Content(`
 ### ${entity.Name}

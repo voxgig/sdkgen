@@ -1,9 +1,5 @@
-type OptionKind = 'string' | 'map' | 'list';
-type ClientOption = {
-    name: string;
-    kind: OptionKind;
-    desc: string;
-};
-declare function clientOptions(model: any): ClientOption[];
-export type { ClientOption, OptionKind, };
+import type { OptionDoc } from '../cmp/ReadmeRefOptions';
+type ClientOption = OptionDoc;
+declare function clientOptions(model: any, target?: any): ClientOption[];
+export type { ClientOption, };
 export { clientOptions, };

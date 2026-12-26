@@ -9,9 +9,13 @@ import {
 import {
   envName,
   fact,
+  credentialIds,
   listMatchArg,
+  litFor,
+  mockExample,
   optionPairs,
   serverVariableOption,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -133,11 +137,11 @@ function clean(o: any, dropDefaults?: boolean): any {
 function rbObject(pairs: OptionPairs, indent?: string, step: string = '  '): string {
   if (null == indent) {
     return '{ ' + pairs.map(([k, v]) =>
-      JSON.stringify(k) + ' => ' + (Array.isArray(v) ? rbObject(v) : v)).join(', ') + ' }'
+      stringLiteral(LANG, k) + ' => ' + (Array.isArray(v) ? rbObject(v) : v)).join(', ') + ' }'
   }
   const inner = indent + step
   return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '# ' + note) +
-    '\n' + inner + JSON.stringify(k) + ' => ' + (Array.isArray(v) ? rbObject(v, inner, step) : v) + ',')
+    '\n' + inner + stringLiteral(LANG, k) + ' => ' + (Array.isArray(v) ? rbObject(v, inner, step) : v) + ',')
     .join('') + '\n' + indent + '}'
 }
 
@@ -147,13 +151,31 @@ function rbObject(pairs: OptionPairs, indent?: string, step: string = '  '): str
 // for, every option at its path.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `ENV["${envName(model)}_APIKEY"]`] as [string, any]] : []),
-    ...(showSecret ? [['password', `ENV["${envName(model)}_SECRET"]`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `ENV["${envName(model)}_APIKEY"]`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `ENV["${envName(model)}_SECRET"]`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])
   return `${model.const.Name}SDK.new${0 === pairs.length ? '' : '(' + rbObject(pairs, '') + ')'}`
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' :
+    '(' + rbObject([['entity', rbObject([[ent.name, [[key, record]]]])]], '') + ')'
+  return {
+    client: `${model.const.Name}SDK.test${seed}`,
+    arg: null == call ? '' : 0 === call.length ? '{}' : rbObject(call),
+    seeded: null != record,
+  }
 }
 
 
@@ -165,4 +187,5 @@ export {
   quickClient,
   rbListArgs,
   rbObject,
+  testExample,
 }

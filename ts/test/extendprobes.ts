@@ -531,7 +531,7 @@ final class ExtendProbeTest: XCTestCase {
         .nat(Probe("station", false)), .nat(Probe("own", true)), .nat(Probe("mine", true)),
         .nat(Probe("idle", false, counter)),
       ]))))
-    let client = DemoSDK(opts)
+    let client = try DemoSDK(opts)
     print("extend-probe: " + client.features.map { $0.getName() }.joined(separator: " ") +
       " | idle \(counter.idle)")
   }
@@ -604,6 +604,28 @@ test "extend probe" {
 `
 
 
+const CLOJURE_PROBE = String.raw`
+(require '[sdk.client :as client] '[sdk.core :as core] '[voxgig.struct :as vs] '[clojure.string :as str])
+
+(def idle (atom 0))
+
+(defn probe [name active count]
+  (atom {:name name :version "0.0.1" :active active
+         "init" (fn [_ctx _opts] (when count (swap! idle inc)))
+         "PostConstruct" (fn [_ctx] (when count (swap! idle inc)))}))
+
+(let [sdk (client/make-sdk
+           (vs/jm "base" "http://extend.test"
+                  "feature" (vs/jm "cache" (vs/jm "active" true) "station" (vs/jm "active" true)
+                                   "mine" (vs/jm "endpoint" "/events"))
+                  "extend" (vs/jt (probe "station" false false) (probe "own" true false)
+                                  (probe "mine" true false) (probe "idle" false true))))]
+  (println (str "extend-probe: " (str/join " " (map core/feature-get-name @(:features sdk)))
+                " | idle " @idle)))
+(shutdown-agents)
+`
+
+
 const EXTEND_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -613,6 +635,7 @@ const EXTEND_PROBES: Record<string, string> = {
   perl: PERL_PROBE,
   lua: LUA_PROBE,
   elixir: ELIXIR_PROBE,
+  clojure: CLOJURE_PROBE,
   java: JAVA_PROBE,
   kotlin: KOTLIN_PROBE,
   scala: SCALA_PROBE,

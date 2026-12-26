@@ -10,6 +10,7 @@ class EntityOperation {
 
   // EJECT-START
 
+  // #CallHeaders
   async update(this: any, reqdata?: EntityNameUpdateData, ctrl?: Control): Promise<EntyClass> {
 
     const utility = this._utility

@@ -27,6 +27,7 @@ public class RetryFeature extends BaseFeature {
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._retry record).
+  private final Object lock = new Object();
   public int attempts = 0;
   public List<Map<String, Object>> retries = new ArrayList<>();
 
@@ -201,8 +202,6 @@ public class RetryFeature extends BaseFeature {
   }
 
   private void track(int attempt, Object res, RuntimeException err, int wait) {
-    this.attempts++;
-
     Map<String, Object> entry = new LinkedHashMap<>();
     entry.put("attempt", attempt);
     entry.put("wait", wait);
@@ -213,6 +212,10 @@ public class RetryFeature extends BaseFeature {
     if (err != null) {
       entry.put("error", err.getMessage());
     }
-    this.retries.add(entry);
+
+    synchronized (this.lock) {
+      this.attempts++;
+      this.retries.add(entry);
+    }
   }
 }

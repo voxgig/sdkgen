@@ -10,6 +10,7 @@
 
 #include <cctype>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,8 @@ public:
   Value options = Value::undef();
   long long kseed = 1;
 
-  // Activity tracking (mirrors the ts client._idempotency record).
+  // Activity tracking (mirrors the ts client._idempotency record), changed
+  // under the lock.
   int issued = 0;
   std::string last = "";
 
@@ -54,11 +56,14 @@ public:
     std::string key = genkey();
     map_put(spec->headers, header, Value(key));
 
+    std::lock_guard<std::mutex> hold(lock);
     issued++;
     last = key;
   }
 
 private:
+  std::mutex lock;
+
   static std::string upper(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::toupper((unsigned char)c));
     return s;
@@ -90,6 +95,7 @@ private:
   }
 
   unsigned long long nextRand() {
+    std::lock_guard<std::mutex> hold(lock);
     kseed = (kseed * 1103515245LL + 12345LL) & 0x7fffffffLL;
     return (unsigned long long) kseed;
   }

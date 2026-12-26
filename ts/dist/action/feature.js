@@ -12,6 +12,7 @@ const dryrun_1 = require("../helpers/dryrun");
 const types_1 = require("../types");
 const utility_1 = require("../utility");
 const featureSource_1 = require("../helpers/featureSource");
+const applicability_1 = require("../helpers/applicability");
 const stdrep_1 = require("../helpers/stdrep");
 const junk_1 = require("../helpers/junk");
 const kind_1 = require("./kind");
@@ -170,6 +171,13 @@ const FeatureRoot = (0, jostraca_1.cmp)(function FeatureRoot(props) {
                     return;
                 }
                 if (0 === sources.length) {
+                    if (!(0, applicability_1.carries)(t, { name: fname, origname: source.origname })) {
+                        log.info({
+                            point: 'feature-not-carried', feature: fname, target: t.name,
+                            note: fname + ': target ' + t.name + ' does not carry it'
+                        });
+                        return;
+                    }
                     log.warn({
                         point: 'feature-source-missing', feature: fname, target: t.name,
                         folder: tmfolder,

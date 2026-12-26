@@ -4,6 +4,8 @@
 
 const assert = require('node:assert/strict')
 
+const { credential } = require('./utility/index')
+
 
 
 
@@ -21,8 +23,7 @@ async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
   const reads = null != point.slot && 'load' === point.op
 
   const client = new SDK(place({
-    apikey: KEY,
-    secret: SECRET,
+    ...credential(KEY, SECRET),
     base: BASE,
     ...(null == point.slot ? {} : { params: slotQuery(point) }),
     feature: { test: { active: false } },
@@ -89,7 +90,7 @@ async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
     assert(url.searchParams.has(q.wire), 'query parameter not sent: ' + q.wire)
   }
 
-  // From the apikey, with the secret for Basic, placed as the definition's
+  // The scheme's credential, with Basic's password, placed as the definition's
   // security scheme says.
   if (null != point.auth && 0 < point.auth.length) {
     const headers = new Headers(init.headers)
@@ -205,14 +206,27 @@ async function throughSlot(client, entity, point, input) {
   entity.data(match)
   entity.match(match)
   const handle = entity.binary('' === point.slot ? undefined : point.slot)
-  return 'load' === point.op ? handle.bytes() :
-    handle.put(client.binary.bytes(input.$body, { type: point.rawBody?.media[0] }))
+  const ctrl = { headers: slotHeaders(point) }
+  return 'load' === point.op ? handle.bytes(undefined, ctrl) :
+    handle.put(client.binary.bytes(input.$body, { type: point.rawBody?.media[0] }), undefined, ctrl)
 }
 
 
 // A slot handle takes no argument, so its query is the client's default.
 function slotQuery(point) {
   return Object.fromEntries((point.queryArgs || []).map((q) => [q.name, point.select[q.name]]))
+}
+
+
+// The entity's match selects the point by a header or a cookie, and never sends it.
+function slotHeaders(point) {
+  const headers = Object.fromEntries((point.headers || [])
+    .map((h) => [h.wire.toLowerCase(), String(h.value)]))
+  const cookies = (point.cookies || []).map((c) => c.wire + '=' + encodeURIComponent(String(c.value)))
+  if (0 < cookies.length) {
+    headers.cookie = [headers.cookie, ...cookies].filter((c) => null != c).join('; ')
+  }
+  return headers
 }
 
 

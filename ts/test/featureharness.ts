@@ -19,11 +19,12 @@ const UTILITY_DIR = Path.resolve(FEATURE_DIR, '..', 'utility')
 // (which has no generated Schema module); clean.test.ts pins the two equal.
 const CLEAN_DEFAULTS = {
   active: true,
-  keys: 'key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature',
-  values: '',
+  keys: ['key', 'secret', 'token', 'refresh', 'password', 'passwd', 'authorization', 'cookie',
+    'credential', 'signature'],
+  values: [] as string[],
   mask: '[redacted]',
-  hint: '0',
-  min: '4',
+  hint: 0,
+  min: 4,
 }
 
 
@@ -265,7 +266,7 @@ function makeClient(spec: {
   base?: string
   headers?: Record<string, any>
   options?: Record<string, any>
-  derived?: { testmode?: boolean, scheme?: any }
+  derived?: { testmode?: boolean, scheme?: any, set?: any }
   lang?: 'ts' | 'js'
 }) {
   const base = spec.base || 'http://api.test'
@@ -299,8 +300,11 @@ function makeClient(spec: {
     options() { return this._options },
     utility() { return utility },
   }
-  for (const raw of [client._options.apikey, client._options.secret]
-    .concat(cleanmod.splitvalues(client._options.clean?.values))) {
+  // Each credential by its record, as make-options registers it.
+  const credentials = Object.values(schema().OPTION)
+    .filter((entry: any) => entry.active && entry.secret)
+    .map((entry: any) => struct.getpath(client._options, entry.path))
+  for (const raw of credentials.concat(cleanmod.cleanValues(client._options.clean?.values))) {
     cleanmod.cleanAdd({ cleancfg }, raw)
   }
 
@@ -308,8 +312,10 @@ function makeClient(spec: {
   // make-options derived: a context reads its options through it.
   const optmod = optionUtility()
   const derived = spec.derived || {}
+  const set = null == derived.scheme ? derived.set :
+    { name: derived.scheme.name, scheme: [derived.scheme], option: [], credential: [] }
   const optable = optmod.makeOptionTable(client._options, {
-    featureorder: [], testmode: true === derived.testmode, scheme: derived.scheme,
+    featureorder: [], testmode: true === derived.testmode, set,
     allowmethod: optmod.allowSet(client._options.allow?.method),
     allowop: optmod.allowSet(client._options.allow?.op),
   })

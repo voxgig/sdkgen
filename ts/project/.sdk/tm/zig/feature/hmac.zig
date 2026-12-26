@@ -7,7 +7,6 @@ const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
-const root = @import("../root.zig");
 const option = @import("../utility/option.zig");
 
 const Value = h.Value;
@@ -113,19 +112,20 @@ fn sign(w: *WrapCtx, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Valu
     const format = w.format;
     const testmode = h.veq(option.held(ctx, &option.DERIVED.testmode), h.vbool(true));
 
-    const held = held_credential(ctx);
-    const id: []const u8 = if (0 < held.len) held else str_of(option.held(ctx, option.entry("apikey")));
-    const secret: []const u8 = str_of(option.held(ctx, option.entry("password")));
+    const scheme = signing_scheme(ctx);
+    // Each read as the secrets feature resolved it, where it is on.
+    const id = str_of(option.held_option(ctx, option.slot_id(scheme, "id")));
+    const secret = str_of(option.held_option(ctx, option.slot_id(scheme, "secret")));
     if (0 == id.len or 0 == secret.len) {
         if (testmode) return fetchdef;
-        const unset = option.path(if (0 < id.len) "password" else "apikey");
+        const unset = slot_path(scheme, if (0 < id.len) "secret" else "id");
         return refuse(w, ctx, "hmac_credential", fmt("the hmac scheme signs with the {s} and {s} " ++
-            "options, and {s} is not set", .{ option.path("apikey"), option.path("password"), unset }));
+            "options, and {s} is not set", .{ slot_path(scheme, "id"), slot_path(scheme, "secret"), unset }));
     }
 
     const decode = h.scalar_str(h.getp(format, "decode"));
     const key = key_bytes(secret, decode) orelse
-        return refuse(w, ctx, "hmac_secret", fmt("the {s} option is not {s}", .{ option.path("password"), decode }));
+        return refuse(w, ctx, "hmac_secret", fmt("the {s} option is not {s}", .{ slot_path(scheme, "secret"), decode }));
 
     const sign_parts = h.getp(format, "sign");
     const value_parts = h.getp(format, "value");
@@ -191,32 +191,30 @@ fn refuse(w: *WrapCtx, ctx: *Context, code: []const u8, why: []const u8) err.E {
     return ctx.fail(code, why);
 }
 
-// The secrets feature, where this SDK carries it, holds what it resolved or
-// bought; it is reached by name because a trimmed SDK has no such type.
-fn held_credential(ctx: *Context) []const u8 {
-    if (!@hasDecl(root, "SecretsFeature")) return "";
-    const client = ctx.client orelse return "";
-    for (client.features.items) |f| {
-        if (std.mem.eql(u8, f.name(), "secrets") and f.active()) {
-            const secrets: *root.SecretsFeature = @ptrCast(@alignCast(f.ptr));
-            return secrets.credential();
-        }
+// The scheme of the client's set that signs; none where the client
+// authenticates some other way.
+fn signing_scheme(ctx: *Context) Value {
+    const list = h.getp(option.auth_set(ctx), "scheme");
+    if (list != .array) return h.vnull();
+    for (list.array.data.items) |s| {
+        if (std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac")) return s;
     }
-    return "";
+    return h.vnull();
 }
 
-/// The chosen scheme's format; none where the client authenticates some other way.
+/// The signing scheme's format; none where the client authenticates some other way.
 pub fn signing_format(ctx: *Context) ?Value {
-    if (h.is_noval(option.held(ctx, option.entry("auth")))) return null;
-    const scheme = option.held(ctx, &option.DERIVED.scheme);
-    const kind = h.getp(scheme, "kind");
-    if (kind != .string or !std.mem.eql(u8, kind.string, "hmac")) return null;
-    const format = h.getp(scheme, "hmac");
+    const format = h.getp(signing_scheme(ctx), "hmac");
     return if (format == .object) format else null;
 }
 
 fn str_of(v: Value) []const u8 {
     return if (v == .string) v.string else "";
+}
+
+// Where a caller sets the option a slot of the scheme binds; the slot's name where none does.
+fn slot_path(scheme: Value, slot: []const u8) []const u8 {
+    return option.path(option.slot_id(scheme, slot) orelse slot);
 }
 
 fn fmt(comptime f: []const u8, args: anytype) []const u8 {

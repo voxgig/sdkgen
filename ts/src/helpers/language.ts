@@ -1,6 +1,7 @@
 /* Copyright (c) 2024-2026 Voxgig Ltd, MIT License */
 
 import type { ExampleInput, Grammar } from './exampleCall'
+import type { PrimaryCall } from './opExample'
 
 // What the generator asks a target about the language it writes. A target
 // supplies it as `LANG` in `src/cmp/<target>/Language_<target>.ts`; every part
@@ -24,7 +25,8 @@ type Language = {
 }
 
 
-// `canon` is keyed as `canonKey` gives.
+// `canon` is keyed as `canonKey` gives. Its BINARY is the content of a file, which
+// reads as its STRING where it names none.
 type LanguageTypes = {
   canon?: Record<string, string>
   any?: string
@@ -53,6 +55,7 @@ type LanguageExample = {
   sep?: string
   noArg?: string
   args?: (arg: string) => string
+  bind?: (call: PrimaryCall) => string
 }
 
 

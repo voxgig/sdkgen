@@ -10,9 +10,13 @@ import JAVAPACKAGE.core.SdkClient;
 /** Hook logging via java.util.logging (JDK built-in; zero dependencies). */
 public class LogFeature extends BaseFeature {
 
+  // java.util.logging has no level above SEVERE for a fatal line.
+  private static final Level FATAL = new Level("FATAL", 1100) { };
+
   private SdkClient client;
   private Map<String, Object> options;
   private Logger logger;
+  private Level floor = Level.ALL;
 
   public LogFeature() {
     super("log", "0.0.1", true);
@@ -33,20 +37,10 @@ public class LogFeature extends BaseFeature {
         this.logger = (Logger) options.get("logger");
       }
       else {
-        Level level = Level.INFO;
-        Object lvl = options.get("level");
-        if ("debug".equals(lvl)) {
-          level = Level.FINE;
-        }
-        else if ("warn".equals(lvl)) {
-          level = Level.WARNING;
-        }
-        else if ("error".equals(lvl)) {
-          level = Level.SEVERE;
-        }
-
+        // Every client shares this logger, so each keeps its level itself.
+        this.floor = levelOf(options.get("level"));
         this.logger = Logger.getLogger("ProjectNameSDK.log");
-        this.logger.setLevel(level);
+        this.logger.setLevel(Level.ALL);
       }
     }
   }
@@ -107,12 +101,9 @@ public class LogFeature extends BaseFeature {
   }
 
   private void loghook(String hook, Context ctx, String level) {
-    if (this.logger == null) {
+    Level at = levelOf(level);
+    if (this.logger == null || at.intValue() < this.floor.intValue() || !this.logger.isLoggable(at)) {
       return;
-    }
-
-    if ("".equals(level)) {
-      level = "info";
     }
 
     StringBuilder msg = new StringBuilder("hook=" + hook);
@@ -132,19 +123,26 @@ public class LogFeature extends BaseFeature {
       line = String.valueOf(ctx.utility.clean.apply(ctx, line));
     }
 
-    switch (level) {
+    this.logger.log(at, line);
+  }
+
+  // An unknown name is read as info.
+  private static Level levelOf(Object name) {
+    switch (String.valueOf(name)) {
+      case "trace":
+        return Level.FINER;
       case "debug":
-        this.logger.fine(line);
-        break;
+        return Level.FINE;
       case "warn":
-        this.logger.warning(line);
-        break;
+        return Level.WARNING;
       case "error":
-        this.logger.severe(line);
-        break;
+        return Level.SEVERE;
+      case "fatal":
+        return FATAL;
+      case "silent":
+        return Level.OFF;
       default:
-        this.logger.info(line);
-        break;
+        return Level.INFO;
     }
   }
 }

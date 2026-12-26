@@ -2,9 +2,9 @@
 // the java port of tm/ts/test/feature/secrets/Secrets.test.ts and
 // tm/go/test/feature/secrets/secrets_feature_test.go.
 //
-// The contract under test: the `apikey` OPTION keeps its exact old meaning
-// and always wins, because SecretsFeature places it FIRST in the provider
-// chain (a `memory` store named `options`) - explicit-beats-lookup falls
+// The contract under test: the scheme's credential OPTION keeps its exact old
+// meaning and always wins, because SecretsFeature places it FIRST in the provider
+// chain (a provider named `options`) - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic.
 // With the feature inactive nothing changes at all. With it active and the
 // option unset, the chain (memory, env, dotenv, a custom provider, a
@@ -42,47 +42,93 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import java.lang.reflect.Method;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
 import JAVAPACKAGE.core.Config;
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
+import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.SecretsFeature;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
 import JAVAPACKAGE.sdktest.RunnerSupport;
+import JAVAPACKAGE.utility.Option;
 
 @SuppressWarnings({"unchecked"})
 public class SecretsFeatureTest {
 
   static final String BASE = "http://secrets.test/api";
 
-  // Where the credential travels, as the config says prepareAuth places it,
-  // and under the DEFAULT client's auth.name, a header's lower-cased. Read
-  // from a default client because a test's `auth: null` leaves no name to
-  // read.
+  // The scheme these clients use, the option it reads its credential from, and
+  // the name a store finds it under.
+  static final Map<String, Object> SCHEME = scheme();
+
+  static Map<String, Object> scheme() {
+    Map<String, Object> pinned = RunnerSupport.keyed(new LinkedHashMap<>());
+    return null == pinned ? null : RunnerSupport.schemeOf(pinned);
+  }
+
+  static final String CREDID = credid();
+
+  static String credid() {
+    List<String> ids = RunnerSupport.slotIds(SCHEME);
+    return ids.isEmpty() ? "apikey" : ids.get(0);
+  }
+
+  static final String CREDENV = String.join("_", CREDID.split("\\.", -1))
+      .toUpperCase(java.util.Locale.ROOT);
+
+  // The credential at its option, for the scheme these clients use.
+  static Map<String, Object> cred(Object... values) {
+    return RunnerSupport.schemeCredential(SCHEME, values);
+  }
+
+  static Object credOption(ProjectNameSDK client) {
+    return RunnerSupport.walk(client.options(), RunnerSupport.pathOf(CREDID));
+  }
+
+  // Options holding each map's keys, a later map's winning.
+  @SafeVarargs
+  static Map<String, Object> with(Map<String, Object>... maps) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (Map<String, Object> m : maps) {
+      out.putAll(m);
+    }
+    return out;
+  }
+
+  static ProjectNameSDK keyedTest(Map<String, Object> opts) {
+    return ProjectNameSDK.testSDK(null, keyed(RunnerSupport.atPath(opts)));
+  }
+
+  // Where the credential travels, as the scheme places it, and under the
+  // DEFAULT client's auth.name, a header's lower-cased. Read from a default
+  // client because a test's auth switched off leaves no name to read.
   static final String CREDIN = credin();
 
   static String credin() {
-    Map<String, Object> options =
-        RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
-    Object auth = null == options ? null : options.get("auth");
+    Object auth = null == SCHEME ? null : SCHEME.get("auth");
     Object in = auth instanceof Map ? ((Map<String, Object>) auth).get("in") : null;
     return in instanceof String && !"".equals(in) ? (String) in : "header";
   }
@@ -90,8 +136,7 @@ public class SecretsFeatureTest {
   static final String CREDNAME = credname();
 
   static String credname() {
-    Object auth = RunnerSupport.atHome(
-        ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap()).get("auth");
+    Object auth = RunnerSupport.atHome(keyedTest(null).options()).get("auth");
     Object name = auth instanceof Map ? ((Map<String, Object>) auth).get("name") : null;
     return !(name instanceof String) || "".equals(name) ? "authorization"
         : "header".equals(CREDIN) ? ((String) name).toLowerCase(java.util.Locale.ROOT)
@@ -141,13 +186,12 @@ public class SecretsFeatureTest {
   static final Map<String, Object> CREDFORM = credform();
 
   static Map<String, Object> credform() {
-    Object auth = "header".equals(CREDIN) ? RunnerSupport.atHome(
-        ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap()).get("auth")
-        : null;
+    Object auth = "header".equals(CREDIN)
+        ? RunnerSupport.atHome(keyedTest(null).options()).get("auth") : null;
     Map<String, Object> am = auth instanceof Map ? (Map<String, Object>) auth : Map.of();
     Object prefix = am.get("prefix");
     return Map.of("prefix", prefix instanceof String ? prefix : "",
-        "basic", Boolean.TRUE.equals(am.get("basic")));
+        "basic", "header".equals(CREDIN) && null != SCHEME && "basic".equals(SCHEME.get("kind")));
   }
 
   // ------------------------------------------------------------------
@@ -164,9 +208,10 @@ public class SecretsFeatureTest {
     final Object redirect;
     final Object ctype;
     final Object authz;
+    final Map<String, Object> headers;
 
     Call(String url, String auth, boolean has, String values, String body, Object redirect,
-        Object ctype, Object authz) {
+        Object ctype, Object authz, Map<String, Object> headers) {
       this.url = url;
       this.auth = auth;
       this.has = has;
@@ -175,6 +220,7 @@ public class SecretsFeatureTest {
       this.redirect = redirect;
       this.ctype = ctype;
       this.authz = authz;
+      this.headers = headers;
     }
   }
 
@@ -197,6 +243,7 @@ public class SecretsFeatureTest {
       Object headers = fetchdef == null ? null : fetchdef.get("headers");
       Object ctype = null;
       Object authz = null;
+      Map<String, Object> sent = new LinkedHashMap<>();
       if (headers instanceof Map) {
         Map<String, Object> hm = (Map<String, Object>) headers;
         ctype = hm.get("content-type");
@@ -204,12 +251,13 @@ public class SecretsFeatureTest {
         for (Object v : hm.values()) {
           values.add(String.valueOf(v));
         }
+        sent.putAll(hm);
       }
       String auth = placed(url, headers instanceof Map ? (Map<String, Object>) headers : null);
       Object bodyRaw = fetchdef == null ? null : fetchdef.get("body");
       calls.add(new Call(url, null == auth ? "" : auth, null != auth, String.join("\n", values),
           bodyRaw instanceof String ? (String) bodyRaw : "",
-          fetchdef == null ? null : fetchdef.get("redirect"), ctype, authz));
+          fetchdef == null ? null : fetchdef.get("redirect"), ctype, authz, sent));
 
       if (url.endsWith("/" + tokenpath)) {
         if (tokenok != null && tokenok <= issued) {
@@ -316,7 +364,7 @@ public class SecretsFeatureTest {
   static ProjectNameSDK liveClient(Wire wire, Map<String, Object> extra) {
     Map<String, Object> opts = map(
         "base", BASE,
-        "allow", map("op", "direct,graphql,load,list"),
+        "allow", map("op", List.of("direct", "graphql", "load", "list")),
         "system", map("fetch", wire));
     if (extra != null) {
       opts.putAll(extra);
@@ -337,8 +385,8 @@ public class SecretsFeatureTest {
   // (The go donor's withSecrets, same guard, same reason.)
   static ProjectNameSDK withSecrets(Map<String, Object> opts,
       java.util.function.Function<Map<String, Object>, ProjectNameSDK> build) {
-    Map<String, Object> pinned = keyed(opts);
-    ProjectNameSDK client = build.apply(RunnerSupport.atPath(pinned));
+    Map<String, Object> pinned = keyed(RunnerSupport.atPath(opts));
+    ProjectNameSDK client = build.apply(pinned);
     if (featureOf(client) != null) {
       return client;
     }
@@ -468,7 +516,7 @@ public class SecretsFeatureTest {
   }
 
   static Provider workingProvider(String value) {
-    return new TestProvider((name) -> "apikey".equals(name) ? value : null);
+    return new TestProvider((name) -> CREDID.equals(name) ? value : null);
   }
 
   static Map<String, Object> memoryStore(String name, String key, String value) {
@@ -496,14 +544,20 @@ public class SecretsFeatureTest {
     return null == pinned ? opts : pinned;
   }
 
+  // Where a scheme places its credential.
+  static String placement(Map<String, Object> scheme) {
+    Object auth = null == scheme ? null : scheme.get("auth");
+    Object in = auth instanceof Map ? ((Map<String, Object>) auth).get("in") : null;
+    return in instanceof String && !"".equals(in) ? (String) in : "header";
+  }
+
   // ------------------------------------------------------------------
   // The feature-inactive baseline: bit-identical behaviour.
 
   @Test
-  public void inactive_apikeyOptionBehavesExactlyAsBefore() {
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(map(
-        "apikey", "OPTKEY01",
-        "feature", map("secrets", map("active", false))))));
+  public void inactive_theCredentialOptionBehavesExactlyAsBefore() {
+    ProjectNameSDK client = keyedTest(with(cred("OPTKEY01"),
+        map("feature", map("secrets", map("active", false)))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
     credentialIs(credentialOf(fetchdef), "OPTKEY01");
@@ -513,9 +567,9 @@ public class SecretsFeatureTest {
   }
 
   @Test
-  public void inactive_noApikeyMeansNoCredentialHeader() {
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(map(
-        "feature", map("secrets", map("active", false))))));
+  public void inactive_noCredentialOptionMeansNoCredentialHeader() {
+    ProjectNameSDK client = keyedTest(map(
+        "feature", map("secrets", map("active", false))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
     String found = credentialOf(fetchdef);
@@ -526,11 +580,11 @@ public class SecretsFeatureTest {
   // Active: the provider chain, driven through real entity operations.
 
   @Test
-  public void active_apikeyOptionStillWinsOverTheChain() {
+  public void active_theCredentialOptionStillWinsOverTheChain() {
     Wire wire = new Wire();
     Map<String, Object> opts = secretsOpts(
-        List.of(memoryStore("envlike", "APIKEY", "CHAINKEY01")));
-    opts.put("apikey", "OPTKEY01");
+        List.of(memoryStore("envlike", CREDENV, "CHAINKEY01")));
+    opts.putAll(cred("OPTKEY01"));
     ProjectNameSDK client = liveClient(wire, opts);
 
     driveEntityOp(client, wire);
@@ -539,19 +593,19 @@ public class SecretsFeatureTest {
     // The explicit option is a real store, not a special case: a directed
     // read names it like any other.
     assertEquals("OPTKEY01",
-        requireFeature(client).sekreto().getfrom("options", "apikey"),
-        "the explicit apikey must be a real `options` store in the chain");
+        requireFeature(client).sekreto().getfrom("options", CREDID),
+        "the explicit credential must be a real `options` store in the chain");
   }
 
   @Test
-  public void active_omittedApikeyDefersToTheChainAtTheTransportSeam() {
+  public void active_anOmittedCredentialDefersToTheChainAtTheTransportSeam() {
     Wire wire = new Wire();
     ProjectNameSDK client = liveClient(wire, secretsOpts(
-        List.of(memoryStore("envlike", "APIKEY", "CHAINKEY02"))));
+        List.of(memoryStore("envlike", CREDENV, "CHAINKEY02"))));
 
     // Before any op, nothing has been resolved.
-    assertEquals("", RunnerSupport.atHome(client.optionsMap()).get("apikey"),
-        "the apikey resolved before any operation");
+    assertEquals("", credOption(client),
+        "the credential resolved before any operation");
 
     driveEntityOp(client, wire);
 
@@ -562,15 +616,15 @@ public class SecretsFeatureTest {
     // concurrent operation), so the state assertion reads the feature.
     credentialIs(wire.api().get(0).auth, "CHAINKEY02");
     assertEquals("CHAINKEY02", requireFeature(client).credential());
-    assertEquals("", RunnerSupport.atHome(client.optionsMap()).get("apikey"),
+    assertEquals("", credOption(client),
         "the shared options map must stay unwritten");
   }
 
   @Test
   public void active_aResolvedKeyIsPlacedAsPrepareAuthPlacesItTheSecretKept() {
     Wire wire = new Wire();
-    Map<String, Object> opts = secretsOpts(List.of(memoryStore("envlike", "APIKEY", "ENVKEY04")));
-    opts.put("secret", "PASS01");
+    Map<String, Object> opts = secretsOpts(List.of(memoryStore("envlike", CREDENV, "ENVKEY04")));
+    opts.putAll(cred(null, "PASS01"));
     ProjectNameSDK client = liveClient(wire, opts);
 
     driveEntityOp(client, wire);
@@ -581,13 +635,14 @@ public class SecretsFeatureTest {
   public void active_customProviderObjectsAreAcceptedVerbatim() {
     Wire wire = new Wire();
     TestProvider provider = new TestProvider(
-        (name) -> "apikey".equals(name) ? "CUSTOM01" : null);
+        (name) -> CREDID.equals(name) ? "CUSTOM01" : null);
     ProjectNameSDK client = liveClient(wire, secretsOpts(List.of(provider)));
 
     driveEntityOp(client, wire);
     credentialIs(wire.api().get(0).auth, "CUSTOM01");
-    assertTrue(0 < provider.asked.size() && "apikey".equals(provider.asked.get(0)),
-        "the custom provider was asked " + provider.asked + ", want [apikey ...]");
+    // Each record of the scheme, by its own id.
+    assertEquals(RunnerSupport.slotIds(SCHEME), provider.asked,
+        "the custom provider was asked " + provider.asked);
   }
 
   @Test
@@ -853,7 +908,7 @@ public class SecretsFeatureTest {
           if (1 == calls[0]) {
             throw new IllegalStateException(BROKENMSG);
           }
-          return "RECOVERED01";
+          return CREDID.equals(name) ? "RECOVERED01" : null;
         }))));
 
     driveEntityOpUntil(client, "consulted the chain", () -> 0 < calls[0]);
@@ -890,7 +945,7 @@ public class SecretsFeatureTest {
     final boolean[] have = {true};
     Wire wire = new Wire();
     ProjectNameSDK client = liveClient(wire, secretsOpts(
-        List.of(new TestProvider((name) -> have[0] ? "REVOCABLE01" : null)),
+        List.of(new TestProvider((name) -> have[0] && CREDID.equals(name) ? "REVOCABLE01" : null)),
         "cache", false));
 
     client.direct(map("path", "/one"));
@@ -921,6 +976,9 @@ public class SecretsFeatureTest {
     Wire wire = new Wire();
     ProjectNameSDK client = liveClient(wire, secretsOpts(
         List.of(new TestProvider((name) -> {
+          if (!CREDID.equals(name)) {
+            return null;
+          }
           calls[0]++;
           return present[0] ? "LATEKEY01" : null;
         }))));
@@ -950,6 +1008,9 @@ public class SecretsFeatureTest {
     Wire wire = new Wire();
     ProjectNameSDK client = liveClient(wire, secretsOpts(
         List.of(new TestProvider((name) -> {
+          if (!CREDID.equals(name)) {
+            return null;
+          }
           calls[0]++;
           return "STABLEKEY01";
         }))));
@@ -961,34 +1022,28 @@ public class SecretsFeatureTest {
         "a hit must be cached under the default cache: true");
   }
 
-  // `auth: null` - the documented way to disable auth outright, which
-  // prepareAuth honours before it ever reads the apikey.
-  //
-  // This needs an explicit guard because struct nearly removed it in
-  // silence: with a stored null read as "no value", the optspec default
-  // fires and the suppression becomes "use default auth" - transmitting a
-  // credential the caller explicitly asked not to send. makeOptions
-  // captures suppliedness BEFORE validate and restores the null after it.
+  // auth.active false - the documented way to disable auth outright, which
+  // prepareAuth honours before it ever reads the credential.
   @Test
-  public void active_authNullSuppressesTheCredentialChainOrNoChain() {
+  public void active_authSwitchedOffSuppressesTheCredentialChainOrNoChain() {
     Wire wire = new Wire();
     Map<String, Object> opts = secretsOpts(
-        List.of(memoryStore("envlike", "APIKEY", "CHAINKEY03")));
-    opts.put("apikey", "OPTKEY01");
-    opts.put("auth", null);
+        List.of(memoryStore("envlike", CREDENV, "CHAINKEY03")));
+    opts.putAll(cred("OPTKEY01"));
+    opts.put("auth", map("active", false));
     ProjectNameSDK client = liveClient(wire, opts);
 
     client.direct(map("path", "/thing"));
 
+    // Nothing on the wire, even though the chain would have resolved.
     Call call = wire.api().get(0);
     assertFalse(call.has,
-        "auth null must suppress the credential, got header \"" + call.auth + "\"");
+        "auth switched off must suppress the credential, got header \"" + call.auth + "\"");
 
-    // The suppression survives option validation rather than being
-    // replaced by the optspec's default auth map.
-    Map<String, Object> optsmap = RunnerSupport.atHome(client.optionsMap());
-    assertTrue(optsmap.containsKey("auth"), "options.auth must stay PRESENT");
-    assertNull(optsmap.get("auth"), "options.auth must stay a present NULL");
+    // The switch survives option validation.
+    assertEquals(Boolean.FALSE,
+        RunnerSupport.walk(client.options(), RunnerSupport.pathOf("auth.active")),
+        "auth.active must stay false");
   }
 
   @Test
@@ -1053,17 +1108,25 @@ public class SecretsFeatureTest {
 
     // Construction is where an unknown kind is REFUSED, so the Sekreto
     // being built at all IS the regression check. The memory store comes
-    // FIRST so sekreto's first-hit rule answers from it and the vault is
-    // never contacted - the kind has to be declarable, not reachable.
+    // FIRST and holds every record the set asks for, so sekreto's first-hit
+    // rule answers from it and the vault is never contacted - the kind has
+    // to be declarable, not reachable.
+    List<String> slots = RunnerSupport.slotIds(SCHEME);
+    List<String> ids = new ArrayList<>(List.of(CREDID));
+    ids.addAll(slots.subList(Math.min(1, slots.size()), slots.size()));
+    Map<String, Object> held = new LinkedHashMap<>();
+    for (int i = 0; i < ids.size(); i++) {
+      held.put(envOf(ids.get(i)), "VOCAB0" + (i + 1));
+    }
     Wire wire = new Wire();
     ProjectNameSDK client = liveClient(wire, secretsOpts(List.of(
-        map("kind", "memory", "values", map("APIKEY", "VOCAB01")),
+        map("kind", "memory", "values", held),
         map("kind", "hashicorp", "addr", "https://vault.test", "token", "x"))));
 
     Map<String, Object> res = client.direct(map("path", "/thing"));
     assertTrue(Boolean.TRUE.equals(res.get("ok")),
         "the chain naming a selected plugin kind must build: " + res.get("err"));
-    credentialIs(wire.api().get(0).auth, "VOCAB01");
+    credentialIs(wire.api().get(0).auth, "VOCAB01", 1 < ids.size() ? "VOCAB02" : "");
   }
 
   // ------------------------------------------------------------------
@@ -1117,7 +1180,7 @@ public class SecretsFeatureTest {
     Wire wire = new Wire();
     wire.apistatus = new ArrayList<>(List.of(401, 200));
     Map<String, Object> opts = exchangeOpts();
-    opts.put("secret", "PASS01");
+    opts.putAll(cred(null, "PASS01"));
     ProjectNameSDK client = liveClient(wire, opts);
 
     client.direct(map("path", "/thing"));
@@ -1127,25 +1190,49 @@ public class SecretsFeatureTest {
     credentialIs(wire.api().get(1).auth, "ACCESS02", "PASS01");
   }
 
-  // Whichever scheme the client chose, and whatever it says of Basic, the
-  // re-placed token is what prepareAuth places with it as the credential.
+  // Whichever scheme the client chose, the re-placed token is what
+  // prepareAuth places with it as the credential.
   @Test
   public void exchange_aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
-    List<Map<String, Object>> auths = List.of(map(), map("basic", true));
+    Object listed = Config.sharedConfig().get("schemes");
+    List<Map<String, Object>> schemes = new ArrayList<>();
+    if (listed instanceof List) {
+      for (Object one : (List<Object>) listed) {
+        if (one instanceof Map) {
+          schemes.add((Map<String, Object>) one);
+        }
+      }
+    }
+    List<Map<String, Object>> auths = new ArrayList<>();
+    auths.add(map());
+    for (Map<String, Object> s : schemes) {
+      if (s.get("name") instanceof String && !"".equals(s.get("name")) && !s.equals(SCHEME)
+          && List.of("apikey", "bearer", "basic").contains(s.get("kind"))
+          && placement(s).equals(placement(schemes.get(0)))) {
+        auths.add(map("scheme", s.get("name")));
+      }
+    }
     for (Map<String, Object> auth : auths) {
+      Map<String, Object> chosen = SCHEME;
+      for (Map<String, Object> s : schemes) {
+        if (null != auth.get("scheme") && auth.get("scheme").equals(s.get("name"))) {
+          chosen = s;
+        }
+      }
       Wire wire = new Wire();
       wire.apistatus = new ArrayList<>(List.of(401, 200));
       Map<String, Object> opts = exchangeOpts();
-      opts.put("secret", "PASS01");
+      opts.putAll(RunnerSupport.schemeCredential(chosen, null, "PASS01"));
       opts.put("auth", auth);
       liveClient(wire, opts).direct(map("path", "/thing"));
 
-      Map<String, Object> fetchdef = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(
-          keyed(map("secret", "PASS01", "auth", auth, "apikey", "ACCESS02"))))
+      Map<String, Object> fetchdef = keyedTest(with(
+          RunnerSupport.schemeCredential(chosen, "ACCESS02", "PASS01"), map("auth", auth)))
           .prepare(map("path", "/"));
 
       assertEquals(2, wire.api().size(), "expected the request to be retried");
-      assertEquals(credentialOf(fetchdef), wire.api().get(1).auth,
+      Call retried = wire.api().get(1);
+      assertEquals(credentialOf(fetchdef), retried.has ? retried.auth : null,
           "auth " + auth + ": the re-placed token differs from prepareAuth's");
     }
     System.out.println("secrets: re-placed " + auths.size() + " bought token(s) in the " + CREDIN
@@ -1231,7 +1318,10 @@ public class SecretsFeatureTest {
   @Test
   public void exchange_anExplicitRefreshWinsOverTheChain() {
     Wire wire = new Wire();
-    ProjectNameSDK client = liveClient(wire, exchangeOpts("refresh", "EXPLICIT01"));
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    Map<String, Object> opts = exchangeOpts("url", BASE + "/auth/token");
+    opts.put("refresh", "EXPLICIT01");
+    ProjectNameSDK client = liveClient(wire, opts);
 
     client.direct(map("path", "/thing"));
 
@@ -1258,11 +1348,11 @@ public class SecretsFeatureTest {
   }
 
   @Test
-  public void exchange_authNullSuppressesTheCredentialRefusalOrNot() {
+  public void exchange_authSwitchedOffSuppressesTheCredentialRefusalOrNot() {
     Wire wire = new Wire();
     wire.apistatus = new ArrayList<>(List.of(401));
     Map<String, Object> opts = exchangeOpts();
-    opts.put("auth", null);
+    opts.put("auth", map("active", false));
     ProjectNameSDK client = liveClient(wire, opts);
 
     client.direct(map("path", "/thing"));
@@ -1277,7 +1367,7 @@ public class SecretsFeatureTest {
     // request body even here. Stopping the retry does not unsend it, and
     // only the token endpoint can see this.
     assertEquals(0, wire.token().size(),
-        "auth null suppressed the credential but the refresh token was still"
+        "auth off suppressed the credential but the refresh token was still"
         + " POSTed to the exchange endpoint");
   }
 
@@ -1369,13 +1459,15 @@ public class SecretsFeatureTest {
   }
 
   private static ProjectNameSDK redirectClient(Origins o, Map<String, Object> exchange) {
-    Map<String, Object> x = map("active", true, "refresh", "REFRESH01");
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    Map<String, Object> x = map("active", true, "url", o.base + "/auth/token");
     if (exchange != null) {
       x.putAll(exchange);
     }
     Map<String, Object> opts = map(
         "base", o.base,
-        "allow", map("op", "direct,graphql,load,list"),
+        "refresh", "REFRESH01",
+        "allow", map("op", List.of("direct", "graphql", "load", "list")),
         "feature", map("secrets", map(
             "active", true,
             "name", "refresh_token",
@@ -1538,7 +1630,8 @@ public class SecretsFeatureTest {
     // The grant posts a form body with Basic client authentication, and
     // the request carries the token.
     Wire wire = new Wire();
-    liveClient(wire, grantOpts("scope", "payments:read accounts")).direct(map("path", "/thing"));
+    liveClient(wire, with(grantOpts(), map("client", map("scope", "payments:read accounts"))))
+        .direct(map("path", "/thing"));
     assertEquals(1, wire.token().size());
     granted.apply(wire, new String[] {GRANT + "&scope=payments%3Aread+accounts", pair});
     assertEquals(1, wire.api().size());
@@ -1555,12 +1648,31 @@ public class SecretsFeatureTest {
     granted.apply(wire, new String[] {GRANT, pair});
     credentialIs(wire.api().get(1).auth, "ACCESS01");
 
-    // An explicit clientid and clientsecret win over the chain.
+    // An explicit client id and secret win over the chain. The pair can meet
+    // a set whose scheme declares its own exchange: the purchase goes there.
+    Map<String, Object> explicit = map("client", map("id", "EXPLICITID01", "secret", "EXPLICITSECRET01"));
+    Map<String, Object> exchange = null;
+    for (Map<String, Object> scheme : Option.setSchemes(
+        RunnerSupport.setOf(RunnerSupport.atPath(with(explicit, map("base", BASE)))))) {
+      if (null == exchange && null != scheme.get("exchange")) {
+        exchange = Helpers.toMapAny(scheme.get("exchange"));
+      }
+    }
     wire = new Wire();
-    client = liveClient(wire,
-        grantOpts("clientid", "EXPLICITID01", "clientsecret", "EXPLICITSECRET01"));
-    client.direct(map("path", "/thing"));
-    granted.apply(wire, new String[] {GRANT, basic("EXPLICITID01:EXPLICITSECRET01")});
+    wire.tokenpath = tokenPath(exchange);
+    client = liveClient(wire, with(grantOpts(), explicit));
+    Map<String, Object> answer = client.direct(map("path", "/thing"));
+    assertTrue(null != answer && Boolean.TRUE.equals(answer.get("ok")),
+        "direct failed: " + (null == answer ? null : errMessage(answer)));
+    assertEquals(1, wire.token().size(), "expected one purchase");
+    Object url = null == exchange ? null : exchange.get("url");
+    if (url instanceof String && !"".equals(url)) {
+      assertEquals(url, wire.token().get(0).url);
+    }
+    Object scope = null == exchange ? null : exchange.get("scope");
+    String scoped = scope instanceof String && !"".equals(scope)
+        ? "&scope=" + URLEncoder.encode((String) scope, StandardCharsets.UTF_8) : "";
+    granted.apply(wire, new String[] {GRANT + scoped, basic("EXPLICITID01:EXPLICITSECRET01")});
     assertEquals("EXPLICITID01", requireFeature(client).sekreto().getfrom("options", "client.id"));
 
     // A 401 buys another token with the grant and retries the request.
@@ -1620,7 +1732,7 @@ public class SecretsFeatureTest {
         out);
     seen[3]++;
 
-    // The client credentials stay in the feature: optionsMap() and an error
+    // The client credentials stay in the feature: options() and an error
     // hold none of them. Bought, refused, and the second purchase fails:
     // the refusal is the answer. Then the first purchase fails.
     wire = new Wire();
@@ -1638,7 +1750,7 @@ public class SecretsFeatureTest {
     assertTrue(errMessage(broken).contains("token exchange failed: 500"), errMessage(broken));
 
     List<String> surfaces = List.of(
-        String.valueOf(client.optionsMap()),
+        String.valueOf(client.options()),
         String.valueOf(failed),
         String.valueOf(broken),
         errMessage(broken),
@@ -1668,7 +1780,7 @@ public class SecretsFeatureTest {
   static String getOnlyGrantProbe() {
     Map<String, Object> opts = grantOpts();
     opts.put("base", "http://127.0.0.1:9/api");
-    opts.put("allow", map("op", "direct"));
+    opts.put("allow", map("op", List.of("direct")));
     ProjectNameSDK client = withSecrets(opts, ProjectNameSDK::new);
     Object err = client.direct(map("path", "/thing")).get("err");
     if (err instanceof JAVAPACKAGE.core.SdkError) {
@@ -1679,9 +1791,9 @@ public class SecretsFeatureTest {
   }
 
   // ------------------------------------------------------------------
-  // Off by the config where it declares no auth, else by `auth: null`:
-  // either way the feature places no credential, buys no token and retries
-  // nothing.
+  // Off by the config where it declares no auth, else by the auth.active
+  // option: either way the feature places no credential, buys no token and
+  // retries nothing.
 
   @Test
   public void authOff_placesNoCredentialAndBuysNoToken() {
@@ -1693,14 +1805,23 @@ public class SecretsFeatureTest {
         || secrets.stream().anyMatch((s) -> call.values.contains(s) || call.url.contains(s));
     List<Call> sent = new ArrayList<>();
     int bought = 0;
+    int unnamed = 0;
 
+    // An unnamed exchange names its secret as with auth on, by the scheme's
+    // credential option, or not at all where the API declares no scheme.
     Object[][] scenarios = {
       {"a key the chain resolves", map(), secretsOpts(List.of(
-          memoryStore("envlike", "APIKEY", "OFFKEY01"))), List.of(200)},
-      {"an explicit apikey", map("apikey", "OFFKEY02"), secretsOpts(List.of()), List.of(200)},
+          memoryStore("envlike", CREDENV, "OFFKEY01"))), List.of(200)},
+      {"an explicit credential", RunnerSupport.credential("OFFKEY02"), secretsOpts(List.of()),
+          List.of(200)},
       {"a refusal", map(), secretsOpts(List.of(
           memoryStore("envlike", "REFRESH_TOKEN", "OFFREFRESH01")),
           "name", "refresh_token", "exchange", map("active", true)), List.of(401)},
+      {"an unnamed refresh exchange", map("refresh", "OFFREFRESH01"), secretsOpts(List.of(),
+          "exchange", map("active", true)), List.of(401)},
+      {"an unnamed client credentials exchange",
+          map("client", map("id", "OFFKEY01", "secret", "OFFKEY02")), secretsOpts(List.of(),
+          "exchange", map("active", true, "grant", "client_credentials")), List.of(401)},
     };
 
     for (Object[] scenario : scenarios) {
@@ -1710,7 +1831,7 @@ public class SecretsFeatureTest {
       Map<String, Object> opts = new LinkedHashMap<>((Map<String, Object>) scenario[1]);
       opts.putAll((Map<String, Object>) scenario[2]);
       if (declared) {
-        opts.put("auth", null);
+        opts.put("auth", map("active", false));
       }
       ProjectNameSDK client = liveClient(wire, opts);
 
@@ -1725,11 +1846,13 @@ public class SecretsFeatureTest {
 
       sent.addAll(wire.api());
       bought += wire.token().size();
+      unnamed += what.startsWith("an unnamed") ? 1 : 0;
     }
 
     System.out.println("secrets: auth off by " + (declared ? "option" : "config") + ": "
         + sent.size() + " request(s), " + sent.stream().filter(carries).count()
         + " credential(s), " + bought + " token(s)");
+    System.out.println("secrets: auth off with an unnamed exchange: " + unnamed + " client(s) built");
   }
 
   // With the feature active the auth step leaves no mark, since the
@@ -1750,7 +1873,7 @@ public class SecretsFeatureTest {
 
     Wire wire = new Wire();
     wire.apistatus = new ArrayList<>(List.of(401));
-    refused.accept(wire, secretsOpts(List.of(memoryStore("envlike", "APIKEY", "BAREKEY01"))));
+    refused.accept(wire, secretsOpts(List.of(memoryStore("envlike", CREDENV, "BAREKEY01"))));
     credentialIs(wire.api().get(0).auth, "BAREKEY01");
     seen[0]++;
 
@@ -1770,5 +1893,668 @@ public class SecretsFeatureTest {
 
     System.out.println("secrets: 401 bare with a resolved credential: " + seen[0]
         + ", after a purchase: " + seen[1] + ", with none: " + seen[2]);
+  }
+
+  // ------------------------------------------------------------------
+  // The caller's own header under the credential's name. One that a call
+  // passes is kept, and one of the client's headers option gives way to a
+  // credential the client holds. A query or cookie credential has no header
+  // to set.
+
+  // A header name in lower case, and with its first letter upper case.
+  static List<String> spellings(String name) {
+    String lower = name.toLowerCase(Locale.ROOT);
+    return List.of(lower, lower.substring(0, 1).toUpperCase(Locale.ROOT) + lower.substring(1));
+  }
+
+  // The values a request carries under a header name, however it is spelled.
+  static List<String> valuesOf(Call call, String name) {
+    return call.headers.entrySet().stream().filter((held) -> name.equalsIgnoreCase(held.getKey()))
+        .map((held) -> String.valueOf(held.getValue())).toList();
+  }
+
+  static final List<String> STATES = List.of("option", "empty", "key", "token");
+
+  static List<String> owned() {
+    return "header".equals(CREDIN) ? spellings(CREDNAME) : List.of();
+  }
+
+  // The options of a client: the key as its option with the feature off, or the
+  // feature on with a chain that resolves nothing, the key, or a refresh token
+  // that buys one.
+  static Map<String, Object> chained(String state) {
+    return switch (state) {
+      case "option" -> with(cred("HELDKEY01", "PASS01"), map("feature", map("secrets", map("active", false))));
+      case "key" -> secretsOpts(List.of(memoryStore("envlike", CREDENV, "HELDKEY01")));
+      case "token" -> exchangeOpts();
+      default -> secretsOpts(List.of());
+    };
+  }
+
+  static Wire refusing() {
+    Wire wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    return wire;
+  }
+
+  // A call giving the header as an argument that its operation declares.
+  static void callByArgument(ProjectNameSDK client, String name) {
+    Utility utility = client.getUtility();
+    Context ctx = utility.makeContext.apply(map(
+        "opname", "load",
+        "point", map("args", map("header", List.of(map("name", "own", "orig", name)))),
+        "reqmatch", map("own", "OWN01")), client.getRootCtx());
+    utility.fetcher.fetch(ctx, BASE + "/thing", map("method", "GET", "headers", map(name, "OWN01")));
+  }
+
+  @Test
+  public void own_aCallsHeaderGoesOutAsPassedAndItsRefusalBuysNothing() {
+    int own = 0;
+    int kept = 0;
+    for (String state : STATES) {
+      for (String name : owned()) {
+        Wire wire = refusing();
+        ProjectNameSDK client = liveClient(wire, chained(state));
+        client.direct(map("path", "/thing", "ctrl", map("headers", map(name, "OWN01"))));
+        client.direct(map("path", "/thing", "headers", map(name, "OWN01")));
+        callByArgument(client, name);
+
+        assertEquals(0, wire.token().size(), state + ": a token was bought");
+        assertEquals(3, wire.api().size(), state + ": a refusal was retried");
+        own += wire.api().size();
+        for (Call call : wire.api()) {
+          assertEquals(List.of("OWN01"), valuesOf(call, name), state + ": " + name + ": " + call.headers);
+          kept++;
+        }
+      }
+    }
+    System.out.println("secrets: the call's own header kept on " + kept + " of " + own + " request(s)");
+  }
+
+  @Test
+  public void own_theClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse() {
+    int sent = 0;
+    int replaced = 0;
+    for (boolean on : new boolean[] {true, false}) {
+      for (String state : STATES) {
+        for (String name : owned()) {
+          Wire wire = refusing();
+          liveClient(wire, with(map("headers", map(name, "OWN01")), on ? map() : map("auth", map("active", false)),
+              chained(state))).direct(map("path", "/thing"));
+
+          boolean held = on && !"empty".equals(state);
+          boolean bought = held && "token".equals(state);
+          String which = (on ? "" : "auth off, ") + state + ": " + name;
+          assertEquals(bought ? 2 : 0, wire.token().size(), which);
+          assertEquals(bought ? 2 : 1, wire.api().size(), which);
+          for (int i = 0; i < wire.api().size(); i++) {
+            Call call = wire.api().get(i);
+            assertEquals(1, valuesOf(call, name).size(), which + ": " + call.headers);
+            if (held) {
+              credentialIs(valuesOf(call, name).get(0), bought ? "ACCESS0" + (1 + i) : "HELDKEY01",
+                  "option".equals(state) ? "PASS01" : "");
+              replaced++;
+            }
+            else {
+              assertEquals("OWN01", valuesOf(call, name).get(0), which);
+              sent++;
+            }
+          }
+        }
+      }
+    }
+    System.out.println("secrets: the client's header sent on " + sent + " request(s), replaced on " + replaced);
+  }
+
+  // ------------------------------------------------------------------
+  // The sets of schemes this SDK chooses between.
+
+  static final List<Map<String, Object>> SETS = RunnerSupport.sets();
+
+  static final class Seen {
+    int records;
+    int several;
+    int basic;
+    int signing;
+    int first;
+    int refresh;
+    int credname;
+    int given;
+    int scope;
+    int again;
+    int beside;
+    int gave;
+    int alone;
+  }
+
+  static final Seen SEEN = new Seen();
+
+  @AfterAll
+  static void setsSeen() {
+    System.out.println("secrets: sets asked the chain for " + SEEN.records + " record(s) of "
+        + SEEN.several + " set(s) of several schemes, " + SEEN.basic + " Basic set(s) and "
+        + SEEN.signing + " signing set(s), and spent the caller's token first in " + SEEN.first
+        + " client set(s)");
+    System.out.println("secrets: refresh sets asked the chain for the refresh token by its own id in "
+        + SEEN.refresh + " set(s), and by the credential's name where that held none in "
+        + SEEN.credname);
+    System.out.println("secrets: " + SEEN.given + " value(s) given in code reached their own scheme, "
+        + SEEN.scope + " token request(s) carried their scheme's scope, and " + SEEN.again
+        + " set(s) resolved in part were asked again");
+    System.out.println("secrets: the caller's header went out beside " + SEEN.beside
+        + " set(s) resolved in part, gave way to " + SEEN.gave + " other set(s), and went out for "
+        + SEEN.alone + " that resolved none");
+  }
+
+  // The kinds of scheme that send a key as given, and those that buy a token.
+  static final List<String> RAWKINDS = List.of("apikey", "bearer");
+  static final List<String> BUYING = List.of("client", "refresh");
+
+  // Whether a set's schemes are several, and each sends a key as given.
+  static boolean severalRaw(List<Map<String, Object>> schemes) {
+    return 1 < schemes.size() && schemes.stream().allMatch((x) -> RAWKINDS.contains(x.get("kind")));
+  }
+
+  // Whether some of the records meet as environment names, which are then one variable.
+  static boolean meetAsEnv(List<String> ids) {
+    return ids.stream().map(SecretsFeatureTest::envOf).distinct().count() < ids.size();
+  }
+
+  // A field of a form-encoded body, decoded.
+  static String formValue(String body, String field) {
+    for (String pair : body.split("&", -1)) {
+      String[] kv = pair.split("=", 2);
+      if (field.equals(URLDecoder.decode(kv[0], StandardCharsets.UTF_8))) {
+        return URLDecoder.decode(1 < kv.length ? kv[1] : "", StandardCharsets.UTF_8);
+      }
+    }
+    return null;
+  }
+
+  // What a request carries under one scheme of a set, where that scheme places it.
+  static String carried(Call call, Map<String, Object> scheme) {
+    Map<String, Object> auth = Helpers.toMapAny(scheme.get("auth"));
+    Object in = null == auth ? null : auth.get("in");
+    Object named = null == auth ? null : auth.get("name");
+    String where = in instanceof String && !"".equals(in) ? (String) in : "header";
+    String name = named instanceof String && !"".equals(named) ? (String) named : "Authorization";
+    List<String> found = new ArrayList<>();
+    if ("query".equals(where)) {
+      int at = call.url.indexOf('?');
+      for (String pair : at < 0 ? new String[0] : call.url.substring(at + 1).split("&", -1)) {
+        String[] kv = pair.split("=", 2);
+        if (name.equals(URLDecoder.decode(kv[0], StandardCharsets.UTF_8))) {
+          found.add(URLDecoder.decode(1 < kv.length ? kv[1] : "", StandardCharsets.UTF_8));
+        }
+      }
+    }
+    else if ("cookie".equals(where)) {
+      Object cookie = call.headers.get("cookie");
+      for (String piece : String.valueOf(null == cookie ? "" : cookie).split(";")) {
+        String[] kv = piece.trim().split("=", 2);
+        if (name.equals(kv[0])) {
+          found.add(1 < kv.length ? kv[1] : "");
+        }
+      }
+    }
+    else if (call.headers.containsKey(name.toLowerCase(Locale.ROOT))) {
+      found.add(String.valueOf(call.headers.get(name.toLowerCase(Locale.ROOT))));
+    }
+    return String.join(", ", found);
+  }
+
+  static String formed(Map<String, Object> scheme, String value) {
+    Map<String, Object> auth = Helpers.toMapAny(scheme.get("auth"));
+    Object in = null == auth ? null : auth.get("in");
+    Object prefix = null == auth ? null : auth.get("prefix");
+    boolean header = !(in instanceof String) || "".equals(in) || "header".equals(in);
+    return !header || !(prefix instanceof String) || "".equals(prefix) ? value : prefix + " " + value;
+  }
+
+  // The key a store keyed like the environment holds an option's value under.
+  static String envOf(String id) {
+    return String.join("_", id.split("\\.", -1)).toUpperCase(Locale.ROOT);
+  }
+
+  // The feature's options, with a chain holding each value by its option's id.
+  static Map<String, Object> chain(Map<String, String> values, Object... extra) {
+    Map<String, Object> store = new LinkedHashMap<>();
+    for (Map.Entry<String, String> entry : values.entrySet()) {
+      store.put(envOf(entry.getKey()), entry.getValue());
+    }
+    return secretsOpts(List.of(map("kind", "memory", "name", "envlike", "values", store)), extra);
+  }
+
+  // Options holding each value at its option's path.
+  static Map<String, Object> holding(String[]... entries) {
+    Map<String, Object> opts = new LinkedHashMap<>();
+    for (String[] entry : entries) {
+      RunnerSupport.place(opts, Option.OPTION.get(entry[0]).path(), entry[1]);
+    }
+    return opts;
+  }
+
+  static Map<String, Object> findSet(
+      java.util.function.BiPredicate<Map<String, Object>, List<Map<String, Object>>> match) {
+    for (Map<String, Object> set : SETS) {
+      if (match.test(set, Option.setSchemes(set))) {
+        return set;
+      }
+    }
+    return null;
+  }
+
+  static String slotOf(Map<String, Object> scheme, String slot) {
+    Map<String, Object> slots = Helpers.toMapAny(scheme.get("slot"));
+    Object id = null == slots ? null : slots.get(slot);
+    return id instanceof String ? (String) id : "";
+  }
+
+  // A live client of a set, wired to the recording transport. The set is
+  // named, so the options are not pinned to a scheme as liveClient's are.
+  @SafeVarargs
+  static ProjectNameSDK setClient(Wire wire, Map<String, Object> set, Map<String, Object>... more) {
+    Map<String, Object> opts = map(
+        "base", BASE,
+        "allow", map("op", List.of("direct", "graphql", "load", "list")),
+        "system", map("fetch", wire),
+        "auth", map("scheme", set.get("name")));
+    for (Map<String, Object> m : more) {
+      opts.putAll(m);
+    }
+    Map<String, Object> placed = RunnerSupport.atPath(opts);
+    ProjectNameSDK client = new ProjectNameSDK(placed);
+    if (featureOf(client) != null) {
+      return client;
+    }
+    Map<String, Object> adopted = new LinkedHashMap<>(placed);
+    adopted.put("extend", List.of(new SecretsFeature()));
+    return RunnerSupport.extendedClient(adopted, ProjectNameSDK::new);
+  }
+
+  static void directOk(ProjectNameSDK client) {
+    Map<String, Object> res = client.direct(map("path", "/thing"));
+    assertTrue(null != res && Boolean.TRUE.equals(res.get("ok")),
+        "direct failed: " + (null == res ? null : errMessage(res)));
+  }
+
+  // The token endpoint a scheme's declared exchange names, as the wire matches it.
+  static String tokenPath(Map<String, Object> exchange) {
+    Object url = null == exchange ? null : exchange.get("url");
+    if (!(url instanceof String) || "".equals(url)) {
+      return "auth/token";
+    }
+    try {
+      String path = java.net.URI.create((String) url).getPath();
+      return null == path ? "auth/token" : path.replaceAll("^/+", "");
+    }
+    catch (IllegalArgumentException e) {
+      return "auth/token";
+    }
+  }
+
+  @Test
+  public void sets_eachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId() {
+    // Records that meet as environment names are one variable there.
+    Map<String, Object> set = findSet((s, schemes) ->
+        severalRaw(schemes) && !meetAsEnv(RunnerSupport.setIds(s)));
+    Assumptions.assumeTrue(null != set, "no set of this SDK sends several schemes that each place a key");
+    List<String> ids = RunnerSupport.setIds(set);
+    Map<String, String> values = new LinkedHashMap<>();
+    for (int i = 0; i < ids.size(); i++) {
+      values.put(ids.get(i), "CHAINED0" + i);
+    }
+    Wire wire = new Wire();
+    directOk(setClient(wire, set, chain(values)));
+    for (Map<String, Object> scheme : Option.setSchemes(set)) {
+      String id = RunnerSupport.slotIds(scheme).get(0);
+      assertEquals(formed(scheme, "CHAINED0" + ids.indexOf(id)), carried(wire.api().get(0), scheme),
+          String.valueOf(scheme.get("name")));
+    }
+    SEEN.records += ids.size();
+    SEEN.several++;
+  }
+
+  @Test
+  public void sets_featureSecretsNameIsRefusedWhereTheChosenSetAsksForSeveralRecords() {
+    Map<String, Object> set = findSet((s, schemes) -> 1 < schemes.size());
+    Assumptions.assumeTrue(null != set, "every set of this SDK holds one scheme");
+    RuntimeException err = null;
+    try {
+      RunnerSupport.extendedClient(RunnerSupport.atPath(with(
+          map("test", map("active", true), "auth", map("scheme", set.get("name"))),
+          secretsOpts(List.of(), "name", "zzname"))));
+    }
+    catch (RuntimeException e) {
+      err = e;
+    }
+    assertTrue(err instanceof SdkError && "secrets_name".equals(((SdkError) err).code)
+        && String.valueOf(err.getMessage()).contains("'" + set.get("name") + "'"),
+        "expected secrets_name naming " + set.get("name") + ", got " + err);
+  }
+
+  @Test
+  public void sets_aBasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds() {
+    Map<String, Object> set = findSet((s, schemes) ->
+        1 == schemes.size() && "basic".equals(schemes.get(0).get("kind")));
+    Assumptions.assumeTrue(null != set, "no set of this SDK sends HTTP Basic alone");
+    Map<String, Object> scheme = Option.setSchemes(set).get(0);
+    List<String> ids = RunnerSupport.slotIds(scheme);
+    Wire wire = new Wire();
+    directOk(setClient(wire, set, chain(Map.of(ids.get(0), "CHAINUSER01", ids.get(1), "CHAINPASS01"))));
+    assertEquals(formed(scheme, basic("CHAINUSER01:CHAINPASS01")), carried(wire.api().get(0), scheme));
+    SEEN.records += 2;
+    SEEN.basic++;
+  }
+
+  @Test
+  public void sets_theSignerAsksTheChainForItsKeyByEachRecordsId() {
+    Map<String, Object> set = findSet((s, schemes) ->
+        1 == schemes.size() && "hmac".equals(schemes.get(0).get("kind")));
+    Map<String, Object> features = Helpers.toMapAny(Config.sharedConfig().get("feature"));
+    Assumptions.assumeTrue(null != set && null != features && null != features.get("hmac"),
+        "no set of this SDK signs alone with the hmac feature generated");
+    Map<String, Object> scheme = Option.setSchemes(set).get(0);
+    String id = slotOf(scheme, "id");
+    String secret = slotOf(scheme, "secret");
+    Map<String, Object> format = Helpers.toMapAny(scheme.get("hmac"));
+    Object named = null == format ? null : format.get("header");
+    String header = (named instanceof String && !"".equals(named) ? (String) named : "authorization")
+        .toLowerCase(Locale.ROOT);
+    List<Call> signed = new ArrayList<>();
+    java.util.function.Function<Map<String, Object>, String> signedBy = (opts) -> {
+      Wire wire = new Wire();
+      Map<String, Object> feature = map("hmac", map("active", true));
+      Map<String, Object> asked = Helpers.toMapAny(opts.get("feature"));
+      if (null != asked) {
+        feature.putAll(asked);
+      }
+      if (null != features.get("test")) {
+        feature.put("test", map("active", false));
+      }
+      setClient(wire, set, opts, map(
+          "test", map("active", true),
+          "base", "http://sign.test",
+          "path", map("prefix", "", "suffix", ""),
+          "system", map("fetch", wire, "now", 1664932648L, "nonce", "n0"),
+          "feature", feature)).direct(map("path", "/thing"));
+      signed.addAll(wire.api());
+      if (wire.api().isEmpty()) {
+        return "";
+      }
+      Object value = wire.api().get(0).headers.get(header);
+      return value instanceof String ? (String) value : "";
+    };
+    String given = signedBy.apply(holding(new String[] {id, "SIGNID01"}, new String[] {secret, "SIGNSECRET01"}));
+    String chained = signedBy.apply(chain(Map.of(id, "SIGNID01", secret, "SIGNSECRET01")));
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
+    Map<String, Object> exchanging = holding(new String[] {id, "SIGNID01"}, new String[] {secret, "SIGNSECRET01"});
+    exchanging.put("refresh", "REFRESH01");
+    exchanging.put("feature", map("secrets", map("active", true, "exchange", map("active", true))));
+    String exchanged = signedBy.apply(exchanging);
+    assertFalse("".equals(given), "the signer signed nothing with its key given");
+    assertEquals(given, chained, "expected the chain's key to sign as the given key does");
+    assertEquals(given, exchanged, "with the exchange on, the signing set did not sign as without it");
+    List<String> beside = new ArrayList<>();
+    for (Call call : signed) {
+      call.headers.forEach((name, value) -> {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (!header.equals(lower) && ("authorization".equals(lower)
+            || List.of("SIGNID01", "SIGNSECRET01", "ACCESS").stream().anyMatch(String.valueOf(value)::contains))) {
+          beside.add(name);
+        }
+      });
+    }
+    assertEquals(3, signed.size(), "expected one request of each client");
+    assertEquals(List.of(), beside, "a header beside the signature carried a credential");
+    System.out.println("secrets: signed " + signed.size() + " request(s) in " + header + ", " + beside.size()
+        + " credential header(s) beside it");
+    SEEN.records += 2;
+    SEEN.signing++;
+  }
+
+  // The header a scheme sends its credential in; none where it signs, or
+  // places it elsewhere.
+  static String headerOf(Map<String, Object> scheme) {
+    if ("hmac".equals(scheme.get("kind")) || !"header".equals(placement(scheme))) {
+      return "";
+    }
+    Object name = RunnerSupport.walk(scheme, "auth.name");
+    return name instanceof String text && !text.isEmpty() ? text : "Authorization";
+  }
+
+  // As the auth step has it for the options' own credentials: the caller's
+  // header stands in for the scheme it names, and under the first set's name
+  // gives way to another set the chain resolves.
+  @Test
+  public void sets_theCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother() {
+    List<String> first = new ArrayList<>();
+    for (Map<String, Object> scheme : Option.setSchemes(SETS.isEmpty() ? null : SETS.get(0))) {
+      if (!headerOf(scheme).isEmpty()) {
+        first.add(headerOf(scheme));
+      }
+    }
+    List<Map<String, Object>> several = new ArrayList<>();
+    List<Map<String, Object>> others = new ArrayList<>();
+    for (Map<String, Object> set : SETS) {
+      List<Map<String, Object>> schemes = Option.setSchemes(set);
+      if (!schemes.stream().allMatch((x) -> RAWKINDS.contains(x.get("kind")))
+          || meetAsEnv(RunnerSupport.setIds(set))) {
+        continue;
+      }
+      if (1 < schemes.size()) {
+        several.add(set);
+      }
+      if (set != SETS.get(0) && !first.isEmpty() && schemes.stream().noneMatch(
+          (x) -> first.stream().anyMatch((name) -> name.equalsIgnoreCase(headerOf(x))))) {
+        others.add(set);
+      }
+    }
+    Assumptions.assumeFalse(several.isEmpty() && others.isEmpty(),
+        "no set of this SDK leaves a header for the caller to set");
+
+    for (Map<String, Object> set : several) {
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        List<Map<String, Object>> rest = new ArrayList<>(Option.setSchemes(set));
+        rest.remove(scheme);
+        List<String> ids = rest.stream().flatMap((x) -> RunnerSupport.slotIds(x).stream()).toList();
+        for (String own : headerOf(scheme).isEmpty() ? List.<String>of() : spellings(headerOf(scheme))) {
+          Call call = calledWith(set, own, ids);
+          assertEquals(List.of("CALLER01"), valuesOf(call, own), set.get("name") + ": " + call.headers);
+          for (Map<String, Object> other : rest) {
+            assertEquals(formed(other, "CHAINED01"), carried(call, other), set.get("name") + ": " + own);
+          }
+          SEEN.beside++;
+        }
+      }
+    }
+    for (Map<String, Object> set : others) {
+      for (String own : first.stream().flatMap((name) -> spellings(name).stream()).toList()) {
+        Call call = calledWith(set, own, RunnerSupport.setIds(set));
+        assertEquals(List.of(), valuesOf(call, own), set.get("name") + ": beside the set: " + call.headers);
+        SEEN.gave++;
+        call = calledWith(set, own, List.of());
+        assertEquals(List.of("CALLER01"), valuesOf(call, own), set.get("name") + ": " + call.headers);
+        SEEN.alone++;
+      }
+    }
+  }
+
+  // The one request of a client of a set, with the caller's header and a chain
+  // that holds these options.
+  static Call calledWith(Map<String, Object> set, String own, List<String> ids) {
+    Map<String, String> values = new LinkedHashMap<>();
+    for (String id : ids) {
+      values.put(id, "CHAINED01");
+    }
+    Wire wire = new Wire();
+    directOk(setClient(wire, set, map("headers", map(own, "CALLER01")), chain(values)));
+    assertEquals(1, wire.api().size(), String.valueOf(set.get("name")));
+    return wire.api().get(0);
+  }
+
+  @Test
+  public void sets_aClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange() {
+    Map<String, Object> set = findSet((s, schemes) -> 1 == schemes.size()
+        && "client".equals(schemes.get(0).get("kind")) && null != schemes.get(0).get("exchange"));
+    Assumptions.assumeTrue(null != set,
+        "no set of this SDK sends a client credentials scheme with a declared exchange");
+    Map<String, Object> scheme = Option.setSchemes(set).get(0);
+    Map<String, Object> exchange = Helpers.toMapAny(scheme.get("exchange"));
+    Wire wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401, 200));
+    wire.tokenpath = tokenPath(exchange);
+    directOk(setClient(wire, set,
+        holding(new String[] {slotOf(scheme, "token"), "CALLER01"},
+            new String[] {slotOf(scheme, "id"), "CLIENT01"},
+            new String[] {slotOf(scheme, "secret"), "SECRET01"}),
+        map("base", "http://grant.test/api",
+            "feature", map("secrets", map("active", true, "providers", List.of(),
+                "exchange", map("active", true))))));
+    List<Call> api = wire.api();
+    assertEquals(2, api.size(), "expected the refused request and its retry");
+    assertEquals(formed(scheme, "CALLER01"), carried(api.get(0), scheme), "first");
+    assertEquals(formed(scheme, "ACCESS01"), carried(api.get(1), scheme), "retry");
+    List<Call> bought = wire.token();
+    assertEquals(1, bought.size(), "expected one purchase, on the refusal");
+    Object url = exchange.get("url");
+    if (url instanceof String && !"".equals(url)) {
+      assertEquals(url, bought.get(0).url);
+    }
+    assertTrue(bought.get(0).body.startsWith("grant_type=client_credentials"), bought.get(0).body);
+    assertEquals("Basic " + basic("CLIENT01:SECRET01"), bought.get(0).authz);
+    SEEN.first++;
+  }
+
+  @Test
+  public void sets_aRefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId() {
+    Map<String, Object> set = findSet((s, schemes) -> 1 == schemes.size()
+        && "refresh".equals(schemes.get(0).get("kind")) && null != schemes.get(0).get("exchange")
+        && !"".equals(slotOf(schemes.get(0), "refresh")));
+    Assumptions.assumeTrue(null != set, "no set of this SDK sends a refresh scheme with a declared exchange");
+    Map<String, Object> scheme = Option.setSchemes(set).get(0);
+    Map<String, Object> exchange = Helpers.toMapAny(scheme.get("exchange"));
+    Object request = exchange.get("request");
+    String field = request instanceof String && !"".equals(request) ? (String) request : "refresh_token";
+    java.util.function.Function<Map<String, String>, Object> sent = (values) -> {
+      Wire wire = new Wire();
+      wire.apistatus = new ArrayList<>(List.of(401, 200));
+      wire.tokenpath = tokenPath(exchange);
+      directOk(setClient(wire, set, holding(new String[] {slotOf(scheme, "token"), "CALLER01"}),
+          map("base", "http://grant.test/api"),
+          chain(values, "exchange", map("active", true))));
+      List<Call> api = wire.api();
+      assertEquals(2, api.size(), "expected the refused request and its retry");
+      assertEquals(formed(scheme, "CALLER01"), carried(api.get(0), scheme), "first");
+      assertEquals(formed(scheme, "ACCESS01"), carried(api.get(1), scheme), "retry");
+      List<Call> bought = wire.token();
+      assertEquals(1, bought.size(), "expected one purchase, on the refusal");
+      Map<String, Object> body = Helpers.toMapAny(JAVAPACKAGE.utility.Json.parse(bought.get(0).body));
+      return null == body ? null : body.get(field);
+    };
+    String token = slotOf(scheme, "token");
+    String refresh = slotOf(scheme, "refresh");
+    assertEquals("CHAINREFRESH01", sent.apply(Map.of(refresh, "CHAINREFRESH01", token, "WRONGREFRESH01")),
+        "expected the refresh record's token");
+    SEEN.refresh++;
+
+    // Where the chain holds it under the credential's name alone, as 5.1.0
+    // asked for it, the exchange still finds it.
+    assertEquals("OLDREFRESH01", sent.apply(Map.of(token, "OLDREFRESH01")),
+        "expected the token under the credential's name");
+    SEEN.credname++;
+  }
+
+  @Test
+  public void sets_eachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames() {
+    Map<String, Object> set = findSet((s, schemes) ->
+        severalRaw(schemes) && meetAsEnv(RunnerSupport.setIds(s)));
+    Assumptions.assumeTrue(null != set,
+        "no set of this SDK sends two keys whose records meet as environment names");
+    List<String> ids = RunnerSupport.setIds(set);
+    String[][] given = new String[ids.size()][];
+    for (int i = 0; i < ids.size(); i++) {
+      given[i] = new String[] {ids.get(i), "GIVEN0" + i};
+    }
+    // The feature places what it resolved at the transport, so the request shows it.
+    Wire wire = new Wire();
+    directOk(setClient(wire, set, holding(given),
+        map("feature", map("secrets", map("active", true, "providers", List.of())))));
+    for (Map<String, Object> scheme : Option.setSchemes(set)) {
+      String id = RunnerSupport.slotIds(scheme).get(0);
+      assertEquals(formed(scheme, "GIVEN0" + ids.indexOf(id)), carried(wire.api().get(0), scheme),
+          String.valueOf(scheme.get("name")));
+    }
+    SEEN.given += ids.size();
+  }
+
+  @Test
+  public void sets_eachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares() {
+    List<Map<String, Object>> scoped = SETS.stream().filter((s) -> {
+      List<Map<String, Object>> schemes = Option.setSchemes(s);
+      Map<String, Object> exchange = 1 == schemes.size() && "client".equals(schemes.get(0).get("kind"))
+          ? Helpers.toMapAny(schemes.get(0).get("exchange")) : null;
+      return null != exchange && exchange.get("scope") instanceof String scope && !scope.isEmpty();
+    }).toList();
+    Assumptions.assumeFalse(scoped.isEmpty(),
+        "no set of this SDK sends a client scheme whose exchange declares a scope");
+    for (Map<String, Object> set : scoped) {
+      Map<String, Object> scheme = Option.setSchemes(set).get(0);
+      Map<String, Object> exchange = Helpers.toMapAny(scheme.get("exchange"));
+      Wire wire = new Wire();
+      wire.tokenpath = tokenPath(exchange);
+      directOk(setClient(wire, set,
+          holding(new String[] {slotOf(scheme, "id"), "CLIENT01"},
+              new String[] {slotOf(scheme, "secret"), "SECRET01"}),
+          map("base", "http://grant.test/api",
+              "feature", map("secrets", map("active", true, "providers", List.of(),
+                  "exchange", map("active", true))))));
+      List<Call> bought = wire.token();
+      assertEquals(1, bought.size(), set.get("name") + ": expected one purchase");
+      assertEquals(exchange.get("scope"), formValue(bought.get(0).body, "scope"),
+          set.get("name") + ": " + bought.get(0).body);
+      SEEN.scope++;
+    }
+  }
+
+  @Test
+  public void sets_aSetTheChainResolvesInPartIsAskedAgainOnTheNextRequest() {
+    List<Map<String, Object>> parted = SETS.stream().filter((s) -> {
+      List<Map<String, Object>> schemes = Option.setSchemes(s);
+      return 2 == schemes.size()
+          && schemes.stream().anyMatch((x) -> BUYING.contains(x.get("kind")) && null != x.get("exchange"))
+          && schemes.stream().anyMatch((x) -> RAWKINDS.contains(x.get("kind")));
+    }).toList();
+    Assumptions.assumeFalse(parted.isEmpty(), "no set of this SDK sends a key beside a scheme that buys its token");
+    for (Map<String, Object> set : parted) {
+      List<Map<String, Object>> schemes = Option.setSchemes(set);
+      Map<String, Object> buyer = schemes.stream().filter((x) -> BUYING.contains(x.get("kind"))).findFirst().get();
+      Map<String, Object> key = schemes.stream().filter((x) -> RAWKINDS.contains(x.get("kind"))).findFirst().get();
+      Map<String, Object> given = "client".equals(buyer.get("kind"))
+          ? holding(new String[] {slotOf(buyer, "id"), "CLIENT01"},
+              new String[] {slotOf(buyer, "secret"), "SECRET01"})
+          : holding(new String[] {slotOf(buyer, "refresh"), "REFRESH01"});
+      // The process environment cannot change here, so the chain's value
+      // changes in a provider of the test's own, asked by the record's id.
+      Map<String, String> late = new java.util.concurrent.ConcurrentHashMap<>();
+      Wire wire = new Wire();
+      wire.tokenpath = tokenPath(Helpers.toMapAny(buyer.get("exchange")));
+      ProjectNameSDK client = setClient(wire, set, given, map("base", "http://grant.test/api"),
+          secretsOpts(List.of(new TestProvider(late::get)), "exchange", map("active", true)));
+
+      Map<String, Object> first = client.direct(map("path", "/one"));
+      late.put(RunnerSupport.slotIds(key).get(0), "LATEKEY01");
+      Map<String, Object> second = client.direct(map("path", "/two"));
+
+      assertTrue(Boolean.TRUE.equals(first.get("ok")), set.get("name") + ": " + errMessage(first));
+      assertTrue(Boolean.TRUE.equals(second.get("ok")), set.get("name") + ": " + errMessage(second));
+      List<Call> api = wire.api();
+      assertEquals(2, api.size(), set.get("name") + ": expected two requests");
+      assertEquals("", carried(api.get(0), key), String.valueOf(set.get("name")));
+      assertEquals(formed(key, "LATEKEY01"), carried(api.get(1), key), set.get("name") + ": the second request");
+      assertEquals(formed(buyer, "ACCESS01"), carried(api.get(1), buyer), String.valueOf(set.get("name")));
+      SEEN.again++;
+    }
   }
 }
