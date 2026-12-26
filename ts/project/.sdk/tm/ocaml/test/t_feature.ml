@@ -574,6 +574,29 @@ let () =
         check_int "tenant calls" (List.length !calls) 2;
         ignore (op h ~op:"load" ~path:"/w/1" ~headers:[("x-tenant", Str "tenant-b")] ());
         check_int "same headers calls" (List.length !calls) 2);
+    (* Each writer, under names of its own as well, and a header of the caller's. *)
+    List.iter (fun (writer, names, own) ->
+        if has_feature writer then
+          test ("cache.header_written_anew " ^ writer ^ " beside " ^ own) (fun () ->
+              let (srv, calls) = recording_server () in
+              let h = make_client ~server:srv
+                  [("cache", jo [("ttl", Num 10000.)]); (writer, jo [("headers", jo names)])] in
+              List.iter (fun (mine, want) ->
+                  let headers = if mine = "" then [] else [(own, Str mine)] in
+                  ignore (op h ~op:"load" ~path:"/w/1" ~headers ());
+                  check_int "calls" (List.length !calls) want)
+                [("", 1); ("", 1); ("a", 2); ("b", 3); ("b", 3)]))
+      [("clienttrack", [], "X-Client-Id");
+       ("clienttrack", [("request", Str "X-Call")], "X-Request-Id");
+       ("telemetry", [], "X-Mine");
+       ("telemetry", [("trace", Str "X-A"); ("span", Str "X-B"); ("parent", Str "X-C")], "traceparent")];
+    if has_feature "idempotency" then
+      test "cache.idempotent_writes_stay_apart" (fun () ->
+          let (srv, calls) = recording_server () in
+          let h = make_client ~server:srv
+              [("cache", jo [("methods", ja [Str "GET"; Str "POST"])]); ("idempotency", empty_map ())] in
+          ignore (op h ~op:"create" ~path:"/w" ()); ignore (op h ~op:"create" ~path:"/w" ());
+          check_int "calls" (List.length !calls) 2);
     test "cache.write_drops_collection" (fun () ->
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("cache", jo [("ttl", Num 10000.)])] in

@@ -80,7 +80,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
       }
     }
 
-    val key = method + " " + url + " " + digest(fetchdef.get("headers"))
+    val key = method + " " + url + " " + digest(ctx, fetchdef.get("headers"))
     val now = FeatureOptions.foptNow(this.options).getAsLong()
 
     val hitEntry = lock.synchronized {
@@ -142,14 +142,16 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     this.bypass += 1
   }
 
-  private def digest(headers: Object): String = {
+  // A header that a feature writes anew for each call is no part of the request.
+  private def digest(ctx: Context, headers: Object): String = {
+    val percall: JList[_] = ctx.out.get("percall") match { case names: JList[_] => names; case _ => new ArrayList[Object]() }
     val pairs = new ArrayList[(String, String)]()
     headers match {
       case hm: JMap[_, _] =>
         val it = hm.entrySet().iterator()
         while (it.hasNext) {
           val h = it.next()
-          if (h.getValue != null) {
+          if (h.getValue != null && !percall.contains(String.valueOf(h.getKey))) {
             pairs.add((String.valueOf(h.getKey).toLowerCase(java.util.Locale.ROOT), String.valueOf(h.getValue)))
           }
         }

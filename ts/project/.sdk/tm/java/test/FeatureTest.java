@@ -856,6 +856,42 @@ public class FeatureTest {
   }
 
   @Test
+  public void cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+    assumeFeatures("cache", "clienttrack", "telemetry");
+    // Each writer, under names of its own as well, and a header of the caller's.
+    FhFeature[] writers = {
+      fhF(new ClienttrackFeature(), fhMap()),
+      fhF(new ClienttrackFeature(), fhMap("headers", fhMap("request", "X-Call"))),
+      fhF(new TelemetryFeature(), fhMap()),
+      fhF(new TelemetryFeature(),
+          fhMap("headers", fhMap("trace", "X-A", "span", "X-B", "parent", "X-C"))),
+    };
+    String[] own = {"X-Client-Id", "X-Request-Id", "X-Mine", "traceparent"};
+    for (int i = 0; i < own.length; i++) {
+      FhRecorder rec = new FhRecorder();
+      FhHarness h = fhMake(rec::fetch, fhF(new CacheFeature(), fhMap("ttl", 10000)), writers[i]);
+      List<Integer> sent = new ArrayList<>();
+      for (String mine : new String[] {null, null, "a", "b", "b"}) {
+        h.op(fhOp("load").path("/w/1").headers(mine == null ? fhMap() : fhMap(own[i], mine)));
+        sent.add(rec.calls.size());
+      }
+      assertEquals(Arrays.asList(1, 1, 2, 3, 3), sent, "case " + i + ", beside " + own[i]);
+    }
+  }
+
+  @Test
+  public void cache_idempotencyKeysKeepTwoEqualWritesApart() {
+    assumeFeatures("cache", "idempotency");
+    FhRecorder rec = new FhRecorder();
+    FhHarness h = fhMake(rec::fetch,
+        fhF(new CacheFeature(), fhMap("methods", Arrays.asList("GET", "POST"))),
+        fhF(new IdempotencyFeature(), null));
+    h.op(fhOp("create").path("/w"));
+    h.op(fhOp("create").path("/w"));
+    assertEquals(2, rec.calls.size(), "the second write was served from the cache");
+  }
+
+  @Test
   public void cache_aWriteDropsItsCollection() {
     assumeFeatures("cache");
     FhRecorder rec = new FhRecorder();

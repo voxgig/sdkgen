@@ -815,6 +815,41 @@ class FeatureTest {
   }
 
   @Test
+  fun cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+    assumeFeatures("cache", "clienttrack", "telemetry")
+    // Each writer, under names of its own as well, and a header of the caller's.
+    val cases = listOf(
+      fhF(ClienttrackFeature(), fhMap()) to "X-Client-Id",
+      fhF(ClienttrackFeature(), fhMap("headers", fhMap("request", "X-Call"))) to "X-Request-Id",
+      fhF(TelemetryFeature(), fhMap()) to "X-Mine",
+      fhF(TelemetryFeature(),
+        fhMap("headers", fhMap("trace", "X-A", "span", "X-B", "parent", "X-C"))) to "traceparent",
+    )
+    for ((i, case) in cases.withIndex()) {
+      val (writer, own) = case
+      val rec = FhRecorder()
+      val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000)), writer)
+      val sent = listOf(null, null, "a", "b", "b").map { mine ->
+        h.op(fhOp("load").path("/w/1").headers(if (mine == null) fhMap() else fhMap(own, mine)))
+        rec.calls.size
+      }
+      assertEquals(listOf(1, 1, 2, 3, 3), sent, "case $i, beside $own")
+    }
+  }
+
+  @Test
+  fun cache_idempotencyKeysKeepTwoEqualWritesApart() {
+    assumeFeatures("cache", "idempotency")
+    val rec = FhRecorder()
+    val h = fhMake(rec::fetch,
+      fhF(CacheFeature(), fhMap("methods", listOf("GET", "POST"))),
+      fhF(IdempotencyFeature(), null))
+    h.op(fhOp("create").path("/w"))
+    h.op(fhOp("create").path("/w"))
+    assertEquals(2, rec.calls.size, "the second write was served from the cache")
+  }
+
+  @Test
   fun cache_aWriteDropsItsCollection() {
     assumeFeatures("cache")
     val rec = FhRecorder()

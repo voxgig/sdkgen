@@ -11,6 +11,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 
+import JAVAPACKAGE.core.Context;
+
 // Shared option readers for the feature implementations. Feature options
 // arrive as Map<String,Object> (from SDK options or test harnesses), so
 // numeric values may be Integer, Long or Double and callbacks arrive as
@@ -207,6 +209,13 @@ final class FeatureOptions {
       return;
     }
     headers.put(name, value);
+  }
+
+  // fpercall names headers a feature wrote anew for this call: the cache
+  // leaves them out of its key.
+  static void fpercall(Context ctx, String... names) {
+    ((List<String>) ctx.out.computeIfAbsent("percall", k -> new ArrayList<String>()))
+        .addAll(List.of(names));
   }
 
   // fresStatus extracts the numeric status from a transport-shaped response

@@ -971,6 +971,43 @@ final class FeatureCacheTest: XCTestCase {
     XCTAssertEqual(rec.calls.count, 2, "the same headers did not share an entry")
   }
 
+  func testAHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+    if Fh.skipWithout("cache", "clienttrack", "telemetry") { return }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    let cases: [(BaseFeature, VMap, String)] = [
+      (ClienttrackFeature(), vm(), "X-Client-Id"),
+      (ClienttrackFeature(), vm(("request", .string("X-Call"))), "X-Request-Id"),
+      (TelemetryFeature(), vm(), "X-Mine"),
+      (TelemetryFeature(),
+       vm(("trace", .string("X-A")), ("span", .string("X-B")), ("parent", .string("X-C"))),
+       "traceparent"),
+    ]
+    for (writer, names, own) in cases {
+      let rec = FhRecorder()
+      let h = Fh.make(rec.fetch, (CacheFeature(), vm(("ttl", .int(10000)))),
+                      (writer, vm(("headers", .map(names)))))
+      var sent: [Int] = []
+      for mine in ["", "", "a", "b", "b"] {
+        let headers = VMap()
+        if "" != mine { headers.entries[own] = .string(mine) }
+        _ = h.op(FhOpSpec(op: "load", path: "/w/1", headers: headers))
+        sent.append(rec.calls.count)
+      }
+      XCTAssertEqual(sent, [1, 1, 2, 3, 3], "beside " + own)
+    }
+  }
+
+  func testIdempotencyKeysKeepTwoEqualWritesApart() {
+    if Fh.skipWithout("cache", "idempotency") { return }
+    let rec = FhRecorder()
+    let h = Fh.make(rec.fetch,
+                    (CacheFeature(), vm(("methods", .list(VList([.string("GET"), .string("POST")]))))),
+                    (IdempotencyFeature(), nil))
+    _ = h.op(FhOpSpec(op: "create", path: "/w"))
+    _ = h.op(FhOpSpec(op: "create", path: "/w"))
+    XCTAssertEqual(rec.calls.count, 2, "the second write was served from the cache")
+  }
+
   func testAWriteDropsItsCollection() {
     if Fh.skipWithout("cache") { return }
     let rec = FhRecorder()

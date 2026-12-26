@@ -6829,6 +6829,23 @@ transport hands over values that its text does not give, as the mock of the
 A C or Zig SDK never frees the values of a call. There, each answer from the
 cache now adds its parsed body to the memory the program holds.
 
+### Expect the cache to answer beside `clienttrack` and `telemetry`
+
+Each of these two features writes headers whose values are new for each call,
+and the key of the `cache` feature covered them. So a client with `cache` on
+beside either of them never got an answer from its cache. The key now leaves
+those headers out, and two equal calls send one request, as they do without the
+two features.
+
+An answer from the cache sends no request, so the request id or the trace of
+that call is in no log of the server. A program that needs each call to reach
+the server leaves `cache` off.
+
+A feature of your own that writes such a header adds the header's name to the
+list in `ctx.out.percall`, as
+[the hooks reference](../reference/hooks.md#operation-pipeline-in-order)
+describes.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

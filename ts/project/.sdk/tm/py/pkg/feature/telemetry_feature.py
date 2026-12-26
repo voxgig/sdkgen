@@ -75,10 +75,13 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
             spec.headers = {}
 
         headers = self.options.get("headers") or {}
-        spec.headers[headers.get("trace") or "X-Trace-Id"] = span["traceId"]
-        spec.headers[headers.get("span") or "X-Span-Id"] = span["spanId"]
-        spec.headers[headers.get("parent") or "traceparent"] = \
-            "00-" + span["traceId"] + "-" + span["spanId"] + "-01"
+        names = [headers.get("trace") or "X-Trace-Id",
+                 headers.get("span") or "X-Span-Id",
+                 headers.get("parent") or "traceparent"]
+        spec.headers[names[0]] = span["traceId"]
+        spec.headers[names[1]] = span["spanId"]
+        spec.headers[names[2]] = "00-" + span["traceId"] + "-" + span["spanId"] + "-01"
+        ctx.out.setdefault("percall", []).extend(names)
 
     def PreDone(self, ctx):
         if not self.active:

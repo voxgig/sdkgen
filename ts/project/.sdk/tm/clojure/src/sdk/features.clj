@@ -78,6 +78,11 @@
   (let [max (opt fa "max" 1000)]
     (while (and (pos? (.size records)) (> (.size records) max)) (.remove records 0))))
 
+;; Names headers a feature wrote anew for this call: the cache leaves them out
+;; of its key.
+(defn- percall! [ctx & names]
+  (core/out-set! ctx "percall" (into (or (core/out-get ctx "percall") []) names)))
+
 ;; A feature atom seeded with the common metadata.
 (defn- new-feature [name active version]
   (atom {:name name :active active :version (or version "0.0.1") :_options nil
@@ -931,9 +936,13 @@
         (and (number? v) (== v (Math/floor (double v)))) (str (long v))
         :else (str v)))
 
-(defn- cache-digest [^javax.crypto.spec.SecretKeySpec secret headers]
-  (let [pairs (if (instance? java.util.Map headers)
-                (sort (keep (fn [[k v]] (when-let [t (cache-header-text v)] [(core/lower (str k)) t]))
+;; A header that a feature writes anew for each call is no part of the request.
+(defn- cache-digest [^javax.crypto.spec.SecretKeySpec secret ctx headers]
+  (let [percall (set (core/out-get ctx "percall"))
+        pairs (if (instance? java.util.Map headers)
+                (sort (keep (fn [[k v]]
+                              (when-not (contains? percall k)
+                                (when-let [t (cache-header-text v)] [(core/lower (str k)) t])))
                             (seq ^java.util.Map headers)))
                 [])
         mac (doto (javax.crypto.Mac/getInstance "HmacSHA256") (.init secret))]
@@ -1063,7 +1072,7 @@
                     (cond
                       (some #(= % method) (vec methods))
                       (let [key (str method " " url " "
-                                     (cache-digest (:secret @fa) (when (vs/ismap fetchdef) (vs/getprop fetchdef "headers"))))
+                                     (cache-digest (:secret @fa) ctx (when (vs/ismap fetchdef) (vs/getprop fetchdef "headers"))))
                             now (now-ms fa)
                             hit (locking fa
                                   (when-let [entry (.get ^java.util.Map (:store @fa) key)]
@@ -1836,11 +1845,15 @@
                (let [span (get (:spans @fa) ctx) spec (core/oget ctx :spec)]
                  (when (and span spec)
                    (when (nil? (core/oget spec :headers)) (core/oset! spec :headers (vs/jm)))
-                   (let [h (or (opt fa "headers") (vs/jm)) headers (core/oget spec :headers)]
-                     (.put ^java.util.Map headers (or (mget h "trace") "X-Trace-Id") (mget span "traceId"))
-                     (.put ^java.util.Map headers (or (mget h "span") "X-Span-Id") (mget span "spanId"))
-                     (.put ^java.util.Map headers (or (mget h "parent") "traceparent")
-                           (str "00-" (mget span "traceId") "-" (mget span "spanId") "-01")))))))
+                   (let [h (or (opt fa "headers") (vs/jm)) headers (core/oget spec :headers)
+                         trace (or (mget h "trace") "X-Trace-Id")
+                         own (or (mget h "span") "X-Span-Id")
+                         parent (or (mget h "parent") "traceparent")]
+                     (.put ^java.util.Map headers trace (mget span "traceId"))
+                     (.put ^java.util.Map headers own (mget span "spanId"))
+                     (.put ^java.util.Map headers parent
+                           (str "00-" (mget span "traceId") "-" (mget span "spanId") "-01"))
+                     (percall! ctx trace own parent))))))
            "PreDone"
            (fn [ctx]
              (when (active? fa)
@@ -2141,7 +2154,9 @@
                              [session request-id]))]
                      (setk headers (or (mget h "agent") "User-Agent") (client-name))
                      (setk headers (or (mget h "client") "X-Client-Id") session)
-                     (.put ^java.util.Map headers (or (mget h "request") "X-Request-Id") request-id)))))))
+                     (let [request (or (mget h "request") "X-Request-Id")]
+                       (.put ^java.util.Map headers request request-id)
+                       (percall! ctx request))))))))
     fa))
 
 ;; ---------------------------------------------------------------------------

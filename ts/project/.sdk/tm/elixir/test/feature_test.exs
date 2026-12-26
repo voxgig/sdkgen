@@ -909,6 +909,43 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # Each writer, under names of its own as well, and a header of the caller's.
+  for {writer, names, own} <- [
+        {"clienttrack", %{}, "X-Client-Id"},
+        {"clienttrack", %{"request" => "X-Call"}, "X-Request-Id"},
+        {"telemetry", %{}, "X-Mine"},
+        {"telemetry", %{"trace" => "X-A", "span" => "X-B", "parent" => "X-C"}, "traceparent"}
+      ] do
+    test "cache leaves out a header #{writer} writes anew for each call, not #{own}" do
+      writer = unquote(writer)
+      own = unquote(own)
+
+      if has?("cache") and has?(writer) do
+        {server, calls} = FH.recording_server()
+        specs = [fspec("cache", %{"ttl" => 10000}), fspec(writer, %{"headers" => unquote(Macro.escape(names))})]
+        h = harness(specs, %{server: server})
+
+        sent =
+          for mine <- [nil, nil, "a", "b", "b"] do
+            FH.op(h, %{path: "/w/1", headers: S.jm(if(mine == nil, do: [], else: [own, mine]))})
+            S.size(calls)
+          end
+
+        assert sent == [1, 1, 2, 3, 3]
+      end
+    end
+  end
+
+  test "cache keeps two equal writes apart by their idempotency keys" do
+    if has?("cache") and has?("idempotency") do
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("cache", %{"methods" => ["GET", "POST"]}), fspec("idempotency")], %{server: server})
+      FH.op(h, %{op: "create", path: "/w"})
+      FH.op(h, %{op: "create", path: "/w"})
+      assert S.size(calls) == 2
+    end
+  end
+
   test "cache drops a write's collection" do
     if has?("cache") do
       {server, calls} = FH.recording_server()

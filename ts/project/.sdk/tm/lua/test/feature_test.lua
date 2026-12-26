@@ -1154,6 +1154,44 @@ describe("feature", function()
       assert.are.equal(2, #rec.calls)
     end)
 
+    -- A feature, the names it gives its headers, and a header of the caller's.
+    for _, case in ipairs({
+      { "clienttrack", {}, "X-Client-Id" },
+      { "clienttrack", { request = "X-Call" }, "X-Request-Id" },
+      { "telemetry", {}, "X-Mine" },
+      { "telemetry", { trace = "X-A", span = "X-B", parent = "X-C" }, "traceparent" },
+    }) do
+      local name, headers, own = case[1], case[2], case[3]
+      if has_feature(name) then
+        it("keeps a header " .. name .. " writes anew for each call out of the key, not " .. own, function()
+          local rec = recording_server()
+          local h = make_client({ features = {
+            { name = "cache", options = { ttl = 10000 } },
+            { name = name, options = { headers = headers } },
+          }, server = rec.server })
+          local sent = {}
+          for _, mine in ipairs({ {}, {}, { [own] = "a" }, { [own] = "b" }, { [own] = "b" } }) do
+            h.op({ op = "load", path = "/w/1", headers = mine })
+            sent[#sent + 1] = #rec.calls
+          end
+          assert.are.same({ 1, 1, 2, 3, 3 }, sent)
+        end)
+      end
+    end
+
+    if has_feature("idempotency") then
+      it("keeps two equal writes apart by their idempotency keys", function()
+        local rec = recording_server()
+        local h = make_client({ features = {
+          { name = "cache", options = { methods = { "GET", "POST" } } },
+          { name = "idempotency" },
+        }, server = rec.server })
+        h.op({ op = "create", path = "/w" })
+        h.op({ op = "create", path = "/w" })
+        assert.are.equal(2, #rec.calls)
+      end)
+    end
+
     it("drops a write's collection", function()
       local rec = recording_server()
       local h = make_client({ features = {

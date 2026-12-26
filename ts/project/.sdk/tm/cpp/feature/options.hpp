@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <functional>
+#include <initializer_list>
 #include <string>
 #include <thread>
 #include <vector>
@@ -143,6 +144,14 @@ inline void fheaderSetDefault(const Value& headers, const std::string& name,
   if (!headers.is_map()) return;
   if (fheaderHas(headers, name)) return;
   map_put(headers, name, Value(value));
+}
+
+// Names headers a feature wrote anew for this call: the cache leaves them out
+// of its key.
+inline void fpercall(const CtxPtr& ctx, std::initializer_list<std::string> names) {
+  Value& all = ctx->out.extra["percall"];
+  if (!all.is_list()) all = vlist();
+  for (const auto& name : names) all.as_list()->push_back(Value(name));
 }
 
 inline int fresStatus(const Value& res) {

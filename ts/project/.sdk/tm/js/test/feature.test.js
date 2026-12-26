@@ -627,6 +627,42 @@ describe('feature', () => {
         deepStrictEqual([op, path, h.feature('cache')._size], [op, path, total])
       }
     })
+
+    test('a header written anew for each call stays out of the key', {
+      skip: skipWithout('clienttrack') || skipWithout('telemetry'),
+    }, async () => {
+      // A feature, the names it gives its headers, and a header of the caller's.
+      const cases = [
+        ['clienttrack', {}, 'X-Client-Id'],
+        ['clienttrack', { request: 'X-Call' }, 'X-Request-Id'],
+        ['telemetry', {}, 'X-Mine'],
+        ['telemetry', { trace: 'X-A', span: 'X-B', parent: 'X-C' }, 'traceparent'],
+      ]
+      for (const [name, headers, own] of cases) {
+        const rec = recordingServer()
+        const h = makeClient({
+          features: [{ name: 'cache', options: { ttl: 10000 } }, { name, options: { headers } }],
+          server: rec.server,
+        })
+        const sent = []
+        for (const mine of [{}, {}, { [own]: 'a' }, { [own]: 'b' }, { [own]: 'b' }]) {
+          await h.op({ op: 'load', path: '/w/1', headers: mine })
+          sent.push(rec.calls.length)
+        }
+        deepStrictEqual([name, own, ...sent], [name, own, 1, 1, 2, 3, 3])
+      }
+    })
+
+    test('idempotency keys keep two equal writes apart', { skip: skipWithout('idempotency') }, async () => {
+      const rec = recordingServer()
+      const h = makeClient({
+        features: [{ name: 'cache', options: { methods: ['GET', 'POST'] } }, { name: 'idempotency' }],
+        server: rec.server,
+      })
+      await h.op({ op: 'create', path: '/w' })
+      await h.op({ op: 'create', path: '/w' })
+      strictEqual(rec.calls.length, 2)
+    })
   })
 
 

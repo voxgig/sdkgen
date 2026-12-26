@@ -1036,6 +1036,44 @@ test "feature cache: keys on request headers" {
     try testing.expect(rec.count() == 2);
 }
 
+test "feature cache: a header written anew for each call stays out of the key" {
+    if (!fh.fh_present(&.{ "cache", "clienttrack", "telemetry" })) return;
+    // Each writer, under names of its own as well, and a header of the caller's.
+    const cases = [_]struct { writer: sdk.Feature, names: Value, own: []const u8 }{
+        .{ .writer = sdk.ClienttrackFeature.make(), .names = h.omap(), .own = "X-Client-Id" },
+        .{ .writer = sdk.ClienttrackFeature.make(), .names = h.jo(&.{.{ "request", h.vstr("X-Call") }}), .own = "X-Request-Id" },
+        .{ .writer = sdk.TelemetryFeature.make(), .names = h.omap(), .own = "X-Mine" },
+        .{ .writer = sdk.TelemetryFeature.make(), .names = h.jo(&.{ .{ "trace", h.vstr("X-A") }, .{ "span", h.vstr("X-B") }, .{ "parent", h.vstr("X-C") } }), .own = "traceparent" },
+    };
+    for (cases) |c| {
+        const rec = fh.Recorder.new(null);
+        const hh = fh.fh_make(rec.fetcher(), &.{
+            .{ .feat = sdk.CacheFeature.make(), .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) },
+            .{ .feat = c.writer, .options = h.jo(&.{.{ "headers", c.names }}) },
+        });
+        const mine = [_][]const u8{ "", "", "a", "b", "b" };
+        const want = [_]usize{ 1, 1, 2, 3, 3 };
+        for (mine, want) |value, sent| {
+            const headers = h.omap();
+            if (0 < value.len) h.setp(headers, c.own, h.vstr(value));
+            _ = hh.op(.{ .op = "load", .path = "/w/1", .headers = headers });
+            try testing.expectEqual(sent, rec.count());
+        }
+    }
+}
+
+test "feature cache: idempotency keys keep two equal writes apart" {
+    if (!fh.fh_present(&.{ "cache", "idempotency" })) return;
+    const rec = fh.Recorder.new(null);
+    const hh = fh.fh_make(rec.fetcher(), &.{
+        .{ .feat = sdk.CacheFeature.make(), .options = h.jo(&.{.{ "methods", h.ja(&.{ h.vstr("GET"), h.vstr("POST") }) }}) },
+        .{ .feat = sdk.IdempotencyFeature.make(), .options = vnull() },
+    });
+    _ = hh.op(.{ .op = "create", .path = "/w" });
+    _ = hh.op(.{ .op = "create", .path = "/w" });
+    try testing.expect(rec.count() == 2);
+}
+
 test "feature cache: a write drops its collection" {
     if (!fh.fh_present(&.{"cache"})) return;
     const rec = fh.Recorder.new(null);

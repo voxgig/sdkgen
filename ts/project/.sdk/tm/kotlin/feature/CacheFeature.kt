@@ -96,7 +96,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
       }
     }
 
-    val key = "$method $url " + digest(fetchdef["headers"])
+    val key = "$method $url " + digest(ctx, fetchdef["headers"])
     val now = FeatureOptions.foptNow(this.options).getAsLong()
 
     val hitEntry = synchronized(this.lock) {
@@ -158,11 +158,13 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     }
   }
 
-  private fun digest(headers: Any?): String {
+  // A header that a feature writes anew for each call is no part of the request.
+  private fun digest(ctx: Context, headers: Any?): String {
+    val percall = ctx.out["percall"] as? List<*> ?: emptyList<String>()
     val pairs = mutableListOf<Pair<String, String>>()
     if (headers is Map<*, *>) {
       for ((name, value) in headers) {
-        if (value != null) {
+        if (value != null && name !in percall) {
           pairs.add(Pair(name.toString().lowercase(), value.toString()))
         }
       }

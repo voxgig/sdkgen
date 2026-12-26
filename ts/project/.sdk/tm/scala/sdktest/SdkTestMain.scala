@@ -615,6 +615,27 @@ object SdkTestMain {
       eqI("cache.tenantHeader", 2, rec.calls.size())
       h.op(fhOp("load").withPath("/w/1").withHeaders(om("x-tenant" -> "tenant-b")))
       eqI("cache.sameHeaders", 2, rec.calls.size()) }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    for ((writer, own) <- Seq(
+        (fhF(new ClienttrackFeature(), om()), "X-Client-Id"),
+        (fhF(new ClienttrackFeature(), om("headers" -> om("request" -> "X-Call"))), "X-Request-Id"),
+        (fhF(new TelemetryFeature(), om()), "X-Mine"),
+        (fhF(new TelemetryFeature(),
+          om("headers" -> om("trace" -> "X-A", "span" -> "X-B", "parent" -> "X-C"))), "traceparent"))) {
+      val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))), writer)
+      val sent = Seq(om(), om(), om(own -> "a"), om(own -> "b"), om(own -> "b")).map { mine =>
+        h.op(fhOp("load").withPath("/w/1").withHeaders(mine))
+        rec.calls.size()
+      }
+      check("cache.writtenAnew beside " + own, sent == Seq(1, 1, 2, 3, 3), "requests sent: " + sent)
+    }
+    { val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd),
+        fhF(new CacheFeature(), om("methods" -> jl("GET", "POST"))), fhF(new IdempotencyFeature(), null))
+      h.op(fhOp("create").withPath("/w"))
+      h.op(fhOp("create").withPath("/w"))
+      eqI("cache.idempotentWrites", 2, rec.calls.size()) }
     { val rec = new FhRecorder(); val f = new CacheFeature()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("ttl" -> I(10000))))
       val paths = Seq("/w/1", "/w", "/w/1/part", "/other/1", "/w/2")

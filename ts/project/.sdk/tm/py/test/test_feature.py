@@ -663,6 +663,34 @@ class TestCacheFeature:
         cache = [f for f in h.client.features if f.name == "cache"][0]
         assert "tenant-" not in "\n".join(cache.store.keys())
 
+    # A feature, the names it gives its headers, and a header of the caller's.
+    @pytest.mark.parametrize("name,headers,own", [
+        ("clienttrack", {}, "X-Client-Id"),
+        ("clienttrack", {"request": "X-Call"}, "X-Request-Id"),
+        ("telemetry", {}, "X-Mine"),
+        ("telemetry", {"trace": "X-A", "span": "X-B", "parent": "X-C"}, "traceparent"),
+    ])
+    def test_a_header_written_anew_for_each_call_stays_out_of_the_key(self, name, headers, own):
+        if not has_feature(name):
+            pytest.skip(name + " not in this SDK")
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}},
+                         {"name": name, "options": {"headers": headers}}], server=server)
+        sent = []
+        for mine in [{}, {}, {own: "a"}, {own: "b"}, {own: "b"}]:
+            h.op(op="load", path="/w/1", headers=mine)
+            sent.append(len(calls))
+        assert sent == [1, 1, 2, 3, 3]
+
+    @pytest.mark.skipif(not has_feature("idempotency"), reason="idempotency not in this SDK")
+    def test_idempotency_keys_keep_two_equal_writes_apart(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"methods": ["GET", "POST"]}},
+                         {"name": "idempotency"}], server=server)
+        h.op(op="create", path="/w")
+        h.op(op="create", path="/w")
+        assert len(calls) == 2
+
     def test_a_write_drops_its_collection(self):
         server, calls = recording_server()
         h = make_client([{"name": "cache", "options": {"ttl": 10000}}],

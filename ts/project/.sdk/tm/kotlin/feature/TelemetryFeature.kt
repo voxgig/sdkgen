@@ -63,9 +63,13 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
     val h = FeatureOptions.foptMap(this.options, "headers")
     val traceId = if (span["traceId"] is String) span["traceId"] as String else ""
     val spanId = if (span["spanId"] is String) span["spanId"] as String else ""
-    spec.headers[FeatureOptions.foptStr(h, "trace", "X-Trace-Id")] = traceId
-    spec.headers[FeatureOptions.foptStr(h, "span", "X-Span-Id")] = spanId
-    spec.headers[FeatureOptions.foptStr(h, "parent", "traceparent")] = "00-$traceId-$spanId-01"
+    val trace = FeatureOptions.foptStr(h, "trace", "X-Trace-Id")
+    val own = FeatureOptions.foptStr(h, "span", "X-Span-Id")
+    val parent = FeatureOptions.foptStr(h, "parent", "traceparent")
+    spec.headers[trace] = traceId
+    spec.headers[own] = spanId
+    spec.headers[parent] = "00-$traceId-$spanId-01"
+    FeatureOptions.fpercall(ctx, trace, own, parent)
   }
 
   override fun preDone(ctx: Context) {

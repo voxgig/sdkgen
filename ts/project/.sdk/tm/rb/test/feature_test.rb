@@ -919,6 +919,34 @@ class FeatureTest < Minitest::Test
     assert_equal 2, calls.length
   end
 
+  def test_cache_a_header_written_anew_for_each_call_stays_out_of_the_key
+    ["cache", "clienttrack", "telemetry"].each { |name| skip_unless_feature(name) }
+    # A feature, the names it gives its headers, and a header of the caller's.
+    [
+      ["clienttrack", {}, "X-Client-Id"],
+      ["clienttrack", { "request" => "X-Call" }, "X-Request-Id"],
+      ["telemetry", {}, "X-Mine"],
+      ["telemetry", { "trace" => "X-A", "span" => "X-B", "parent" => "X-C" }, "traceparent"],
+    ].each do |name, headers, own|
+      server, calls = H.recording_server
+      h = harness([fspec("cache", "ttl" => 10000), fspec(name, "headers" => headers)], server: server)
+      sent = [{}, {}, { own => "a" }, { own => "b" }, { own => "b" }].map do |mine|
+        h.op(path: "/w/1", headers: mine)
+        calls.length
+      end
+      assert_equal [1, 1, 2, 3, 3], sent, "#{name} beside #{own}"
+    end
+  end
+
+  def test_cache_idempotency_keys_keep_two_equal_writes_apart
+    ["cache", "idempotency"].each { |name| skip_unless_feature(name) }
+    server, calls = H.recording_server
+    h = harness([fspec("cache", "methods" => ["GET", "POST"]), fspec("idempotency")], server: server)
+    h.op(opname: "create", path: "/w")
+    h.op(opname: "create", path: "/w")
+    assert_equal 2, calls.length
+  end
+
   def test_cache_a_write_drops_its_collection
     skip_unless_feature("cache")
     server, calls = H.recording_server

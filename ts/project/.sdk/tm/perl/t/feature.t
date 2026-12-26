@@ -957,6 +957,35 @@ if (has_feature('cache')) {
     is(scalar @$calls, 2, 'cache shares an entry between the same headers');
   }
 
+  # A feature, the names it gives its headers, and a header of the caller's.
+  for my $case (
+    ['clienttrack', {}, 'X-Client-Id'],
+    ['clienttrack', { 'request' => 'X-Call' }, 'X-Request-Id'],
+    ['telemetry', {}, 'X-Mine'],
+    ['telemetry', { 'trace' => 'X-A', 'span' => 'X-B', 'parent' => 'X-C' }, 'traceparent'],
+  ) {
+    my ($name, $headers, $own) = @$case;
+    next unless has_feature($name);
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('cache', 'ttl' => 10000), fspec($name, 'headers' => $headers)],
+      server => $server);
+    my @sent;
+    for my $mine ({}, {}, { $own => 'a' }, { $own => 'b' }, { $own => 'b' }) {
+      $h->op('path' => '/w/1', 'headers' => $mine);
+      push @sent, scalar @$calls;
+    }
+    is_deeply(\@sent, [1, 1, 2, 3, 3],
+      "cache: a header $name writes anew for each call stays out of the key, $own does not");
+  }
+
+  if (has_feature('idempotency')) {
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('cache', 'methods' => ['GET', 'POST']), fspec('idempotency')],
+      server => $server);
+    $h->op('opname' => 'create', 'path' => '/w') for 1, 2;
+    is(scalar @$calls, 2, 'cache: idempotency keys keep two equal writes apart');
+  }
+
   {
     my ($server, $calls) = recording_server();
     my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);

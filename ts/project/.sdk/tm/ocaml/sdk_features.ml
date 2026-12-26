@@ -26,6 +26,16 @@ let opt_str_list opts key ~default =
   | List r -> List.filter_map (function Str s -> Some s | _ -> None) !r
   | _ -> default
 
+(* Names headers a feature wrote anew for this call: the cache leaves them out
+   of its key. *)
+let percall (ctx : ctx) : string list =
+  match scratch_get ctx "percall" with
+  | Some (List r) -> List.filter_map (function Str s -> Some s | _ -> None) !r
+  | _ -> []
+
+let add_percall (ctx : ctx) (names : string list) : unit =
+  scratch_set ctx "percall" (ja (List.map (fun s -> Str s) (percall ctx @ names)))
+
 let now_of opts =
   match getp opts "now" with
   | Func _ as f -> (match call_vfn f Noval with Num n -> n | _ -> 0.0)
@@ -435,11 +445,14 @@ let cache_secret () : string =
 let cache_header_text (v : value) : string option =
   match v with Noval | Null -> None | Str s -> Some s | _ -> Some (vstr_of v)
 
-let cache_digest (secret : string) (headers : value) : string =
+(* A header that a feature writes anew for each call is no part of the request. *)
+let cache_digest (secret : string) (ctx : ctx) (headers : value) : string =
+  let anew = percall ctx in
   let pairs = match headers with
     | Map _ ->
       List.filter_map (fun k ->
-          Option.map (fun t -> (string_lower k, t)) (cache_header_text (getp headers k))) (keysof headers)
+          if List.mem k anew then None
+          else Option.map (fun t -> (string_lower k, t)) (cache_header_text (getp headers k))) (keysof headers)
     | _ -> [] in
   let text = String.concat "" (List.map (fun (k, v) -> k ^ ":" ^ v ^ "\n") (List.sort compare pairs)) in
   cache_hmac secret text
@@ -612,7 +625,7 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
       if meth = "GET" || meth = "HEAD" then inner ctx url fetchdef
       else Fun.protect ~finally:(fun () -> invalidate url) (fun () -> inner ctx url fetchdef)
     end else begin
-      let key = meth ^ " " ^ url ^ " " ^ cache_digest !secret (getp fetchdef "headers") in
+      let key = meth ^ " " ^ url ^ " " ^ cache_digest !secret ctx (getp fetchdef "headers") in
       let now = now_of !options in
       let hit = locked lock (fun () ->
           match List.assoc_opt key store.ca_entries with
@@ -1096,10 +1109,13 @@ let telemetry_feature () : feature =
            | Some (Map _ as span), Some spec ->
              let hopt = match getp !options "headers" with Map _ as h -> h | _ -> empty_map () in
              let hget k d = match getp hopt k with Str s -> s | _ -> d in
-             setp spec.sp_headers (hget "trace" "X-Trace-Id") (getp span "traceId");
-             setp spec.sp_headers (hget "span" "X-Span-Id") (getp span "spanId");
-             setp spec.sp_headers (hget "parent" "traceparent")
-               (Str ("00-" ^ vstr_of (getp span "traceId") ^ "-" ^ vstr_of (getp span "spanId") ^ "-01"))
+             let trace = hget "trace" "X-Trace-Id" and own = hget "span" "X-Span-Id" in
+             let parent = hget "parent" "traceparent" in
+             setp spec.sp_headers trace (getp span "traceId");
+             setp spec.sp_headers own (getp span "spanId");
+             setp spec.sp_headers parent
+               (Str ("00-" ^ vstr_of (getp span "traceId") ^ "-" ^ vstr_of (getp span "spanId") ^ "-01"));
+             add_percall ctx [trace; own; parent]
            | _ -> ())
         | "PreDone" ->
           let ok = (match ctx.c_result with Some r -> r.rt_ok && r.rt_err = None | None -> false) in
@@ -1579,7 +1595,9 @@ let clienttrack_feature () : feature =
              let hget k d = match getp hopt k with Str s -> s | _ -> d in
              set_nc spec.sp_headers (hget "agent" "User-Agent") (name ());
              set_nc spec.sp_headers (hget "client" "X-Client-Id") sid;
-             setp spec.sp_headers (hget "request" "X-Request-Id") (Str request_id))
+             let request = hget "request" "X-Request-Id" in
+             setp spec.sp_headers request (Str request_id);
+             add_percall ctx [request])
         | _ -> ());
   f
 

@@ -907,6 +907,45 @@ static void cache_keysOnRequestHeaders() {
   ASSERT_EQ((int)rec->calls.size(), 2, "the same headers did not share an entry");
 }
 
+static void cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+  if (!have({"cache", "clienttrack", "telemetry"})) return;
+  // Each writer, under names of its own as well, and a header of the caller's.
+  std::vector<std::pair<FhFeature, std::string>> cases = {
+      {FF(std::make_shared<ClienttrackFeature>(), fhMap({})), "X-Client-Id"},
+      {FF(std::make_shared<ClienttrackFeature>(),
+          fhMap({{"headers", fhMap({{"request", Value("X-Call")}})}})), "X-Request-Id"},
+      {FF(std::make_shared<TelemetryFeature>(), fhMap({})), "X-Mine"},
+      {FF(std::make_shared<TelemetryFeature>(),
+          fhMap({{"headers", fhMap({{"trace", Value("X-A")}, {"span", Value("X-B")},
+                                    {"parent", Value("X-C")}})}})), "traceparent"},
+  };
+  for (const auto& c : cases) {
+    auto rec = std::make_shared<FhRecorder>();
+    FetcherFn server = [rec](CtxPtr x, const std::string& u, const Value& fd) { return rec->fetch(x, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}})), c.first});
+    std::vector<int> sent;
+    for (const char* mine : {"", "", "a", "b", "b"}) {
+      Value headers = fhMap({});
+      if (*mine) map_put(headers, c.second, Value(mine));
+      h->op(fhOp("load").setPath("/w/1").setHeaders(headers));
+      sent.push_back((int) rec->calls.size());
+    }
+    ASSERT_TRUE((std::vector<int>{1, 1, 2, 3, 3}) == sent, "requests sent beside " + c.second);
+  }
+}
+
+static void cache_idempotencyKeysKeepTwoEqualWritesApart() {
+  if (!have({"cache", "idempotency"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(),
+                              fhMap({{"methods", vlist({Value("GET"), Value("POST")})}})),
+                           FF(std::make_shared<IdempotencyFeature>(), Value::undef())});
+  h->op(fhOp("create").setPath("/w"));
+  h->op(fhOp("create").setPath("/w"));
+  ASSERT_EQ((int)rec->calls.size(), 2, "the second write was served from the cache");
+}
+
 static void cache_aWriteDropsItsCollection() {
   if (!have({"cache"})) return;
   auto rec = std::make_shared<FhRecorder>();
@@ -2348,6 +2387,8 @@ int main() {
   T_RUN(cache_evictsOldestPastMax);
   T_RUN(cache_inactiveDoesNotWrap);
   T_RUN(cache_keysOnRequestHeaders);
+  T_RUN(cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey);
+  T_RUN(cache_idempotencyKeysKeepTwoEqualWritesApart);
   T_RUN(cache_aWriteDropsItsCollection);
   T_RUN(cache_cacheControlPreventsStoring);
   T_RUN(cache_maxAgeCapsTheTtl);

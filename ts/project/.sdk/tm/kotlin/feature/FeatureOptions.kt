@@ -8,6 +8,8 @@ import java.util.concurrent.TimeoutException
 import java.util.function.IntConsumer
 import java.util.function.LongSupplier
 
+import KOTLINPACKAGE.core.Context
+
 // Shared option readers for the feature implementations. Feature options
 // arrive as Map<String,Any?> (from SDK options or test harnesses), so numeric
 // values may be Int, Long or Double and callbacks arrive as functional
@@ -191,6 +193,12 @@ object FeatureOptions {
       return
     }
     headers[name] = value
+  }
+
+  // fpercall names headers a feature wrote anew for this call: the cache
+  // leaves them out of its key.
+  fun fpercall(ctx: Context, vararg names: String) {
+    (ctx.out.getOrPut("percall") { mutableListOf<String>() } as MutableList<String>).addAll(names)
   }
 
   // fresStatus extracts the numeric status from a transport-shaped response.

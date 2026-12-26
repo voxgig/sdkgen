@@ -70,7 +70,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
             }
         }
 
-        $key = $method . ' ' . $url . ' ' . $this->_digest($fetchdef['headers'] ?? null);
+        $key = $method . ' ' . $url . ' ' . $this->_digest($ctx, $fetchdef['headers'] ?? null);
         $now = $this->_now();
         if (isset($this->store[$key]) && $this->store[$key]['expiry'] <= $now) {
             $this->_drop($key);
@@ -108,12 +108,14 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         return [$res, $err];
     }
 
-    private function _digest(mixed $headers): string
+    // A header that a feature writes anew for each call is no part of the request.
+    private function _digest(ProjectNameContext $ctx, mixed $headers): string
     {
+        $percall = $ctx->out['percall'] ?? [];
         $pairs = [];
         if (is_array($headers)) {
             foreach ($headers as $name => $val) {
-                if ($val !== null) {
+                if ($val !== null && !in_array((string)$name, $percall, true)) {
                     $pairs[] = [strtolower((string)$name), is_scalar($val) ? (string)$val : json_encode($val)];
                 }
             }

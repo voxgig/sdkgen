@@ -1325,6 +1325,67 @@ fn feature_cache_keys_on_request_headers() {
 }
 
 #[test]
+fn feature_cache_keeps_a_header_written_anew_for_each_call_out_of_the_key() {
+    if !fh_present(&["cache", "clienttrack", "telemetry"]) {
+        return;
+    }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    let tracker = || fr(&Rc::new(RefCell::new(ClienttrackFeature::new())));
+    let tracer = || fr(&Rc::new(RefCell::new(TelemetryFeature::new())));
+    let cases = vec![
+        (tracker(), jo(vec![]), "X-Client-Id"),
+        (tracker(), jo(vec![("request", Value::str("X-Call"))]), "X-Request-Id"),
+        (tracer(), jo(vec![]), "X-Mine"),
+        (
+            tracer(),
+            jo(vec![
+                ("trace", Value::str("X-A")),
+                ("span", Value::str("X-B")),
+                ("parent", Value::str("X-C")),
+            ]),
+            "traceparent",
+        ),
+    ];
+    for (writer, names, own) in cases {
+        let (server, calls) = fh_recorder(None);
+        let cache = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(
+            Some(server),
+            vec![
+                (fr(&cache), jo(vec![("ttl", Value::Num(10000.0))])),
+                (writer, jo(vec![("headers", names)])),
+            ],
+        );
+        let mut sent = Vec::new();
+        for mine in [None, None, Some("a"), Some("b"), Some("b")] {
+            let headers = mine.map_or(jo(vec![]), |v| jo(vec![(own, Value::str(v))]));
+            fh_cache_load(&h, "/w/1", headers);
+            sent.push(calls.borrow().len());
+        }
+        assert_eq!(sent, [1, 1, 2, 3, 3], "beside {}", own);
+    }
+}
+
+#[test]
+fn feature_cache_idempotency_keys_keep_two_equal_writes_apart() {
+    if !fh_present(&["cache", "idempotency"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(None);
+    let cache = Rc::new(RefCell::new(CacheFeature::new()));
+    let keys = Rc::new(RefCell::new(IdempotencyFeature::new()));
+    let methods = Value::list(vec![Value::str("GET"), Value::str("POST")]);
+    let h = fh_make(
+        Some(server),
+        vec![(fr(&cache), jo(vec![("methods", methods)])), (fr(&keys), Value::Noval)],
+    );
+    for _ in 0..2 {
+        h.op(FhOpSpec { op: "create".to_string(), path: "/w".to_string(), ..Default::default() });
+    }
+    assert_eq!(calls.borrow().len(), 2, "the second write was served from the cache");
+}
+
+#[test]
 fn feature_cache_a_write_drops_its_collection() {
     if !fh_present(&["cache"]) {
         return;

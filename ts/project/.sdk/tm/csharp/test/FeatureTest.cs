@@ -1162,6 +1162,51 @@ public class FeatureCacheTest
     }
 
     [Fact]
+    public void AHeaderWrittenAnewForEachCallStaysOutOfTheKey()
+    {
+        if (Fh.SkipWithout("cache", "clienttrack", "telemetry")) return;
+        // Each writer, under names of its own as well, and a header of the caller's.
+        var cases = new (BaseFeature Writer, Dictionary<string, object?> Names, string Own)[]
+        {
+            (new ClienttrackFeature(), new Dictionary<string, object?>(), "X-Client-Id"),
+            (new ClienttrackFeature(), new Dictionary<string, object?> { ["request"] = "X-Call" }, "X-Request-Id"),
+            (new TelemetryFeature(), new Dictionary<string, object?>(), "X-Mine"),
+            (new TelemetryFeature(),
+                new Dictionary<string, object?> { ["trace"] = "X-A", ["span"] = "X-B", ["parent"] = "X-C" },
+                "traceparent"),
+        };
+        foreach (var (writer, names, own) in cases)
+        {
+            var rec = new FhRecorder();
+            var h = Fh.Make(rec.Fetch,
+                (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }),
+                (writer, new Dictionary<string, object?> { ["headers"] = names }));
+            var sent = new List<int>();
+            foreach (var mine in new[] { "", "", "a", "b", "b" })
+            {
+                var headers = new Dictionary<string, object?>();
+                if ("" != mine) headers[own] = mine;
+                h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = headers });
+                sent.Add(rec.Calls.Count);
+            }
+            Assert.Equal(new List<int> { 1, 1, 2, 3, 3 }, sent);
+        }
+    }
+
+    [Fact]
+    public void IdempotencyKeysKeepTwoEqualWritesApart()
+    {
+        if (Fh.SkipWithout("cache", "idempotency")) return;
+        var rec = new FhRecorder();
+        var h = Fh.Make(rec.Fetch,
+            (new CacheFeature(), new Dictionary<string, object?> { ["methods"] = new List<object?> { "GET", "POST" } }),
+            (new IdempotencyFeature(), null));
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
+        Assert.Equal(2, rec.Calls.Count);
+    }
+
+    [Fact]
     public void AWriteDropsItsCollection()
     {
         if (Fh.SkipWithout("cache")) return;

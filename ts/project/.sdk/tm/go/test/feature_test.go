@@ -1071,6 +1071,43 @@ func TestFeatureCache(t *testing.T) {
 		}
 	})
 
+	t.Run("a-header-written-anew-for-each-call-stays-out-of-the-key", func(t *testing.T) {
+		// A feature, the names it gives its headers, and a header of the caller's.
+		for _, c := range []struct {
+			f       sdk.Feature
+			headers map[string]any
+			own     string
+		}{
+			{feat.NewClienttrackFeature(), map[string]any{}, "X-Client-Id"},
+			{feat.NewClienttrackFeature(), map[string]any{"request": "X-Call"}, "X-Request-Id"},
+			{feat.NewTelemetryFeature(), map[string]any{}, "X-Mine"},
+			{feat.NewTelemetryFeature(), map[string]any{"trace": "X-A", "span": "X-B", "parent": "X-C"}, "traceparent"},
+		} {
+			rec := &fhRecorder{}
+			h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}),
+				fhF(c.f, map[string]any{"headers": c.headers}))
+			sent := []int{}
+			for _, mine := range []map[string]any{{}, {}, {c.own: "a"}, {c.own: "b"}, {c.own: "b"}} {
+				h.op(fhOpSpec{op: "load", path: "/w/1", headers: mine})
+				sent = append(sent, len(rec.calls))
+			}
+			if want := []int{1, 1, 2, 3, 3}; !reflect.DeepEqual(sent, want) {
+				t.Errorf("%s beside %s: %v requests, want %v", c.f.GetName(), c.own, sent, want)
+			}
+		}
+	})
+
+	t.Run("idempotency-keys-keep-two-equal-writes-apart", func(t *testing.T) {
+		rec := &fhRecorder{}
+		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"methods": []any{"GET", "POST"}}),
+			fhF(feat.NewIdempotencyFeature(), nil))
+		h.op(fhOpSpec{op: "create", path: "/w"})
+		h.op(fhOpSpec{op: "create", path: "/w"})
+		if len(rec.calls) != 2 {
+			t.Errorf("the second write was served from the cache: %d calls", len(rec.calls))
+		}
+	})
+
 	t.Run("a-write-drops-its-collection", func(t *testing.T) {
 		rec := &fhRecorder{}
 		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}))

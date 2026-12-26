@@ -1133,6 +1133,48 @@ static void test_cache_keys_on_request_headers(void) {
   CHECK_INT_EQ(rec_count(calls), 2, "cache same headers: still 2 calls");
 }
 
+static void test_cache_leaves_out_a_header_written_anew_for_each_call(void) {
+  if (!fh_present("cache") || !fh_present("clienttrack") || !fh_present("telemetry")) return;
+  // Each writer, under names of its own as well, and a header of the caller's.
+  struct { Feature* writer; voxgig_value* names; const char* own; } cases[] = {
+    {feature_clienttrack_new(), v_map(), "X-Client-Id"},
+    {feature_clienttrack_new(), cmap(1, "request", v_str("X-Call")), "X-Request-Id"},
+    {feature_telemetry_new(), v_map(), "X-Mine"},
+    {feature_telemetry_new(),
+     cmap(3, "trace", v_str("X-A"), "span", v_str("X-B"), "parent", v_str("X-C")), "traceparent"},
+  };
+  const char* mine[] = {NULL, NULL, "a", "b", "b"};
+  const int want[] = {1, 1, 2, 3, 3};
+  for (int c = 0; c < 4; c++) {
+    voxgig_value* calls;
+    Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+    FhFeat feats[] = {{feature_cache_new(), cmap(1, "ttl", v_num(10000))},
+                      {cases[c].writer, cmap(1, "headers", cases[c].names)}};
+    FhHarness h = fh_make(srv, feats, 2);
+    for (int i = 0; i < 5; i++) {
+      fh_op(&h, op_load_headers("/w/1", mine[i] ? cmap(1, cases[c].own, v_str(mine[i])) : v_map()));
+      CHECK_INT_EQ(rec_count(calls), want[i], cases[c].own);
+    }
+  }
+}
+
+static void test_cache_idempotency_keys_keep_two_equal_writes_apart(void) {
+  if (!fh_present("cache") || !fh_present("idempotency")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+  voxgig_value* methods = v_list();
+  voxgig_list_push(voxgig_as_list(methods), v_str("GET"));
+  voxgig_list_push(voxgig_as_list(methods), v_str("POST"));
+  FhFeat feats[] = {{feature_cache_new(), cmap(1, "methods", methods)}, {feature_idempotency_new(), NULL}};
+  FhHarness h = fh_make(srv, feats, 2);
+  for (int i = 0; i < 2; i++) {
+    FhOpSpec o = op_load_path("/w");
+    o.op = "create";
+    fh_op(&h, o);
+  }
+  CHECK_INT_EQ(rec_count(calls), 2, "cache: the second write was sent");
+}
+
 static void test_cache_a_write_drops_its_collection(void) {
   if (!fh_present("cache")) return;
   voxgig_value* calls;
@@ -2928,6 +2970,8 @@ int main(void) {
   RUN(test_cache_evicts_oldest_past_max);
   RUN(test_cache_inactive_does_not_wrap);
   RUN(test_cache_keys_on_request_headers);
+  RUN(test_cache_leaves_out_a_header_written_anew_for_each_call);
+  RUN(test_cache_idempotency_keys_keep_two_equal_writes_apart);
   RUN(test_cache_a_write_drops_its_collection);
   RUN(test_cache_control_prevents_storing);
   RUN(test_cache_max_age_caps_the_ttl);

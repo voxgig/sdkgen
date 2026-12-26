@@ -108,7 +108,7 @@ public class CacheFeature : BaseFeature
         }
 
         fetchdef.TryGetValue("headers", out var headers);
-        var key = method + " " + url + " " + Digest(headers);
+        var key = method + " " + url + " " + Digest(ctx, headers);
         var now = FoptNow(_options)();
 
         CacheSnapshot? found = null;
@@ -185,14 +185,16 @@ public class CacheFeature : BaseFeature
         return res;
     }
 
-    private string Digest(object? headers)
+    // A header that a feature writes anew for each call is no part of the request.
+    private string Digest(Context ctx, object? headers)
     {
+        var percall = ctx.Out.TryGetValue("percall", out var names) ? names as List<string> : null;
         var pairs = new List<(string Name, string Value)>();
         if (headers is IDictionary<string, object?> hm)
         {
             foreach (var kv in hm)
             {
-                if (kv.Value != null)
+                if (kv.Value != null && percall?.Contains(kv.Key) != true)
                 {
                     pairs.Add((kv.Key.ToLowerInvariant(), Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture) ?? ""));
                 }

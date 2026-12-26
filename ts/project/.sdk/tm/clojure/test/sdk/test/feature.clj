@@ -938,6 +938,27 @@
                     (t/is-eq (count @calls) 2 "a second tenant was not served the first tenant's entry")
                     (h-op h :path "/w/1" :headers (vs/jm "x-tenant" "tenant-b"))
                     (t/is-eq (count @calls) 2 "the same headers share an entry"))))
+    ;; Each writer, under names of its own as well, and a header of the caller's.
+    (doseq [[writer names own] [["clienttrack" (vs/jm) "X-Client-Id"]
+                                ["clienttrack" (vs/jm "request" "X-Call") "X-Request-Id"]
+                                ["telemetry" (vs/jm) "X-Mine"]
+                                ["telemetry" (vs/jm "trace" "X-A" "span" "X-B" "parent" "X-C") "traceparent"]]]
+      (check (str "cache-leaves-out-a-header-" writer "-writes-anew-not-" own) "cache"
+             (fn [] (or (not (present? writer))
+                        (let [[server calls] (recording-server nil)
+                              h (make-harness [(fspec "cache" "ttl" 10000) (fspec writer "headers" names)] :server server)
+                              sent (mapv (fn [mine]
+                                           (h-op h :path "/w/1" :headers (if mine (vs/jm own mine) (vs/jm)))
+                                           (count @calls))
+                                         [nil nil "a" "b" "b"])]
+                          (t/is-eq sent [1 1 2 3 3] "requests sent"))))))
+    (check "cache-idempotency-keys-keep-two-equal-writes-apart" "cache"
+           (fn [] (or (not (present? "idempotency"))
+                      (let [[server calls] (recording-server nil)
+                            h (make-harness [(fspec "cache" "methods" (vs/jt "GET" "POST")) (fspec "idempotency")]
+                                            :server server)]
+                        (dotimes [_ 2] (h-op h :opname "create" :path "/w"))
+                        (t/is-eq (count @calls) 2 "the second write was sent")))))
     (check "cache-a-write-drops-its-collection" "cache"
            (fn [] (let [[server calls] (recording-server nil)
                         h (make-harness [(fspec "cache" "ttl" 10000)] :server server)

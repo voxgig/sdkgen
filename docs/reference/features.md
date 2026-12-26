@@ -796,6 +796,14 @@ client is built, so no header value appears in the key in plain form, and
 two clients digest the same headers differently. Two requests that differ
 only in a header, such as a tenant or a credential, never share an entry.
 
+A header that a feature writes anew for each call is left out, since no two
+calls would share an entry with it in the key: the request id of
+[`clienttrack`](#clienttrack) and the three headers of
+[`telemetry`](#telemetry), under the names your options give them. An answer
+from the cache sends no request, so the ids of that call never reach the
+server. The key that [`idempotency`](#idempotency) writes stays in the digest:
+where `methods` names a write, two writes are two requests.
+
 The keyed hash is HMAC-SHA256 wherever the standard library has it: `ts`,
 `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `kotlin`, `scala`,
 `csharp`, `clojure`, `elixir` and `zig`. Where it does not, the target
