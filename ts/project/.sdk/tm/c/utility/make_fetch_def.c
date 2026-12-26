@@ -1,11 +1,11 @@
 // make_fetch_def utility (mirrors utility/make_fetch_def.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 // A plan's body as the transport contract's function: each call answers
 // the next chunk, Noval at the end, or {error} when a source failed.
@@ -35,7 +35,7 @@ static void plan_body(Context* ctx, BodyPlan* plan, voxgig_value* fetchdef) {
   if (voxgig_is_map(given)) {
     voxgig_map* hm = voxgig_as_map(given);
     for (size_t i = 0; i < hm->len; i++) {
-      if (0 != strcasecmp(hm->entries[i].key, "content-length")) {
+      if (0 != ascii_casecmp(hm->entries[i].key, "content-length")) {
         setp(headers, hm->entries[i].key, voxgig_retain(hm->entries[i].value));
       }
     }
@@ -89,7 +89,7 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
     if (voxgig_is_map(given)) {
       voxgig_map* hm = voxgig_as_map(given);
       for (size_t i = 0; i < hm->len; i++) {
-        if (0 != strcasecmp(hm->entries[i].key, "accept-encoding")) {
+        if (0 != ascii_casecmp(hm->entries[i].key, "accept-encoding")) {
           setp(headers, hm->entries[i].key, voxgig_retain(hm->entries[i].value));
         }
       }

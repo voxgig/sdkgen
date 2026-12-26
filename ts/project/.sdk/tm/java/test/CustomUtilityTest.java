@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -42,7 +43,7 @@ public class CustomUtilityTest {
 
     Map<String, Object> customUtils = new LinkedHashMap<>();
     for (String key : keys) {
-      customUtils.put(key, util(key.toUpperCase()));
+      customUtils.put(key, util(key.toUpperCase(Locale.ROOT)));
     }
 
     Map<String, Object> opts = RunnerSupport.credential("APIKEY01");
@@ -55,7 +56,7 @@ public class CustomUtilityTest {
       Object fn = u.custom.get(key);
       assertTrue(fn instanceof Supplier, "expected custom utility " + key + " to exist");
       Map<String, Object> result = ((Supplier<Map<String, Object>>) fn).get();
-      assertEquals(key.toUpperCase(), result.get("util"),
+      assertEquals(key.toUpperCase(Locale.ROOT), result.get("util"),
           "custom utility " + key);
     }
   }

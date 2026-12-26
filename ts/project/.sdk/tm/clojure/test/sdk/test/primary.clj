@@ -25,7 +25,7 @@
   ;; copies them verbatim, so the driver normalises, as the lua reference does.
   (when (vs/ismap m)
     (let [out (vs/jm)]
-      (doseq [k (vs/keysof m)] (vs/setprop out (str/lower-case k) (vs/getprop m k)))
+      (doseq [k (vs/keysof m)] (vs/setprop out (core/lower k) (vs/getprop m k)))
       out)))
 
 (defn- neutral

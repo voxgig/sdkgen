@@ -5,6 +5,7 @@ local graphql = require("utility.graphql")
 local Spec = require("core.spec")
 local media = require("utility.media")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -82,7 +83,7 @@ local function make_spec_util(ctx)
     local headers = type(ctx.spec.headers) == "table" and ctx.spec.headers or {}
     local drop = {}
     for key in pairs(headers) do
-      if string.lower(tostring(key)) == "accept" then drop[#drop + 1] = key end
+      if ascii.lower(tostring(key)) == "accept" then drop[#drop + 1] = key end
     end
     for _, key in ipairs(drop) do headers[key] = nil end
     headers["accept"] = accept

@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
@@ -285,7 +286,7 @@ public class HmacFeatureTest {
       http.createContext("/", ex -> {
         Map<String, Object> headers = new LinkedHashMap<>();
         for (String name : ex.getRequestHeaders().keySet()) {
-          headers.put(name.toLowerCase(), ex.getRequestHeaders().getFirst(name));
+          headers.put(name.toLowerCase(Locale.ROOT), ex.getRequestHeaders().getFirst(name));
         }
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("url", base() + ex.getRequestURI());

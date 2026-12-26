@@ -2,6 +2,7 @@
 
 local media = require("utility.media")
 local binary = require("utility.binary")
+local ascii = require("utility.ascii")
 
 
 -- A body streamed from its sources, as the transport contract's request
@@ -12,7 +13,7 @@ local function plan_body(ctx, plan, fetchdef)
   fetchdef["body"] = plan:open(ctx)
   local headers = {}
   for name, value in pairs(fetchdef["headers"] or {}) do
-    if type(name) ~= "string" or string.lower(name) ~= "content-length" then
+    if type(name) ~= "string" or ascii.lower(name) ~= "content-length" then
       headers[name] = value
     end
   end
@@ -65,7 +66,7 @@ local function make_fetch_def_util(ctx)
       and type(transfer.receive) ~= "function" then
     local headers = {}
     for k, v in pairs(fetchdef.headers or {}) do
-      if string.lower(tostring(k)) ~= "accept-encoding" then
+      if ascii.lower(tostring(k)) ~= "accept-encoding" then
         headers[k] = v
       end
     end

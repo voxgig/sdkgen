@@ -8,7 +8,6 @@
 #ifndef SDK_FEATURE_PROXY_HPP
 #define SDK_FEATURE_PROXY_HPP
 
-#include <cctype>
 #include <cstdlib>
 #include <initializer_list>
 #include <mutex>
@@ -118,8 +117,8 @@ private:
   static std::string percentDecode(const std::string& s) {
     std::string out;
     for (size_t i = 0; i < s.size(); i++) {
-      if ('%' == s[i] && i + 2 < s.size() && std::isxdigit((unsigned char)s[i + 1]) &&
-          std::isxdigit((unsigned char)s[i + 2])) {
+      if ('%' == s[i] && i + 2 < s.size() && ascii::xdigit(s[i + 1]) &&
+          ascii::xdigit(s[i + 2])) {
         out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16)));
         i += 2;
       } else {

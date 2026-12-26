@@ -165,7 +165,7 @@
                         (let [hs (.getRequestHeaders ex)]
                           (swap! seen conj {:url (str base (.getRequestURI ex))
                                             :method (.getRequestMethod ex)
-                                            :headers (into {} (map (fn [k] [(str/lower-case k) (.getFirst hs k)])
+                                            :headers (into {} (map (fn [k] [(core/lower k) (.getFirst hs k)])
                                                                    (.keySet hs)))
                                             :body (String. (.readAllBytes (.getRequestBody ex)) "UTF-8")}))
                         (answer ex)
@@ -318,7 +318,7 @@
                                  (let [headers (vs/jm)
                                        out (java.util.LinkedHashMap. ^java.util.Map fd)]
                                    (doseq [[k v] (vs/getprop fd "headers")]
-                                     (when-not (= "content-type" (str/lower-case (str k)))
+                                     (when-not (= "content-type" (core/lower (str k)))
                                        (.put ^java.util.Map headers k v)))
                                    (.put out "headers" headers)
                                    (signing ctx url out)))))

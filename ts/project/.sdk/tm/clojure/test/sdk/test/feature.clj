@@ -32,13 +32,13 @@
 (defn make-response [status data headers]
   (let [h (vs/jm)]
     (when (vs/ismap headers) (doseq [item (or (vs/items headers) [])]
-                               (.put ^java.util.Map h (str/lower-case (str (vs/getprop item 0))) (vs/getprop item 1))))
+                               (.put ^java.util.Map h (core/lower (str (vs/getprop item 0))) (vs/getprop item 1))))
     (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR") "body" "not-used"
            "json" (fn [] data) "headers" h)))
 
 (defn default-server []
   (fn [_fctx _url fetchdef]
-    (let [method (str/upper-case (str (or (vs/getprop fetchdef "method") "GET")))]
+    (let [method (core/upper (str (or (vs/getprop fetchdef "method") "GET")))]
       (if (= method "GET")
         [(make-response 200 (vs/jm "ok" true "method" method) nil) nil]
         [(make-response 200 (vs/jm "ok" true "method" method "echo" (vs/getprop fetchdef "body")) nil) nil]))))
@@ -89,7 +89,7 @@
         (core/oset! result :status-text (core/oget response :status-text))
         (when (vs/ismap (core/oget response :headers))
           (doseq [item (or (vs/items (core/oget response :headers)) [])]
-            (.put ^java.util.Map headers (str/lower-case (str (vs/getprop item 0))) (vs/getprop item 1))))
+            (.put ^java.util.Map headers (core/lower (str (vs/getprop item 0))) (vs/getprop item 1))))
         (core/oset! result :headers headers)
         (when (core/oget response :json) (core/oset! result :body ((core/oget response :json))))
         (core/oset! result :resdata (core/oget result :body))

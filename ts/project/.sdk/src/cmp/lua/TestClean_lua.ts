@@ -55,6 +55,7 @@ local vs = require("utility.struct.struct")
 local sdk = require("${model.name}_sdk")
 local runner = require("test.runner")
 local BaseFeature = require("feature.base_feature")
+local ascii = require("utility.ascii")
 
 
 -- Generated: the credential's wire placement is fixed when the SDK is built.
@@ -140,7 +141,7 @@ do
       ids[#ids + 1] = id
     end
   end
-  table.sort(ids)
+  table.sort(ids, ascii.less)
   for i, id in ipairs(ids) do
     RECORDS[i] = { id, "CANARY-RECORD" .. (i - 1) .. "-" .. (string.gsub(id, "[^%w]", "")) .. "-q7w3e1" }
     FORMS[#FORMS + 1] = RECORDS[i][2]
@@ -165,7 +166,7 @@ local CARRIERS = {
 -- Header tables keep the caller's spelling; the assertion should not care.
 local function header(map, name)
   for k, v in pairs(map or {}) do
-    if type(k) == "string" and string.lower(k) == string.lower(name) then
+    if type(k) == "string" and ascii.lower(k) == ascii.lower(name) then
       return v
     end
   end
@@ -204,7 +205,7 @@ local function content_leaks(text, marker)
   if string.find(values, table.concat(bytes, ","), 1, true) ~= nil then
     found[#found + 1] = "byte values"
   end
-  if string.find(string.lower(flat), hex, 1, true) ~= nil then
+  if string.find(ascii.lower(flat), hex, 1, true) ~= nil then
     found[#found + 1] = "hex"
   end
   if string.find(flat, base64(marker), 1, true) ~= nil then
@@ -429,7 +430,7 @@ function StepFailFeature:PreResult(ctx) ctx.result = nil end
 local function response(status, data, headers)
   local h = { ["content-type"] = "application/json" }
   for k, v in pairs(headers or {}) do
-    h[string.lower(k)] = v
+    h[ascii.lower(k)] = v
   end
   return {
     status = status,
@@ -648,7 +649,7 @@ local function usable_op()
       accessors[#accessors + 1] = k
     end
   end
-  table.sort(accessors)
+  table.sort(accessors, ascii.less)
 
   local rank = { list = 0, load = 1 }
   for _, accessor in ipairs(accessors) do
@@ -722,7 +723,7 @@ local function binary_op()
       accessors[#accessors + 1] = k
     end
   end
-  table.sort(accessors)
+  table.sort(accessors, ascii.less)
 
   for _, accessor in ipairs(accessors) do
     local ok, inst = pcall(plain[accessor], plain)
@@ -734,7 +735,7 @@ local function binary_op()
       for op in pairs(opdefs) do
         ops[#ops + 1] = op
       end
-      table.sort(ops)
+      table.sort(ops, ascii.less)
       for _, op in ipairs(ops) do
         local points = type(opdefs[op]) == "table" and opdefs[op].points or nil
         for _, point in ipairs(type(points) == "table" and points or {}) do
@@ -828,7 +829,7 @@ local function binary_slots()
       accessors[#accessors + 1] = k
     end
   end
-  table.sort(accessors)
+  table.sort(accessors, ascii.less)
 
   local function raw(side)
     return type(side) == "table" and side.kind == "raw" and side.binary == true
@@ -938,7 +939,7 @@ local function with_transport(far, slot, hops, fn)
 
   http.request = function(reqt)
     drain(reqt.source)
-    local a = answer(reqt.url, string.upper(reqt.method or "GET"))
+    local a = answer(reqt.url, ascii.upper(reqt.method or "GET"))
     if a.fail ~= nil then
       return nil, a.fail
     end
@@ -967,7 +968,7 @@ local function with_transport(far, slot, hops, fn)
       },
     }
     function conn:sendrequestline(m, uri)
-      method = string.upper(m)
+      method = ascii.upper(m)
       url = "https://" .. host .. ((port == 443 or port == nil) and "" or ":" .. port) .. uri
     end
     function conn:sendheaders() end

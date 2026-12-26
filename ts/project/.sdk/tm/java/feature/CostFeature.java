@@ -3,6 +3,7 @@ package JAVAPACKAGE.feature;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -507,7 +508,7 @@ public class CostFeature extends BaseFeature {
 
   // Render a money amount without an exponent or trailing zeros.
   private String numstr(double n) {
-    String s = String.format("%.10f", n);
+    String s = String.format(Locale.ROOT, "%.10f", n);
     s = s.replaceAll("0+$", "").replaceAll("\\.$", "");
     return "".equals(s) ? "0" : s;
   }

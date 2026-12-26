@@ -101,7 +101,6 @@
 #define SDK_FEATURE_SECRETS_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -806,7 +805,7 @@ private:
     if (expires.is_number()) {
       seconds = static_cast<double>(expires.as_int());
     } else if (expires.is_string()) {
-      seconds = std::strtod(expires.as_string().c_str(), nullptr);
+      if (!readNumber(expires.as_string(), seconds)) seconds = 0;
     }
     if (!(0 < seconds)) return 0;
     return nowMs() + static_cast<long long>((seconds - 60 < 1 ? 1 : seconds - 60) * 1000);
@@ -1017,7 +1016,7 @@ private:
     size_t sep = url.find("://");
     if (std::string::npos == sep || 5 < sep) return "";
     std::string scheme = url.substr(0, sep);
-    for (auto& c : scheme) c = (char)std::tolower((unsigned char)c);
+    for (auto& c : scheme) c = ascii::lower(c);
     if ("http" != scheme && "https" != scheme) return "";
     size_t end = std::min(url.find_first_of("/?#", sep + 3), url.size());
     size_t auth = url.rfind('@', end);
@@ -1038,7 +1037,7 @@ private:
       port = std::to_string(std::stol(port));
     }
     std::string host = url.substr(auth, hostend - auth);
-    for (auto& c : host) c = (char)std::tolower((unsigned char)c);
+    for (auto& c : host) c = ascii::lower(c);
     if (nullptr != rest) *rest = end;
     return scheme + "://" + host + ":" + port;
   }

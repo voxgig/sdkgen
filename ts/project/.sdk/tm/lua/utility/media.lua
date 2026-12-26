@@ -4,6 +4,7 @@
 -- Accept header, and `body` (the model's `rb`) for the request body.
 
 local vs = require("utility.struct.struct")
+local ascii = require("utility.ascii")
 
 local M = {}
 
@@ -14,7 +15,7 @@ M.RAW_BODY = "$body"
 ---@param media any
 ---@return boolean
 function M.is_json_media(media)
-  local m = string.lower((tostring(media or ""):match("^[^;]*")):match("^%s*(.-)%s*$"))
+  local m = ascii.lower((tostring(media or ""):match("^[^;]*")):match("^%s*(.-)%s*$"))
   return m == "application/json" or m == "text/json" or m:sub(-5) == "+json"
 end
 
@@ -25,7 +26,7 @@ local TEXT_MEDIA = { "json", "xml", "html", "javascript", "ecmascript", "yaml", 
 ---@param ctype any
 ---@return boolean
 function M.is_text_media(ctype)
-  local m = string.lower((string.match(tostring(ctype or ""), "^%s*([^;]*)") or ""))
+  local m = ascii.lower((string.match(tostring(ctype or ""), "^%s*([^;]*)") or ""))
   m = string.gsub(m, "%s+$", "")
   if m == "" or string.sub(m, 1, 5) == "text/" then
     return true
@@ -55,8 +56,8 @@ function M.header_value(headers, name)
     return ""
   end
   for k, v in pairs(headers) do
-    if string.lower(tostring(k)) == name then
-      return tostring(v)
+    if ascii.lower(tostring(k)) == name then
+      return ascii.text(v)
     end
   end
   return ""
@@ -123,9 +124,9 @@ end
 ---@param accept string
 ---@return string?
 function M.chosen_media(point, accept)
-  local want = string.lower((tostring(accept):gsub("^%s+", ""):gsub("%s+$", "")))
+  local want = ascii.lower((tostring(accept):gsub("^%s+", ""):gsub("%s+$", "")))
   for _, media in ipairs(M.declared_media(point)) do
-    if want == string.lower(media) then
+    if want == ascii.lower(media) then
       return media
     end
   end
@@ -185,7 +186,7 @@ end
 
 local function has_header(headers, name)
   for key in pairs(headers) do
-    if type(key) == "string" and string.lower(key) == name then
+    if type(key) == "string" and ascii.lower(key) == name then
       return true
     end
   end
@@ -209,7 +210,7 @@ function M.media_headers(point, headers)
   if (kind == "raw" or kind == "json") and type(media) == "string" and media ~= "" then
     local drop = {}
     for key, val in pairs(headers) do
-      if type(key) == "string" and string.lower(key) == "content-type" and M.is_json_media(val) then
+      if type(key) == "string" and ascii.lower(key) == "content-type" and M.is_json_media(val) then
         drop[#drop + 1] = key
       end
     end

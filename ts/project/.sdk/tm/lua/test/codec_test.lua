@@ -7,6 +7,7 @@
 
 local sdk = require("project-name-_sdk")
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
 local CONFIG = PROBE:get_root_ctx().config
@@ -51,7 +52,7 @@ while true do
   local h = conn:receive("*l")
   if h == nil or h == "" then break end
   local k, v = h:match("^([^:]+):%s*(.*)$")
-  if k ~= nil then headers[k:lower()] = v end
+  if k ~= nil then headers[ascii.lower(k)] = v end
 end
 local body = ""
 local len = tonumber(headers["content-length"] or "0") or 0
@@ -110,7 +111,7 @@ end
 local function accessors(client)
   local out = {}
   for name in pairs(CONFIG.entity) do
-    local accessor = name:gsub("_(%l)", string.upper):gsub("^%l", string.upper)
+    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
     local ok, ent = pcall(function() return client[accessor](client) end)
     if ok and type(ent) == "table" and ent.get_name ~= nil and ent:get_name() == name then
       out[name] = accessor
@@ -307,7 +308,7 @@ end
 local function sorted(tbl)
   local keys = {}
   for k in pairs(tbl) do keys[#keys + 1] = k end
-  table.sort(keys)
+  table.sort(keys, ascii.less)
   return keys
 end
 
@@ -809,7 +810,7 @@ local function readable(c)
       local line = head:match("^[^\r\n]*")
       c.method, c.url = line:match("^(%S+)%s+(%S+)")
       c.headers = {}
-      for k, v in head:gmatch("\r\n([^:\r\n]+):%s*([^\r\n]*)") do c.headers[k:lower()] = v end
+      for k, v in head:gmatch("\r\n([^:\r\n]+):%s*([^\r\n]*)") do c.headers[ascii.lower(k)] = v end
       if MODE == "limits" and c.url:match("^/stall%-upload") then
         c.upload, c.state, c["until"] = true, "hold", socket.gettime() + STALL
       else
@@ -820,7 +821,7 @@ local function readable(c)
   if c.state == "body" then
     local done, body = false, nil
     local len = tonumber(c.headers["content-length"] or "")
-    if (c.headers["transfer-encoding"] or ""):lower():find("chunked") then
+    if ascii.lower(c.headers["transfer-encoding"] or ""):find("chunked") then
       local out, rest = {}, c.buf
       while true do
         local size, after = rest:match("^(%x+)\r\n()")
@@ -1319,7 +1320,7 @@ describe("codec: core read", function()
     assert.are.equal(FILE, assert(h:bytes()))
     local asked = {}
     for k, v in pairs(sent[1] or {}) do
-      if string.lower(k) == "accept-encoding" then asked[#asked + 1] = v end
+      if ascii.lower(k) == "accept-encoding" then asked[#asked + 1] = v end
     end
     assert.are.same({ "identity" }, asked)
 

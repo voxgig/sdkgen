@@ -9,6 +9,7 @@
 #endif
 
 #include "ctest.h"
+#include "ascii.h"
 #include "feature_harness.h"
 
 #include <stdio.h>
@@ -30,7 +31,6 @@ int main(void) {
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
-#include <strings.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -75,7 +75,7 @@ static const char* header_of(const char* head, const char* name) {
   static char value[512];
   size_t n = strlen(name);
   for (const char* line = strstr(head, "\r\n"); NULL != line; line = strstr(line + 2, "\r\n")) {
-    if (0 == strncasecmp(line + 2, name, n) && ':' == line[2 + n]) {
+    if (0 == ascii_ncasecmp(line + 2, name, n) && ':' == line[2 + n]) {
       const char* v = line + 3 + n;
       while (' ' == *v) v++;
       size_t len = strcspn(v, "\r");

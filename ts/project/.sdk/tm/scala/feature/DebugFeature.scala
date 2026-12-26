@@ -232,12 +232,12 @@ class DebugFeature extends BaseFeature("debug", "0.0.1", true) {
     val listed = FeatureOptions.foptStrList(this.options, "redact")
     if (listed != null) {
       val pit = listed.iterator()
-      while (pit.hasNext) patterns.add(pit.next().toLowerCase())
+      while (pit.hasNext) patterns.add(pit.next().toLowerCase(java.util.Locale.ROOT))
     }
     val it = headers.entrySet().iterator()
     while (it.hasNext) {
       val h = it.next()
-      if (patterns.contains(h.getKey.toLowerCase())) {
+      if (patterns.contains(h.getKey.toLowerCase(java.util.Locale.ROOT))) {
         out.put(h.getKey, "[redacted]")
       } else {
         out.put(h.getKey, h.getValue)

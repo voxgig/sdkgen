@@ -17,6 +17,7 @@ local optionmod = require("utility.option")
 local sha = require("utility.sha")
 local config = require("config_shared")()
 local BaseFeature = require("feature.base_feature")
+local ascii = require("utility.ascii")
 
 local SCHEMES = type(config.schemes) == "table" and config.schemes or {}
 
@@ -129,8 +130,8 @@ end
 
 -- A header name in lower case, and with its first letter upper case.
 local function spellings(name)
-  local lower = string.lower(name)
-  return { lower, string.upper(lower:sub(1, 1)) .. lower:sub(2) }
+  local lower = ascii.lower(name)
+  return { lower, ascii.upper(lower:sub(1, 1)) .. lower:sub(2) }
 end
 
 -- A request's headers as spelled.
@@ -144,7 +145,7 @@ end
 local function values_of(headers, name)
   local out = {}
   for k, v in pairs(headers) do
-    if string.lower(k) == string.lower(name) then out[#out + 1] = v end
+    if ascii.lower(k) == ascii.lower(name) then out[#out + 1] = v end
   end
   return out
 end
@@ -306,7 +307,7 @@ describe("construction", function()
       for k, v in pairs(entry) do own[k] = v end
       entries[#entries + 1] = own
     end
-    table.sort(entries, function(a, b) return a.id < b.id end)
+    table.sort(entries, function(a, b) return ascii.less(a.id, b.id) end)
     -- The paths are this SDK's own, so the options go as given.
     local function says(options, code, at, text, label)
       refused(options, code, label, { "Probe: the " .. at .. " option " .. text }, nil, true)
@@ -325,10 +326,10 @@ describe("construction", function()
         end
       end
     end
-    table.sort(wases)
+    table.sort(wases, ascii.less)
     local shared = nil
     for _, was in ipairs(wases) do
-      table.sort(moved[was])
+      table.sort(moved[was], ascii.less)
       says(holding({ was }, "x1"), "option_moved", was,
         "has moved: set " .. table.concat(moved[was], " or ") .. " instead", "moved: " .. was)
       if shared == nil and #moved[was] > 1 then shared = was end
@@ -358,7 +359,7 @@ describe("construction", function()
         end
       end
     end
-    table.sort(unread)
+    table.sort(unread, ascii.less)
     for _, at in ipairs(unread) do
       says(holding({ at }, "x1"), "option_unused", at, "is not used: " .. unused[at], "unused: " .. at)
     end
@@ -434,7 +435,7 @@ describe("construction", function()
         end
       end
     end
-    table.sort(maps)
+    table.sort(maps, ascii.less)
     assert.is_true(#maps > 0, "this SDK's table has no option with a default inside a map")
 
     for _, path in ipairs(maps) do
@@ -484,7 +485,7 @@ describe("construction", function()
           fetcher = function(_ctx, fullurl, fetchdef)
             local headers = {}
             for k, v in pairs((fetchdef or {}).headers or {}) do
-              headers[string.lower(tostring(k))] = tostring(v)
+              headers[ascii.lower(tostring(k))] = tostring(v)
             end
             req = { url = tostring(fullurl), headers = headers }
             return { status = 200, statusText = "OK", headers = {},
@@ -499,7 +500,7 @@ describe("construction", function()
       local parts = { req.url }
       local names = {}
       for name in pairs(req.headers) do names[#names + 1] = name end
-      table.sort(names)
+      table.sort(names, ascii.less)
       for _, name in ipairs(names) do parts[#parts + 1] = name .. "=" .. req.headers[name] end
       return table.concat(parts, " ")
     end
@@ -561,7 +562,7 @@ describe("construction", function()
         fetcher = function(_ctx, fullurl, fetchdef)
           local headers = {}
           for k, v in pairs((fetchdef or {}).headers or {}) do
-            headers[string.lower(tostring(k))] = tostring(v)
+            headers[ascii.lower(tostring(k))] = tostring(v)
           end
           table.insert(sent, { url = tostring(fullurl), headers = headers })
           return { status = 200, statusText = "OK", headers = {},
@@ -598,7 +599,7 @@ describe("construction", function()
       local auth = type(scheme.auth) == "table" and scheme.auth or {}
       local name = type(auth.name) == "string" and auth.name or ""
       local where = type(auth["in"]) == "string" and auth["in"] ~= "" and auth["in"] or "header"
-      for _, header in ipairs({ "authorization", "cookie", where == "header" and string.lower(name) or "" }) do
+      for _, header in ipairs({ "authorization", "cookie", where == "header" and ascii.lower(name) or "" }) do
         if header ~= "" then
           assert.is_nil(req.headers[header], header .. " was sent: " .. seen)
         end
@@ -614,7 +615,7 @@ describe("construction", function()
       end
     end
     for _, value in pairs(req.headers) do
-      local lower = string.lower(value)
+      local lower = ascii.lower(value)
       assert.is_falsy(lower:find("^basic%f[^%w_]") or lower:find("^bearer%f[^%w_]"),
         "a credential header was sent: " .. seen)
     end
@@ -710,7 +711,7 @@ describe("construction", function()
     local auth = (first[1] ~= nil and type(first[1].auth) == "table" and first[1].auth)
       or (type(CONFIGURED.auth) == "table" and CONFIGURED.auth or {})
     -- The config omits the name where it is the default.
-    local lower = type(auth.name) == "string" and string.lower(auth.name) or (#needs > 0 and "authorization" or "")
+    local lower = type(auth.name) == "string" and ascii.lower(auth.name) or (#needs > 0 and "authorization" or "")
     local where = type(auth["in"]) == "string" and auth["in"] ~= "" and auth["in"] or "header"
     if not lone or where ~= "header" or lower == "" then
       print("keyless: 401 with the caller's own header: none, the scheme places no header")
@@ -794,12 +795,12 @@ describe("construction", function()
     local fetcher = function(_ctx, fullurl, fetchdef)
       local probes = {}
       for k in pairs((fetchdef or {}).headers or {}) do
-        local name = string.lower(tostring(k))
+        local name = ascii.lower(tostring(k))
         if name:sub(1, 8) == "x-probe-" then
           probes[#probes + 1] = name
         end
       end
-      table.sort(probes)
+      table.sort(probes, ascii.less)
       local url = tostring(fullurl)
       sent[#sent + 1] = (url:sub(1, #KEYLESS_BASE) == KEYLESS_BASE and "base" or url) ..
         " " .. table.concat(probes, ",")
@@ -1113,7 +1114,7 @@ describe("construction", function()
     local fetcher = function(_ctx, fullurl, fetchdef)
       local headers = {}
       for k, v in pairs((fetchdef or {}).headers or {}) do
-        headers[string.lower(tostring(k))] = tostring(v)
+        headers[ascii.lower(tostring(k))] = tostring(v)
       end
       seen[#seen + 1] = { url = tostring(fullurl), headers = headers }
       return { status = 200, statusText = "OK", headers = {},
@@ -1145,8 +1146,8 @@ describe("construction", function()
         local key, val = string.match(string.match(piece, "^%s*(.-)%s*$"), "^([^=]*)=?(.*)$")
         if name == key then found[#found + 1] = val end
       end
-    elseif wire.headers[string.lower(name)] ~= nil then
-      found[#found + 1] = wire.headers[string.lower(name)]
+    elseif wire.headers[ascii.lower(name)] ~= nil then
+      found[#found + 1] = wire.headers[ascii.lower(name)]
     end
     if #found == 0 then return nil end
     return table.concat(found, ", ")
@@ -1329,14 +1330,14 @@ describe("construction", function()
     local placing = { apikey = true, bearer = true, basic = true }
     local first = headers_in(FIRST ~= nil and schemes_of(FIRST) or {})
     local named = {}
-    for _, name in ipairs(first) do named[string.lower(name)] = true end
+    for _, name in ipairs(first) do named[ascii.lower(name)] = true end
     local several, others = {}, {}
     for _, set in ipairs(SETS) do
       local schemes = schemes_of(set)
       local raw, shares = #(listed(set, "credential") or {}) == 0, false
       for _, scheme in ipairs(schemes) do
         if not placing[scheme.kind or ""] then raw = false end
-        if named[string.lower(declared_header(scheme))] then shares = true end
+        if named[ascii.lower(declared_header(scheme))] then shares = true end
       end
       if raw and #schemes > 1 then several[#several + 1] = set end
       if raw and #first > 0 and set ~= FIRST and not shares then others[#others + 1] = set end

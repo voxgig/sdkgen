@@ -1,22 +1,14 @@
 // prepare_headers utility (mirrors utility/prepare_headers.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-// ASCII rules, as a field name is ASCII: tolower follows the C locale.
-static char lower_ascii(char c) {
-  return 'A' <= c && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
-}
-
 static bool same_name(const char* a, const char* b) {
-  for (; *a && *b; a++, b++) {
-    if (lower_ascii(*a) != lower_ascii(*b)) return false;
-  }
-  return *a == *b;
+  return 0 == ascii_casecmp(a, b);
 }
 
 // Appends a part to a joined string, growing it.
@@ -33,9 +25,9 @@ static void join_part(char** text, size_t* len, const char* sep, const char* par
 
 // Strips the blanks around a cookie piece, in place.
 static char* trim_blank(char* s) {
-  while (isspace((unsigned char)*s)) s++;
+  while (ascii_space((unsigned char)*s)) s++;
   size_t n = strlen(s);
-  while (0 < n && isspace((unsigned char)s[n - 1])) s[--n] = '\0';
+  while (0 < n && ascii_space((unsigned char)s[n - 1])) s[--n] = '\0';
   return s;
 }
 
@@ -91,7 +83,7 @@ static char* name_value(const char* name, const char* value) {
 // Whether a cookie's name, blanks aside, is one the predicate owns.
 static bool cookie_named(const char* cookie, bool (*named)(const char* name, size_t nlen, void* ud), void* ud) {
   size_t nlen = strcspn(cookie, "=");
-  while (0 < nlen && isspace((unsigned char)cookie[nlen - 1])) nlen--;
+  while (0 < nlen && ascii_space((unsigned char)cookie[nlen - 1])) nlen--;
   return named(cookie, nlen, ud);
 }
 
@@ -157,7 +149,7 @@ static char* cookie_pair(const char* wire, voxgig_value* val) {
 
 char* header_lower(const char* name) {
   char* out = strdup(name);
-  for (char* c = out; '\0' != *c; c++) *c = lower_ascii(*c);
+  for (char* c = out; '\0' != *c; c++) *c = (char)ascii_lower((unsigned char)*c);
   return out;
 }
 

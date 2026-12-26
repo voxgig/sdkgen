@@ -1,7 +1,6 @@
 #include "clean.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <mutex>
 #include <shared_mutex>
@@ -26,7 +25,7 @@ std::string normkey(const std::string& key) {
   std::string out;
   for (char c : key) {
     if ('-' == c || '_' == c) continue;
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    out.push_back(ascii::lower(c));
   }
   return out;
 }

@@ -174,7 +174,7 @@ public static class TestRunner
             foreach (var rawline in File.ReadAllLines(envFile))
             {
                 var line = rawline.Trim();
-                if (line == "" || line.StartsWith("#"))
+                if (line == "" || line.StartsWith('#'))
                 {
                     continue;
                 }
@@ -198,7 +198,7 @@ public static class TestRunner
                 if (!string.IsNullOrEmpty(envval))
                 {
                     envval = envval.Trim();
-                    if (envval.StartsWith("{"))
+                    if (envval.StartsWith('{'))
                     {
                         try
                         {
@@ -728,7 +728,7 @@ public static class TestRunner
         return (StructUtils.GetProp(scheme, "slot") as Dictionary<string, object?>
                 ?? new Dictionary<string, object?>())
             .OrderBy(kv => Array.IndexOf(Slots, kv.Key))
-            .Select(kv => Convert.ToString(kv.Value) ?? "").ToList();
+            .Select(kv => Convert.ToString(kv.Value, CultureInfo.InvariantCulture) ?? "").ToList();
     }
 
     // A set's options, scheme by scheme; of a scheme that buys its token, the token.

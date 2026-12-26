@@ -5,8 +5,8 @@
 // finished entry.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,7 +27,7 @@ typedef struct {
 static bool eq_lower(const char* key, const char* pat) {
   size_t i = 0;
   for (; key[i] != '\0' && pat[i] != '\0'; i++) {
-    if (tolower((unsigned char)key[i]) != tolower((unsigned char)pat[i])) return false;
+    if (ascii_lower((unsigned char)key[i]) != ascii_lower((unsigned char)pat[i])) return false;
   }
   return key[i] == '\0' && pat[i] == '\0';
 }

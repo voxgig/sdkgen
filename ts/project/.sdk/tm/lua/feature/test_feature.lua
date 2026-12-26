@@ -6,6 +6,7 @@ local helpers = require("core.helpers")
 local media = require("utility.media")
 local xfer = require("utility.transfer")
 local sha = require("utility.sha")
+local ascii = require("utility.ascii")
 
 local TestFeature = {}
 TestFeature.__index = TestFeature
@@ -146,7 +147,7 @@ local function body_bytes(body)
   if type(body) == "table" then
     return require("dkjson").encode(body)
   end
-  return body == nil and "" or tostring(body)
+  return body == nil and "" or ascii.text(body)
 end
 
 local function find_plain(text, pattern, at)
@@ -238,7 +239,7 @@ end
 -- One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`. Anything else is
 -- ignored, as a server may: the whole answers. "none" is unsatisfiable.
 local function range_of(header, size)
-  local a, b = string.match(string.lower(header or ""), "^%s*bytes%s*=%s*(%d*)%s*%-%s*(%d*)%s*$")
+  local a, b = string.match(ascii.lower(header or ""), "^%s*bytes%s*=%s*(%d*)%s*%-%s*(%d*)%s*$")
   if a == nil or (a == "" and b == "") then
     return nil
   end
@@ -296,7 +297,7 @@ end
 -- An upload's `Repr-Digest` in SHA-256 or SHA-512, where it sends one, must
 -- match what arrived.
 local function digest_holds(header, data)
-  local lower = string.lower(header or "")
+  local lower = ascii.lower(header or "")
   for _, alg in ipairs({ "sha-256", "sha-512" }) do
     local at = string.find(lower, alg, 1, true)
     if at ~= nil then
@@ -576,7 +577,7 @@ function TestFeature:_slot_record(ctx, op, entmap)
   for k in pairs(entmap) do
     keys[#keys + 1] = tostring(k)
   end
-  table.sort(keys)
+  table.sort(keys, ascii.less)
   for _, key in ipairs(keys) do
     local ent = entmap[key]
     if type(ent) == "table" then

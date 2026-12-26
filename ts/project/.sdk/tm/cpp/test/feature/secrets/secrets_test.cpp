@@ -106,7 +106,7 @@ static const std::string& credId() {
 static const std::string& credEnv() {
   static const std::string env = [] {
     std::string out;
-    for (char c : credId()) out += '.' == c ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (char c : credId()) out += '.' == c ? '_' : ascii::upper(c);
     return out;
   }();
   return env;
@@ -1865,7 +1865,7 @@ using Records = std::vector<std::pair<std::string, std::string>>;
 // The name a record is held under in an environment-keyed store.
 static std::string envOf(const std::string& id) {
   std::string out;
-  for (char c : id) out += '.' == c ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  for (char c : id) out += '.' == c ? '_' : ascii::upper(c);
   return out;
 }
 
@@ -1924,7 +1924,7 @@ static std::string carried(const Rec& rec, size_t i, const Value& scheme) {
   std::string name = as_str(getp(auth, "name"));
   if (name.empty()) name = "Authorization";
   if ("header" == where) {
-    for (auto& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (auto& c : name) c = ascii::lower(c);
   }
   Value found = foundAt(as_str(getp(rec.calls[i], "url")), getp(getp(rec.calls[i], "fetchdef"), "headers"),
                         where, name);
@@ -2061,7 +2061,7 @@ static void setsSigning(SetsSeen& seen) {
   std::vector<std::string> ids = sdktest::slotIds(scheme);
   std::string header = as_str(getp(getp(scheme, "hmac"), "header"));
   if (header.empty()) header = "authorization";
-  for (auto& c : header) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (auto& c : header) c = ascii::lower(c);
   Records records = {{ids[0], "SIGNID01"}, {ids[1], "SIGNSECRET01"}};
   auto rec = std::make_shared<Rec>();
   std::string given = signedBy(rec, set, header, holding(records), vmap({{"active", Value(false)}}));

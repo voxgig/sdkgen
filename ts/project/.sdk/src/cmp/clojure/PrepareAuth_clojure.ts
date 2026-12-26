@@ -84,7 +84,7 @@ function render(spec: AuthSpec): string {
 (defn- auth-placement [ctx scheme lone]
   (let [auth (let [a (vs/getprop scheme "auth")] (if (vs/ismap a) a (vs/jm)))
         where (or (auth-text (vs/getprop auth "in")) "header")
-        named (fn [n] (if (= "header" where) (fold-name n) n))
+        named (fn [n] (if (= "header" where) (lower n) n))
         declared (named (let [n (vs/getprop auth "name")] (if (nil? n) "" (str n))))
         asked (when lone (auth-text (option ctx (OPTION "auth.name"))))
         prefix (if lone (option ctx (OPTION "auth.prefix")) (vs/getprop auth "prefix"))]
@@ -224,7 +224,7 @@ ${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded.
                {:marked off :signed false :sends [] :lacking [] :feature nil} schemes)
               _ (when (or signed (seq sends)) (drop-caller-headers! ctx headers own lacking))
               ;; What the caller's own headers carry, read before the credentials go in.
-              carried (if (vs/ismap headers) (into #{} (map fold-name) (vs/keysof headers)) #{})]
+              carried (if (vs/ismap headers) (into #{} (map lower) (vs/keysof headers)) #{})]
           (doseq [[where name value] sends] (auth-place! ctx where name value))
           (when marked (credential-mark! ctx authset lacking carried feature))
           [spec nil])))))

@@ -23,6 +23,7 @@
 // with cost first.
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,6 +181,13 @@ static bool cost_rate(voxgig_value* options, Context* ctx, double* out) {
   return found;
 }
 
+static char* number_text(double d) {
+  voxgig_value* val = v_num(d);
+  char* text = voxgig_stringify(val, -1);
+  voxgig_release(val);
+  return text;
+}
+
 // Price one attempt: a reported header figure, else the rate table, else the
 // flat unit. `source` receives a static string.
 static double cost_price(voxgig_value* options, Context* ctx, voxgig_value* res,
@@ -189,7 +197,7 @@ static double cost_price(voxgig_value* options, Context* ctx, voxgig_value* res,
     const char* raw = fres_header(res, header);
     if (raw && raw[0] != '\0') {
       char* endp = NULL;
-      double n = strtod(raw, &endp);
+      double n = voxgig_strtod(raw, &endp);
       if (endp != raw) {
         *source = "header";
         return n * cost_per_unit(options);
@@ -229,7 +237,7 @@ static bool cost_body_amount(voxgig_value* options, Context* ctx, double* out) {
     const char* s = voxgig_as_string(v);
     if (s) {
       char* endp = NULL;
-      double n = strtod(s, &endp);
+      double n = voxgig_strtod(s, &endp);
       if (endp != s) {
         *out = n * cost_per_unit(options);
         return true;
@@ -340,8 +348,12 @@ static void cost_pre_point(CostFeature* cf, Context* ctx) {
   if (strcmp(fopt_str(cf->options, "onBudget", "warn"), "deny") != 0) return;
 
   char msg[320];
-  snprintf(msg, sizeof(msg), "Cost budget of %g %s is spent (%g %s used)", t->limit,
-           t->currency, t->amount, t->currency);
+  char* limit = number_text(t->limit);
+  char* amount = number_text(t->amount);
+  snprintf(msg, sizeof(msg), "Cost budget of %s %s is spent (%s %s used)", limit,
+           t->currency, amount, t->currency);
+  free(limit);
+  free(amount);
   PNError* err = context_make_error(ctx, "cost_budget", msg);
 
   // Short-circuit endpoint resolution; make_point surfaces this error before

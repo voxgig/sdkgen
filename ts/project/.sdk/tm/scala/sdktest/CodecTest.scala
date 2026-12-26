@@ -37,7 +37,7 @@ object SdkCodecTestMain {
 
     server.createContext("/", (ex: HttpExchange) => {
       val headers = scala.collection.mutable.Map[String, String]()
-      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
+      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase(java.util.Locale.ROOT), String.join(", ", v)))
       val sent = ex.getRequestBody.readAllBytes()
       arrivals.synchronized {
         arrivals.add(Arrived(ex.getRequestMethod, ex.getRequestURI.toString, headers.toMap, sent))
@@ -654,7 +654,7 @@ object CodecJoins {
     server.setExecutor(workers)
     server.createContext("/", (ex: HttpExchange) => {
       val headers = scala.collection.mutable.Map[String, String]()
-      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
+      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase(java.util.Locale.ROOT), String.join(", ", v)))
       val body = ex.getRequestBody.readAllBytes()
       arrivals.synchronized(arrivals.add((ex.getRequestMethod, ex.getRequestURI.toString, headers.toMap, body)))
       val (code, hs, out) = route(ex.getRequestURI.getPath, 0)

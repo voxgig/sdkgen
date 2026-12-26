@@ -36,8 +36,8 @@ public static partial class SdkUtility
         // A followed link keeps its own ending, whatever the route's.
         var slashed = (!spec.Followed && ctx.Point != null &&
             StructUtils.GetProp(ctx.Point, "orig") is string orig &&
-            orig.EndsWith("/")) || (spec.Path?.EndsWith("/") ?? false);
-        if (slashed && string.IsNullOrEmpty(spec.Suffix) && !url.EndsWith("/"))
+            orig.EndsWith('/')) || (spec.Path?.EndsWith('/') ?? false);
+        if (slashed && string.IsNullOrEmpty(spec.Suffix) && !url.EndsWith('/'))
         {
             url += "/";
         }

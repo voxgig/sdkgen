@@ -200,7 +200,7 @@
                     (let [headers (vs/jm)]
                       (doseq [item (or (vs/items (vs/getprop def "headers")) [])]
                         (let [k (vs/getprop item 0)]
-                          (when-not (#{"range" "if-range"} (str/lower-case (str k)))
+                          (when-not (#{"range" "if-range"} (core/lower (str k)))
                             (.put ^java.util.Map headers k (vs/getprop item 1)))))
                       (.put ^java.util.Map headers "range" (str "bytes=" @offset "-" (when (some? @total) (dec @total))))
                       (.put ^java.util.Map headers "if-range" @etag)

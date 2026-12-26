@@ -32,6 +32,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -276,7 +277,7 @@ final class BinaryUpload {
       for (String h = line(in); h != null && !h.isEmpty(); h = line(in)) {
         int colon = h.indexOf(':');
         if (0 < colon) {
-          headers.put(h.substring(0, colon).trim().toLowerCase(), h.substring(colon + 1).trim());
+          headers.put(h.substring(0, colon).trim().toLowerCase(Locale.ROOT), h.substring(colon + 1).trim());
         }
       }
       String planned;
@@ -553,7 +554,7 @@ final class BinaryUpload {
     }
 
     Map<String, Object> fetch(String url, Map<String, Object> def) {
-      String method = String.valueOf(def.getOrDefault("method", "GET")).toUpperCase();
+      String method = String.valueOf(def.getOrDefault("method", "GET")).toUpperCase(Locale.ROOT);
       byte[] body = bodyOf(def.get("body"));
       Map<String, Object> headers = BinaryTest.mapOf(def, "headers");
       if ("POST".equals(method)) {

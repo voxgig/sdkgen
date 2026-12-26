@@ -178,7 +178,7 @@ public class CleanTest
         {
             foreach (DictionaryEntry kv in dict)
             {
-                if (string.Equals(Convert.ToString(kv.Key), name, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(Convert.ToString(kv.Key, System.Globalization.CultureInfo.InvariantCulture), name, StringComparison.OrdinalIgnoreCase))
                 {
                     return kv.Value;
                 }
@@ -254,7 +254,7 @@ public class CleanTest
                 var sb = new StringBuilder("{");
                 foreach (DictionaryEntry kv in dict)
                 {
-                    sb.Append(JsonSerializer.Serialize(Convert.ToString(kv.Key)))
+                    sb.Append(JsonSerializer.Serialize(Convert.ToString(kv.Key, System.Globalization.CultureInfo.InvariantCulture)))
                       .Append(':').Append(Render(kv.Value)).Append(',');
                 }
                 return sb.Append('}').ToString();
@@ -284,7 +284,7 @@ public class CleanTest
             try { out_.Add(new Sink(name + ":" + kind, fn())); } catch (Exception) { }
         }
         Push("json", () => StructUtils.Jsonify(val, 0));
-        Push("string", () => Convert.ToString(val) ?? "");
+        Push("string", () => Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture) ?? "");
         Push("render", () => Render(val));
         if (val is ${Name}Error se)
         {
@@ -978,13 +978,13 @@ ${candidateLines}
             }
             else if ("cookie" == AuthWhere)
             {
-                var cookie = Convert.ToString(Header(spec.GetValueOrDefault("headers"), "cookie")) ?? "";
+                var cookie = Convert.ToString(Header(spec.GetValueOrDefault("headers"), "cookie"), System.Globalization.CultureInfo.InvariantCulture) ?? "";
                 Assert.True(cookie.Contains(Mask), "cookie: " + cookie);
             }
             else
             {
-                var cred = Convert.ToString(Header(spec.GetValueOrDefault("headers"), AuthName)) ?? "";
-                Assert.True(cred.EndsWith(Mask), AuthName + ": " + cred);
+                var cred = Convert.ToString(Header(spec.GetValueOrDefault("headers"), AuthName), System.Globalization.CultureInfo.InvariantCulture) ?? "";
+                Assert.True(cred.EndsWith(Mask, StringComparison.Ordinal), AuthName + ": " + cred);
             }
         }
         Assert.Equal(Mask, Header(spec.GetValueOrDefault("headers"), "x-custom-token"));
@@ -1433,7 +1433,7 @@ ${candidateLines}
         {
             var href = req.RequestUri!.AbsoluteUri;
             _hops.Add(href);
-            if (!href.StartsWith("https://" + CapHost + "/"))
+            if (!href.StartsWith("https://" + CapHost + "/", StringComparison.Ordinal))
             {
                 var hop = new HttpResponseMessage(HttpMethod.Get == req.Method
                     ? System.Net.HttpStatusCode.Found : System.Net.HttpStatusCode.TemporaryRedirect)

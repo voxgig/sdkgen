@@ -1,11 +1,11 @@
 // prepare_body utility (mirrors utility/prepare_body.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 static const char* ROUTED_KINDS[] = { "header", "cookie", "query" };
 
@@ -85,7 +85,7 @@ static voxgig_value* encode_body(Context* ctx, const char* kind, voxgig_value* d
   if (voxgig_is_map(headers)) {
     voxgig_map* hm = voxgig_as_map(headers);
     for (size_t j = hm->len; j > 0; j--) {
-      if (0 == strcasecmp(hm->entries[j - 1].key, "content-type")) {
+      if (0 == ascii_casecmp(hm->entries[j - 1].key, "content-type")) {
         voxgig_value* dk = voxgig_new_string(hm->entries[j - 1].key);
         voxgig_delprop(headers, dk);
         voxgig_release(dk);

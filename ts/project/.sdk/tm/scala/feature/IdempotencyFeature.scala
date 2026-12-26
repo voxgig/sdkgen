@@ -66,12 +66,12 @@ class IdempotencyFeature extends BaseFeature("idempotency", "0.0.1", true) {
     }
     var method = ""
     if (ctx.spec != null) {
-      method = ctx.spec.method.toUpperCase()
+      method = ctx.spec.method.toUpperCase(java.util.Locale.ROOT)
     }
     if (!"".equals(method)) {
       val it = methods.iterator()
       while (it.hasNext) {
-        if (it.next().toUpperCase().equals(method)) {
+        if (it.next().toUpperCase(java.util.Locale.ROOT).equals(method)) {
           return true
         }
       }

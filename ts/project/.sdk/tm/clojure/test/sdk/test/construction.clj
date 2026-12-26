@@ -71,12 +71,12 @@
 
 ;; The values a request carries under a header name, however it is spelled.
 (defn- values-of [wire name]
-  (vec (for [[k v] (:headers wire) :when (= (core/fold-name k) (core/fold-name name))] v)))
+  (vec (for [[k v] (:headers wire) :when (= (core/lower k) (core/lower name))] v)))
 
 ;; A header name in lower case, and with its first letter upper case.
 (defn- spellings [name]
-  (let [lower (core/fold-name name)]
-    [lower (str (str/upper-case (subs lower 0 1)) (subs lower 1))]))
+  (let [lower (core/lower name)]
+    [lower (str (core/upper (subs lower 0 1)) (subs lower 1))]))
 
 (defn- fetching [fetch] (vs/jm "fetcher" (fn [_ctx url fetchdef] (fetch url fetchdef))))
 
@@ -231,7 +231,7 @@
     (when (empty? credential)
       ;; The config omits the name where it is the default.
       (let [lower (let [n (vs/getprop auth "name")]
-                    (cond (string? n) (core/fold-name n) (seq needs) "authorization" :else ""))
+                    (cond (string? n) (core/lower n) (seq needs) "authorization" :else ""))
             where (let [w (vs/getprop auth "in")] (if (and (string? w) (seq w)) w "header"))]
         (if (or (not lone) (not= "header" where) (empty? lower))
           (println "keyless: 401 with the caller's own header: none, the scheme places no header")
@@ -656,7 +656,7 @@
                          fetcher (fn [_ctx url fetchdef]
                                    (let [h (vs/getprop fetchdef "headers")]
                                      (reset! req (str url " " (str/join " " (for [k (if (vs/ismap h) (vs/keysof h) [])]
-                                                                              (str (str/lower-case (str k)) "="
+                                                                              (str (core/lower (str k)) "="
                                                                                    (vs/getprop h k)))))))
                                    [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}"
                                            "json" (fn [] (vs/jm)))
@@ -701,7 +701,7 @@
                       (let [given (vs/getprop fetchdef "headers")
                             probes (if (vs/ismap given)
                                      (vec (sort (filter #(str/starts-with? % "x-probe-")
-                                                        (map #(str/lower-case (str %)) (vs/keysof given)))))
+                                                        (map #(core/lower (str %)) (vs/keysof given)))))
                                      [])]
                         (swap! sent conj [(str/starts-with? (str url) keyless-base) probes])
                         [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}"
@@ -957,11 +957,11 @@
   (t/run-check rec "construction-a-callers-header-beside-a-set"
     (fn []
       (let [first-names (declared-headers (schemes-of (first (sets))))
-            lower (set (map core/fold-name first-names))
+            lower (set (map core/lower first-names))
             raw (filterv #(and (empty? (strs (vs/getprop % "credential"))) (places-each? %)) (sets))
             several (filterv #(< 1 (count (schemes-of %))) raw)
             others (filterv (fn [s] (and (seq first-names)
-                                         (not-any? #(contains? lower (core/fold-name %))
+                                         (not-any? #(contains? lower (core/lower %))
                                                    (declared-headers (schemes-of s)))))
                             raw)
             ask (fn [s own options]

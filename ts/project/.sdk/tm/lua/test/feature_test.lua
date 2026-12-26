@@ -11,6 +11,7 @@
 
 local vs = require("utility.struct.struct")
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 
 -- The module, or nil when it is absent; one that fails to load is raised.
@@ -73,7 +74,7 @@ end
 local function make_response(status, data, headers)
   local h = {}
   for k, v in pairs(headers or {}) do
-    h[string.lower(k)] = v
+    h[ascii.lower(k)] = v
   end
   return {
     status = status,
@@ -86,7 +87,7 @@ end
 
 
 local function default_server(fctx, fullurl, fetchdef)
-  local method = string.upper(fetchdef["method"] or "GET")
+  local method = ascii.upper(fetchdef["method"] or "GET")
   if method == "GET" then
     return make_response(200, { ok = true, method = method })
   end
@@ -212,7 +213,7 @@ local function make_client(spec)
         table.insert(keys, k)
       end
     end
-    table.sort(keys)
+    table.sort(keys, ascii.less)
     local parts = {}
     for _, k in ipairs(keys) do
       table.insert(parts, vs.escurl(tostring(k)) .. "=" .. vs.escurl(tostring(q[k])))

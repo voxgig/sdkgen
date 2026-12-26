@@ -2,6 +2,7 @@
 
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
+local ascii = require("utility.ascii")
 
 local runner = {}
 
@@ -239,7 +240,7 @@ function runner.live_list(data)
   for k, _ in pairs(data) do
     keys[#keys + 1] = tostring(k)
   end
-  table.sort(keys)
+  table.sort(keys, ascii.less)
   for _, k in ipairs(keys) do
     if type(data[k]) == "table" and is_list(data[k]) then
       return data[k]
@@ -263,7 +264,7 @@ function runner.live_describe(result, err)
   end
   local ctype = nil
   for k, v in pairs(result["headers"] or {}) do
-    if string.lower(tostring(k)) == "content-type" then
+    if ascii.lower(tostring(k)) == "content-type" then
       ctype = (tostring(v):match("^[^;]*"):gsub("%s+$", ""))
     end
   end
@@ -488,7 +489,7 @@ local function moved(opts, moves)
     for name in pairs(fmap) do
       if not listed[name] then rest[#rest + 1] = name end
     end
-    table.sort(rest)
+    table.sort(rest, ascii.less)
     for _, name in ipairs(rest) do
       local entry = { name = name }
       for k, v in pairs(fmap[name]) do entry[k] = v end
@@ -559,7 +560,7 @@ function runner.slot_ids(scheme)
   for name in pairs(slot) do names[#names + 1] = name end
   table.sort(names, function(a, b)
     if rank(a) ~= rank(b) then return rank(a) < rank(b) end
-    return a < b
+    return ascii.less(a, b)
   end)
   local ids = {}
   for _, name in ipairs(names) do ids[#ids + 1] = slot[name] end
@@ -617,7 +618,7 @@ local function index()
     end
   end
   for name in pairs(BYNAME) do NAMES[#NAMES + 1] = name end
-  table.sort(NAMES)
+  table.sort(NAMES, ascii.less)
   -- The earlier names a message can quote: camel-cased or dotted, never a word.
   for _, name in ipairs(NAMES) do
     if name ~= BYNAME[name].id and string.find(name, "[%u.]") ~= nil then
@@ -626,7 +627,7 @@ local function index()
   end
   table.sort(QUOTED, function(a, b)
     if #a ~= #b then return #a > #b end
-    return a < b
+    return ascii.less(a, b)
   end)
   -- A feature's option by the key its source reads, where no id or earlier
   -- path names it.
@@ -778,7 +779,7 @@ function runner.translated(opts)
   local function visit(node, prefix, into)
     local keys = {}
     for key in pairs(node) do keys[#keys + 1] = key end
-    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    table.sort(keys, function(a, b) return ascii.less(tostring(a), tostring(b)) end)
     for _, key in ipairs(keys) do
       local name = prefix == "" and tostring(key) or prefix .. "." .. tostring(key)
       local value = node[key]

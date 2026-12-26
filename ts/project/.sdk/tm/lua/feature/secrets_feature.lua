@@ -67,6 +67,7 @@ local base64 = require("utility.clean").base64
 local fetcher_util = require("utility.fetcher")
 local getonly_refusal = require("utility.getonly")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -127,8 +128,8 @@ end
 
 local function origin(u)
   local parsed = require("socket.url").parse(u) or {}
-  local scheme = string.lower(parsed.scheme or "")
-  return scheme .. "://" .. string.lower(parsed.host or "") .. ":" ..
+  local scheme = ascii.lower(parsed.scheme or "")
+  return scheme .. "://" .. ascii.lower(parsed.host or "") .. ":" ..
     tostring(parsed.port or (scheme == "https" and 443 or 80))
 end
 
@@ -457,7 +458,7 @@ function SecretsFeature:init(ctx, options)
           if ra ~= rb then
             return ra < rb
           end
-          return a < b
+          return ascii.less(a, b)
         end)
         for _, slot in ipairs(slots) do
           ids[#ids + 1] = s.slot[slot]

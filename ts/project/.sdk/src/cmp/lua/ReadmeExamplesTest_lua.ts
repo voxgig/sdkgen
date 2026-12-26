@@ -458,7 +458,7 @@ for _, doc in ipairs(DOCS) do
             -- that makes its own mock client seeds what it loads, and a file
             -- example's record is seeded.
             local notfound = (type(e) == "table" and e.status == 404)
-              or msg:lower():find("not found", 1, true) or msg:find("%f[%d]404%f[%D]")
+              or require("utility.ascii").lower(msg):find("not found", 1, true) or msg:find("%f[%d]404%f[%D]")
             local file = block:find(":binary(", 1, true)
             assert.is_true(notfound and not file and mocks == 0 and true or false,
               doc.label .. " runnable block #" .. i .. " raised an error a " ..

@@ -13,8 +13,8 @@
 // later reaches the same list every context reads.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,7 +58,7 @@ static char* normkey(const char* key) {
   for (size_t i = 0; i < n; i++) {
     char c = key[i];
     if ('-' == c || '_' == c) continue;
-    out[o++] = (char)tolower((unsigned char)c);
+    out[o++] = (char)ascii_lower((unsigned char)c);
   }
   out[o] = '\0';
   return out;

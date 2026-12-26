@@ -31,6 +31,7 @@ local ProjectNameError = require("core.error")
 local base64 = require("utility.clean").base64
 
 local CONFIG = require("config_shared")()
+local ascii = require("utility.ascii")
 
 
 local ALLOW = {
@@ -44,7 +45,7 @@ local ALLOW = {
 local function transport_resp(status, data, headers)
   local h = {}
   for k, v in pairs(headers or {}) do
-    h[string.lower(k)] = v
+    h[ascii.lower(k)] = v
   end
   return {
     status = status,
@@ -345,9 +346,9 @@ describe("pipeline", function()
       for name in pairs(client:get_root_ctx().config.entity or {}) do
         table.insert(names, name)
       end
-      table.sort(names)
+      table.sort(names, ascii.less)
       for _, name in ipairs(names) do
-        local accessor = name:gsub("_(%l)", string.upper):gsub("^%l", string.upper)
+        local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
         local ok, ent = pcall(function() return client[accessor](client) end)
         if ok and type(ent) == "table" and type(ent.make) == "function" then
           return ent

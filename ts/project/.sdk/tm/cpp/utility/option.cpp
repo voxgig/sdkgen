@@ -4,7 +4,6 @@
 #include "option.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <map>
 
 #include "../core/schema.hpp"
@@ -127,7 +126,7 @@ Value untabled(const CtxPtr& ctx, const OptionEntry* entry) {
 }
 
 std::string upper(std::string s) {
-  for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  for (auto& c : s) c = ascii::upper(c);
   return s;
 }
 
@@ -446,8 +445,8 @@ Value allowSet(const Value& list) {
     const std::string& name = item.as_string();
     size_t s = 0;
     size_t e = name.size();
-    while (s < e && std::isspace(static_cast<unsigned char>(name[s]))) s++;
-    while (e > s && std::isspace(static_cast<unsigned char>(name[e - 1]))) e--;
+    while (s < e && ascii::space(name[s])) s++;
+    while (e > s && ascii::space(name[e - 1])) e--;
     if (e > s) map_put(set, upper(name.substr(s, e - s)), Value(true));
   }
   return set;

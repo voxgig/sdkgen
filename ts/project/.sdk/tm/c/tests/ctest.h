@@ -7,8 +7,8 @@
 #define PROJECTNAME_CTEST_H
 
 #include "api.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -544,8 +544,8 @@ static inline bool ct_former(const char* name, voxgig_value* value, CtInto into,
         size_t len = strcspn(p, ",");
         const char* s = p;
         const char* e = p + len;
-        while (s < e && isspace((unsigned char)*s)) s++;
-        while (e > s && isspace((unsigned char)e[-1])) e--;
+        while (s < e && ascii_space((unsigned char)*s)) s++;
+        while (e > s && ascii_space((unsigned char)e[-1])) e--;
         if (e > s) {
           char* part = strndup(s, (size_t)(e - s));
           voxgig_list_push(voxgig_as_list(parts), v_str(part));
@@ -557,7 +557,7 @@ static inline bool ct_former(const char* name, voxgig_value* value, CtInto into,
     } else {
       char* end = NULL;
       double num = voxgig_is_int(value) ? (double)voxgig_as_int(value)
-        : voxgig_is_double(value) ? voxgig_as_double(value) : strtod(text, &end);
+        : voxgig_is_double(value) ? voxgig_as_double(value) : voxgig_strtod(text, &end);
       if (!voxgig_is_number(value) && NULL != end && '\0' != *end) num = NAN;
       into(ud, found->id, v_num(num));
     }
@@ -656,7 +656,7 @@ static inline voxgig_value* translated(voxgig_value* opts) {
 }
 
 static inline bool ct_word(char c) {
-  return isalnum((unsigned char)c) || '_' == c || '$' == c;
+  return ascii_alnum((unsigned char)c) || '_' == c || '$' == c;
 }
 
 // Each match of name standing as a whole name replaced: no word character or
@@ -791,8 +791,8 @@ static inline const char* declared_header(voxgig_value* scheme) {
 // A header name in lower case, or with its first letter upper case. Malloc'd.
 static inline char* spelled(const char* name, bool upper) {
   char* out = strdup(name);
-  for (char* c = out; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
-  if (upper) out[0] = (char)toupper((unsigned char)out[0]);
+  for (char* c = out; '\0' != *c; c++) *c = (char)ascii_lower((unsigned char)*c);
+  if (upper) out[0] = (char)ascii_upper((unsigned char)out[0]);
   return out;
 }
 

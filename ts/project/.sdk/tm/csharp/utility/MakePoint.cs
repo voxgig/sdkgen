@@ -26,7 +26,7 @@ public static partial class SdkUtility
         {
             return false;
         }
-        return parts[parts.Count - 1] is string last && last.StartsWith("{");
+        return parts[parts.Count - 1] is string last && last.StartsWith('{');
     }
 
     private static readonly Regex PathParamRe = new Regex("^\\{([^{}/]+)\\}\\z");

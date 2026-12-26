@@ -4,6 +4,7 @@ local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 -- A list, load or remove routed to a method with a body sends the match
 -- fields that body declares, never a path parameter, and never a header,
@@ -58,7 +59,7 @@ local function encode_body(ctx, kind, data)
   if type(headers) == "table" then
     local drop = {}
     for key in pairs(headers) do
-      if type(key) == "string" and string.lower(key) == "content-type" then
+      if type(key) == "string" and ascii.lower(key) == "content-type" then
         drop[#drop + 1] = key
       end
     end

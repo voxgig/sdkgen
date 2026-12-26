@@ -1,11 +1,11 @@
 // make_spec utility (mirrors utility/make_spec.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 Spec* make_spec_util(Context* ctx, PNError** err) {
   *err = NULL;
@@ -74,7 +74,7 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
     }
     voxgig_strvec keys = voxgig_keysof(spec->headers);
     for (size_t i = 0; i < keys.len; i++) {
-      if (0 == strcasecmp(keys.data[i], "accept")) {
+      if (0 == ascii_casecmp(keys.data[i], "accept")) {
         voxgig_value* key = voxgig_new_string(keys.data[i]);
         voxgig_delprop(spec->headers, key);
         voxgig_release(key);

@@ -2,6 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local helpers = {}
 
@@ -148,7 +149,7 @@ local function model_names(config)
     for name in pairs(named) do
       list[#list + 1] = name
     end
-    table.sort(list)
+    table.sort(list, ascii.less)
     names[orig] = list
   end
 
@@ -426,9 +427,9 @@ function helpers.allowed(names, item)
   if type(item) ~= "string" or item == "" or type(names) ~= "string" then
     return false
   end
-  local want = string.upper(item)
+  local want = ascii.upper(item)
   for name in string.gmatch(names, "[^,]+") do
-    if string.upper((name:gsub("^%s+", ""):gsub("%s+$", ""))) == want then
+    if ascii.upper((name:gsub("^%s+", ""):gsub("%s+$", ""))) == want then
       return true
     end
   end

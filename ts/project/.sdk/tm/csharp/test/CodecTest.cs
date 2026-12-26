@@ -874,7 +874,7 @@ public class CodecTest
                     Assert.Equal(200, ((Dictionary<string, object?>)answered!)["status"]);
                     Assert.Equal(new[] { "query" }, earlier.Keys);
                     Assert.Equal(new[] { "query", "slot" },
-                        ((Dictionary<string, object?>)explained["test"]!).Keys.OrderBy(key => key));
+                        ((Dictionary<string, object?>)explained["test"]!).Keys.OrderBy(key => key, StringComparer.Ordinal));
 
                     if (writePoint == null)
                     {
@@ -913,7 +913,7 @@ public class CodecTest
                             var store = client.Features.OfType<ProjectNameSdk.Feature.TestFeature>().Single().Slots();
                             var described = (((store[ename] as Dictionary<string, object?>)!["p1"]
                                 as Dictionary<string, object?>)![slot] as Dictionary<string, object?>)!;
-                            Assert.Equal(new[] { "etag", "size", "type" }, described.Keys.OrderBy(k => k).ToArray());
+                            Assert.Equal(new[] { "etag", "size", "type" }, described.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
                             Assert.Equal((long)bytes.Length, described["size"]);
                         }));
                     }
@@ -1000,7 +1000,7 @@ public class CodecTest
     private static bool Carries(Arrived arrived)
     {
         var basic = Regex.Match(arrived.Headers.GetValueOrDefault("authorization") ?? "", @"^basic\s+(\S+)",
-            RegexOptions.IgnoreCase);
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var pair = "";
         if (basic.Success)
         {

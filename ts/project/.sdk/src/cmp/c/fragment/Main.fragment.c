@@ -1,8 +1,8 @@
 // ProjectNameSDK client (generated — mirrors the rust Main fragment).
 
 #include "api.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>   // snprintf
 #include <stdlib.h>
 #include <string.h>
@@ -119,7 +119,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   if (!given || given[0] == '\0') given = "GET";
   size_t mlen = strlen(given);
   char* upper = (char*)malloc(mlen + 1);
-  for (size_t i = 0; i <= mlen; i++) upper[i] = (char)toupper((unsigned char)given[i]);
+  for (size_t i = 0; i <= mlen; i++) upper[i] = (char)ascii_upper((unsigned char)given[i]);
   voxgig_value* method_v = v_str(upper);
   free(upper);
   const char* method = voxgig_as_string(method_v);
@@ -164,7 +164,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
     for (size_t i = 0; i < hm->len && !has_accept; i++) {
       const char* k = hm->entries[i].key;
       const char* a = "accept";
-      while (*k && *a && tolower((unsigned char)*k) == *a) { k++; a++; }
+      while (*k && *a && ascii_lower((unsigned char)*k) == *a) { k++; a++; }
       has_accept = '\0' == *k && '\0' == *a;
     }
     if (!has_accept) setp(spec->headers, "accept", v_str("application/json"));

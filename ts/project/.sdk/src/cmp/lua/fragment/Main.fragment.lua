@@ -8,6 +8,7 @@ local helpers = require("core.helpers")
 local unreadable_body = require("utility.unreadable_body")
 local media = require("utility.media")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -274,7 +275,7 @@ function ProjectNameSDK:prepare(fetchargs)
 
   local method = vs.getprop(fetchargs, "method") or "GET"
   if type(method) ~= "string" or method == "" then method = "GET" end
-  method = string.upper(method)
+  method = ascii.upper(method)
 
   if not optionmod.allows(option(ctx, DERIVED.allowmethod), method) then
     return nil, ctx:make_error("spec_method_allow",
@@ -312,7 +313,7 @@ function ProjectNameSDK:prepare(fetchargs)
   -- answers in its own default format. A caller's own accept wins.
   local has_accept = false
   for k, _ in pairs(ctx.spec.headers) do
-    if string.lower(tostring(k)) == "accept" then
+    if ascii.lower(tostring(k)) == "accept" then
       has_accept = true
       break
     end

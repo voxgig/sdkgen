@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <functional>
 #include <map>
 #include <memory>
@@ -1757,7 +1756,7 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   Value methodRaw = getp(fetchargs, "method");
   std::string method = methodRaw.is_string() ? methodRaw.as_string() : "";
   if (method.empty()) method = "GET";
-  for (auto& ch : method) ch = (char)std::toupper((unsigned char)ch);
+  for (auto& ch : method) ch = ascii::upper(ch);
 
   if (!util::allows(util::option(ctx, util::DERIVED().allowmethod), method)) {
     throw ctx->makeError("spec_method_allow",
@@ -1795,7 +1794,7 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   bool hasAccept = false;
   for (const auto& item : Struct::items(ctx->spec->headers)) {
     std::string key = pair_key(item).as_string();
-    for (auto& ch : key) ch = (char)std::tolower((unsigned char)ch);
+    for (auto& ch : key) ch = ascii::lower(ch);
     if ("accept" == key) {
       hasAccept = true;
       break;
@@ -1876,7 +1875,7 @@ inline Value SdkClient::graphql(const std::string& query, const Value& variables
 }
 
 inline std::string lowerOf(std::string s) {
-  for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (auto& c : s) c = ascii::lower(c);
   return s;
 }
 

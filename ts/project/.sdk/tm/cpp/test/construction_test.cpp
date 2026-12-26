@@ -6,7 +6,6 @@
 // alone.
 
 #include <algorithm>
-#include <cctype>
 #include <memory>
 #include <set>
 #include <type_traits>
@@ -17,7 +16,7 @@ using namespace sdk;
 
 static std::string lower(std::string text) {
   std::transform(text.begin(), text.end(), text.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                 [](unsigned char c) { return ascii::lower(c); });
   return text;
 }
 
@@ -380,7 +379,7 @@ static bool prefixed(const std::string& value) {
   for (const std::string word : {"basic", "bearer"}) {
     std::string head = lower(value.substr(0, word.size()));
     char next = value.size() > word.size() ? value[word.size()] : '\0';
-    if (head == word && !(std::isalnum(static_cast<unsigned char>(next)) || '_' == next)) return true;
+    if (head == word && !(ascii::alnum(next) || '_' == next)) return true;
   }
   return false;
 }

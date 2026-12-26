@@ -39,9 +39,8 @@ std::vector<Value> listOf(const Value& val, const std::string& key) {
 
 }  // namespace
 
-// ASCII rules, as a field name is ASCII: std::tolower follows the C locale.
 std::string headerLower(std::string name) {
-  for (auto& c : name) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+  for (auto& c : name) c = ascii::lower(c);
   return name;
 }
 

@@ -4,10 +4,9 @@
 // refused, and only a generated feature can be switched on.
 
 #include "ctest.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdlib.h>
-#include <strings.h>
 
 static ProjectNameSDK* CLIENT = NULL;
 
@@ -599,8 +598,8 @@ static bool keyless_prefixed(const char* value) {
   const char* words[] = {"basic", "bearer"};
   for (int w = 0; w < 2; w++) {
     size_t n = strlen(words[w]);
-    char next = 0 == strncasecmp(value, words[w], n) ? value[n] : 'x';
-    if ('\0' == next || !(isalnum((unsigned char)next) || '_' == next)) return true;
+    char next = 0 == ascii_ncasecmp(value, words[w], n) ? value[n] : 'x';
+    if ('\0' == next || !(ascii_alnum((unsigned char)next) || '_' == next)) return true;
   }
   return false;
 }
@@ -752,8 +751,8 @@ static void keyless(void) {
     for (size_t i = 0; NULL != hm && i < hm->len; i++) {
       const char* header = hm->entries[i].key;
       snprintf(msg, sizeof(msg), "keyless: the header %s was sent", header);
-      CHECK(!(0 == strcasecmp(header, "authorization") || 0 == strcasecmp(header, "cookie") ||
-        (0 == strcmp(where, "header") && named && 0 == strcasecmp(header, name))), msg);
+      CHECK(!(0 == ascii_casecmp(header, "authorization") || 0 == ascii_casecmp(header, "cookie") ||
+        (0 == strcmp(where, "header") && named && 0 == ascii_casecmp(header, name))), msg);
     }
     if (0 == strcmp(where, "query") && named) {
       CHECK(!keyless_query_has(KEYLESS_URL, name), "keyless: the credential parameter was sent");
@@ -771,7 +770,7 @@ static const char* header_of(voxgig_value* headers, const char* name) {
   const char* value = NULL;
   voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
   for (size_t i = 0; NULL != hm && i < hm->len; i++) {
-    if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(hm->entries[i].value)) {
+    if (0 == ascii_casecmp(hm->entries[i].key, name) && voxgig_is_string(hm->entries[i].value)) {
       value = voxgig_as_string(hm->entries[i].value);
     }
   }
@@ -782,7 +781,7 @@ static const char* header_of(voxgig_value* headers, const char* name) {
 static size_t header_count(voxgig_value* headers, const char* name) {
   size_t n = 0;
   voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
-  for (size_t i = 0; NULL != hm && i < hm->len; i++) n += 0 == strcasecmp(hm->entries[i].key, name) ? 1 : 0;
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) n += 0 == ascii_casecmp(hm->entries[i].key, name) ? 1 : 0;
   return n;
 }
 
@@ -1296,7 +1295,7 @@ static voxgig_value* written_fetch(void* ud, voxgig_value* args) {
   voxgig_value* given = NULL != al && 2 <= al->len ? getp(al->items[1], "headers") : NULL;
   for (size_t i = 0; v_is_map(given) && i < voxgig_as_map(given)->len; i++) {
     char* name = strdup(voxgig_as_map(given)->entries[i].key);
-    for (char* c = name; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+    for (char* c = name; '\0' != *c; c++) *c = (char)ascii_lower((unsigned char)*c);
     setp(headers, name, voxgig_as_map(given)->entries[i].value);
     free(name);
   }
@@ -1384,7 +1383,7 @@ static voxgig_value* call_fetch(void* ud, voxgig_value* args) {
   voxgig_value* names = v_list();
   for (size_t i = 0; v_is_map(given) && i < voxgig_as_map(given)->len; i++) {
     char* name = strdup(voxgig_as_map(given)->entries[i].key);
-    for (char* c = name; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+    for (char* c = name; '\0' != *c; c++) *c = (char)ascii_lower((unsigned char)*c);
     voxgig_list_push(voxgig_as_list(names), v_str(name));
     free(name);
   }
@@ -1852,9 +1851,9 @@ static char* carried(const char* url, voxgig_value* headers, voxgig_value* schem
     for (const char* piece = header_of(headers, "cookie"); NULL != piece;) {
       size_t plen = strcspn(piece, ";");
       size_t from = 0;
-      while (from < plen && isspace((unsigned char)piece[from])) from++;
+      while (from < plen && ascii_space((unsigned char)piece[from])) from++;
       size_t to = plen;
-      while (from < to && isspace((unsigned char)piece[to - 1])) to--;
+      while (from < to && ascii_space((unsigned char)piece[to - 1])) to--;
       size_t klen = strcspn(piece + from, "=;");
       if (klen > to - from) klen = to - from;
       if (strlen(name) == klen && 0 == strncmp(piece + from, name, klen)) {

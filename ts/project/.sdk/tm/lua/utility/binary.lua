@@ -2,6 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local media = require("utility.media")
+local ascii = require("utility.ascii")
 
 local M = {}
 
@@ -275,7 +276,7 @@ local function sorted_keys(tbl)
   end
   table.sort(keys, function(a, b)
     if type(a) == type(b) then
-      return a < b
+      return ascii.less(a, b)
     end
     return type(a) == "number"
   end)
@@ -402,20 +403,10 @@ end
 ---@param value any
 ---@return string
 function M.item_text(value)
-  local t = type(value)
-  if t == "string" then
-    return value
+  if type(value) == "table" then
+    return vs.jsonify(value, { indent = 0 })
   end
-  if t == "number" then
-    if value % 1 == 0 and value == value and value ~= math.huge and value ~= -math.huge then
-      return string.format("%d", value)
-    end
-    return tostring(value)
-  end
-  if t == "boolean" then
-    return tostring(value)
-  end
-  return vs.jsonify(value, { indent = 0 })
+  return ascii.text(value)
 end
 
 
@@ -452,7 +443,7 @@ function M.body_items(body, data, lifted)
       rest[#rest + 1] = key
     end
   end
-  table.sort(rest)
+  table.sort(rest, ascii.less)
   for _, key in ipairs(rest) do
     names[#names + 1] = key
   end
