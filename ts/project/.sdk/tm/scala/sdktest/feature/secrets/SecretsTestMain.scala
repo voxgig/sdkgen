@@ -1732,7 +1732,7 @@ object SecretsTestMain {
   // is kept, and one of the client's headers option gives way to a credential
   // the client holds. A query or cookie credential has no header to set.
 
-  private val STATES = List("off", "empty", "key", "token")
+  private val STATES = List("option", "empty", "key", "token")
 
   // A header name in lower case, and with its first letter upper case.
   private def spellings(name: String): List[String] = {
@@ -1746,13 +1746,18 @@ object SecretsTestMain {
   private def valuesOf(call: JMap[String, Object], name: String): List[String] =
     pairs(Helpers.toMapAny(call.get("spelled"))).filter(_._1.equalsIgnoreCase(name)).map(kv => String.valueOf(kv._2))
 
-  // The feature options by what the chain resolves: the feature off, or on
-  // with nothing, the key, or a refresh token that buys one.
-  private def chained(state: String): JMap[String, Object] = state match {
-    case "off" => jmap("secrets" -> jmap("active" -> java.lang.Boolean.FALSE))
-    case "key" => secretsOpts(memchain(ENVKEY -> "CHAINKEY01"))
-    case "token" => exchangeOpts()
-    case _ => secretsOpts(memchain("OTHER" -> "x"))
+  // The options of a client: the key as its option with the feature off, or the
+  // feature on with a chain that resolves nothing, the key, or a refresh token
+  // that buys one.
+  private def chained(state: String): List[(String, Object)] = {
+    val feature: JMap[String, Object] = state match {
+      case "option" => jmap("secrets" -> jmap("active" -> java.lang.Boolean.FALSE))
+      case "key" => secretsOpts(memchain(ENVKEY -> "HELDKEY01"))
+      case "token" => exchangeOpts()
+      case _ => secretsOpts(memchain("OTHER" -> "x"))
+    }
+    val held: List[(String, Object)] = if ("option" == state) cred("HELDKEY01", "PASS01") else Nil
+    held ++ List("allow" -> jmap("op" -> jlist("direct")), "feature" -> feature)
   }
 
   // A call giving the header as an argument that its operation declares.
@@ -1771,7 +1776,7 @@ object SecretsTestMain {
       val label = "own." + state + "." + name
       val w = new Wire()
       w.apistatus = List(401)
-      val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")), "feature" -> chained(state))
+      val client = secretsClient(w, chained(state)*)
       client.direct(jmap("path" -> "/thing", "ctrl" -> jmap("headers" -> jmap(name -> "OWN01"))))
       callByArgument(client, name)
 
@@ -1795,12 +1800,12 @@ object SecretsTestMain {
       val w = new Wire()
       w.apistatus = List(401)
       val auth: List[(String, Object)] = if (on) Nil else List("auth" -> jmap("active" -> java.lang.Boolean.FALSE))
-      val client = secretsClient(w, (List("allow" -> jmap("op" -> jlist("direct")), "feature" -> chained(state),
-        "headers" -> jmap(name -> "OWN01")) ++ auth)*)
+      val headers: (String, Object) = "headers" -> jmap(name -> "OWN01")
+      val client = secretsClient(w, (chained(state) ++ auth :+ headers)*)
       client.direct(jmap("path" -> "/thing"))
 
       val bought = on && "token" == state
-      val held = bought || (on && "key" == state)
+      val held = on && "empty" != state
       eqi(label + ".bought", if (bought) 2 else 0, w.token().length)
       eqi(label + ".requests", if (bought) 2 else 1, w.api().length)
       for ((call, i) <- w.api().zipWithIndex) {
@@ -1808,7 +1813,7 @@ object SecretsTestMain {
         eqi(label + ".once", 1, values.length)
         if (held) {
           credentialIs(label + ".replaced", values.mkString(", "),
-            if (bought) "ACCESS0" + (1 + i) else "CHAINKEY01")
+            if (bought) "ACCESS0" + (1 + i) else "HELDKEY01", if ("option" == state) "PASS01" else "")
           replaced += 1
         }
         else {

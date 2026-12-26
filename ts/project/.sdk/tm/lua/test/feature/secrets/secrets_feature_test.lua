@@ -1678,17 +1678,19 @@ describe("secrets", function()
   -- the client holds. A query or cookie credential has no header to set.
   describe("beside a header the caller set", function()
 
-    local STATES = { "off", "empty", "key", "token" }
+    local STATES = { "option", "empty", "key", "token" }
     local OWNED = CREDIN == "header" and spellings(CREDNAME) or {}
 
-    -- A refused client, by what its chain resolves: the feature off, or on with
-    -- nothing, the key, or a refresh token that buys one.
+    -- A refused client: the key as its option with the feature off, or the
+    -- feature on with a chain that resolves nothing, the key, or a refresh token
+    -- that buys one.
     local function chained(state, extra)
       local feature = chain({ { kind = "memory", values = {} } })
-      if state == "off" then
+      if state == "option" then
         feature = { secrets = { active = false } }
+        extra = spread(cred("HELDKEY01", "PASS01"), extra)
       elseif state == "key" then
-        feature = chain({ memory("CHAINKEY01") })
+        feature = chain({ memory("HELDKEY01") })
       elseif state == "token" then
         feature = chain({ { kind = "memory", values = { REFRESH_TOKEN = "REFRESH01" } } },
           { name = "refresh_token", exchange = { active = true } })
@@ -1741,12 +1743,13 @@ describe("secrets", function()
             local w, client = chained(state, spread({ headers = { [name] = "OWN01" } },
               off and { auth = { active = false } } or nil))
             client:direct({ path = "/thing" })
-            local held = not off and (state == "key" or state == "token")
+            local held = not off and state ~= "empty"
             local refused = held and state == "token"
             assert.are.equal(refused and 2 or 0, #w.token(), label .. ": the tokens bought")
             assert.are.equal(refused and 2 or 1, #w.api(), label .. ": the requests sent")
+            local pass = state == "option" and "PASS01" or ""
             for i, call in ipairs(w.api()) do
-              local value = held and credential(refused and "ACCESS0" .. i or "CHAINKEY01") or "OWN01"
+              local value = held and credential(refused and "ACCESS0" .. i or "HELDKEY01", pass) or "OWN01"
               assert.are.same({ value }, values_of(call, name), label)
               if held then replaced = replaced + 1 else sent = sent + 1 end
             end

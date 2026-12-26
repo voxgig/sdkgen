@@ -1702,15 +1702,17 @@ class SecretsFeatureTest < Minitest::Test
 
   OWNED = "header" == CREDIN ? spellings(CREDNAME) : []
 
-  # A refused client, by what its chain resolves: the feature off, or on with
-  # nothing, the key, or a refresh token that buys one.
+  # A refused client: the key as its option with the feature off, or the feature
+  # on with a chain that resolves nothing, the key, or a refresh token that buys
+  # one.
   def with_chain(state, sdkopts = {})
-    setenv(CREDKEY, "CHAINKEY01") if "key" == state
+    setenv(CREDKEY, "HELDKEY01") if "key" == state
     setenv("REFRESH_TOKEN", "REFRESH01") if "token" == state
     wire = Wire.new
     wire.apistatus = [401]
+    sdkopts = sdkopts.merge(cred("HELDKEY01", "PASS01")) if "option" == state
     feature = case state
-    when "off" then { "secrets" => OFF }
+    when "option" then { "secrets" => OFF }
     when "token" then secrets_opts("name" => "refresh_token", "exchange" => { "active" => true })
     else secrets_opts
     end
@@ -1735,7 +1737,7 @@ class SecretsFeatureTest < Minitest::Test
 
   def test_a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing
     own = kept = 0
-    %w[off empty key token].product(OWNED).each do |state, name|
+    %w[option empty key token].product(OWNED).each do |state, name|
       with_chain(state) do |wire, client|
         client.direct({ "path" => "/thing", "ctrl" => { "headers" => { name => "OWN01" } } })
         call_by_argument(client, name)
@@ -1752,19 +1754,20 @@ class SecretsFeatureTest < Minitest::Test
     puts "secrets: the call's own header kept on #{kept} of #{own} request(s)"
   end
 
-  def test_the_clients_header_gives_way_to_a_credential_the_feature_holds_and_to_nothing_else
+  def test_the_clients_header_gives_way_to_a_credential_the_client_holds_and_to_nothing_else
     seen = { true => 0, false => 0 }
-    [{}, { "auth" => OFF }].product(%w[off empty key token], OWNED).each do |auth, state, name|
+    [{}, { "auth" => OFF }].product(%w[option empty key token], OWNED).each do |auth, state, name|
       with_chain(state, auth.merge("headers" => { name => "OWN01" })) do |wire, client|
         client.direct({ "path" => "/thing" })
 
-        held = auth.empty? && %w[key token].include?(state)
+        held = auth.empty? && "empty" != state
         refused = held && "token" == state
         which = "#{auth} #{state}: #{name}"
         assert_equal refused ? 2 : 0, wire.token.length, which
         assert_equal refused ? 2 : 1, wire.api.length, which
+        pass = "option" == state ? "PASS01" : ""
         wire.api.each_with_index do |call, i|
-          value = held ? credential(refused ? "ACCESS0#{1 + i}" : "CHAINKEY01") : "OWN01"
+          value = held ? credential(refused ? "ACCESS0#{1 + i}" : "HELDKEY01", pass) : "OWN01"
           assert_equal [value], SecretsFeatureTest.values_of(call, name), which
           seen[held] += 1
         end

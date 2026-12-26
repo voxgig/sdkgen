@@ -1833,18 +1833,24 @@ final class SecretsFeatureTest: XCTestCase {
     return found
   }
 
-  private var states: [String] { ["off", "empty", "key", "token"] }
+  private var states: [String] { ["option", "empty", "key", "token"] }
 
   private var owned: [String] { "header" == secretsCredIn ? spellings(secretsCredName) : [] }
 
-  // The feature options of a client by what its chain resolves: the feature
-  // off, or on with nothing, the key, or a refresh token that buys one.
+  // A client: the key as its option with the feature off, or the feature on
+  // with a chain that resolves nothing, the key, or a refresh token that buys
+  // one.
+  private func clientIn(_ w: SecretsWire, _ state: String, _ extra: [(String, Value)] = []) -> ProjectNameSDK {
+    let creds = "option" == state ? cred(.string("HELDKEY01"), .string("PASS01")) : VMap()
+    return secretsClient(w, extra + [("feature", chained(state))], creds: creds)
+  }
+
   private func chained(_ state: String) -> Value {
     switch state {
-    case "off":
+    case "option":
       return .map(vm(("secrets", .map(vm(("active", .bool(false)))))))
     case "key":
-      return chainOpts(working("CHAINKEY01"))
+      return chainOpts(working("HELDKEY01"))
     case "token":
       let refresh = SecretsProbeProvider("refresh:test") { name in
         "refresh_token" == name ? "REFRESH01" : nil
@@ -1878,7 +1884,7 @@ final class SecretsFeatureTest: XCTestCase {
     for state in states {
       for name in owned {
         let w = refusing()
-        let client = secretsClient(w, [("feature", chained(state))])
+        let client = clientIn(w, state)
         let ctrl = vm(("headers", .map(vm((name, .string("OWN01"))))))
         _ = client.direct(vm(("path", .string("/thing")), ("ctrl", .map(ctrl))))
         callByArgument(client, name)
@@ -1897,19 +1903,19 @@ final class SecretsFeatureTest: XCTestCase {
     print("secrets: the call's own header kept on \(kept) of \(own) request(s)")
   }
 
-  func testTheClientsHeaderGivesWayToACredentialTheFeatureHoldsAndToNothingElse() {
+  func testTheClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse() {
     var sent = 0
     var replaced = 0
     for on in [true, false] {
       for state in states {
         for name in owned {
           let w = refusing()
-          var opts: [(String, Value)] = [("headers", .map(vm((name, .string("OWN01"))))), ("feature", chained(state))]
+          var opts: [(String, Value)] = [("headers", .map(vm((name, .string("OWN01")))))]
           if !on { opts.append(("auth", authOff)) }
-          _ = secretsClient(w, opts).direct(vm(("path", .string("/thing"))))
+          _ = clientIn(w, state, opts).direct(vm(("path", .string("/thing"))))
 
           let bought = on && "token" == state
-          let held = bought || (on && "key" == state)
+          let held = on && "empty" != state
           let which = (on ? "" : "auth off, ") + state + ": " + name + ": " + w.wire()
           XCTAssertEqual(bought ? 2 : 0, w.token().count, which)
           XCTAssertEqual(bought ? 2 : 1, w.api().count, which)
@@ -1917,7 +1923,8 @@ final class SecretsFeatureTest: XCTestCase {
             let values = valuesOf(call, name)
             XCTAssertEqual(1, values.count, which)
             if held {
-              credentialIs(values.first ?? "", bought ? "ACCESS0\(1 + i)" : "CHAINKEY01")
+              credentialIs(values.first ?? "", bought ? "ACCESS0\(1 + i)" : "HELDKEY01",
+                "option" == state ? "PASS01" : "")
             } else {
               XCTAssertEqual(["OWN01"], values, which)
             }

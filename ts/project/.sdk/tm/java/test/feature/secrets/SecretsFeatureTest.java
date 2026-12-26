@@ -1913,18 +1913,19 @@ public class SecretsFeatureTest {
         .map((held) -> String.valueOf(held.getValue())).toList();
   }
 
-  static final List<String> STATES = List.of("off", "empty", "key", "token");
+  static final List<String> STATES = List.of("option", "empty", "key", "token");
 
   static List<String> owned() {
     return "header".equals(CREDIN) ? spellings(CREDNAME) : List.of();
   }
 
-  // The options of a client by what its chain resolves: the feature off, or on
-  // with nothing, the key, or a refresh token that buys one.
+  // The options of a client: the key as its option with the feature off, or the
+  // feature on with a chain that resolves nothing, the key, or a refresh token
+  // that buys one.
   static Map<String, Object> chained(String state) {
     return switch (state) {
-      case "off" -> map("feature", map("secrets", map("active", false)));
-      case "key" -> secretsOpts(List.of(memoryStore("envlike", CREDENV, "CHAINKEY01")));
+      case "option" -> with(cred("HELDKEY01", "PASS01"), map("feature", map("secrets", map("active", false))));
+      case "key" -> secretsOpts(List.of(memoryStore("envlike", CREDENV, "HELDKEY01")));
       case "token" -> exchangeOpts();
       default -> secretsOpts(List.of());
     };
@@ -1970,7 +1971,7 @@ public class SecretsFeatureTest {
   }
 
   @Test
-  public void own_theClientsHeaderGivesWayToACredentialTheFeatureHoldsAndToNothingElse() {
+  public void own_theClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse() {
     int sent = 0;
     int replaced = 0;
     for (boolean on : new boolean[] {true, false}) {
@@ -1980,7 +1981,7 @@ public class SecretsFeatureTest {
           liveClient(wire, with(map("headers", map(name, "OWN01")), on ? map() : map("auth", map("active", false)),
               chained(state))).direct(map("path", "/thing"));
 
-          boolean held = on && ("key".equals(state) || "token".equals(state));
+          boolean held = on && !"empty".equals(state);
           boolean bought = held && "token".equals(state);
           String which = (on ? "" : "auth off, ") + state + ": " + name;
           assertEquals(bought ? 2 : 0, wire.token().size(), which);
@@ -1989,7 +1990,8 @@ public class SecretsFeatureTest {
             Call call = wire.api().get(i);
             assertEquals(1, valuesOf(call, name).size(), which + ": " + call.headers);
             if (held) {
-              credentialIs(valuesOf(call, name).get(0), bought ? "ACCESS0" + (1 + i) : "CHAINKEY01");
+              credentialIs(valuesOf(call, name).get(0), bought ? "ACCESS0" + (1 + i) : "HELDKEY01",
+                  "option".equals(state) ? "PASS01" : "");
               replaced++;
             }
             else {

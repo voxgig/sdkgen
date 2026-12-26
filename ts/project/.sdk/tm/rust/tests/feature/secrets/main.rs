@@ -2852,14 +2852,17 @@ fn owned() -> Vec<String> {
     if "header" == cred_in() { spellings(cred_name()) } else { Vec::new() }
 }
 
-const STATES: [&str; 4] = ["off", "empty", "key", "token"];
+const STATES: [&str; 4] = ["option", "empty", "key", "token"];
 
-// A client by what its chain resolves: the feature off, or on with nothing,
-// the key, or a refresh token that buys one.
+// A client: the key as its option with the feature off, or the feature on with
+// a chain that resolves nothing, the key, or a refresh token that buys one.
 fn sdk_in(wire: &Wire, state: &str, given: Value) -> Rc<ProjectNameSDK> {
     match state {
-        "off" => sdk_opts(wire, vec![("active", Value::Bool(false))], given),
-        "key" => sdk_opts(wire, vec![providers(vec![memory(&cred_env(), "CHAINKEY01")])], given),
+        "option" => {
+            let given = with_cred(cred(Value::str("HELDKEY01"), Value::str("PASS01")), given);
+            sdk_opts(wire, vec![("active", Value::Bool(false))], given)
+        }
+        "key" => sdk_opts(wire, vec![providers(vec![memory(&cred_env(), "HELDKEY01")])], given),
         "token" => exchange_sdk_with(wire, vec![exchange(vec![])], given),
         _ => sdk_opts(wire, vec![providers(vec![])], given),
     }
@@ -2910,7 +2913,7 @@ fn a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing() {
 }
 
 #[test]
-fn the_clients_header_gives_way_to_a_credential_the_feature_holds_and_to_nothing_else() {
+fn the_clients_header_gives_way_to_a_credential_the_client_holds_and_to_nothing_else() {
     if skipped_without_auth() {
         return;
     }
@@ -2929,15 +2932,15 @@ fn the_clients_header_gives_way_to_a_credential_the_feature_holds_and_to_nothing
 
                 let which = format!("auth {}, {}: {}", on, state, name);
                 let bought = on && "token" == state;
-                let held = bought || (on && "key" == state);
+                let held = on && "empty" != state;
                 assert_eq!(wire.token().len(), if bought { 2 } else { 0 }, "{}", which);
                 assert_eq!(wire.api().len(), if bought { 2 } else { 1 }, "{}", which);
                 for (i, call) in wire.api().iter().enumerate() {
                     let values = values_of(call, &name);
                     assert_eq!(values.len(), 1, "{}: {:?}", which, call.headers);
                     if held {
-                        let token = if bought { format!("ACCESS0{}", 1 + i) } else { "CHAINKEY01".to_string() };
-                        credential_is(values.first().cloned(), &token);
+                        let token = if bought { format!("ACCESS0{}", 1 + i) } else { "HELDKEY01".to_string() };
+                        paired_is(values.first().cloned(), &token, if "option" == state { "PASS01" } else { "" });
                         replaced += 1;
                     } else {
                         assert_eq!(values[0], "OWN01", "{}", which);

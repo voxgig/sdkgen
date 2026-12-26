@@ -1964,12 +1964,12 @@ describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, 
   })
 
 
-  // The feature off, or on with a chain that resolves nothing, the key, or a
-  // refresh token that buys one.
+  // The key as the client's option with the feature off, or the feature on with
+  // a chain that resolves nothing, the key, or a refresh token that buys one.
   function chained(state) {
-    if ('key' === state) process.env[CREDENV] = 'CHAINKEY01'
+    if ('key' === state) process.env[CREDENV] = 'HELDKEY01'
     if ('token' === state) process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'REFRESH01'
-    return 'off' === state ? {} :
+    return 'option' === state ? cred('HELDKEY01', 'PASS01') :
       envchain('token' === state ? { name: 'refresh_token', exchange: { active: true } } : {})
   }
 
@@ -1992,7 +1992,7 @@ describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, 
 
 
   test('a call\'s own header goes out as passed, and its refusal buys nothing', async () => {
-    for (const state of ['off', 'empty', 'key', 'token']) {
+    for (const state of ['option', 'empty', 'key', 'token']) {
       for (const name of OWNED) {
         const stub = stubfetch({ apiStatus: [401] })
         const sdk = ownSdk(stub, chained(state))
@@ -2011,15 +2011,15 @@ describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, 
   })
 
 
-  test('the client\'s header gives way to a credential the feature holds, and to nothing else', async () => {
+  test('the client\'s header gives way to a credential the client holds, and to nothing else', async () => {
     for (const auth of [{}, { auth: { active: false } }]) {
-      for (const state of ['off', 'empty', 'key', 'token']) {
+      for (const state of ['option', 'empty', 'key', 'token']) {
         for (const name of OWNED) {
           const stub = stubfetch({ apiStatus: [401] })
           const sdk = ownSdk(stub, { ...auth, headers: { [name]: 'OWN01' }, ...chained(state) })
           await sdk.direct({ path: '/thing' })
 
-          const held = !('auth' in auth) && ['key', 'token'].includes(state)
+          const held = !('auth' in auth) && 'empty' !== state
           const refused = held && 'token' === state
           const which = JSON.stringify(auth) + ' ' + state + ': ' + name
           assert.equal(stub.token().length, refused ? 2 : 0, which)
@@ -2028,7 +2028,7 @@ describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, 
             const values = valuesOf(call.headers, name)
             assert.equal(values.length, 1, which + ': ' + JSON.stringify(call.headers))
             if (held) {
-              credentialIs(values[0], refused ? 'ACCESS0' + (1 + i) : 'CHAINKEY01')
+              credentialIs(values[0], refused ? 'ACCESS0' + (1 + i) : 'HELDKEY01', 'option' === state ? 'PASS01' : '')
               seen.replaced++
             }
             else {

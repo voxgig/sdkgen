@@ -2866,7 +2866,7 @@ public class SecretsFeatureTest
     // the client's headers option gives way to a credential the client holds. A
     // query or cookie credential has no header to set.
 
-    private static readonly string[] States = { "off", "empty", "key", "token" };
+    private static readonly string[] States = { "option", "empty", "key", "token" };
 
     // A header name in lower case, and with its first letter upper case.
     private static string[] Spellings(string name)
@@ -2889,17 +2889,19 @@ public class SecretsFeatureTest
         Dictionary<string, object?>? extra = null) =>
         ProviderOpts(new Dictionary<string, object?> { ["kind"] = "memory", ["values"] = values }, extra);
 
-    // The options of a client by what its chain resolves: the feature off, or on
-    // with nothing, the key, or a refresh token that buys one.
-    private static Dictionary<string, object?> Chained(string state) => new()
+    // The options of a client: the key as its option with the feature off, or the
+    // feature on with a chain that resolves nothing, the key, or a refresh token
+    // that buys one.
+    private static Dictionary<string, object?> Chained(string state)
     {
-        ["feature"] = state switch
+        var opts = "option" == state ? Cred("HELDKEY01", "PASS01") : new Dictionary<string, object?>();
+        opts["feature"] = state switch
         {
-            "off" => new Dictionary<string, object?>
+            "option" => new Dictionary<string, object?>
             {
                 ["secrets"] = new Dictionary<string, object?> { ["active"] = false },
             },
-            "key" => Holding(new Dictionary<string, object?> { [Names.EnvKey(Key)] = "CHAINKEY01" }),
+            "key" => Holding(new Dictionary<string, object?> { [Names.EnvKey(Key)] = "HELDKEY01" }),
             "token" => Holding(new Dictionary<string, object?> { ["REFRESH_TOKEN"] = "REFRESH01" },
                 new Dictionary<string, object?>
                 {
@@ -2907,8 +2909,9 @@ public class SecretsFeatureTest
                     ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
                 }),
             _ => Holding(new Dictionary<string, object?> { ["OTHER"] = "x" }),
-        },
-    };
+        };
+        return opts;
+    }
 
     // A call giving the header as an argument that its operation declares.
     private static void CallByArgument(ProjectNameSDK client, string name)
@@ -2973,7 +2976,7 @@ public class SecretsFeatureTest
     }
 
     [Fact]
-    public void TheClientsHeaderGivesWayToACredentialTheFeatureHoldsAndToNothingElse()
+    public void TheClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -2994,7 +2997,7 @@ public class SecretsFeatureTest
                     SecretsClient(w, opts).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
 
                     var bought = on && "token" == state;
-                    var held = bought || (on && "key" == state);
+                    var held = on && "empty" != state;
                     var which = (on ? "" : "auth off, ") + state + ": " + name + ": ";
                     Assert.True((bought ? 2 : 0) == w.Token().Count, which + w.Report());
                     Assert.True((bought ? 2 : 1) == w.Api().Count, which + w.Report());
@@ -3005,7 +3008,8 @@ public class SecretsFeatureTest
                         Assert.True(1 == values.Count, which + Shown(call));
                         if (held)
                         {
-                            CredentialIs(values[0], bought ? "ACCESS0" + (1 + i) : "CHAINKEY01");
+                            CredentialIs(values[0], bought ? "ACCESS0" + (1 + i) : "HELDKEY01",
+                                "option" == state ? "PASS01" : "");
                             replaced++;
                         }
                         else

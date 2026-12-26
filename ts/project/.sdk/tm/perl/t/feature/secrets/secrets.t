@@ -1752,17 +1752,21 @@ sub values_of {
 {
   my @owned = 'header' eq $CREDIN ? spellings($CREDNAME) : ();
 
-  # A refused client, by what its chain resolves: the feature off, or on with
-  # nothing, the key, or a refresh token that buys one.
+  # A refused client: the key as its option with the feature off, or the feature
+  # on with a chain that resolves nothing, the key, or a refresh token that buys
+  # one.
   my $with_chain = sub {
     my ($state, $extra) = @_;
     clear_env();
-    $ENV{$CREDENV} = 'CHAINKEY01' if 'key' eq $state;
+    $ENV{$CREDENV} = 'HELDKEY01' if 'key' eq $state;
     $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01' if 'token' eq $state;
     my $stub = counting_fetch('apistatus' => [401]);
     my $sopts = envchain('token' eq $state
       ? ('name' => 'refresh_token', 'exchange' => { 'active' => 1 }) : ());
-    $sopts->{active} = 0 if 'off' eq $state;
+    if ('option' eq $state) {
+      $sopts->{active} = 0;
+      $extra = { %{ $extra || {} }, %{ cred('HELDKEY01', 'PASS01') } };
+    }
     return ($stub, secrets_sdk($stub, $sopts, $extra));
   };
 
@@ -1781,7 +1785,7 @@ sub values_of {
   };
 
   my ($own, $kept) = (0, 0);
-  for my $state (qw(off empty key token)) {
+  for my $state (qw(option empty key token)) {
     for my $name (@owned) {
       my ($stub, $sdk) = $with_chain->($state);
       $sdk->direct({ 'path' => '/thing', 'ctrl' => { 'headers' => { $name => 'OWN01' } } });
@@ -1798,19 +1802,20 @@ sub values_of {
 
   my %count = ('sent' => 0, 'replaced' => 0);
   for my $off (0, 1) {
-    for my $state (qw(off empty key token)) {
+    for my $state (qw(option empty key token)) {
       for my $name (@owned) {
         my ($stub, $sdk) = $with_chain->($state,
           { 'headers' => { $name => 'OWN01' }, ($off ? ('auth' => { 'active' => 0 }) : ()) });
         $sdk->direct({ 'path' => '/thing' });
-        my $held = !$off && ('key' eq $state || 'token' eq $state);
+        my $held = !$off && 'empty' ne $state;
         my $refused = $held && 'token' eq $state;
         my $which = ($off ? 'auth off, ' : '') . "$state, $name";
         is(scalar @{ token_calls($stub) }, $refused ? 2 : 0, "client's: $which: the tokens bought");
         my @calls = @{ api_calls($stub) };
         is(scalar @calls, $refused ? 2 : 1, "client's: $which: the requests sent");
         for my $i (0 .. $#calls) {
-          my $value = !$held ? 'OWN01' : credential($refused ? 'ACCESS0' . (1 + $i) : 'CHAINKEY01');
+          my $value = !$held ? 'OWN01' : credential(
+            $refused ? 'ACCESS0' . (1 + $i) : 'HELDKEY01', 'option' eq $state ? 'PASS01' : '');
           $count{ $held ? 'replaced' : 'sent' }++
             if is_deeply(values_of($calls[$i], $name), [$value], "client's: $which: one value goes out");
         }

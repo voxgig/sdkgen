@@ -1365,14 +1365,15 @@ class TestSecretsBesideACallersHeader(unittest.TestCase):
               (seen["sent"], seen["replaced"]))
 
     def _chained(self, state):
-        """The feature off, or on with a chain that resolves nothing, the key, or
-        a refresh token that buys one."""
+        """The key as the client's option with the feature off, or the feature on
+        with a chain that resolves nothing, the key, or a refresh token that buys
+        one."""
         self.setUp()
         if "key" == state:
-            os.environ[CREDENV] = "CHAINKEY01"
+            os.environ[CREDENV] = "HELDKEY01"
         if "token" == state:
             os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
-        return {} if "off" == state else \
+        return cred("HELDKEY01", "PASS01") if "option" == state else \
             envchain({"name": "refresh_token", "exchange": {"active": True}} if "token" == state else None)
 
     def _ownsdk(self, stub, sdkopts):
@@ -1391,7 +1392,7 @@ class TestSecretsBesideACallersHeader(unittest.TestCase):
 
     def test_a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing(self):
         seen = TestSecretsBesideACallersHeader.seen
-        for state in ("off", "empty", "key", "token"):
+        for state in ("option", "empty", "key", "token"):
             for name in self.OWNED:
                 stub = StubFetch([401])
                 sdk = self._ownsdk(stub, self._chained(state))
@@ -1405,23 +1406,24 @@ class TestSecretsBesideACallersHeader(unittest.TestCase):
                     self.assertEqual(["OWN01"], values_of(call["headers"], name), state + ": " + name)
                     seen["kept"] += 1
 
-    def test_the_clients_header_gives_way_to_a_credential_the_feature_holds_and_to_nothing_else(self):
+    def test_the_clients_header_gives_way_to_a_credential_the_client_holds_and_to_nothing_else(self):
         seen = TestSecretsBesideACallersHeader.seen
         for auth in ({}, {"auth": {"active": False}}):
-            for state in ("off", "empty", "key", "token"):
+            for state in ("option", "empty", "key", "token"):
                 for name in self.OWNED:
                     stub = StubFetch([401])
                     sdk = self._ownsdk(stub, {**auth, "headers": {name: "OWN01"}, **self._chained(state)})
                     sdk.direct({"path": "/thing"})
 
-                    held = not auth and state in ("key", "token")
+                    held = not auth and "empty" != state
                     refused = held and "token" == state
                     which = json.dumps(auth) + " " + state + ": " + name
                     self.assertEqual(2 if refused else 0, len(stub.token()), which)
                     self.assertEqual(2 if refused else 1, len(stub.api()), which)
                     for i, call in enumerate(stub.api()):
                         value = "OWN01" if not held else \
-                            credential("ACCESS0%d" % (1 + i) if refused else "CHAINKEY01")
+                            credential("ACCESS0%d" % (1 + i) if refused else "HELDKEY01",
+                                       "PASS01" if "option" == state else "")
                         self.assertEqual([value], values_of(call["headers"], name), which)
                         seen["replaced" if held else "sent"] += 1
 

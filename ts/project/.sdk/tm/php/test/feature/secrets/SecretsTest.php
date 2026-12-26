@@ -1864,23 +1864,25 @@ ROUTER;
             ? self::spellings(ProjectNameSecretsWire::credname()) : [];
     }
 
-    // A refused client, by what its chain resolves: the feature off, or on with
-    // nothing, the key, or a refresh token that buys one.
+    // A refused client: the key as its option with the feature off, or the feature
+    // on with a chain that resolves nothing, the key, or a refresh token that buys
+    // one.
     private function chained(string $state, array $sdkopts = []): array
     {
         $this->clearenv(self::credkey());
         $this->clearenv('REFRESH_TOKEN');
         if ('key' === $state) {
-            $this->setenv(self::credkey(), 'CHAINKEY01');
+            $this->setenv(self::credkey(), 'HELDKEY01');
         } elseif ('token' === $state) {
             $this->setenv('REFRESH_TOKEN', 'REFRESH01');
         }
         $wire = new ProjectNameSecretsWire();
         $wire->apistatus = [401];
-        $feature = 'off' === $state ? ['secrets' => self::OFF]
+        $held = 'option' === $state ? self::cred('HELDKEY01', 'PASS01') : [];
+        $feature = 'option' === $state ? ['secrets' => self::OFF]
             : $this->secretsOpts('token' === $state
                 ? ['name' => 'refresh_token', 'exchange' => ['active' => true]] : []);
-        return [$wire, $this->secretsClient($wire, array_merge($sdkopts, ['feature' => $feature]))];
+        return [$wire, $this->secretsClient($wire, array_merge($sdkopts, $held, ['feature' => $feature]))];
     }
 
     // A call giving the header as an argument that its operation declares.
@@ -1900,7 +1902,7 @@ ROUTER;
     public function testACallsOwnHeaderGoesOutAsPassedAndItsRefusalBuysNothing(): void
     {
         $own = $kept = 0;
-        foreach (['off', 'empty', 'key', 'token'] as $state) {
+        foreach (['option', 'empty', 'key', 'token'] as $state) {
             foreach (self::ownNames() as $name) {
                 [$wire, $client] = $this->chained($state);
                 $client->direct(['path' => '/thing', 'ctrl' => ['headers' => [$name => 'OWN01']]]);
@@ -1919,29 +1921,31 @@ ROUTER;
         print("\nsecrets: the call's own header kept on " . $kept . ' of ' . $own . " request(s)\n");
     }
 
-    public function testTheClientsHeaderGivesWayToACredentialTheFeatureHoldsAndToNothingElse(): void
+    public function testTheClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse(): void
     {
         $sent = $replaced = 0;
         foreach ([[], ['auth' => self::OFF]] as $auth) {
-            foreach (['off', 'empty', 'key', 'token'] as $state) {
+            foreach (['option', 'empty', 'key', 'token'] as $state) {
                 foreach (self::ownNames() as $name) {
                     [$wire, $client] = $this->chained($state, array_merge($auth, ['headers' => [$name => 'OWN01']]));
                     $client->direct(['path' => '/thing']);
 
-                    $held = [] === $auth && in_array($state, ['key', 'token'], true);
+                    $held = [] === $auth && 'empty' !== $state;
                     $refused = $held && 'token' === $state;
                     $which = json_encode($auth) . ' ' . $state . ': ' . $name;
                     $this->assertCount($refused ? 2 : 0, $wire->token(), $which);
                     $this->assertCount($refused ? 2 : 1, $wire->api(), $which);
+                    $pass = 'option' === $state ? 'PASS01' : '';
                     foreach ($wire->api() as $i => $call) {
-                        $value = $held ? $this->credential($refused ? 'ACCESS0' . (1 + $i) : 'CHAINKEY01') : 'OWN01';
+                        $token = $refused ? 'ACCESS0' . (1 + $i) : 'HELDKEY01';
+                        $value = $held ? $this->credential($token, $pass) : 'OWN01';
                         $this->assertSame([$value], self::valuesOf($call, $name), $which);
                         $held ? $replaced++ : $sent++;
                     }
                 }
             }
         }
-        $this->assertSame(2 * $replaced, $sent);
+        $this->assertSame(9 * count(self::ownNames()), $sent + $replaced);
         print("\nsecrets: the client's header sent on " . $sent . ' request(s), replaced on ' . $replaced . "\n");
     }
 

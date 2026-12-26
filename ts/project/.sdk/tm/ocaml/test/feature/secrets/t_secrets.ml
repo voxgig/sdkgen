@@ -1382,15 +1382,15 @@ let values_of (call : value) (name : string) : string list =
 
 let owned () : string list = if "header" = credin then spellings credname else []
 
-let states = ["off"; "empty"; "key"; "token"]
+let states = ["option"; "empty"; "key"; "token"]
 
-(* A client by what its chain resolves: the feature off, or on with nothing,
- * the key, or a refresh token that buys one. *)
+(* A client: the key as its option with the feature off, or the feature on with
+ * a chain that resolves nothing, the key, or a refresh token that buys one. *)
 let client_in (fetch : value) (state : string) (sdkopts : (string * value) list) : sdk_client =
   match state with
-  | "off" -> inactive ~sdkopts fetch
+  | "option" -> inactive ~sdkopts:(with_cred ~key:"HELDKEY01" ~pass:"PASS01" sdkopts) fetch
   | "key" ->
-    live ~sdkopts fetch [("providers", ja [memory [(env_key (cred_id ()), Str "CHAINKEY01")]])]
+    live ~sdkopts fetch [("providers", ja [memory [(env_key (cred_id ()), Str "HELDKEY01")]])]
   | "token" ->
     live ~sdkopts fetch
       [("providers", ja [memory ~name:"refresh" [("REFRESH_TOKEN", Str "R1")]]);
@@ -1431,7 +1431,7 @@ let () =
                   incr kept) (api_calls r)) (owned ())) states;
       Printf.printf "secrets: the call's own header kept on %d of %d request(s)\n" !kept !own);
 
-  test "caller.the_clients_header_gives_way_to_a_credential_the_feature_holds_and_to_nothing_else" (fun () ->
+  test "caller.the_clients_header_gives_way_to_a_credential_the_client_holds_and_to_nothing_else" (fun () ->
       let sent = ref 0 and replaced = ref 0 in
       List.iter (fun on ->
           List.iter (fun state ->
@@ -1443,15 +1443,16 @@ let () =
 
                   let which = Printf.sprintf "auth %s, %s: %s" (if on then "on" else "off") state name in
                   let bought = on && "token" = state in
-                  let held = bought || (on && "key" = state) in
+                  let held = on && "empty" <> state in
                   check_int (which ^ ": tokens") (List.length (token_calls r)) (if bought then 2 else 0);
                   check_int (which ^ ": requests") (List.length (api_calls r)) (if bought then 2 else 1);
                   List.iteri (fun i call ->
                       let label = which ^ ": " ^ stringify (headers_of call) in
                       match values_of call name with
                       | [v] when held ->
-                        check label (credential_is (Str v)
-                                       (if bought then "ACCESS0" ^ string_of_int (1 + i) else "CHAINKEY01"));
+                        let secret = if "option" = state then "PASS01" else "" in
+                        check label (credential_is ~secret (Str v)
+                                       (if bought then "ACCESS0" ^ string_of_int (1 + i) else "HELDKEY01"));
                         incr replaced
                       | values ->
                         check label (not held && values = ["OWN01"]);

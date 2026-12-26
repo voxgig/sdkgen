@@ -2280,20 +2280,21 @@ func TestSecretsBesideACallersHeader(t *testing.T) {
 	if "header" == credin {
 		owned = spellings(credname)
 	}
-	states := []string{"off", "empty", "key", "token"}
+	states := []string{"option", "empty", "key", "token"}
 
-	// The feature off, or on with a chain that resolves nothing, the key, or a
-	// refresh token that buys one.
+	// The key as the client's option with the feature off, or the feature on
+	// with a chain that resolves nothing, the key, or a refresh token that buys
+	// one.
 	chained := func(t *testing.T, state string) map[string]any {
 		t.Setenv(credenv, "")
 		t.Setenv(envprefix+"REFRESH_TOKEN", "")
 		os.Unsetenv(credenv)
 		os.Unsetenv(envprefix + "REFRESH_TOKEN")
 		switch state {
-		case "off":
-			return map[string]any{}
+		case "option":
+			return cred("HELDKEY01", "PASS01")
 		case "key":
-			os.Setenv(credenv, "CHAINKEY01")
+			os.Setenv(credenv, "HELDKEY01")
 		case "token":
 			os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 			return map[string]any{"feature": secretsOpts(map[string]any{
@@ -2344,7 +2345,7 @@ func TestSecretsBesideACallersHeader(t *testing.T) {
 	})
 
 	sent, replaced := 0, 0
-	t.Run("the client's header gives way to a credential the feature holds, and to nothing else", func(t *testing.T) {
+	t.Run("the client's header gives way to a credential the client holds, and to nothing else", func(t *testing.T) {
 		for _, auth := range []map[string]any{{}, {"auth": map[string]any{"active": false}}} {
 			for _, state := range states {
 				for _, name := range owned {
@@ -2354,7 +2355,7 @@ func TestSecretsBesideACallersHeader(t *testing.T) {
 						map[string]any{"base": base, "headers": map[string]any{name: "OWN01"}}))
 					client.Direct(map[string]any{"path": "/thing"})
 
-					held := 0 == len(auth) && ("key" == state || "token" == state)
+					held := 0 == len(auth) && "empty" != state
 					purchases, calls := 0, 1
 					if held && "token" == state {
 						purchases, calls = 2, 2
@@ -2364,17 +2365,21 @@ func TestSecretsBesideACallersHeader(t *testing.T) {
 						t.Fatalf("%s: expected %d purchase(s) and %d call(s), got %d and %d",
 							which, purchases, calls, len(w.token()), len(w.api()))
 					}
+					token, pass := "HELDKEY01", ""
+					if "option" == state {
+						pass = "PASS01"
+					}
 					for i, call := range w.api() {
 						values := valuesOf(call.headers, name)
 						if 1 != len(values) {
 							t.Fatalf("%s: %v", which, call.headers)
 						}
+						if 2 == calls {
+							token = "ACCESS0" + strconv.Itoa(1+i)
+						}
 						switch {
-						case 2 == calls:
-							credentialIs(t, values[0], "ACCESS0"+strconv.Itoa(1+i))
-							replaced++
 						case held:
-							credentialIs(t, values[0], "CHAINKEY01")
+							pairedIs(t, values[0], token, pass)
 							replaced++
 						case "OWN01" != values[0]:
 							t.Fatalf("%s: %v", which, call.headers)

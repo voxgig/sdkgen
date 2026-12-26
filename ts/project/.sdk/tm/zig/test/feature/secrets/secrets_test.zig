@@ -1854,16 +1854,17 @@ fn own_names() []const []const u8 {
     return h.A().dupe([]const u8, &both) catch unreachable;
 }
 
-const Holds = enum { off, empty, key, token };
-const STATES = [_]Holds{ .off, .empty, .key, .token };
+const Holds = enum { option, empty, key, token };
+const STATES = [_]Holds{ .option, .empty, .key, .token };
 
-// A client by what its chain resolves: the feature off, or on with nothing,
-// the key, or a refresh token that buys one.
+// A client: the key as its option with the feature off, or the feature on with
+// a chain that resolves nothing, the key, or a refresh token that buys one.
 fn client_in(w: *Wire, state: Holds, sdkopts: Value) *sdk.SDK {
-    return secrets_client(w, sdkopts, switch (state) {
-        .off => h.jo(&.{.{ "active", h.vbool(false) }}),
+    const given = if (.option == state) with_cred(sdkopts, "HELDKEY01", "PASS01") else sdkopts;
+    return secrets_client(w, given, switch (state) {
+        .option => h.jo(&.{.{ "active", h.vbool(false) }}),
         .empty => secrets_opts(h.ja(&.{}), vnull()),
-        .key => secrets_opts(h.ja(&.{Scripted.new("CHAINKEY01", null).fn_val()}), vnull()),
+        .key => secrets_opts(h.ja(&.{Scripted.new("HELDKEY01", null).fn_val()}), vnull()),
         .token => exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()),
     });
 }
@@ -1914,7 +1915,7 @@ test "secrets active: a call's own header goes out as passed, and its refusal bu
     std.debug.print("\nsecrets: the call's own header kept on {d} of {d} request(s)\n", .{ kept, own });
 }
 
-test "secrets active: the client's header gives way to a credential the feature holds, and to nothing else" {
+test "secrets active: the client's header gives way to a credential the client holds, and to nothing else" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     var sent: usize = 0;
     var replaced: usize = 0;
@@ -1928,7 +1929,7 @@ test "secrets active: the client's header gives way to a credential the feature 
                 _ = direct_probe(client_in(w, state, given));
 
                 const bought = on and state == .token;
-                const holds = bought or (on and state == .key);
+                const holds = on and state != .empty;
                 const tokens: usize = if (bought) 2 else 0;
                 const requests: usize = if (bought) 2 else 1;
                 if (requests != w.api().len) std.debug.print("auth {}, {s}, {s}: {d} request(s)\n", .{ on, @tagName(state), name, w.api().len });
@@ -1939,7 +1940,8 @@ test "secrets active: the client's header gives way to a credential the feature 
                     if (1 != values.len or holds == std.mem.eql(u8, "OWN01", values[0])) std.debug.print("auth {}, {s}, {s}: {s}\n", .{ on, @tagName(state), name, h.stringify(c.headers) });
                     try testing.expectEqual(@as(usize, 1), values.len);
                     if (holds) {
-                        try credential_is(values[0], if (bought) w.tokens[i] else "CHAINKEY01");
+                        const pass: []const u8 = if (state == .option) "PASS01" else "";
+                        try paired_is(values[0], if (bought) w.tokens[i] else "HELDKEY01", pass);
                         replaced += 1;
                     } else {
                         try testing.expectEqualStrings("OWN01", values[0]);

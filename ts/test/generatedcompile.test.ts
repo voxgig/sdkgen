@@ -4635,7 +4635,7 @@ function ownHeader(target: string, out: string) {
   ok(null != own && null != client,
     target + ': the secrets suite did not say what became of the caller\'s own header:\n' + tail(out))
   strictEqual(own![1], own![2], target + ': a call\'s own credential header was replaced or removed')
-  deepStrictEqual([own![2], client![1], client![2]].map(Number), [16, 12, 6],
+  deepStrictEqual([own![2], client![1], client![2]].map(Number), [16, 10, 8],
     target + ': not every case of the caller\'s own header ran')
 }
 
