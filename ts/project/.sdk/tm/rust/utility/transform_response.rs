@@ -22,6 +22,12 @@ pub fn transform_response_util(ctx: &Rc<Context>) -> Value {
         return Value::Noval;
     }
 
+    if crate::utility::result_body::is_event_record(ctx) {
+        let record = result.borrow().body.clone();
+        result.borrow_mut().resdata = record.clone();
+        return record;
+    }
+
     let transform = to_map(&getp(&point, "transform"));
     if transform.is_noval() {
         return Value::Noval;

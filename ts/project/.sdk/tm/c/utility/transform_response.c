@@ -12,6 +12,11 @@ voxgig_value* transform_response_util(Context* ctx) {
   if (!result) return voxgig_new_undef();
   if (!result->ok) return voxgig_new_undef();
 
+  if (result_is_event_record(ctx)) {
+    result->resdata = v_share(result->body);
+    return result->resdata;
+  }
+
   voxgig_value* transform = to_map(getp(point, "transform"));
   if (v_is_noval(transform)) return voxgig_new_undef();
 

@@ -720,6 +720,10 @@ static const char* read_response(HttpConn* c, HttpResp* r, int head) {
 
   if (head || 204 == r->status || 304 == r->status || r->status < 200) return NULL;
   if (400 <= r->status) r->cap = SIZE_MAX;
+  if (NULL != c->ctx && voxgig_is_map(c->ctx->point) &&
+      result_is_event_answer(c->ctx, r->status, r->headers)) {
+    r->cap = binary_max_buffer(c->ctx);
+  }
   // A length the transfer cannot read is undeclared here: the body runs to
   // the close, and the feature judges the header.
   if (r->defer) {
@@ -1603,7 +1607,8 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   }
   if (NULL != c.tls) http_tls_close(c.tls);
   if (0 <= c.fd) close(c.fd);
-  if (NULL == bad) bad = decode_body(&r);
+  // A body stopped at its bound is refused, whatever its coding.
+  if (NULL == bad && !r.over) bad = decode_body(&r);
   if (NULL != bad) {
     *err = c.aborted ? context_make_error(ctx, "request_aborted", "request aborted")
       : NULL != c.lapsed

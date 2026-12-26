@@ -1137,16 +1137,22 @@ public class MediaProbe {
           default -> client.planet(null);
         };
         var ctrl = (Map<String, Object>) c.get("ctrl");
+        Object got = null;
         switch ((String) c.get("op")) {
           case "direct" -> {
-            if (!Boolean.TRUE.equals(client.direct(data).get("ok"))) throw new Exception("the direct call failed");
+            var res = client.direct(data);
+            if (!Boolean.TRUE.equals(res.get("ok"))) throw new Exception("the direct call failed");
+            got = res.get("data");
           }
-          case "load" -> ent.load(data, ctrl);
+          case "load" -> got = ((Map<String, Object>) ((Entity) ent.load(data, ctrl)).data()).get("$body");
           case "list" -> ent.list(data, ctrl);
           case "create" -> ent.create(data, ctrl);
           case "update" -> ent.update(data, ctrl);
           case "patch" -> ent.patch(data, ctrl);
           default -> ent.remove(data, ctrl);
+        }
+        if (c.get("answer") != null && !c.get("answer").equals(got)) {
+          throw new Exception("the answer was " + got);
         }
       }
       catch (Exception e) {
@@ -1194,15 +1200,21 @@ class MediaProbe {
           else -> client.planet(null)
         }
         val ctrl = c["ctrl"] as MutableMap<String, Any?>?
+        var got: Any? = null
         when (c["op"]) {
-          "direct" -> check(client.direct(data)["ok"] == true) { "the direct call failed" }
-          "load" -> ent.load(data, ctrl)
+          "direct" -> {
+            val res = client.direct(data)
+            check(res["ok"] == true) { "the direct call failed" }
+            got = res["data"]
+          }
+          "load" -> got = ((ent.load(data, ctrl) as SdkEntity).data() as Map<*, *>)["\$body"]
           "list" -> ent.list(data, ctrl)
           "create" -> ent.create(data, ctrl)
           "update" -> ent.update(data, ctrl)
           "patch" -> ent.patch(data, ctrl)
           else -> ent.remove(data, ctrl)
         }
+        check(c["answer"] == null || c["answer"] == got) { "the answer was " + got }
       } catch (e: Exception) {
         println("media-probe: case " + i + ": " + e.message)
       }
@@ -1511,7 +1523,7 @@ const CLOJURE_PROBE = String.raw`
 const RUST_PROBE = String.raw`
 use demo_sdk::core::helpers::{getp, jo, setp};
 use demo_sdk::utility::voxgigstruct as vs;
-use demo_sdk::{bytes_value, json_parse, DemoEntity, DemoSDK, Value};
+use demo_sdk::{bytes_value, json_parse, DemoEntity, DemoSDK, Entity, Value};
 
 macro_rules! call {
     ($ent:expr, $op:ident, $data:expr, $ctrl:expr) => {
@@ -1549,14 +1561,22 @@ fn media_probe() {
             Value::Str(s) => s,
             _ => String::new(),
         };
+        let mut got = Value::Noval;
         let res = match (text("entity").as_str(), text("op").as_str()) {
-            ("cat", "load") => call!(client.cat(Value::Noval), load, data, getp(&c, "ctrl")),
+            ("cat", "load") => client
+                .cat(Value::Noval)
+                .load(data, getp(&c, "ctrl"))
+                .map(|ent| got = getp(&ent.data(None), "$body"))
+                .map_err(|e| e.to_string()),
             ("cat", "list") => call!(client.cat(Value::Noval), list, data, getp(&c, "ctrl")),
             ("cat", "create") => call!(client.cat(Value::Noval), create, data, getp(&c, "ctrl")),
             ("cat", "update") => call!(client.cat(Value::Noval), update, data, getp(&c, "ctrl")),
             ("cat", "remove") => call!(client.cat(Value::Noval), remove, data, getp(&c, "ctrl")),
             ("cat", "direct") => match client.direct(data) {
-                Ok(res) if matches!(getp(&res, "ok"), Value::Bool(true)) => Ok(()),
+                Ok(res) if matches!(getp(&res, "ok"), Value::Bool(true)) => {
+                    got = getp(&res, "data");
+                    Ok(())
+                }
                 Ok(_) => Err(String::from("the direct call failed")),
                 Err(e) => Err(e.to_string()),
             },
@@ -1573,6 +1593,11 @@ fn media_probe() {
             ("card", "create") => call!(client.card(Value::Noval), create, data, getp(&c, "ctrl")),
             ("card", "update") => call!(client.card(Value::Noval), update, data, getp(&c, "ctrl")),
             _ => call!(client.planet(Value::Noval), create, data, getp(&c, "ctrl")),
+        };
+        let res = match getp(&c, "answer") {
+            Value::Noval => res,
+            want if res.is_err() || want == got => res,
+            _ => Err(format!("the answer was {}", vs::stringify(&got, None, false))),
         };
         if let Err(e) = res {
             println!("media-probe: case {}: {}", i, e);
@@ -1605,6 +1630,12 @@ static voxgig_value* printer(void* ud, voxgig_value* args) {
   }
   printf("\"}\n");
   free(headers);
+  const char* url = voxgig_as_string(a->items[0]);
+  if (6 < strlen(url) && 0 == strcmp(url + strlen(url) - 6, "stream")) {
+    return cmap(5, "status", v_num(200), "statusText", v_str("OK"),
+      "headers", cmap(1, "content-type", v_str("${EVENTS_TYPE}")), "body", v_str(${EVENTS_SOURCE}),
+      "unreadable", v_bool(true));
+  }
   return cmap(5, "status", v_num(200), "statusText", v_str("OK"), "headers", v_map(),
     "body", v_str("{}"), "json", json_thunk(cmap(1, "id", v_str("x01"))));
 }
@@ -1647,19 +1678,27 @@ int main(void) {
       0 == strcmp(entity, "finding") ? demo_finding(sdk, NULL) :
       0 == strcmp(entity, "card") ? demo_card(sdk, NULL) : demo_planet(sdk, NULL);
     PNError* err = NULL;
+    voxgig_value* got = v_undef();
     voxgig_value* ctrl = voxgig_is_map(getp(c, "ctrl")) ? getp(c, "ctrl") : v_map();
     if (0 == strcmp(op, "direct")) {
       bool done = false;
       voxgig_value* res = sdk_direct(sdk, input, &err);
       if (!err && !(get_bool(res, "ok", &done) && done)) printf("media-probe: case %zu: the direct call failed\n", i);
+      got = getp(res, "data");
     }
-    else if (0 == strcmp(op, "load")) e->vt->load(e, input, ctrl, &err);
+    else if (0 == strcmp(op, "load")) {
+      Entity* loaded = e->vt->load(e, input, ctrl, &err);
+      if (NULL != loaded) got = getp(loaded->vt->data(loaded, NULL), "$body");
+    }
     else if (0 == strcmp(op, "list")) e->vt->list(e, input, ctrl, &err);
     else if (0 == strcmp(op, "create")) e->vt->create(e, input, ctrl, &err);
     else if (0 == strcmp(op, "update")) e->vt->update(e, input, ctrl, &err);
     else if (0 == strcmp(op, "patch")) e->vt->patch(e, input, ctrl, &err);
     else e->vt->remove(e, input, ctrl, &err);
     if (err) printf("media-probe: case %zu: %s\n", i, err->msg);
+    else if (!v_is_noval(getp(c, "answer")) && !v_eq(getp(c, "answer"), got)) {
+      printf("media-probe: case %zu: the answer was %s\n", i, voxgig_stringify(got, -1));
+    }
   }
   printf("media-probe: ran %zu cases\n", n);
   return 0;
@@ -1713,6 +1752,13 @@ int main() {
     Value out = vmap();
     map_put(out, "status", Value(200));
     map_put(out, "statusText", Value("OK"));
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    if (6 < url.size() && 0 == url.compare(url.size() - 6, 6, "stream")) {
+      map_put(out, "headers", vmap({{"content-type", Value("${EVENTS_TYPE}")}}));
+      map_put(out, "body", Value(${EVENTS_SOURCE}));
+      map_put(out, "unreadable", Value(true));
+      return out;
+    }
     map_put(out, "headers", vmap());
     map_put(out, "body", Value("{}"));
     map_put(out, "json", json_thunk(vmap({{"id", Value("x01")}})));
@@ -1740,16 +1786,21 @@ int main() {
         "finding" == entity ? SdkEntityPtr(client->finding()) :
         "card" == entity ? SdkEntityPtr(client->card()) : SdkEntityPtr(client->planet());
       Value ctrl = getp(c, "ctrl").is_map() ? getp(c, "ctrl") : vmap();
+      Value got = Value::undef();
       if ("direct" == op) {
-        Value ok = getp(client->direct(data), "ok");
+        Value res = client->direct(data);
+        Value ok = getp(res, "ok");
         if (!ok.is_bool() || !ok.as_bool()) throw std::runtime_error("the direct call failed");
+        got = getp(res, "data");
       }
-      else if ("load" == op) ent->load(data, ctrl);
+      else if ("load" == op) got = getp(ent->load(data, ctrl)->data(), "$body");
       else if ("list" == op) ent->list(data, ctrl);
       else if ("create" == op) ent->create(data, ctrl);
       else if ("update" == op) ent->update(data, ctrl);
       else if ("patch" == op) ent->patch(data, ctrl);
       else ent->remove(data, ctrl);
+      Value want = getp(c, "answer");
+      if (!want.is_undef() && !(want == got)) throw std::runtime_error("the answer was " + vs::jsonify(got, 0));
     }
     catch (const std::exception& e) {
       std::cout << "media-probe: case " << i << ": " << e.what() << std::endl;

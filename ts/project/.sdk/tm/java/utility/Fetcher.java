@@ -1,8 +1,12 @@
 package JAVAPACKAGE.utility;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.ProxySelector;
@@ -30,6 +34,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
@@ -253,11 +258,9 @@ public final class Fetcher {
   // where a body would go to another origin, the 3xx is the answer.
   static Map<String, Object> followRedirects(Context ctx, String fullurl,
       Map<String, Object> fetchdef) {
-    boolean raw = ctx != null && "raw".equals(
-        Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"));
     String[] trust = tlsTrust(ctx);
     return (Map<String, Object>) followRedirects(ctx, fullurl, fetchdef,
-        (url, def) -> defaultHttpFetch(url, def, trust, raw));
+        (url, def) -> defaultHttpFetch(ctx, url, def, trust));
   }
 
   private static final List<Integer> FILE_REDIRECT = List.of(301, 302, 307, 308);
@@ -443,14 +446,12 @@ public final class Fetcher {
     }
   }
 
-  static Map<String, Object> defaultHttpFetch(String fullurl, Map<String, Object> fetchdef) {
-    return defaultHttpFetch(fullurl, fetchdef, null, false);
-  }
-
   // A raw success body is left unread, as a stream, for the bounded reader;
   // every other body is read whole as text, as before.
-  static Map<String, Object> defaultHttpFetch(String fullurl, Map<String, Object> fetchdef,
-      String[] trust, boolean raw) {
+  static Map<String, Object> defaultHttpFetch(Context ctx, String fullurl,
+      Map<String, Object> fetchdef, String[] trust) {
+    boolean raw = ctx != null && "raw".equals(
+        Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"));
     String method = fetchdef.get("method") instanceof String
         ? (String) fetchdef.get("method") : "";
     if ("".equals(method)) {
@@ -517,11 +518,13 @@ public final class Fetcher {
     }
 
     HttpResponse<?> resp;
+    // Closed once the answer is whole: the client fails one whose body closes before.
+    AtomicReference<InputStream> opened = new AtomicReference<>();
     Object signal = fetchdef.get("signal");
     try {
       HttpRequest req = reqb.build();
       HttpResponse.BodyHandler<?> handler =
-          raw ? HttpResponse.BodyHandlers.ofInputStream() : decodedText();
+          raw ? HttpResponse.BodyHandlers.ofInputStream() : decodedText(ctx, opened);
       if (signal instanceof Future) {
         resp = sendUntil(clientFor(fetchdef, trust), req, handler, (Future<?>) signal);
       }
@@ -531,6 +534,9 @@ public final class Fetcher {
     }
     catch (Exception e) {
       throw new RuntimeException("fetch: " + e.getMessage(), e);
+    }
+    finally {
+      ResultBody.cancel(opened.get());
     }
 
     Map<String, Object> headers = new LinkedHashMap<>();
@@ -554,7 +560,12 @@ public final class Fetcher {
         out.put("status", resp.statusCode());
         out.put("statusText", statusText(resp.statusCode()));
         out.put("headers", headers);
-        out.put("body", decodedStream(stream, encoding));
+        try {
+          out.put("body", decodedStream(stream, encoding));
+        }
+        catch (IOException e) {
+          throw new UncheckedIOException(e);
+        }
         return out;
       }
       // An error answer to a file point is read to a bound; the rest is let go.
@@ -603,11 +614,22 @@ public final class Fetcher {
   // The body as text, as BodyHandlers.ofString reads it, once a gzip or
   // deflate Content-Encoding is undone: HttpClient decodes none, and a server
   // may compress its answer whatever the request asked for.
-  static HttpResponse.BodyHandler<String> decodedText() {
+  static HttpResponse.BodyHandler<String> decodedText(Context ctx,
+      AtomicReference<InputStream> opened) {
     return info -> {
       String encoding = info.headers().firstValue("content-encoding").orElse("")
           .trim().toLowerCase(Locale.ROOT);
-      Charset charset = charsetOf(info.headers().firstValue("content-type").orElse(""));
+      String type = info.headers().firstValue("content-type").orElse("");
+      Charset charset = charsetOf(type);
+      if (ctx != null && ctx.point != null
+          && ResultBody.isEventAnswer(ctx, info.statusCode(), Map.of("content-type", type))) {
+        long max = Media.maxBuffer(ctx);
+        return HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream(),
+            in -> {
+              opened.set(in);
+              return eventText(in, encoding, charset, max);
+            });
+      }
       return HttpResponse.BodySubscribers.mapping(
           HttpResponse.BodySubscribers.ofByteArray(),
           bytes -> {
@@ -622,42 +644,61 @@ public final class Fetcher {
     };
   }
 
-  // A compressed stream is undone as it is read, so the bound counts the
-  // body the caller gets.
-  static InputStream decodedStream(InputStream in, String encoding) {
+  // An event stream need not end: this stops just past the bound, and the
+  // result step refuses the text by what is over. A reader waits for more
+  // where its stream has more available, as an inflater always says it has.
+  private static String eventText(InputStream in, String encoding, Charset charset, long max) {
+    StringBuilder out = new StringBuilder();
+    char[] chunk = new char[8192];
     try {
-      if ("gzip".equals(encoding) || "x-gzip".equals(encoding)) {
-        return new GZIPInputStream(in);
-      }
-      if ("deflate".equals(encoding)) {
-        return new InflaterInputStream(in);
+      Reader reader = new InputStreamReader(new FilterInputStream(decodedStream(in, encoding)) {
+        @Override
+        public int available() {
+          return 0;
+        }
+      }, charset);
+      while (out.length() <= max) {
+        int n = reader.read(chunk);
+        if (n < 0) {
+          break;
+        }
+        out.append(chunk, 0, n);
       }
     }
     catch (IOException e) {
-      throw new UncheckedIOException(e);
+      throw new UncheckedIOException(e.getMessage(), e);
     }
-    return in;
+    return out.toString();
   }
 
-  // Deflate is zlib-wrapped, or raw as some servers send it.
+  // A compressed stream is undone as it is read, so the bound counts the body
+  // the caller gets. An empty one is empty. Deflate is zlib-wrapped, or raw as
+  // some servers send it.
+  static InputStream decodedStream(InputStream in, String encoding) throws IOException {
+    boolean gzip = "gzip".equals(encoding) || "x-gzip".equals(encoding);
+    if (!gzip && !"deflate".equals(encoding)) {
+      return in;
+    }
+    BufferedInputStream buffered = new BufferedInputStream(in);
+    buffered.mark(2);
+    byte[] head = buffered.readNBytes(2);
+    buffered.reset();
+    if (0 == head.length) {
+      return buffered;
+    }
+    if (gzip) {
+      return new GZIPInputStream(buffered);
+    }
+    boolean zlib = head.length > 1 && (head[0] & 0x0f) == 8
+        && (((head[0] & 0xff) << 8) | (head[1] & 0xff)) % 31 == 0;
+    return new InflaterInputStream(buffered, new Inflater(!zlib));
+  }
+
   static byte[] decodeBody(byte[] bytes, String encoding) throws IOException {
-    if (bytes == null || bytes.length == 0) {
-      return bytes == null ? new byte[0] : bytes;
+    try (InputStream in = decodedStream(
+        new ByteArrayInputStream(bytes == null ? new byte[0] : bytes), encoding)) {
+      return in.readAllBytes();
     }
-    if ("gzip".equals(encoding) || "x-gzip".equals(encoding)) {
-      try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
-        return in.readAllBytes();
-      }
-    }
-    if ("deflate".equals(encoding)) {
-      boolean zlib = bytes.length > 1 && (bytes[0] & 0x0f) == 8
-          && (((bytes[0] & 0xff) << 8) | (bytes[1] & 0xff)) % 31 == 0;
-      try (InputStream in = new InflaterInputStream(
-          new ByteArrayInputStream(bytes), new Inflater(!zlib))) {
-        return in.readAllBytes();
-      }
-    }
-    return bytes;
   }
 
   static Charset charsetOf(String contentType) {

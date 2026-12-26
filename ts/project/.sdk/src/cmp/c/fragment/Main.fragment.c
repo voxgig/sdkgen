@@ -251,9 +251,10 @@ static voxgig_value* sdk_raw_request(
       json_data = voxgig_is_func(jf) ? call_json(jf) : voxgig_new_undef();
     }
 
+    bool events = media_is_event_stream(status, headers);
     PNError* body_err = NULL;
     bool unreadable = false;
-    if (!no_body && get_bool(fetched, "unreadable", &unreadable) && unreadable) {
+    if (!no_body && !events && get_bool(fetched, "unreadable", &unreadable) && unreadable) {
       PNError* failed = NULL;
       if (status < 200 || status >= 300) {
         const char* st = get_str(fetched, "statusText");
@@ -265,13 +266,17 @@ static voxgig_value* sdk_raw_request(
         getp(fetchdef, "headers"), failed);
     }
 
+    voxgig_value* body = getp(fetched, "body");
+    if (events && voxgig_is_string(body) && (v_is_noval(json_data) || v_is_null(json_data))) {
+      json_data = v_share(body);
+    }
+
     voxgig_value* out = cmap(4,
       "ok", v_bool(NULL == body_err && status >= 200 && status < 300),
       "status", v_num((double)status),
       "headers", v_share(headers),
       "data", json_data);
     // Bytes are not text: decoding them would invent characters.
-    voxgig_value* body = getp(fetched, "body");
     if ((no_body || voxgig_is_string(body)) &&
         !response_is_binary(NULL, response_header(headers, "content-type"))) {
       setp(out, "text", no_body ? v_str("") : v_share(body));

@@ -543,7 +543,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no rust codec, lift or body step reaches the filesystem', () => {
-    for (const rel of ['binary', 'prepare_body', 'make_point', 'codec/form', 'codec/multipart',
+    for (const rel of ['binary', 'prepare_body', 'make_point', 'result_body', 'codec/form', 'codec/multipart',
       'codec/raw', 'codec/handle']) {
       const src = readFileSync(Path.join(TM, 'rust', 'utility', rel + '.rs'), 'utf8')
       ok(!/\bstd::fs\b|\bfs::|File::(open|create)|OpenOptions/.test(src), 'rust ' + rel + ' opens a file')
@@ -588,9 +588,9 @@ describe('codec: core opens no file', () => {
   test('no java or kotlin core source, lift or codec reaches the filesystem', () => {
     const files: [string, string[]][] = [
       ['java', ['core/BinarySources', 'core/BinarySource', 'utility/Binary', 'utility/PrepareBody',
-        'utility/MakePoint']],
+        'utility/MakePoint', 'utility/ResultBody']],
       ['kotlin', ['core/BinarySources', 'core/BinarySource', 'utility/Binary', 'utility/PrepareBody',
-        'utility/MakePoint']],
+        'utility/MakePoint', 'utility/ResultBody']],
     ]
     for (const [lang, rels] of files) {
       const ext = 'java' === lang ? '.java' : '.kt'
@@ -644,11 +644,11 @@ describe('codec: core opens no file, in the closed-union targets', () => {
 
   const SOURCES: Record<string, string[]> = {
     c: ['utility/binary.c', 'utility/prepare_body.c', 'utility/make_point.c',
-      'utility/codec/form.c', 'utility/codec/multipart.c', 'utility/codec/raw.c',
-      'utility/codec/handle.c'],
+      'utility/result_body.c', 'utility/codec/form.c', 'utility/codec/multipart.c',
+      'utility/codec/raw.c', 'utility/codec/handle.c'],
     cpp: ['utility/binary.hpp', 'utility/binary.cpp', 'utility/prepare_body.cpp',
-      'utility/make_point.cpp', 'utility/codec/form.hpp', 'utility/codec/multipart.hpp',
-      'utility/codec/raw.hpp', 'utility/codec/handle.hpp'],
+      'utility/make_point.cpp', 'utility/result_body.cpp', 'utility/codec/form.hpp',
+      'utility/codec/multipart.hpp', 'utility/codec/raw.hpp', 'utility/codec/handle.hpp'],
   }
 
   for (const [lang, files] of Object.entries(SOURCES)) {

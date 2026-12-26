@@ -18,10 +18,15 @@ import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,8 +36,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
+
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -48,6 +61,7 @@ import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.BaseFeature;
+import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -1197,5 +1211,190 @@ public class PipelineTest {
     assertTrue(audio == plPoint("load", action, points));
     assertTrue(plain == plPoint("load", record, points));
     assertEquals("point_op_allow", plPoint("list", record, points));
+  }
+
+  // --- event stream ---------------------------------------------------------
+
+  static final String STREAM = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n";
+  static final String EVENTS = "text/event-stream";
+
+  static HttpHandler reply(int status, String type, String text) {
+    return (exchange) -> {
+      byte[] body = text.getBytes(StandardCharsets.UTF_8);
+      exchange.getRequestBody().readAllBytes();
+      exchange.getResponseHeaders().set("content-type", type);
+      exchange.sendResponseHeaders(status, 0 == body.length ? -1 : body.length);
+      exchange.getResponseBody().write(body);
+      exchange.close();
+    };
+  }
+
+  // What the call gives, handed the base URL of a server that answers so.
+  static <T> T served(HttpHandler answer, Function<String, T> call) {
+    HttpServer server;
+    try {
+      server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    }
+    catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    server.createContext("/", answer);
+    server.start();
+    try {
+      return call.apply("http://127.0.0.1:" + server.getAddress().getPort());
+    }
+    finally {
+      server.stop(0);
+    }
+  }
+
+  static ProjectNameSDK live(Map<String, Object> sdkopts) {
+    Map<String, Object> opts = fhMap("auth", fhMap("active", false));
+    opts.putAll(sdkopts);
+    return new ProjectNameSDK(RunnerSupport.atPath(opts));
+  }
+
+  // One operation through the pipeline's own steps and the SDK's own transport.
+  static Context answered(String opname, Map<String, Object> sdkopts, HttpHandler answer) {
+    ProjectNameSDK client = live(sdkopts);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", opname));
+    ctx.point = fhMap("response", fhMap("kind", "json", "media", "application/json"),
+        "transform", fhMap("res", "`body.item`"));
+    served(answer, (base) -> {
+      ctx.spec = new Spec(fhMap("base", base, "path", "thing", "method", "POST",
+          "headers", fhMap(), "step", "s"));
+      utility.makeRequest.apply(ctx);
+      utility.makeResponse.apply(ctx);
+      return utility.makeResult.apply(ctx);
+    });
+    return ctx;
+  }
+
+  @Test
+  public void eventStream_itsTextIsTheRecordWhichNoResponseTransformReads() {
+    for (String opname : List.of("load", "create", "update", "patch", "remove")) {
+      Result result = answered(opname, fhMap(), reply(200, EVENTS, STREAM)).result;
+      assertTrue(result.ok, opname + ": " + result.err);
+      assertEquals(STREAM, result.text, opname);
+      assertEquals(fhMap("$body", STREAM), result.resdata, opname);
+    }
+  }
+
+  @Test
+  public void eventStream_itsTypeCountsInAnyCaseAndWithParameters() {
+    for (String type : List.of(EVENTS + "; charset=utf-8", "TEXT/Event-Stream", EVENTS + ";x=y")) {
+      assertEquals(fhMap("$body", STREAM),
+          answered("create", fhMap(), reply(200, type, STREAM)).result.resdata, type);
+    }
+  }
+
+  @Test
+  public void eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone() {
+    Result result = answered("load", fhMap(), reply(200, EVENTS, "")).result;
+    assertTrue(result.ok);
+    assertEquals(fhMap("$body", ""), result.resdata);
+    result = answered("load", fhMap(), reply(204, EVENTS, "")).result;
+    assertTrue(result.ok);
+    assertEquals(null, result.resdata);
+  }
+
+  // A server may send plain JSON under this type, which has always given its record.
+  @Test
+  public void eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText() {
+    assertEquals(fhMap("id", "e1"), answered("load", fhMap(),
+        reply(200, EVENTS, "{\"item\": {\"id\": \"e1\"}}")).result.resdata);
+  }
+
+  @Test
+  public void eventStream_aStreamATransportOfTheCallersHandsOverIsReadOnce() {
+    for (Object[] c : new Object[][] {{STREAM, fhMap("$body", STREAM)},
+        {"{\"item\": {\"id\": \"e1\"}}", fhMap("id", "e1")}}) {
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        InputStream body = new ByteArrayInputStream(((String) c[0]).getBytes(StandardCharsets.UTF_8));
+        Supplier<Object> json = () -> {
+          try {
+            return Json.parse(new String(body.readAllBytes(), StandardCharsets.UTF_8));
+          }
+          catch (IOException e) {
+            throw new UncheckedIOException(e);
+          }
+        };
+        return fhMap("status", 200, "headers", fhMap("content-type", EVENTS), "body", body,
+            "json", json);
+      };
+      Result result = answered("load", fhMap("system", fhMap("fetch", fetch)),
+          reply(500, "text/html", "")).result;
+      assertTrue(result.ok, String.valueOf(result.err));
+      assertEquals(c[0], result.text);
+      assertEquals(c[1], result.resdata);
+    }
+  }
+
+  @Test
+  public void eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors() {
+    for (Object[] c : new Object[][] {{"list", 200, EVENTS, "response_content_type"},
+        {"load", 200, "text/html", "response_content_type"},
+        {"load", 200, "text/plain", "response_content_type"},
+        {"load", 401, EVENTS, "request_status"}}) {
+      Result result = answered((String) c[0], fhMap(), reply((int) c[1], (String) c[2], STREAM)).result;
+      assertFalse(result.ok, String.valueOf(c[2]));
+      assertEquals(c[3], fhErrCode(result.err));
+      assertTrue(result.err.getMessage().contains("body: event: ping"), result.err.getMessage());
+    }
+  }
+
+  // The second goes on for seconds, so a client that reads it whole waits for its end.
+  @Test
+  public void eventStream_itIsHeldToLimitBufferAndOnePastItIsLetGo() {
+    Map<String, Object> bound = fhMap("limit", fhMap("buffer", 64));
+    assertEquals(fhMap("$body", "x".repeat(64)),
+        answered("load", bound, reply(200, EVENTS, "x".repeat(64))).result.resdata);
+
+    AtomicBoolean whole = new AtomicBoolean();
+    Result result = answered("load", bound, (exchange) -> {
+      exchange.getResponseHeaders().set("content-type", EVENTS);
+      exchange.sendResponseHeaders(200, 0);
+      for (int i = 0; i < 500; i++) {
+        exchange.getResponseBody().write(STREAM.getBytes(StandardCharsets.UTF_8));
+        exchange.getResponseBody().flush();
+        LockSupport.parkNanos(20_000_000);
+      }
+      whole.set(true);
+      exchange.close();
+    }).result;
+    assertEquals("response_too_large", fhErrCode(result.err));
+    assertFalse(whole.get(), "the stream was read whole");
+  }
+
+  @Test
+  public void eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile() {
+    String secret = "PIPELINE-STREAM-a1b2c3d4e5f6";
+    Context ctx = answered("load", fhMap("clean", fhMap("values", List.of(secret), "mask", "[redacted]")),
+        reply(200, EVENTS, "data: " + secret + "\n\n"));
+    assertEquals(fhMap("$body", "data: [redacted]\n\n"), ctx.utility.clean.apply(ctx, ctx.result.body));
+  }
+
+  @Test
+  public void eventStream_directAnswersItsTextAsTheData() {
+    Function<HttpHandler, Map<String, Object>> direct = (answer) -> served(answer,
+        (base) -> live(fhMap("base", base)).direct(
+            fhMap("method", "POST", "path", "thing", "body", fhMap("stream", true))));
+    for (String text : List.of(STREAM, "")) {
+      Map<String, Object> res = direct.apply(reply(200, EVENTS + "; charset=utf-8", text));
+      assertEquals(true, res.get("ok"));
+      assertEquals(text, res.get("data"));
+      assertEquals(text, res.get("text"));
+      assertFalse(res.containsKey("err"));
+    }
+    assertEquals(fhMap("id", "e1"),
+        direct.apply(reply(200, EVENTS, "{\"id\": \"e1\"}")).get("data"));
+    for (Object[] c : new Object[][] {{200, "text/html", "response_content_type"},
+        {401, EVENTS, "request_status"}}) {
+      Map<String, Object> res = direct.apply(reply((int) c[0], (String) c[1], STREAM));
+      assertEquals(false, res.get("ok"));
+      assertEquals(c[2], fhErrCode((RuntimeException) res.get("err")));
+    }
   }
 }
