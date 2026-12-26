@@ -863,11 +863,10 @@ class TestPrepareAuth:
         expected = None if cred is None else cred["pair"] + self._sent("K")
         assert self._placed(client, {**credential("K"), "auth": {"prefix": ""}}) == expected
 
-    # Where no credential is placed, a header under the scheme's name is the
-    # caller's and goes out; a query or cookie credential is dropped.
+    # Where no credential is placed, what holds the scheme's name is the caller's and goes out.
     def _left(self, client):
         cred = self._credential(client)
-        return "stale" if cred is not None and "headers" == cred["where"] and "" == cred["pair"] else None
+        return None if cred is None else cred["pair"] + "stale"
 
     def test_an_empty_credential_places_none(self):
         client = _client()
@@ -882,6 +881,35 @@ class TestPrepareAuth:
     def test_a_missing_credential_option_places_no_credential(self):
         client = _client()
         assert self._left(client) == self._placed(client, {"auth": {"prefix": "Bearer"}}, "stale")
+
+    # A header's name has no case, the header that holds the cookies included; a
+    # cookie's and a query parameter's name has one.
+    def test_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays(self):
+        client = _client()
+        cred = self._credential(client)
+        if cred is None:
+            return
+        kind = "cookie" if "" != cred["pair"] else "query" if "query" == cred["where"] else "header"
+        name = cred["pair"][:-1] if "cookie" == kind else cred["name"]
+        upper = name.lower() if name.upper() == name else name.upper()
+        seeded = {
+            "header": {"x-other": "1", upper: "stale"},
+            "cookie": {"Cookie": "other=1; " + upper + "=2; " + name + "=stale"},
+            "query": {"other": "1", upper: "2", name: "stale"},
+        }[kind]
+        wanted = {
+            "header": {"x-other": "1", name: self._sent("K")},
+            "cookie": {"cookie": "other=1; " + upper + "=2; " + name + "=K"},
+            "query": {"other": "1", upper: "2", name: "K"},
+        }[kind]
+        for given, want in (({}, wanted), ({"own": "stale"}, seeded)):
+            ctx = self._auth_ctx(client, {**credential("K"), "auth": {"prefix": ""}}, self._bags())
+            ctx.point = {"args": {kind: [{"name": "own", "orig": name}]}}
+            ctx.reqmatch = given
+            bag = self._bag(ctx.spec, cred["where"])
+            bag.update(seeded)
+            client._utility.prepare_auth(ctx)
+            assert want == bag, given
 
     # HTTP Basic joins the user with a password, which may be empty (RFC
     # 7617): Lob documents its key as the user with a blank password.

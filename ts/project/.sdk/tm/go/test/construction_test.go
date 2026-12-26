@@ -1563,22 +1563,8 @@ func TestConstructionASetOfSeveralSchemesTakesNoAuthNameOrPrefix(t *testing.T) {
 // What one request of a client of these options carried.
 func sentWith(t *testing.T, options map[string]any) keylessRequest {
 	t.Helper()
-	seen := []keylessRequest{}
-	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
-		seen = append(seen, keylessRequest{url: fullurl, headers: lowered(fetchdef)})
-		return map[string]any{"status": 200, "ok": true,
-			"json": func() (any, error) { return map[string]any{}, nil }}, nil
-	})
-	client, err := sdk.NewProjectNameSDK(atPath(merged(options,
-		map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}})))
-	if nil != err {
-		t.Fatalf("%v: expected a client, got %v", options, err)
-	}
-	res, err := client.Direct(map[string]any{"path": "/probe", "method": "GET"})
-	if nil != err || true != res["ok"] || 0 == len(seen) {
-		t.Fatalf("the request failed: %v %v", err, res["err"])
-	}
-	return seen[0]
+	_, wire := directly(t, options, nil)
+	return wire
 }
 
 // What one request carries under a scheme, where that scheme places it.

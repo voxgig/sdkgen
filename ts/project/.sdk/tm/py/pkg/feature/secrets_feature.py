@@ -14,7 +14,7 @@ from projectname_sdk.utility.make_url import part_url
 from projectname_sdk.utility.option import (
     OPTION, config_option, declared_set, feature_path, held_option, option, slot_id)
 from projectname_sdk.utility.prepare_headers import (
-    cookie_keep, drop_headers, own_headers, scheme_headers)
+    drop_headers, own_names, scheme_names, sent_cookies, set_cookies)
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
 # config generically from the catalogue's active `plugin.def` entries.
@@ -336,9 +336,9 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
     def _owns(self, ctx):
         target = [] if self._target is None else [self._target]
-        own = own_headers(ctx)
+        own = own_names(ctx)
         return any(name in own for name in
-                   scheme_headers(self._client._rootctx, target, self._lone))
+                   scheme_names(self._client._rootctx, target, self._lone))
 
     # Resolve the apikey before the first request. A successful HIT is
     # reused while caching is on; with `cache: False` the chain is asked
@@ -633,31 +633,21 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         return res.get("status") in self._exchange["statuses"]
 
     # Where prepare_auth placed the credential the API refused: a header, the
-    # query of the URL sent again, or the cookie. With auth off a query
-    # parameter or a cookie is taken away, and the caller's headers stay.
+    # query of the URL sent again, or the cookie.
     def _reauth(self, url, fetchdef, token):
         headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
         rootctx = self._client._rootctx
         given = option(rootctx, OPTION["auth.name"]) if self._lone else None
         name = given if isinstance(given, str) and "" != given else self._credname
 
-        if "header" != self._where:
-            if not self._authon():
-                token = None
-            if "query" == self._where:
-                return _requery(url, name, token)
-            if isinstance(headers, dict):
-                existing = headers.get("cookie")
-                kept = cookie_keep(existing, [name]) if isinstance(existing, str) else []
-                if token is not None:
-                    kept.append(name + "=" + token)
-                if kept:
-                    headers["cookie"] = "; ".join(kept)
-                else:
-                    headers.pop("cookie", None)
+        if "query" == self._where:
+            return _requery(url, name, token)
+
+        if not isinstance(headers, dict):
             return url
 
-        if not isinstance(headers, dict) or not self._authon():
+        if "cookie" == self._where:
+            set_cookies(headers, sent_cookies(headers, [name]) + [name + "=" + token])
             return url
 
         value = self._pair(token) if self._basic else token
@@ -691,17 +681,14 @@ _CLIENT_SECRET = "client.secret"
 
 def _requery(url, name, token):
     """The URL with the credential's pair in its query, as make_url writes
-    one, holding the token in place of the one the API refused; with no
-    token the pair is taken out."""
+    one, holding the token in place of the one the API refused."""
     key = vs.escurl(name)
     base, query, fragment = part_url(url)
     pairs = query[1:].split("&") if 1 < len(query) else []
     kept = [pair for pair in pairs if key != pair.split("=", 1)[0]]
-    if token is not None:
-        first = next((at for at, pair in enumerate(pairs) if key == pair.split("=", 1)[0]),
-                     len(kept))
-        kept.insert(first, key + "=" + vs.escurl(token))
-    return base + ("?" + "&".join(kept) if kept else "") + fragment
+    first = next((at for at, pair in enumerate(pairs) if key == pair.split("=", 1)[0]), len(kept))
+    kept.insert(first, key + "=" + vs.escurl(token))
+    return base + "?" + "&".join(kept) + fragment
 
 
 def _expiry(expires):
