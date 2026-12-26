@@ -2,9 +2,10 @@
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{getp, setp};
+use crate::core::helpers::{get_str, getp, setp};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
+use crate::utility::param::{declared_args, handle_arg, param_value};
 use crate::utility::transform_request::canonical_request;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{InjectDef, Value};
@@ -26,6 +27,37 @@ pub struct ValidateFeature {
     mode: String,
 }
 
+// A call through a handle takes its arguments from the entity's match, which
+// may hold one under the name it is sent by. One the spec does not name is
+// the slot's own: it is left out, for strict to find no unknown key.
+fn handle_payload(ctx: &Rc<Context>, opspec: &Value, out: &Value) {
+    let point = ctx.point.borrow().clone();
+    let text = |arg: &Value, key: &str| get_str(arg, key).unwrap_or_default();
+    for kind in ["query", "header", "cookie"] {
+        for arg in declared_args(&point, kind) {
+            let val = handle_arg(ctx, &point, kind, &arg);
+            if val.is_nullish() {
+                continue;
+            }
+            let name = text(&arg, "name");
+            if let Some(held) = out.as_map() {
+                held.borrow_mut().shift_remove(&text(&arg, "orig"));
+                held.borrow_mut().shift_remove(&name);
+            }
+            if !getp(opspec, &name).is_noval() {
+                setp(out, &name, val);
+            }
+        }
+    }
+    for pd in declared_args(&point, "params") {
+        let name = text(&pd, "name");
+        let val = param_value(ctx, &point, &name);
+        if !val.is_nullish() {
+            setp(out, &name, val);
+        }
+    }
+}
+
 impl ValidateFeature {
     pub fn new() -> ValidateFeature {
         ValidateFeature {
@@ -40,7 +72,7 @@ impl ValidateFeature {
         }
     }
 
-    fn payload(&self, ctx: &Rc<Context>, opname: &str) -> Value {
+    fn payload(&self, ctx: &Rc<Context>, opname: &str, opspec: &Value) -> Value {
         let body = "create" == opname || "update" == opname || "patch" == opname;
 
         let base = if body {
@@ -61,6 +93,9 @@ impl ValidateFeature {
                     setp(&out, k, v.clone());
                 }
             }
+        }
+        if ctx.transfer().is_some() {
+            handle_payload(ctx, opspec, &out);
         }
 
         if let Some(m) = out.as_map() {
@@ -187,7 +222,7 @@ impl Feature for ValidateFeature {
             return;
         }
 
-        let payload = self.payload(ctx, &opname);
+        let payload = self.payload(ctx, &opname, &opspec);
         let (checked, contenterrs) = lifted_content(ctx, &opspec, &payload);
         let errs = self.check(ctx, &payload, &checked, "request", contenterrs);
         if errs.is_empty() || "report" == self.mode {

@@ -197,31 +197,80 @@ pub fn direct_params(ctx: &Rc<Context>, path: &str, params: &Value) -> Value {
 }
 
 
-// The arguments a point declares in one location, query or header, each as
-// its name, the name it travels under, and the value this call passes in its
-// match or else its data. Unlike a path parameter, the entity's stored match
-// and data never supply one.
-pub fn call_args(ctx: &Rc<Context>, kind: &str) -> Vec<(String, String, Value)> {
+// One declared argument: its name, the name it travels under, and its value.
+pub struct CallArg {
+    pub name: String,
+    pub wire: String,
+    pub val: Value,
+    pub held: bool,
+}
+
+// The arguments a point declares in one location, query or header, each with
+// the name it travels under and the value this call passes in its match or
+// else its data. The entity's stored match gives one only to a call through a
+// binary handle, which takes none of its own; no stored data gives one.
+pub fn call_args(ctx: &Rc<Context>, kind: &str) -> Vec<CallArg> {
     let point = ctx.point.borrow().clone();
+    let reqmatch = ctx.reqmatch.borrow().clone();
+    let reqdata = ctx.reqdata.borrow().clone();
     let mut out = Vec::new();
-    if let Value::List(al) = getp(&getp(&point, "args"), kind) {
-        let reqmatch = ctx.reqmatch.borrow().clone();
-        let reqdata = ctx.reqdata.borrow().clone();
-        for ad in al.borrow().iter() {
-            let name = match getp(ad, "name") {
-                Value::Str(n) if !n.is_empty() => n,
-                _ => continue,
-            };
-            let wire = match getp(ad, "orig") {
-                Value::Str(o) if !o.is_empty() => o,
-                _ => name.clone(),
-            };
-            let mut val = getp(&reqmatch, &name);
-            if val.is_noval() || val.is_null() {
-                val = getp(&reqdata, &name);
-            }
-            out.push((name, wire, val));
+    for ad in declared_args(&point, kind) {
+        let Some(name) = arg_text(&ad, "name") else {
+            continue;
+        };
+        let wire = arg_text(&ad, "orig").unwrap_or_else(|| name.clone());
+        let mut val = getp(&reqmatch, &name);
+        if val.is_nullish() {
+            val = getp(&reqdata, &name);
         }
+        let own = !val.is_nullish();
+        if !own {
+            val = held_arg(ctx, &point, &ad);
+        }
+        let held = !own && !val.is_nullish();
+        out.push(CallArg { name, wire, val, held });
     }
     out
+}
+
+pub fn declared_args(point: &Value, kind: &str) -> Vec<Value> {
+    match getp(&getp(point, "args"), kind) {
+        Value::List(al) => al.borrow().clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn arg_text(arg: &Value, key: &str) -> Option<String> {
+    get_str(arg, key).filter(|text| !text.is_empty())
+}
+
+// What the entity's match holds for an argument of a call through a handle, by
+// its name or the name it is sent by, unless that is another argument's name.
+fn held_arg(ctx: &Rc<Context>, point: &Value, arg: &Value) -> Value {
+    if ctx.transfer().is_none() {
+        return Value::Noval;
+    }
+    let mtch = ctx.mtch.borrow().clone();
+    let val = getp(&mtch, &arg_text(arg, "name").unwrap_or_default());
+    let orig = match arg_text(arg, "orig") {
+        Some(orig) if val.is_nullish() => orig,
+        _ => return val,
+    };
+    let other = ["params", "query", "header", "cookie"]
+        .iter()
+        .any(|kind| declared_args(point, kind).iter().any(|one| arg_text(one, "name").as_ref() == Some(&orig)));
+    if other {
+        return Value::Noval;
+    }
+    getp(&mtch, &orig)
+}
+
+// That or, for a query argument, what the client's params option gives.
+pub fn handle_arg(ctx: &Rc<Context>, point: &Value, kind: &str, arg: &Value) -> Value {
+    let held = held_arg(ctx, point, arg);
+    if held.is_nullish() && "query" == kind && ctx.transfer().is_some() {
+        let text = |key: &str| arg_text(arg, key).unwrap_or_default();
+        return param_default(ctx, &text("name"), &text("orig"));
+    }
+    held
 }

@@ -1198,7 +1198,9 @@ voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key);
 const char* param_alias(voxgig_value* point, const char* key); // NULL when none
 voxgig_value* param_default(Context* ctx, const char* name, const char* orig); // orig may be NULL
 voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params);
-voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val]
+voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val, held]
+bool through_handle(Context* ctx); // whether an entity's binary handle makes the call
+voxgig_value* handle_arg(Context* ctx, voxgig_value* point, const char* kind, voxgig_value* arg);
 Spec* prepare_auth_util(Context* ctx, PNError** err);
 voxgig_value* prepare_body_util(Context* ctx, PNError** err);
 char* header_lower(const char* name); // malloc'd

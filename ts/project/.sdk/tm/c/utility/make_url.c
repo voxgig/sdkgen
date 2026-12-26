@@ -194,7 +194,8 @@ char* make_url_util(Context* ctx, PNError** err) {
     url = str_append(url, "/");
   }
 
-  voxgig_value* resmatch = voxgig_new_map();
+  bool handled = through_handle(ctx);
+  voxgig_value* resmatch = handled ? map_copied(ctx->mtch) : voxgig_new_map();
 
   // Path params substitution.
   if (voxgig_is_map(spec->params)) {
@@ -263,7 +264,7 @@ char* make_url_util(Context* ctx, PNError** err) {
       if (!v_is_noval(val) && !v_is_null(val)) {
         url = url_append_query(url, &qsep, ctx->point, key, val);
         // Sent with the request, never recorded as the entity's match.
-        if (!spec_authquery_has(spec, key)) setp(resmatch, key, v_share(val));
+        if (!handled && !spec_authquery_has(spec, key)) setp(resmatch, key, v_share(val));
       }
     }
   }

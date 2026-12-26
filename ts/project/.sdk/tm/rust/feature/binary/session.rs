@@ -645,7 +645,8 @@ pub(super) fn token(call: &SessionCall) -> SessionToken {
     }
     if let Value::Map(m) = (call.matched)() {
         for (k, v) in m.borrow().iter() {
-            if !v.is_nullish() {
+            // from_json() takes no list and no map in a token's match.
+            if !v.is_nullish() && !matches!(v, Value::List(_) | Value::Map(_)) {
                 matched.insert(k.clone(), item_text(v));
             }
         }

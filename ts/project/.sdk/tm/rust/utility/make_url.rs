@@ -3,6 +3,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, setp};
+use crate::utility::prepare_headers::copied;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -90,7 +91,8 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
         }
     }
 
-    let resmatch = Value::empty_map();
+    let handled = ctx.transfer().is_some();
+    let resmatch = if handled { copied(&ctx.mtch.borrow()) } else { Value::empty_map() };
 
     // Sent with the request, never recorded as the entity's match.
     let authquery = spec.borrow().authquery.clone();
@@ -155,7 +157,7 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
                     url.push_str(&pair);
                     qsep = "&";
                 }
-                if !authquery.contains(&key) {
+                if !handled && !authquery.contains(&key) {
                     setp(&resmatch, &key, val);
                 }
             }

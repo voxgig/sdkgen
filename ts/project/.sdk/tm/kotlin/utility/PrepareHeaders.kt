@@ -22,16 +22,14 @@ fun prepareHeaders(ctx: Context): MutableMap<String, Any?> {
   val out: MutableMap<String, Any?> = Media.headers(ctx.point, own)
 
   // A header argument replaces a default of the same name, whatever its case.
-  for (arg in callArgs(ctx, "header")) {
-    if (arg.v != null) {
-      dropHeaders(out, listOf(arg.wire))
-      out[arg.wire.lowercase()] = Struct.stringify(arg.v)
-    }
+  for (arg in carriedArgs(ctx, "header")) {
+    dropHeaders(out, listOf(arg.wire))
+    out[arg.wire.lowercase()] = Struct.stringify(arg.v)
   }
 
   // A cookie argument travels in the cookie header, form serialized and
   // percent-encoded, replacing a same-named cookie the caller's headers send.
-  val args = callArgs(ctx, "cookie").filter { it.v != null }
+  val args = carriedArgs(ctx, "cookie")
   val names = args.flatMap {
     if (it.v is Map<*, *>) Struct.keysof(it.v).map { key -> Struct.escurl(key) } else listOf(it.wire)
   }
@@ -42,6 +40,14 @@ fun prepareHeaders(ctx: Context): MutableMap<String, Any?> {
   }
 
   return out
+}
+
+// An argument that the entity's match holds gives way to the call's own headers.
+private fun carriedArgs(ctx: Context, kind: String): List<CallArg> {
+  val headers = ctx.ctrl.headers.orEmpty()
+  val own = headers.keys.map { placed("header", it) } +
+    sentCookies(headers, listOf()).map { placed("cookie", parted(it).first) }
+  return callArgs(ctx, kind).filter { it.v != null && !(it.held && placed(kind, it.wire) in own) }
 }
 
 // The form style of a cookie parameter: a list repeats the name, a map sends
@@ -127,7 +133,7 @@ internal fun ownNames(ctx: Context): List<String> {
   val given = namesIn(ctx.ctrl.headers.orEmpty(), Helpers.toMapAny(direct?.get("query")).orEmpty(),
     direct?.get("path") ?: Struct.getprop(ctx.point, "orig", null))
   return given + listOf("header", "cookie").flatMap { where ->
-    callArgs(ctx, where).filter { it.v != null }.flatMap {
+    carriedArgs(ctx, where).flatMap {
       if ("cookie" != where) listOf(it.wire)
       else cookieKeep(cookiePair(it.wire, it.v), listOf()).map { cookie -> parted(cookie).first }
     }.map { placed(where, it) }

@@ -72,7 +72,7 @@ bool given(const Value& val) {
 
 // Whether the call or its entity holds a select.exist key of a point: one of
 // the point's path parameters wherever param would find it, any other key in
-// the call's argument or the entity's selector.
+// the call's argument, the entity's selector or what a handle's call takes.
 bool present(CtxPtr ctx, const Value& reqselector, const Value& selector,
              const Value& point, const std::string& key) {
   Value params = getp(getp(point, "args"), "params");
@@ -84,8 +84,14 @@ bool present(CtxPtr ctx, const Value& reqselector, const Value& selector,
       }
     }
   }
-  return !getp(reqselector, key, Value(nullptr)).is_null() ||
-         !getp(selector, key, Value(nullptr)).is_null();
+  if (!getp(reqselector, key, Value(nullptr)).is_null() ||
+      !getp(selector, key, Value(nullptr)).is_null()) return true;
+  for (const std::string kind : {"query", "header", "cookie"}) {
+    for (const Value& arg : declaredArgs(point, kind)) {
+      if (key == as_str(getp(arg, "name")) && given(handleArg(ctx, point, kind, arg))) return true;
+    }
+  }
+  return false;
 }
 
 // How many of a point's path parameters the call's own argument names, under

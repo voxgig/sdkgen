@@ -559,10 +559,9 @@ struct Sent {
 };
 
 // A request the server refuses as unauthorized, for a client of these options.
-// Its operation declares the scheme's name as an argument, which the match
+// Its operation declares the scheme's name as an argument, which the call
 // gives or not.
-static Sent answer401(const Value& options, const Value& scheme = Value::undef(),
-                      const Value& reqmatch = Value::undef()) {
+static Sent refusedCall(const Value& options, const Value& scheme, CtxSpec cs) {
   auto wire = std::make_shared<KeylessRequest>();
   vs::Injector fetch = [wire](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
     *wire = requestOf(args);
@@ -586,10 +585,8 @@ static Sent answer401(const Value& options, const Value& scheme = Value::undef()
     return {};
   }
   UtilityPtr utility = client->getUtility();
-  CtxSpec cs;
   cs.setOpname("list");
   cs.point = vmap({{"parts", vlist()}, {"args", args}, {"params", vlist()}, {"alias", vmap()}, {"transform", vmap()}});
-  cs.reqmatch = reqmatch;
   CtxPtr ctx = utility->makeContext(cs, client->getRootCtx());
   utility->makeSpec(ctx);
   utility->makeRequest(ctx);
@@ -600,6 +597,13 @@ static Sent answer401(const Value& options, const Value& scheme = Value::undef()
   ASSERT_EQ(ctx->result->err->code, std::string("request_status"), said);
   ASSERT_EQ(ctx->result->status, 401, said);
   return {client, *wire, said};
+}
+
+static Sent answer401(const Value& options, const Value& scheme = Value::undef(),
+                      const Value& reqmatch = Value::undef()) {
+  CtxSpec call;
+  call.reqmatch = reqmatch;
+  return refusedCall(options, scheme, call);
 }
 
 // What one request carries under a scheme, where that scheme places it, or undef.
@@ -1739,6 +1743,13 @@ static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case() {
       ASSERT_EQ(textOf(carried(argued.wire, scheme)), std::string(yields ? "KEYED01" : "CALL01"),
                 "an argument: " + argued.wire.shown());
       ASSERT_TRUE(!yields || !registered(argued, "CALL01"), "what gave way was registered");
+      // Through a binary handle, what the entity's match holds is the call's own.
+      CtxSpec filed;
+      filed.match = vmap({{at.second, Value("HELD01")}});
+      filed.ctrlMap = vmap({{"transfer", vmap({{"slot", Value("")}, {"direction", Value("write")}})}});
+      const KeylessRequest wire = refusedCall(options, scheme, filed).wire;
+      ASSERT_EQ(textOf(carried(wire, scheme)), std::string(yields ? "KEYED01" : "HELD01"),
+                "a handle's argument: " + wire.shown());
       sent += yields ? 1 : 2;
     }
   }

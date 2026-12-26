@@ -270,9 +270,7 @@ static void url_of(voxgig_value* point, char* out, size_t cap) {
   out[o] = '\0';
 }
 
-// What a call on the point must carry: its path parameters, and the fields
-// its selector requires.
-static voxgig_value* params(voxgig_value* point) {
+static voxgig_value* path_params(voxgig_value* point) {
   voxgig_value* out = voxgig_new_map();
   voxgig_value* parts = getp(point, "parts");
   voxgig_list* pl = voxgig_is_list(parts) ? voxgig_as_list(parts) : NULL;
@@ -285,6 +283,13 @@ static voxgig_value* params(voxgig_value* point) {
       setp(out, name, v_str("p1"));
     }
   }
+  return out;
+}
+
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
+static voxgig_value* params(voxgig_value* point) {
+  voxgig_value* out = path_params(point);
   voxgig_value* exist = getp(getp(point, "select"), "exist");
   voxgig_list* xl = voxgig_is_list(exist) ? voxgig_as_list(exist) : NULL;
   for (size_t i = 0; NULL != xl && i < xl->len; i++) {
@@ -5041,6 +5046,552 @@ static bool h38_faults(void) {
   return true;
 }
 
+static const char* def_header(voxgig_value* def, const char* name) {
+  voxgig_value* h = getp(def, "headers");
+  if (!voxgig_is_map(h)) return "";
+  voxgig_map* m = voxgig_as_map(h);
+  for (size_t i = 0; i < m->len; i++) {
+    if (0 == ascii_casecmp(m->entries[i].key, name) && voxgig_is_string(m->entries[i].value)) {
+      return voxgig_as_string(m->entries[i].value);
+    }
+  }
+  return "";
+}
+
+// ---- the arguments block ------------------------------------------------------
+//
+// Each call through a slot's handle takes the query, header and cookie
+// arguments of its endpoint from the entity's match. The transport is
+// scripted: it keeps what each request carried of them.
+
+#define ARGS_MAX 16
+#define ARG_FILE 1000
+
+static const char* const KINDS[] = { "query", "header", "cookie" };
+
+// Headers that a transfer, or a feature that is on, sends by itself.
+static const char* const SET_HEADERS[] = { "accept", "accept-encoding", "content-digest",
+  "content-length", "content-type", "cookie", "idempotency-key", "if-match", "if-none-match",
+  "if-range", "range", "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
+  "x-span-id", "x-trace-id", NULL };
+
+typedef struct {
+  const char* kind;
+  const char* name;
+  const char* wire;
+  voxgig_value* value;
+  bool needed;
+} Arg;
+
+typedef struct {
+  Arg at[ARGS_MAX];
+  size_t n;
+} Args;
+
+// The slot the cases drive, its arguments, and the entity's own load.
+static struct {
+  const Slot* slot;
+  Args args;
+  voxgig_value* load;
+} ARGUED;
+
+static int ARG_RAN = 0;
+static int ARG_FAILED = 0;
+static size_t ARG_CUT = 0;
+static bool ARG_RECORD = false;
+
+static bool arg_reads(void) {
+  return 0 == strcmp("load", ARGUED.slot->op);
+}
+
+static voxgig_list* listed(voxgig_value* val) {
+  return voxgig_is_list(val) ? voxgig_as_list(val) : NULL;
+}
+
+static voxgig_list* declared(voxgig_value* point, const char* kind) {
+  return listed(getpath2(point, "args", kind));
+}
+
+static bool selects(voxgig_value* point, const char* name) {
+  voxgig_list* exist = listed(getpath2(point, "select", "exist"));
+  for (size_t i = 0; NULL != exist && i < exist->len; i++) {
+    if (v_str_eq(exist->items[i], name)) return true;
+  }
+  return false;
+}
+
+static bool declares(voxgig_value* point, const char* kind, const char* name) {
+  voxgig_list* args = declared(point, kind);
+  for (size_t i = 0; NULL != args && i < args->len; i++) {
+    if (v_str_eq(getp(args->items[i], "name"), name)) return true;
+  }
+  return false;
+}
+
+// A value of its own for the nth argument, where its type is a plain one.
+static voxgig_value* plain_value(voxgig_value* arg, size_t n) {
+  const char* type = get_str(arg, "type");
+  char text[24];
+  snprintf(text, sizeof(text), "a%zu", n);
+  if (NULL == type) return NULL;
+  if (NULL != strstr(type, "STRING") || NULL != strstr(type, "ANY")) return v_str(text);
+  if (NULL != strstr(type, "INTEGER") || NULL != strstr(type, "NUMBER")) return v_int(10 + (int64_t)n);
+  return NULL != strstr(type, "BOOLEAN") ? v_bool(true) : NULL;
+}
+
+// The arguments an endpoint takes outside its path that hold one plain value.
+static Args slot_args(voxgig_value* point) {
+  Args out = { .n = 0 };
+  for (size_t k = 0; k < 3; k++) {
+    voxgig_list* args = declared(point, KINDS[k]);
+    for (size_t i = 0; NULL != args && i < args->len && out.n < ARGS_MAX; i++) {
+      const char* name = get_str(args->items[i], "name");
+      const char* wire = get_str(args->items[i], "orig");
+      if (NULL == wire || '\0' == wire[0]) wire = name;
+      bool set = false;
+      for (size_t h = 0; 1 == k && NULL != SET_HEADERS[h]; h++) {
+        set = set || 0 == ascii_casecmp(SET_HEADERS[h], wire);
+      }
+      voxgig_value* value = plain_value(args->items[i], out.n);
+      if (NULL == value || set) continue;
+      out.at[out.n++] = (Arg){ KINDS[k], name, wire, value, selects(point, name) };
+    }
+  }
+  return out;
+}
+
+// The arguments of a kind, or all, each with another value.
+static Args changed(Args args, const char* kind) {
+  for (size_t i = 0; i < args.n; i++) {
+    voxgig_value* value = args.at[i].value;
+    char text[64];
+    if (NULL != kind && 0 != strcmp(kind, args.at[i].kind)) continue;
+    if (voxgig_is_string(value)) {
+      snprintf(text, sizeof(text), "%sx", voxgig_as_string(value));
+      args.at[i].value = v_str(text);
+    } else if (voxgig_is_int(value)) {
+      args.at[i].value = v_int(100 + voxgig_as_int(value));
+    }
+  }
+  return args;
+}
+
+static bool is_needed(const Arg* arg) { return arg->needed; }
+
+static bool is_header(const Arg* arg) { return 0 == strcmp("header", arg->kind); }
+
+static bool in_query(const Arg* arg) { return 0 == strcmp("query", arg->kind); }
+
+static bool past_query(const Arg* arg) { return !in_query(arg); }
+
+static bool keeps_name(const Arg* arg) {
+  bool taken = declares(ARGUED.slot->point, "params", arg->wire);
+  for (size_t k = 0; k < 3; k++) taken = taken || declares(ARGUED.slot->point, KINDS[k], arg->wire);
+  return taken;
+}
+
+static bool is_renamed(const Arg* arg) { return !keeps_name(arg); }
+
+static bool is_shared(const Arg* arg) {
+  return NULL != ARGUED.load && !selects(ARGUED.load, arg->name) &&
+    declares(ARGUED.load, arg->kind, arg->name);
+}
+
+static Args picked(Args args, bool (*when)(const Arg*)) {
+  Args out = { .n = 0 };
+  for (size_t i = 0; i < args.n; i++) {
+    if (when(&args.at[i])) out.at[out.n++] = args.at[i];
+  }
+  return out;
+}
+
+static voxgig_value* naming(voxgig_value* out, Args args) {
+  for (size_t i = 0; i < args.n; i++) setp(out, args.at[i].name, args.at[i].value);
+  return out;
+}
+
+static voxgig_value* matching(Args args) {
+  return naming(path_params(ARGUED.slot->point), args);
+}
+
+typedef struct {
+  char* at[2 * ARGS_MAX];
+  size_t n;
+} Notes;
+
+static bool same_name(const char* kind, const char* a, const char* b) {
+  return 0 == (0 == strcmp("header", kind) ? ascii_casecmp(a, b) : strcmp(a, b));
+}
+
+// Notes a value sent under any name of the slot's arguments.
+static void note(Notes* out, const char* kind, const char* name, const char* value) {
+  bool known = false;
+  for (size_t i = 0; i < ARGUED.args.n; i++) {
+    const Arg* arg = &ARGUED.args.at[i];
+    known = known || same_name(kind, name, arg->name) || same_name(kind, name, arg->wire);
+  }
+  if (!known || 2 * ARGS_MAX <= out->n) return;
+  size_t size = strlen(kind) + strlen(name) + strlen(value) + 3;
+  char* text = (char*)malloc(size);
+  snprintf(text, size, "%s %s=%s", kind, name, value);
+  for (char* c = text + strlen(kind); 0 == strcmp("header", kind) && '=' != *c; c++) {
+    *c = (char)ascii_lower((unsigned char)*c);
+  }
+  out->at[out->n++] = text;
+}
+
+static char* unescaped(char* text) {
+  char* to = text;
+  for (const char* from = text; '\0' != *from; from++) {
+    unsigned byte = (unsigned char)*from;
+    if ('%' == from[0] && '\0' != from[1] && '\0' != from[2] && 1 == sscanf(from + 1, "%2x", &byte)) {
+      from += 2;
+    }
+    *to++ = (char)byte;
+  }
+  *to = '\0';
+  return text;
+}
+
+static void note_pairs(Notes* out, const char* kind, const char* text, const char* sep) {
+  char* copy = strdup(text);
+  for (char* pair = strtok(copy, sep); NULL != pair; pair = strtok(NULL, sep)) {
+    char* eq = strchr(pair, '=');
+    if (NULL == eq) continue;
+    *eq = '\0';
+    note(out, kind, unescaped(pair + strspn(pair, " ")), unescaped(eq + 1));
+  }
+  free(copy);
+}
+
+static char* joined(Notes* notes) {
+  Bytes out = { NULL, 0 };
+  adds(&out, "");
+  qsort(notes->at, notes->n, sizeof(char*), key_cmp);
+  for (size_t i = 0; i < notes->n; i++) {
+    if (0 < i) adds(&out, ", ");
+    adds(&out, notes->at[i]);
+    free(notes->at[i]);
+  }
+  return out.data;
+}
+
+// What a request carries under any name of the slot's arguments.
+static char* carried(const char* url, voxgig_value* def) {
+  Notes out = { .n = 0 };
+  voxgig_value* headers = getp(def, "headers");
+  for (size_t i = 0; voxgig_is_map(headers) && i < voxgig_as_map(headers)->len; i++) {
+    char* value = voxgig_stringify(voxgig_as_map(headers)->entries[i].value, -1);
+    note(&out, "header", voxgig_as_map(headers)->entries[i].key, value);
+    free(value);
+  }
+  const char* query = strchr(url, '?');
+  if (NULL != query) note_pairs(&out, "query", query + 1, "&");
+  note_pairs(&out, "cookie", def_header(def, "cookie"), ";");
+  return joined(&out);
+}
+
+static char* expected(Args args) {
+  Notes out = { .n = 0 };
+  for (size_t i = 0; i < args.n; i++) {
+    char* value = voxgig_stringify(args.at[i].value, -1);
+    note(&out, args.at[i].kind, args.at[i].wire, value);
+    free(value);
+  }
+  return joined(&out);
+}
+
+static bool carries(const char* got, Args want) {
+  char* text = expected(want);
+  bool same = 0 == strcmp(got, text);
+  if (!same) snprintf(WHYBUF, sizeof(WHYBUF), "a request carried [%s], not [%s]", got, text);
+  free(text);
+  return same;
+}
+
+// Whether the scripted transport was asked n times, with these arguments.
+static bool asked_for(int n, const Args want[]) {
+  if (n != CALLS) {
+    snprintf(WHYBUF, sizeof(WHYBUF), "%d request(s), not %d", CALLS, n);
+    return false;
+  }
+  bool same = true;
+  for (int i = 0; same && i < n; i++) {
+    char* got = carried(CALL_URL[i], CALL_DEF[i]);
+    same = carries(got, want[i]);
+    free(got);
+  }
+  return same;
+}
+
+#define EXPECT_ASKED(n, ...) do { if (!asked_for((n), (const Args[]){ __VA_ARGS__ })) { \
+  WHY = WHYBUF; return false; } } while (0)
+
+static const uint8_t* arg_file(void) {
+  static uint8_t file[ARG_FILE];
+  memset(file, 'z', sizeof(file));
+  memcpy(file, "FILE-", 5);
+  return file;
+}
+
+// The part of the file a read asks for, cut short once at ARG_CUT, or a record.
+static voxgig_value* argued_answer(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url;
+  if (ARG_RECORD || !arg_reads()) {
+    const char* json = "{\"id\":\"p1\"}";
+    free(drain_body(def));
+    voxgig_value* record = answer(200, cmap(1, "content-type", v_str("application/json")), json,
+      strlen(json));
+    setp(record, "body", v_str(json));
+    setp(record, "json", json_thunk(json_parse(json)));
+    return record;
+  }
+  int start = 0;
+  int end = ARG_FILE - 1;
+  bool ranged = 2 == sscanf(def_header(def, "range"), "bytes=%d-%d", &start, &end);
+  size_t size = (size_t)(end - start + 1);
+  char length[32];
+  char within[64];
+  snprintf(length, sizeof(length), "%zu", size);
+  snprintf(within, sizeof(within), "bytes %d-%d/%d", start, end, ARG_FILE);
+  voxgig_value* headers = cmap(3, "content-type", v_str(ARGUED.slot->media), "etag", v_str(ETAG),
+    "content-length", v_str(length));
+  if (ranged) setp(headers, "content-range", v_str(within));
+  size_t cut = 0 == ARG_CUT ? size : ARG_CUT;
+  ARG_CUT = 0;
+  return answer(ranged ? 206 : 200, headers, arg_file() + start, cut);
+}
+
+// A slot's handle on an entity that holds this match alone.
+typedef struct {
+  Entity* ent;
+  BinaryHandle h;
+} ArgCall;
+
+static ArgCall argued(voxgig_value* match, voxgig_value* binary, voxgig_value* sdkopts) {
+  ProjectNameSDK* sdk = scripted(argued_answer, binary, sdkopts);
+  Entity* e = sdk_entity(sdk, ARGUED.slot->entity, NULL);
+  e->vt->matchv(e, match);
+  return (ArgCall){ e, entity_binary(e, '\0' == ARGUED.slot->slot[0] ? NULL : ARGUED.slot->slot) };
+}
+
+static PNError* arg_send(ArgCall* c, voxgig_value* ctrl) {
+  PNError* err = NULL;
+  size_t len = 0;
+  if (arg_reads()) free(binary_handle_bytes(&c->h, NULL, ctrl, &len, &err));
+  else binary_handle_put(&c->h, binary_bytes(arg_file(), ARG_FILE, NULL, NULL), NULL, ctrl, &err);
+  return err;
+}
+
+#define ARG_SEND(c, ctrl) do { PNError* aerr_ = arg_send((c), (ctrl)); \
+  EXPECT(NULL == aerr_, aerr_->msg); } while (0)
+
+static bool a_each_once(void) {
+  ArgCall c = argued(matching(ARGUED.args), NULL, NULL);
+  PNError* err = NULL;
+  int n = 1;
+  ARG_SEND(&c, NULL);
+  if (arg_reads()) {
+    size_t len = 0;
+    free(binary_handle_bytes(&c.h, cmap(1, "range", span(0, 5)), NULL, &len, &err));
+    EXPECT(NULL == err, err->msg);
+    n++;
+  }
+  if (arg_reads() && has("stream")) {
+    BinaryReadStream* rs = binary_handle_stream(&c.h, NULL, NULL, &err);
+    uint8_t buf[512];
+    while (NULL != rs && 0 < binary_read_stream_read(rs, buf, sizeof(buf), &err)) {}
+    binary_read_stream_free(rs);
+    EXPECT(NULL == err, err->msg);
+    n++;
+  }
+  EXPECT_ASKED(n, ARGUED.args, ARGUED.args, ARGUED.args);
+  return true;
+}
+
+static bool a_left_out(void) {
+  Args needed = picked(ARGUED.args, is_needed);
+  ArgCall c = argued(matching(needed), NULL, NULL);
+  ARG_SEND(&c, NULL);
+  EXPECT_ASKED(1, needed);
+  return true;
+}
+
+static bool a_by_sent_name(void) {
+  Args renamed = picked(ARGUED.args, is_renamed);
+  voxgig_value* match = matching(picked(ARGUED.args, keeps_name));
+  for (size_t i = 0; i < renamed.n; i++) setp(match, renamed.at[i].wire, renamed.at[i].value);
+  ArgCall c = argued(match, NULL, NULL);
+  ARG_SEND(&c, NULL);
+  EXPECT_ASKED(1, ARGUED.args);
+  return true;
+}
+
+static bool a_match_kept(void) {
+  Args others = changed(ARGUED.args, NULL);
+  ArgCall c = argued(matching(ARGUED.args), NULL, NULL);
+  ARG_SEND(&c, NULL);
+  ARG_SEND(&c, NULL);
+  EXPECT(voxgig_equals(c.ent->vt->matchv(c.ent, NULL), matching(ARGUED.args)),
+    "a call changed the match");
+  c.ent->vt->matchv(c.ent, matching(others));
+  ARG_SEND(&c, NULL);
+  EXPECT_ASKED(3, ARGUED.args, ARGUED.args, others);
+  return true;
+}
+
+static bool a_own_header(void) {
+  Args want = ARGUED.args;
+  Arg* header = want.at;
+  while (!is_header(header)) header++;
+  ArgCall c = argued(matching(ARGUED.args), NULL, NULL);
+  ARG_SEND(&c, cmap(1, "headers", cmap(1, header->wire, v_str("own"))));
+  header->value = v_str("own");
+  EXPECT_ASKED(1, want);
+  return true;
+}
+
+static bool a_before_params(void) {
+  Args others = changed(ARGUED.args, "query");
+  ArgCall c = argued(matching(ARGUED.args), NULL,
+    cmap(1, "params", naming(voxgig_new_map(), picked(others, in_query))));
+  ARG_SEND(&c, NULL);
+  c.ent->vt->matchv(c.ent, matching(picked(ARGUED.args, past_query)));
+  ARG_SEND(&c, NULL);
+  EXPECT_ASKED(2, ARGUED.args, others);
+  return true;
+}
+
+static bool a_required(void) {
+  Args less = ARGUED.args;
+  size_t lacked = less.n - 1;
+  while (!less.at[lacked].needed) lacked--;
+  for (size_t i = lacked; i + 1 < less.n; i++) less.at[i] = less.at[i + 1];
+  less.n--;
+  ArgCall c = argued(matching(less), NULL, NULL);
+  EXPECT_CODE(arg_send(&c, NULL), "point_no_match");
+  EXPECT_ASKED(0, less);
+  return true;
+}
+
+static bool a_own_load(void) {
+  Args shared = picked(ARGUED.args, is_shared);
+  Args none = { .n = 0 };
+  ARG_RECORD = true;
+  ArgCall c = argued(matching(ARGUED.args), NULL, NULL);
+  PNError* err = NULL;
+  c.ent->vt->load(c.ent, params(ARGUED.load), NULL, &err);
+  EXPECT(NULL == err, err->msg);
+  c.ent->vt->load(c.ent, naming(params(ARGUED.load), shared), NULL, &err);
+  EXPECT(NULL == err, err->msg);
+  EXPECT_ASKED(2, none, shared);
+  return true;
+}
+
+static bool a_validated(void) {
+  voxgig_list* ids = declared(ARGUED.slot->point, "params");
+  for (int strict = 0; strict < 2; strict++) {
+    voxgig_value* match = matching(ARGUED.args);
+    for (size_t i = 0; NULL != ids && i < ids->len; i++) {
+      voxgig_value* value = plain_value(ids->items[i], 0);
+      if (NULL != value) setp(match, get_str(ids->items[i], "name"), value);
+    }
+    ArgCall c = argued(match, NULL, cmap(1, "feature", cmap(2,
+      "binary", cmap(1, "active", v_bool(true)),
+      "validate", cmap(2, "active", v_bool(true), "strict", v_bool(1 == strict)))));
+    ARG_SEND(&c, NULL);
+    EXPECT_ASKED(1, ARGUED.args);
+  }
+  return true;
+}
+
+static bool saved_whole(const char* file) {
+  ARG_CUT = 400;
+  ArgCall c = argued(matching(ARGUED.args), NULL, NULL);
+  PNError* err = NULL;
+  binary_handle_save(&c.h, file, NULL, NULL, &err);
+  EXPECT(NULL == err, err->msg);
+  EXPECT(file_is(file, arg_file(), ARG_FILE), "the saved file is not whole");
+  EXPECT_ASKED(2, ARGUED.args, ARGUED.args);
+  return true;
+}
+
+static bool saved_from_token(const char* file) {
+  ARG_CUT = 400;
+  ArgCall c = argued(matching(ARGUED.args), cmap(1, "attempts", v_int(1)), NULL);
+  PNError* cut = NULL;
+  binary_handle_save(&c.h, file, cmap(1, "keepPartial", v_bool(true)), NULL, &cut);
+  EXPECT(NULL != cut && NULL != cut->resume, "the cut save kept no token");
+  ARG_CUT = 0;
+  c = argued(matching(ARGUED.args), NULL, NULL);
+  PNError* err = NULL;
+  binary_handle_save_resume(&c.h, file, cut->resume, NULL, NULL, &err);
+  EXPECT(NULL == err, err->msg);
+  EXPECT(file_is(file, arg_file(), ARG_FILE), "the resumed file is not whole");
+  EXPECT_ASKED(1, ARGUED.args);
+  return true;
+}
+
+static bool a_resumed(void) {
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/args.bin", dir);
+  bool ok = saved_whole(file) && 0 == unlink(file) && saved_from_token(file);
+  rmtree(dir);
+  return ok;
+}
+
+static void argue(bool when, const char* name, bool (*fn)(void)) {
+  char label[256];
+  const Slot* s = ARGUED.slot;
+  if (!when) return;
+  snprintf(label, sizeof(label), "%s.%s:%s: %s", s->entity, s->op,
+    '\0' == s->slot[0] ? "(unnamed)" : s->slot, name);
+  ARG_CUT = 0;
+  ARG_RECORD = false;
+  run_block(&ARG_RAN, &ARG_FAILED, "arguments", label, fn);
+}
+
+static void argue_slot(const Slot* s) {
+  voxgig_value* ops = getpath2(getp(shared_config(), "entity"), s->entity, "op");
+  voxgig_list* points = listed(getpath2(ops, s->op, "points"));
+  voxgig_list* loads = listed(getpath2(ops, "load", "points"));
+  size_t named = 0;
+  for (size_t i = 0; NULL != points && i < points->len; i++) {
+    const char* action = get_str(getp(points->items[i], "select"), "$action");
+    if (0 == strcmp(NULL == action ? "" : action, s->slot)) named++;
+  }
+  ARGUED.slot = s;
+  ARGUED.args = slot_args(s->point);
+  ARGUED.load = NULL;
+  for (size_t i = 0; NULL != loads && i < loads->len && NULL == ARGUED.load; i++) {
+    voxgig_value* point = loads->items[i];
+    bool binary = false;
+    get_bool(getp(point, "response"), "binary", &binary);
+    if (!binary && NULL == get_str(getp(point, "select"), "$action")) ARGUED.load = point;
+  }
+  if (0 == ARGUED.args.n || 1 != named) return;
+
+  argue(true, "each argument the match holds is sent once, by its own name", a_each_once);
+  argue(true, "an argument the match leaves out is not sent", a_left_out);
+  argue(0 < picked(ARGUED.args, is_renamed).n,
+    "the match may hold an argument by the name it is sent under", a_by_sent_name);
+  argue(true, "a call leaves the match as it was, and the next one sends what it then holds",
+    a_match_kept);
+  argue(0 < picked(ARGUED.args, is_header).n, "a header the call passes itself is sent instead",
+    a_own_header);
+  argue(0 < picked(ARGUED.args, in_query).n,
+    "the match comes before the client's params, which give what it lacks", a_before_params);
+  // An operation's only endpoint is taken whatever the match lacks.
+  argue(0 < picked(ARGUED.args, is_needed).n && '\0' != s->slot[0] && 1 < points->len,
+    "a required argument the match lacks stops the call before a request", a_required);
+  argue(0 < picked(ARGUED.args, is_shared).n,
+    "the entity's own load takes them from its call alone", a_own_load);
+  argue(featured("validate"), "validate passes what the match holds, strict or not", a_validated);
+  argue(arg_reads() && has("fs") && has("resume"),
+    "a save that is resumed sends them on each request, from a kept token too", a_resumed);
+}
+
 // ---- the session block: an upload that survives a broken connection ------------
 //
 // The listener is a thread of this process that serves one connection at a
@@ -5691,18 +6242,6 @@ struct Scripted {
   int64_t param;
 };
 
-static const char* def_header(voxgig_value* def, const char* name) {
-  voxgig_value* h = getp(def, "headers");
-  if (!voxgig_is_map(h)) return "";
-  voxgig_map* m = voxgig_as_map(h);
-  for (size_t i = 0; i < m->len; i++) {
-    if (0 == ascii_casecmp(m->entries[i].key, name) && voxgig_is_string(m->entries[i].value)) {
-      return voxgig_as_string(m->entries[i].value);
-    }
-  }
-  return "";
-}
-
 static void drain_into(voxgig_value* def, Bytes* out) {
   voxgig_value* body = getp(def, "body");
   add(out, "", 0);
@@ -5856,6 +6395,75 @@ static bool holds(const Scripted* s, int seed) {
   bool same = SESSION_SIZE == s->bytes.len && 0 == memcmp(s->bytes.data, content, SESSION_SIZE);
   free(content);
   return same;
+}
+
+// The arguments outside their path that both endpoints send() calls declare.
+static Args session_args(const SessionRef* ref) {
+  voxgig_value* ops = getpath2(getp(shared_config(), "entity"), ref->entity, "op");
+  voxgig_list* reads = listed(getpath2(ops, "load", "points"));
+  const char* const writes[] = { "update", "patch", "create" };
+  voxgig_value* append = NULL;
+  for (size_t w = 0; w < 3; w++) {
+    voxgig_list* points = listed(getpath2(ops, writes[w], "points"));
+    for (size_t i = 0; NULL == append && NULL != points && i < points->len; i++) {
+      if (is_binary(getp(points->items[i], "body"))) append = points->items[i];
+    }
+  }
+  Args out = { .n = 0 };
+  if (NULL == append || NULL == reads || 0 == reads->len) return out;
+  Args read = slot_args(reads->items[0]);
+  Args sent = slot_args(append);
+  for (size_t i = 0; i < read.n; i++) {
+    for (size_t j = 0; j < sent.n; j++) {
+      if (0 == strcmp(read.at[i].kind, sent.at[j].kind) &&
+          0 == strcmp(read.at[i].name, sent.at[j].name) &&
+          0 == strcmp(read.at[i].wire, sent.at[j].wire)) {
+        out.at[out.n++] = read.at[i];
+      }
+    }
+  }
+  return out;
+}
+
+static int NOTED = 0;
+static int UNLIKE = 0;
+
+static voxgig_value* noting_fetch(void* ud, voxgig_value* args) {
+  voxgig_value* def = voxgig_as_list(args)->items[1];
+  const char* method = get_str(def, "method");
+  if (NULL == method || 0 != ascii_casecmp(method, "POST")) {
+    char* got = carried(voxgig_as_string(voxgig_as_list(args)->items[0]), def);
+    if (0 == UNLIKE && !carries(got, ARGUED.args)) UNLIKE++;
+    NOTED++;
+    free(got);
+  }
+  return scripted_fetch(ud, args);
+}
+
+static bool held_arguments(const SessionRef* ref) {
+  Scripted s;
+  scripted_init(&s, ref);
+  ARGUED.args = session_args(ref);
+  NOTED = 0;
+  UNLIKE = 0;
+  ProjectNameSDK* sdk = sclient("http://api.test", chunked(2000), cmap(1, "system",
+    cmap(1, "fetch", vfn(noting_fetch, &s))));
+  PNError* err = NULL;
+  Entity* e = opened(sdk, ref, SESSION_SIZE, &err);
+  if (NULL == err) {
+    e->vt->matchv(e, naming(e->vt->matchv(e, NULL), ARGUED.args));
+    err = send_content(e, 16, NULL);
+  }
+  bool same = holds(&s, 16);
+  bool both = 0 < s.patches && 0 < s.reads;
+  int requests = s.patches + s.reads;
+  scripted_free(&s);
+  EXPECT(NULL == err, err->msg);
+  EXPECT(same, "the server does not hold the source");
+  EXPECT(both, "send() did not both read the offset and append");
+  EXPECT(0 == UNLIKE, WHYBUF);
+  EXPECT(requests == NOTED, "a request was not noted");
+  return true;
 }
 
 static bool past_append(Scripted* s, int64_t offset, const uint8_t* body, size_t len, bool last,
@@ -6638,6 +7246,7 @@ typedef struct {
 
 static const SessionCase SESSION_CASES[] = {
   { "send() moves the whole source in chunks, with the dialect's own headers", sx_chunks },
+  { "send() takes the arguments its entity's match holds", held_arguments },
   { "a dropped append resumes from the offset the server holds", sx_drop_path },
   { "a stream source that failed after bytes left is spent, never buffered", sx_drop_stream },
   { "a 409 moves the append to the offset read after it", sx_advance },
@@ -6680,7 +7289,7 @@ static void run_sessions(void) {
     bool present = has(plugin_of(ref));
     for (const SessionCase* k = SESSION_CASES; NULL != k->name; k++) {
       bool named = k->fn == sx_no_plugin;
-      if (named == present) continue;
+      if (named == present || (k->fn == held_arguments && 0 == session_args(ref).n)) continue;
       SESSION_RAN++;
       WHY = NULL;
       session_reset();
@@ -6705,8 +7314,9 @@ int main(void) {
   bool any = 0 < NREAD + NWRITE + NPART;
   if (!any && 0 == NSESSION) {
     printf("binary: skipped, this SDK declares no binary slot\n");
-    const char* blocks[] = { "", "store ", "resume ", "session ", "hardening ", "transport " };
-    for (size_t i = 0; i < 6; i++) printf("binary: %sran 0 case(s), 0 failed\n", blocks[i]);
+    const char* blocks[] = { "", "store ", "arguments ", "resume ", "session ", "hardening ",
+      "transport " };
+    for (size_t i = 0; i < 7; i++) printf("binary: %sran 0 case(s), 0 failed\n", blocks[i]);
     return 0;
   }
 
@@ -6823,6 +7433,12 @@ int main(void) {
   }
   if (0 < NREAD) printf("binary: store ran %d case(s), %d failed\n", STORE_RAN, STORE_FAILED);
   else lacking("store", NO_READ);
+
+  for (size_t i = 0; i < NREAD; i++) argue_slot(&READS[i]);
+  for (size_t i = 0; i < NWRITE; i++) argue_slot(&WRITES[i]);
+  if (0 < ARG_RAN) printf("binary: arguments ran %d case(s), %d failed\n", ARG_RAN, ARG_FAILED);
+  else lacking("arguments", "this SDK declares no binary slot that takes an argument outside its path");
+  CHECK(0 == ARG_FAILED, "every arguments case passes");
 
   READ0 = 0 < NREAD ? &READS[0] : NULL;
   WRITE0 = 0 < NWRITE ? &WRITES[0] : NULL;

@@ -230,6 +230,8 @@ public final class BinarySession {
       match.put("id", record.get("id"));
     }
     match.putAll(asMap(entity.match()));
+    // resume() takes no list and no map in a token's match.
+    match.values().removeIf((val) -> !scalar(val));
     Map<String, Object> token = new LinkedHashMap<>();
     token.put("binary$", TOKEN);
     token.put("entity", entity.getName());

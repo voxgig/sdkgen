@@ -8,7 +8,7 @@ use crate::utility::binary::{bytes_refused, lift_sources};
 use crate::utility::make_url::placeholders;
 use crate::utility::op_key::{op_action, op_keys};
 use crate::utility::option::{allow_text, allows, entry, option, path, DERIVED};
-use crate::utility::param::{param_alias, param_value};
+use crate::utility::param::{declared_args, handle_arg, param_alias, param_value};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -85,13 +85,19 @@ fn given(val: &Value) -> bool {
 }
 
 // Whether the call or its entity holds a select.exist key of a point: one of
-// the point's path parameters wherever param_util would find it, any other
-// key in the call's argument or the entity's selector.
+// the point's path parameters wherever param_util would find it, any other key
+// in the call's argument, the entity's selector or what a handle's call takes.
 fn present(ctx: &Rc<Context>, reqselector: &Value, selector: &Value, point: &Value, key: &str) -> bool {
     if path_params(point).iter().any(|name| name == key) {
         return given(&param_value(ctx, point, key));
     }
-    !getp(reqselector, key).is_noval() || !getp(selector, key).is_noval()
+    !getp(reqselector, key).is_noval()
+        || !getp(selector, key).is_noval()
+        || ["query", "header", "cookie"].iter().any(|kind| {
+            declared_args(point, kind).iter().any(|arg| {
+                get_str(arg, "name").as_deref() == Some(key) && given(&handle_arg(ctx, point, kind, arg))
+            })
+        })
 }
 
 // How many of a point's path parameters the call's own argument names, under

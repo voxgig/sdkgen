@@ -175,31 +175,70 @@ public final class Param {
 
   // One argument a point declares, with the name it travels under and the
   // value the call passes for it.
-  record CallArg(String name, String wire, Object val) {}
+  record CallArg(String name, String wire, Object val, boolean held) {}
 
   // The arguments a point declares in one location, query or header, each
   // with the name it travels under and the value this call passes in its
-  // match or else its data. Unlike a path parameter, the entity's stored
-  // match and data never supply one.
-  @SuppressWarnings("unchecked")
+  // match or else its data. The entity's stored match gives one only to a
+  // call through a binary handle, which takes none of its own; no stored data
+  // gives one.
   static List<CallArg> callArgs(Context ctx, String kind) {
     List<CallArg> out = new ArrayList<>();
-    Object defs = ctx.point == null ? null : Struct.getpath(ctx.point, List.of("args", kind));
-    if (defs instanceof List) {
-      for (Object ad : (List<Object>) defs) {
-        Object name = Struct.getprop(ad, "name", null);
-        if (!(name instanceof String) || ((String) name).isEmpty()) {
-          continue;
-        }
-        Object orig = Struct.getprop(ad, "orig", null);
-        String wire = orig instanceof String && !((String) orig).isEmpty() ? (String) orig : (String) name;
-        Object val = ctx.reqmatch == null ? null : Struct.getprop(ctx.reqmatch, name, null);
-        if (val == null && ctx.reqdata != null) {
-          val = Struct.getprop(ctx.reqdata, name, null);
-        }
-        out.add(new CallArg((String) name, wire, val));
+    for (Object ad : declaredArgs(ctx.point, kind)) {
+      String name = argText(ad, "name");
+      if (name == null) {
+        continue;
       }
+      String orig = argText(ad, "orig");
+      Object own = Struct.getprop(ctx.reqmatch, name, null);
+      if (own == null) {
+        own = Struct.getprop(ctx.reqdata, name, null);
+      }
+      Object val = own == null ? heldArg(ctx, ctx.point, ad) : own;
+      out.add(new CallArg(name, orig == null ? name : orig, val, own == null && val != null));
     }
     return out;
+  }
+
+  @SuppressWarnings("unchecked")
+  public static List<Object> declaredArgs(Map<String, Object> point, String kind) {
+    Object declared = point == null ? null : Struct.getpath(point, List.of("args", kind));
+    return declared instanceof List ? (List<Object>) declared : List.of();
+  }
+
+  private static String argText(Object arg, String key) {
+    return Struct.getprop(arg, key, null) instanceof String text && !text.isEmpty() ? text : null;
+  }
+
+  /** Whether a binary handle, or an upload session, makes the call. */
+  public static boolean throughHandle(Context ctx) {
+    return ctx.ctrl != null && ctx.ctrl.transfer != null;
+  }
+
+  // What the entity's match holds for an argument of a call through a handle,
+  // by its name or the name it is sent by, unless that is another argument's
+  // name.
+  private static Object heldArg(Context ctx, Map<String, Object> point, Object arg) {
+    if (!throughHandle(ctx)) {
+      return null;
+    }
+    String orig = argText(arg, "orig");
+    Object val = Struct.getprop(ctx.match, argText(arg, "name"), null);
+    if (val != null || orig == null) {
+      return val;
+    }
+    for (String kind : List.of("params", "query", "header", "cookie")) {
+      if (declaredArgs(point, kind).stream().anyMatch((one) -> orig.equals(argText(one, "name")))) {
+        return null;
+      }
+    }
+    return Struct.getprop(ctx.match, orig, null);
+  }
+
+  /** That or, for a query argument, what the client's params option gives. */
+  public static Object handleArg(Context ctx, Map<String, Object> point, String kind, Object arg) {
+    Object held = heldArg(ctx, point, arg);
+    return held == null && "query".equals(kind) && throughHandle(ctx)
+        ? paramDefault(ctx, argText(arg, "name"), argText(arg, "orig")) : held;
   }
 }

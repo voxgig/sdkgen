@@ -61,6 +61,8 @@ private const val NO_SLOT = "this SDK declares no binary slot"
 
 private const val NO_READ = "this SDK declares no binary slot to read"
 
+private const val NO_ARGUMENT = "this SDK declares no binary slot that takes an argument outside its path"
+
 private const val NO_SESSION = "this SDK declares no upload session"
 
 private const val ONLY_SESSIONS = "this SDK declares no binary slot, only upload sessions"
@@ -147,13 +149,16 @@ class BinaryTest {
   internal fun sub(node: Any?, key: String): Map<String, Any?> =
     (node as? Map<String, Any?>)?.get(key) as? Map<String, Any?> ?: emptyMap()
 
+  internal fun points(entity: String, opname: String): List<Map<String, Any?>> =
+    points(sub(sub(config(), "entity")[entity], "op"), opname)
+
   private fun points(ops: Map<String, Any?>, opname: String): List<Map<String, Any?>> =
     (sub(ops, opname)["points"] as? List<*> ?: listOf<Any?>()).map { it as Map<String, Any?> }
 
-  private fun rawBinary(part: Map<String, Any?>): Boolean =
+  internal fun rawBinary(part: Map<String, Any?>): Boolean =
     "raw" == part["kind"] && true == part["binary"]
 
-  private fun slotName(point: Map<String, Any?>): String =
+  internal fun slotName(point: Map<String, Any?>): String =
     sub(point, "select")["\$action"]?.toString() ?: ""
 
   // The slots as the generator defines them: a raw binary load reads one, a
@@ -197,13 +202,13 @@ class BinaryTest {
   }
 
   // A handle, by reflection: an SDK whose model has no slot ships no handle.
-  internal inner class H(sdk: ProjectNameSDK, slot: Slot) {
+  internal inner class H(sdk: ProjectNameSDK, slot: Slot, match: Map<String, Any?>? = null) {
     val ent: SdkEntity = slot.accessor.invoke(sdk, *arrayOf<Any?>(null)) as SdkEntity
     val handle: Any
 
     init {
-      ent.data(params(slot.point))
-      ent.match(params(slot.point))
+      if (match == null) ent.data(params(slot.point))
+      ent.match(match ?: params(slot.point))
       handle = if ("" == slot.slot) call(ent, "binary", arrayOf())!!
       else call(ent, "binary", arrayOf(String::class.java), slot.slot)!!
     }
@@ -1170,8 +1175,8 @@ class BinaryTest {
   fun report() {
     if (noSlot() && sessioner.found().isEmpty()) {
       println("binary: skipped, $NO_SLOT")
-      for (line in listOf("binary: ran", "binary: store ran", "binary: resume ran",
-        "binary: session ran", "binary: hardening ran", "binary: transport ran")) {
+      for (line in listOf("binary: ran", "binary: store ran", "binary: arguments ran",
+        "binary: resume ran", "binary: session ran", "binary: hardening ran", "binary: transport ran")) {
         println("$line 0 case(s), 0 failed")
       }
     } else {
@@ -1179,6 +1184,8 @@ class BinaryTest {
       val read = if (noRead()) NO_READ else null
       counted("binary: ran", "binary: skipped", ran, failed, any)
       counted("binary: store ran", "binary: store skipped", storeRan, storeFailed, read)
+      counted("binary: arguments ran", "binary: arguments skipped", arguer.tally[0], arguer.tally[1],
+        if (arguer.cases().isEmpty()) NO_ARGUMENT else null)
       counted("binary: hardening ran", "binary: hardening skipped", harden.hard[0], harden.hard[1], any)
       counted("binary: transport ran", "binary: transport skipped", harden.wire[0], harden.wire[1], any)
       counted("binary: resume ran", "binary: resume skipped", resumer.tally[0], resumer.tally[1], read)
@@ -1197,10 +1204,19 @@ class BinaryTest {
 
   internal val resumer = BinaryResume(this, harden)
 
-  private val sessioner = BinarySessionCases(this)
+  private val arguer = BinaryArguments(this, harden)
+
+  private val sessioner = BinarySessionCases(this, arguer)
 
   @TestFactory
   fun session(): Stream<DynamicTest> = harden.counted(sessioner.cases(), sessioner.tally)
+
+  @TestFactory
+  fun arguments(): Stream<DynamicTest> {
+    val argued = arguer.cases()
+    Assumptions.assumeFalse(argued.isEmpty(), NO_ARGUMENT)
+    return harden.counted(argued, arguer.tally)
+  }
 
   @Test
   fun thisSdkHasASaveToResume() {

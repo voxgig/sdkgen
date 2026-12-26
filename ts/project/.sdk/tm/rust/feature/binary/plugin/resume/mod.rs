@@ -4,6 +4,7 @@
 // feature hands it.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::rc::Rc;
 
@@ -304,11 +305,17 @@ struct Plugin;
 
 impl ResumePlugin for Plugin {
     // A token the caller kept, checked against the call that would use it.
-    fn check(&self, token: &ResumeToken, owner: &Owner, slot: &str) -> Res<ResumeToken> {
+    fn check(
+        &self,
+        token: &ResumeToken,
+        owner: &Owner,
+        cleaned: &BTreeMap<String, String>,
+        slot: &str,
+    ) -> Res<ResumeToken> {
         if token.entity != owner.entity || token.slot != slot {
             return Err(invalid("it is for another entity or slot"));
         }
-        if token.matched != owner.matched {
+        if token.matched != owner.matched && token.matched != *cleaned {
             return Err(invalid("it is for another record"));
         }
         if !strong(&token.etag) {

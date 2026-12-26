@@ -27,6 +27,7 @@ use RUSTCRATE::feature::binary::plugin::plugins;
 use RUSTCRATE::feature::binary::{FileTruncate, FileWrite, FILE_TRUNCATE, FILE_WRITE};
 use RUSTCRATE::utility::binary::Sink;
 use RUSTCRATE::utility::clean::base64_encode;
+use RUSTCRATE::utility::transfer::percent_decode;
 use RUSTCRATE::{make_config, OpWith, ProjectNameError, Value};
 
 const ETAG: &str = "\"v1\"";
@@ -395,12 +396,18 @@ fn client_at(base: &str, opts: Value, sdkopts: Value) -> codec_entities::Client 
             setp(&binary, k, v.clone());
         }
     }
-    let all = jo(vec![("base", Value::str(base)), ("auth", jo(vec![("active", Value::Bool(false))])), ("feature", jo(vec![("binary", binary)]))]);
+    let all = jo(vec![("base", Value::str(base)), ("auth", jo(vec![("active", Value::Bool(false))]))]);
     if let Value::Map(m) = &sdkopts {
         for (k, v) in m.borrow().iter() {
             setp(&all, k, v.clone());
         }
     }
+    let features = jo(vec![("binary", binary)]);
+    let given = getp(&all, "feature");
+    for name in keys(&given) {
+        setp(&features, &name, getp(&given, &name));
+    }
+    setp(&all, "feature", features);
     new_client(all)
 }
 
@@ -1109,7 +1116,7 @@ fn nothing(found: &Found) -> bool {
     if none {
         SAID.call_once(|| {
             println!("binary: skipped, this SDK declares no binary slot");
-            for block in ["", "store ", "resume ", "session ", "hardening ", "transport "] {
+            for block in ["", "store ", "arguments ", "resume ", "session ", "hardening ", "transport "] {
                 println!("binary: {}ran 0 case(s), 0 failed", block);
             }
         });
@@ -1403,6 +1410,435 @@ fn binary_slots_move_through_the_store() {
     }
     println!("binary: store ran {} case(s), {} failed", cases.len(), failed);
     assert_eq!(0, failed, "store cases failed");
+}
+
+// Each call through a slot's handle takes the query, header and cookie
+// arguments of its endpoint from the entity's match. The transport is
+// scripted: it keeps what each request carried of them.
+const KINDS: [&str; 3] = ["query", "header", "cookie"];
+
+// Headers that a transfer, or a feature that is on, sends by itself.
+const SET_HEADERS: [&str; 18] = [
+    "accept", "accept-encoding", "content-digest", "content-length", "content-type", "cookie",
+    "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest", "traceparent",
+    "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id",
+];
+
+#[derive(Clone, Debug)]
+struct SlotArg {
+    kind: &'static str,
+    name: String,
+    wire: String,
+    value: Value,
+    needed: bool,
+}
+
+impl SlotArg {
+    fn same(&self, other: &SlotArg) -> bool {
+        self.kind == other.kind && self.name == other.name && self.wire == other.wire
+    }
+}
+
+fn declared(point: &Value, kind: &str) -> Vec<Value> {
+    strs(&getp(&getp(point, "args"), kind))
+}
+
+fn exist(point: &Value) -> Vec<String> {
+    strs(&getp(&getp(point, "select"), "exist")).iter().filter_map(|n| n.as_str().map(String::from)).collect()
+}
+
+// A value of its own for the nth argument, where its type is a plain one.
+fn plain_value(arg: &Value, n: usize) -> Option<Value> {
+    match get_str(arg, "type").unwrap_or_default().trim_matches(|c| '`' == c || '$' == c) {
+        "STRING" | "ANY" => Some(Value::str(format!("a{}", n))),
+        "INTEGER" | "NUMBER" => Some(Value::Num((10 + n) as f64)),
+        "BOOLEAN" => Some(Value::Bool(true)),
+        _ => None,
+    }
+}
+
+// The arguments an endpoint takes outside its path that hold one plain value.
+fn slot_args(point: &Value) -> Vec<SlotArg> {
+    let mut out: Vec<SlotArg> = Vec::new();
+    for kind in KINDS {
+        for arg in declared(point, kind) {
+            let name = get_str(&arg, "name").unwrap_or_default();
+            let wire = get_str(&arg, "orig").filter(|w| !w.is_empty()).unwrap_or_else(|| name.clone());
+            let set = "header" == kind && SET_HEADERS.contains(&wire.to_lowercase().as_str());
+            if let (Some(value), false) = (plain_value(&arg, out.len()), set) {
+                let needed = exist(point).contains(&name);
+                out.push(SlotArg { kind, name, wire, value, needed });
+            }
+        }
+    }
+    out
+}
+
+fn changed(args: &[SlotArg], kinds: &[&str]) -> Vec<SlotArg> {
+    let mut out = args.to_vec();
+    for arg in out.iter_mut().filter(|arg| kinds.contains(&arg.kind)) {
+        arg.value = match &arg.value {
+            Value::Num(n) => Value::Num(n + 100.0),
+            Value::Str(s) => Value::str(format!("{}x", s)),
+            other => other.clone(),
+        };
+    }
+    out
+}
+
+fn only(args: &[SlotArg], when: impl Fn(&SlotArg) -> bool) -> Vec<SlotArg> {
+    args.iter().filter(|arg| when(arg)).cloned().collect()
+}
+
+// A map with each of these arguments under its name.
+fn naming(out: Value, args: &[SlotArg]) -> Value {
+    for arg in args {
+        setp(&out, &arg.name, arg.value.clone());
+    }
+    out
+}
+
+fn cased(kind: &str, name: &str) -> String {
+    if "header" == kind { name.to_lowercase() } else { name.to_string() }
+}
+
+fn text_of(val: &Value) -> String {
+    match val {
+        Value::Num(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        other => other.as_str().unwrap_or_default().to_string(),
+    }
+}
+
+// What a request carries under any name of these arguments, and what it is to.
+fn carried(url: &str, def: &Value, args: &[SlotArg]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut note = |kind: &str, name: &str, value: &str| {
+        let name = cased(kind, name);
+        if args.iter().any(|arg| name == cased(kind, &arg.name) || name == cased(kind, &arg.wire)) {
+            out.push(format!("{} {}={}", kind, name, value));
+        }
+    };
+    let headers = getp(def, "headers");
+    for name in keys(&headers) {
+        note("header", &name, &text_of(&getp(&headers, &name)));
+    }
+    let query = url.split_once('?').map(|(_, query)| query.to_string()).unwrap_or_default();
+    for (kind, pairs, sep) in [("query", query, '&'), ("cookie", header_of(&headers, "cookie"), ';')] {
+        for (name, value) in pairs.split(sep).filter_map(|pair| pair.trim().split_once('=')) {
+            note(kind, &percent_decode(name), &percent_decode(value));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn expected(args: &[SlotArg]) -> Vec<String> {
+    let mut out: Vec<String> =
+        args.iter().map(|arg| format!("{} {}={}", arg.kind, cased(arg.kind, &arg.wire), text_of(&arg.value))).collect();
+    out.sort();
+    out
+}
+
+fn args_file() -> Vec<u8> {
+    [b"FILE-".to_vec(), vec![b'z'; 995]].concat()
+}
+
+// The part of the file a read asks for, `cut` short.
+fn part_of(s: &Slot, def: &Value, cut: Option<usize>) -> Value {
+    let file = args_file();
+    let range = header_of(&getp(def, "headers"), "range");
+    let span: Option<(usize, usize)> = range
+        .strip_prefix("bytes=")
+        .and_then(|r| r.split_once('-'))
+        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+    let (start, end) = span.unwrap_or((0, file.len() - 1));
+    let part = &file[start..=end];
+    let media = get_str(&getp(&s.point, "response"), "media").unwrap_or("application/octet-stream".to_string());
+    let (length, within) = (part.len().to_string(), format!("bytes {}-{}/{}", start, end, file.len()));
+    let mut headers = vec![("content-type", media.as_str()), ("etag", ETAG), ("content-length", length.as_str())];
+    if span.is_some() {
+        headers.push(("content-range", within.as_str()));
+    }
+    answer(if span.is_some() { 206 } else { 200 }, &headers, Some(&part[..cut.unwrap_or(part.len())]))
+}
+
+struct ArgOptions {
+    opts: Value,
+    params: Value,
+    feature: Value,
+    cut: Option<usize>,
+    record: bool,
+}
+
+fn plainly() -> ArgOptions {
+    let none = Value::empty_map;
+    ArgOptions { opts: none(), params: none(), feature: none(), cut: None, record: false }
+}
+
+// A slot's handle on an entity that holds a match alone, and the requests it
+// sent. A read is cut short once at `cut`, or answered by a `record`.
+struct ArgCall {
+    a: Argued,
+    ent: CodecEntity,
+    h: Box<dyn Handle>,
+    calls: Rc<RefCell<Vec<(String, Value)>>>,
+}
+
+impl ArgCall {
+    fn send(&self, ctrl: BinaryCtrl) -> Result<(), ProjectNameError> {
+        if self.a.reads() {
+            return self.h.bytes(Value::Noval, ctrl).map(|_| ());
+        }
+        self.h.put(RUSTCRATE::BinarySource::bytes(args_file(), None, None), Value::Noval, ctrl).map(|_| ())
+    }
+
+    fn sent(&self) -> R {
+        self.send(BinaryCtrl::default()).map_err(|e| e.msg)
+    }
+
+    fn carried(&self, want: Vec<Vec<String>>) -> R {
+        let got: Vec<Vec<String>> =
+            self.calls.borrow().iter().map(|(url, def)| carried(url, def, &self.a.args)).collect();
+        eq(got, want, "what the requests carried")
+    }
+
+    fn saved(&self, file: &str, token: Option<&ResumeToken>) -> R {
+        match token {
+            Some(token) => self.h.save_resume(file, token, Value::Noval, BinaryCtrl::default()),
+            None => self.h.save(file, Value::Noval, BinaryCtrl::default()),
+        }
+        .map_err(|e| e.msg)?;
+        check(std::fs::read(file).unwrap_or_default() == args_file(), "the saved file")?;
+        std::fs::remove_file(file).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Clone)]
+struct Argued {
+    slot: Slot,
+    args: Vec<SlotArg>,
+}
+
+impl Argued {
+    fn reads(&self) -> bool {
+        "load" == self.slot.op
+    }
+
+    fn needed(&self) -> Vec<SlotArg> {
+        only(&self.args, |arg| arg.needed)
+    }
+
+    fn query(&self) -> Vec<SlotArg> {
+        only(&self.args, |arg| "query" == arg.kind)
+    }
+
+    fn header(&self) -> Option<SlotArg> {
+        self.args.iter().find(|arg| "header" == arg.kind).cloned()
+    }
+
+    fn points(&self, opname: &str) -> Vec<Value> {
+        strs(&getp(&getp(&getp(&getp(&getp(&make_config(), "entity"), &self.slot.entity), "op"), opname), "points"))
+    }
+
+    fn renamed(&self) -> Vec<SlotArg> {
+        let names: Vec<String> = ["params"].iter().chain(KINDS.iter())
+            .flat_map(|kind| declared(&self.slot.point, kind))
+            .filter_map(|arg| get_str(&arg, "name"))
+            .collect();
+        only(&self.args, |arg| !names.contains(&arg.wire))
+    }
+
+    // The entity's own load, and the arguments it shares with the slot.
+    fn load(&self) -> Value {
+        self.points("load").into_iter()
+            .find(|p| getp(&getp(p, "select"), "$action").is_nullish()
+                && getp(&getp(p, "response"), "binary") != Value::Bool(true))
+            .unwrap_or(Value::Noval)
+    }
+
+    fn shared(&self) -> Vec<SlotArg> {
+        let load = self.load();
+        only(&self.args, |arg| !exist(&load).contains(&arg.name)
+            && declared(&load, arg.kind).iter().any(|one| Some(&arg.name) == get_str(one, "name").as_ref()))
+    }
+
+    fn matching(&self, given: &[SlotArg]) -> Value {
+        let out = Value::empty_map();
+        for name in keys(&params(&self.slot.point)) {
+            if !exist(&self.slot.point).contains(&name) {
+                setp(&out, &name, Value::str("p1"));
+            }
+        }
+        for arg in declared(&self.slot.point, "params") {
+            setp(&out, &get_str(&arg, "name").unwrap_or_default(), Value::str("p1"));
+        }
+        naming(out, given)
+    }
+
+    fn call(&self, mtch: Value, given: ArgOptions) -> ArgCall {
+        let (slot, cut) = (self.slot.clone(), std::cell::Cell::new(given.cut));
+        let record = given.record || !self.reads();
+        let (fetch, calls) =
+            scripted(move |_, def, _| if record { json_ok() } else { part_of(&slot, def, cut.take()) });
+        let cl = client_at("http://api.test", given.opts, o(vec![
+            ("params", given.params),
+            ("feature", given.feature),
+            ("system", o(vec![("fetch", fetch)])),
+        ]));
+        let ent = entity(&cl, &self.slot.entity).expect("the generated table names the entity");
+        (ent.matchv)(Some(mtch));
+        let h = (ent.handle.as_ref().expect("an entity with a binary slot"))(&self.slot.slot);
+        ArgCall { a: self.clone(), ent, h, calls }
+    }
+}
+
+fn argument_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
+    let mut out: Vec<(String, Box<dyn Fn() -> R>)> = Vec::new();
+    for slot in found.read.iter().chain(found.write.iter()) {
+        let a = Argued { slot: slot.clone(), args: slot_args(&slot.point) };
+        let points = a.points(&slot.op);
+        let named = |p: &Value| get_str(&getp(p, "select"), "$action").unwrap_or_default() == slot.slot;
+        if a.args.is_empty() || 1 != points.iter().filter(|p| named(p)).count() {
+            continue;
+        }
+        let lab = format!("{}.{}:{}", slot.entity, slot.op, if slot.slot.is_empty() { "(unnamed)" } else { &slot.slot });
+        let mut add = |name: &str, when: bool, run: fn(&Argued) -> R| {
+            let a = a.clone();
+            if when {
+                out.push((format!("{}: {}", lab, name), Box::new(move || run(&a))));
+            }
+        };
+
+        add("each argument the match holds is sent once, by its own name", true, |a| {
+            let call = a.call(a.matching(&a.args), plainly());
+            let mut want = vec![expected(&a.args)];
+            call.sent()?;
+            if a.reads() {
+                call.h.bytes(span(0.0, 5.0), BinaryCtrl::default()).map_err(|e| e.msg)?;
+                want.push(expected(&a.args));
+                if has("stream") {
+                    let mut reader = call.h.stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                    reader.read_to_end(&mut Vec::new()).map_err(|e| e.to_string())?;
+                    want.push(expected(&a.args));
+                }
+            }
+            call.carried(want)
+        });
+
+        add("an argument the match leaves out is not sent", true, |a| {
+            let call = a.call(a.matching(&a.needed()), plainly());
+            call.sent()?;
+            call.carried(vec![expected(&a.needed())])
+        });
+
+        add("the match may hold an argument by the name it is sent under", !a.renamed().is_empty(), |a| {
+            let kept = only(&a.args, |arg| !a.renamed().iter().any(|one| one.same(arg)));
+            let mtch = a.matching(&kept);
+            for arg in a.renamed() {
+                setp(&mtch, &arg.wire, arg.value);
+            }
+            let call = a.call(mtch, plainly());
+            call.sent()?;
+            call.carried(vec![expected(&a.args)])
+        });
+
+        add("a call leaves the match as it was, and the next one sends what it then holds", true, |a| {
+            let others = changed(&a.args, &KINDS);
+            let call = a.call(a.matching(&a.args), plainly());
+            call.sent()?;
+            call.sent()?;
+            eq((call.ent.matchv)(None), a.matching(&a.args), "the match after two calls")?;
+            (call.ent.matchv)(Some(a.matching(&others)));
+            call.sent()?;
+            call.carried(vec![expected(&a.args), expected(&a.args), expected(&others)])
+        });
+
+        add("a header the call passes itself is sent instead", a.header().is_some(), |a| {
+            let header = a.header().ok_or("no header argument")?;
+            let call = a.call(a.matching(&a.args), plainly());
+            let own = o(vec![(header.wire.as_str(), Value::str("own"))]);
+            call.send(BinaryCtrl::from(o(vec![("headers", own)]))).map_err(|e| e.msg)?;
+            let mut want = a.args.clone();
+            for arg in want.iter_mut().filter(|arg| arg.same(&header)) {
+                arg.value = Value::str("own");
+            }
+            call.carried(vec![expected(&want)])
+        });
+
+        add("the match comes before the client's params, which give what it lacks", !a.query().is_empty(), |a| {
+            let params = naming(Value::empty_map(), &changed(&a.query(), &KINDS));
+            let call = a.call(a.matching(&a.args), ArgOptions { params, ..plainly() });
+            call.sent()?;
+            (call.ent.matchv)(Some(a.matching(&only(&a.args, |arg| "query" != arg.kind))));
+            call.sent()?;
+            call.carried(vec![expected(&a.args), expected(&changed(&a.args, &["query"]))])
+        });
+
+        // An operation's only endpoint is taken whatever the match lacks.
+        let refuses = !a.needed().is_empty() && !slot.slot.is_empty() && 1 < points.len();
+        add("a required argument the match lacks stops the call before a request", refuses, |a| {
+            let last = a.needed().pop().ok_or("no required argument")?;
+            let call = a.call(a.matching(&only(&a.args, |arg| !arg.same(&last))), plainly());
+            eq(code(call.send(BinaryCtrl::default())).as_str(), "point_no_match", &last.name)?;
+            call.carried(vec![])
+        });
+
+        add("the entity's own load takes them from its call alone", !a.shared().is_empty(), |a| {
+            let call = a.call(a.matching(&a.args), ArgOptions { record: true, ..plainly() });
+            for given in [vec![], a.shared()] {
+                let reqmatch = naming(params(&a.load()), &given);
+                (call.ent.op)("load", reqmatch, Value::Noval, OpWith::default()).map_err(|e| e.msg)?;
+            }
+            call.carried(vec![vec![], expected(&a.shared())])
+        });
+
+        let validates = !getp(&getp(&make_config(), "feature"), "validate").is_nullish();
+        add("validate passes what the match holds, strict or not", validates, |a| {
+            for strict in [false, true] {
+                let mtch = a.matching(&a.args);
+                for arg in declared(&a.slot.point, "params") {
+                    setp(&mtch, &get_str(&arg, "name").unwrap_or_default(), plain_value(&arg, 0).unwrap_or(Value::str("p1")));
+                }
+                let on = o(vec![("active", Value::Bool(true)), ("strict", Value::Bool(strict))]);
+                let call = a.call(mtch, ArgOptions { feature: o(vec![("validate", on)]), ..plainly() });
+                call.sent()?;
+                call.carried(vec![expected(&a.args)])?;
+            }
+            Ok(())
+        });
+
+        let resumes = a.reads() && has("fs") && has("resume");
+        add("a save that is resumed sends them on each request, from a kept token too", resumes, |a| {
+            let file = tmpdir().join("args.bin").to_string_lossy().to_string();
+            let whole = a.call(a.matching(&a.args), ArgOptions { cut: Some(400), ..plainly() });
+            whole.saved(&file, None)?;
+            whole.carried(vec![expected(&a.args), expected(&a.args)])?;
+
+            let once = o(vec![("attempts", n(1))]);
+            let first = a.call(a.matching(&a.args), ArgOptions { opts: once, cut: Some(400), ..plainly() });
+            let e = refused(first.h.save(&file, keep(), BinaryCtrl::default()))?;
+            let token = e.resume.as_ref().ok_or(format!("no token on the error: {}", e.msg))?;
+            let next = a.call(a.matching(&a.args), plainly());
+            next.saved(&file, Some(token))?;
+            next.carried(vec![expected(&a.args)])
+        });
+    }
+    out
+}
+
+#[test]
+fn binary_slots_take_their_arguments_from_the_match() {
+    let _cleanup = Cleanup;
+    let found = slots();
+    if nothing(&found) {
+        return;
+    }
+    let cases = argument_cases(&found);
+    let why = "this SDK declares no binary slot that takes an argument outside its path";
+    if !lacking("arguments", cases.is_empty().then_some(why)) {
+        run_block("arguments", cases);
+    }
 }
 
 #[test]
@@ -3726,6 +4162,23 @@ fn sessions() -> Vec<SessionRef> {
     out
 }
 
+// The arguments outside their path that both endpoints send() calls declare.
+fn session_args(r: &SessionRef) -> Vec<SlotArg> {
+    let ops = getp(&getp(&getp(&make_config(), "entity"), &r.entity), "op");
+    let points = |opname: &str| strs(&getp(&getp(&ops, opname), "points"));
+    let append = ["update", "patch", "create"].iter().flat_map(|opname| points(opname)).find(|p| {
+        let body = getp(p, "body");
+        Some("raw") == get_str(&body, "kind").as_deref() && getp(&body, "binary") == Value::Bool(true)
+    });
+    match (points("load").first(), append) {
+        (Some(read), Some(append)) => {
+            let others = slot_args(&append);
+            only(&slot_args(read), |arg| others.iter().any(|one| one.same(arg)))
+        }
+        _ => vec![],
+    }
+}
+
 fn session_plugin(r: &SessionRef) -> &'static str {
     if "tus" == r.dialect { "session-tus" } else { "session-rufh" }
 }
@@ -4157,6 +4610,8 @@ fn scripted_client(
 
 type SessionCase = (String, Rc<dyn Fn(&SessionRef) -> R>);
 
+const HELD_ARGUMENTS: &str = "send() takes the arguments its entity's match holds";
+
 // A caller's reader that says whether it was let go.
 struct Watched {
     inner: std::io::Cursor<Vec<u8>>,
@@ -4205,6 +4660,32 @@ fn session_cases(net: &SessNet, found: &[SessionRef]) -> Vec<SessionCase> {
         }
         let out = eq(seen.borrow().last().map(|p| p.count), Some(SESSION_SIZE as u64), "last progress");
         out
+    }));
+
+    add(HELD_ARGUMENTS, Box::new(move |r| {
+        let args = session_args(r);
+        let script = Rc::new(RefCell::new(Script::default()));
+        let cl = scripted_client(r, &script, None, None, chunked(2000, None));
+        let sent: Rc<RefCell<Vec<Vec<String>>>> = Rc::default();
+        let util = cl.get_root_ctx().util();
+        let inner: FetcherFn = util.fetcher.borrow().clone();
+        let (seen, given) = (sent.clone(), args.clone());
+        *util.fetcher.borrow_mut() = Rc::new(move |ctx, url, def| {
+            if Some("POST") != get_str(def, "method").as_deref() {
+                seen.borrow_mut().push(carried(url, def, &given));
+            }
+            inner(ctx, url, def)
+        });
+        let e = entity(&cl, &r.entity).expect("a session entity");
+        let ent = e.session.as_ref().expect("a session entity");
+        ent.create(o(vec![("size", n(SESSION_SIZE as u64))]), OpWith::default()).map_err(|e| e.msg)?;
+        (e.matchv)(Some(naming((e.matchv)(None), &args)));
+        ent.send(bytes_src(session_content(16)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        let s = script.borrow();
+        check(s.bytes == session_content(16), "stored")?;
+        check(0 < s.patches && 0 < s.reads, &format!("{} append(s), {} read(s)", s.patches, s.reads))?;
+        let got = sent.borrow().clone();
+        eq(got, vec![expected(&args); s.patches + s.reads], "what the requests carried")
     }));
 
     let nt = net.clone();
@@ -4833,7 +5314,7 @@ fn binary_session() {
     for f in &found {
         for (name, case) in &cases {
             let named = name.starts_with("send() names");
-            if named == has(session_plugin(f)) {
+            if named == has(session_plugin(f)) || (HELD_ARGUMENTS == name && session_args(f).is_empty()) {
                 continue;
             }
             let (f, net, case) = (f.clone(), net.clone(), case.clone());

@@ -86,14 +86,26 @@ final class MakePoint {
 
   // Whether the call or its entity holds a select.exist key of a point: one
   // of the point's path parameters wherever param() would find it, any other
-  // key in the call's argument or the entity's selector.
+  // key in the call's argument, the entity's selector or what a handle's call
+  // takes.
   private static boolean present(Context ctx, Map<String, Object> reqselector,
       Map<String, Object> selector, Map<String, Object> point, String key) {
     if (pathParam(point, key)) {
       return Param.paramValue(ctx, point, key) != null;
     }
-    return Struct.getprop(reqselector, key, null) != null
-        || Struct.getprop(selector, key, null) != null;
+    if (Struct.getprop(reqselector, key, null) != null
+        || Struct.getprop(selector, key, null) != null) {
+      return true;
+    }
+    for (String kind : List.of("query", "header", "cookie")) {
+      for (Object arg : Param.declaredArgs(point, kind)) {
+        if (key.equals(Struct.getprop(arg, "name", null))
+            && Param.handleArg(ctx, point, kind, arg) != null) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   // How many of a point's path parameters the call's own argument names,
