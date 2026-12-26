@@ -6716,6 +6716,23 @@ The accessors, their types and what they return are the same, and `esbuild`,
 `node:fs`, or a process that gives up its access to the SDK's folder, must call
 each accessor it needs once beforehand.
 
+### Expect `py-data` to pass on what the API requires
+
+An accessor of `py-data` that returns one record took the record's id alone, so
+it could not fetch a record that lies beneath another. It now takes the API's
+other arguments as keywords, as an accessor that returns a table does:
+`ad.isotope("c14", element_id="C")`. Both take `params` for an argument whose
+name the accessor keeps for itself, or that no Python keyword can have:
+`params={"limit": 50}` is the API's own `limit`. An API argument that is itself
+named `params` goes in that map too, where a keyword passed it before.
+
+Where the name of an entity ends in `s`, its table and its record had one name
+for their accessors, and Python kept the record's alone. The table's is now
+`all_<name>()`, such as `all_series()`.
+
+The README and the notebook start with an entity whose list needs no argument,
+where there is one, and otherwise show the arguments the API requires.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

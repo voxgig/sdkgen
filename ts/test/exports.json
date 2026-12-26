@@ -271,6 +271,7 @@
     "npmScriptTestSome",
     "npmTrustScript",
     "omap",
+    "omittedMembers",
     "opActions",
     "opNeedsAction",
     "opNeedsHandle",

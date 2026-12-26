@@ -1,7 +1,7 @@
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import {
-  activeArgs, entityDataIdField, entityIdField, exampleReach, exampleRequired, opParams, opRequestShape,
+  activeArgs, bodyFieldNames, entityDataIdField, entityIdField, exampleReach, exampleRequired, opParams, opRequestShape,
   ownPoint, selectablePoints, withMore,
 } from './opShape'
 import type { OpShapeItem } from './opShape'
@@ -52,14 +52,21 @@ function requiredItems(ent: any, op: string): any[] {
 }
 
 
-// Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
+// Shape-ordered request members, required as requiredItems decides, so an example reaches a route,
+// with the optional query arguments last: an example that shows only some shows fields.
 // A member the model only assumes, and the client's own credential, are never shown.
 function requestExampleItems(ent: any, op: string): OpShapeItem[] {
   const needed = requiredItems(ent, op)
   const required = new Set(needed.map((it: any) => it.name))
-  return withMore(opRequestShape(ent, op).items
+  const items = withMore(opRequestShape(ent, op).items
     .filter((it: OpShapeItem) => !it.assumed && !it.credential)
     .map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried))
+  const points = selectablePoints(ent?.op?.[op])
+  const asked = new Set(points.flatMap((pt: any) => activeArgs(pt?.g).query || []).map((q: any) => q.n))
+  const fields = ent?.fields ? each(ent.fields) : []
+  const sent = new Set(points.flatMap((pt: any) => bodyFieldNames(pt, fields)))
+  const last = (it: OpShapeItem) => it.optional && asked.has(it.name) && !sent.has(it.name)
+  return [...items.filter((it) => !last(it)), ...items.filter(last)]
 }
 
 

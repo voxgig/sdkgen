@@ -300,7 +300,7 @@ src/cmp/cpp/CodecIndex_cpp.ts ac66037e198a
 src/cmp/cpp/Config_cpp.ts eda7eb529aba
 src/cmp/cpp/EntityBase_cpp.ts 4db40ab69b63
 src/cmp/cpp/EntityOperation_cpp.ts 805c7dfa4fdf
-src/cmp/cpp/EntityTypes_cpp.ts 42e35b3ef834
+src/cmp/cpp/EntityTypes_cpp.ts 77569f68c33f
 src/cmp/cpp/Entity_cpp.ts baf492b2eb50
 src/cmp/cpp/Gitignore_cpp.ts 7d995b9d8c73
 src/cmp/cpp/Language_cpp.ts 989fa0c11ef2
@@ -460,7 +460,7 @@ src/cmp/csharp/CodecIndex_csharp.ts 647b855f25a4
 src/cmp/csharp/Config_csharp.ts d96dddb393ab
 src/cmp/csharp/EntityBase_csharp.ts 89ab732c9c91
 src/cmp/csharp/EntityOperation_csharp.ts f65cb510d67b
-src/cmp/csharp/EntityTypes_csharp.ts 3fccbed90142
+src/cmp/csharp/EntityTypes_csharp.ts fbe3cd59b1b9
 src/cmp/csharp/Entity_csharp.ts 3e19e209db2a
 src/cmp/csharp/Gitignore_csharp.ts bd603cc2c5c7
 src/cmp/csharp/Language_csharp.ts 2c75d66a8c64
@@ -709,7 +709,7 @@ model/target/target-index.aontu c475d1cec12b
 src/cmp/go/CodecIndex_go.ts 3002621c2d81
 src/cmp/go/Config_go.ts 8c5b67f2bec9
 src/cmp/go/EntityOperation_go.ts 76a52d6224f2
-src/cmp/go/EntityTypes_go.ts 50605eb48cc4
+src/cmp/go/EntityTypes_go.ts 6c48ce853ae4
 src/cmp/go/Entity_go.ts e1c820e9d654
 src/cmp/go/Gitignore_go.ts 93490d4fab7a
 src/cmp/go/Language_go.ts 1e6be03954ae
@@ -870,7 +870,7 @@ src/cmp/java/CodecIndex_java.ts 981d4b98d904
 src/cmp/java/Config_java.ts ada11ecf0e4b
 src/cmp/java/EntityBase_java.ts ac3da23ea6f8
 src/cmp/java/EntityOperation_java.ts e66863d4a002
-src/cmp/java/EntityTypes_java.ts 03584e3164a5
+src/cmp/java/EntityTypes_java.ts d236f6c4741e
 src/cmp/java/Entity_java.ts c3fbb2070c8d
 src/cmp/java/Gitignore_java.ts 549792550319
 src/cmp/java/Language_java.ts bdd700f63be6
@@ -1022,7 +1022,7 @@ src/cmp/js/Package_js.ts e921fa4995c7
 src/cmp/js/PrepareAuth_js.ts 1643c84debd5
 src/cmp/js/ReadmeEntity_js.ts 88340ca8b9d8
 src/cmp/js/ReadmeExplanation_js.ts f7fd22a35f09
-src/cmp/js/ReadmeHowto_js.ts d1cc41690586
+src/cmp/js/ReadmeHowto_js.ts c882b723b876
 src/cmp/js/ReadmeInstall_js.ts 9518bc782f84
 src/cmp/js/ReadmeIntro_js.ts ccdd0aa4c33c
 src/cmp/js/ReadmeModel_js.ts 8230b7600134
@@ -1151,7 +1151,7 @@ src/cmp/kotlin/CodecIndex_kotlin.ts a2e674651b98
 src/cmp/kotlin/Config_kotlin.ts db71ff8827a1
 src/cmp/kotlin/EntityBase_kotlin.ts afa36713ef4c
 src/cmp/kotlin/EntityOperation_kotlin.ts ea019cd45fe0
-src/cmp/kotlin/EntityTypes_kotlin.ts 92258ddc78e0
+src/cmp/kotlin/EntityTypes_kotlin.ts 14f1c3057488
 src/cmp/kotlin/Entity_kotlin.ts 9144c8c2de2a
 src/cmp/kotlin/Gitignore_kotlin.ts f164b2f3bdde
 src/cmp/kotlin/Language_kotlin.ts 65a31d632c1e
@@ -1645,7 +1645,7 @@ model/target/target-index.aontu b740fbe2da08
 src/cmp/php/CodecIndex_php.ts dc681537063c
 src/cmp/php/Config_php.ts 1c90a5ef6a79
 src/cmp/php/EntityOperation_php.ts e2a5e18ff077
-src/cmp/php/EntityTypes_php.ts 0eba310d670b
+src/cmp/php/EntityTypes_php.ts 813f397c2226
 src/cmp/php/Entity_php.ts edc8c91a9d42
 src/cmp/php/Gitignore_php.ts e6379c0edbe7
 src/cmp/php/Language_php.ts f26a617a97b3
@@ -1894,7 +1894,7 @@ model/sdk.aontu deb90c7d4659
 model/target/py-data.aontu f249708a4a49
 model/target/target-index.aontu fab6a58fafb8
 src/cmp/py-data/Language_py-data.ts f33e49b67d0b
-src/cmp/py-data/Main_py-data.ts 78a7519f5105
+src/cmp/py-data/Main_py-data.ts 9c76be8484d4
 tm/py-data/Makefile 6902226e3011
 tm/py-data/pkg/auth.py c3d9f24cd480
 tm/py-data/pkg/fetch.py b9ed3f847cda
@@ -2179,7 +2179,7 @@ src/cmp/scala/CodecIndex_scala.ts f17a9b687ee8
 src/cmp/scala/Config_scala.ts ae449b380f31
 src/cmp/scala/EntityBase_scala.ts 95d5e61aa06f
 src/cmp/scala/EntityOperation_scala.ts 5de61f269ee2
-src/cmp/scala/EntityTypes_scala.ts a2e2051d9957
+src/cmp/scala/EntityTypes_scala.ts 44ed1e5bc71a
 src/cmp/scala/Entity_scala.ts a4cf4f25b027
 src/cmp/scala/Gitignore_scala.ts 4c75b5801ca5
 src/cmp/scala/Language_scala.ts c31b4deb7c5b

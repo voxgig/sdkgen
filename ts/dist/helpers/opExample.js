@@ -59,14 +59,21 @@ function litPair(language, name, value) {
 function requiredItems(ent, op) {
     return (0, opShape_1.exampleRequired)(ent, op);
 }
-// Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
+// Shape-ordered request members, required as requiredItems decides, so an example reaches a route,
+// with the optional query arguments last: an example that shows only some shows fields.
 // A member the model only assumes, and the client's own credential, are never shown.
 function requestExampleItems(ent, op) {
     const needed = requiredItems(ent, op);
     const required = new Set(needed.map((it) => it.name));
-    return (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
+    const items = (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
         .filter((it) => !it.assumed && !it.credential)
         .map((it) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried));
+    const points = (0, opShape_1.selectablePoints)(ent?.op?.[op]);
+    const asked = new Set(points.flatMap((pt) => (0, opShape_1.activeArgs)(pt?.g).query || []).map((q) => q.n));
+    const fields = ent?.fields ? (0, jostraca_1.each)(ent.fields) : [];
+    const sent = new Set(points.flatMap((pt) => (0, opShape_1.bodyFieldNames)(pt, fields)));
+    const last = (it) => it.optional && asked.has(it.name) && !sent.has(it.name);
+    return [...items.filter((it) => !last(it)), ...items.filter(last)];
 }
 // Sent as a header or a cookie, so no part of a record.
 function carried(it) {

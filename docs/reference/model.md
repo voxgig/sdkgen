@@ -1482,7 +1482,7 @@ key and which sentence follows it, for each of four sets of calls:
 | `top` | The root README's quick starts: the `list`, `load` and primary operation of the entity the fact's `entity` names, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
 | `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
 | `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
-| `data` | The `list` of the first active entity that has one, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
+| `data` | The `list` of the entity the fact's `entity` names, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
 
 A target demonstrates a subset of its scope's calls, so the key shows where
 any call in the scope needs it. `ts/test/quickstart.test.ts` checks, in
@@ -1500,7 +1500,7 @@ speaks of the calls shown.
 | `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
 | `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
 | `before` | map | The `main.kit.quickdoc.required` sentence, which goes before the steps, in the escaped forms every document text has; empty where construction refuses no client for want of a credential, as where the `secrets` or `station` feature is on by default. The consumers word their own. |
-| `entity` | string | In `top` alone: the key, in `main.kit.entity`, of the entity the root README's examples call, or `''` where the model has no active entity. |
+| `entity` | string | In `top` and `data` alone: the key, in `main.kit.entity`, of the entity the scope's examples lead with, or `''` where there is none. |
 
 `top.entity` is the first active entity with a `list`. Where none has one, it
 is the first with a `load` that needs no parent's id, and then the first with
@@ -1508,6 +1508,11 @@ any `load`. Where no entity reads, it is the first with a `create`, and then
 the first with any operation, so a quick start always shows a call where the
 API has one. `ts/test/quickentity.test.ts` pins that order, and that every
 SDK target's quick start makes the call.
+
+`data.entity` is the first active entity, in the order of the keys, whose
+`list` needs no argument. Where each `list` needs one, it is the first with a
+`list`, and the examples show the call with an example value for each argument
+the API requires.
 
 `key` is false where the SDK carries no credential code (`fact.auth.apikey`
 is false). It is true, with no sentence, where the client does not take the
