@@ -721,7 +721,9 @@
                                      (some #(vs/getprop slot %) ["key" "token" "user"]))
                               pass (when (vs/ismap slot) (vs/getprop slot "pass"))]
                         :when (and (#{"apikey" "bearer" "basic"} kind) (string? user))]
-                    (let [opts (t/place (vs/jm "auth" (vs/jm "scheme" (vs/getprop s "name"))) user "BIND01")
+                    (let [sname (vs/getprop s "name")
+                          named (if (and (string? sname) (seq sname)) (vs/jm "auth" (vs/jm "scheme" sname)) (vs/jm))
+                          opts (t/place named user "BIND01")
                           _ (when (string? pass) (t/place opts pass "PASS01"))
                           value (if (= "basic" kind)
                                   (.encodeToString (java.util.Base64/getEncoder) (.getBytes "BIND01:PASS01" "UTF-8"))
