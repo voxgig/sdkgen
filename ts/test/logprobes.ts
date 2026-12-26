@@ -1,8 +1,7 @@
-// The log feature over a list, through a generated SDK in test mode. Each
-// case prints one `log-probe:` line: the records listed, the calls to clean,
-// the reads of a context's lazy maps where it has them, the hooks of the lines
-// written or of the records a caller's logger took, and the hooks a feature
-// added after the log feature saw fire.
+// The log feature over a list and an entity whose match is set, through a
+// generated SDK in test mode. Each case prints one `log-probe:` line: the
+// records listed, the calls to clean, the reads of a context's lazy maps, the
+// hooks of what was logged, and those a feature added after log saw fire.
 const LOG_RECORDS = 50
 
 const LOG_CASES = ['off', 'warn', 'info', 'logger-refuses', 'logger-takes']
@@ -54,13 +53,13 @@ function logFailures(out: string): string[] {
     if (fired.filter((hook) => 'PostConstructEntity' === hook).length < LOG_RECORDS) {
       fails.push(name + ': fewer than ' + LOG_RECORDS + ' entities were made: ' + c.fired)
     }
+    if (!fired.includes('SetMatch')) fails.push(name + ': no match was set: ' + c.fired)
     if (c.hooks !== c.fired) fails.push(name + ': the lines are not one per hook fired: ' + c.hooks)
     if (c.cleaned <= off.cleaned) fails.push(name + ': the record written was not cleaned')
   }
   return fails
 }
 
-// What each case cost, for the lane to report.
 function logSummary(out: string): string {
   const cases = logCases(out)
   return LOG_CASES.filter((name) => null != cases[name])
@@ -74,7 +73,7 @@ const NODE_PROBE = `
 const { SDK } = require('SDK_MODULE')
 
 const RECORDS = ${LOG_RECORDS}
-const HOOKS = ['PostConstruct', 'PostConstructEntity', 'SetData', 'GetData', 'GetMatch',
+const HOOKS = ['PostConstruct', 'PostConstructEntity', 'SetData', 'GetData', 'SetMatch', 'GetMatch',
   'PrePoint', 'PreSpec', 'PreRequest', 'PreResponse', 'PreResult']
 const MAPS = ['out', 'data', 'reqdata', 'match', 'reqmatch', 'current']
 
@@ -117,6 +116,7 @@ for (let i = 1; i <= RECORDS; i++) seed['c' + i] = { title: 'cat ' + i }
         Object.defineProperty(proto, map, { ...desc, get() { maps++; return desc.get.call(this) } })
       }
       listed = await client.Cat().list()
+      client.Cat().match({ id: 'c1' })
     }
     finally {
       console.log = write
@@ -225,6 +225,7 @@ func logProbeList(seed, log map[string]any, kept *[]string) (int, int, []string,
 		return clean(ctx, val)
 	}
 	res, err := client.Cat(nil).List(nil, nil)
+	client.Cat(nil).Match(map[string]any{"id": "c1"})
 	utility.Clean = clean
 
 	w.Close()
@@ -271,9 +272,260 @@ func TestLogProbe(t *testing.T) {
 `
 
 
+// The JVM targets write through java.util.logging, so a handler keeps the hook
+// of each line and a caller's logger refuses one by its own level. Each probe
+// holds the SDK's logger, which java.util.logging references only weakly.
+const JAVA_PROBE = String.raw`
+import java.util.*;
+import java.util.logging.*;
+import voxgig.demosdk.core.*;
+import voxgig.demosdk.feature.BaseFeature;
+
+public class LogProbe {
+  public static class Fired extends BaseFeature {
+    final List<String> hooks = new ArrayList<>();
+    @Override public void postConstruct(Context ctx) { hooks.add("PostConstruct"); }
+    @Override public void postConstructEntity(Context ctx) { hooks.add("PostConstructEntity"); }
+    @Override public void setData(Context ctx) { hooks.add("SetData"); }
+    @Override public void getData(Context ctx) { hooks.add("GetData"); }
+    @Override public void setMatch(Context ctx) { hooks.add("SetMatch"); }
+    @Override public void getMatch(Context ctx) { hooks.add("GetMatch"); }
+    @Override public void prePoint(Context ctx) { hooks.add("PrePoint"); }
+    @Override public void preSpec(Context ctx) { hooks.add("PreSpec"); }
+    @Override public void preRequest(Context ctx) { hooks.add("PreRequest"); }
+    @Override public void preResponse(Context ctx) { hooks.add("PreResponse"); }
+    @Override public void preResult(Context ctx) { hooks.add("PreResult"); }
+  }
+
+  static final List<String> kept = new ArrayList<>();
+  static final Logger builtin = keeping(Logger.getLogger("DemoSDK.log"));
+
+  static Logger keeping(Logger logger) {
+    logger.setUseParentHandlers(false);
+    logger.addHandler(new Handler() {
+      @Override public void publish(LogRecord record) {
+        kept.add(record.getMessage().replaceFirst("hook=(\\w+).*", "$1"));
+      }
+      @Override public void flush() { }
+      @Override public void close() { }
+    });
+    return logger;
+  }
+
+  static Logger supplied(Level level) {
+    Logger logger = keeping(Logger.getAnonymousLogger());
+    logger.setLevel(level);
+    return logger;
+  }
+
+  static Map<String, Object> m(Object... kv) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (int i = 0; i < kv.length; i += 2) out.put((String) kv[i], kv[i + 1]);
+    return out;
+  }
+
+  public static void main(String[] args) {
+    Map<String, Object> seed = m();
+    for (int i = 1; i <= ${LOG_RECORDS}; i++) seed.put("c" + i, m("title", "cat " + i));
+
+    Object[][] cases = {
+      { "off", m("active", false) },
+      { "warn", m("active", true, "level", "warn") },
+      { "info", m("active", true, "level", "info") },
+      { "logger-refuses", m("active", true, "logger", supplied(Level.WARNING)) },
+      { "logger-takes", m("active", true, "logger", supplied(Level.INFO)) },
+    };
+    for (Object[] c : cases) {
+      DemoSDK sdk = DemoSDK.testSDK(m("entity", m("cat", seed)), m("feature", m("log", c[1])));
+      kept.clear();
+      Fired fired = new Fired();
+      sdk.features.add(fired);
+      int[] cleaned = { 0 };
+      Utility utility = sdk.getRootCtx().utility;
+      Utility.CleanFn clean = utility.clean;
+      utility.clean = (ctx, val) -> { cleaned[0]++; return clean.apply(ctx, val); };
+      int listed = ((List<?>) sdk.cat(null).list(null, null)).size();
+      sdk.cat(null).match(m("id", "c1"));
+      System.out.println("log-probe: " + c[0] + " listed=" + listed + " cleaned=" + cleaned[0] +
+        " logged=" + kept.size() + " hooks=" + String.join(",", kept) +
+        " fired=" + String.join(",", fired.hooks));
+    }
+  }
+}
+`
+
+
+const KOTLIN_PROBE = String.raw`package voxgig.demosdk.sdktest
+
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.LogRecord
+import java.util.logging.Logger
+import org.junit.jupiter.api.Test
+
+import voxgig.demosdk.core.Context
+import voxgig.demosdk.core.DemoSDK
+import voxgig.demosdk.feature.BaseFeature
+
+class LogProbeFired : BaseFeature() {
+  val hooks = mutableListOf<String>()
+  override fun postConstruct(ctx: Context) { hooks.add("PostConstruct") }
+  override fun postConstructEntity(ctx: Context) { hooks.add("PostConstructEntity") }
+  override fun setData(ctx: Context) { hooks.add("SetData") }
+  override fun getData(ctx: Context) { hooks.add("GetData") }
+  override fun setMatch(ctx: Context) { hooks.add("SetMatch") }
+  override fun getMatch(ctx: Context) { hooks.add("GetMatch") }
+  override fun prePoint(ctx: Context) { hooks.add("PrePoint") }
+  override fun preSpec(ctx: Context) { hooks.add("PreSpec") }
+  override fun preRequest(ctx: Context) { hooks.add("PreRequest") }
+  override fun preResponse(ctx: Context) { hooks.add("PreResponse") }
+  override fun preResult(ctx: Context) { hooks.add("PreResult") }
+}
+
+class LogProbe {
+  private val kept = mutableListOf<String>()
+  private val builtin = keeping(Logger.getLogger("DemoSDK.log"))
+
+  private fun keeping(logger: Logger): Logger {
+    logger.useParentHandlers = false
+    logger.addHandler(object : Handler() {
+      override fun publish(record: LogRecord) {
+        kept.add(record.message.substringAfter("hook=").substringBefore(" "))
+      }
+      override fun flush() {}
+      override fun close() {}
+    })
+    return logger
+  }
+
+  private fun supplied(level: Level): Logger {
+    val logger = keeping(Logger.getAnonymousLogger())
+    logger.level = level
+    return logger
+  }
+
+  private fun m(vararg kv: Any?): MutableMap<String, Any?> {
+    val out = linkedMapOf<String, Any?>()
+    for (i in kv.indices step 2) out[kv[i] as String] = kv[i + 1]
+    return out
+  }
+
+  @Test
+  fun logProbe() {
+    val seed = m()
+    for (i in 1..${LOG_RECORDS}) seed["c" + i] = m("title", "cat " + i)
+
+    val cases = listOf(
+      "off" to m("active", false),
+      "warn" to m("active", true, "level", "warn"),
+      "info" to m("active", true, "level", "info"),
+      "logger-refuses" to m("active", true, "logger", supplied(Level.WARNING)),
+      "logger-takes" to m("active", true, "logger", supplied(Level.INFO)),
+    )
+    for ((name, log) in cases) {
+      val sdk = DemoSDK.testSDK(m("entity", m("cat", seed)), m("feature", m("log", log)))
+      kept.clear()
+      val fired = LogProbeFired()
+      sdk.features.add(fired)
+      var cleaned = 0
+      val utility = sdk.getRootCtx().utility!!
+      val clean = utility.clean
+      utility.clean = { ctx, value -> cleaned++; clean(ctx, value) }
+      val listed = (sdk.cat(null).list(null, null) as List<*>).size
+      sdk.cat(null).match(m("id", "c1"))
+      println("log-probe: " + name + " listed=" + listed + " cleaned=" + cleaned +
+        " logged=" + kept.size + " hooks=" + kept.joinToString(",") +
+        " fired=" + fired.hooks.joinToString(","))
+    }
+  }
+}
+`
+
+
+const SCALA_PROBE = String.raw`
+import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
+import java.util.logging.{Handler, Level, LogRecord, Logger}
+import voxgig.demosdk.core.{Context, DemoSDK}
+import voxgig.demosdk.feature.BaseFeature
+
+object LogProbeMain {
+  private class Fired extends BaseFeature {
+    val hooks = new ArrayList[String]()
+    override def postConstruct(ctx: Context): Unit = hooks.add("PostConstruct")
+    override def postConstructEntity(ctx: Context): Unit = hooks.add("PostConstructEntity")
+    override def setData(ctx: Context): Unit = hooks.add("SetData")
+    override def getData(ctx: Context): Unit = hooks.add("GetData")
+    override def setMatch(ctx: Context): Unit = hooks.add("SetMatch")
+    override def getMatch(ctx: Context): Unit = hooks.add("GetMatch")
+    override def prePoint(ctx: Context): Unit = hooks.add("PrePoint")
+    override def preSpec(ctx: Context): Unit = hooks.add("PreSpec")
+    override def preRequest(ctx: Context): Unit = hooks.add("PreRequest")
+    override def preResponse(ctx: Context): Unit = hooks.add("PreResponse")
+    override def preResult(ctx: Context): Unit = hooks.add("PreResult")
+  }
+
+  private val kept = new ArrayList[String]()
+  private val builtin = keeping(Logger.getLogger("DemoSDK.log"))
+
+  private def keeping(logger: Logger): Logger = {
+    logger.setUseParentHandlers(false)
+    logger.addHandler(new Handler {
+      override def publish(record: LogRecord): Unit =
+        kept.add(record.getMessage.stripPrefix("hook=").takeWhile(_ != ' '))
+      override def flush(): Unit = ()
+      override def close(): Unit = ()
+    })
+    logger
+  }
+
+  private def supplied(level: Level): Logger = {
+    val logger = keeping(Logger.getAnonymousLogger())
+    logger.setLevel(level)
+    logger
+  }
+
+  private def m(kv: Object*): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    kv.grouped(2).foreach(p => out.put(p(0).asInstanceOf[String], p(1)))
+    out
+  }
+
+  def main(args: Array[String]): Unit = {
+    val yes = java.lang.Boolean.TRUE
+    val seed = m()
+    for (i <- 1 to ${LOG_RECORDS}) seed.put("c" + i, m("title", "cat " + i))
+
+    for ((name, log) <- Seq(
+      "off" -> m("active", java.lang.Boolean.FALSE),
+      "warn" -> m("active", yes, "level", "warn"),
+      "info" -> m("active", yes, "level", "info"),
+      "logger-refuses" -> m("active", yes, "logger", supplied(Level.WARNING)),
+      "logger-takes" -> m("active", yes, "logger", supplied(Level.INFO)))) {
+      val sdk = DemoSDK.testSDK(m("entity", m("cat", seed)), m("feature", m("log", log)))
+      kept.clear()
+      val fired = new Fired
+      sdk.features.add(fired)
+      var cleaned = 0
+      val utility = sdk.getRootCtx().utility
+      val clean = utility.clean
+      utility.clean = (ctx, value) => { cleaned += 1; clean(ctx, value) }
+      val listed = sdk.cat(null).list(null, null).asInstanceOf[JList[?]].size
+      sdk.cat(null).matchArgs(m("id", "c1"))
+      println("log-probe: " + name + " listed=" + listed + " cleaned=" + cleaned +
+        " logged=" + kept.size + " hooks=" + String.join(",", kept) +
+        " fired=" + String.join(",", fired.hooks))
+    }
+  }
+}
+`
+
+
 const LOG_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
+  java: JAVA_PROBE,
+  kotlin: KOTLIN_PROBE,
+  scala: SCALA_PROBE,
 }
 
 

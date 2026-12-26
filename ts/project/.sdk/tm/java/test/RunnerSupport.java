@@ -13,12 +13,15 @@ package JAVAPACKAGE.sdktest;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -343,7 +346,7 @@ public final class RunnerSupport {
       ctx.utility = utility;
     }
     if (ctx.options == null && client != null) {
-      ctx.options = client.optionsMap();
+      ctx.options = client.options();
     }
 
     // Handle spec from JSON map (Context expects Spec, but JSON gives map).
@@ -374,7 +377,7 @@ public final class RunnerSupport {
       if (headers != null) {
         Map<String, Object> lowerHeaders = new LinkedHashMap<>();
         for (Map.Entry<String, Object> h : headers.entrySet()) {
-          lowerHeaders.put(h.getKey().toLowerCase(), h.getValue());
+          lowerHeaders.put(h.getKey().toLowerCase(Locale.ROOT), h.getValue());
         }
         ctx.response.headers = lowerHeaders;
       }
@@ -385,7 +388,7 @@ public final class RunnerSupport {
 
   public static void fixctx(Context ctx, ProjectNameSDK client) {
     if (ctx != null && ctx.client != null && ctx.options == null) {
-      ctx.options = ctx.client.optionsMap();
+      ctx.options = ctx.client.options();
     }
   }
 
@@ -580,8 +583,14 @@ public final class RunnerSupport {
     return out;
   }
 
-  // Options a test writes at the generator's paths, at this SDK's model paths.
+  // Options a test writes at the generator's paths, at this SDK's model paths,
+  // with each one this SDK requires that the test leaves out.
   public static Map<String, Object> atPath(Map<String, Object> opts) {
+    return filled(asGiven(opts));
+  }
+
+  // The same with nothing added: for a test whose subject is an option left out.
+  public static Map<String, Object> asGiven(Map<String, Object> opts) {
     return moved(opts, TO_PATH);
   }
 
@@ -590,13 +599,338 @@ public final class RunnerSupport {
     return moved(opts, TO_HOME);
   }
 
-  // Where this SDK's model sets what the generator sets at a path, and back.
-  public static String pathOf(String home) {
-    return renamed(home, TO_PATH);
+  // One option of the table, by its id.
+  private record Opt(String id, OptionEntry entry) {}
+
+  // The option ids the first set binds, a key or user slot before a secret.
+  private static final List<String> SLOTS = List.of("key", "token", "user", "id", "pass", "secret");
+
+  private static final List<String> BOUND = firstBound();
+
+  private static List<String> firstBound() {
+    List<Map<String, Object>> sets = sets();
+    return sets.isEmpty() ? slotIds(schemeAt(0)) : setIds(sets.get(0));
   }
 
+  // Each option in slot order.
+  private static final List<Opt> ENTRIES = optionEntries();
+
+  // Each option by its id, and each active one by each path it was set at. A
+  // former path several options list names the one the first scheme binds, else
+  // the first.
+  private static final Map<String, Opt> BY_NAME = optionNames();
+
+  private static final List<String> NAMES = new ArrayList<>(new TreeMap<>(BY_NAME).keySet());
+
+  // The earlier names a message can quote: camel-cased or dotted, never a word.
+  private static final List<String> QUOTED = quotedNames();
+
+  // A feature's option by the key its source reads, where no id or former path names it.
+  private static final Map<String, String> BY_KEY = featureKeys();
+
+  private static List<Opt> optionEntries() {
+    List<Opt> out = new ArrayList<>();
+    for (Map.Entry<String, OptionEntry> e : Option.OPTION.entrySet()) {
+      out.add(new Opt(e.getKey(), e.getValue()));
+    }
+    out.sort(Comparator.comparingInt((Opt o) -> o.entry().slot()));
+    return out;
+  }
+
+  private static Map<String, Opt> optionNames() {
+    Map<String, Opt> out = new LinkedHashMap<>();
+    for (Opt opt : ENTRIES) {
+      out.put(opt.id(), opt);
+    }
+    List<Opt> claimed = new ArrayList<>(ENTRIES);
+    claimed.sort(Comparator.comparingInt((Opt o) -> BOUND.contains(o.id()) ? 0 : 1));
+    for (Opt opt : claimed) {
+      for (String was : opt.entry().active() ? opt.entry().was() : List.<String>of()) {
+        Opt have = out.get(was);
+        if (null == have || !have.entry().active()) {
+          out.put(was, opt);
+        }
+      }
+    }
+    return out;
+  }
+
+  private static List<String> quotedNames() {
+    List<String> out = new ArrayList<>();
+    for (String name : NAMES) {
+      if (!name.equals(BY_NAME.get(name).id()) && name.matches(".*[A-Z.].*")) {
+        out.add(name);
+      }
+    }
+    out.sort(Comparator.comparingInt((String n) -> -n.length()));
+    return out;
+  }
+
+  private static Map<String, String> featureKeys() {
+    Map<String, String> out = new LinkedHashMap<>();
+    for (Opt opt : ENTRIES) {
+      if (opt.entry().active() && null != opt.entry().feature()) {
+        String key = "feature." + opt.entry().feature() + "." + opt.entry().key();
+        if (!BY_NAME.containsKey(key)) {
+          out.put(key, opt.id());
+        }
+      }
+    }
+    return out;
+  }
+
+  // Where this SDK sets an option a test names by its id or by a path it was
+  // set at. A name no option has, beneath one that has, follows it.
+  public static String pathOf(String name) {
+    String head = "";
+    for (String n : NAMES) {
+      if ((name.equals(n) || name.startsWith(n + ".")) && n.length() > head.length()) {
+        head = n;
+      }
+    }
+    return "".equals(head) ? renamed(name, TO_PATH)
+        : BY_NAME.get(head).entry().path() + name.substring(head.length());
+  }
+
+  // Where the generator sets what this SDK's model sets at a path.
   public static String homeOf(String path) {
     return renamed(path, TO_HOME);
+  }
+
+  // The options setting the first scheme's slots, by its options in slot
+  // order: the credential first. A null value sets nothing.
+  public static Map<String, Object> credential(Object... values) {
+    return credentialAt(BOUND, values);
+  }
+
+  // The options setting a scheme's slots, as credential does.
+  public static Map<String, Object> schemeCredential(Map<String, Object> scheme, Object... values) {
+    return credentialAt(slotIds(scheme), values);
+  }
+
+  private static Map<String, Object> credentialAt(List<String> ids, Object[] values) {
+    Map<String, Object> opts = new LinkedHashMap<>();
+    for (int i = 0; i < ids.size(); i++) {
+      if (i < values.length && null != values[i]) {
+        place(opts, settingPath(ids.get(i)), values[i]);
+      }
+    }
+    return opts;
+  }
+
+  // Where a test sets an option by its id: the generator's path, which atPath
+  // moves to this SDK's, else the option's own path.
+  public static String settingPath(String id) {
+    OptionEntry entry = Option.OPTION.get(id);
+    return null == entry ? id : null != entry.home() ? entry.home() : entry.path();
+  }
+
+  // Sets a value at a dotted path, merged with a map already there unless it
+  // replaces it.
+  public static void place(Map<String, Object> node, String path, Object value) {
+    place(node, path, value, false);
+  }
+
+  public static void place(Map<String, Object> node, String path, Object value, boolean replace) {
+    String[] keys = path.split("\\.", -1);
+    Map<String, Object> at = node;
+    for (int i = 0; i < keys.length - 1; i++) {
+      if (!(at.get(keys[i]) instanceof Map)) {
+        at.put(keys[i], new LinkedHashMap<String, Object>());
+      }
+      at = (Map<String, Object>) at.get(keys[i]);
+    }
+    String last = keys[keys.length - 1];
+    if (replace || !(at.get(last) instanceof Map) || !(value instanceof Map)) {
+      at.put(last, value);
+      return;
+    }
+    Map<String, Object> merged = new LinkedHashMap<>((Map<String, Object>) at.get(last));
+    merged.putAll((Map<String, Object>) value);
+    at.put(last, merged);
+  }
+
+  private static boolean beneath(String name) {
+    for (String n : NAMES) {
+      if (n.startsWith(name + ".")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // A corpus value in a former form, given to `into` in today's; true where it
+  // was one. A map holding keys no option has replaced a scalar: a number sets
+  // each leaf; a string sets a list of its comma-separated parts, or a number;
+  // null switches it off.
+  private static boolean former(String name, Object value,
+      java.util.function.BiConsumer<String, Object> into) {
+    String kind = Option.kindOf(value);
+    boolean replaced = !"map".equals(kind);
+    if (value instanceof Map) {
+      for (Object key : ((Map<?, ?>) value).keySet()) {
+        String under = name + "." + key;
+        if (!BY_NAME.containsKey(under) && !beneath(under)) {
+          replaced = true;
+        }
+      }
+    }
+    Opt found = null;
+    for (Opt opt : ENTRIES) {
+      OptionEntry.Earlier earlier = opt.entry().earlier();
+      if (null != earlier && (name.equals(earlier.at()) || pathOf(name).equals(earlier.at()))
+          && kind.equals(earlier.from()) && replaced) {
+        found = opt;
+        break;
+      }
+    }
+    if (null == found) {
+      return false;
+    }
+    if ("option_moved".equals(found.entry().earlier().code())) {
+      into.accept(found.id(), value);
+    }
+    else if ("null".equals(kind)) {
+      into.accept(name + ".active", false);
+    }
+    else if (!found.id().equals(name)) {
+      for (Opt opt : ENTRIES) {
+        if (opt.entry().active() && opt.id().startsWith(name + ".")) {
+          into.accept(opt.id(), value);
+        }
+      }
+    }
+    else {
+      String text = String.valueOf(value);
+      if (found.entry().dflt() instanceof List) {
+        List<Object> parts = new ArrayList<>();
+        for (String part : text.split(",", -1)) {
+          if (!part.trim().isEmpty()) {
+            parts.add(part.trim());
+          }
+        }
+        into.accept(found.id(), parts);
+      }
+      else {
+        Object num = null;
+        try {
+          double d = Double.parseDouble(text.trim());
+          num = d == Math.rint(d) && !Double.isInfinite(d) ? (Object) (long) d : (Object) d;
+        }
+        catch (NumberFormatException e) {
+          num = null;
+        }
+        into.accept(found.id(), null == num ? value : num);
+      }
+    }
+    return true;
+  }
+
+  // The options a corpus case writes where this SDK sets them: by id or former
+  // path, in today's form, less any it does not take, a retired one among them.
+  // A feature's options in the list form of `feature` stay in its entry.
+  public static Map<String, Object> translated(Map<String, Object> opts) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    if (null == opts) {
+      return out;
+    }
+    Function<String, String> at = (name) -> BY_KEY.containsKey(name)
+        ? pathOf(BY_KEY.get(name)) : pathOf(name);
+    List<Object> feature = opts.get("feature") instanceof List ? (List<Object>) opts.get("feature") : null;
+    Map<String, Object> rest = new LinkedHashMap<>(opts);
+    if (null != feature) {
+      rest.remove("feature");
+    }
+    visit(rest, "", (name, value) -> place(out, at.apply(name), value));
+    if (null != feature) {
+      String block = pathOf("feature") + ".";
+      List<Object> entries = new ArrayList<>();
+      for (Object item : feature) {
+        if (!named(item)) {
+          entries.add(item);
+          continue;
+        }
+        String name = (String) ((Map<String, Object>) item).get("name");
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("name", name);
+        String own = block + name + ".";
+        Map<String, Object> fopts = new LinkedHashMap<>((Map<String, Object>) item);
+        fopts.remove("name");
+        visit(fopts, "feature." + name, (key, value) -> {
+          String path = at.apply(key);
+          if (path.startsWith(own)) {
+            place(entry, path.substring(own.length()), value);
+          }
+          else {
+            place(out, path, value);
+          }
+        });
+        entries.add(entry);
+      }
+      place(out, pathOf("feature"), entries, true);
+    }
+    return out;
+  }
+
+  private static void visit(Map<String, Object> node, String prefix,
+      java.util.function.BiConsumer<String, Object> into) {
+    for (String key : new TreeMap<>(node).keySet()) {
+      String name = "".equals(prefix) ? key : prefix + "." + key;
+      Object value = node.get(key);
+      if (former(name, value, into)) {
+        continue;
+      }
+      Opt opt = BY_NAME.get(name);
+      if (value instanceof Map && !((Map<?, ?>) value).isEmpty() && beneath(name)) {
+        visit((Map<String, Object>) value, name, into);
+      }
+      else if (null == opt || opt.entry().active()) {
+        into.accept(name, value);
+      }
+    }
+  }
+
+  // A message naming an option by a former name, as naming it as this SDK sets it.
+  public static String renamedText(String text) {
+    for (String name : QUOTED) {
+      StringBuilder out = new StringBuilder();
+      String rest = text;
+      while (true) {
+        int at = rest.indexOf(name);
+        if (at < 0) {
+          out.append(rest);
+          break;
+        }
+        int end = at + name.length();
+        if ((0 < at && wordChar(rest.charAt(at - 1), true))
+            || (end < rest.length() && wordChar(rest.charAt(end), false))) {
+          out.append(rest, 0, end);
+        }
+        else {
+          out.append(rest, 0, at).append(BY_NAME.get(name).entry().path());
+        }
+        rest = rest.substring(end);
+      }
+      text = out.toString();
+    }
+    return text;
+  }
+
+  // A character that continues a name: a word character or `$`, and before it a `.` too.
+  private static boolean wordChar(char c, boolean before) {
+    return '_' == c || '$' == c || (before && '.' == c) || (c < 128 && Character.isLetterOrDigit(c));
+  }
+
+  // The value at a dotted path.
+  public static Object walk(Object node, String path) {
+    return Option.walk(node, path);
+  }
+
+  // Whether a path is set, to null as well.
+  private static boolean has(Object node, String path) {
+    int dot = path.lastIndexOf('.');
+    Object parent = dot < 0 ? node : Option.walk(node, path.substring(0, dot));
+    return parent instanceof Map && ((Map<?, ?>) parent).containsKey(path.substring(dot + 1));
   }
 
   private static String renamed(String path, List<String[]> moves) {
@@ -613,11 +947,70 @@ public final class RunnerSupport {
   private static final Object ABSENT = new Object();
 
   // Deepest first, each value leaves the maps it emptied and merges into a map
-  // already at its new path. A feature list is moved as the map it names.
+  // already at its new path.
   private static Map<String, Object> moved(Map<String, Object> opts, List<String[]> moves) {
-    if (moves.isEmpty() || null == opts) {
-      return opts;
+    return moves.isEmpty() || null == opts ? opts : changed(opts, (out) -> {
+      for (String[] move : moves) {
+        Object val = take(out, move[0].split("\\.", -1));
+        if (ABSENT != val) {
+          put(out, move[1].split("\\.", -1), val);
+        }
+      }
+    });
+  }
+
+  // The options the model requires, each with the value a test that leaves it out gives.
+  private static final List<Opt> ASKED =
+      ENTRIES.stream().filter((opt) -> null != opt.entry().example()).toList();
+
+  // Options at their paths, with the example of each required one a live client
+  // lacks but those at `left`: a feature's only where they, or the model, turn
+  // the feature on, and for the scheme the set their own credential chooses.
+  public static Map<String, Object> filled(Map<String, Object> opts, String... left) {
+    return ASKED.isEmpty() ? opts : changed(null == opts ? Map.of() : opts, (out) -> {
+      if (Boolean.TRUE.equals(walk(out, pathOf("test.active")))
+          || Boolean.TRUE.equals(walk(out, pathOf("feature.test.active")))) {
+        return;
+      }
+      for (Opt opt : ASKED) {
+        OptionEntry entry = opt.entry();
+        if (!Arrays.asList(left).contains(entry.path()) && vacant(out, entry.path())
+            && (null == entry.feature() || turnedOn(out, entry.feature()))) {
+          Map<String, Object> set = "auth.scheme".equals(opt.id()) ? setOf(out) : null;
+          Object name = null == set ? "" : set.get("name");
+          put(out, entry.path().split("\\.", -1), copy("".equals(name) ? entry.example() : name));
+        }
+      }
+    });
+  }
+
+  // Whether a value put at a path would replace none.
+  private static boolean vacant(Object node, String path) {
+    for (String key : path.split("\\.", -1)) {
+      if (!(node instanceof Map<?, ?> held)) {
+        return false;
+      }
+      if (!held.containsKey(key)) {
+        return true;
+      }
+      node = held.get(key);
     }
+    return false;
+  }
+
+  // The options of a client that sets none, read once.
+  private static final class Started {
+    static final Map<String, Object> OPTIONS = ProjectNameSDK.testSDK().options();
+  }
+
+  private static boolean turnedOn(Map<String, Object> opts, String name) {
+    String path = pathOf("feature." + name + ".active");
+    Object given = walk(opts, path);
+    return Boolean.TRUE.equals(null == given ? walk(Started.OPTIONS, path) : given);
+  }
+
+  // A copy of options, changed while a feature list is the map it names.
+  private static Map<String, Object> changed(Map<String, Object> opts, Consumer<Map<String, Object>> change) {
     Map<String, Object> out = (Map<String, Object>) copy(opts);
     List<Object> list = out.get("feature") instanceof List ? (List<Object>) out.get("feature") : null;
     if (null != list) {
@@ -631,12 +1024,7 @@ public final class RunnerSupport {
       }
       out.put("feature", fmap);
     }
-    for (String[] move : moves) {
-      Object val = take(out, move[0].split("\\.", -1));
-      if (ABSENT != val) {
-        put(out, move[1].split("\\.", -1), val);
-      }
-    }
+    change.accept(out);
     if (null != list) {
       Map<String, Object> fmap = out.get("feature") instanceof Map
           ? (Map<String, Object>) out.get("feature") : new LinkedHashMap<>();
@@ -762,65 +1150,204 @@ public final class RunnerSupport {
     return client;
   }
 
-  // Whether a client of these options would sign: its scheme is one the hmac
-  // feature signs with.
-  public static boolean signs(Map<String, Object> opts) {
-    Map<String, Object> scope = new LinkedHashMap<>();
-    for (String key : List.of("auth", "server", "base")) {
-      if (null != opts && opts.containsKey(key)) {
-        scope.put(key, opts.get(key));
-      }
-    }
-    Object name = Option.walk(atHome(ProjectNameSDK.testSDK(null, atPath(scope)).optionsMap()),
-        "auth.scheme");
-    Object schemes = Config.sharedConfig().get("schemes");
-    for (Object s : schemes instanceof List ? (List<?>) schemes : List.of()) {
-      Map<String, Object> scheme = Helpers.toMapAny(s);
-      if (null != scheme && null != name && name.equals(scheme.get("name"))) {
-        return "hmac".equals(scheme.get("kind"));
-      }
-    }
-    return false;
+  private static List<Map<String, Object>> schemes() {
+    return configList("schemes");
   }
 
-  public static final String UNKEYED = "a client of these options signs, and this SDK declares"
-      + " no scheme placing a credential where its primary does";
+  // The sets of schemes this SDK's config declares.
+  public static List<Map<String, Object>> sets() {
+    return configList("sets");
+  }
 
-  // A test of where the credential goes needs a scheme that places one. Where
-  // a client of these options would sign, they are pinned to the first
-  // declared scheme placing a key where the primary does; null where there is
-  // none.
-  public static Map<String, Object> keyed(Map<String, Object> opts) {
-    Map<String, Object> given = null == opts ? new LinkedHashMap<>() : opts;
-    if (!signs(given)) {
-      return given;
+  private static List<Map<String, Object>> configList(String key) {
+    List<Map<String, Object>> out = new ArrayList<>();
+    Object list = Config.sharedConfig().get(key);
+    for (Object s : list instanceof List ? (List<?>) list : List.of()) {
+      Map<String, Object> item = Helpers.toMapAny(s);
+      if (null != item) {
+        out.add(item);
+      }
     }
-    Map<String, Object> config = Config.sharedConfig();
-    Object primary = placement(Option.walk(atHome(Helpers.toMapAny(config.get("options"))), "auth"));
-    Object schemes = config.get("schemes");
-    for (Object s : schemes instanceof List ? (List<?>) schemes : List.of()) {
-      Map<String, Object> scheme = Helpers.toMapAny(s);
-      if (null != scheme && !"hmac".equals(scheme.get("kind"))
-          && primary.equals(placement(scheme.get("auth")))) {
-        Map<String, Object> auth = new LinkedHashMap<>();
-        Map<String, Object> was = Helpers.toMapAny(given.get("auth"));
-        if (null != was) {
-          auth.putAll(was);
+    return out;
+  }
+
+  private static Map<String, Object> schemeAt(int i) {
+    List<Map<String, Object>> all = schemes();
+    return i < all.size() ? all.get(i) : null;
+  }
+
+  // The set a client of these options (at their paths) uses. A set is chosen
+  // by the values its schemes' slots hold too.
+  public static Map<String, Object> setOf(Map<String, Object> opts) {
+    List<String> ids = new ArrayList<>(List.of("auth.active", "auth.scheme", "server.name", "base"));
+    for (Map<String, Object> set : sets()) {
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        Map<String, Object> slot = Helpers.toMapAny(scheme.get("slot"));
+        for (Object id : null == slot ? List.of() : slot.values()) {
+          if (id instanceof String text && !ids.contains(text)) {
+            ids.add(text);
+          }
         }
-        auth.put("scheme", scheme.get("name"));
-        Map<String, Object> out = new LinkedHashMap<>(given);
-        out.put("auth", auth);
-        return out;
+      }
+    }
+    Map<String, Object> scope = new LinkedHashMap<>();
+    for (String id : ids) {
+      if (null != opts && has(opts, pathOf(id))) {
+        place(scope, pathOf(id), Option.walk(opts, pathOf(id)));
+      }
+    }
+    Object name = Option.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme"));
+    for (Map<String, Object> set : sets()) {
+      if (name instanceof String && name.equals(set.get("name"))) {
+        return set;
       }
     }
     return null;
   }
 
-  private static Object placement(Object auth) {
-    Map<String, Object> map = Helpers.toMapAny(auth);
-    Object in = null == map ? null : map.get("in");
-    return null == in ? "header" : in;
+  // The scheme a client of these options uses, where its set holds one.
+  public static Map<String, Object> schemeOf(Map<String, Object> opts) {
+    List<Map<String, Object>> inset = Option.setSchemes(setOf(opts));
+    if (1 == inset.size()) {
+      for (Map<String, Object> scheme : schemes()) {
+        if (Objects.equals(inset.get(0).get("name"), scheme.get("name"))) {
+          return scheme;
+        }
+      }
+    }
+    return null;
   }
+
+  // Whether a client of these options would sign.
+  public static boolean signs(Map<String, Object> opts) {
+    for (Map<String, Object> scheme : Option.setSchemes(setOf(opts))) {
+      if ("hmac".equals(scheme.get("kind"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The kinds of scheme that place a credential, and those that send it as given.
+  public static final List<String> PLACING = List.of("apikey", "bearer", "basic");
+  public static final List<String> RAW = List.of("apikey", "bearer");
+
+  // A scheme's options by slot, the credential's slot first.
+  public static List<String> slotIds(Map<String, Object> scheme) {
+    Map<String, Object> slot = null == scheme ? null : Helpers.toMapAny(scheme.get("slot"));
+    List<String> names = new ArrayList<>(null == slot ? List.of() : new TreeMap<>(slot).keySet());
+    names.sort(Comparator.comparingInt((String n) -> SLOTS.contains(n) ? SLOTS.indexOf(n) : SLOTS.size()));
+    List<String> ids = new ArrayList<>();
+    for (String name : names) {
+      if (slot.get(name) instanceof String id) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  public static List<String> setIds(Map<String, Object> set) {
+    List<String> ids = new ArrayList<>();
+    for (Map<String, Object> scheme : Option.setSchemes(set)) {
+      List<String> each = "client".equals(scheme.get("kind")) || "refresh".equals(scheme.get("kind"))
+          ? java.util.Collections.singletonList(Option.slotId(scheme, "token")) : slotIds(scheme);
+      for (String id : each) {
+        if (null != id && !id.isEmpty() && !ids.contains(id)) {
+          ids.add(id);
+        }
+      }
+    }
+    return ids;
+  }
+
+  // Pins options to a scheme of one of `kinds` (by default, one that places a
+  // credential), sent alone, as a test of where the credential goes needs:
+  // options whose client would use another set, or whose values sit in another
+  // scheme of such a kind than the one their client uses, are pinned to the
+  // first such scheme placing it where the primary does, each value moved slot
+  // by slot. Null where the API declares none.
+  public static Map<String, Object> keyed(Map<String, Object> opts) {
+    return keyed(opts, PLACING);
+  }
+
+  public static Map<String, Object> keyed(Map<String, Object> opts, List<String> kinds) {
+    Map<String, Object> given = null == opts ? new LinkedHashMap<>() : opts;
+    Map<String, Object> set = setOf(given);
+    if (null == set) {
+      return given;
+    }
+    Map<String, Object> chosen = schemeOf(given);
+    List<String> own = null != chosen ? slotIds(chosen) : setIds(set);
+    // Where the client's own scheme holds no value, the values are those of
+    // the first scheme of such a kind that holds one.
+    Map<String, Object> holder = null;
+    if (!holds(given, own)) {
+      for (Map<String, Object> each : sets()) {
+        for (Map<String, Object> scheme : Option.setSchemes(each)) {
+          if (null == holder && kinds.contains(scheme.get("kind")) && holds(given, slotIds(scheme))) {
+            holder = scheme;
+          }
+        }
+      }
+    }
+    if (null != chosen && kinds.contains(chosen.get("kind")) && null == holder) {
+      return given;
+    }
+    List<Object> alone = new ArrayList<>();
+    for (Map<String, Object> each : sets()) {
+      List<Map<String, Object>> inset = Option.setSchemes(each);
+      if (1 == inset.size()) {
+        alone.add(inset.get(0).get("name"));
+      }
+    }
+    Object primary = placement(schemeAt(0));
+    for (Map<String, Object> scheme : schemes()) {
+      if (!alone.contains(scheme.get("name")) || !kinds.contains(scheme.get("kind"))
+          || !primary.equals(placement(scheme))) {
+        continue;
+      }
+      Map<String, Object> out = (Map<String, Object>) copy(given);
+      List<String> to = slotIds(scheme);
+      List<Object> values = new ArrayList<>();
+      for (String id : null != holder ? slotIds(holder) : own) {
+        Object val = take(out, Option.OPTION.get(id).path().split("\\.", -1));
+        values.add(ABSENT == val ? null : val);
+      }
+      place(out, pathOf("auth.scheme"), scheme.get("name"));
+      for (int i = 0; i < values.size() && i < to.size(); i++) {
+        if (null != values.get(i)) {
+          place(out, Option.OPTION.get(to.get(i)).path(), values.get(i));
+        }
+      }
+      return out;
+    }
+    return null;
+  }
+
+  // Whether any of these options holds a value.
+  private static boolean holds(Map<String, Object> opts, List<String> ids) {
+    for (String id : ids) {
+      OptionEntry entry = Option.OPTION.get(id);
+      if (null != entry && null != Option.walk(opts, entry.path())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static Object placement(Map<String, Object> scheme) {
+    Map<String, Object> auth = null == scheme ? null : Helpers.toMapAny(scheme.get("auth"));
+    Object in = null == auth ? null : auth.get("in");
+    return in instanceof String && !"".equals(in) ? in : "header";
+  }
+
+  // Why a test of where the credential goes skips: no scheme places one where
+  // the client signs, or each that does encodes the key a raw case sends as given.
+  public static final String UNKEYED = "a client of these options signs, and this SDK declares"
+      + " no scheme placing a credential where its primary does";
+  public static final String UNRAW = "this SDK declares no scheme sending a key as given where"
+      + " its primary places one";
 
   // A client that would sign is refused while the signer is off, so where
   // this SDK carries the signer these options switch it on, as a caller would.
@@ -830,20 +1357,8 @@ public final class RunnerSupport {
     if (null == carried || null == carried.get("hmac") || !signs(given)) {
       return given;
     }
-    Map<String, Object> feature = new LinkedHashMap<>();
-    Map<String, Object> was = Helpers.toMapAny(given.get("feature"));
-    if (null != was) {
-      feature.putAll(was);
-    }
-    Map<String, Object> hmac = new LinkedHashMap<>();
-    Map<String, Object> had = Helpers.toMapAny(feature.get("hmac"));
-    if (null != had) {
-      hmac.putAll(had);
-    }
-    hmac.put("active", true);
-    feature.put("hmac", hmac);
-    Map<String, Object> out = new LinkedHashMap<>(given);
-    out.put("feature", feature);
+    Map<String, Object> out = (Map<String, Object>) copy(given);
+    place(out, "feature.hmac.active", true);
     return out;
   }
 }

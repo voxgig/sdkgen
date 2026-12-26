@@ -30,7 +30,7 @@ import {
   stringLiteral,
 } from '@voxgig/sdkgen'
 
-import { formatLuaValue } from './utility_lua'
+import { formatLuaValue, luaPackage } from './utility_lua'
 
 import { LANG } from './Language_lua'
 
@@ -116,7 +116,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
     ? `\n    [${lit(ENVVAR.apikey)}] = "",${authSecret ? `\n    [${lit(ENVVAR.secret)}] = "",` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n      apikey = env[${lit(ENVVAR.apikey)}],${authSecret ? `\n      secret = env[${lit(ENVVAR.secret)}],` : ''}`
+    ? `\n    for _k, _v in pairs(runner.credential(env[${lit(ENVVAR.apikey)}]${authSecret ? `, env[${lit(ENVVAR.secret)}]` : ''})) do\n      merged_opts[_k] = _v\n    end`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -127,10 +127,10 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const serverEnvEntry = svars
     .map((v: any) => `\n    [${lit(ENVVAR.server[v.name])}] = ${formatLuaValue(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-      server = {${svars
+      server = { variable = {${svars
       .map((v: any) => `
         [${lit(v.name)}] = env[${lit(ENVVAR.server[v.name])}],`).join('')}
-      },`
+      } },`
 
   const opnames = Object.keys(entity.op || {})
   const hasLoad = opnames.includes('load')
@@ -194,9 +194,9 @@ const TestDirect = cmp(function TestDirect(props: any) {
     Content(`-- ${entity.Name} direct test
 
 local json = require("dkjson")
-local vs = require("utility.struct.struct")
+local vs = require("${luaPackage(model)}.utility.struct.struct")
 local sdk = require("${model.name}_sdk")
-local helpers = require("core.helpers")
+local helpers = require("${luaPackage(model)}.core.helpers")
 local runner = require("test.runner")
 
 ${liveStrictNote(liveStrict(model, target.name), '--')}
@@ -402,8 +402,8 @@ function ${entity.name}_direct_setup(mockres)
   local live = env[${lit(ENVVAR.live)}] == "TRUE"
 
   if live then
-    local merged_opts = {${apikeyLiveField}${serverLiveField}
-    }
+    local merged_opts = {${serverLiveField}
+    }${apikeyLiveField}
     -- sdk-test-control.json's test.client.options goes UNDER the generated
     -- fields: it adds to the live client, it does not redirect it.
     for _k, _v in pairs(runner.live_client_options()) do
@@ -449,7 +449,7 @@ ${0 === exampleIds.length ? '' : `    if type(idmap) ~= "table" then
   end
 
   local client = sdk.new(runner.at_path({
-    auth = false,
+    auth = { active = false },
     base = "http://localhost:8080",
     system = {
       fetch = mock_fetch,

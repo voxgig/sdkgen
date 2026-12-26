@@ -1,8 +1,10 @@
 import type { ExampleInput, Grammar } from './exampleCall';
+import type { PrimaryCall } from './opExample';
 type Language = {
     name: string;
     type?: LanguageTypes;
     string?: LanguageStrings;
+    value?: LanguageValues;
     reserved?: ReadonlySet<string>;
     globals?: readonly string[];
     words?: 'camel' | 'snake' | 'kebab';
@@ -25,6 +27,14 @@ type LanguageStrings = {
     dollar?: string;
     literal?: (text: string) => string;
 };
+type LanguageValues = {
+    str?: (text: string) => string;
+    num?: (n: number) => string;
+    truth?: (b: boolean) => string;
+    nul?: string;
+    list?: (items: string[]) => string;
+    map?: (pairs: [string, string][]) => string;
+};
 type LanguageExample = {
     nul?: string;
     truth?: string;
@@ -39,6 +49,7 @@ type LanguageExample = {
     sep?: string;
     noArg?: string;
     args?: (arg: string) => string;
+    bind?: (call: PrimaryCall) => string;
 };
 type LanguageCall = {
     varName: (name: string) => string;
@@ -81,5 +92,5 @@ type LanguageCommands = {
     note?: string;
 };
 declare const JSON_LANG: Language;
-export type { Language, LanguageCall, LanguageCommands, LanguageExample, LanguagePackage, LanguageSdk, LanguageStrings, LanguageTypes, PackageInput, };
+export type { Language, LanguageCall, LanguageCommands, LanguageExample, LanguagePackage, LanguageSdk, LanguageStrings, LanguageTypes, LanguageValues, PackageInput, };
 export { JSON_LANG, };

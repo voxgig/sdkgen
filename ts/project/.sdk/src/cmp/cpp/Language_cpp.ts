@@ -43,10 +43,14 @@ const varName: LanguageCall['varName'] = (name) => suffixed(snake(name), RESERVE
 const factory: LanguageCall['factory'] = (x) => `client->${varName(x.ent.name)}()`
 
 
+const vmap = (pairs: [string, string][]): string => 0 === pairs.length ? 'vmap()' :
+  `vmap({${pairs.map(([k, v]) => `{${literal(k)}, ${v}}`).join(', ')}})`
+
+
 const grammar: Grammar = {
   str: (s) => `Value(${literal(s)})`, int: 'Value(1)', float: 'Value(1)',
   bool: 'Value(true)', nul: 'Value(nullptr)', arr: 'vlist()', obj: 'vmap()',
-  map: (pairs) => `vmap({${pairs.map(([k, v]) => `{${literal(k)}, ${v}}`).join(', ')}})`,
+  map: vmap,
   none: () => 'Value::undef()',
 }
 
@@ -71,6 +75,15 @@ const LANG: Language = {
   string: {
     dollar: '\\044',
     literal,
+  },
+
+  value: {
+    str: grammar.str,
+    num: (n) => `Value(${n})`,
+    truth: (b) => `Value(${b})`,
+    nul: grammar.nul,
+    list: (items) => 0 === items.length ? grammar.arr : `vlist({${items.join(', ')}})`,
+    map: vmap,
   },
 
   words: 'snake',

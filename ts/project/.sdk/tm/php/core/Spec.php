@@ -21,6 +21,8 @@ class ProjectNameSpec
     // The query parameters prepare_auth placed: the credential, which the
     // request sends and the entity's match leaves out.
     public array $authquery;
+    // Whether the path is a followed link's, not the route's.
+    public bool $followed;
 
     public function __construct(array $specmap = [])
     {
@@ -38,5 +40,6 @@ class ProjectNameSpec
         $this->url = $specmap['url'] ?? '';
         $this->path = $specmap['path'] ?? '';
         $this->authquery = $specmap['authquery'] ?? [];
+        $this->followed = $specmap['followed'] ?? false;
     }
 }

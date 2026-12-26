@@ -54,8 +54,60 @@ class PrimaryUtilityTest extends TestCase
             $runner = ProjectNameOmni::makeRunner(
                 self::TEST_JSON_FILE, ProjectNameSDK::test(null, null));
             self::$run = $runner('primary');
+            self::$run['spec'] = self::translatedCorpus(self::$run['spec']);
         }
         return self::$run;
+    }
+
+    /**
+     * The options a case gives, by id or by a former path, where this SDK
+     * sets them, with what make_options returns; an error naming an option by
+     * a former name names it by today's.
+     */
+    private static function translatedCorpus(mixed $corpus): mixed
+    {
+        if (!is_array($corpus)) {
+            return $corpus;
+        }
+        foreach ($corpus as $name => &$section) {
+            if (!is_array($section)) {
+                continue;
+            }
+            if (is_array($section['DEF']['setup'] ?? null)) {
+                foreach ($section['DEF']['setup'] as $key => $setup) {
+                    $section['DEF']['setup'][$key] = Runner::translated($setup);
+                }
+            }
+            foreach ($section as &$group) {
+                if (!is_array($group) || !is_array($group['set'] ?? null)) {
+                    continue;
+                }
+                foreach ($group['set'] as &$kase) {
+                    if (!is_array($kase)) {
+                        continue;
+                    }
+                    if (is_array($kase['ctx']['options'] ?? null)) {
+                        $kase['ctx']['options'] = Runner::translated($kase['ctx']['options']);
+                    }
+                    if (is_array($kase['in']['options'] ?? null)) {
+                        $kase['in']['options'] = Runner::translated($kase['in']['options']);
+                    }
+                    if (is_array($kase['in']['config']['options'] ?? null)) {
+                        $kase['in']['config']['options'] = Runner::translated($kase['in']['config']['options']);
+                    }
+                    if ('makeOptions' === $name && null !== ($kase['match']['out'] ?? null)) {
+                        $kase['match']['out'] = Runner::translated($kase['match']['out']);
+                    }
+                    if (is_string($kase['err'] ?? null)) {
+                        $kase['err'] = Runner::renamedText($kase['err']);
+                    }
+                }
+                unset($kase);
+            }
+            unset($group);
+        }
+        unset($section);
+        return $corpus;
     }
 
     /** The live SDK behind the runpack's provider client. */
@@ -130,8 +182,7 @@ class PrimaryUtilityTest extends TestCase
         $ctx = self::make_test_ctx($client, $utility);
         $ctx->spec = new ProjectNameSpec(['headers' => [], 'query' => []]);
         [, $err] = ($utility->prepare_auth)($ctx);
-        // The DEF setup this client is built from carries `auth.basic: false`,
-        // so the single-token branch runs and there is a credential to find.
+        // The client this probes sends a key as given, so there is a credential to find.
         if ($err !== null) {
             return null;
         }
@@ -423,7 +474,7 @@ class PrimaryUtilityTest extends TestCase
     {
         $calls = [];
         $live_client = new ProjectNameSDK(Runner::atPath([
-            'auth' => null,
+            'auth' => ['active' => false],
             // Concrete base: a live construction must satisfy any server
             // variables a templated base URL declares; a literal base
             // sidesteps the requirement.
@@ -455,7 +506,7 @@ class PrimaryUtilityTest extends TestCase
     public function test_fetcher_blocked_test_mode(): void
     {
         $blocked_client = new ProjectNameSDK(Runner::atPath([
-            'auth' => null,
+            'auth' => ['active' => false],
             'base' => 'http://localhost:8080',
             'system' => [
                 'fetch' => function (string $url, array $fetchdef) {
@@ -626,17 +677,16 @@ class PrimaryUtilityTest extends TestCase
             if (!is_array($vin)) {
                 $vin = [];
             }
-            $config = $vin['config'] ?? null;
-            if (is_array($config) && null !== ($config['options'] ?? null)) {
-                $config['options'] = Runner::atPath($config['options']);
-            }
+            // Test mode, so a case may leave out an option this SDK requires.
+            $options = $vin['options'] ?? [];
+            Runner::place($options, Runner::pathOf('test.active'), true);
             $ctx = ($utility->make_context)([
-                'options' => Runner::atPath($vin['options'] ?? null),
-                'config' => $config,
+                'options' => $options,
+                'config' => $vin['config'] ?? null,
             ], null);
             $ctx->client = $client;
             $ctx->utility = $utility;
-            return Runner::atHome(($utility->make_options)($ctx));
+            return ($utility->make_options)($ctx);
         });
     }
 
@@ -650,7 +700,7 @@ class PrimaryUtilityTest extends TestCase
 
         $this->runsection('makeRequest', function (array $ctxmap) use ($client, $utility) {
             $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $client, $utility);
-            $ctx->options = $client->options_map();
+            $ctx->options = $client->options;
 
             [$_, $err] = ($utility->make_request)($ctx);
 
@@ -758,13 +808,13 @@ class PrimaryUtilityTest extends TestCase
     {
         $R = self::runpack();
         $setup = $R['spec']['makeSpec']['DEF']['setup']['a'] ?? null;
-        $spec_client = ProjectNameSDK::test(null, is_array($setup) ? Runner::atPath($setup) : null);
+        $spec_client = ProjectNameSDK::test(null, is_array($setup) ? $setup : null);
         $spec_utility = $spec_client->get_utility();
         $utility = self::client()->get_utility();
 
         $this->runsection('makeSpec', function (array $ctxmap) use ($spec_client, $spec_utility, $utility) {
             $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $spec_client, $spec_utility);
-            $ctx->options = $spec_client->options_map();
+            $ctx->options = $spec_client->options;
 
             [$_, $err] = ($utility->make_spec)($ctx);
 
@@ -811,9 +861,6 @@ class PrimaryUtilityTest extends TestCase
 
         $this->runsection('makePoint', function (array $ctxmap) use ($client, $utility) {
             $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $client, $utility);
-            if (isset($ctxmap['options'])) {
-                $ctx->options = Runner::atPath($ctx->options);
-            }
             // The case names its entity by a map, which the context cannot resolve an op from.
             $ent = (string) \Voxgig\Struct\Struct::getpath($ctxmap, 'entity.name');
             $opname = (string) ($ctxmap['opname'] ?? '');
@@ -888,21 +935,31 @@ class PrimaryUtilityTest extends TestCase
 
     // === Test: prepareAuth-basic ===
 
+    // phpunit shows a skip's reason only under a flag its versions spell differently.
+    private function skipPrepareAuth(string $why): never
+    {
+        fwrite(STDERR, 'SKIP prepareAuth: ' . $why . "\n");
+        $this->markTestSkipped($why);
+    }
+
     public function test_prepare_auth_basic(): void
     {
         // Read from the config, never from a probe: a probe that finds no
         // credential is the regression this section exists to catch.
         if (!array_key_exists('auth', Runner::atHome(ProjectNameConfig::shared_config()['options'] ?? []))) {
-            $this->markTestSkipped("this SDK's config declares no auth, so it places no credential");
+            $this->skipPrepareAuth("this SDK's config declares no auth, so it places no credential");
         }
 
         $R = self::runpack();
-        $setup = $R['spec']['prepareAuth']['DEF']['setup']['a'] ?? null;
-        $setup = ProjectNameTestRunner::keyed(is_array($setup) ? $setup : null);
+        // The case sends its key as given: a scheme that encodes or signs it cannot.
+        $given = $R['spec']['prepareAuth']['DEF']['setup']['a'] ?? null;
+        $given = is_array($given) ? $given : [];
+        $setup = ProjectNameTestRunner::keyed($given, ProjectNameTestRunner::RAW);
         if (null === $setup) {
-            $this->markTestSkipped(ProjectNameTestRunner::UNKEYED);
+            $this->skipPrepareAuth(null === ProjectNameTestRunner::keyed($given)
+                ? ProjectNameTestRunner::UNKEYED : ProjectNameTestRunner::UNRAW);
         }
-        $auth_client = ProjectNameSDK::test(null, Runner::atPath($setup));
+        $auth_client = ProjectNameSDK::test(null, $setup);
         $auth_utility = $auth_client->get_utility();
         $utility = self::client()->get_utility();
 
@@ -919,8 +976,13 @@ class PrimaryUtilityTest extends TestCase
                 return self::retarget_auth($basic, $cred);
             };
 
+        // The client's own option table, scheme and all: the case's context
+        // read its client's options map when it was made, so it drops that and
+        // reads its client's table.
         $this->runsection('prepareAuth', function (array $ctxmap) use ($auth_client, $auth_utility, $utility) {
             $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $auth_client, $auth_utility);
+            $ctx->options = null;
+            $ctx->optable = null;
 
             [$_, $err] = ($utility->prepare_auth)($ctx);
 
@@ -1163,9 +1225,6 @@ class PrimaryUtilityTest extends TestCase
 
         $this->runcodec('resultBody', 'raw', 'raw', function (array $ctxmap) use ($client, $utility) {
             $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $client, $utility);
-            if (isset($ctxmap['options'])) {
-                $ctx->options = Runner::atPath($ctx->options);
-            }
             $ctx->response->body = self::sourced($ctx->response->body);
             ($utility->result_body)($ctx);
             if ($ctx->result->err instanceof \Throwable) {

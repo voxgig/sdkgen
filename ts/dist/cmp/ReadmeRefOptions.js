@@ -6,29 +6,35 @@ const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
 const component_1 = require("../helpers/component");
 const facts_1 = require("../helpers/facts");
+const optspec_1 = require("../helpers/optspec");
 const optionkey_1 = require("../helpers/optionkey");
-// The server variables of a templated URL, on the row a caller passes them in.
-function withServerVariables(model, rows) {
+// The server variables of a templated URL, on the row a caller passes them in,
+// and a mark on each row a live client is refused without.
+function withRequired(model, rows) {
     const svars = (0, facts_1.fact)(model.main[apidef_1.KIT], 'server');
     const id = (0, optionkey_1.serverVariableOption)(model);
-    const row = rows.find((o) => id === o.id);
-    if (0 === svars.length || null == row) {
-        return;
+    const row = 0 === svars.length ? undefined : rows.find((o) => id === o.id);
+    if (null != row) {
+        const named = [...svars.filter((v) => v.required).map((v) => '`' + v.name + '`'),
+            ...svars.filter((v) => !v.required).map((v) => '`' + v.name + '` (default `' + v.dflt + '`)')];
+        row.desc = ('' === row.desc ? '' : row.desc + ' ') + 'The base URL\'s variables: ' + named.join(', ') + '.';
     }
-    const named = [...svars.filter((v) => v.required).map((v) => '`' + v.name + '`'),
-        ...svars.filter((v) => !v.required).map((v) => '`' + v.name + '` (default `' + v.dflt + '`)')];
-    row.desc = (svars.some((v) => v.required) ? '**Required.** ' : '') +
-        ('' === row.desc ? '' : row.desc + ' ') + 'The base URL\'s variables: ' + named.join(', ') + '.';
+    const required = [...(0, facts_1.fact)(model.main[apidef_1.KIT], 'required'), ...(svars.some((v) => v.required) ? [id] : [])];
+    rows.filter((o) => required.includes(o.id))
+        .forEach((o) => { o.desc = ('**Required.** ' + o.desc).trim(); });
 }
 // The client options a target's REFERENCE lists, by group and then by name:
 // every listed row of the option table but those whose record is named in
-// `omit`, by id, where a block's name leaves out each of its members.
-function optionDocs(model, omit = []) {
+// `omit`, by id, where a block's name leaves out each of its members, and
+// those the target holds off.
+function optionDocs(model, omit = [], target) {
     const rows = (0, facts_1.fact)(model.main[apidef_1.KIT], 'optdoc');
+    const off = (0, optspec_1.heldOff)(model, target);
     const docs = Object.values(rows)
         .filter((row) => {
         const id = row.id ?? row.name;
-        return true === row.listed && !omit.some((name) => name === id || id.startsWith(name + '.'));
+        return true === row.listed && !off.has(id) &&
+            !omit.some((name) => name === id || id.startsWith(name + '.'));
     })
         .map((row) => ({
         name: row.name,
@@ -40,12 +46,12 @@ function optionDocs(model, omit = []) {
         desc: row.desc?.cell ?? '',
         credential: true === row.credential,
     }));
-    withServerVariables(model, docs);
+    withRequired(model, docs);
     return docs;
 }
 const ReadmeRefOptions = (0, component_1.cmp)(function ReadmeRefOptions(props) {
-    const { ctx$, omit } = props;
-    const options = optionDocs(ctx$.model, omit);
+    const { ctx$, omit, target } = props;
+    const options = optionDocs(ctx$.model, omit, target);
     if (0 === options.length) {
         return;
     }

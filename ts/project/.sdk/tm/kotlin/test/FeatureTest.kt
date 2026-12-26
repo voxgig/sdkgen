@@ -4,6 +4,9 @@ package KOTLINPACKAGE.sdktest
 // cache, rbac, telemetry, ...), driven through the offline feature-test
 // harness (FeatureHarness). Each block runs only when its feature is present.
 
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
 import java.util.function.Function
 import java.util.function.IntConsumer
@@ -104,7 +107,7 @@ class FeatureTest {
       fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
         "body", java.io.ByteArrayInputStream("abcdefghij".toByteArray()))
     }
-    val client = KOTLINPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://api.test", "auth", null,
+    val client = KOTLINPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://api.test", "auth", mapOf("active" to false),
       "system", fhMap("fetch", fetch),
       "feature", fhMap("netsim", fhMap("active", true, "body", fhMap("cut", fhMap("after", 4)))))))
     val ctx = client.getUtility().makeContext(fhMap("opname", "load"), client.getRootCtx())
@@ -254,6 +257,19 @@ class FeatureTest {
   }
 
   @Test
+  fun retry_theRecordMasksASecretItsErrorQuotes() {
+    assumeFeatures("retry")
+    val rf = RetryFeature()
+    val h = akWithSecret(fhMake(
+      { _, url, _ -> throw IllegalStateException("no answer from $url?key=$akSecretValue") },
+      fhF(rf, fhMap("retries", 1, "minDelay", 0)),
+    ))
+    h.op(fhOp("load"))
+    assertTrue(rf.retries[0]["error"].toString().endsWith("?key=[redacted]"),
+      "the record quotes the secret: " + rf.retries)
+  }
+
+  @Test
   fun retry_retriesNilTransportResult() {
     assumeFeatures("retry")
     val n = intArrayOf(0)
@@ -360,6 +376,42 @@ class FeatureTest {
     assumeFeatures("timeout")
     val h = fhMake(null, fhF(TimeoutFeature(), fhMap("ms", 0)))
     val res = h.op(fhOp("load"))
+    assertTrue(res.ok, "expected success: ${res.err}")
+  }
+
+  // The attempt the deadline gave up on is priced with no answer to read.
+  @Test
+  fun timeout_costNamesTheSourceOfAnAnsweredAttempt() {
+    assumeFeatures("timeout", "cost", "retry")
+    val release = CountDownLatch(1)
+    val sent = AtomicInteger()
+    val f = CostFeature()
+    val h = fhMake(
+      { _, _, _ ->
+        if (1 == sent.incrementAndGet()) {
+          release.await()
+        }
+        fhResponse(200, fhMap("ok", true), fhMap("x-cost", "2"))
+      },
+      fhF(f, fhMap("header", "x-cost", "perUnit", 1, "unit", 5)),
+      fhF(TimeoutFeature(), fhMap("ms", 250)),
+      fhF(RetryFeature(), fhMap("retries", 1, "minDelay", 0)),
+    )
+    try {
+      val res = h.op(fhOp("load"))
+      assertTrue(res.ok, "expected the second attempt to answer: ${res.err}")
+      assertEquals("header 7.0 2", "${f.last!!.source} ${f.last!!.amount} ${f.last!!.attempts}")
+    } finally {
+      release.countDown()
+    }
+  }
+
+  @Test
+  fun timeout_leavesAnExplainMapNoTransportWrote() {
+    assumeFeatures("timeout")
+    val h = fhMake(null, fhF(TimeoutFeature(), fhMap("ms", 1000)))
+    val res = h.op(fhOp("load").ctrl(
+      fhMap("explain", Collections.unmodifiableMap(fhMap("mark", 1)))))
     assertTrue(res.ok, "expected success: ${res.err}")
   }
 
@@ -853,6 +905,11 @@ class FeatureTest {
 
   private fun akSecret(): MutableMap<String, Any?> = fhMap("\$action", akSecretValue, "id", "e1")
 
+  private fun akWithSecret(h: FhHarness): FhHarness {
+    h.utility.cleanAdd(h.rootctx, akSecretValue)
+    return h
+  }
+
   private fun akNoSecret(what: String, keys: Iterable<String>) {
     for (key in keys) {
       assertFalse(key.contains(akSecretValue), "$what names the secret: $key")
@@ -863,9 +920,9 @@ class FeatureTest {
   fun actionKeys_rbacCleansTheRecordedAction() {
     assumeFeatures("rbac")
     val f = RbacFeature()
-    val h = fhMakeWith(fhMap("apikey", akSecretValue), null, fhF(f, fhMap(
+    val h = akWithSecret(fhMakeWith(null, null, fhF(f, fhMap(
       "rules", fhMap("episode.load:" + akSecretValue, "audio"),
-      "permissions", mutableListOf<Any?>())))
+      "permissions", mutableListOf<Any?>()))))
     assertEquals("rbac_denied",
       fhErrCode(h.op(fhOp("load").entity("episode").reqmatch(akSecret())).err))
     assertFalse(f.last!!["action"].toString().contains(akSecretValue),
@@ -877,7 +934,7 @@ class FeatureTest {
   fun actionKeys_metricsCleansTheBucketName() {
     assumeFeatures("metrics")
     val f = MetricsFeature()
-    val h = fhMakeWith(fhMap("apikey", akSecretValue), null, fhF(f, null))
+    val h = akWithSecret(fhMakeWith(null, null, fhF(f, null)))
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()))
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()))
     akNoSecret("metrics.ops", f.ops.keys)
@@ -889,8 +946,8 @@ class FeatureTest {
   fun actionKeys_costCleansTheBucketName() {
     assumeFeatures("cost")
     val f = CostFeature()
-    val h = fhMakeWith(fhMap("apikey", akSecretValue), null, fhF(f, fhMap(
-      "rates", fhMap("episode.load:" + akSecretValue, 7, "episode.load", 1))))
+    val h = akWithSecret(fhMakeWith(null, null, fhF(f, fhMap(
+      "rates", fhMap("episode.load:" + akSecretValue, 7, "episode.load", 1)))))
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()))
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()))
     akNoSecret("cost.ops", f.ops.keys)
@@ -904,7 +961,7 @@ class FeatureTest {
     val rbac = RbacFeature()
     val metrics = MetricsFeature()
     val cost = CostFeature()
-    val h = fhMakeWith(fhMap("clean", fhMap("keys", "action")), null,
+    val h = fhMakeWith(fhMap("clean", fhMap("keys", listOf("action"))), null,
       fhF(rbac, fhMap("rules", fhMap("episode.load:audio", "audio"),
         "permissions", mutableListOf<Any?>("audio"))),
       fhF(metrics, null),
@@ -914,6 +971,17 @@ class FeatureTest {
     assertEquals("[redacted]", rbac.last!!["action"])
     assertEquals(1, metrics.ops["episode.load:[redacted]"]!!.count)
     assertEquals(5.0, cost.ops["episode.load:[redacted]"]!!.amount)
+  }
+
+  // The sequence number is cleaned with the record it numbers.
+  @Test
+  fun actionKeys_auditSequenceUnderSensitiveKeyIsMasked() {
+    assumeFeatures("audit")
+    val f = AuditFeature()
+    val h = fhMakeWith(fhMap("clean", fhMap("keys", listOf("seq"))), null, fhF(f, null))
+    h.op(fhOp("load").entity("episode").reqmatch(akAudio()))
+    assertEquals(1, f.records.size, "expected one record")
+    assertEquals("[redacted]", f.records[0]["seq"])
   }
 
   // --- metrics --------------------------------------------------------------------
@@ -1509,6 +1577,45 @@ class FeatureTest {
     assertNull(rec.fetchdef(0)["proxy"], "expected noProxy bypass")
   }
 
+  // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  @Test
+  fun proxy_fromEnvFillsAnEmptyOption() {
+    assumeFeatures("proxy")
+    val pb = ProcessBuilder(
+      ProcessHandle.current().info().command().orElse("java"),
+      "-Xmx${Runtime.getRuntime().maxMemory() / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
+      "-cp", System.getProperty("java.class.path"), ProxyEnvProbe::class.java.name,
+    )
+    pb.environment()["HTTPS_PROXY"] = "http://env-proxy:8080"
+    pb.environment()["NO_PROXY"] = "api.test"
+    pb.redirectError(ProcessBuilder.Redirect.INHERIT)
+    val proc = pb.start()
+    val out = proc.inputStream.readAllBytes().toString(Charsets.UTF_8)
+    assertEquals(0, proc.waitFor(), out)
+    assertEquals("[] null\n[other.test] http://env-proxy:8080\n", out)
+  }
+
+  object ProxyEnvProbe {
+    @JvmStatic
+    fun main(args: Array<String>) {
+      for (noProxy in listOf(mutableListOf<Any?>(), mutableListOf<Any?>("other.test"))) {
+        val rec = FhRecorder()
+        val h = fhMake(rec::fetch, fhF(ProxyFeature(), fhMap("fromEnv", true, "url", "", "noProxy", noProxy)))
+        h.op(fhOp("load"))
+        print("$noProxy ${rec.fetchdef(0)["proxy"]}\n")
+      }
+    }
+  }
+
+  @Test
+  fun proxy_anEmptyUrlIsNoUrl() {
+    assumeFeatures("proxy")
+    val rec = FhRecorder()
+    val h = fhMake(rec::fetch, fhF(ProxyFeature(), fhMap("url", "", "noProxy", mutableListOf<Any?>())))
+    h.op(fhOp("load"))
+    assertNull(rec.fetchdef(0)["proxy"], "an empty url must not route")
+  }
+
   @Test
   fun proxy_noUrlIsNoop() {
     assumeFeatures("proxy")
@@ -1757,10 +1864,9 @@ class FeatureTest {
   }
 
   private fun validated(f: ValidateFeature, sources: MutableMap<String, Any?>,
-    title: Any? = "t"): RuntimeException? {
+    reqdata: MutableMap<String, Any?> = fhMap("title", "t")): RuntimeException? {
     val h = fhMake(null)
-    val ctx = h.utility.makeContext(fhMap("opname", "create", "reqdata", fhMap("title", title)),
-      h.rootctx)
+    val ctx = h.utility.makeContext(fhMap("opname", "create", "reqdata", reqdata), h.rootctx)
     ctx.op = KOTLINPACKAGE.core.Operation(fhMap("entity", "episode", "name", "create",
       "input", "data"))
     ctx.sources = sources
@@ -1787,12 +1893,27 @@ class FeatureTest {
     assertEquals("validate_failed", fhErrCode(bad))
     assertTrue(bad!!.message!!.contains("audio to be file content"), bad.message)
 
+    for (mode in listOf("throw", "report")) {
+      for ((title, count) in listOf<Pair<Any?, Int>>("t" to 1, 5 to 2)) {
+        reports.clear()
+        val told = validating(fhMap("active", true, "mode", mode))
+        told.onInvalid = { reports.add(it) }
+        val err = validated(told, fhMap("audio", 7), fhMap("title", title, "password", "hunter22"))
+        assertEquals("report" == mode, null == err)
+        assertEquals(1, reports.size, mode)
+        val errs = reports[0]["errs"] as List<*>
+        assertEquals(count, errs.size, mode)
+        assertTrue(errs[0].toString().contains("audio to be file content"), errs.toString())
+        assertEquals("[redacted]", (reports[0]["data"] as Map<*, *>)["password"])
+      }
+    }
+
     val none = validated(validating(fhMap("active", true)), fhMap())
     assertNotNull(none, "a missing field passed")
     assertTrue(none!!.message!!.contains("audio"), none.message)
 
     reports.clear()
-    validated(f, fhMap("audio", sdk.binary.bytes("SECRET-CONTENT")), 7)
+    validated(f, fhMap("audio", sdk.binary.bytes("SECRET-CONTENT")), fhMap("title", 7))
     assertFalse(reports.isEmpty(), "onInvalid was not called")
     assertFalse(reports.toString().contains("SECRET-CONTENT"), reports.toString())
   }

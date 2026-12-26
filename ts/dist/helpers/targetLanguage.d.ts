@@ -1,4 +1,4 @@
-import { legacyConsumer } from '../legacy/consumer';
+import { legacyConsumer, legacyTerm } from '../legacy/consumer';
 import { legacyProjectPackages } from '../legacy/package';
 import { legacyTitle } from '../legacy/title';
 import type { Language } from './language';
@@ -8,4 +8,4 @@ declare function languageFor(model: any, name: string): Language;
 declare function wordingFor(model: any, name: string): Wording;
 declare function targetLanguage(ctx$: any, target: any): Language;
 declare function targetWording(ctx$: any, target: any): Wording;
-export { bindTargets, languageFor, wordingFor, targetLanguage, targetWording, legacyConsumer, legacyProjectPackages, legacyTitle, };
+export { bindTargets, languageFor, wordingFor, targetLanguage, targetWording, legacyConsumer, legacyProjectPackages, legacyTerm, legacyTitle, };

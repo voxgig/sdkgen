@@ -620,6 +620,11 @@ class ProjectNameFetcher
         if (!$has_ua) {
             $header_lines[] = 'User-Agent: ' . self::DEFAULT_USER_AGENT;
         }
+        // A server may refuse a write that does not state its body's length.
+        if (null === $body_str && in_array(strtoupper($method_str), ['POST', 'PUT', 'PATCH'], true)
+            && !isset(array_change_key_case($headers)['content-length'])) {
+            $header_lines[] = 'Content-Length: 0';
+        }
 
         // A bound in milliseconds, for a caller beneath the timeout feature.
         $bound = $fetchdef['timeout'] ?? null;

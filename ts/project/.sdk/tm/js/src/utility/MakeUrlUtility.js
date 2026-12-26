@@ -23,13 +23,16 @@ function makeUrl(ctx) {
     return ctx.error('url_no_result', 'Expected context result property to be defined.')
   }
 
-  let url = join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true)
+  // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+  const path = 'string' === typeof spec.path ? spec.path : ''
+  const [route] = partUrl(path)
+  let tail = path.slice(route.length)
+  let url = spec.followed ? spec.base + '/' + route.replace(spec.base ? /^\// : /^\/+/, '') :
+    join([spec.base, spec.prefix, route, spec.suffix], '/', true)
 
-  // A route ending in a slash keeps it, as defined or as passed to direct(), for
-  // Django, and a host with no path takes /, or luasocket reads a query as the host.
-  const orig = ctx.point && ctx.point.orig
-  const slashed = ('string' === typeof orig && orig.endsWith('/')) ||
-    ('string' === typeof spec.path && spec.path.endsWith('/'))
+  // A route's final / is kept, for Django; a host with no path takes /, or luasocket reads a query as the host.
+  const orig = spec.followed ? undefined : ctx.point && ctx.point.orig
+  const slashed = ('string' === typeof orig && partUrl(orig)[0].endsWith('/')) || route.endsWith('/')
   if (slashed && !spec.suffix && !url.endsWith('/')) {
     url += '/'
   }
@@ -53,6 +56,7 @@ function makeUrl(ctx) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
       url = url.replace(RegExp('{' + escre(key) + '}'), escurl(val))
+      tail = tail.replaceAll('{' + key + '}', escurl(val))
       resmatch[key] = val
     }
   }
@@ -60,13 +64,14 @@ function makeUrl(ctx) {
   // A placeholder left in the route would send the request to the wrong route.
   // The base's own placeholders are server variables, resolved with the options.
   const base = ('string' === typeof spec.base ? spec.base : '').replace(/\/+$/, '')
-  const route = url.startsWith(base) ? url.slice(base.length) : url
-  const unfilled = route.match(/\{[^{}\/]+\}/g)
+  const unfilled = ((url.startsWith(base) ? url.slice(base.length) : url) + tail).match(/\{[^{}\/]+\}/g)
   if (null != unfilled) {
     return ctx.error('url_param_missing', 'URL path has no value for ' + unfilled.join(', ') + '.')
   }
 
-  let qsep = '?'
+  const [, own, fragment] = partUrl(tail)
+  url += own
+  let qsep = '' === own ? '?' : /[?&]$/.test(own) ? '' : '&'
   for (let [key, val] of items(spec.query)) {
     if (null != val) {
       for (const pair of queryPairs(ctx, key, val)) {
@@ -81,7 +86,17 @@ function makeUrl(ctx) {
 
   result.resmatch = resmatch
 
-  return url
+  return url + fragment
+}
+
+
+// A URL's or a path's route, its query with the ?, and its fragment with the #.
+/**
+ * @param {string} url
+ * @returns {string[]}
+ */
+function partUrl(url) {
+  return /** @type {string[]} */ (/^([^?#]*)(\??[^#]*)(.*)$/s.exec(url)).slice(1)
 }
 
 
@@ -123,5 +138,6 @@ function queryPairs(ctx, key, val) {
 }
 
 module.exports = {
-  makeUrl
+  makeUrl,
+  partUrl,
 }

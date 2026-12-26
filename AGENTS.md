@@ -269,7 +269,7 @@ Four consequences you must hold when changing anything in `ts/src/action/`:
    `model/<kind>/<name>.aontu` or "what a valid name looks like", there is
    already a function for it.
 4. **A package may still ship `.aon`; a project may not.** aontu reads only
-   `.aontu` (the peer range is `>=0.75.0`), and packages rename on their own
+   `.aontu` (every release the peer range admits), and packages rename on their own
    schedule. So a SOURCE item resolves as `<name>.aontu`, else
    `<name>.aon` (`definitionPathAny`), and installs as `<name>.aontu` with
    its `.aon` includes renamed, including package includes
@@ -319,7 +319,7 @@ Where a language's knowledge goes:
 | Type names, the string literal, reserved words, taken globals, the phrasing of an example call, the package's name and install line, the build and test commands, the placeholders its templates take, its rank in a list | `src/cmp/<t>/Language_<t>.ts`, which exports `LANG: Language` and the language-named helpers the target's own components call (`goModule`, `rbSafeTypeName`, `luaKey`, …) |
 | The words of a README section whose structure every target shares: errors, explanation, the station library, the root README's first example | `src/cmp/<t>/Wording_<t>.ts`, which exports `WORDING: Wording` |
 | Text only this target writes | a component of the target |
-| What the target IS: its title, registry, `provides`, `consumes`, module slots | `model/target/<t>.aontu` |
+| What the target IS: its title, registry, `provides`, `consumes`, module slots, the features it carries where it lacks some (`feature.carries`), and the `term` that words a `surface` other than `sdk`, `cli` and `mcp` | `model/target/<t>.aontu` |
 
 How the generator reads it:
 
@@ -527,13 +527,27 @@ Rules:
   test-model` in a scaffolded project) and copy back only the changed
   sections — create-sdkgen's `test/corpus.test.ts` fails on drift between the
   two.
-- **The corpus has two families.** `primary/` pins the utility functions;
-  `feature/` pins FEATURE behaviour, driven through a real generated SDK by
-  each target's `test/feature/Corpus.test.*`. Feature cases use the ARRAY form
+- **The corpus has three families.** `primary/` pins the utility functions;
+  `feature/` pins FEATURE behaviour, and `option/` what a client does with its
+  own options (one named by its id, a required one, one moved or retired, a
+  credential), both driven through a real generated SDK by each target's
+  `test/feature/Corpus.test.*`. An option case names the option a project
+  moved, retired or requires by a token (`#WAS` and `#NOW`, `#RETIRED`,
+  `#REQUIRED`) the runner reads from the generated option table. A case that
+  needs what this SDK lacks (an operation, a feature, an option) skips, by
+  name, and a section left with none to run is inert, by name; neither fails.
+  Feature cases use the ARRAY form
   of `options.feature` (position is add-order, and add-order is nesting order),
   and the tokens `#OP1`/`#OP2` for two operations the runner discovers from
-  the client — no case may name an entity. `#READ`/`#WRITE` are a read and a
-  write of one entity, found the same way; a case using them skips, by name,
+  the client — no case may name an entity. Each is one that every feature of
+  the case acts on, by the lists in its generated config: `ops` names
+  operations, as `paging` and `streaming` do, and `methods` request methods, as
+  `cache` does, which keeps the answer to a GET alone. The runner reads the
+  method off the request the call sends, since a `list` may be a POST. A
+  section is inert, by name, on an SDK with no operation its feature acts on,
+  and a case skips, by name, where there are fewer than it drives.
+  `#READ`/`#WRITE` are a read sent as a GET and a write sent as anything else,
+  of one entity; a case using them skips, by name,
   on an SDK with no such pair. A step may carry `headers` (added to the
   client's default request headers for that call alone) and `wait`
   (milliseconds slept before it); a scripted response may carry `delay`
@@ -551,9 +565,26 @@ Rules:
   `test` itself. A step with `direct` sends that raw request through
   `client.direct()` and fails unless it answers 2xx. An expected request may
   name `headers`, matched in any case and `null` where one must be absent,
-  and its `body` as the text sent. `#HMAC` is the name of a declared scheme
+  and its `body` as the text sent, or, written as a map, as the map that
+  text encodes by its content type. `#HMAC` is the name of a declared scheme
   that signs, or, with the case's `format`, of one that signs with exactly
   that compiled format; a case using it skips, by name, on an SDK with none.
+  `#APIKEY`, `#BEARER`, `#BASIC`, `#CLIENT` and `#REFRESH` are the names of
+  the first declared scheme of that kind that a set sends alone, read from
+  the config's `sets`, and skip the same way. A case's `credential` gives
+  values by scheme token and slot (`key`, `token`, `user`, `pass`, `id`,
+  `secret`, `scope`, `refresh`), each set at the option that slot of the
+  scheme binds, and an expected request's `credential` names, by scheme
+  token, the value it carries where that scheme places one (`true` any,
+  `null` none), or is `null` for nothing at any declared place. A case with
+  `required: true` runs only where a client made without its credential is
+  refused (a set lists one and no feature the model switches on supplies
+  it), and one with `required: false` only where a scheme is declared and
+  none is required; elsewhere each skips, by name. `exchange: { res, sent }`
+  scripts the token endpoint a feature reaches through `system.fetch`, and
+  an `extend` entry in a case's options becomes a feature of that name whose
+  stages do nothing, so the `station` exemption is an option case. All
+  eight runners read these credential fields and tokens.
   A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
@@ -643,8 +674,38 @@ ones. 4.63.0 made the refusal opt-in: a project sets
 `main.kit.fact.auth.required` says it did. Unless it is true,
 `main.kit.fact.auth.credential` and each scheme's `fact.credential` are
 empty and the constructor requires no credential. An SDK that opts in
-refuses exactly as #579 built it, with `auth_required`, and `auth: null`,
-test mode and an active `secrets` feature are still exempt.
+refuses exactly as #579 built it, with `auth_required`, and `auth.active:
+false`, test mode and an active `secrets` or `station` feature are still
+exempt. A text that promises the refusal reads `main.kit.fact.auth.refuses`,
+which is false where the model switches `secrets` or `station` on by default.
+
+**A client sends a SET of schemes.** `main.kit.fact.sets` lists the sets of
+the API's requirement in declared order, each with its `name` (the schemes'
+names joined by `+`), `scheme`, `option`, `credential` (empty unless the
+requirement is on) and `feature` (the features that stand in for a credential:
+`hmac` signs, `secrets` buys a token); the generated config carries them as
+`sets`. Each scheme's `kind`, `slot`, `primary`, `needs` and `credential`
+in `main.kit.fact.schemes`, `main.kit.fact.auth.needs` and `credential`, and
+the generated config's `schemes` (the primary and each scheme a set sends
+alone) keep their 5.1.0 values, because the packs read them: a minor moves
+none of them. `fact.schemes` also lists each scheme sent only beside another.
+`test/credentialids.test.ts` holds every record a 5.1.0 scheme read to what
+5.1.0 bound (`credential-ids.json`, recorded with 5.1.0's own code); a shape
+it lacks is recorded the same way before a change relies on it. A mutual TLS
+scheme, and an HTTP scheme other than Basic and Bearer, keep the kind 5.1.0
+gave them. A set the generator cannot send (two exchange schemes, two signing
+schemes, or a scheme whose name holds `+` where another set has the same name
+once each name is split at `+`) is dropped with `security-set-dropped`, and a
+first set that needs a feature the model leaves off is named by
+`security-set-feature`. A server whose scheme 5.1.0 took names no set (a join
+of declared schemes, the primary where it opens a set of several, a scheme
+only a dropped set holds):
+it chooses none, keeps the scheme where a client can send it alone, and is
+named by `server-scheme-unchosen`. In every
+bundled SDK target `hmac_inactive` refuses only under the
+requirement, and a refusal across sets names each one ("set `apiemail` and
+`apikey`, or `token`"). Without the requirement a client whose set needs a
+feature it has off is built, and its mark carries `feature`.
 
 Three things follow. Each is checked BEFORE a change is proposed.
 
@@ -684,8 +745,8 @@ with whether it put a credential on the request: `ctx.out.credential`
 (cpp's `out.extra`, c's `ctx_out_extra`), `{ sent: true }` or
 `{ sent: false, off, needs, unset }`. A `401` or `403` to a call marked as
 sent without one ends its `request_status` message with
-`: the apikey option is not set` (`: the apikey and secret options are not
-set`), naming only the options in `unset`, those of `needs` the client has
+`: the apikey option is not set` (`: the username and password options are
+not set`), naming only the options in `unset`, those of `needs` the client has
 not set as a non-empty string, or, where the client has auth switched off,
 `: auth is switched off for this client`. With auth on and `unset` empty
 there is no ending. The ending states a fact about the client's options,
@@ -693,30 +754,67 @@ not about what reached the server. The names are
 `main.kit.fact.auth.needs` (each scheme's `fact.needs`), carried as `needs`
 in the generated config. No mark reads as before. The auth step leaves none
 for a signing scheme, since `hmac` writes the signature on each attempt,
-after the auth step, so that step places nothing and decides nothing; the
-README leaves its paragraph on the message out where the primary scheme
-signs, and where the project requires its credential it promises only the
-auth-off ending, since construction refuses a client with an option unset
-unless it is in test mode or its `secrets` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
-`secrets` feature is active, by the predicate the constructor's
+after the auth step, so that step places nothing and decides nothing; it
+marks a client with auth switched off before it reads the scheme. In
+every bundled SDK target it marks a signing scheme whose `hmac` feature is off, and a
+scheme that buys its token with neither the token nor `secrets`, as sent
+without, with `feature` naming the feature, and the message ends
+`: the hmac feature is not active`, after any unset options. The signing
+corpus SDKs of the lanes set the requirement (`SIGNER_REQUIRED` in
+`generatedcompile.test.ts`), since the corpus case that expects
+`hmac_inactive` holds only there.
+So the
+README promises only the auth-off ending where the primary scheme signs, and
+where the project requires its credential, since construction then refuses a
+client with an option unset unless it is in test mode or its `secrets` or `station` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
+`secrets` or `station` feature is active, by the predicate the constructor's
 `auth_required` exemption uses, one function per target, so "active" has one
-meaning. That feature places the credential after the auth step, at the
-transport in seventeen targets, and no feature or transport wrapper writes
-the mark: an attempt the `timeout` feature abandons keeps running with the
-caller's context, on another thread in nine targets, so a mark written there
-races what the caller reads (#655). `ts/test/credentialmark.test.ts` fails
-if one does. The mark records nothing that changes the request after the
-auth step: a credential a project's own hook adds, a caller-supplied transport,
-the paging follow under a query scheme, and a cross-origin redirect. A
-credential the caller sets in the client's `headers` option under another
-header name, or as a cookie, still gets the ending; under the scheme's own
-header name in any spelling the message is bare, since the auth step leaves no
-mark where the request already carries that header (each target's mark
-helper; a query scheme has no header to look for).
+meaning: each feature's `active` option where the option table puts it, the
+same entry that decides whether a feature a caller's `extend` supplies runs
+its `init`. Both place the credential after the auth step, `secrets` at the
+transport in seventeen targets and `station` in its transport wrap; under a
+scheme that signs station places nothing, and the README says only that
+such a client gets no ending. No feature or transport wrapper writes the
+mark: where the `timeout` feature runs an attempt on another thread, the
+attempt works on its own copy of the call, so a mark written there reaches
+the caller only where the attempt was taken in time.
+`ts/test/credentialmark.test.ts` fails if one does. The mark records nothing
+that changes the request after the auth step: a credential a project's own
+hook adds, a caller-supplied transport, the paging follow under a query
+scheme, and a cross-origin redirect. A
+credential the caller sets under another name than the scheme's still gets
+the ending; under the scheme's own name, where the scheme places it, the
+message is bare, since the auth step leaves no mark where the request already
+carries it (each target's mark helper).
+
+**A request carries the client's own credential where it holds one, else what
+the caller wrote**, in a header, a cookie or the query alike. Once a scheme of
+the set gets a credential of the client's, or a signature, every header,
+cookie and query parameter of the client's `headers` and `params` options
+named as a scheme's of that set or of the API's first set goes, but what is
+named as a scheme's that got none. A header's name has no case; a cookie's and
+a parameter's has one. With nothing to place, or auth off, the step touches
+none of them. What the call passes itself is never replaced or removed, and its
+refusal buys no token: a header or cookie argument its operation declares, its
+control's headers and cookies, and the headers, the `query` and the path's own
+query of a direct call. A query argument its operation declares is not among
+them, and does as the `params` option: up to 5.5.0 the types and the README
+asked for it on every call where the definition requires it, so programs pass a
+placeholder there, and the client's own credential takes its place where the
+client holds one. The `secrets` feature keeps the same rules where it places at
+the transport, through the helpers that sit beside each target's
+`prepare_headers` (ts's `ownNames`, `dropCaller` and `registerCaller`), so the
+two cannot part. Each names a credential by its place as well (`cookie:sid`),
+so one rule covers all three.
+
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
 a purchase: N, with none: N`, and the lanes read both; the shared corpus
 cases follow in voxgig/create-sdkgen#85.
+Where the project's own config starts `secrets` or `station`, the client
+those tests build has a credential, so they skip, printing `keyless: skipped,
+the <feature> feature resolves the credential`; a test of that suite that
+needs a refused client switches both features off for it.
 
 A change that makes an existing example, README or test need an edit to
 keep working is a breaking change, whatever it is called. It gets a section
@@ -739,8 +837,8 @@ shipped in 4.61.0), and the pull request says so in its first lines.
 | Make shared code differ by language | an optional field on `Language` or `Wording` (`ts/src/helpers/`), answered in each target's module | `ts/test/targetneutral.test.ts` fails on a target's name in `ts/src`, `ts/model` or `ts/bin` |
 | Change the base model schema | `ts/model/sdkgen.aontu` (authoritative) | `make check-model build test` |
 | Add a **fact** generated text or code depends on | a rule in `ts/model/fact.aontu` | components read it with `fact(node, name)`; see [Facts are computed once](#facts-are-computed-once-in-the-model-templates-only-read-them) |
-| Add or retype an **SDK client option** | its record under `main: kit: option` in `ts/model/sdkgen.aontu`: `type` and/or `default`, `desc`, `group`, and `path` where a caller sets it somewhere other than its id | one place, not twenty: the fact pass assembles the spec from the records (the `optspec` fact, read by `optionSpec`) and the generated `Schema` module carries it into every SDK target. No `make_options` template holds a spec of its own any more — if you find one, it is a regression. The record's `desc` is its one line of meaning, and `when.required.desc` the line a project that requires its credential prints instead: every REFERENCE's Client options table derives its rows from the records, so a new option gets a row with no other change. `main: kit: optspec` and `main: kit: optdoc` are only READ now, as records, with a generation warning naming the record to write; see [reference/model](./docs/reference/model.md#mainkitoptionid) for the fields and what the fact pass refuses |
-| Add or retype a **feature option** | that feature's `config.options` (with a default) or `config.optspec` (a type, for a callback or an option whose default understates it), plus its canonical `name` and `desc` in the feature's `option` block | the option spec, the README table and the REFERENCE table all derive from these two — see `ts/src/helpers/optspec.ts` and `ts/src/cmp/FeatureDocs.ts`; the fact pass derives the option's record, `feature.<name>.<canonical>`, from all three (`ts/src/helpers/option.ts`) |
+| Add or retype an **SDK client option** | its record under `main: kit: option` in `ts/model/sdkgen.aontu`: `type` and/or `default`, `desc`, `group`, and `path` where a caller sets it somewhere other than its id | one place, not twenty: the fact pass assembles the spec from the records (the `optspec` fact, read by `optionSpec`) and the generated `Schema` module carries it into every SDK target. No `make_options` template holds a spec of its own any more — if you find one, it is a regression. The record's `desc` is its one line of meaning, and `when.required.desc` the line a project that requires its credential prints instead: every REFERENCE's Client options table derives its rows from the records, so a new option gets a row with no other change. `main: kit: optspec` and `main: kit: optdoc` are refused from 5.0.0, the error naming the record to write for each entry; see [reference/model](./docs/reference/model.md#mainkitoptionid) for the fields and what the fact pass refuses |
+| Add or retype a **feature option** | that feature's `config.options` (with a default) or `config.optspec` (a type, for a callback or an option whose default understates it), plus its canonical `name` and `desc` in the feature's `option` block | the fact pass derives the option's record, `feature.<name>.<canonical>`, from all three (`ts/src/helpers/option.ts`); the option spec, the README table and the REFERENCE table read the records — see `ts/src/helpers/optspec.ts` and `ts/src/cmp/FeatureDocs.ts` — so a table names an option as a caller sets it, never as the feature's source reads it |
 | Add/remove a bundled target or feature | the trees above **and** `ts/project/sdkgen-package.json` | a guard test fails if the manifest and the directories disagree |
 | Change what an `add` writes | `ts/src/action/…` **and** `ts/src/action/doctor.ts` | a file add writes that doctor does not compare is a file the next add silently reverts; `remove` (`action/remove.ts`) plans from the same trees and refuses on doctor's findings, so it follows for free; the add must also pass its jostraca result to `recordCopies` (`action/copies.ts`), or doctor cannot tell its files outdated from edited |
 | Emit something new from a feature or a pipeline step (a log line, a sink record, a buffer entry, an error field) | pass it through `ctx.utility.clean(ctx, value)` first, in every language | the generated `test/clean.test.<ext>` canary sweep fails on the first raw credential, and `ts/test/cleancoverage.test.ts` scans each target's error, done, log and debug files for the call — see [explanation/secret-redaction](./docs/explanation/secret-redaction.md) and ADR-003 |
@@ -941,8 +1039,8 @@ too. `test/lanes.test.ts` guards all of this and the workflows' wiring.
 The text guard regenerates the documentation, with a docs-only Root that
 follows the plan facts, under every single-switch variation of the model:
 each target, feature, entity and operation removed, the empty and lone state
-of each kind, each auth and server shape, each document phase off, a target
-at the root and one out of tree. The variations come from the compiled
+of each kind, the features on by default, each auth and server shape, each
+document phase off, a target at the root and one out of tree. The variations come from the compiled
 fixture; none is listed by hand, and the fixture's entity names are opaque
 tokens so a mention scan cannot mistake `console` or `record` for prose. It
 reports:
@@ -956,7 +1054,8 @@ reports:
   and survives verbatim in a sibling's.
 - `marker`: a `$$path$$` that never fired, outside a code span.
 - `starts-off`: a sentence saying features start off ("inactive until",
-  "off by default", "opt-in") that covers a feature whose `fact.on` is true.
+  "off by default", "opt-in"), or telling the reader to switch one on ("to
+  enable"), that covers a feature whose `fact.on` is true.
   A sentence covers the features it names; with "other" or "rest", every
   feature but those its paragraph names as on; else those its heading names;
   else every feature the document's target carries.
@@ -1002,10 +1101,11 @@ emitted broken source reached the fleet unchallenged.
   emissions.
 - **Does NOT cover:** whether the generated source COMPILES. That still needs
   a real toolchain, i.e. the fleet regeneration lane.
-- Entity NAMES and ordering in the fixture are load-bearing: several
-  `ReadmeTopQuick_<lang>` components render only the first active entity by
-  key, so the singleton is named to sort first. Guards in the suite fail
-  loudly if that stops holding.
+- Entity NAMES and ordering in the fixture are load-bearing: each
+  `ReadmeQuick_<lang>` renders the first active entity by key, so the
+  singleton is named to sort first. Guards in the suite fail loudly if that
+  stops holding. A `ReadmeTopQuick_<lang>` renders the entity the
+  `quick.top.entity` fact names, the first with a list where one has one.
 - Known-benign placeholder mentions are PINNED in `PLACEHOLDER_PINNED`, not
   ignored — a new leak still fails.
 - The CONSUMER targets are out of the two broad loops (standalone they throw,
@@ -1170,6 +1270,24 @@ emitted broken source reached the fleet unchallenged.
   (`elixirTypeNames`, which the op fragments' comments read too).
   `test/elixir-types.test.ts` re-derives the Erlang table from
   `erl_internal` and compiles every name where a toolchain exists.
+- **A program may hold two generated SDKs, so what a program holds once
+  carries the SDK's name (#911).** A lua module, a php class, a ruby constant
+  and a cpp symbol are each one per program, and two SDKs that shared one sent
+  a key to the other API's server (lua, cpp) or stopped the program (php).
+  Generation puts the name in as it copies a template, so a template keeps the
+  short one: `ownModules` (lua), `phpNamespace` with `ownLibraries` (php),
+  `ownLibraries` (rb) and `ownNames` (cpp, an inline namespace), each in its
+  target's `utility_<t>.ts`. A COMPONENT writes the name itself, with
+  `luaPackage`, `phpNamespace` or `ownNamespace`, or, in cpp, by giving its
+  `Content` `{ replace: ownNames(model) }`, but never where the text holds JSON
+  data. A cpp file closes a shared namespace with its `// namespace` comment,
+  which the rule reads. The tests `<t>: two SDKs declare no name both`
+  (`generate.test.ts`) compare what two SDKs with every feature declare, and
+  the lanes `<t>: two generated SDKs in one program each send their own key`
+  run a pair. ocaml, elixir, swift and clojure still share names, and perl the
+  packages of its struct library: another library, station's port among them,
+  looks some of those up in the SDK, so a rename there is a change it must
+  follow.
 - **`ts/test/fixture/**` has its OWN compile lane.** `check-scaffold` covers
   `ts/project/.sdk/src/cmp/**` and nothing else, so the fixture PACKAGE's
   components — which are what an external author's components look like — had
@@ -1225,6 +1343,21 @@ emitted broken source reached the fleet unchallenged.
   `ts/test/helpers.test.ts` fails on a direct read in `ts/src` or a bundled
   component; a pack's component reads the same way, inline while its floor
   predates the two exports.
+- **A point's `q.exist` is read through `pointSelect`, never directly.** An
+  argument the client sends by itself chooses no route: its credential, by any
+  scheme the model declares, or a header of `main.kit.config.headers`. A caller
+  may leave both out, and such a call would take another route than it asks for
+  if `exist` still held them. `sentArgFacts` (`helpers/sentArg.ts`) marks the
+  arguments (`fact.sent`) and writes what is left of `exist` as the point's
+  `fact.exist`. The SDK takes the first of the points a call satisfies equally,
+  so a point keeps its names where it would else take the calls of another of
+  its `$action`: one that then asks for the same names, or a later one that asks
+  for those and more. The generated config, the definition plan, the live
+  suite, the types and the examples all follow the fact, so one that read
+  `q.exist` would test, or show, another route than the SDK takes.
+  `isCallerArg(point, arg)` says whether an argument is the caller's to give.
+  `ts/test/sentarg.test.ts` fails on a direct read in `ts/src` or a bundled
+  component.
 - **`list` resolves to one ENTITY per record, never to bare records.**
   `make_result` wraps each record (see "Entity operations return ENTITIES"
   above), and an op must not unwrap them again: clojure's, rb's and perl's
@@ -1241,9 +1374,13 @@ emitted broken source reached the fleet unchallenged.
   masked copies, never the live `Result`/`Spec`, so masking cannot touch the
   pipeline's own request. The registry is filled by `make_options` (raw
   input, BEFORE validate, so the constructor's own rejection is clean),
-  `prepareAuth` (the Basic composite, and the value a call passes for a
-  declared credential header), the `secrets` feature (resolved values,
-  bought tokens) and `proxy` (URL userinfo). It holds every credential in
+  `prepareAuth` (the Basic composite, and each value of the caller's that goes
+  out under a declared scheme's name in a header, a cookie or the query), the
+  `secrets` feature (resolved values, bought tokens, and what of the caller's
+  query it leaves where it places at the transport) and `proxy` (URL
+  userinfo). A query argument that gives way is not registered: it may be a
+  placeholder such as `example`, which a mask would then hide everywhere. The
+  registry holds every credential in
   plain form, so it lives on the client's root context beside the options
   (`cleancfg`, inherited by every child context), never inside them:
   `options()` returns what the caller set, and the sweep pins that by
@@ -1305,6 +1442,21 @@ emitted broken source reached the fleet unchallenged.
   `stream()` once attached a caller's `body` to the request under `body$`
   with a marker, and documented an upload that nothing sent;
   `ts/test/streamclaim.test.ts` fails on any line that names either again.
+- **An operation that declares no body sends none, and a write without a body
+  states its length.** `withPointParts` gives a point with `nb` the body kind
+  `none`, and each target's body step then drops a body that holds nothing
+  beyond the operation's arguments. A name beyond them still goes out as JSON: a
+  definition can have left its body out, and an SDK does not drop in silence
+  what a call passed. Only `nb` says that a body is undeclared; a point without
+  it says nothing. Where no body goes out, and the point declares none or the
+  method is `DELETE`, the fetch definition leaves out the client's
+  `content-type` (`dropUnusedType`), but not one that the call passes itself. A
+  transport sends a `POST`, `PUT` or `PATCH` without a body under
+  `Content-Length: 0`, since some servers answer `411` to one that states no
+  length, and adds no type, where Ruby's `Net::HTTP` would declare a form. The
+  media probe's server (`ts/test/mediaprobes.ts`) refuses a write without a
+  length, and a write or a `DELETE` whose empty body is declared as JSON, as
+  Fastify does.
 - **The HTTP status is on the error, not just in `err.result`.** `err.status`
   (-1 when there was no response) plus a `notFound` predicate, so a consumer
   never couples itself to the internal shape of `result`.
@@ -1313,16 +1465,20 @@ emitted broken source reached the fleet unchallenged.
   mock (`SDK.test()` seeds nothing), and the entity table shows the entity's
   own route — never a custom action folded into `create`. Custom actions are
   reachable only through `$action`, so `ReadmeRef` documents them; an
-  undocumented action is an endpoint no reader can call.
-- **A documented example in c, cpp, rust, zig, ocaml, csharp, scala, swift
-  or clojure must COMPILE.** Their ops return entity handles, so an example
-  that treats the result as a record is a type error; a page that never
-  shows an import its blocks need (swift's `Foundation` for `ProcessInfo`,
-  clojure's `require` of an entity namespace) is one too; and their own
-  README suites only check structure. `generatedcompile.test.ts` compiles
+  undocumented action is an endpoint no reader can call. A file example reads
+  what its README test seeds under the values the example passes (`fileSeed`),
+  so one that ends in a `404` fails that test.
+- **A documented example in c, cpp, rust, zig, ocaml, csharp, scala, swift,
+  clojure, java, kotlin or go must COMPILE.** Their ops return entity
+  handles, so an example that treats the result as a record is a type error;
+  a page that never shows an import its blocks need (swift's `Foundation` for
+  `ProcessInfo`, clojure's `require` of an entity namespace) is one too; and
+  their own README suites only check structure, but for go's, which builds
+  the blocks as well. `generatedcompile.test.ts` compiles
   every block in those languages from the README, REFERENCE and root README
   against a generated SDK, under models that each lead with a different
-  entity, since a quick start shows the first. A section's numbered steps
+  entity, since a tutorial shows the first and the root README's quick start
+  the one the `quick.top.entity` fact names. A section's numbered steps
   compile as one program, and a block that calls a method the SDK lacks must
   fail each lane naming the method, so a lane that compiled nothing cannot
   pass. The lanes run where the toolchain is: csharp's on the push runners,
@@ -1446,6 +1602,49 @@ emitted broken source reached the fleet unchallenged.
   address is not a key for it either, because a finished call's address is
   reused. The "per-call feature state ends with the call" lane in
   `generatedcompile.test.ts` runs each target's own pin.
+- **An attempt that `timeout` runs on another thread gets its own copy of the
+  call.** go, java, kotlin, scala, csharp, swift, cpp and clojure copy the
+  context, its `out`, the control with its `explain`, and the fetch definition
+  with its headers on the caller's thread, and hand them back only where the
+  attempt's answer is taken in time, so an attempt past its deadline writes
+  nothing the caller can read (#655). The copy is another object, so state a
+  transport wrapper finds by the context itself is not there: it goes on
+  `ctx.out`. It is one level deep: an object a feature keeps on `ctx.out` and
+  changes in the transport, as `cost` does its pending record, is still shared
+  with the attempt, so it changes under the feature's lock. `cost` charges an
+  attempt that is still open when its operation ends there, to that operation.
+  elixir runs the attempt in a process, which the deadline ends; rb and perl
+  interrupt it; ts and js run it on the call's own thread, and the remaining
+  targets wait for it. Swift lists a copy's fields by hand, and
+  `test/attemptcopy.test.ts` fails on one left out. Each concurrency suite
+  prints `timeout: N abandoned attempt(s), 0 write(s) seen by the caller` and
+  `cost: N timed out request(s) charged N attempt(s) to their operation, 0 to
+  _.direct`, which its lane requires.
+- **A package installs every module its SDK holds, and only a lane that installs
+  it can tell.** LuaRocks takes the modules a rockspec lists and MakeMaker the
+  files `Makefile.PL` names, so a module neither names is missing from an
+  installed SDK alone, where no suite of a checkout looks: both packages once
+  installed a tenth of their files (#909). The rockspec lists what
+  `copiedFiles` (`helpers/copied.ts`) says the template `Copy` writes, and what
+  `generatedModules` in `Package_lua.ts` says the components do; a new generated
+  lua file goes there, and `test/generate.test.ts` compares the list with the
+  files. `Makefile.PL` looks for its files when it runs. The lanes under "an
+  installed package holds every module of its SDK" install each package and load
+  the SDK from there. The other targets' packages name whole folders.
+- **No template follows the machine's language.** Letter case, the text of a
+  number, a number read from text and the order of strings follow the locale:
+  in clojure, java, scala, kotlin and csharp from the start, in c, cpp and lua
+  once a program takes the system's. In Turkish the small letter of `I` is
+  `ı`, so a value under `AUTHORIZATION` went unmasked; in German 2.5 is `2,5`,
+  so a header number went out so and a price of 0.25 was read as 0 (#907). c,
+  cpp and lua have one helper each (`core/ascii.h`, `core/ascii.hpp`,
+  `utility/ascii.lua`); the JVM targets pass `Locale.ROOT`, and csharp the
+  invariant culture or an ordinal comparison. `test/localefree.test.ts` fails
+  on a call that follows the locale, in a template or in generated text, and
+  the `passes with every feature` lanes of c, cpp and lua run their suite again
+  in German, those of java, scala and csharp in Turkish. The vendored struct
+  folds a type's name by the locale until the next shared tag, so no client of
+  c, lua or clojure is built in Turkish before it.
 - **An elixir call runs in a struct scope, and what the scope made is freed
   when it ends.** The elixir struct port keeps a node as a row in an ETS
   table that nothing collects, so each entity operation, `direct`,
@@ -1508,6 +1707,8 @@ ts/                    the self-contained npm package root (@voxgig/sdkgen)
       ancestors.ts     `relations.ancestors` as its readers mean it: the
                        links by path parameter or every link, from either
                        form of a link
+      copied.ts        the files a `Copy` of a template tree writes, for a
+                       package that lists them
       definition.ts    where a kind's `model/<kind>/<name>.aontu` lives, and
                        the `.aon` fallback and include rename
       manifest.ts      sdkgen-package.json: read + validate
@@ -1695,6 +1896,13 @@ Rules that keep it honest:
   its manifest section: a section left behind claiming files the tree no
   longer has failed as "vendored file is missing", which reads as a deleted
   template rather than a stale manifest.
+- **The generator vendors one file for itself.** A route with `root:
+  generator` writes struct's TypeScript port to `ts/src/vendor/`, which
+  `helpers/option.ts` validates a feature option's default with. The struct
+  package a project installs is a peer at `>=0.2`, and its verdicts differ
+  from the tag's (`test/option.test.ts` pins two). The build compiles the
+  file into the committed `ts/dist/`, and the target-name scan skips what
+  the manifest holds there.
 
 ## Releasing
 

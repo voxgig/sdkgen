@@ -4,12 +4,11 @@
 // SDK, and a session entity's surface answers without the feature.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 typedef struct {
   char* data;
@@ -86,13 +85,9 @@ static void canonical(Text* t, voxgig_value* v) {
     snprintf(num, sizeof(num), "%lld", (long long)voxgig_as_int(v));
     text_str(t, num);
   } else if (voxgig_is_double(v)) {
-    double d = voxgig_as_double(v);
-    if (d == (double)(int64_t)d && d < 9007199254740992.0 && -9007199254740992.0 < d) {
-      snprintf(num, sizeof(num), "%lld", (long long)d);
-    } else {
-      snprintf(num, sizeof(num), "%.17g", d);
-    }
-    text_str(t, num);
+    char* shown = voxgig_stringify(v, -1);
+    text_str(t, shown);
+    free(shown);
   } else if (voxgig_is_bool(v)) {
     text_str(t, voxgig_as_bool(v) ? "true" : "false");
   } else {
@@ -207,7 +202,7 @@ BinaryResumeToken* binary_resume_token_parse(const char* json) {
 
 void binary_headers_set(BinaryHeaders* h, const char* name, const char* value) {
   for (size_t i = 0; i < h->n; i++) {
-    if (0 == strcasecmp(h->items[i].name, name)) {
+    if (0 == ascii_casecmp(h->items[i].name, name)) {
       free(h->items[i].value);
       h->items[i].value = strdup(value);
       return;
@@ -221,7 +216,7 @@ void binary_headers_set(BinaryHeaders* h, const char* name, const char* value) {
 
 const char* binary_headers_get(const BinaryHeaders* h, const char* name) {
   for (size_t i = 0; NULL != h && i < h->n; i++) {
-    if (0 == strcasecmp(h->items[i].name, name)) return h->items[i].value;
+    if (0 == ascii_casecmp(h->items[i].name, name)) return h->items[i].value;
   }
   return NULL;
 }
@@ -238,12 +233,12 @@ void binary_headers_clear(BinaryHeaders* h) {
 
 int binary_session_integer(const char* text, int64_t* out) {
   if (NULL == text) return TRANSFER_INT_ABSENT;
-  while (isspace((unsigned char)*text)) text++;
+  while (ascii_space((unsigned char)*text)) text++;
   size_t n = strlen(text);
-  while (0 < n && isspace((unsigned char)text[n - 1])) n--;
+  while (0 < n && ascii_space((unsigned char)text[n - 1])) n--;
   if (0 == n) return TRANSFER_INT_ABSENT;
   for (size_t i = 0; i < n; i++) {
-    if (!isdigit((unsigned char)text[i])) return TRANSFER_INT_ABSENT;
+    if (!ascii_digit((unsigned char)text[i])) return TRANSFER_INT_ABSENT;
   }
   int64_t v = 0;
   for (size_t i = 0; i < n; i++) {
@@ -281,7 +276,7 @@ static int scan_hex4(Scan* sc) {
   int v = 0;
   for (int k = 0; k < 4; k++) {
     char c = sc->s[sc->i + (size_t)k];
-    int d = isdigit((unsigned char)c) ? c - '0' : ('a' <= c && c <= 'f') ? c - 'a' + 10 :
+    int d = ascii_digit((unsigned char)c) ? c - '0' : ('a' <= c && c <= 'f') ? c - 'a' + 10 :
       ('A' <= c && c <= 'F') ? c - 'A' + 10 : -1;
     if (d < 0) return -1;
     v = v * 16 + d;
@@ -362,12 +357,12 @@ static voxgig_value* scan_number(Scan* sc) {
   bool whole = true;
   if (sc->i < sc->n && '-' == sc->s[sc->i]) sc->i++;
   size_t digits = sc->i;
-  while (sc->i < sc->n && isdigit((unsigned char)sc->s[sc->i])) sc->i++;
+  while (sc->i < sc->n && ascii_digit((unsigned char)sc->s[sc->i])) sc->i++;
   if (digits == sc->i) return NULL;
   if (sc->i < sc->n && '.' == sc->s[sc->i]) {
     whole = false;
     size_t f = ++sc->i;
-    while (sc->i < sc->n && isdigit((unsigned char)sc->s[sc->i])) sc->i++;
+    while (sc->i < sc->n && ascii_digit((unsigned char)sc->s[sc->i])) sc->i++;
     if (f == sc->i) return NULL;
   }
   if (sc->i < sc->n && ('e' == sc->s[sc->i] || 'E' == sc->s[sc->i])) {
@@ -375,7 +370,7 @@ static voxgig_value* scan_number(Scan* sc) {
     sc->i++;
     if (sc->i < sc->n && ('+' == sc->s[sc->i] || '-' == sc->s[sc->i])) sc->i++;
     size_t x = sc->i;
-    while (sc->i < sc->n && isdigit((unsigned char)sc->s[sc->i])) sc->i++;
+    while (sc->i < sc->n && ascii_digit((unsigned char)sc->s[sc->i])) sc->i++;
     if (x == sc->i) return NULL;
   }
   size_t len = sc->i - start;
@@ -390,7 +385,7 @@ static voxgig_value* scan_number(Scan* sc) {
       out = v_int(negative ? -v : v);
     }
   } else {
-    out = v_num(strtod(copy, NULL));
+    out = v_num(voxgig_strtod(copy, NULL));
   }
   free(copy);
   return out;

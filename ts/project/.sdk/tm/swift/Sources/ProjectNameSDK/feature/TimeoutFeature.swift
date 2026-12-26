@@ -1,8 +1,9 @@
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
 // `timeout` error instead of hanging. The inner transport is left to finish
-// on its own background queue (its result is discarded), matching how the ts
-// feature lets the losing racer resolve unobserved.
+// on its own background queue and its own copy of the call (its result is
+// discarded), matching how the ts feature lets the losing racer resolve
+// unobserved.
 
 import Foundation
 
@@ -11,6 +12,7 @@ public final class TimeoutFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._timeout record).
+  private let lock = NSLock()
   public var count = 0
   public var ms = 0
 
@@ -37,13 +39,91 @@ public final class TimeoutFeature: BaseFeature {
     }
   }
 
-  // Captures the inner transport's outcome from the background queue. Marked
-  // @unchecked Sendable because the losing racer may still be writing when the
-  // deadline wins - that write is intentionally discarded.
+  // Captures the inner transport's outcome from the background queue. The
+  // caller may look, after the deadline, as the losing racer writes.
   private final class Box: @unchecked Sendable {
-    var result: Value = .noval
-    var err: Error? = nil
-    var arrived: Int64 = Int64.max
+    private let lock = NSLock()
+    private var landed: (result: Value, err: Error?, arrived: Int64)?
+
+    func land(_ result: Value, _ err: Error?, _ arrived: Int64) {
+      lock.lock()
+      landed = (result, err, arrived)
+      lock.unlock()
+    }
+
+    func look() -> (result: Value, err: Error?, arrived: Int64)? {
+      lock.lock()
+      defer { lock.unlock() }
+      return landed
+    }
+  }
+
+  // An attempt's own copy of what a transport writes on a call: past the
+  // deadline it goes on writing while the caller reads the call. keep hands
+  // those writes back, once the caller has taken the attempt's answer.
+  private final class Apart: @unchecked Sendable {
+    let ctx: Context
+    let fetchdef: VMap
+    private let live: Context
+    private var kept: [(live: VMap, own: VMap)] = []
+
+    init(_ live: Context, _ fetchdef: VMap) {
+      self.live = live
+      ctx = Context(copying: live)
+      self.fetchdef = VMap(fetchdef.entries)
+      ctx.ctrl = Control(copying: live.ctrl)
+      ctx.ctrl.explain = live.ctrl.explain.map(mine)
+      let headers = fetchdef.entries["headers"]?.asMap
+      let own = headers.map(mine)
+      if let own = own {
+        self.fetchdef.entries["headers"] = .map(own)
+      }
+      if let spec = live.spec {
+        ctx.spec = Spec(copying: spec)
+        if let own = own, spec.headers === headers {
+          ctx.spec?.headers = own
+        }
+      }
+    }
+
+    private func mine(_ live: VMap) -> VMap {
+      let own = VMap(live.entries)
+      kept.append((live, own))
+      return own
+    }
+
+    func keep() {
+      live.out = ctx.out
+      for hand in kept {
+        hand.live.entries = hand.own.entries
+      }
+    }
+  }
+
+  // The attempt holds its context, and so the client. The worker takes the
+  // call out of it before it signals, since the queue can release the
+  // worker's block after the caller has woken and let the client go.
+  private final class Attempt: @unchecked Sendable {
+    private var run: (() throws -> Value)?
+
+    init(_ run: @escaping () throws -> Value) {
+      self.run = run
+    }
+
+    func take() -> (() throws -> Value)? {
+      defer { run = nil }
+      return run
+    }
+  }
+
+  private static func perform(_ attempt: Attempt, _ box: Box?, _ now: () -> Int64) {
+    guard let run = attempt.take() else { return }
+    do {
+      let result = try run()
+      box?.land(result, nil, now())
+    } catch {
+      box?.land(.noval, error, now())
+    }
   }
 
   private func withTimeout(_ ctx: Context, _ url: String, _ fetchdef: VMap,
@@ -67,14 +147,12 @@ public final class TimeoutFeature: BaseFeature {
     let start = now()
     let box = Box()
     let sem = DispatchSemaphore(value: 0)
+    let apart = Apart(ctx, fetchdef)
+    let attempt = Attempt { try inner(apart.ctx, url, apart.fetchdef) }
 
-    DispatchQueue.global().async {
-      do {
-        box.result = try inner(ctx, url, fetchdef)
-      } catch {
-        box.err = error
-      }
-      box.arrived = now()
+    // An error in the box holds the context too, so the worker holds the box weakly.
+    DispatchQueue.global().async { [weak box] in
+      TimeoutFeature.perform(attempt, box, now)
       sem.signal()
     }
 
@@ -82,18 +160,16 @@ public final class TimeoutFeature: BaseFeature {
     if waitOrCancel(sem, remaining, fetchdef) {
       throw ctx.makeError("request_aborted", "request aborted")
     }
-    if Int64.max == box.arrived {
+    guard let landed = box.look(), landed.arrived - start <= Int64(msLimit) else {
       throw timeout(ctx, msLimit)
     }
-    if Int64(msLimit) < box.arrived - start {
-      throw timeout(ctx, msLimit)
-    }
+    apart.keep()
 
     // Unwraps any inner exception.
-    if let err = box.err {
+    if let err = landed.err {
       throw err
     }
-    return box.result
+    return landed.result
   }
 
   // Waits for the worker up to ms, or until the caller cancels; true when
@@ -119,7 +195,9 @@ public final class TimeoutFeature: BaseFeature {
   }
 
   private func track(_ msLimit: Int) {
+    lock.lock()
     count += 1
     ms = msLimit
+    lock.unlock()
   }
 }

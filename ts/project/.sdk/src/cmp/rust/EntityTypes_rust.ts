@@ -3,10 +3,10 @@
 
 import {
   cmp, each,
-  File, Content, Folder,
+  File, Content, Folder, snakify,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, memberNames, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -15,16 +15,22 @@ import {
 
 import { rustVarName } from './utility_rust'
 
-import { LANG } from './Language_rust'
+import { LANG, rustTypeName } from './Language_rust'
 
 
-// One rust struct field line. `optional` -> Option<T>. Field names are
-// snake_case + keyword-safe via rustVarName; duplicates are dropped by the
-// caller so a struct never declares the same field twice.
-function fieldLine(name: string, sentinel: any, optional: boolean): string {
-  const rt = canonToType(sentinel, LANG)
-  const typ = optional ? `Option<${rt}>` : rt
-  return `    pub ${rustVarName(name)}: ${typ},\n`
+// A field takes its name's words in snake case; one written so already stays.
+function rustField(name: string): string {
+  return rustVarName(/^_*[a-z][a-z0-9_]*$/.test(name) ? name : snakify(name.replace(/\W/g, '_')) || 'f')
+}
+
+
+// One rust struct field line. `optional` -> Option<T>, and the name on the
+// wire where the field's is another.
+function fieldLine(field: string, it: any): string {
+  const rt = canonToType(it.type, LANG)
+  const typ = it.optional ? `Option<${rt}>` : rt
+  const sent = it.name === field ? '' : '  // ' + JSON.stringify(it.name)
+  return `    pub ${field}: ${typ},${sent}\n`
 }
 
 
@@ -33,14 +39,9 @@ function emitStruct(comment: string, typeName: string, items: any[]): void {
 #[derive(Debug, Clone)]
 pub struct ${typeName} {
 `)
-  const seen = new Set<string>()
-  items.forEach((it: any) => {
-    if (null == it || null == it.name) return
-    const ident = rustVarName(it.name)
-    if (seen.has(ident)) return
-    seen.add(ident)
-    Content(fieldLine(it.name, it.type, !!it.optional))
-  })
+  const named = items.filter((it: any) => null != it?.name)
+  memberNames(named.map((it: any) => it.name), rustField)
+    .forEach((field, i) => Content(fieldLine(field, named[i])))
   Content(`}
 
 `)
@@ -80,12 +81,13 @@ use crate::utility::voxgigstruct::Value;
 
       entityList.forEach((ent: any) => {
         const Name = ent.Name
+        const TypeName = rustTypeName(ent, entityCollection(model))
         const fields = (ent.fields ? each(ent.fields) : [])
           .filter((f: any) => f.a !== false)
 
         emitStruct(
-          `/// ${Name} is the typed data model for the ${ent.name} entity.`,
-          Name,
+          `/// ${TypeName} is the typed data model for the ${ent.name} entity.`,
+          TypeName,
           fields.map((f: any) => ({ name: f.n, type: f.t, optional: false === f.r }))
         )
 

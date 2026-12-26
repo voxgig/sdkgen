@@ -22,6 +22,7 @@ class ProjectNameClienttrackFeature < ProjectNameBaseFeature
     @options = {}
     @session = ""
     @requests = 0
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -33,12 +34,14 @@ class ProjectNameClienttrackFeature < ProjectNameBaseFeature
 
   def PostConstruct(ctx)
     return unless @active
-    @session = @options["sessionId"] || _genid("session")
-    @client.instance_variable_set(:@_clienttrack, {
-      "session" => @session,
-      "requests" => 0,
-      "clientName" => _client_name,
-    })
+    @lock.synchronize do
+      @session = @options["sessionId"] || _genid("session")
+      @client.instance_variable_set(:@_clienttrack, {
+        "session" => @session,
+        "requests" => 0,
+        "clientName" => _client_name,
+      })
+    end
   end
 
   def PreRequest(ctx)
@@ -46,25 +49,29 @@ class ProjectNameClienttrackFeature < ProjectNameBaseFeature
     spec = ctx.spec
     return if spec.nil?
     spec.headers = {} if spec.headers.nil?
-    if @session == ""
-      @session = @options["sessionId"] || _genid("session")
+
+    # Requests at once share the session the first of them sets, and the
+    # last request id is the one generated last.
+    session, request_id = @lock.synchronize do
+      if @session == ""
+        @session = @options["sessionId"] || _genid("session")
+      end
+      @requests += 1
+      generated = _genid("request")
+      track = @client.instance_variable_get(:@_clienttrack)
+      if track.nil?
+        track = { "session" => @session, "requests" => 0, "clientName" => _client_name }
+        @client.instance_variable_set(:@_clienttrack, track)
+      end
+      track["requests"] = @requests
+      track["lastRequestId"] = generated
+      [@session, generated]
     end
 
     h = @options["headers"] || {}
-    @requests += 1
-    request_id = _genid("request")
-
     _set(spec.headers, h["agent"] || "User-Agent", _client_name)
-    _set(spec.headers, h["client"] || "X-Client-Id", @session)
+    _set(spec.headers, h["client"] || "X-Client-Id", session)
     spec.headers[h["request"] || "X-Request-Id"] = request_id
-
-    track = @client.instance_variable_get(:@_clienttrack)
-    if track.nil?
-      track = { "session" => @session, "requests" => 0, "clientName" => _client_name }
-      @client.instance_variable_set(:@_clienttrack, track)
-    end
-    track["requests"] = @requests
-    track["lastRequestId"] = request_id
   end
 
   # Do not clobber a caller-provided value (e.g. a custom User-Agent).

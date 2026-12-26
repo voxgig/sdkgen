@@ -5,12 +5,15 @@ import {
 } from '@voxgig/struct'
 
 import {
-  canonScalarKey, envName, fact, optionPairs, optionPath, requiredItems, serverVariableOption,
+  canonScalarKey, envName, fact, clientPairs, requiredItems, serverVariableOption, credentialIds,
+  exampleValue, mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_cpp'
 
 
 const CPP_RESERVED = new Set<string>([
@@ -41,6 +44,39 @@ function cppEntityTest(entity: any, kind: 'entity' | 'direct'): { file: string, 
   return {
     file: entity.name + '_' + kind + '_test.cpp',
     suite: cppVarName(entity.name) + '_' + kind + '_test',
+  }
+}
+
+
+const LIBRARIES = 'sekreto|plugin|hmaccrypto|minivaultfile'
+const NAMESPACES = '(sdk|structlib|' + LIBRARIES + ')'
+const GUARDS = '(SDK|SEKRETO|VOXGIG_PLUGIN|VOXGIG_STRUCT)_\\w*HPP'
+
+
+// The namespace of this SDK's own names, within each namespace every SDK declares.
+function ownNamespace(model: any): string {
+  return cppVarName(model.name) + '_sdk'
+}
+
+
+// The SDKs of one program would otherwise declare the same names, and the linker would keep one
+// of each. The inner namespace is inline, so `sdk::Value` still names the SDK's.
+function ownNames(model: any): Record<string, any> {
+  const own = ownNamespace(model)
+  const guard = cppVarName(model.name).toUpperCase() + '_'
+  return {
+    ['/namespace ' + NAMESPACES + ' \\{/']:
+      (groups: any) => groups['$&'] + '\ninline namespace ' + own + ' {',
+    ['/\\} *// namespace ' + NAMESPACES + '\\b/']:
+      (groups: any) => '}  // namespace ' + own + '\n' + groups['$&'],
+    ['/\\b(' + LIBRARIES + ')::/']:
+      (groups: any) => groups['$&'] + own + '::',
+    '/\\bvoxgig::structlib\\b/':
+      (groups: any) => groups['$&'] + '::' + own,
+    ['/#ifndef (?<guard>' + GUARDS + ')\\n#define ' + GUARDS + '\\n/']:
+      (groups: any) => '#ifndef ' + guard + groups.guard + '\n#define ' + guard + groups.guard + '\n',
+    ['/#endif *// (?<guard>' + GUARDS + ')/']:
+      (groups: any) => '#endif  // ' + guard + groups.guard,
   }
 }
 
@@ -136,16 +172,17 @@ function cppOptionValue(value: any): string {
 
 
 // The client a quick start makes: its credential read from the environment
-// where the start shows one, and each server variable the URL has no default
-// for, each at its record's path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, each at its record's path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const SDK = model.const.Name + 'SDK'
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const key = showKey && null != optionPath(model, 'apikey')
-  const secret = showSecret && null != optionPath(model, 'password')
-  const pairs: OptionPairs = optionPairs(model, [
-    ...(key ? [['apikey', 'Value(key ? key : "")'] as [string, any]] : []),
-    ...(secret ? [['password', 'Value(secret ? secret : "")'] as [string, any]] : []),
+  const [credId, secretId] = credentialIds(model)
+  const key = showKey && null != credId
+  const secret = showSecret && null != secretId
+  const pairs: OptionPairs = clientPairs(model, target, LANG, [
+    ...(key ? [[credId, 'Value(key ? key : "")'] as [string, any]] : []),
+    ...(secret ? [[secretId, 'Value(secret ? secret : "")'] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, 'Value("<' + v.name + '>")'])] as [string, any]]),
   ])
@@ -158,6 +195,22 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? '' :
+    `vmap({\n    {"entity", ${cppOptionValue([[ent.name, [[key, record]]]])}},\n}), Value::undef()`
+  return {
+    client: `${model.const.Name}SDK::testSDK(${seed})`,
+    arg: null == call ? 'Value::undef()' : 0 === call.length ? 'vmap()' : cppOptionValue(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   CPP_RESERVED,
   cppEntityTest,
@@ -167,5 +220,8 @@ export {
   cppEscape,
   cppOptionValue,
   cppVarName,
+  ownNames,
+  ownNamespace,
   quickClient,
+  testExample,
 }

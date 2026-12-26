@@ -14,10 +14,20 @@ import {
 } from '@voxgig/apidef'
 
 import { LANG, phpTypeName } from './Language_php'
+import { phpNamespace } from './utility_php'
 
 
 function validName(name: string): boolean {
   return /^[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*$/.test(name)
+}
+
+
+// The names left out below, which the wire still carries as they are written.
+function otherNames(items: any[]): string {
+  const names = items.filter((it: any) => null != it?.name && !validName(it.name))
+    .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
+  return 0 === names.length ? '' :
+    `// Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`
 }
 
 
@@ -67,21 +77,24 @@ declare(strict_types=1);
 // registered on the composer classmap autoload. The SDK boundary exchanges
 // assoc-arrays; these classes name the shapes for tooling and typed callers.
 
+namespace ${phpNamespace(model)};
+
 `)
 
       entityList.forEach((ent: any) => {
         const Name = ent.Name
         const fields = (ent.fields ? each(ent.fields) : [])
-          .filter((f: any) => f.a !== false && validName(f.n))
+          .filter((f: any) => f.a !== false)
+          .map((f: any) => ({ name: f.n, type: f.t, optional: false === f.r }))
 
         const TypeName = phpTypeName(ent, entityCollection(model))
 
-        Content(`/** ${Name} entity data model. */
+        Content(otherNames(fields) + `/** ${Name} entity data model. */
 class ${TypeName}
 {
 `)
-        fields.forEach((f: any) => {
-          Content(propLine(f.n, f.t, false === f.r))
+        fields.filter((f: any) => validName(f.name)).forEach((f: any) => {
+          Content(propLine(f.name, f.type, f.optional))
         })
         Content(`}
 
@@ -96,7 +109,7 @@ class ${TypeName}
           const typeName = opTypeName(Name, opname)
           const { items } = opTypeShape(ent, opname)
 
-          Content(`/** Request payload for ${Name}#${opname}. */
+          Content(otherNames(items) + `/** Request payload for ${Name}#${opname}. */
 class ${typeName}
 {
 `)

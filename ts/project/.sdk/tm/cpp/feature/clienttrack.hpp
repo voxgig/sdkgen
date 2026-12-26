@@ -10,6 +10,7 @@
 #define SDK_FEATURE_CLIENTTRACK_HPP
 
 #include <cstdio>
+#include <mutex>
 #include <string>
 
 #include "../core/types.hpp"
@@ -24,7 +25,8 @@ public:
   Value options = Value::undef();
   long long idseed = 1;
 
-  // Activity tracking (mirrors the ts client._clienttrack record).
+  // Activity tracking (mirrors the ts client._clienttrack record), changed
+  // under the lock.
   std::string session = "";
   int requests = 0;
   std::string lastRequestId = "";
@@ -41,6 +43,7 @@ public:
 
   void postConstruct(CtxPtr ctx) override {
     if (!active) return;
+    std::lock_guard<std::mutex> hold(lock);
     session = fopt::foptStr(options, "sessionId", genid("session"));
     clientName = name();
   }
@@ -52,24 +55,32 @@ public:
     if (!spec) return;
     if (!spec->headers.is_map()) spec->headers = vmap();
 
-    // Lazily establish the session when PostConstruct never fired.
-    if (session.empty()) {
-      session = fopt::foptStr(options, "sessionId", genid("session"));
+    // Requests at once share the session the first of them sets, and the
+    // last request id is the one generated last.
+    std::string current;
+    std::string requestId;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      // Lazily establish the session when PostConstruct never fired.
+      if (session.empty()) {
+        session = fopt::foptStr(options, "sessionId", genid("session"));
+      }
+      current = session;
+      requests++;
+      requestId = genid("request");
+      lastRequestId = requestId;
+      clientName = name();
     }
 
     Value h = fopt::foptMap(options, "headers");
-    requests++;
-    std::string requestId = genid("request");
-
     fopt::fheaderSetDefault(spec->headers, fopt::foptStr(h, "agent", "User-Agent"), name());
-    fopt::fheaderSetDefault(spec->headers, fopt::foptStr(h, "client", "X-Client-Id"), session);
+    fopt::fheaderSetDefault(spec->headers, fopt::foptStr(h, "client", "X-Client-Id"), current);
     map_put(spec->headers, fopt::foptStr(h, "request", "X-Request-Id"), Value(requestId));
-
-    lastRequestId = requestId;
-    clientName = name();
   }
 
 private:
+  std::mutex lock;
+
   std::string name() {
     std::string nm = fopt::foptStr(options, "clientName", "ProjectName-SDK");
     std::string version = fopt::foptStr(options, "clientVersion", "0.0.1");
@@ -81,6 +92,7 @@ private:
     return (unsigned long long) idseed;
   }
 
+  // Runs under the lock.
   std::string genid(const std::string& kind) {
     Value idgen = getp(options, "idgen");
     if (idgen.is_injector()) {

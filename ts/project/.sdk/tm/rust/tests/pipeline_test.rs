@@ -7,6 +7,7 @@ use std::rc::Rc;
 use common::*;
 
 use RUSTCRATE::core::helpers::{getp, ja, jo, setp};
+use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -375,6 +376,179 @@ fn pipeline_make_request_records_fetchdef_to_ctrl_explain() {
     );
 }
 
+// The point is what the generated config holds for an update whose definition
+// declares no body.
+fn undeclared_body_spec(data: Vec<(&str, Value)>, call: Option<Value>) -> Rc<RefCell<Spec>> {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    let arg = |kind: &str, name: &str, orig: &str| {
+        ja(vec![jo(vec![
+            ("name", Value::str(name)),
+            ("orig", Value::str(orig)),
+            ("kind", Value::str(kind)),
+        ])])
+    };
+    let args = jo(vec![
+        ("params", arg("param", "id", "id")),
+        ("header", arg("header", "trace", "X-Trace")),
+        ("query", arg("query", "full", "full")),
+        ("path", ja(vec![jo(vec![("name", Value::str("id"))])])),
+    ]);
+    let transform = jo(vec![("req", Value::str("`reqdata`")), ("res", Value::str("`body`"))]);
+    *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+        ("name", Value::str("update")),
+        ("input", Value::str("data")),
+    ])));
+    *ctx.point.borrow_mut() = jo(vec![
+        ("method", Value::str("PUT")),
+        ("parts", ja(vec![Value::str("thing"), Value::str("{id}"), Value::str("seen")])),
+        ("params", ja(vec![Value::str("id")])),
+        ("args", args),
+        ("transform", transform),
+        ("body", jo(vec![("kind", Value::str("none"))])),
+    ]);
+    *ctx.reqdata.borrow_mut() = jo(data);
+    let spec = req_spec();
+    spec.borrow_mut().headers = own_headers(&call);
+    *ctx.spec.borrow_mut() = Some(spec.clone());
+    let control = ctx.ctrl.borrow().clone();
+    control.borrow_mut().headers = call.unwrap_or(Value::Noval);
+    let params = utility.prepare_params(&ctx);
+    let body = utility.prepare_body(&ctx).ok().expect("no refusal");
+    spec.borrow_mut().params = params;
+    spec.borrow_mut().body = body;
+    utility.make_fetch_def(&ctx).ok().expect("a fetch definition");
+    spec
+}
+
+// The call's own headers, or else the client's.
+fn own_headers(call: &Option<Value>) -> Value {
+    match call {
+        Some(given) => vs::clone(given),
+        None => jo(vec![("content-type", Value::str("application/json"))]),
+    }
+}
+
+fn sent_headers(method: &str, body: Value, plan: Option<BodyPlan>, call: Option<Value>) -> Value {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    let spec = req_spec();
+    spec.borrow_mut().method = method.to_string();
+    spec.borrow_mut().body = body;
+    spec.borrow_mut().headers = own_headers(&call);
+    *ctx.spec.borrow_mut() = Some(spec);
+    *ctx.plan.borrow_mut() = plan.map(Rc::new);
+    let control = ctx.ctrl.borrow().clone();
+    control.borrow_mut().headers = call.unwrap_or(Value::Noval);
+    getp(&utility.make_fetch_def(&ctx).ok().expect("a fetch definition"), "headers")
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_without_a_body_states_no_content_type() {
+    assert_eq!(sent_headers("DELETE", Value::Noval, None, None), jo(vec![]));
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes() {
+    let own = || jo(vec![("Content-Type", Value::str("text/plain"))]);
+    assert_eq!(sent_headers("DELETE", Value::Noval, None, Some(own())), own());
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one() {
+    let body = jo(vec![("x", Value::Num(1.0))]);
+    assert_eq!(sent_headers("DELETE", body, None, None), own_headers(&None));
+    let plan = BodyPlan::new(vec![PlanPart::Bytes(b"x".to_vec())], None);
+    let streamed = sent_headers("DELETE", Value::Noval, Some(plan), None);
+    assert_eq!(getp(&streamed, "content-type"), Value::str("application/json"));
+    assert_eq!(sent_headers("GET", Value::Noval, None, None), own_headers(&None));
+}
+
+#[test]
+fn pipeline_prepare_body_undeclared_sends_the_arguments_without_one() {
+    let data = vec![
+        ("id", Value::str("t1")),
+        ("trace", Value::str("a1")),
+        ("full", Value::Bool(true)),
+    ];
+    let spec = undeclared_body_spec(data, None);
+    assert!(spec.borrow().body.is_noval());
+    assert_eq!(spec.borrow().headers, jo(vec![]));
+    assert_eq!(spec.borrow().params, jo(vec![("id", Value::str("t1"))]));
+}
+
+#[test]
+fn pipeline_prepare_body_without_one_the_content_type_a_call_passes_itself_stays() {
+    let own = || jo(vec![("Content-Type", Value::str("text/plain"))]);
+    let spec = undeclared_body_spec(vec![("id", Value::str("t1"))], Some(own()));
+    assert!(spec.borrow().body.is_noval());
+    assert_eq!(spec.borrow().headers, own());
+}
+
+#[test]
+fn pipeline_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments() {
+    let data = vec![
+        ("id", Value::str("t1")),
+        ("trace", Value::str("a1")),
+        ("note", Value::str("n")),
+    ];
+    let spec = undeclared_body_spec(data, None);
+    assert_eq!(spec.borrow().body, jo(vec![("note", Value::str("n"))]));
+    assert_eq!(spec.borrow().headers, jo(vec![("content-type", Value::str("application/json"))]));
+}
+
+// With no origin in the base, a path that starts with // names a host.
+#[test]
+fn pipeline_make_url_followed_link_is_sent_as_written_and_names_no_host() {
+    let (client, utility) = pl_client(Value::Noval);
+    for (base, path, url) in [
+        ("http://h", "/v1//a", "http://h/v1//a"),
+        ("http://h", "//other.test/a", "http://h//other.test/a"),
+        ("", "//other.test/a", "/other.test/a"),
+    ] {
+        let ctx = pl_ctx(&client, &utility, None);
+        let mut spec = Spec::new(&jo(vec![("base", Value::str(base)), ("path", Value::str(path))]));
+        spec.followed = true;
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(spec)));
+        *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&jo(vec![])))));
+        assert_eq!(utility.make_url(&ctx).ok().as_deref(), Some(url));
+    }
+}
+
+// The parameters follow the query a path holds, and its fragment ends the URL.
+#[test]
+fn pipeline_make_url_the_parameters_follow_the_query_a_path_holds() {
+    let (client, utility) = pl_client(Value::Noval);
+    let asked = |path: &str, query: Vec<(&str, Value)>| -> String {
+        let ctx = pl_ctx(&client, &utility, None);
+        let mut spec = Spec::new(&jo(vec![
+            ("base", Value::str("http://h")),
+            ("path", Value::str(path)),
+            ("params", jo(vec![("id", Value::str("u1"))])),
+            ("query", jo(query)),
+        ]));
+        spec.authquery.push("api_key".to_string());
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(spec)));
+        let result = Rc::new(RefCell::new(SdkResult::new(&jo(vec![]))));
+        *ctx.result.borrow_mut() = Some(result.clone());
+        let url = utility.make_url(&ctx).unwrap_or_else(|e| e.code);
+        assert!(getp(&result.borrow().resmatch, "api_key").is_noval());
+        url
+    };
+    let size = || vec![("size", Value::Num(5.0))];
+    assert_eq!(asked("/x?page=2", vec![]), "http://h/x?page=2");
+    assert_eq!(asked("/x?page=2", size()), "http://h/x?page=2&size=5");
+    assert_eq!(
+        asked("/x?page=2", vec![("api_key", Value::str("KEY01"))]),
+        "http://h/x?page=2&api_key=KEY01"
+    );
+    assert_eq!(asked("/x?page=2#top", size()), "http://h/x?page=2&size=5#top");
+    assert_eq!(asked("/x?", size()), "http://h/x?size=5");
+    assert_eq!(asked("/x/?next=https://a/b", vec![]), "http://h/x/?next=https://a/b");
+    assert_eq!(asked("/x/{id}?user={id}", vec![]), "http://h/x/u1?user=u1");
+    assert_eq!(asked("/x?user={name}", vec![]), "url_param_missing");
+}
+
 #[test]
 fn pipeline_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field() {
     let field = "CANARY-PW-j4k8m2n6p0";
@@ -560,8 +734,14 @@ fn pipeline_feature_add_ordering_before_after_replace() {
 
 // --- feature order (array form + test-first default) --------------------
 
-// The config declares each feature named here: make_options refuses any other.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other.
 fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> {
+    let options = at_path(&jo(vec![("feature", feature)]));
+    let server = jo(vec![
+        ("name", walk(&options, &path_of("server.name"))),
+        ("url", Value::str("https://order.example.test")),
+    ]);
     let generated = ["cache", "metrics", "retry", "test"]
         .iter()
         .map(|name| (*name, Value::empty_map()))
@@ -569,9 +749,10 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> 
     let ctx = utility.make_context(
         CtxSpec {
             utility: Some(utility.clone()),
-            options: Some(at_path(&jo(vec![("feature", feature)]))),
+            options: Some(options),
             config: Some(jo(vec![
                 ("options", Value::empty_map()),
+                ("servers", ja(vec![server])),
                 ("feature", jo(generated)),
             ])),
             ..Default::default()
@@ -582,13 +763,15 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> 
     ctx
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 fn feature_order_str(ctx: &Context) -> String {
     match option(ctx, &DERIVED.featureorder) {
         Value::List(l) => l
             .borrow()
             .iter()
             .filter_map(|v| match v {
-                Value::Str(s) => Some(s.clone()),
+                Value::Str(s) if Value::Bool(true) == feature_option(ctx, s, "active") => Some(s.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -650,9 +833,58 @@ fn auth_spec(headers: Value) -> Rc<RefCell<Spec>> {
     ]))))
 }
 
+// The scheme the cases run on: the client's own, the first where its options
+// name none, or where it signs, the one keyed pins in its place.
+fn pl_scheme() -> Value {
+    keyed(&Value::empty_map(), &PLACING).map_or(Value::Noval, |opts| match scheme_of(&opts) {
+        Value::Noval => schemes().first().cloned().unwrap_or(Value::Noval),
+        scheme => scheme,
+    })
+}
+
+// The scheme the cases run on decides what goes out: a key or a token as it
+// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+fn pl_basic() -> bool {
+    get_str(&pl_scheme(), "kind").as_deref() == Some("basic")
+}
+
+fn pl_sent(key: &str, pass: &str) -> String {
+    if pl_basic() {
+        base64_encode(format!("{}:{}", key, pass).as_bytes())
+    } else {
+        key.to_string()
+    }
+}
+
+// Options giving the first scheme's slots `key` and `pass`, beside these auth options.
+fn pl_opts(key: Option<&str>, pass: Option<&str>, auth: Value) -> Value {
+    let opts = credential(key.map_or(Value::Noval, Value::str), pass.map_or(Value::Noval, Value::str), None);
+    if !auth.is_noval() {
+        place(&opts, "auth", auth, false);
+    }
+    opts
+}
+
+fn pl_auth(prefix: &str) -> Value {
+    jo(vec![("prefix", Value::str(prefix))])
+}
+
+// A first set of several schemes places each where the API declares it, and
+// takes no auth.prefix.
+fn pl_several() -> bool {
+    let several = sets().first().is_some_and(|set| matches!(getp(set, "scheme"), Value::List(l) if 1 < l.borrow().len()));
+    if several {
+        println!("SKIP prepare_auth: the first set of this SDK sends several schemes, each placed where the API declares it");
+    }
+    several
+}
+
 #[test]
 fn pipeline_prepare_auth_guards_missing_spec() {
-    let (client, utility) = pl_client(jo(vec![("apikey", Value::str("K"))]));
+    if pl_several() {
+        return;
+    }
+    let (client, utility) = pl_client(pl_opts(Some("K"), None, pl_auth("")));
     let ctx = pl_ctx(&client, &utility, None);
     *ctx.spec.borrow_mut() = None;
     let err = utility.prepare_auth(&ctx).err();
@@ -678,14 +910,6 @@ fn pl_cookie_pair(text: &str) -> bool {
         Some((scheme, key)) => !scheme.is_empty() && !scheme.contains(';') && "K" == key,
         None => false,
     }
-}
-
-// The options auth block every case passes. `basic: false` is explicit: an
-// HTTP Basic API's config carries `auth.basic: true`, whose branch needs a
-// secret as well and writes nothing without one, which the probe would read
-// as a public API.
-fn pl_auth(prefix: &str) -> Value {
-    jo(vec![("prefix", Value::str(prefix)), ("basic", Value::Bool(false))])
 }
 
 fn pl_bag(spec: &Rc<RefCell<Spec>>, query: bool) -> Value {
@@ -727,7 +951,10 @@ fn pl_auth_probe(sdkopts: Value) -> Option<PlCred> {
 // A client that signs leaves the credential to the hmac feature, so these
 // cases run on the scheme keyed pins, and skip where the API declares none.
 fn pl_auth_keyed() -> bool {
-    let found = keyed(Value::Noval).is_some();
+    if pl_several() {
+        return false;
+    }
+    let found = keyed(&Value::empty_map(), &PLACING).is_some();
     if !found {
         println!("SKIP prepare_auth: {}", UNKEYED);
     }
@@ -735,24 +962,20 @@ fn pl_auth_keyed() -> bool {
 }
 
 fn pl_auth_credential() -> Option<PlCred> {
-    pl_auth_probe(keyed(jo(vec![("apikey", Value::str("K")), ("auth", pl_auth("Bearer"))]))?)
+    pl_auth_probe(keyed(&pl_opts(Some("K"), None, pl_auth("Bearer")), &PLACING)?)
 }
 
-// Every credential this SDK could place: both credentials and Basic switched
-// on, so whichever branch the API has, something lands unless it is public.
+// Every credential this SDK could place: each slot its scheme binds set, so
+// something lands unless the API is public.
 fn pl_auth_any_credential() -> Option<PlCred> {
-    pl_auth_probe(keyed(jo(vec![
-        ("apikey", Value::str("K")),
-        ("secret", Value::str("S")),
-        ("auth", jo(vec![("prefix", Value::str("Bearer")), ("basic", Value::Bool(true))])),
-    ]))?)
+    pl_auth_probe(keyed(&pl_opts(Some("K"), Some("S"), pl_auth("Bearer")), &PLACING)?)
 }
 
 // Runs prepare_auth over a fresh spec, seeding the credential's slot first
 // when there is a seed, and returns what is left there.
 fn pl_auth_placed(sdkopts: Value, seed: Option<&str>) -> Option<Value> {
     let cred = pl_auth_credential()?;
-    let (client, utility) = pl_client(keyed(sdkopts)?);
+    let (client, utility) = pl_client(keyed(&sdkopts, &PLACING)?);
     let ctx = pl_ctx(&client, &utility, None);
     let spec = auth_spec(Value::Noval);
     if let Some(seed) = seed {
@@ -781,16 +1004,23 @@ fn pipeline_prepare_auth_probe_finds_the_credential_this_sdk_places() {
         pl_auth_any_credential().is_none(),
         "the probe missed a credential this SDK places"
     );
+    // A static scheme that does not sign places a credential, so the probe finds one.
+    let placing = get_str(&pl_scheme(), "kind").is_some_and(|kind| PLACING.contains(&kind.as_str()));
+    assert!(
+        !placing || pl_auth_credential().is_some(),
+        "the probe found no credential, where the scheme the cases run on places one"
+    );
 }
 
 #[test]
-fn pipeline_prepare_auth_apikey_placed_where_this_api_puts_it() {
+fn pipeline_prepare_auth_credential_placed_where_this_api_puts_it() {
     if !pl_auth_keyed() {
         return;
     }
-    let sdkopts = jo(vec![("apikey", Value::str("K")), ("auth", pl_auth("Bearer"))]);
     let Some(cred) = pl_auth_credential() else {
-        assert!(pl_auth_placed(sdkopts, None).is_none(), "expected no credential placed");
+        // A public API places nothing, and that is the whole assertion.
+        let placed = pl_auth_placed(pl_opts(Some("K"), None, pl_auth("Bearer")), None);
+        assert!(placed.is_none(), "expected no credential placed");
         return;
     };
     if !cred.pair.is_empty() {
@@ -803,76 +1033,137 @@ fn pipeline_prepare_auth_apikey_placed_where_this_api_puts_it() {
         return;
     }
     // A header credential is prefix-joined; a query credential is the raw key.
-    let want = if cred.query { "K" } else { "Bearer K" };
+    let want = if cred.query { "K".to_string() } else { format!("Bearer {}", pl_sent("K", "")) };
     assert_eq!(cred.value, Value::str(want), "the credential under {:?}", cred.name);
 }
 
 #[test]
-fn pipeline_prepare_auth_raw_apikey_empty_prefix_as_is() {
+fn pipeline_prepare_auth_raw_credential_empty_prefix_as_is() {
     if !pl_auth_keyed() {
         return;
     }
-    let placed = pl_auth_placed(
-        jo(vec![("apikey", Value::str("K")), ("auth", pl_auth(""))]),
-        None,
-    );
+    let placed = pl_auth_placed(pl_opts(Some("K"), None, pl_auth("")), None);
     match pl_auth_credential() {
-        Some(cred) => assert_eq!(placed, Some(Value::str(format!("{}K", cred.pair)))),
+        Some(cred) => assert_eq!(placed, Some(Value::str(format!("{}{}", cred.pair, pl_sent("K", ""))))),
         None => assert!(placed.is_none(), "expected no credential placed"),
     }
 }
 
+// Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+fn pl_auth_left() -> Option<Value> {
+    pl_auth_credential().map(|cred| Value::str(format!("{}stale", cred.pair)))
+}
+
 #[test]
-fn pipeline_prepare_auth_empty_apikey_drops_credential() {
+fn pipeline_prepare_auth_empty_credential_places_none() {
     if !pl_auth_keyed() {
         return;
     }
-    let placed = pl_auth_placed(
-        jo(vec![("apikey", Value::str("")), ("auth", pl_auth("Bearer"))]),
-        Some("stale"),
+    let placed = pl_auth_placed(pl_opts(Some(""), None, pl_auth("Bearer")), Some("stale"));
+    assert_eq!(placed, pl_auth_left());
+}
+
+#[test]
+fn pipeline_prepare_auth_switched_off_places_no_credential() {
+    if !pl_auth_keyed() {
+        return;
+    }
+    let off = jo(vec![("active", Value::Bool(false))]);
+    let placed = pl_auth_placed(pl_opts(Some("K"), None, off), Some("stale"));
+    assert_eq!(placed, pl_auth_left());
+}
+
+#[test]
+fn pipeline_prepare_auth_missing_credential_places_none() {
+    if !pl_auth_keyed() {
+        return;
+    }
+    let sdkopts = pl_opts(None, None, pl_auth("Bearer"));
+    let (client, _) = pl_client(keyed(&sdkopts, &PLACING).unwrap_or(Value::Noval));
+    let options = client.options();
+    let held = slot_ids(&pl_scheme()).into_iter()
+        .any(|id| matches!(walk(&options, &path_of(&id)), Value::Str(v) if !v.is_empty()));
+    if held {
+        eprintln!("skip: this SDK's config sets a credential");
+        return;
+    }
+    let placed = pl_auth_placed(sdkopts, Some("stale"));
+    assert_eq!(placed, pl_auth_left());
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one. A query argument gives way.
+#[test]
+fn pipeline_prepare_auth_credential_replaces_the_callers_and_what_a_call_passes_stays() {
+    if !pl_auth_keyed() {
+        return;
+    }
+    let Some(cred) = pl_auth_credential() else {
+        return;
+    };
+    let name = if cred.pair.is_empty() { cred.name.as_str() } else { &cred.pair[..cred.pair.len() - 1] };
+    let upper = if name == name.to_uppercase() { name.to_lowercase() } else { name.to_uppercase() };
+    let text = |value: String| Value::Str(value);
+    let (place, seeded, wanted) = if cred.query {
+        let bag = |own: &str| jo(vec![("other", Value::str("1")), (&upper, Value::str("2")), (name, Value::str(own))]);
+        ("query", bag("stale"), bag("K"))
+    } else if cred.pair.is_empty() {
+        let bag = |key: &str, own: String| jo(vec![("x-other", Value::str("1")), (key, text(own))]);
+        ("header", bag(&upper, "stale".to_string()), bag(name, pl_sent("K", "")))
+    } else {
+        let bag = |key: &str, own: &str| jo(vec![(key, text(format!("other=1; {}=2; {}{}", upper, cred.pair, own)))]);
+        ("cookie", bag("Cookie", "stale"), bag("cookie", "K"))
+    };
+    let passed = vs::clone(if cred.query { &wanted } else { &seeded });
+    for (given, want) in [(Value::empty_map(), wanted), (jo(vec![("own", Value::str("stale"))]), passed)] {
+        let sdkopts = keyed(&pl_opts(Some("K"), None, pl_auth("")), &PLACING).unwrap_or(Value::Noval);
+        let (client, utility) = pl_client(sdkopts);
+        let ctx = pl_ctx(&client, &utility, None);
+        let spec = auth_spec(Value::Noval);
+        if cred.query {
+            spec.borrow_mut().query = vs::clone(&seeded);
+        } else {
+            spec.borrow_mut().headers = vs::clone(&seeded);
+        }
+        *ctx.spec.borrow_mut() = Some(spec.clone());
+        let arg = jo(vec![("name", Value::str("own")), ("orig", Value::str(name))]);
+        *ctx.point.borrow_mut() = jo(vec![("args", jo(vec![(place, ja(vec![arg]))]))]);
+        *ctx.reqmatch.borrow_mut() = given;
+        utility.prepare_auth(&ctx).expect("no error");
+        assert_eq!(pl_bag(&spec, cred.query), want);
+    }
+}
+
+// HTTP Basic joins the user with a password, which may be empty (RFC 7617).
+#[test]
+fn pipeline_prepare_auth_basic_sends_the_user_with_a_blank_password() {
+    if !pl_auth_keyed() {
+        return;
+    }
+    let found = pl_auth_credential();
+    assert!(
+        !pl_basic() || found.is_some(),
+        "the scheme the cases run on is HTTP Basic, and the probe found no credential"
     );
-    assert!(placed.is_none(), "expected the credential dropped, got {:?}", placed);
-}
-
-#[test]
-fn pipeline_prepare_auth_missing_apikey_drops_credential() {
-    if !pl_auth_keyed() {
-        return;
-    }
-    let sdkopts = jo(vec![("auth", pl_auth("Bearer"))]);
-    let (client, _) = pl_client(sdkopts.clone());
-    let options = at_home(&client.options_map());
-    if get_str(&options, "apikey")
-        .map(|k| !k.is_empty())
-        .unwrap_or(false)
-    {
-        eprintln!("skip: SDK options carry a configured apikey");
-        return;
-    }
-    let placed = pl_auth_placed(sdkopts, Some("stale"));
-    assert!(placed.is_none(), "expected the credential dropped, got {:?}", placed);
-}
-
-#[test]
-fn pipeline_prepare_auth_public_api_no_auth_block_drops_credential() {
-    if !pl_auth_keyed() {
-        return;
-    }
-    let sdkopts = jo(vec![("apikey", Value::str("K"))]);
-    let (client, _) = pl_client(sdkopts.clone());
-    let options = at_home(&client.options_map());
-    if !getp(&options, "auth").is_noval() {
-        // Option validation supplies an auth shape for this SDK, so a truly
-        // auth-less client cannot be constructed here.
-        eprintln!("skip: options always carry an auth block in this SDK");
-        return;
-    }
-    let placed = pl_auth_placed(sdkopts, Some("stale"));
-    assert!(placed.is_none(), "expected the credential dropped, got {:?}", placed);
+    let cred = match found {
+        Some(cred) if pl_basic() && !cred.query && cred.pair.is_empty() => cred,
+        _ => {
+            println!("SKIP HTTP Basic: the scheme the cases run on is not HTTP Basic in a header");
+            return;
+        }
+    };
+    let basic = || jo(vec![("prefix", Value::str("Basic"))]);
+    let encoded = |text: &str| Some(Value::str(format!("Basic {}", base64_encode(text.as_bytes()))));
+    assert_eq!(pl_auth_placed(pl_opts(Some("K"), Some("S"), basic()), None), encoded("K:S"), "{}", cred.name);
+    assert_eq!(pl_auth_placed(pl_opts(Some("K"), None, basic()), None), encoded("K:"));
+    assert_eq!(pl_auth_placed(pl_opts(Some("K"), Some(""), basic()), None), encoded("K:"));
+    assert_eq!(pl_auth_placed(pl_opts(Some(""), Some("S"), basic()), Some("stale")), pl_auth_left());
 }
 
 // (get_str used by the auth guards above)
 use RUSTCRATE::core::helpers::get_str;
+use RUSTCRATE::utility::clean::base64_encode;
+use RUSTCRATE::utility::option::walk;
 
 #[test]
 fn pipeline_make_point_allow_entry_may_name_an_action() {
@@ -902,7 +1193,7 @@ fn pipeline_make_point_allow_entry_may_name_an_action() {
                 utility: Some(utility.clone()),
                 options: Some(at_path(&jo(vec![(
                     "allow",
-                    jo(vec![("op", Value::str(allow.to_string()))]),
+                    jo(vec![("op", ja(vec![Value::str(allow.to_string())]))]),
                 )]))),
                 ..Default::default()
             },
@@ -929,4 +1220,50 @@ fn pipeline_make_point_allow_entry_may_name_an_action() {
     assert_eq!(point("load", a()), Ok(audio.clone()));
     assert_eq!(point("load", r()), Ok(plain.clone()));
     assert_eq!(point("list", r()), denied);
+}
+
+// An allow list names whole operations and methods, in any case: an entry is
+// never split, and never matches part of a name.
+#[test]
+fn pipeline_allow_lists_name_whole_operations_and_methods() {
+    let (client, utility) = pl_client(Value::Noval);
+    let names = |list: &[&str]| ja(list.iter().map(|name| Value::str(*name)).collect());
+    let single = jo(vec![("method", Value::str("GET")), ("parts", ja(vec![Value::str("a")]))]);
+    let point = |ops: &[&str]| -> Result<Value, String> {
+        let ctx = utility.make_context(
+            CtxSpec {
+                opname: Some("load".to_string()),
+                client: Some(client.clone()),
+                utility: Some(utility.clone()),
+                options: Some(at_path(&jo(vec![("allow", jo(vec![("op", names(ops))]))]))),
+                ..Default::default()
+            },
+            None,
+        );
+        *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+            ("name", Value::str("load")),
+            ("points", ja(vec![single.clone()])),
+        ])));
+        utility.make_point(&ctx).map_err(|e| e.code)
+    };
+    let denied = Err("point_op_allow".to_string());
+    assert_eq!(point(&["reload", "unload"]), denied);
+    assert_eq!(point(&["load,list"]), denied);
+    assert_eq!(point(&["list", " LOAD"]), Ok(single.clone()));
+
+    let ctx = utility.make_context(
+        CtxSpec {
+            opname: Some("update".to_string()),
+            client: Some(client.clone()),
+            utility: Some(utility.clone()),
+            options: Some(at_path(&jo(vec![
+                ("allow", jo(vec![("method", names(&["GET", "PUT"]))])),
+                ("base", Value::str("http://x")),
+            ]))),
+            ..Default::default()
+        },
+        None,
+    );
+    *ctx.point.borrow_mut() = jo(vec![("method", Value::str("pu")), ("parts", ja(vec![Value::str("a")]))]);
+    assert_eq!(utility.make_spec(&ctx).err().map(|e| e.code), Some("spec_method_allow".to_string()));
 }

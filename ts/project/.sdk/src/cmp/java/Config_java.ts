@@ -96,8 +96,8 @@ const Config = cmp(async function Config(props: any) {
   const entityConfig = configDef.entity
 
   // The servers a caller names, the options a client is refused without, the
-  // options that set its credential, and the security schemes it can choose
-  // between.
+  // options that set its credential, the security schemes it can choose
+  // between, and the sets of them a request sends together.
   const config = {
     main: configDef.main,
     feature: featureConfig,
@@ -107,6 +107,7 @@ const Config = cmp(async function Config(props: any) {
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),
     ...(null == configDef.needs ? {} : { needs: configDef.needs }),
     ...(null == configDef.schemes ? {} : { schemes: configDef.schemes }),
+    ...(null == configDef.sets ? {} : { sets: configDef.sets }),
   }
 
   File({ name: 'Config.' + target.ext }, () => {

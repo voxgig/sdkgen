@@ -10,6 +10,7 @@
 #ifndef SDK_FEATURE_PAGING_HPP
 #define SDK_FEATURE_PAGING_HPP
 
+#include <mutex>
 #include <regex>
 #include <string>
 #include <vector>
@@ -25,7 +26,8 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Activity tracking (mirrors the ts client._paging record).
+  // Activity tracking (mirrors the ts client._paging record), changed under
+  // the lock.
   Value last = Value::undef();
 
   PagingFeature() : BaseFeature("paging", "0.0.1", true) {}
@@ -248,7 +250,10 @@ public:
     }
 
     result->paging = paging;
-    last = paging;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      last = paging;
+    }
 
     if (ctx->ctrl) {
       // Value maps are shared_ptr-backed, so the caller's map is refilled in
@@ -265,6 +270,8 @@ public:
   }
 
 private:
+  std::mutex lock;
+
   // The model records connection/cursor/more as dot paths; Struct::getpath
   // takes pre-split segments.
   static std::vector<std::string> splitDots(const std::string& path) {
@@ -303,7 +310,7 @@ private:
   }
 
   static std::string lower(std::string text) {
-    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (auto& c : text) c = ascii::lower(c);
     return text;
   }
 
@@ -318,8 +325,8 @@ private:
       if (text[i] == '+') {
         out += ' ';
       } else if (text[i] == '%' && i + 2 < text.size() &&
-                 std::isxdigit(static_cast<unsigned char>(text[i + 1])) &&
-                 std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
+                 ascii::xdigit(text[i + 1]) &&
+                 ascii::xdigit(text[i + 2])) {
         out += static_cast<char>(std::stoi(text.substr(i + 1, 2), nullptr, 16));
         i += 2;
       } else {
@@ -414,6 +421,7 @@ private:
     spec->prefix = "";
     spec->path = path;
     spec->suffix = "";
+    spec->followed = true;
     spec->query = query;
   }
 

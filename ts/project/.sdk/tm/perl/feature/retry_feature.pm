@@ -179,7 +179,7 @@ sub _track {
   push @{ $track->{retries} }, {
     'attempt' => $attempt,
     'status' => (Voxgig::Struct::ismap($res) ? $res->{status} : undef),
-    'error' => (defined $err ? "$err" : undef),
+    'error' => (defined $err ? $ctx->{utility}{clean}->($ctx, "$err") : undef),
     'wait' => $wait,
   };
   return;

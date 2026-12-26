@@ -9,7 +9,7 @@
 # linked - which is the common case, and why the include is a wildcard
 # rather than a name: this file names no feature.
 NATIVE ?=
--include $(wildcard feature/*/native.mk)
+-include $(wildcard */feature/*/native.mk)
 
 # One Lua state for the whole suite, as the other targets share one process:
 # insulating each file re-requires the SDK and re-decodes its config per file.
@@ -29,11 +29,10 @@ clean:
 #   boru vault exec '<alias>=LUAROCKS_API_KEY,<gh-alias>=GITHUB_TOKEN' -- make publish
 # --skip-pack uploads only the rockspec (its git+https source is fetched at the
 # release tag on install; that tag is pushed in the LAST step, so we must not
-# pack here). LuaRocks requires the rockspec filename to be
-# <package>-<version>.rockspec, so we upload a canonically-named copy. boru
-# `--dry-run` rehearses (no upload/tag). set -e + tag-last: a failed upload
-# never leaves a tag behind.
-VERSION = $(shell sed -nE 's/^version *= *"([0-9.]+).*/\1/p' *.rockspec | head -1)
+# pack here). boru `--dry-run` rehearses (no upload/tag). set -e + tag-last: a
+# failed upload never leaves a tag behind.
+ROCKSPEC = $(firstword $(wildcard *-[0-9]*-[0-9]*.rockspec))
+VERSION = $(shell sed -nE 's/^version *= *"([0-9.]+).*/\1/p' $(ROCKSPEC) /dev/null)
 TAG := RELEASETAG
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish: test
@@ -45,12 +44,7 @@ publish: test
 	  echo "[dry-run] boru filler token detected: would upload to LuaRocks and tag $(TAG); nothing pushed."; \
 	  exit 0; \
 	fi; \
-	rock=$$(ls *.rockspec | head -1); \
-	pkg=$$(sed -nE 's/^package *= *"([^"]+)".*/\1/p' "$$rock" | head -1); \
-	rev=$$(sed -nE 's/^version *= *"([^"]+)".*/\1/p' "$$rock" | head -1); \
-	cp "$$rock" "$$pkg-$$rev.rockspec"; \
-	luarocks upload --skip-pack "$$pkg-$$rev.rockspec" --temp-key="$$LUAROCKS_API_KEY"; \
-	rm -f "$$pkg-$$rev.rockspec"; \
+	luarocks upload --skip-pack "$(ROCKSPEC)" --temp-key="$$LUAROCKS_API_KEY"; \
 	if [ -z "$(TAG)" ]; then echo "No release tag: the model cuts none for this package."; exit 0; fi; \
 	git tag -a "$(TAG)" -m "lua v$(VERSION)"; \
 	url=$$(git remote get-url origin | sed -E 's#^git@github.com:#https://github.com/#'); \

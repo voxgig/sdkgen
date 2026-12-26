@@ -10,6 +10,7 @@ import re
 
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
+from projectname_sdk.utility.option import feature_path
 from projectname_sdk.utility.transfer import (
     MAX_SAFE_INTEGER, answered_file, body_failure, cancel_body, content_coding, content_range,
     numeric_option)
@@ -276,7 +277,8 @@ class _Receive:
                     out.keep()
                     raise ctx.make_error("binary_digest_required", "The server offered no digest of "
                                          "the whole file with the rest of it, and this SDK requires "
-                                         "one (option requireDigest).")
+                                         "one (option " + feature_path("binary", "requireDigest") +
+                                         ").")
                 self.part_of(res)
                 transfer["restarted"] = False
             elif 206 == res.status or not restart:

@@ -16,6 +16,7 @@ class IdempotencyFeature extends BaseFeature("idempotency", "0.0.1", true) {
   private var options: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._idempotency record).
+  private val lock = new Object()
   var issued: Int = 0
   var last: String = ""
 
@@ -52,8 +53,10 @@ class IdempotencyFeature extends BaseFeature("idempotency", "0.0.1", true) {
     val key = genkey()
     spec.headers.put(header, key)
 
-    this.issued += 1
-    this.last = key
+    lock.synchronized {
+      this.issued += 1
+      this.last = key
+    }
   }
 
   private def mutating(ctx: Context): Boolean = {
@@ -63,12 +66,12 @@ class IdempotencyFeature extends BaseFeature("idempotency", "0.0.1", true) {
     }
     var method = ""
     if (ctx.spec != null) {
-      method = ctx.spec.method.toUpperCase()
+      method = ctx.spec.method.toUpperCase(java.util.Locale.ROOT)
     }
     if (!"".equals(method)) {
       val it = methods.iterator()
       while (it.hasNext) {
-        if (it.next().toUpperCase().equals(method)) {
+        if (it.next().toUpperCase(java.util.Locale.ROOT).equals(method)) {
           return true
         }
       }

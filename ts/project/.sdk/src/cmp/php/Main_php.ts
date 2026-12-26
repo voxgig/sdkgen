@@ -36,6 +36,7 @@ import { Gitignore } from './Gitignore_php'
 import { MainEntity } from './MainEntity_php'
 import { EntityTypes } from './EntityTypes_php'
 import { CodecIndex } from './CodecIndex_php'
+import { ownLibraries } from './utility_php'
 
 
 const Main = cmp(async function Main(props: any) {
@@ -55,15 +56,15 @@ const Main = cmp(async function Main(props: any) {
   TargetLicense({ target })
   TargetVersion({ target })
 
+  const replace = { ...props.ctx$.stdrep, ...ownLibraries(model) }
+
   // Copy tm/php files with replacements
   Copy({
     from: 'tm/' + target.name,
     exclude: [LICENSE_EXCLUDE, VERSION_EXCLUDE, /^src(\/|$)/, TEST_CONTROL_EXCLUDE,
       ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
       ...codecExcludes(model)],
-    replace: {
-      ...props.ctx$.stdrep,
-    }
+    replace,
   })
 
   File({ name: model.const.Name.toLowerCase() + '_sdk.' + target.ext }, () => {
@@ -72,7 +73,7 @@ const Main = cmp(async function Main(props: any) {
       {
         from: Path.normalize(__dirname + '/../../../src/cmp/php/fragment/Main.fragment.php'),
         replace: {
-          ...props.ctx$.stdrep,
+          ...replace,
 
           '#Feature-Hook': ({ name, indent }: any) => Content({ indent }, `
 ($utility->feature_hook)($this->_rootctx, "${name}");
@@ -95,7 +96,7 @@ const Main = cmp(async function Main(props: any) {
       Fragment({
         from: Path.normalize(__dirname + '/../../../src/cmp/php/fragment/MainStation.fragment.php'),
         replace: {
-          ...props.ctx$.stdrep,
+          ...replace,
           // The composer package's namespace, camelized as station's php
           // loader reads a package name.
           STATIONNS: stationPkg.split('/').map((seg: string) => camelify(seg)).join('\\'),

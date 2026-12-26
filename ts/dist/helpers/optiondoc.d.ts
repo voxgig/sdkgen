@@ -14,6 +14,7 @@ declare function optionType(spec: any): string;
 declare function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[];
 declare function optionDocFacts(rows: OptionDocRow[], decided: any): Record<string, any>;
 declare function optionDocTexts(kit: any, rows: OptionDocRow[]): DocText[];
+declare function featureOptionTexts(kit: any, records: OptionRecord[]): DocText[];
 declare function chooseOptionDescs(kit: any, rows: OptionDocRow[]): void;
 export type { OptionDocRow, };
-export { chooseOptionDescs, optionDocRows, optionDocFacts, optionDocTexts, optionType, };
+export { chooseOptionDescs, featureOptionTexts, optionDocRows, optionDocFacts, optionDocTexts, optionType, };

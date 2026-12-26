@@ -26,16 +26,124 @@ fn vnull() Value {
 }
 
 // A live client over `opts`, given a plain base where they name none, so a
-// server variable of the API's own URL cannot refuse it, and auth null where
-// they name no apikey, so neither can the credential its scheme needs.
+// server variable of the API's own URL cannot refuse it, and auth switched off
+// where they set no credential, so neither can the credential its scheme needs.
 pub fn live_client(opts: Value) *sdk.SDK {
     const o: Value = if (opts == .object) opts else h.omap();
     if (h.getp(o, "base") != .string) h.setp(o, "base", h.vstr("http://localhost:8080"));
-    if (h.getp(o, "apikey") != .string and h.getp(o, "auth") == .null) h.setp(o, "auth", vnull());
+    if (!credentialed(o) and h.getp(o, "auth") == .null) h.setp(o, "auth", auth_off());
     return switch (sdk.SDK.new(at_path(o))) {
         .ok => |client| client,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
+}
+
+/// The auth option of a client that sends no credential.
+pub fn auth_off() Value {
+    return h.jo(&.{.{ "active", h.vbool(false) }});
+}
+
+/// Whether the options set a credential any scheme of the API binds.
+pub fn credentialed(opts: Value) bool {
+    for (every_slot()) |id| {
+        const set = sdk.option.walk(opts, id_home(id));
+        if (set == .string and 0 < set.string.len) return true;
+    }
+    return false;
+}
+
+/// The API's sets of schemes, none where it declares no auth.
+pub fn sets() []const Value {
+    const list = h.getp(sdk.make_config(), "sets");
+    return if (list == .array) list.array.data.items else &.{};
+}
+
+pub fn schemes_of(set: Value) []const Value {
+    const list = h.getp(set, "scheme");
+    return if (list == .array) list.array.data.items else &.{};
+}
+
+// Each option a slot of a scheme of the API binds, once.
+fn every_slot() []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    var lists: std.ArrayList([]const Value) = .empty;
+    if (schemes == .array) lists.append(h.A(), schemes.array.data.items) catch {};
+    for (sets()) |set| lists.append(h.A(), schemes_of(set)) catch {};
+    for (lists.items) |list| {
+        for (list) |scheme| {
+            const slots = h.getp(scheme, "slot");
+            if (slots != .object) continue;
+            var it = slots.object.iterator();
+            while (it.next()) |kv| {
+                if (kv.value_ptr.* == .string and !among(kv.value_ptr.string, out.items)) {
+                    out.append(h.A(), kv.value_ptr.string) catch {};
+                }
+            }
+        }
+    }
+    return out.items;
+}
+
+/// The set a client of these options sends, were its auth on: the one they
+/// name, else their server's, else the first whose every credential they set,
+/// else the first; null where the API declares none. Unlike the ts helper it
+/// ignores auth.active, which the cases here check themselves.
+pub fn set_of(opts: Value) Value {
+    const scope = h.omap();
+    var ids: std.ArrayList([]const u8) = .empty;
+    ids.appendSlice(h.A(), &.{ "auth.scheme", "server.name", "base" }) catch {};
+    for (every_slot()) |id| ids.append(h.A(), id) catch {};
+    for (ids.items) |id| {
+        const at = id_home(id);
+        if (sdk.option.lookup(opts, at)) |val| place(scope, at, h.clone(val), false);
+    }
+    const chosen = sdk.option.declared_set(sdk.test_sdk(vnull(), as_given(scope)).get_root_ctx());
+    for (sets()) |set| {
+        if (h.veq(h.getp(set, "name"), h.getp(chosen, "name"))) return set;
+    }
+    return vnull();
+}
+
+/// The scheme of the set a client of these options sends, where that set
+/// holds one, as the config's schemes list it; null otherwise.
+pub fn scheme_of(opts: Value) Value {
+    const members = schemes_of(set_of(opts));
+    if (1 != members.len) return vnull();
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    if (schemes == .array) {
+        for (schemes.array.data.items) |s| {
+            if (h.veq(h.getp(s, "name"), h.getp(members[0], "name"))) return s;
+        }
+    }
+    return members[0];
+}
+
+pub fn kind_of(scheme: Value) []const u8 {
+    return h.get_str(scheme, "kind") orelse "";
+}
+
+/// These options with `key` at the first option of the set they send and
+/// `pass` at the second: a Basic password, a signing secret, or a second key.
+pub fn bound(opts: Value, key: ?[]const u8, pass: ?[]const u8) Value {
+    const out = h.omap();
+    if (opts == .object) {
+        var it = opts.object.iterator();
+        while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    const ids = set_ids(set_of(out));
+    if (key) |k| {
+        if (0 < ids.len) sdk.option.place(out, id_home(ids[0]), h.vstr(k));
+    }
+    if (pass) |p| {
+        if (1 < ids.len) sdk.option.place(out, id_home(ids[1]), h.vstr(p));
+    }
+    return out;
+}
+
+/// Where a test sets the option of an id: the generator's path for it.
+pub fn id_home(id: []const u8) []const u8 {
+    return home_of(sdk.option.path(id));
 }
 
 // ---- options ----------------------------------------------------------------
@@ -58,8 +166,14 @@ fn moves(to_path: bool) []const Move {
     return out.items;
 }
 
-/// Options a test writes at the generator's paths, at this SDK's model paths.
+/// Options a test writes at the generator's paths, at this SDK's model paths,
+/// with each one this SDK requires that the test leaves out.
 pub fn at_path(opts: Value) Value {
+    return filled(as_given(opts));
+}
+
+/// The same with nothing added: for a test whose subject is an option left out.
+pub fn as_given(opts: Value) Value {
     return moved(opts, moves(true));
 }
 
@@ -68,9 +182,18 @@ pub fn at_home(opts: Value) Value {
     return moved(opts, moves(false));
 }
 
-/// Where this SDK's model sets what the generator sets at a path.
-pub fn path_of(path: []const u8) []const u8 {
-    return renamed(path, moves(true));
+/// Where this SDK sets an option a test names by its id or by a path it was
+/// set at. A name no option has, beneath one that has, follows it.
+pub fn path_of(name: []const u8) []const u8 {
+    const table = option_names();
+    var head: ?[]const u8 = null;
+    for (table.by_name.keys()) |n| {
+        if (!std.mem.eql(u8, name, n) and !below(name, n)) continue;
+        if (head == null or n.len > head.?.len) head = n;
+    }
+    const found = head orelse return renamed(name, moves(true));
+    const e = table.by_name.get(found).?;
+    return std.mem.concat(h.A(), u8, &.{ e.path, name[found.len..] }) catch name;
 }
 
 pub fn home_of(path: []const u8) []const u8 {
@@ -104,9 +227,75 @@ fn str_less(_: void, a: []const u8, b: []const u8) bool {
 }
 
 // Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
+// already at its new path.
 fn moved(opts: Value, list: []const Move) Value {
     if (list.len == 0 or opts != .object) return opts;
+    return changed(opts, list, move_each);
+}
+
+fn move_each(list: []const Move, out: Value) void {
+    for (list) |m| {
+        if (take(out, m.from)) |val| put(out, m.to, val);
+    }
+}
+
+// The options the model requires, each with the value a test that leaves it out gives.
+fn asked() []const *const Entry {
+    var out: std.ArrayList(*const Entry) = .empty;
+    for (sdk.option.OPTION) |*entry| {
+        if (null != entry.example) out.append(h.A(), entry) catch {};
+    }
+    return out.items;
+}
+
+/// Options at their paths, with the example of each required one a live client
+/// lacks: a feature's only where they, or the model, turn the feature on, and
+/// for the scheme the set their own credential chooses.
+pub fn filled(opts: Value) Value {
+    const entries = asked();
+    if (0 == entries.len) return opts;
+    return changed(if (opts == .object) opts else h.omap(), entries, fill);
+}
+
+fn fill(entries: []const *const Entry, out: Value) void {
+    for ([_][]const u8{ "test.active", "feature.test.active" }) |id| {
+        if (h.veq(sdk.option.walk(out, path_of(id)), h.vbool(true))) return;
+    }
+    for (entries) |entry| {
+        if (!vacant(out, entry.path)) continue;
+        if (entry.feature) |feature| {
+            if (!turned_on(out, feature)) continue;
+        }
+        const set = if (std.mem.eql(u8, entry.id, "auth.scheme")) set_of(at_home(out)) else vnull();
+        const name = h.getp(set, "name");
+        put(out, entry.path, if (name == .string and 0 < name.string.len) name else entry.example_value());
+    }
+}
+
+// Whether a value put at a path would replace none.
+fn vacant(opts: Value, path: []const u8) bool {
+    var node = opts;
+    var keys = std.mem.splitScalar(u8, path, '.');
+    while (keys.next()) |key| {
+        if (node != .object) return false;
+        node = node.object.get(key) orelse return true;
+    }
+    return false;
+}
+
+// The options of a client that sets none, read once.
+var started_options: ?Value = null;
+
+fn turned_on(opts: Value, feature: []const u8) bool {
+    const at = path_of(std.mem.concat(h.A(), u8, &.{ "feature.", feature, ".active" }) catch return false);
+    const own = sdk.option.walk(opts, at);
+    if (own != .null) return h.veq(own, h.vbool(true));
+    if (null == started_options) started_options = sdk.test_sdk(vnull(), vnull()).options();
+    return h.veq(sdk.option.walk(started_options.?, at), h.vbool(true));
+}
+
+// A copy of options, changed while a feature list is the map it names.
+fn changed(opts: Value, context: anytype, comptime change: fn (@TypeOf(context), Value) void) Value {
     const out = h.clone(opts);
     const flist = h.getp(out, "feature");
     if (flist == .array) {
@@ -119,9 +308,7 @@ fn moved(opts: Value, list: []const Move) Value {
         }
         h.setp(out, "feature", fmap);
     }
-    for (list) |m| {
-        if (take(out, m.from)) |val| put(out, m.to, val);
-    }
+    change(context, out);
     if (flist == .array) {
         const fmap = h.to_map(h.getp(out, "feature"));
         const items = h.olist();
@@ -211,61 +398,498 @@ fn put(node: Value, path: []const u8, val: Value) void {
     h.setp(at, last, val);
 }
 
-// ---- feature presence guard (mirrors rust fh_present) -------------------
+// ---- options by id or former path ------------------------------------------
 
-// Whether a client of these options would sign: its scheme is one the hmac
-// feature signs with.
-pub fn signs(opts: Value) bool {
-    const scope = h.omap();
-    if (opts == .object) {
-        for ([_][]const u8{ "auth", "server", "base" }) |key| {
-            if (opts.object.get(key)) |val| h.setp(scope, key, val);
+const SLOTS = [_][]const u8{ "key", "token", "user", "id", "pass", "secret" };
+
+/// The options a scheme's slots bind, a key or user slot before a secret.
+pub fn slot_ids(scheme: Value) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const slots = h.getp(scheme, "slot");
+    for (SLOTS) |slot| {
+        const id = h.getp(slots, slot);
+        if (id == .string) out.append(h.A(), id.string) catch {};
+    }
+    return out.items;
+}
+
+/// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+pub fn set_ids(set: Value) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (schemes_of(set)) |scheme| {
+        const kind = kind_of(scheme);
+        const buys = std.mem.eql(u8, kind, "client") or std.mem.eql(u8, kind, "refresh");
+        const token = h.getp(h.getp(scheme, "slot"), "token");
+        const each: []const []const u8 = if (buys)
+            (if (token == .string) h.A().dupe([]const u8, &.{token.string}) catch &.{} else &.{})
+        else
+            slot_ids(scheme);
+        for (each) |id| {
+            if (!among(id, out.items)) out.append(h.A(), id) catch {};
         }
     }
-    const schemes = h.getp(sdk.make_config(), "schemes");
-    if (schemes != .array) return false;
-    const resolved = at_home(sdk.test_sdk(vnull(), at_path(scope)).options_map());
-    const name = h.get_str(h.getp(resolved, "auth"), "scheme") orelse return false;
-    for (schemes.array.data.items) |s| {
-        if (std.mem.eql(u8, h.get_str(s, "name") orelse "", name)) {
-            return std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac");
-        }
+    return out.items;
+}
+
+const Entry = sdk.option.OptionEntry;
+
+const Names = struct {
+    by_name: std.StringArrayHashMapUnmanaged(*const Entry) = .empty,
+    quoted: []const []const u8 = &.{},
+    by_key: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
+};
+
+var OPTION_NAMES: ?Names = null;
+
+fn among(item: []const u8, list: []const []const u8) bool {
+    for (list) |one| {
+        if (std.mem.eql(u8, one, item)) return true;
     }
     return false;
 }
 
-// A test of where the credential goes needs a scheme that places one. Where a
-// client of these options would sign, they are pinned to the first declared
-// scheme placing a key where the primary does; null where there is none.
+fn longer(_: void, a: []const u8, b: []const u8) bool {
+    return a.len > b.len;
+}
+
+// Each option by its id and by each path it was set at, a former path several
+// options list naming the one the first scheme binds, else the first; the
+// earlier names a message can quote, camel-cased or dotted, longest first; and
+// a feature's option by the key its source reads, where nothing else names it.
+fn option_names() *const Names {
+    if (OPTION_NAMES) |*table| return table;
+    const a = h.A();
+    var table: Names = .{};
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    const bound_ids: []const []const u8 = if (0 < sets().len)
+        set_ids(sets()[0])
+    else if (schemes == .array and 0 < schemes.array.data.items.len)
+        slot_ids(schemes.array.data.items[0])
+    else
+        &.{};
+    for (sdk.option.OPTION) |*e| table.by_name.put(a, e.id, e) catch {};
+    for ([_]bool{ true, false }) |claimed| {
+        for (sdk.option.OPTION) |*e| {
+            if (among(e.id, bound_ids) != claimed) continue;
+            for (e.was) |was| {
+                if (table.by_name.get(was)) |held_by| {
+                    if (held_by.active) continue;
+                }
+                table.by_name.put(a, was, e) catch {};
+            }
+        }
+    }
+    var quoted: std.ArrayList([]const u8) = .empty;
+    for (table.by_name.keys(), table.by_name.values()) |name, e| {
+        if (std.mem.eql(u8, name, e.id)) continue;
+        for (name) |c| {
+            if (c == '.' or std.ascii.isUpper(c)) {
+                quoted.append(a, name) catch {};
+                break;
+            }
+        }
+    }
+    std.mem.sort([]const u8, quoted.items, {}, longer);
+    table.quoted = quoted.items;
+    for (sdk.option.OPTION) |*e| {
+        if (!e.active) continue;
+        const feature = e.feature orelse continue;
+        const key = e.key orelse continue;
+        const at = std.mem.concat(a, u8, &.{ "feature.", feature, ".", key }) catch continue;
+        if (!table.by_name.contains(at)) table.by_key.put(a, at, e.id) catch {};
+    }
+    OPTION_NAMES = table;
+    return &OPTION_NAMES.?;
+}
+
+/// A value at a dotted path, merged with a map already there unless it replaces it.
+pub fn place(node: Value, at: []const u8, value: Value, replace: bool) void {
+    var here = node;
+    var keys = std.mem.splitScalar(u8, at, '.');
+    var key = keys.next() orelse return;
+    while (keys.next()) |next| {
+        var inner = h.getp(here, key);
+        if (inner != .object) {
+            inner = h.omap();
+            h.setp(here, key, inner);
+        }
+        here = inner;
+        key = next;
+    }
+    const was = h.getp(here, key);
+    if (!replace and was == .object and value == .object) {
+        const merged = h.omap();
+        var wit = was.object.iterator();
+        while (wit.next()) |kv| h.setp(merged, kv.key_ptr.*, kv.value_ptr.*);
+        var vit = value.object.iterator();
+        while (vit.next()) |kv| h.setp(merged, kv.key_ptr.*, kv.value_ptr.*);
+        h.setp(here, key, merged);
+        return;
+    }
+    h.setp(here, key, value);
+}
+
+fn value_kind(v: Value) []const u8 {
+    return switch (v) {
+        .null => "null",
+        .array => "list",
+        .object => "map",
+        .string => "string",
+        .integer, .float, .number_string => "number",
+        .bool => "boolean",
+        .function => "function",
+    };
+}
+
+// Where a translated option goes: its own entry in the array form of
+// `feature`, where it is one of that feature's, else the options.
+const Into = struct {
+    out: Value,
+    entry: ?Value = null,
+    own: []const u8 = "",
+
+    fn call(self: Into, name: []const u8, value: Value) void {
+        const path = path_of(option_names().by_key.get(name) orelse name);
+        if (self.entry) |entry| {
+            if (std.mem.startsWith(u8, path, self.own)) {
+                place(entry, path[self.own.len..], value, false);
+                return;
+            }
+        }
+        place(self.out, path, value, false);
+    }
+};
+
+// A string option's value as a number, as JavaScript's Number reads it.
+fn number(value: Value) Value {
+    if (value != .string) return value;
+    const text = std.mem.trim(u8, value.string, " \t\r\n");
+    if (0 == text.len) return h.vnum(0);
+    if (std.fmt.parseInt(i64, text, 10)) |n| return h.vnum(n) else |_| {}
+    if (std.fmt.parseFloat(f64, text)) |f| return h.vfloat(f) else |_| {}
+    return h.vfloat(std.math.nan(f64));
+}
+
+// A corpus value in a former form, given to `into` in today's; true where it was one.
+// A map holding keys no option has replaced a scalar: a number sets each leaf; a string
+// sets a list of its comma-separated parts, or a number; null switches it off.
+fn former(name: []const u8, value: Value, into: Into) bool {
+    const kind = value_kind(value);
+    if (value == .object) {
+        var unknown = false;
+        var it = value.object.iterator();
+        while (it.next()) |kv| {
+            const under = std.mem.concat(h.A(), u8, &.{ name, ".", kv.key_ptr.* }) catch continue;
+            var known = false;
+            for (option_names().by_name.keys()) |n| {
+                if (std.mem.eql(u8, n, under) or below(n, under)) known = true;
+            }
+            if (!known) unknown = true;
+        }
+        if (!unknown) return false;
+    }
+    const at = path_of(name);
+    const e = for (sdk.option.OPTION) |*cand| {
+        const earlier = cand.earlier orelse continue;
+        if ((std.mem.eql(u8, earlier.at, name) or std.mem.eql(u8, earlier.at, at)) and
+            std.mem.eql(u8, earlier.from, kind)) break cand;
+    } else return false;
+    if (std.mem.eql(u8, e.earlier.?.code, "option_moved")) {
+        into.call(e.id, value);
+    } else if (value == .null) {
+        into.call(std.mem.concat(h.A(), u8, &.{ name, ".active" }) catch name, h.vbool(false));
+    } else if (!std.mem.eql(u8, e.id, name)) {
+        for (sdk.option.OPTION) |*leaf| {
+            if (leaf.active and below(leaf.id, name)) into.call(leaf.id, value);
+        }
+    } else if (e.default_value() == .array) {
+        const list = h.olist();
+        var parts = std.mem.splitScalar(u8, h.scalar_str(value), ',');
+        while (parts.next()) |part| {
+            const item = std.mem.trim(u8, part, " \t\r\n");
+            if (0 < item.len) list.array.append(h.vstr(item)) catch {};
+        }
+        into.call(e.id, list);
+    } else {
+        into.call(e.id, number(value));
+    }
+    return true;
+}
+
+// Whether some option is named beneath this name.
+fn holds(name: []const u8) bool {
+    for (option_names().by_name.keys()) |n| {
+        if (below(n, name)) return true;
+    }
+    return false;
+}
+
+fn visit(node: Value, prefix: []const u8, into: Into) void {
+    if (node != .object) return;
+    var it = node.object.iterator();
+    while (it.next()) |kv| {
+        const name = if (0 == prefix.len) kv.key_ptr.* else std.mem.concat(h.A(), u8, &.{ prefix, ".", kv.key_ptr.* }) catch continue;
+        const value = kv.value_ptr.*;
+        if (former(name, value, into)) continue;
+        if (value == .object and 0 < value.object.count() and holds(name)) {
+            visit(value, name, into);
+        } else if (option_names().by_name.get(name)) |e| {
+            if (e.active) into.call(name, value);
+        } else {
+            into.call(name, value);
+        }
+    }
+}
+
+/// The options a corpus case writes, where this SDK sets them: by id or former
+/// path, in today's form, less any it does not take, a retired one among them.
+/// A feature's options in the array form of `feature` stay in its entry.
+pub fn translated(opts: Value) Value {
+    const out = h.omap();
+    if (opts != .object) return out;
+    const feature = h.getp(opts, "feature");
+    const top = h.omap();
+    var it = opts.object.iterator();
+    while (it.next()) |kv| {
+        if (feature == .array and std.mem.eql(u8, kv.key_ptr.*, "feature")) continue;
+        h.setp(top, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    visit(top, "", .{ .out = out });
+    if (feature == .array) {
+        const block = std.mem.concat(h.A(), u8, &.{ path_of("feature"), "." }) catch "feature.";
+        const items = h.olist();
+        for (feature.array.data.items) |item| {
+            const fname = named(item) orelse {
+                items.array.append(item) catch {};
+                continue;
+            };
+            const entry = h.jo(&.{.{ "name", h.vstr(fname) }});
+            const rest = h.omap();
+            var iit = item.object.iterator();
+            while (iit.next()) |kv| {
+                if (!std.mem.eql(u8, kv.key_ptr.*, "name")) h.setp(rest, kv.key_ptr.*, kv.value_ptr.*);
+            }
+            const own = std.mem.concat(h.A(), u8, &.{ block, fname, "." }) catch block;
+            const prefix = std.mem.concat(h.A(), u8, &.{ "feature.", fname }) catch "feature";
+            visit(rest, prefix, .{ .out = out, .entry = entry, .own = own });
+            items.array.append(entry) catch {};
+        }
+        place(out, path_of("feature"), items, true);
+    }
+    return out;
+}
+
+fn word(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c == '$';
+}
+
+/// A message naming an option by a former name, renamed as this SDK sets it.
+pub fn renamed_text(text: []const u8) []const u8 {
+    const table = option_names();
+    var out = text;
+    for (table.quoted) |name| {
+        const into = table.by_name.get(name).?.path;
+        var buf: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        while (i < out.len) {
+            if (i + name.len <= out.len and std.mem.eql(u8, out[i .. i + name.len], name) and
+                (i == 0 or !(word(out[i - 1]) or out[i - 1] == '.')) and
+                (i + name.len == out.len or !word(out[i + name.len])))
+            {
+                buf.appendSlice(h.A(), into) catch {};
+                i += name.len;
+            } else {
+                buf.append(h.A(), out[i]) catch {};
+                i += 1;
+            }
+        }
+        out = buf.items;
+    }
+    return out;
+}
+
+fn below(path: []const u8, at: []const u8) bool {
+    return path.len > at.len and std.mem.startsWith(u8, path, at) and '.' == path[at.len];
+}
+
+// ---- feature presence guard (mirrors rust fh_present) -------------------
+
+// Whether a client of these options would sign: its set holds a scheme the
+// hmac feature signs with.
+pub fn signs(opts: Value) bool {
+    for (schemes_of(set_of(opts))) |scheme| {
+        if (std.mem.eql(u8, kind_of(scheme), "hmac")) return true;
+    }
+    return false;
+}
+
+// Why a test of where the credential goes skips: no scheme places one where
+// the client signs, or each that does encodes the key a raw case sends as given.
 pub const UNKEYED = "a client of these options signs, and this SDK declares no scheme " ++
     "placing a credential where its primary does";
+pub const UNRAW = "this SDK declares no scheme sending a key as given where its primary places one";
+
+/// The kinds of scheme that place a credential, and those that send it as given.
+pub const PLACING: []const []const u8 = &.{ "apikey", "bearer", "basic" };
+pub const RAW: []const []const u8 = &.{ "apikey", "bearer" };
 
 pub fn placement(auth: Value) []const u8 {
     const in = h.get_str(auth, "in") orelse "";
     return if (0 == in.len) "header" else in;
 }
 
-pub fn keyed(opts: Value) ?Value {
-    const given = h.omap();
-    if (opts == .object) {
-        var it = opts.object.iterator();
-        while (it.next()) |kv| h.setp(given, kv.key_ptr.*, kv.value_ptr.*);
+/// Where a scheme sends its credential, and under what name, a header's in lower case.
+pub const SentAt = struct { where: []const u8, name: []const u8 };
+
+pub fn sent_at(scheme: Value) SentAt {
+    const auth = h.getp(scheme, "auth");
+    const given = h.get_str(auth, "name") orelse "";
+    const name: []const u8 = if (0 == given.len) "Authorization" else given;
+    const where = placement(auth);
+    return .{ .where = where, .name = if (std.mem.eql(u8, where, "header")) lowerAlloc(name) else name };
+}
+
+pub fn scheme_at(where: []const u8, name: []const u8) Value {
+    return h.jo(&.{.{ "auth", h.jo(&.{ .{ "in", h.vstr(where) }, .{ "name", h.vstr(name) } }) }});
+}
+
+/// The schemes of a set that place a credential, where a signer signs.
+pub fn placers(set: Value) []const Value {
+    var out: std.ArrayList(Value) = .empty;
+    for (schemes_of(set)) |scheme| {
+        if (!std.mem.eql(u8, kind_of(scheme), "hmac")) out.append(h.A(), scheme) catch {};
     }
-    if (!signs(given)) return given;
-    const config = sdk.make_config();
-    const schemes = h.getp(config, "schemes");
-    const primary = placement(h.getp(at_home(h.getp(config, "options")), "auth"));
-    for (schemes.array.data.items) |s| {
-        if (std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac")) continue;
-        if (!std.mem.eql(u8, placement(h.getp(s, "auth")), primary)) continue;
-        const auth = h.omap();
-        const was = h.getp(given, "auth");
-        if (was == .object) {
-            var it = was.object.iterator();
-            while (it.next()) |kv| h.setp(auth, kv.key_ptr.*, kv.value_ptr.*);
+    return out.items;
+}
+
+/// Whether a scheme of each of these lists sends its credential under one name.
+pub fn shares_name(ours: []const Value, others: []const Value) bool {
+    for (ours) |scheme| {
+        const at = sent_at(scheme);
+        for (others) |other| {
+            const its = sent_at(other);
+            if (std.mem.eql(u8, at.where, its.where) and std.mem.eql(u8, at.name, its.name)) return true;
         }
-        h.setp(auth, "scheme", h.getp(s, "name"));
-        h.setp(given, "auth", auth);
+    }
+    return false;
+}
+
+/// The options that set a value under a scheme's name for every call: a header
+/// or a cookie, in lower case and with its first letter upper case, or a
+/// parameter's default.
+pub fn ways(scheme: Value, value: []const u8) []const h.Pair {
+    const at = sent_at(scheme);
+    var out: std.ArrayList(h.Pair) = .empty;
+    if (std.mem.eql(u8, at.where, "query")) {
+        out.append(h.A(), .{ "params", h.jo(&.{.{ at.name, h.vstr(value) }}) }) catch {};
+        return out.items;
+    }
+    const cookie = std.mem.eql(u8, at.where, "cookie");
+    const text = if (cookie) std.fmt.allocPrint(h.A(), "theme=dark; {s}={s}", .{ at.name, value }) catch value else value;
+    const lower: []const u8 = if (cookie) "cookie" else at.name;
+    const upper = h.A().dupe(u8, lower) catch return out.items;
+    upper[0] = std.ascii.toUpper(upper[0]);
+    for ([_][]const u8{ lower, upper }) |own| {
+        out.append(h.A(), .{ "headers", h.jo(&.{.{ own, h.vstr(text) }}) }) catch {};
+    }
+    return out.items;
+}
+
+/// What a request carries under a scheme's name where the scheme sends it, every
+/// copy joined, so one still holding a refused credential fails.
+pub fn found_at(url: []const u8, headers: Value, scheme: Value) ?[]const u8 {
+    const at = sent_at(scheme);
+    var found: std.ArrayList([]const u8) = .empty;
+    if (std.mem.eql(u8, at.where, "query")) {
+        const mark = std.mem.indexOfScalar(u8, url, '?') orelse url.len;
+        var pairs = std.mem.splitScalar(u8, url[@min(mark + 1, url.len)..], '&');
+        while (pairs.next()) |pair| {
+            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+            if (std.mem.eql(u8, unescaped(pair[0..eq]), at.name)) {
+                found.append(h.A(), unescaped(pair[@min(eq + 1, pair.len)..])) catch {};
+            }
+        }
+    }
+    for (h.items_vec(headers)) |kv| {
+        const text = if (kv.v == .string) kv.v.string else "";
+        if (std.mem.eql(u8, at.where, "header") and std.ascii.eqlIgnoreCase(kv.k, at.name)) {
+            found.append(h.A(), text) catch {};
+        }
+        if (!std.mem.eql(u8, at.where, "cookie") or !std.ascii.eqlIgnoreCase(kv.k, "cookie")) continue;
+        var pieces = std.mem.splitScalar(u8, text, ';');
+        while (pieces.next()) |piece| {
+            const pair = std.mem.trim(u8, piece, " ");
+            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+            if (std.mem.eql(u8, pair[0..eq], at.name)) found.append(h.A(), pair[@min(eq + 1, pair.len)..]) catch {};
+        }
+    }
+    if (0 == found.items.len) return null;
+    return std.mem.join(h.A(), ", ", found.items) catch null;
+}
+
+fn unescaped(text: []const u8) []const u8 {
+    return std.Uri.percentDecodeInPlace(h.A().dupe(u8, text) catch return text);
+}
+
+/// `keyed_by` the kinds that place a credential: zig has no default argument.
+pub fn keyed(opts: Value) ?Value {
+    return keyed_by(opts, PLACING);
+}
+
+// Whether one of these options holds a value.
+fn holds_any(opts: Value, ids: []const []const u8) bool {
+    for (ids) |id| {
+        const v = sdk.option.walk(opts, id_home(id));
+        if (v != .null) return true;
+    }
+    return false;
+}
+
+/// A test of where the credential goes needs a scheme of one of `kinds`, sent
+/// alone. Where the options give no credential of the client's set, the first
+/// scheme of one of `kinds` whose credential they do give is the one they
+/// mean. Options whose client would use another scheme are pinned to the
+/// first such scheme placing it where the primary does, each credential at
+/// the option of the same slot; null where there is none.
+pub fn keyed_by(opts: Value, kinds: []const []const u8) ?Value {
+    const given = if (opts == .object) h.clone(opts) else h.omap();
+    const off = sdk.option.walk(given, id_home("auth.active"));
+    const set = if (off == .bool and !off.bool) vnull() else set_of(given);
+    if (set != .object) return given;
+    const chosen = scheme_of(given);
+    const own = if (chosen == .object) slot_ids(chosen) else set_ids(set);
+    var meant: Value = vnull();
+    if (!holds_any(given, own)) {
+        find: for (sets()) |each| {
+            for (schemes_of(each)) |s| {
+                if (among(kind_of(s), kinds) and holds_any(given, slot_ids(s))) {
+                    meant = s;
+                    break :find;
+                }
+            }
+        }
+    }
+    if (chosen == .object and among(kind_of(chosen), kinds) and meant != .object) return given;
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    if (schemes != .array or 0 == schemes.array.data.items.len) return null;
+    var alone: std.ArrayList([]const u8) = .empty;
+    for (sets()) |each| {
+        const members = schemes_of(each);
+        if (1 == members.len) alone.append(h.A(), h.get_str(members[0], "name") orelse "") catch {};
+    }
+    const primary = placement(h.getp(schemes.array.data.items[0], "auth"));
+    for (schemes.array.data.items) |s| {
+        if (!among(kind_of(s), kinds) or !among(h.get_str(s, "name") orelse "", alone.items)) continue;
+        if (!std.mem.eql(u8, placement(h.getp(s, "auth")), primary)) continue;
+        const from = if (meant == .object) slot_ids(meant) else own;
+        const to = slot_ids(s);
+        var values: std.ArrayList(?Value) = .empty;
+        for (from) |id| values.append(h.A(), take(given, id_home(id))) catch {};
+        put(given, id_home("auth.scheme"), h.getp(s, "name"));
+        for (values.items, 0..) |value, i| {
+            const v = value orelse continue;
+            if (i < to.len) put(given, id_home(to[i]), v);
+        }
         return given;
     }
     return null;
@@ -797,7 +1421,12 @@ pub const FhHarness = struct {
 // the mock server, and the requested features initialised against it. Fires
 // PostConstruct once wiring is complete. Mirrors rust fh_make.
 pub fn fh_make(server: ?Fetcher, feats: []const FeatSpec) *FhHarness {
-    const client = sdk.test_sdk(vnull(), vnull());
+    return fh_make_with(server, feats, vnull());
+}
+
+// fh_make over a client built from these options.
+pub fn fh_make_with(server: ?Fetcher, feats: []const FeatSpec, sdkopts: Value) *FhHarness {
+    const client = sdk.test_sdk(vnull(), sdkopts);
     client.features.clearRetainingCapacity();
 
     const utility = client.get_utility();

@@ -2,8 +2,10 @@
 const { Result } = require('../Result')
 const { BodyPlan } = require('./BinaryUtility')
 const { isJsonRequest, isRawValue, isStream, defineHeader } = require('./MediaUtility')
+const { dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
 /** @typedef {InstanceType<typeof import('./BinaryUtility').BodyPlan>} BodyPlanType */
 
 /**
@@ -33,6 +35,7 @@ function makeFetchDef(ctx) {
   }
 
   spec.url = url
+  dropUnusedType(ctx, spec)
 
   /** @type {Record<string, any>} */
   const fetchdef = {
@@ -83,6 +86,23 @@ function makeFetchDef(ctx) {
 
   return fetchdef
 }
+
+
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+/**
+ * @param {Context} ctx
+ * @param {Spec} spec
+ * @returns {void}
+ */
+function dropUnusedType(ctx, spec) {
+  const bare = null == spec.body &&
+    ('DELETE' === spec.method || 'none' === ctx.point?.body?.kind)
+  if (bare && !ownNames(ctx).includes(placed('header', 'content-type'))) {
+    dropHeaders(spec.headers, ['content-type'])
+  }
+}
+
 
 // A body streamed from its sources: sized where every part is, and opened
 // again for another attempt only where every source can be read again.

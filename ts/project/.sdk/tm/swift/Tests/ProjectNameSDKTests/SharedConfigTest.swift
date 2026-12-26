@@ -15,7 +15,7 @@ final class SharedConfigTest: XCTestCase {
       throw XCTSkip("this SDK has no entity")
     }
 
-    let sdk = ProjectNameSDK.testSDK(nil, nil)
+    let sdk = try ProjectNameSDK.testSDK(nil, nil)
     var calls = 0
     for name in keysof(entities) {
       guard let make = CodecEntities.entities[name] else { continue }

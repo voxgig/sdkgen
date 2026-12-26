@@ -5,11 +5,12 @@ from projectname_sdk.core.utility_type import ProjectNameUtility
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core import helpers
 from projectname_sdk.utility.option import (
-    DERIVED, OPTION, allows, feature_option, feature_path, option)
+    DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
 from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
 from projectname_sdk.utility.transfer import cancel_body
 from projectname_sdk.utility.media import header_value, is_binary_response
+from projectname_sdk.utility.prepare_headers import direct_ctrl
 from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
 # Load utility registration (populates Utility._registrar)
@@ -21,11 +22,10 @@ from projectname_sdk.features import _has_feature, _make_feature
 
 
 class ProjectNameSDK:
-    # The options hold the credential. Slots keep the map the client reads
-    # and the copy `client.options` returns out of `vars(client)` and every
-    # attribute dump; the dict entry keeps the instance open for everything
-    # else.
-    __slots__ = ("_options", "_options_copy", "__dict__")
+    # The options hold the credential. A slot keeps the map the client reads
+    # out of `vars(client)` and every attribute dump; the dict entry keeps the
+    # instance open for everything else.
+    __slots__ = ("_options", "__dict__")
 
     def __init__(self, options=None):
         self.mode = "live"
@@ -34,7 +34,6 @@ class ProjectNameSDK:
         self.binary = ClientBinary(self)
         self.features = []
         self._options = None
-        self._options_copy = None
 
         utility = ProjectNameUtility()
         self._utility = utility
@@ -58,8 +57,8 @@ class ProjectNameSDK:
         if feature_option(rootctx, "test", "active") is True:
             self.mode = "test"
 
-        self._rootctx.options = opts
-        self.options = vs.clone(opts)
+        self._rootctx.options = vs.clone(opts)
+        self._rootctx.fix_options()
 
         # Add features in the resolved order (make_options puts an explicit
         # list order first, else defaults to test-first). Ordering matters: the
@@ -122,25 +121,17 @@ class ProjectNameSDK:
 
     @property
     def options(self):
-        """A copy of the options as construction validated them. The client
-        reads each one once, at construction, from a map of its own: a change
-        written into this one, or a new map assigned here, changes no request,
-        so build another client for other options."""
-        return self._options_copy
-
-    @options.setter
-    def options(self, value):
-        self._options_copy = value
-
-    def __repr__(self):
-        return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
-
-    # What the client reads, not the copy a caller may have written into.
-    def options_map(self):
+        """A copy of the options as construction validated them, made on each
+        read; the property takes no assignment. The client reads each one
+        once, at construction, from a map of its own, so build another client
+        for other options."""
         out = vs.clone(self._options)
         if isinstance(out, dict):
             return out
         return {}
+
+    def __repr__(self):
+        return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
 
     def get_utility(self):
         return ProjectNameUtility.copy(self._utility)
@@ -155,14 +146,11 @@ class ProjectNameSDK:
         if fetchargs is None:
             fetchargs = {}
 
-        ctrl = helpers.to_map(vs.getprop(fetchargs, "ctrl"))
-        if ctrl is None:
-            ctrl = {}
-
         ctx = utility.make_context({
             "opname": "prepare",
-            "ctrl": ctrl,
+            "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
+        ctx.out["direct"] = {"query": vs.getprop(fetchargs, "query"), "path": vs.getprop(fetchargs, "path")}
 
         # #SecretsResolve
 
@@ -179,12 +167,10 @@ class ProjectNameSDK:
             raise ctx.make_error("spec_method_allow",
                 'Method "' + method + '" not allowed by SDK option ' +
                 OPTION["allow.method"]["path"] + ' value: "' +
-                str(option(ctx, OPTION["allow.method"])) + '"')
+                listed(option(ctx, OPTION["allow.method"])) + '"')
 
         params = direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
-        query = helpers.to_map(vs.getprop(fetchargs, "query"))
-        if query is None:
-            query = {}
+        query = dict(helpers.to_map(vs.getprop(fetchargs, "query")) or {})
 
         headers = utility.prepare_headers(ctx)
 
@@ -210,12 +196,6 @@ class ProjectNameSDK:
             "body": vs.getprop(fetchargs, "body"),
             "step": "start",
         })
-
-        # Merge user-provided headers.
-        uh = vs.getprop(fetchargs, "headers")
-        if isinstance(uh, dict):
-            for k, v in uh.items():
-                ctx.spec.headers[k] = v
 
         # A raw request has no point to declare its response type, so it asks
         # for the JSON it reads: an API that negotiates on Accept otherwise
@@ -253,7 +233,7 @@ class ProjectNameSDK:
             "err": Exception(
                 "ProjectNameSDK: " + op + ": operation not allowed by"
                 " SDK option " + OPTION["allow.op"]["path"] +
-                ' value: "' + str(allow_op) + '"'),
+                ' value: "' + listed(allow_op) + '"'),
         }
 
     # Ungated request path shared by direct and graphql, each of which checks
@@ -271,16 +251,11 @@ class ProjectNameSDK:
             # That error never passes through make_error, so it is cleaned.
             return {"ok": False, "err": utility.clean(self._rootctx, err)}
 
-        if fetchargs is None:
-            fetchargs = {}
-        ctrl = helpers.to_map(vs.getprop(fetchargs, "ctrl"))
-        if ctrl is None:
-            ctrl = {}
-
         ctx = utility.make_context({
             "opname": "direct",
-            "ctrl": ctrl,
+            "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
+        ctx.out["direct"] = {"query": vs.getprop(fetchargs, "query"), "path": vs.getprop(fetchargs, "path")}
 
         url = fetchdef.get("url", "")
         fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)

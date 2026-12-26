@@ -2,6 +2,7 @@ package sdktest
 
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -501,9 +502,9 @@ func TestPipelineMakeRequest(t *testing.T) {
 func TestPipelineDirectLetsGo(t *testing.T) {
 	body := &fhLetGo{}
 	client := newClient(atPath(map[string]any{
-		"auth":  nil,
+		"auth":  map[string]any{"active": false},
 		"base":  "http://direct.test/api",
-		"allow": map[string]any{"op": "direct"},
+		"allow": map[string]any{"op": []any{"direct"}},
 		"system": map[string]any{
 			"fetch": func(string, map[string]any) (map[string]any, error) {
 				return fhHeld(200, body), errors.New("read: connection reset by peer")
@@ -549,6 +550,170 @@ func TestPipelineDirectLetsGoUnread(t *testing.T) {
 	}
 	if want := map[string]int{"no content": 1, "no reader": 1, "read": 0}; !reflect.DeepEqual(want, shapes) {
 		t.Errorf("the answers were let go %v time(s)", shapes)
+	}
+}
+
+func TestPipelinePrepareBody(t *testing.T) {
+	t.Run("a-fractional-limit-buffer-reads-a-bare-stream-within-the-default", func(t *testing.T) {
+		client, utility := plClient(t, map[string]any{"limit": map[string]any{"buffer": 2.5}})
+		ctx := plCtx(client, utility, nil)
+		ctx.Op = sdk.NewOperation(map[string]any{"input": "data"})
+		ctx.Point = map[string]any{"body": map[string]any{"kind": "raw"}}
+		ctx.Reqdata = map[string]any{"$body": strings.NewReader("0123456789")}
+		ctx.Spec = sdk.NewSpec(map[string]any{"headers": map[string]any{}})
+		body := utility.PrepareBody(ctx)
+		if data, ok := body.([]byte); !ok || "0123456789" != string(data) {
+			t.Fatalf("expected the whole stream, got %v", body)
+		}
+	})
+
+	// The point is what the generated config holds for an update whose
+	// definition declares no body.
+	for name, c := range map[string]struct {
+		data, call, headers map[string]any
+		body                any
+	}{
+		"an-operation-that-declares-no-body-sends-its-arguments-without-one": {
+			data:    map[string]any{"id": "t1", "trace": "a1", "full": true},
+			headers: map[string]any{},
+		},
+		"without-a-body-the-content-type-a-call-passes-itself-stays": {
+			data:    map[string]any{"id": "t1"},
+			call:    map[string]any{"Content-Type": "text/plain"},
+			headers: map[string]any{"Content-Type": "text/plain"},
+		},
+		"a-name-beyond-the-arguments-is-sent-as-the-body": {
+			data:    map[string]any{"id": "t1", "trace": "a1", "note": "n"},
+			headers: map[string]any{"content-type": "application/json"},
+			body:    map[string]any{"note": "n"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, utility := plClient(t, nil)
+			ctx := plCtx(client, utility, map[string]any{"headers": c.call})
+			ctx.Op = sdk.NewOperation(map[string]any{"name": "update", "input": "data"})
+			ctx.Point = map[string]any{
+				"method": "PUT", "parts": []any{"thing", "{id}", "seen"}, "params": []any{"id"},
+				"args": map[string]any{
+					"params": []any{map[string]any{"name": "id", "orig": "id", "kind": "param"}},
+					"header": []any{map[string]any{"name": "trace", "orig": "X-Trace", "kind": "header"}},
+					"query":  []any{map[string]any{"name": "full", "orig": "full", "kind": "query"}},
+					"path":   []any{map[string]any{"name": "id"}},
+				},
+				"transform": map[string]any{"req": "`reqdata`", "res": "`body`"},
+				"body":      map[string]any{"kind": "none"},
+			}
+			ctx.Reqdata = c.data
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "headers": plHeaders(c.call)})
+			ctx.Spec.Body = utility.PrepareBody(ctx)
+			if !reflect.DeepEqual(c.body, ctx.Spec.Body) {
+				t.Errorf("body: got %v, want %v", ctx.Spec.Body, c.body)
+			}
+			if _, err := utility.MakeFetchDef(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(c.headers, ctx.Spec.Headers) {
+				t.Errorf("headers: got %v, want %v", ctx.Spec.Headers, c.headers)
+			}
+			if params := utility.PrepareParams(ctx); !reflect.DeepEqual(map[string]any{"id": "t1"}, params) {
+				t.Errorf("params: got %v", params)
+			}
+		})
+	}
+}
+
+// The headers a request goes out with: the call's own, or else the client's.
+func plHeaders(call map[string]any) map[string]any {
+	if nil == call {
+		return map[string]any{"content-type": "application/json"}
+	}
+	headers := map[string]any{}
+	for key, val := range call {
+		headers[key] = val
+	}
+	return headers
+}
+
+func TestPipelineMakeFetchDefContentType(t *testing.T) {
+	own := map[string]any{"Content-Type": "text/plain"}
+	for name, c := range map[string]struct {
+		method     string
+		body       any
+		call, want map[string]any
+	}{
+		"a-delete-without-a-body-states-none":                   {method: "DELETE", want: map[string]any{}},
+		"a-delete-without-a-body-keeps-the-one-its-call-passes": {method: "DELETE", call: own, want: own},
+		"a-delete-with-a-body-keeps-that-of-the-client":         {method: "DELETE", body: map[string]any{"x": 1}, want: plHeaders(nil)},
+		"a-get-without-a-body-keeps-that-of-the-client":         {method: "GET", want: plHeaders(nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, utility := plClient(t, nil)
+			ctx := plCtx(client, utility, map[string]any{"headers": c.call})
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "method": c.method, "headers": plHeaders(c.call)})
+			ctx.Spec.Body = c.body
+			fetchdef, err := utility.MakeFetchDef(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(c.want, fetchdef["headers"]) {
+				t.Errorf("headers: got %v, want %v", fetchdef["headers"], c.want)
+			}
+		})
+	}
+}
+
+// With no origin in the base, a path that starts with // names a host.
+func TestPipelineMakeUrlFollowedLink(t *testing.T) {
+	client, utility := plClient(t, nil)
+	for _, c := range [][3]string{
+		{"http://h", "/v1//a", "http://h/v1//a"},
+		{"http://h", "//other.test/a", "http://h//other.test/a"},
+		{"", "//other.test/a", "/other.test/a"},
+	} {
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = sdk.NewSpec(map[string]any{"base": c[0], "path": c[1]})
+		ctx.Spec.Followed = true
+		ctx.Result = sdk.NewResult(map[string]any{})
+		if url, err := utility.MakeUrl(ctx); err != nil || c[2] != url {
+			t.Errorf("base %q, path %q: got %q (%v), want %q", c[0], c[1], url, err, c[2])
+		}
+	}
+}
+
+// The parameters follow the query a path holds, and its fragment ends the URL.
+func TestPipelineMakeUrlPathWithAQuery(t *testing.T) {
+	client, utility := plClient(t, nil)
+	asked := func(path string, query map[string]any) (string, error) {
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": path,
+			"params": map[string]any{"id": "u1"}, "query": query})
+		ctx.Spec.AuthQuery = []string{"api_key"}
+		ctx.Result = sdk.NewResult(map[string]any{})
+		url, err := utility.MakeUrl(ctx)
+		if _, held := ctx.Result.Resmatch["api_key"]; held {
+			t.Errorf("path %q: the credential is recorded as the match", path)
+		}
+		return url, err
+	}
+	for _, c := range []struct {
+		path  string
+		query map[string]any
+		url   string
+	}{
+		{"/x?page=2", nil, "http://h/x?page=2"},
+		{"/x?page=2", map[string]any{"size": 5}, "http://h/x?page=2&size=5"},
+		{"/x?page=2", map[string]any{"api_key": "KEY01"}, "http://h/x?page=2&api_key=KEY01"},
+		{"/x?page=2#top", map[string]any{"size": 5}, "http://h/x?page=2&size=5#top"},
+		{"/x?", map[string]any{"size": 5}, "http://h/x?size=5"},
+		{"/x/?next=https://a/b", nil, "http://h/x/?next=https://a/b"},
+		{"/x/{id}?user={id}", nil, "http://h/x/u1?user=u1"},
+	} {
+		if url, err := asked(c.path, c.query); err != nil || c.url != url {
+			t.Errorf("path %q: got %q (%v), want %q", c.path, url, err, c.url)
+		}
+	}
+	if _, err := asked("/x?user={name}", nil); err == nil || !strings.Contains(err.Error(), "{name}") {
+		t.Errorf("expected the placeholder left in the query to be refused, got %v", err)
 	}
 }
 
@@ -625,7 +790,7 @@ func TestPipelineMakePointAllowAction(t *testing.T) {
 		for k, v := range atHome(ctx.Options) {
 			options[k] = v
 		}
-		options["allow"] = map[string]any{"op": allow}
+		options["allow"] = map[string]any{"op": []any{allow}}
 		// A context built by hand reads its own options, not its client's table.
 		ctx.Options = atPath(options)
 		ctx.Optable = nil
@@ -672,7 +837,7 @@ func TestPipelineMakePointAllowAction(t *testing.T) {
 	ctx := plCtx(client, utility, nil)
 	ctx.Op = sdk.NewOperation(map[string]any{"name": "load", "entity": "episode",
 		"input": "match", "points": []any{plain, audio}})
-	ctx.Options = atPath(map[string]any{"allow": map[string]any{"op": "list"}})
+	ctx.Options = atPath(map[string]any{"allow": map[string]any{"op": []any{"list"}}})
 	ctx.Optable = nil
 	ctx.Reqmatch = AUDIO()
 	if _, err := utility.MakePoint(ctx); err == nil ||
@@ -815,7 +980,9 @@ func TestPipelineFeatureAdd(t *testing.T) {
 }
 
 func TestPipelineFeatureOrder(t *testing.T) {
-	// The config declares each feature named here: makeOptions refuses any other.
+	// The config declares each feature named here, and the server the options
+	// name: makeOptions refuses any other. The order is of the active ones, as
+	// the constructor reads it: an option filled in names its feature too.
 	resolve := func(feature any) string {
 		client, utility := plClient(t, nil)
 		ctx := utility.MakeContext(map[string]any{
@@ -823,14 +990,23 @@ func TestPipelineFeatureOrder(t *testing.T) {
 			"utility": utility,
 		}, client.GetRootCtx())
 		ctx.Options = atPath(map[string]any{"feature": feature})
-		ctx.Config = map[string]any{"options": map[string]any{}, "feature": map[string]any{
-			"cache": map[string]any{}, "metrics": map[string]any{},
-			"retry": map[string]any{}, "test": map[string]any{}}}
+		server := map[string]any{
+			"name": walk(ctx.Options, pathOf("server.name")), "url": "https://order.example.test"}
+		ctx.Config = map[string]any{"options": map[string]any{}, "servers": []any{server},
+			"feature": map[string]any{
+				"cache": map[string]any{}, "metrics": map[string]any{},
+				"retry": map[string]any{}, "test": map[string]any{}}}
 		if _, err := utility.MakeOptions(ctx); err != nil {
 			t.Fatal(err)
 		}
-		fo, _ := core.Option(ctx, core.DERIVED.FeatureOrder).([]string)
-		return strings.Join(fo, ",")
+		order, _ := core.Option(ctx, core.DERIVED.FeatureOrder).([]string)
+		active := []string{}
+		for _, name := range order {
+			if true == core.FeatureOption(ctx, name, "active") {
+				active = append(active, name)
+			}
+		}
+		return strings.Join(active, ",")
 	}
 
 	t.Run("map-form-is-test-first", func(t *testing.T) {
@@ -890,13 +1066,18 @@ func plAuthBag(spec *sdk.Spec, where string) map[string]any {
 	return spec.Headers
 }
 
-// plAuth is the options auth block every case passes. `basic: false` is
-// explicit: an HTTP Basic API's generated config carries `auth.basic: true`,
-// and a client that merges it in takes a branch needing a secret as well.
-// With none supplied that branch writes nothing, which the probe would then
-// read as a public API.
+// plAuth is the options auth block every case passes.
 func plAuth(prefix string) map[string]any {
-	return map[string]any{"prefix": prefix, "basic": false}
+	return map[string]any{"prefix": prefix}
+}
+
+// plKeyed is a credential, the first scheme's slots set in order, beside other options.
+func plKeyed(values []any, more map[string]any) map[string]any {
+	opts := credential(values...)
+	for k, v := range more {
+		opts[k] = v
+	}
+	return opts
 }
 
 // plAuthCredential runs PrepareAuth once with both containers present and
@@ -926,25 +1107,25 @@ func plAuthProbe(t *testing.T, sdkopts map[string]any) *plAuthCred {
 
 func plAuthCredential(t *testing.T) *plAuthCred {
 	t.Helper()
-	return plAuthProbe(t, keyed(map[string]any{"apikey": "K", "auth": plAuth("Bearer")}))
+	return plAuthProbe(t, keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")})))
 }
 
-// plAuthAnyCredential is every credential this SDK could possibly place: both
-// credentials and Basic switched on, so whichever branch the API has,
-// something lands unless the API is public.
+// plAuthAnyCredential is every credential this SDK could place: each slot its
+// scheme binds set, so something lands unless the API is public.
 func plAuthAnyCredential(t *testing.T) *plAuthCred {
 	t.Helper()
-	return plAuthProbe(t, keyed(map[string]any{
-		"apikey": "K",
-		"secret": "S",
-		"auth":   map[string]any{"prefix": "Bearer", "basic": true},
-	}))
+	return plAuthProbe(t, keyed(plKeyed([]any{"K", "S"}, map[string]any{"auth": plAuth("Bearer")})))
 }
 
 func TestPipelinePrepareAuth(t *testing.T) {
+	// A first set of several schemes places each where the API declares it, and
+	// takes no auth.prefix.
+	if sets := configSets(); 0 < len(sets) && 1 < len(core.SetSchemes(sets[0])) {
+		t.Skip("the first set of this SDK sends several schemes, each placed where the API declares it")
+	}
 
 	t.Run("guards-missing-spec", func(t *testing.T) {
-		client, utility := plClient(t, map[string]any{"apikey": "K"})
+		client, utility := plClient(t, credential("K"))
 		ctx := plCtx(client, utility, nil)
 		ctx.Spec = nil
 		if _, err := utility.PrepareAuth(ctx); fhErrCode(err) != "auth_no_spec" {
@@ -956,6 +1137,25 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	// cases below run on the scheme keyed pins.
 	if nil == keyed(nil) {
 		t.Skip(unkeyed)
+	}
+
+	// The scheme the cases run on decides what goes out: a key or a token as it
+	// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+	chosen := schemeOf(keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")})))
+	basic := nil != chosen && "basic" == chosen["kind"]
+
+	// A primary scheme that is static and signs nothing places its credential.
+	primary, _ := sdk.MakeConfig()["schemes"].([]any)
+	static := false
+	for _, kind := range placing {
+		static = static || (0 < len(primary) && kind == core.ToMapAny(primary[0])["kind"])
+	}
+	b64 := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+	sent := func(key string) string {
+		if basic {
+			return b64(key + ":")
+		}
+		return key
 	}
 
 	cred := plAuthCredential(t)
@@ -990,15 +1190,15 @@ func TestPipelinePrepareAuth(t *testing.T) {
 			t.Error("the probe missed a credential this SDK places, so every " +
 				"case below takes the public-API path")
 		}
+		if static && cred == nil {
+			t.Error("the probe found no credential, though the primary scheme places one")
+		}
 	})
 
-	t.Run("apikey-placed-where-this-api-puts-it", func(t *testing.T) {
+	t.Run("credential-placed-where-this-api-puts-it", func(t *testing.T) {
 		if cred == nil {
 			// A public API places nothing, and that is the whole assertion.
-			if _, has := placed(t, map[string]any{
-				"apikey": "K",
-				"auth":   plAuth("Bearer"),
-			}, nil); has {
+			if _, has := placed(t, plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")}), nil); has {
 				t.Errorf("expected no credential placed at all")
 			}
 			return
@@ -1017,7 +1217,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 		// A header credential is prefix-joined; a query credential is the raw
 		// key, because a query parameter has nowhere to put a scheme name.
-		want := "Bearer K"
+		want := "Bearer " + sent("K")
 		if "query" == cred.where {
 			want = "K"
 		}
@@ -1027,55 +1227,125 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("raw-apikey-empty-prefix-as-is", func(t *testing.T) {
-		value, has := placed(t, map[string]any{
-			"apikey": "K",
-			"auth":   plAuth(""),
-		}, nil)
+	t.Run("raw-credential-empty-prefix-as-is", func(t *testing.T) {
+		value, has := placed(t, plKeyed([]any{"K"}, map[string]any{"auth": plAuth("")}), nil)
 		if cred == nil {
 			if has {
 				t.Errorf("expected no credential placed at all")
 			}
 			return
 		}
-		if value != cred.pair+"K" {
-			t.Errorf("expected %q, got %v", cred.pair+"K", value)
+		if value != cred.pair+sent("K") {
+			t.Errorf("expected %q, got %v", cred.pair+sent("K"), value)
 		}
 	})
 
-	t.Run("empty-apikey-drops-credential", func(t *testing.T) {
-		if _, has := placed(t, map[string]any{
-			"apikey": "",
-			"auth":   plAuth("Bearer"),
-		}, "stale"); has {
-			t.Errorf("expected the credential dropped")
+	// Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+	var left any
+	if nil != cred {
+		left = cred.pair + "stale"
+	}
+
+	t.Run("empty-credential-places-none", func(t *testing.T) {
+		value, _ := placed(t, plKeyed([]any{""}, map[string]any{"auth": plAuth("Bearer")}), "stale")
+		if left != value {
+			t.Errorf("expected %v, got %v", left, value)
 		}
 	})
 
-	t.Run("missing-apikey-drops-credential", func(t *testing.T) {
+	t.Run("auth-switched-off-places-no-credential", func(t *testing.T) {
+		off := plKeyed([]any{"K"}, map[string]any{"auth": map[string]any{"active": false}})
+		if value, _ := placed(t, off, "stale"); left != value {
+			t.Errorf("expected %v, got %v", left, value)
+		}
+	})
+
+	t.Run("missing-credential-option-places-no-credential", func(t *testing.T) {
 		sdkopts := map[string]any{"auth": plAuth("Bearer")}
-		client, _ := plClient(t, sdkopts)
-		options := atHome(client.OptionsMap())
-		if apikey, _ := options["apikey"].(string); apikey != "" {
-			t.Skip("SDK options carry a configured apikey; case not reproducible here")
+		client, _ := plClient(t, keyed(sdkopts))
+		options := atHome(client.Options())
+		for _, id := range slotIds(schemeOf(nil)) {
+			if value, _ := walk(options, id).(string); "" != value {
+				t.Skip("SDK options carry a configured credential; case not reproducible here")
+			}
 		}
-		if _, has := placed(t, sdkopts, "stale"); has {
-			t.Errorf("expected the credential dropped")
+		if value, _ := placed(t, sdkopts, "stale"); left != value {
+			t.Errorf("expected %v, got %v", left, value)
 		}
 	})
 
-	t.Run("public-api-no-auth-block-drops-credential", func(t *testing.T) {
-		sdkopts := map[string]any{"apikey": "K"}
-		client, _ := plClient(t, sdkopts)
-		if atHome(client.OptionsMap())["auth"] != nil {
-			// Option validation supplies an auth shape for this SDK, so a
-			// truly auth-less client cannot be constructed here (the ts test
-			// fakes the client object; Go's prepareAuth reads the concrete
-			// client options).
-			t.Skip("options always carry an auth block in this SDK")
+	// A header's name has no case, the header that holds the cookies included; a
+	// cookie's and a query parameter's name has one. A query argument gives way.
+	t.Run("credential-replaces-the-callers-and-what-a-call-passes-stays", func(t *testing.T) {
+		if nil == cred {
+			return
 		}
-		if _, has := placed(t, sdkopts, "stale"); has {
-			t.Errorf("expected the credential dropped")
+		kind, name := "header", cred.name
+		if "" != cred.pair {
+			kind, name = "cookie", strings.TrimSuffix(cred.pair, "=")
+		} else if "query" == cred.where {
+			kind = "query"
+		}
+		upper := strings.ToUpper(name)
+		if upper == name {
+			upper = strings.ToLower(name)
+		}
+		seeded := map[string]map[string]any{
+			"header": {"x-other": "1", upper: "stale"},
+			"cookie": {"Cookie": "other=1; " + upper + "=2; " + name + "=stale"},
+			"query":  {"other": "1", upper: "2", name: "stale"},
+		}[kind]
+		wanted := map[string]map[string]any{
+			"header": {"x-other": "1", name: sent("K")},
+			"cookie": {"cookie": "other=1; " + upper + "=2; " + name + "=K"},
+			"query":  {"other": "1", upper: "2", name: "K"},
+		}[kind]
+		point := map[string]any{"args": map[string]any{kind: []any{map[string]any{"name": "own", "orig": name}}}}
+		passed := seeded
+		if "query" == kind {
+			passed = wanted
+		}
+		for _, c := range []struct{ given, want map[string]any }{{nil, wanted}, {map[string]any{"own": "stale"}, passed}} {
+			client, utility := plClient(t, keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("")})))
+			ctx := plCtx(client, utility, nil)
+			ctx.Spec = sdk.NewSpec(map[string]any{"step": "s"})
+			ctx.Point, ctx.Reqmatch = point, c.given
+			for key, value := range seeded {
+				plAuthBag(ctx.Spec, cred.where)[key] = value
+			}
+			if _, err := utility.PrepareAuth(ctx); nil != err {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if bag := plAuthBag(ctx.Spec, cred.where); !reflect.DeepEqual(c.want, bag) {
+				t.Errorf("%v: expected %v, got %v", c.given, c.want, bag)
+			}
+		}
+	})
+
+	// HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+	// Lob documents its key as the user with a blank password.
+	t.Run("http-basic-sends-the-user-with-a-blank-password", func(t *testing.T) {
+		if basic && nil == cred {
+			t.Fatal("the probe found no credential where the scheme is HTTP Basic")
+		}
+		if !basic || "headers" != cred.where || "" != cred.pair {
+			return
+		}
+		auth := map[string]any{"auth": plAuth("Basic")}
+		for _, c := range []struct {
+			values []any
+			want   string
+		}{
+			{[]any{"K", "S"}, "Basic " + b64("K:S")},
+			{[]any{"K"}, "Basic " + b64("K:")},
+			{[]any{"K", ""}, "Basic " + b64("K:")},
+		} {
+			if value, _ := placed(t, plKeyed(c.values, auth), nil); c.want != value {
+				t.Errorf("%v: expected %q, got %v", c.values, c.want, value)
+			}
+		}
+		if value, _ := placed(t, plKeyed([]any{"", "S"}, auth), "stale"); left != value {
+			t.Errorf("a blank user should place no credential, got %v", value)
 		}
 	})
 }

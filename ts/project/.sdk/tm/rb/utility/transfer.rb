@@ -333,7 +333,8 @@ module ProjectNameUtilities
   def self.idempotent?(ctx, fetchdef)
     method = (fetchdef["method"] || "GET").to_s.upcase
     return true if TRANSFER_IDEMPOTENT.include?(method)
-    name = (feature_option(ctx, "idempotency", "header") || "idempotency-key").to_s.downcase
+    name = feature_option(ctx, "idempotency", "header")
+    name = (name.is_a?(String) && !name.empty? ? name : "idempotency-key").downcase
     (fetchdef["headers"] || {}).keys.any? { |k| k.to_s.downcase == name }
   end
 

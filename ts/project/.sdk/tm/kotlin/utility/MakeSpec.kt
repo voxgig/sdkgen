@@ -43,7 +43,7 @@ fun makeSpec(ctx: Context): Spec {
   val method = utility.prepareMethod(ctx)
 
   if (method == null || !Option.allows(Option.option(ctx, Option.DERIVED.allowmethod), method)) {
-    val allowMethod = Option.option(ctx, Option.OPTION["allow.method"]) as? String ?: ""
+    val allowMethod = Option.listText(Option.option(ctx, Option.OPTION["allow.method"]))
     throw ctx.makeError(
       "spec_method_allow",
       "Method \"" + (method ?: "") +
@@ -88,14 +88,15 @@ fun makeSpec(ctx: Context): Spec {
     ctx.ctrl.explain!!["spec"] = spec
   }
 
-  // Whatever prepareAuth sets in the query, under whichever name, is the
-  // credential; a key it leaves as it was is the caller's.
+  // Whatever prepareAuth sets in the query, under whichever name, is a
+  // credential, and so is what the caller sends under a scheme's name.
   val query = LinkedHashMap(spec.query)
+  val names = credentialNames(ctx, configSets(ctx))
 
   val authed = utility.prepareAuth(ctx)
 
   authed.authquery = authed.query.entries
-    .filter { !query.containsKey(it.key) || query[it.key] != it.value }
+    .filter { !query.containsKey(it.key) || query[it.key] != it.value || placed("query", it.key) in names }
     .map { it.key }
     .toMutableList()
 

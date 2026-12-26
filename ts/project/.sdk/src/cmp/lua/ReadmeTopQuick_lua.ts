@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, primaryOpCall } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -30,14 +30,14 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
-  const shown = null != exampleEntity &&
-    ['list', 'load'].some((op: string) => entityOps(exampleEntity).includes(op))
+  const shown = null != exampleEntity && null != entityPrimaryOp(exampleEntity)
 
   Content(`\`\`\`lua
 local sdk = require("${model.name}_sdk")
@@ -52,9 +52,8 @@ local client = ${ctor}
     // Lua keyword (e.g. `end`) would otherwise emit uncompilable code.
     const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     const idF = entityIdField(exampleEntity)
-
-    let hasCall = false
 
     if (opnames.includes('list')) {
       Content(`-- List all ${entityItemsPhrase(eName)} (an array of entities, one per record; err on failure)
@@ -64,7 +63,6 @@ for _, ${eVar} in ipairs(${entityListVar(eVar, LANG)}) do
   print(json.encode(${eVar}:data_get()))
 end
 `)
-      hasCall = true
     }
 
     if (opnames.includes('load')) {
@@ -85,7 +83,15 @@ local ${eVar}, err = client:${eName}():load(${loadArg})
 if err then error(err) end
 print(json.encode(${eVar}:data_get()))
 `)
-      hasCall = true
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const call = primaryOpCall(LANG, eName, eVar, primary, idF, exampleEntity)
+      Content(`-- ${entityOpPhrase(primary, eName.toLowerCase())} (returns the entity; err on failure)
+local ${call.resultVar}, err = ${call.expr}
+if err then error(err) end
+print(json.encode(${call.resultVar}:data_get()))
+`)
     }
   }
 

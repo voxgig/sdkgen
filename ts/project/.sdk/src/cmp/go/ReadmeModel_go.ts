@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps, opRequestShape } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -65,7 +65,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     ? (0 < firstMatch.length ? `map[string]any{${firstMatch.map((it: any) =>
       litPair(LANG, it.name, it.name === firstIdF ? '"example_id"' : litFor(LANG, it.type))).join(', ')}}` : 'nil')
     : 'list' === firstPrimaryOp ? listMatchArg(LANG, firstWithOp)
-      : 'map[string]any{/* fields */}'
+      : null == firstPrimaryOp || 0 < opRequestShape(firstWithOp, firstPrimaryOp).items.length
+        ? 'map[string]any{/* fields */}' : 'map[string]any{}'
 
   const resultCallExample = firstPrimaryOp
     ? `Check \`err\` first, then use the value directly (or the typed
@@ -81,7 +82,7 @@ slice):
 `
     : ''
 
-  const optionRows = optionDocs(model)
+  const optionRows = optionDocs(model, [], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
   const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
     .map((v: any) => '`' + v.name + '`')
@@ -115,7 +116,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`OptionsMap\` | \`() map[string]any\` | Deep copy of current SDK options. |
+| \`Options\` | \`() map[string]any\` | Deep copy of current SDK options. |
 | \`GetUtility\` | \`() *Utility\` | Copy of the SDK utility object. |
 | \`Prepare\` | \`(fetchargs map[string]any) (map[string]any, error)\` | Build an HTTP request definition without sending. |
 | \`Direct\` | \`(fetchargs map[string]any) (map[string]any, error)\` | Build and send an HTTP request. |

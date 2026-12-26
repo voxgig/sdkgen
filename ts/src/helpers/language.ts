@@ -1,6 +1,7 @@
 /* Copyright (c) 2024-2026 Voxgig Ltd, MIT License */
 
 import type { ExampleInput, Grammar } from './exampleCall'
+import type { PrimaryCall } from './opExample'
 
 // What the generator asks a target about the language it writes. A target
 // supplies it as `LANG` in `src/cmp/<target>/Language_<target>.ts`; every part
@@ -10,6 +11,7 @@ type Language = {
   name: string
   type?: LanguageTypes
   string?: LanguageStrings
+  value?: LanguageValues
   reserved?: ReadonlySet<string>
   globals?: readonly string[]
   words?: 'camel' | 'snake' | 'kebab'
@@ -24,7 +26,8 @@ type Language = {
 }
 
 
-// `canon` is keyed as `canonKey` gives.
+// `canon` is keyed as `canonKey` gives. Its BINARY is the content of a file, which
+// reads as its STRING where it names none.
 type LanguageTypes = {
   canon?: Record<string, string>
   any?: string
@@ -36,6 +39,18 @@ type LanguageTypes = {
 type LanguageStrings = {
   dollar?: string
   literal?: (text: string) => string
+}
+
+
+// A JSON value on one line, as an option's value is written: `valueLiteral`
+// reads it, and takes `string.literal` where `str` is left out.
+type LanguageValues = {
+  str?: (text: string) => string
+  num?: (n: number) => string
+  truth?: (b: boolean) => string
+  nul?: string
+  list?: (items: string[]) => string
+  map?: (pairs: [string, string][]) => string
 }
 
 
@@ -53,6 +68,7 @@ type LanguageExample = {
   sep?: string
   noArg?: string
   args?: (arg: string) => string
+  bind?: (call: PrimaryCall) => string
 }
 
 
@@ -123,6 +139,7 @@ export type {
   LanguageSdk,
   LanguageStrings,
   LanguageTypes,
+  LanguageValues,
   PackageInput,
 }
 

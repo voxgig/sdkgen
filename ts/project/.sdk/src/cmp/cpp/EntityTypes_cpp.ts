@@ -4,7 +4,7 @@
 import {
   cmp, each, names,
   File, Content,
-  canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions,
+  canonToType, memberNames, opTypeName, opTypeShape, warnEntityTypeCollisions,
   deriveEntityNames,
 } from '@voxgig/sdkgen'
 
@@ -13,7 +13,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { CPP_RESERVED } from './utility_cpp'
+import { CPP_RESERVED, ownNames } from './utility_cpp'
 
 import { LANG } from './Language_cpp'
 
@@ -29,15 +29,18 @@ function cppMember(name: string): string {
 }
 
 
+// The names left out below, which the wire still carries as they are written.
+function otherNames(items: any[]): string {
+  const names = items.filter((it: any) => null != it?.name && !cppIdent(it.name))
+    .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
+  return 0 === names.length ? '' :
+    `// Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`
+}
+
+
 function emitStruct(typeName: string, items: any[], log?: any): void {
-  const seen = new Set<string>()
-  const usable = items.filter((it: any) => {
-    if (!it || null == it.name || !cppIdent(it.name) || seen.has(cppMember(it.name))) {
-      return false
-    }
-    seen.add(cppMember(it.name))
-    return true
-  })
+  const usable = items.filter((it: any) => null != it?.name && cppIdent(it.name))
+  const members = memberNames(usable.map((it: any) => it.name), cppMember)
 
   items.forEach((it: any) => {
     if (it && null != it.name && !cppIdent(it.name) && log && log.warn) {
@@ -50,6 +53,8 @@ function emitStruct(typeName: string, items: any[], log?: any): void {
     }
   })
 
+  Content(otherNames(items))
+
   if (0 === usable.length) {
     Content(`struct ${typeName} {};
 
@@ -59,10 +64,11 @@ function emitStruct(typeName: string, items: any[], log?: any): void {
 
   Content(`struct ${typeName} {
 `)
-  usable.forEach((it: any) => {
-    const opt = !it.optional ? '' : '  // optional' +
-      (null == it.requiredBy ? '' : '; required by ' + it.requiredBy.join(', '))
-    Content(`  ${canonToType(it.type, LANG)} ${cppMember(it.name)};${opt}
+  usable.forEach((it: any, i: number) => {
+    const by = null == it.requiredBy ? '' : '; required by ' + it.requiredBy.join(', ')
+    const notes = [it.optional ? 'optional' + by : '',
+      it.name === members[i] ? '' : JSON.stringify(it.name)].filter((note) => '' !== note).join('; ')
+    Content(`  ${canonToType(it.type, LANG)} ${members[i]};${'' === notes ? '' : '  // ' + notes}
 `)
   })
   Content(`};
@@ -86,6 +92,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   warnEntityTypeCollisions(entity, log, LANG)
 
   const guard = 'SDK_' + model.const.Name.toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_TYPES_HPP'
+  const own = { replace: ownNames(model) }
 
   File({ name: model.const.Name.toLowerCase() + '_types.' + ext }, () => {
 
@@ -108,7 +115,9 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 #include <vector>
 
 #include "core/types.hpp"
+`)
 
+    Content(own, `
 namespace sdk {
 namespace types {
 
@@ -134,9 +143,11 @@ namespace types {
       })
     })
 
-    Content(`} // namespace types
+    Content(own, `} // namespace types
 } // namespace sdk
+`)
 
+    Content(`
 #endif // ${guard}
 `)
   })

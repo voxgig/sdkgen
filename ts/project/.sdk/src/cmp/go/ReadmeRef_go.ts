@@ -1,6 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -10,7 +12,7 @@ import {
 import { exampleValue, goOptionRef, goVarName } from './utility_go'
 import { fileLang } from './fileexample_go'
 
-import { LANG } from './Language_go'
+import { LANG, goModule } from './Language_go'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -53,6 +55,7 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const publishedEntities = each(entity).filter((e: any) => e.active !== false)
+  const prints = 0 < publishedEntities.length
 
 
   File({ name: 'REFERENCE.md' }, () => {
@@ -61,6 +64,14 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
 
 Complete API reference for the ${model.Name} ${target.title} SDK.
 
+An example on this page that shows no import of its own uses ${prints ? 'one or both of these' : 'this one'}:
+
+\`\`\`go
+import (
+${prints ? '    "fmt"\n' : ''}    sdk "${goModule(model, target.name)}"
+)
+\`\`\`
+
 
 ## ${model.Name}SDK
 
@@ -68,7 +79,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model).length ? '' :
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
       ', listed under [Client options](#client-options)'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
@@ -136,7 +147,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`OptionsMap() map[string]any\`
+    Content(`#### \`Options() map[string]any\`
 
 Return a deep copy of the current SDK options.
 
@@ -152,10 +163,10 @@ Make a direct HTTP request to any API endpoint.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`string\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`map[string]any\` | Path parameter values for \`{param}\` substitution. |
-| \`fetchargs["query"]\` | \`map[string]any\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`map[string]any\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`map[string]any\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`any\` | Request body (maps are JSON-serialized). |
 | \`fetchargs["ctrl"]\` | \`map[string]any\` | Control options (e.g. \`map[string]any{"explain": true}\`). |
@@ -219,33 +230,7 @@ fmt.Println(${eVar}.GetName()) // "${ent.name}"
         Content(`
 `)
 
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          // Only emit columns for operations this entity actually exposes —
-          // never advertise a create/update/remove column the entity lacks
-          // (opnames already carries active ops only).
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -340,12 +325,12 @@ fmt.Println(result.(sdk.Entity).Data())
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    ${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`go
 result, err := client.${ent.Name}(nil).${'patch' === opname ? 'Patch' : 'Update'}(map[string]any{
-${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-}, nil)
+${updateLines}}, nil)
 if err != nil {
     panic(err)
 }
@@ -422,21 +407,23 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`go
+        Content(`\`\`\`go
 client, err := sdk.New${model.const.Name}SDK(map[string]any{
     "feature": map[string]any{
 `)
-      activeFeatures.map((f: any) => {
-        Content(`        "${f.name}": map[string]any{"active": true},
+        off.map((f: any) => {
+          Content(`        "${f.name}": map[string]any{"active": true},
 `)
-      })
-      Content(`    },
+        })
+        Content(`    },
 })
 if err != nil {
     panic(err)
@@ -444,6 +431,7 @@ if err != nil {
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

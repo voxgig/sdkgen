@@ -19,6 +19,8 @@ public final class Spec {
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   public var authquery: [String] = []
+  // Whether the path is a followed link's, not the route's.
+  public var followed: Bool = false
 
   public init(_ specmap: VMap?) {
     guard let m = specmap else { return }
@@ -35,5 +37,24 @@ public final class Spec {
     if let v = m.entries["body"] { self.body = v }
     if let v = m.entries["url"], let u = v.asString { self.url = u }
     if let v = m.entries["path"], let pa = v.asString { self.path = pa }
+  }
+
+  // Field for field: what a field holds is shared.
+  init(copying spec: Spec) {
+    parts = spec.parts
+    headers = spec.headers
+    alias = spec.alias
+    base = spec.base
+    prefix = spec.prefix
+    suffix = spec.suffix
+    params = spec.params
+    query = spec.query
+    step = spec.step
+    method = spec.method
+    body = spec.body
+    url = spec.url
+    path = spec.path
+    authquery = spec.authquery
+    followed = spec.followed
   }
 }

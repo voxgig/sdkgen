@@ -11,9 +11,11 @@
 #ifndef SDK_CORE_TYPES_HPP
 #define SDK_CORE_TYPES_HPP
 
+// A library that binds to an SDK reads this name to learn that one is in scope.
+#define SDK_CORE_TYPES_HPP
+
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <functional>
 #include <map>
 #include <memory>
@@ -67,6 +69,15 @@ using OpMapPtr = std::shared_ptr<OpMap>;
 // slot, the path a caller sets it at, the generator's path where the model
 // moved it, the earlier paths a caller is refused at, its flags, and for an
 // option that is off, its default and whether it is retired.
+// The form an earlier release took an option in: where, of what kind, and
+// the code and words a caller who sets it so is refused with.
+struct OptionEarlier {
+  std::string at;
+  std::string from;
+  std::string code;
+  std::string text;
+};
+
 struct OptionEntry {
   std::string id;
   size_t slot = 0;
@@ -77,7 +88,11 @@ struct OptionEntry {
   bool required = false;
   bool secret = false;
   Value retired = Value::undef();
+  // Why no scheme of the SDK reads a value set here.
+  Value unused = Value::undef();
+  std::optional<OptionEarlier> earlier;
   Value dflt = Value::undef();
+  Value example = Value::undef();
   std::string feature;
   std::string key;
   Value (*derive)(const Value& options) = nullptr;
@@ -87,7 +102,7 @@ struct OptionEntry {
 struct OptionDerivedEntries {
   const OptionEntry* featureorder;
   const OptionEntry* testmode;
-  const OptionEntry* scheme;
+  const OptionEntry* set;
   const OptionEntry* allowmethod;
   const OptionEntry* allowop;
 };
@@ -111,7 +126,10 @@ std::string optionPath(const std::string& id);
 bool allows(const Value& set, const std::string& item);
 [[deprecated("use allows(allowSet(names), item)")]]
 bool allowed(const Value& names, const std::string& item);
+std::string allowText(const Value& list);
 std::string headerValue(const Value& headers, const std::string& name);
+Value copied(const Value& val);
+Value directCtrl(const Value& fetchargs);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
                            const Value& sent, SdkErrorPtr failed);
@@ -661,6 +679,8 @@ public:
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   std::vector<std::string> authquery;
+  // Whether the path is a followed link's, not the route's.
+  bool followed = false;
   // A body that streams from its sources, in place of `body`.
   BodyPlanPtr plan;
 
@@ -970,6 +990,9 @@ public:
   virtual Value addOptions() { return Value::undef(); }
 
   virtual void init(CtxPtr ctx, const Value& options) {}
+  // What the feature holds for a credential record, as the secrets feature
+  // holds what its chain resolved; undef where it holds none.
+  virtual Value heldCredential(const std::string& id) { return Value::undef(); }
   virtual void postConstruct(CtxPtr ctx) {}
   virtual void postConstructEntity(CtxPtr ctx) {}
   virtual void setData(CtxPtr ctx) {}
@@ -1038,6 +1061,8 @@ struct CtxOut {
   // Per-call feature state that must end with the call (the c port's
   // ctx_out_extra).
   std::map<std::string, Value> extra;
+  // The same, by feature, for a record a Value cannot hold.
+  std::map<std::string, std::shared_ptr<void>> held;
 };
 
 // ---- Context ----------------------------------------------------------
@@ -1054,7 +1079,6 @@ public:
   Value point = Value::undef();
   Value config = Value::undef();
   Value entopts = Value::undef();
-  Value options = Value::undef();
   // The clean registry, beside the options rather than in them.
   Value cleancfg = Value::undef();
   // The option table make-options builds: read it through util::option.
@@ -1081,6 +1105,10 @@ public:
 
   Context(const CtxSpec& cs, const CtxPtr& basectx);
 
+  // The validated options, as a hook sees them: a copy, so a write into it
+  // reaches no request. A context built by hand takes its own in CtxSpec.
+  Value options() const;
+
   SdkErrorPtr makeError(const std::string& code, const std::string& msg);
 
   // The raw record, for the pipeline's own use.
@@ -1091,6 +1119,9 @@ public:
   std::string to_string() const;
 
 private:
+  Value _options = Value::undef();
+  friend class SdkClient;
+
   OperationPtr resolveOp(const std::string& opname);
 };
 
@@ -1234,9 +1265,6 @@ public:
   std::string mode = "live";
   std::vector<FeaturePtr> features;
 
-  // A copy of the options, for the caller: the pipeline reads the table
-  // make-options builds, so a write here reaches no request.
-  Value options = Value::undef();
   UtilityPtr utility;
   CtxPtr rootctx;
   // The active binary feature's answers, else null.
@@ -1248,7 +1276,8 @@ public:
   explicit SdkClient(const Value& options_);
   virtual ~SdkClient() = default;
 
-  Value optionsMap();
+  // A copy of the validated options, as ts's options() returns.
+  Value options();
   UtilityPtr getUtility();
   CtxPtr getRootCtx() { return rootctx; }
 
@@ -1509,8 +1538,8 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
   if (entopts.is_undef() && basectx) entopts = basectx->entopts;
 
   // Options
-  if (cs.options.is_map()) options = cs.options;
-  if (options.is_undef() && basectx) options = basectx->options;
+  if (cs.options.is_map()) _options = cs.options;
+  if (_options.is_undef() && basectx) _options = basectx->_options;
   if (cs.cleancfg.is_map()) cleancfg = cs.cleancfg;
   if (cleancfg.is_undef() && basectx) cleancfg = basectx->cleancfg;
   if (cs.optable.is_list()) optable = cs.optable;
@@ -1594,6 +1623,8 @@ inline SdkErrorPtr Context::makeError(const std::string& code, const std::string
   return std::make_shared<SdkError>(code, msg, this);
 }
 
+inline Value Context::options() const { return Struct::clone(_options); }
+
 inline Value Context::toValue() const {
   Value o = vmap();
   map_put(o, "id", Value(id));
@@ -1650,8 +1681,7 @@ inline SdkClient::SdkClient(const Value& options_) {
     mode = "test";
   }
 
-  rootctx->options = _options;
-  options = optionsMap();
+  rootctx->_options = _options;
 
   // Add features in the resolved order (makeOptions puts an explicit list
   // order first, else defaults to test-first). Ordering matters: the `test`
@@ -1699,7 +1729,7 @@ inline SdkClient::SdkClient(const Value& options_) {
   utility->featureHook(rootctx, "PostConstruct");
 }
 
-inline Value SdkClient::optionsMap() {
+inline Value SdkClient::options() {
   Value out = Struct::clone(_options);
   return out.is_map() ? out : vmap();
 }
@@ -1721,31 +1751,28 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   UtilityPtr u = utility;
   Value fetchargs = fetchargs_.is_map() ? fetchargs_ : vmap();
 
-  Value ctrl = Helpers::toMapAny(getp(fetchargs, "ctrl"));
-  if (!ctrl.is_map()) ctrl = vmap();
-
   CtxSpec cs;
   cs.setOpname("prepare");
-  cs.ctrlMap = ctrl;
+  cs.ctrlMap = util::directCtrl(fetchargs);
   CtxPtr ctx = u->makeContext(cs, rootctx);
+  ctx->out.extra["direct"] = fetchargs;
 
   Value pathRaw = getp(fetchargs, "path");
   std::string path = pathRaw.is_string() ? pathRaw.as_string() : "";
   Value methodRaw = getp(fetchargs, "method");
   std::string method = methodRaw.is_string() ? methodRaw.as_string() : "";
   if (method.empty()) method = "GET";
-  for (auto& ch : method) ch = (char)std::toupper((unsigned char)ch);
+  for (auto& ch : method) ch = ascii::upper(ch);
 
   if (!util::allows(util::option(ctx, util::DERIVED().allowmethod), method)) {
     throw ctx->makeError("spec_method_allow",
         "Method \"" + method + "\" not allowed by SDK option " +
         util::optionPath("allow.method") + " value: \"" +
-        as_str(util::option(ctx, util::OPTION("allow.method"))) + "\"");
+        util::allowText(util::option(ctx, util::OPTION("allow.method"))) + "\"");
   }
 
   Value params = u->directParams(ctx, path, Helpers::toMapAny(getp(fetchargs, "params")));
-  Value query = Helpers::toMapAny(getp(fetchargs, "query"));
-  if (!query.is_map()) query = vmap();
+  Value query = util::copied(getp(fetchargs, "query"));
 
   Value headers = u->prepareHeaders(ctx);
 
@@ -1766,20 +1793,13 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   map_put(specmap, "step", Value("start"));
   ctx->spec = std::make_shared<Spec>(specmap);
 
-  Value uheaders = Helpers::toMapAny(getp(fetchargs, "headers"));
-  if (uheaders.is_map()) {
-    for (const auto& item : Struct::items(uheaders)) {
-      map_put(ctx->spec->headers, pair_key(item).as_string(), pair_val(item));
-    }
-  }
-
   // A raw request has no point to declare its response type, so it asks for
   // the JSON it reads: an API that negotiates on Accept otherwise answers in
   // its own default format. A caller's own accept wins.
   bool hasAccept = false;
   for (const auto& item : Struct::items(ctx->spec->headers)) {
     std::string key = pair_key(item).as_string();
-    for (auto& ch : key) ch = (char)std::tolower((unsigned char)ch);
+    for (auto& ch : key) ch = ascii::lower(ch);
     if ("accept" == key) {
       hasAccept = true;
       break;
@@ -1798,7 +1818,7 @@ inline bool SdkClient::opAllowed(const std::string& op) {
 }
 
 inline Value SdkClient::opDenied(const std::string& op) {
-  std::string a = as_str(util::option(rootctx, util::OPTION("allow.op")));
+  std::string a = util::allowText(util::option(rootctx, util::OPTION("allow.op")));
   Value out = vmap();
   map_put(out, "ok", Value(false));
   map_put(out, "err", vmap({{"message", Value(
@@ -1860,7 +1880,7 @@ inline Value SdkClient::graphql(const std::string& query, const Value& variables
 }
 
 inline std::string lowerOf(std::string s) {
-  for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (auto& c : s) c = ascii::lower(c);
   return s;
 }
 
@@ -1872,13 +1892,11 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
   UtilityPtr u = utility;
   Value fetchargs = fetchargs_.is_map() ? fetchargs_ : vmap();
 
-  Value ctrl = Helpers::toMapAny(getp(fetchargs, "ctrl"));
-  if (!ctrl.is_map()) ctrl = vmap();
-
   CtxSpec cs;
   cs.setOpname("direct");
-  cs.ctrlMap = ctrl;
+  cs.ctrlMap = util::directCtrl(fetchargs);
   CtxPtr ctx = u->makeContext(cs, rootctx);
+  ctx->out.extra["direct"] = fetchargs;
 
   Value out = vmap();
 

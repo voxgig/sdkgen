@@ -22,6 +22,8 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
+  // Requests at once share the records and the call count, under the lock.
+  private val lock = Any()
   private var netcalls = 0
 
   // A slot's bytes, beside the record store and never in it.
@@ -58,12 +60,16 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       },
     )
 
-    val entities: MutableMap<String, Any?> = entity ?: linkedMapOf()
-    if (entity == null) {
-      options["entity"] = entities
-    }
+    // The records are the feature's own copy: every request deep-copies the
+    // client's options, from whatever thread makes it, so nothing may change
+    // them after construction.
+    val entities: MutableMap<String, Any?> = Helpers.toMapAny(Struct.clone(entity)) ?: linkedMapOf()
 
-    val testFetcher: FetcherFn = { fctx, _, fetchdef -> serve(fctx, entities, fetchdef) }
+    val testFetcher: FetcherFn = { fctx, _, fetchdef ->
+      synchronized(this.lock) {
+        serve(fctx, entities, fetchdef)
+      }
+    }
 
     // Optional network behaviour simulation over the mock transport.
     val net = Helpers.toMapAny(Struct.getprop(options, "net"))
@@ -564,8 +570,10 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     val faults = Transfer.bodyFaults(net["body"]) { ms -> FeatureOptions.fwait(net, null, ms) }
 
     return { ctx, url, fetchdef ->
-      this.netcalls++
-      val call = this.netcalls
+      val call = synchronized(this.lock) {
+        this.netcalls++
+        this.netcalls
+      }
 
       if (FeatureOptions.foptBool(net, "offline", false)) {
         netSleep(ctx, fetchdef, net, pickLatency(net))
@@ -697,20 +705,25 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val v = paramValue(ctx, ctx.point, key)
         val ka = Struct.getprop(op.alias, key)
 
-        val qor = Struct.jt(Struct.jm(key, v))
-        if (ka is String) {
-          qor.add(Struct.jm(ka, v))
-        }
-
-        // An alternative, never a replacement: a seed keeping the parameter
-        // flat is still found.
         val kf = Struct.getprop(idfrom, key)
-        if (kf is String && key != kf) {
-          var nest: Any? = v
-          for (seg in kf.split(".").reversed()) {
-            nest = Struct.jm(seg, nest)
+
+        val qor = Struct.jt()
+        // A record's id is its map key, so a number is also tried as its text.
+        for (form in if (v is Number) listOf(v, Struct.stringify(v)) else listOf(v)) {
+          qor.add(Struct.jm(key, form))
+          if (ka is String) {
+            qor.add(Struct.jm(ka, form))
           }
-          qor.add(nest)
+
+          // An alternative, never a replacement: a seed keeping the parameter
+          // flat is still found.
+          if (kf is String && key != kf) {
+            var nest: Any? = form
+            for (seg in kf.split(".").reversed()) {
+              nest = Struct.jm(seg, nest)
+            }
+            qor.add(nest)
+          }
         }
 
         qand.add(Struct.jm("`\$OR`", qor))

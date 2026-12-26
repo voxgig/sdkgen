@@ -1,6 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -61,6 +63,12 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
 
 Complete API reference for the ${model.Name} ${target.title} SDK.
 
+The examples on this page use this import:
+
+\`\`\`js
+const { ${model.const.Name}SDK } = require('${packageName(model, target.name)}')
+\`\`\`
+
 
 ## ${model.Name}SDK
 
@@ -68,7 +76,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model).length ? '' :
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`js
@@ -156,10 +164,10 @@ Make a direct HTTP request to any API endpoint.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs.path\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs.path\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs.method\` | \`string\` | HTTP method (default: \`GET\`). |
 | \`fetchargs.params\` | \`object\` | Path parameter values for \`{param}\` substitution. |
-| \`fetchargs.query\` | \`object\` | Query string parameters. |
+| \`fetchargs.query\` | \`object\` | Query string parameters, added after a query in the path. |
 | \`fetchargs.headers\` | \`object\` | Request headers (merged with defaults). |
 | \`fetchargs.body\` | \`any\` | Request body (objects are JSON-serialized). |
 | \`fetchargs.ctrl\` | \`object\` | Control options (e.g. \`{ explain: true }\`). |
@@ -238,33 +246,7 @@ const ${eVar} = client.${ent.Name}()
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          // Only emit columns for operations this entity actually exposes —
-          // never advertise a create/update/remove column the entity lacks.
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -342,12 +324,12 @@ const result = await client.${ent.Name}().create({
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `  ${jsKey(it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '  // ')
 
             Content(`\`\`\`js
 const result = await client.${ent.Name}().${opname}({
-${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-})
+${updateLines}})
 \`\`\`
 
 `)
@@ -419,25 +401,28 @@ Return a copy of the entity options.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`js
+        Content(`\`\`\`js
 const client = new ${model.Name}SDK({
   feature: {
 `)
-      activeFeatures.map((f: any) => {
-        Content(`    ${f.name}: { active: true },
+        off.map((f: any) => {
+          Content(`    ${f.name}: { active: true },
 `)
-      })
-      Content(`  }
+        })
+        Content(`  }
 })
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

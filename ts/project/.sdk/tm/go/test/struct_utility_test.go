@@ -1212,11 +1212,28 @@ func TestStructUtility(t *testing.T) {
 		{"range", false},
 		{"rest", false},
 		{"like", false},
+		{"keys", false},
+		{"match", false},
+		{"contains", false},
+		{"unique", false},
+		{"if", false},
+		{"defs", false},
 		{"unknown", false},
+	}
+
+	// A project corpus older than these groups lacks them, so each is
+	// skipped by name there rather than failed.
+	newerGroups := map[string]bool{
+		"keys": true, "match": true, "contains": true,
+		"unique": true, "if": true, "defs": true,
 	}
 
 	for _, group := range validateGroups {
 		t.Run("validate-"+group.name, func(t *testing.T) {
+			if _, has := validateSpec[group.name]; !has && newerGroups[group.name] {
+				t.Skip("corpus predates struct.validate." + group.name +
+					" - refresh .sdk/test/struct from create-sdkgen")
+			}
 			structRunSetFlags(t, validateSpec[group.name], map[string]bool{"null": group.null}, func(v any) (any, error) {
 				m := v.(map[string]any)
 				data := m["data"]

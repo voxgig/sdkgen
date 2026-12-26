@@ -11,15 +11,15 @@
 
 local vs = require("utility.struct.struct")
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 
--- The module, or nil when it is absent; one that fails to load is raised.
-local function optional(modname)
-  local ok, mod = pcall(require, modname)
+-- The module a pcall of require gave, or nil when it is absent; one that fails to load is raised.
+local function optional(name, ok, mod)
   if ok then
     return mod
   end
-  if type(mod) == "string" and mod:find("module '" .. modname .. "' not found", 1, true) then
+  if type(mod) == "string" and mod:find("^module '[^']*" .. name .. "' not found") then
     return nil
   end
   error(mod, 0)
@@ -28,7 +28,7 @@ end
 
 -- True when this SDK was generated with the named feature.
 local function has_feature(name)
-  return optional("feature." .. name .. "_feature") ~= nil
+  return optional(name .. "_feature", pcall(require, "feature." .. name .. "_feature")) ~= nil
 end
 
 
@@ -36,7 +36,7 @@ end
 -- factory, falling back to the feature module directly (so this test also
 -- runs against the raw templates).
 local function make_feature(name)
-  local factory = optional("features")
+  local factory = optional("features", pcall(require, "features"))
   if type(factory) == "table" and type(factory[name]) == "function" then
     return factory[name]()
   end
@@ -73,7 +73,7 @@ end
 local function make_response(status, data, headers)
   local h = {}
   for k, v in pairs(headers or {}) do
-    h[string.lower(k)] = v
+    h[ascii.lower(k)] = v
   end
   return {
     status = status,
@@ -95,7 +95,7 @@ end
 
 
 local function default_server(fctx, fullurl, fetchdef)
-  local method = string.upper(fetchdef["method"] or "GET")
+  local method = ascii.upper(fetchdef["method"] or "GET")
   if method == "GET" then
     return make_response(200, { ok = true, method = method })
   end
@@ -156,7 +156,7 @@ local function make_client(spec)
     features = {},
     _options = runner.at_path({ base = base, headers = spec.headers or {}, feature = {} }),
   }
-  function client:options_map()
+  function client:options()
     local out = vs.clone(self._options)
     if type(out) == "table" then
       return out
@@ -221,7 +221,7 @@ local function make_client(spec)
         table.insert(keys, k)
       end
     end
-    table.sort(keys)
+    table.sort(keys, ascii.less)
     local parts = {}
     for _, k in ipairs(keys) do
       table.insert(parts, vs.escurl(tostring(k)) .. "=" .. vs.escurl(tostring(q[k])))
@@ -1091,6 +1091,17 @@ describe("feature", function()
       assert.are.equal("fixed-key", h.client._idempotency.last)
     end)
 
+    it("reads an empty header option as the default", function()
+      local rec = recording_server()
+      local h = make_client({ features = {
+        { name = "idempotency", options = { header = "" } },
+      }, server = rec.server })
+      h.op({ op = "create", path = "/w" })
+      assert.is_not_nil(rec.calls[1].fetchdef.headers["Idempotency-Key"])
+      assert.is_true(require("utility.transfer").idempotent(h.rootctx,
+        { method = "POST", headers = { ["Idempotency-Key"] = "k1" } }))
+    end)
+
     it("inactive idempotency adds nothing", function()
       local rec = recording_server()
       local h = make_client({ features = {
@@ -1220,6 +1231,20 @@ describe("feature", function()
         assert.are.equal("token-bot", sunk[1].actor)
         assert.are.same({ calls = 1, amount = 1 }, h.client._cost.ops["api_key_scope.list"])
         assert.are.same({ calls = 1, amount = 1 }, h.client._cost.actors["token-bot"])
+      end)
+
+      -- Many locales write 1.25 as 1,25.
+      it("cost: a price and a budget keep their point in every locale", function()
+        local h = make_client({ features = {
+          { name = "cost", options = { header = "x-cost", perUnit = 1, budget = 2.5, onBudget = "deny" } },
+        }, server = recording_server(function()
+          return make_response(200, { ok = true }, { ["x-cost"] = "1.25" })
+        end).server })
+        h.op({ op = "load" })
+        h.op({ op = "load" })
+        local res = h.op({ op = "load" })
+        assert.are.equal("cost_budget", res.error.code)
+        assert.is_truthy(res.error.msg:find("Cost budget of 2.5 USD is spent (2.5 USD used)", 1, true))
       end)
     end
   end)
@@ -1573,6 +1598,27 @@ describe("feature", function()
       local checked = lift({ sources = {} }, spec, {})
       assert.are.equal("`$STRING`", checked.audio)
     end)
+
+    it("F6: the callback hears of a wrong file, once and masked", function()
+      for _, mode in ipairs({ "throw", "report" }) do
+        for _, case in ipairs({ { "t", 1 }, { 5, 2 } }) do
+          local seen = {}
+          local h = make_client({ features = { { name = "validate", options = {
+            mode = mode, onInvalid = function(r) seen[#seen + 1] = r end } } } })
+          local f = h.client.features[1]
+          f.spec = { episode = { op = { create = spec } } }
+          local ctx = { client = h.client, utility = h.utility, out = {}, op = { name = "create", entity = "episode" },
+            reqdata = { title = case[1], password = "hunter22" }, sources = { audio = 7 },
+            make_error = function(_, code, msg) return { code = code, msg = msg } end }
+          f:PreSpec(ctx)
+          assert.are.equal(mode == "report", ctx.out["spec"] == nil)
+          assert.are.equal(1, #seen)
+          assert.are.equal(case[2], #seen[1].errs)
+          assert.is_truthy(seen[1].errs[1]:find("audio to be file content", 1, true))
+          assert.are.equal("[redacted]", seen[1].data.password)
+        end
+      end
+    end)
   end) end
 
 
@@ -1674,7 +1720,7 @@ describe("feature", function()
       require("utility.register")
       local ctx = require("core.context").new({ opname = "" }, nil)
       ctx.utility = require("core.utility_type").new()
-      ctx.options = runner.at_path({ apikey = SECRET, clean = { active = active ~= false, keys = keys } })
+      ctx.options = runner.at_path({ clean = { active = active ~= false, keys = keys, values = { SECRET } } })
       ctx.config = { options = {} }
       ctx.utility.make_options(ctx)
       return ctx.cleancfg
@@ -1726,7 +1772,7 @@ describe("feature", function()
 
     if has_feature("rbac") and has_feature("metrics") and has_feature("cost") then
       it("an action under a sensitive key name is masked in the record and bucket names", function()
-        local cfg = secret_cleancfg(true, "apikey,action")
+        local cfg = secret_cleancfg(true, { "action" })
         local mask = cfg.mask
         local h = make_client({ cleancfg = cfg, features = {
           { name = "rbac", options = {
@@ -2107,6 +2153,30 @@ describe("feature", function()
       }, server = rec.server })
       h.op({ op = "load" })
       assert.are.equal("http://env-proxy:8080", rec.calls[1].fetchdef.proxy)
+    end)
+
+    it("fromEnv fills an empty option", function()
+      local env = { HTTPS_PROXY = "http://env-proxy:8080", NO_PROXY = "api.test" }
+      local cases = { { {}, nil }, { { "other.test" }, "http://env-proxy:8080" } }
+      for _, case in ipairs(cases) do
+        local rec = recording_server()
+        local h = make_client({ features = {
+          { name = "proxy", options = {
+            fromEnv = true, url = "", noProxy = case[1],
+            getenv = function(k) return env[k] end } },
+        }, server = rec.server, base = "http://api.test" })
+        h.op({ op = "load" })
+        assert.are.equal(case[2], rec.calls[1].fetchdef.proxy)
+      end
+    end)
+
+    it("an empty url is no url", function()
+      local rec = recording_server()
+      local h = make_client({ features = {
+        { name = "proxy", options = { url = "", noProxy = {} } },
+      }, server = rec.server })
+      h.op({ op = "load" })
+      assert.is_nil(rec.calls[1].fetchdef.proxy)
     end)
   end) end
 

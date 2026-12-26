@@ -6,6 +6,7 @@
   (:require [sdk.core :as core]
             [sdk.client :as client]
             [sdk.features :as features]
+            [sdk.config :as config]
             [sdk.testutil :as t]
             [voxgig.struct :as vs]))
 
@@ -14,7 +15,7 @@
 (defn- make-ctx [sdk opname]
   (let [utility (core/get-utility sdk)
         ctx (core/make-context (vs/jm "opname" opname "client" sdk "utility" utility) nil)]
-    (when (nil? (core/oget ctx :options)) (core/oset! ctx :options (core/client-options-map sdk)))
+    (when (nil? (core/oget ctx :options)) (core/oset! ctx :options (core/client-options sdk)))
     (core/oset! ctx :cleancfg (core/oget (core/client-root-ctx sdk) :cleancfg))
     ctx))
 
@@ -25,7 +26,7 @@
 
 (defn- resp [status data headers]
   (let [h (vs/jm)]
-    (when (vs/ismap headers) (doseq [item (vs/items headers)] (.put ^java.util.Map h (clojure.string/lower-case (str (vs/getprop item 0))) (vs/getprop item 1))))
+    (when (vs/ismap headers) (doseq [item (vs/items headers)] (.put ^java.util.Map h (core/lower (str (vs/getprop item 0))) (vs/getprop item 1))))
     (core/make-response (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
                                "body" "body" "json" (fn [] data) "headers" h))))
 
@@ -39,7 +40,7 @@
 ;; A POST, then a GET, to a closed port: the guard's code and message, or
 ;; "sent" for a request it let through.
 (defn getonly-probe []
-  (let [sdk (client/make-sdk (t/at-path (vs/jm "base" "http://127.0.0.1:9" "auth" nil)))
+  (let [sdk (client/make-sdk (t/at-path (vs/jm "base" "http://127.0.0.1:9" "auth" (vs/jm "active" false))))
         ctx (make-ctx sdk "create")
         url "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01"]
     (apply str (for [method ["POST" "GET"]]
@@ -70,7 +71,7 @@
     (.start server)
     (try
       (let [base (str "http://127.0.0.1:" (.getPort (.getAddress server)))
-            sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" nil)))
+            sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false))))
             ctx (make-ctx sdk "load")
             fetch (fn [& kvs] ((core/uget ctx :fetcher) ctx (str base "/redirect/r1")
                                (apply vs/jm "method" "GET" "headers" (vs/jm) kvs)))
@@ -83,6 +84,29 @@
         (t/is-eq merr nil "manual error")
         (t/is-eq (mget manual "status") 301 "manual status"))
       (finally (.stop server 0)))))
+
+;; A file read whose definition the transport is given twice, as a retry and a
+;; renewed token send it: each time the redirect is followed.
+(defn- redirect-again-check []
+  (let [calls (atom [])
+        answer (fn [status headers]
+                 (vs/jm "status" status "statusText" "X" "headers" headers
+                        "json" (fn [] nil) "body" "" "bytes" (fn [] (byte-array 0)) "unreadable" false))
+        fetch (fn [url fetchdef]
+                (swap! calls conj [url (vs/getprop fetchdef "redirect")])
+                [(if (clojure.string/ends-with? url "/landed") (answer 200 (vs/jm)) (answer 302 (vs/jm "location" "/landed"))) nil])
+        sdk (client/make-sdk (t/at-path (vs/jm "base" "http://again.example.test" "auth" (vs/jm "active" false)
+                                               "system" (vs/jm "fetch" fetch))))
+        ctx (make-ctx sdk "load")
+        fetchdef (vs/jm "method" "GET" "headers" (vs/jm) "transfer" (vs/jm "direction" "read"))]
+    (dotimes [_ 2]
+      (let [[res err] ((core/uget ctx :fetcher) ctx "http://again.example.test/file" fetchdef)]
+        (t/is-eq err nil "error")
+        (t/is-eq (mget res "status") 200 "status")))
+    (t/is-eq @calls (vec (mapcat identity (repeat 2 [["http://again.example.test/file" "manual"]
+                                                     ["http://again.example.test/landed" "manual"]])))
+             "hops")
+    (t/is-false (vs/haskey fetchdef "redirect") "the definition given was changed")))
 
 ;; A listener that records each request, and answers it as `answer` says.
 (defn- origin-server ^com.sun.net.httpserver.HttpServer [^java.util.List seen answer]
@@ -98,7 +122,7 @@
                           (.add seen {:path path
                                       :body sent
                                       :headers (into {} (for [[k v] (.getRequestHeaders ex)]
-                                                          [(clojure.string/lower-case k) (first v)]))})
+                                                          [(core/lower k) (first v)]))})
                           (when to (.set (.getResponseHeaders ex) "Location" to))
                           (.set (.getResponseHeaders ex) "Content-Type" "application/json")
                           (.sendResponseHeaders ex (int code) (long (if (pos? size) size -1)))
@@ -127,7 +151,12 @@
         api (origin-server api-seen (fn [path] (get moved path [200 nil])))
         base (str "http://127.0.0.1:" (.getPort (.getAddress api)))
         fetch (fn [path method body & opts]
-                (let [sdk (client/make-sdk (t/at-path (apply vs/jm "base" base "apikey" redirect-secret "auth" nil opts)))
+                (let [extra (apply vs/jm opts)
+                      clean (doto (vs/jm "values" (vs/jt redirect-secret))
+                              (.putAll ^java.util.Map (or (vs/getprop extra "clean") (vs/jm))))
+                      sdk (client/make-sdk (t/at-path (doto (vs/jm "base" base "auth" (vs/jm "active" false))
+                                                        (.putAll ^java.util.Map extra)
+                                                        (.put "clean" clean))))
                       ctx (make-ctx sdk "load")
                       fetchdef (vs/jm "method" method
                                       "headers" (vs/jm "authorization" "Bearer abc" "cookie" "sid=abc"
@@ -206,6 +235,7 @@
                     (t/is-true (not (clojure.string/includes? out "GUARDKEY01")) out))))
 
       (chk "fetcher-redirect" redirect-check)
+      (chk "fetcher-redirect-again" redirect-again-check)
       (chk "fetcher-redirect-credential" #(with-origins redirect-credential-check))
       (chk "fetcher-redirect-same-origin" #(with-origins redirect-same-origin-check))
       (chk "fetcher-redirect-body" #(with-origins redirect-body-check))
@@ -231,7 +261,7 @@
                                   (core/oset! ctx :op (core/make-operation
                                                         (vs/jm "name" "load" "entity" "episode" "input" "match"
                                                                "points" (vs/jt plain audio))))
-                                  (core/oset! ctx :options (t/at-path (vs/jm "allow" (vs/jm "op" allow))))
+                                  (core/oset! ctx :options (t/at-path (vs/jm "allow" (vs/jm "op" (vs/jt allow)))))
                                   (core/oset! ctx :reqmatch reqmatch)
                                   (core/oset! ctx :match (vs/jm))
                                   (let [[out err] ((core/uget ctx :make-point) ctx)]
@@ -381,7 +411,7 @@
            (fn [] (let [boom (core/make-error-obj "boom" "boom")
                         u (core/get-utility sdk) _ (core/oset! u :fetcher (fn [_c _u _f] [nil boom]))
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err tuple")
@@ -389,7 +419,7 @@
       (chk "request-nil-transport-becomes-response-error"
            (fn [] (let [u (core/get-utility sdk) _ (core/oset! u :fetcher (fn [_c _u _f] [nil nil]))
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err tuple")
@@ -398,7 +428,7 @@
            (fn [] (let [u (core/get-utility sdk)
                         _ (core/oset! u :fetcher (fn [_c _u _f] [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm "a" 1)) "body" "b") nil]))
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err")
@@ -407,7 +437,7 @@
            (fn [] (let [u (core/get-utility sdk)
                         _ (core/oset! u :make-fetch-def (fn [_ctx] [nil (core/make-error-obj "fetchdef_boom" "boom")]))
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err tuple")
@@ -422,7 +452,7 @@
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)
                         spec (spec-of "method" "POST" "base" "http://h" "path" "a" "body" (vs/jm "password" field "title" "t"))
                         explain (vs/jm)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :cleancfg (core/oget (core/client-root-ctx sdk) :cleancfg))
                     (core/oset! (core/oget ctx :ctrl) :explain explain)
                     (core/oset! ctx :spec spec)
@@ -450,6 +480,92 @@
                       (t/is-nil err "no err")
                       (t/is-true (string? (vs/getprop fetchdef "body")) "body string")
                       (t/is-some (core/oget ctx :result) "result created")))))
+
+      ;; ---- prepare-body, and the content type of a request without one ----
+      ;; The point is what the generated config holds for an update whose
+      ;; definition declares no body.
+      (let [arg (fn [kind name orig] (vs/jt (vs/jm "name" name "orig" orig "kind" kind)))
+            ;; The headers a request goes out with: the call's own, or else the client's.
+            fetched (fn [ctx method body call]
+                      (core/oset! (core/oget ctx :ctrl) :headers call)
+                      (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a" "method" method "body" body
+                                                     "headers" (if (nil? call)
+                                                                 (vs/jm "content-type" "application/json")
+                                                                 (vs/clone call))))
+                      (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
+                        (t/is-nil err "no err")
+                        (vs/getprop fetchdef "headers")))
+            sent (fn [method body call] (fetched (make-ctx sdk "load") method body call))
+            spec-for (fn [data call]
+                       (let [ctx (make-ctx sdk "update")]
+                         (core/oset! ctx :op (core/make-operation (vs/jm "name" "update" "input" "data")))
+                         (core/oset! ctx :point
+                                     (vs/jm "method" "PUT" "parts" (vs/jt "thing" "{id}" "seen") "params" (vs/jt "id")
+                                            "args" (vs/jm "params" (arg "param" "id" "id")
+                                                          "header" (arg "header" "trace" "X-Trace")
+                                                          "query" (arg "query" "full" "full")
+                                                          "path" (vs/jt (vs/jm "name" "id")))
+                                            "transform" (vs/jm "req" "`reqdata`" "res" "`body`")
+                                            "body" (vs/jm "kind" "none")))
+                         (core/oset! ctx :reqdata data)
+                         (let [body ((core/uget ctx :prepare-body) ctx)]
+                           {:params ((core/uget ctx :prepare-params) ctx)
+                            :body body
+                            :headers (fetched ctx "PUT" body call)})))]
+        (chk "body-undeclared-sends-the-arguments-without-one"
+             (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "full" true) nil)]
+                      (t/is-nil (:body spec) "body")
+                      (t/is-eq (:headers spec) (vs/jm) "headers")
+                      (t/is-eq (:params spec) (vs/jm "id" "t1") "params"))))
+        (chk "body-without-one-the-content-type-a-call-passes-itself-stays"
+             (fn [] (let [own (vs/jm "Content-Type" "text/plain")
+                          spec (spec-for (vs/jm "id" "t1") own)]
+                      (t/is-nil (:body spec) "body")
+                      (t/is-eq (:headers spec) own "headers"))))
+        (chk "body-undeclared-is-sent-for-a-name-beyond-the-arguments"
+             (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "note" "n") nil)]
+                      (t/is-eq (:body spec) (vs/jm "note" "n") "body")
+                      (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers"))))
+        (chk "fetchdef-a-delete-without-a-body-states-no-content-type"
+             (fn [] (t/is-eq (sent "DELETE" nil nil) (vs/jm) "headers")))
+        (chk "fetchdef-a-delete-without-a-body-keeps-the-content-type-its-call-passes"
+             (fn [] (let [own (vs/jm "Content-Type" "text/plain")]
+                      (t/is-eq (sent "DELETE" nil own) own "headers"))))
+        (chk "fetchdef-a-delete-with-a-body-keeps-that-of-the-client-as-a-get-does-without-one"
+             (fn [] (let [client (vs/jm "content-type" "application/json")]
+                      (t/is-eq (sent "DELETE" (vs/jm "x" 1) nil) client "with a body")
+                      (t/is-eq (sent "GET" nil nil) client "a GET")))))
+
+      ;; ---- make-url ----
+      ;; With no origin in the base, a path that starts with // names a host.
+      (chk "url-followed-link-is-sent-as-written-and-names-no-host"
+           (fn [] (doseq [[base path url] [["http://h" "/v1//a" "http://h/v1//a"]
+                                           ["http://h" "//other.test/a" "http://h//other.test/a"]
+                                           ["" "//other.test/a" "/other.test/a"]]]
+                    (let [ctx (make-ctx sdk "load")]
+                      (core/oset! ctx :result (core/make-result (vs/jm)))
+                      (core/oset! ctx :spec (spec-of "base" base "path" path "followed" true))
+                      (let [[got err] ((core/uget ctx :make-url) ctx)]
+                        (t/is-nil err "no err")
+                        (t/is-eq got url path))))))
+      (chk "url-the-parameters-follow-the-query-a-path-holds"
+           (fn [] (doseq [[path query want] [["/x?page=2" (vs/jm) "http://h/x?page=2"]
+                                             ["/x?page=2" (vs/jm "size" 5) "http://h/x?page=2&size=5"]
+                                             ["/x?page=2" (vs/jm "api_key" "KEY01") "http://h/x?page=2&api_key=KEY01"]
+                                             ["/x?page=2#top" (vs/jm "size" 5) "http://h/x?page=2&size=5#top"]
+                                             ["/x?" (vs/jm "size" 5) "http://h/x?size=5"]
+                                             ["/x/?next=https://a/b" (vs/jm) "http://h/x/?next=https://a/b"]
+                                             ["/x/{id}?user={id}" (vs/jm) "http://h/x/u1?user=u1"]
+                                             ["/x?user={name}" (vs/jm) "url_param_missing"]]]
+                    (let [ctx (make-ctx sdk "load")]
+                      (core/oset! ctx :result (core/make-result (vs/jm)))
+                      (core/oset! ctx :spec (spec-of "base" "http://h" "path" path "params" (vs/jm "id" "u1")
+                                                     "query" query))
+                      (core/oset! (core/oget ctx :spec) :authquery ["api_key"])
+                      (let [[got err] ((core/uget ctx :make-url) ctx)]
+                        (t/is-eq (if err (:code err) got) want path)
+                        (t/is-nil (vs/getprop (core/oget (core/oget ctx :result) :resmatch) "api_key")
+                                  "no credential in the match"))))))
 
       ;; ---- done + make-error ----
       (chk "done-returns-resdata"
@@ -507,16 +623,23 @@
       ;; map defaults test-first (so the test mock is the base transport), an
       ;; explicit array preserves the developer order, and a map without test
       ;; is deterministic (names sorted). The config declares each feature
-      ;; named here: make-options refuses any other.
+      ;; named here, and the server the options name: make-options refuses any
+      ;; other. The order is of the active ones, as the constructor reads it:
+      ;; an option filled in names its feature too.
       (let [resolve-order
             (fn [feature]
-              (let [ctx (make-ctx sdk "load")]
-                (core/oset! ctx :options (t/at-path (vs/jm "feature" feature)))
+              (let [ctx (make-ctx sdk "load")
+                    options (t/at-path (vs/jm "feature" feature))
+                    server (vs/jm "name" (t/walk options (t/path-of "server.name"))
+                                  "url" "https://order.example.test")]
+                (core/oset! ctx :options options)
                 (core/oset! ctx :config (vs/jm "options" (vs/jm)
+                                               "servers" (vs/jt server)
                                                "feature" (vs/jm "cache" (vs/jm) "metrics" (vs/jm)
                                                                 "retry" (vs/jm) "test" (vs/jm))))
                 (let [o ((core/uget ctx :make-options) ctx)]
-                  [(t/at-home o) (vec (or (core/option ctx (core/DERIVED "featureorder")) []))])))]
+                  [(t/at-home o) (filterv #(= true (core/feature-option ctx % "active"))
+                                          (or (core/option ctx (core/DERIVED "featureorder")) []))])))]
         (chk "feature-order-map-test-first"
              (fn [] (let [[_ order] (resolve-order (vs/jm "metrics" (vs/jm "active" true) "test" (vs/jm "active" true)))]
                       (t/is-deep order ["test" "metrics"] "test-first"))))
@@ -527,65 +650,128 @@
                       (t/is-eq (vs/getpath o "feature.metrics.active") true "metrics normalized")
                       (t/is-eq (vs/getpath o "feature.test.active") true "test normalized"))))
         (chk "feature-order-no-test-deterministic"
-             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true) "cache" (vs/jm "active" true)))]
+             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true)
+                                                                 "cache" (vs/jm "active" true)))]
                       (t/is-deep order ["cache" "retry"] "sorted")))))
 
       ;; ---- prepare-auth ----
       ;; The credential's container and name are this API's own, so the cases
-      ;; read them from a probe run. A nil probe means a public API. `basic`
-      ;; is false so an HTTP Basic SDK places the key as it is.
-      (let [auth-ctx (fn [opts spec]
-                       (let [c (fake-client-opts opts)
-                             ctx (core/make-context (vs/jm "client" c "utility" utility "opname" "load") nil)]
-                         (core/oset! ctx :spec spec)
-                         ctx))
-            auth (fn [prefix] (vs/jm "prefix" prefix "basic" false))
-            bags (fn [] (core/make-spec (vs/jm "headers" (vs/jm) "query" (vs/jm) "step" "s")))
-            bag (fn [spec where] (core/oget spec (if (= "query" where) :query :headers)))
-            ;; A cookie credential rides the header bag as `<scheme>=K`.
-            cookie-pair? (fn [v] (and (string? v) (some? (re-matches #"[^=;]+=K" v))))
-            probe (fn [opts]
-                    (let [spec (bags) ctx (auth-ctx opts spec)]
-                      ((core/uget ctx :prepare-auth) ctx)
-                      (some (fn [where]
-                              (when-let [name (first (vs/keysof (bag spec where)))]
-                                (let [value (mget (bag spec where) name)]
-                                  {:where where :name name :value value
-                                   :pair (if (and (= "headers" where) (= "cookie" name) (cookie-pair? value))
-                                           (subs value 0 (dec (count value))) "")})))
-                            ["headers" "query"])))
-            cred (probe (vs/jm "apikey" "K" "auth" (auth "Bearer")))
-            placed (fn [opts seed]
-                     (let [spec (bags)]
-                       (when (and cred seed)
-                         (.put ^java.util.Map (bag spec (:where cred)) (:name cred) (str (:pair cred) seed)))
-                       (let [ctx (auth-ctx opts spec)]
+      ;; read them from a probe run. A nil probe means a public API. The first
+      ;; scheme decides what goes out: a key or a token as it is, HTTP Basic
+      ;; the user and password joined and base64-encoded (RFC 7617). A first
+      ;; set of several schemes places each where the API declares it, and
+      ;; takes no auth.prefix.
+      (if-let [several (let [s (vs/getprop (config/shared-config) "sets")
+                             l (when (and (vs/islist s) (vs/ismap (first s))) (vs/getprop (first s) "scheme"))]
+                         (when (and (vs/islist l) (< 1 (count l)))
+                           "the first set of this SDK sends several schemes, each placed where the API declares it"))]
+        (println (str "pipeline: prepare-auth skipped, " several))
+        (let [auth-config (config/shared-config)
+              first-scheme (let [s (vs/getprop auth-config "schemes")] (when (vs/islist s) (first s)))
+              basic? (and (vs/ismap first-scheme) (= "basic" (vs/getprop first-scheme "kind")))
+              ;; A first scheme that takes a credential option and does not sign places it.
+              static? (and (vs/ismap first-scheme) (some? (vs/getprop first-scheme "kind"))
+                           (not= "hmac" (vs/getprop first-scheme "kind"))
+                           (let [n (vs/getprop first-scheme "needs")] (and (vs/islist n) (pos? (count n)))))
+              b64 (fn [^String v] (.encodeToString (java.util.Base64/getEncoder) (.getBytes v "UTF-8")))
+              sent (fn [k] (if basic? (b64 (str k ":")) k))
+              with-credential (fn [value second & kvs]
+                                (doto (t/credential value second) (.putAll ^java.util.Map (apply vs/jm kvs))))
+              auth-ctx (fn [opts spec]
+                         (let [c (fake-client-opts opts)
+                               ctx (core/make-context (vs/jm "client" c "utility" utility "opname" "load"
+                                                             "config" auth-config) nil)]
+                           (core/oset! ctx :spec spec)
+                           ctx))
+              auth (fn [prefix] (vs/jm "prefix" prefix))
+              bags (fn [] (core/make-spec (vs/jm "headers" (vs/jm) "query" (vs/jm) "step" "s")))
+              bag (fn [spec where] (core/oget spec (if (= "query" where) :query :headers)))
+              ;; A cookie credential rides the header bag as `<scheme>=K`.
+              cookie-pair? (fn [v] (and (string? v) (some? (re-matches #"[^=;]+=K" v))))
+              probe (fn [opts]
+                      (let [spec (bags) ctx (auth-ctx opts spec)]
+                        ((core/uget ctx :prepare-auth) ctx)
+                        (some (fn [where]
+                                (when-let [name (first (vs/keysof (bag spec where)))]
+                                  (let [value (mget (bag spec where) name)]
+                                    {:where where :name name :value value
+                                     :pair (if (and (= "headers" where) (= "cookie" name) (cookie-pair? value))
+                                             (subs value 0 (dec (count value))) "")})))
+                              ["headers" "query"])))
+              cred (probe (with-credential "K" nil "auth" (auth "Bearer")))
+              placed (fn [opts seed]
+                       (let [spec (bags)]
+                         (when (and cred seed)
+                           (.put ^java.util.Map (bag spec (:where cred)) (:name cred) (str (:pair cred) seed)))
+                         (let [ctx (auth-ctx opts spec)]
+                           ((core/uget ctx :prepare-auth) ctx)
+                           (when cred (mget (bag spec (:where cred)) (:name cred))))))
+              ;; Where no credential is placed, what holds the scheme's name is the
+              ;; caller's and goes out.
+              left (when cred (str (:pair cred) "stale"))]
+          (chk "auth-guards-missing-spec"
+               (fn [] (let [ctx (auth-ctx (with-credential "K" nil "auth" (auth "")) nil)]
+                        (t/is-eq (:code (second ((core/uget ctx :prepare-auth) ctx))) "auth_no_spec" "no spec"))))
+          ;; Without this every case below could pass on the public-API path.
+          (chk "auth-probe-finds-the-credential"
+               (fn [] (t/is-eq (some? cred)
+                               (some? (probe (with-credential "K" "S" "auth" (auth "Bearer"))))
+                               "probe")
+                 (t/is-true (or (not static?) (some? cred))
+                            "the first scheme is static and does not sign, and the probe finds no credential")))
+          (chk "auth-apikey-placed-where-this-api-puts-it"
+               (fn [] (cond
+                        (nil? cred) (t/is-nil (placed (with-credential "K" nil "auth" (auth "Bearer")) nil) "public API")
+                        (not= "" (:pair cred)) (t/is-true (cookie-pair? (:value cred)) (str "cookie: " (:value cred)))
+                        ;; A query parameter has nowhere to put a scheme name.
+                        :else (t/is-eq (:value cred) (if (= "query" (:where cred)) "K" (str "Bearer " (sent "K"))) "placed"))))
+          (chk "auth-raw-apikey"
+               (fn [] (t/is-eq (placed (with-credential "K" nil "auth" (auth "")) nil)
+                               (when cred (str (:pair cred) (sent "K"))) "raw")))
+          (chk "auth-empty-apikey-places-none"
+               (fn [] (t/is-eq (placed (with-credential "" nil "auth" (auth "Bearer")) "stale") left "none placed")))
+          (chk "auth-switched-off-places-none"
+               (fn [] (t/is-eq (placed (with-credential "K" nil "auth" (vs/jm "active" false)) "stale") left
+                               "none placed")))
+          (chk "auth-missing-credential-places-none"
+               (fn [] (t/is-eq (placed (vs/jm "auth" (auth "Bearer")) "stale") left "none placed")))
+          ;; A header's name has no case, the header that holds the cookies included; a
+          ;; cookie's and a query parameter's name has one. A query argument gives way.
+          (chk "auth-replaces-the-callers-credential-and-what-a-call-passes-stays"
+               (fn []
+                 (when cred
+                   (let [pair (:pair cred)
+                         where (cond (not= "" pair) "cookie" (= "query" (:where cred)) "query" :else "header")
+                         own (if (= "cookie" where) (subs pair 0 (dec (count pair))) (:name cred))
+                         upper (.toUpperCase ^String own java.util.Locale/ROOT)
+                         other (if (= upper own) (core/lower own) upper)
+                         sends (fn [k value]
+                                 (case where
+                                   "query" (vs/jm "other" "1" other "2" own value)
+                                   "cookie" (vs/jm k (str "other=1; " other "=2; " own "=" value))
+                                   (vs/jm "x-other" "1" k value)))
+                         seeded (fn [] (sends (if (= "cookie" where) "Cookie" other) "stale"))
+                         replaced (sends (if (= "cookie" where) "cookie" own) (sent "K"))]
+                     (doseq [passes [false true]]
+                       (let [spec (bags)
+                             held (bag spec (:where cred))
+                             ctx (auth-ctx (with-credential "K" nil "auth" (auth "")) spec)
+                             args (vs/jm where (vs/jt (vs/jm "name" "own" "orig" own)))]
+                         (.putAll ^java.util.Map held (seeded))
+                         (core/oset! ctx :point (vs/jm "args" args))
+                         (when passes (core/oset! ctx :reqmatch (vs/jm "own" "stale")))
                          ((core/uget ctx :prepare-auth) ctx)
-                         (when cred (mget (bag spec (:where cred)) (:name cred))))))]
-        (chk "auth-guards-missing-spec"
-             (fn [] (let [ctx (auth-ctx (vs/jm "auth" (auth "") "apikey" "K") nil)]
-                      (t/is-eq (:code (second ((core/uget ctx :prepare-auth) ctx))) "auth_no_spec" "no spec"))))
-        ;; Without this every case below could pass on the public-API path.
-        (chk "auth-probe-finds-the-credential"
-             (fn [] (t/is-eq (some? cred)
-                             (some? (probe (vs/jm "apikey" "K" "secret" "S"
-                                                  "auth" (vs/jm "prefix" "Bearer" "basic" true))))
-                             "probe")))
-        (chk "auth-apikey-placed-where-this-api-puts-it"
-             (fn [] (cond
-                      (nil? cred) (t/is-nil (placed (vs/jm "apikey" "K" "auth" (auth "Bearer")) nil) "public API")
-                      (not= "" (:pair cred)) (t/is-true (cookie-pair? (:value cred)) (str "cookie: " (:value cred)))
-                      ;; A query parameter has nowhere to put a scheme name.
-                      :else (t/is-eq (:value cred) (if (= "query" (:where cred)) "K" "Bearer K") "placed"))))
-        (chk "auth-raw-apikey"
-             (fn [] (t/is-eq (placed (vs/jm "apikey" "K" "auth" (auth "")) nil)
-                             (when cred (str (:pair cred) "K")) "raw")))
-        (chk "auth-empty-apikey-drops"
-             (fn [] (t/is-nil (placed (vs/jm "apikey" "" "auth" (auth "Bearer")) "stale") "dropped")))
-        (chk "auth-public-api-drops"
-             (fn [] (t/is-nil (placed (vs/jm "apikey" "K") "stale") "dropped")))
-        (chk "auth-missing-apikey-drops"
-             (fn [] (t/is-nil (placed (vs/jm "auth" (auth "Bearer")) "stale") "dropped"))))
+                         (t/is-deep held (if (and passes (not= "query" where)) (seeded) replaced)
+                                    (if passes "an argument" "the caller's"))))))))
+          ;; HTTP Basic joins the user with a password, which may be empty (RFC 7617).
+          (chk "auth-basic-joins-user-and-password"
+               (fn [] (if-not basic?
+                        (println "pipeline: auth-basic skipped, the first scheme is not HTTP Basic")
+                        (let [basic (auth "Basic")]
+                          (t/is-eq (placed (with-credential "K" "S" "auth" basic) nil) (str "Basic " (b64 "K:S")) "both")
+                          (t/is-eq (placed (with-credential "K" nil "auth" basic) nil) (str "Basic " (b64 "K:")) "no password")
+                          (t/is-eq (placed (with-credential "K" "" "auth" basic) nil) (str "Basic " (b64 "K:")) "an empty password")
+                          (t/is-eq (placed (with-credential "" "S" "auth" basic) "stale") "stale" "no user")))))))
 
       ;; ---- result helpers ----
       (chk "result-headers-non-hash-empty"

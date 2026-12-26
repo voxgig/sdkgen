@@ -13,7 +13,7 @@ import { featureDocs, honoursActivationOrder } from './FeatureDocs'
 import { PIPELINE_STAGES, pipelineLength } from './FeatureHook'
 
 import { entityIdField, pickExampleEntity } from '../helpers/opShape'
-import { dataArg, idLiteral, listMatchArg, matchArg } from '../helpers/opExample'
+import { dataArg, heldMatch, idLiteral, listMatchArg, matchArg } from '../helpers/opExample'
 import { exampleVarName } from '../helpers/naming'
 import { entityName } from '../helpers/exampleCall'
 import { hasDirect } from './ReadmeAgentSetup'
@@ -81,7 +81,7 @@ const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
   const hasEntityExample = !!(ex && primaryOp && lang.entityState)
 
   let eName = 'Entity', eLower = 'entity', stateArg = '', matchIdF: string | null = null, idLit = ''
-  let idF: string | null = null
+  let idF: string | null = null, matchHeld: string | null = null
   if (hasEntityExample) {
     eName = entityName(ex)
     eLower = exampleVarName(eName.toLowerCase(), language)
@@ -100,8 +100,9 @@ const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
     } else {
       stateArg = dataArg(language, ex, primaryOp as string, idF)
     }
-    // Only a match op keys the `.match()` comment on `{ id: ... }`.
+    // Only a match op that names a record by its id says what `.match()` returns.
     matchIdF = isMatchOp ? idF : null
+    matchHeld = null == matchIdF ? null : heldMatch(language, ex, primaryOp as string, idF, idLit)
   }
 
   Content(`
@@ -173,7 +174,7 @@ were added in.
 `)
     Content(lang.entityState({
       model, ent: ex, op: primaryOp as string, idF,
-      eName, eLower, arg: stateArg, matchIdF, idLit,
+      eName, eLower, arg: stateArg, matchIdF, idLit, matchHeld,
     }))
   }
 

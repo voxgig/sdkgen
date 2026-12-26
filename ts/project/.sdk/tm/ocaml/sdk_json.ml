@@ -67,6 +67,20 @@ let json_read (s : string) : value =
         if c = ',' then loop () else lst (List.rev !acc)
       in loop ()
     end
+  and hex4 () =
+    let code = int_of_string ("0x" ^ String.sub s !pos 4) in
+    pos := !pos + 4; code
+  (* A high surrogate joins the low one escaped after it; a lone half is
+     U+FFFD. *)
+  and unicode () =
+    let hi = hex4 () in
+    let next = !pos in
+    let lo =
+      if 0xD800 <= hi && hi < 0xDC00 && next + 1 < n && String.sub s next 2 = "\\u"
+      then (pos := next + 2; hex4 ()) else 0 in
+    if 0xDC00 <= lo && lo <= 0xDFFF then
+      Uchar.of_int (0x10000 + (hi - 0xD800) * 0x400 + (lo - 0xDC00))
+    else (pos := next; if Uchar.is_valid hi then Uchar.of_int hi else Uchar.rep)
   and pstr () =
     adv ();
     let b = Buffer.create 16 in
@@ -80,18 +94,7 @@ let json_read (s : string) : value =
          | '/' -> Buffer.add_char b '/' | 'n' -> Buffer.add_char b '\n'
          | 't' -> Buffer.add_char b '\t' | 'r' -> Buffer.add_char b '\r'
          | 'b' -> Buffer.add_char b '\b' | 'f' -> Buffer.add_char b '\012'
-         | 'u' ->
-           let hex = String.sub s !pos 4 in pos := !pos + 4;
-           let code = int_of_string ("0x" ^ hex) in
-           if code < 128 then Buffer.add_char b (Char.chr code)
-           else if code < 2048 then begin
-             Buffer.add_char b (Char.chr (0xC0 lor (code lsr 6)));
-             Buffer.add_char b (Char.chr (0x80 lor (code land 0x3F)))
-           end else begin
-             Buffer.add_char b (Char.chr (0xE0 lor (code lsr 12)));
-             Buffer.add_char b (Char.chr (0x80 lor ((code lsr 6) land 0x3F)));
-             Buffer.add_char b (Char.chr (0x80 lor (code land 0x3F)))
-           end
+         | 'u' -> Buffer.add_utf_8_uchar b (unicode ())
          | c -> Buffer.add_char b c);
         loop ()
       end else (Buffer.add_char b c; loop ())

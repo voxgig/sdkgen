@@ -148,6 +148,20 @@ describe('actionstrip: the $action selector never reaches the wire', () => {
     })
 
 
+    test(lang + ': transformRequest keeps a path argument out of the body', () => {
+      const reqdata = { name: 'n', id: 'i1', thing_id: 'i1' }
+      const before = JSON.stringify(reqdata)
+      const args = { params: [{ name: 'id', orig: 'thingId' }], path: [{ name: 'id' }, { name: 'thing_id' }] }
+      const plain: any = bodyCtx(reqdata)
+      plain.point.args = args
+      deepStrictEqual(transformRequest(plain), { name: 'n' })
+      const wrapped: any = bodyCtx(reqdata, { thing: '`reqdata`' })
+      wrapped.point.args = args
+      deepStrictEqual(transformRequest(wrapped), { thing: { name: 'n' } })
+      strictEqual(JSON.stringify(reqdata), before, 'reqdata was mutated')
+    })
+
+
     test(lang + ': transformRequest keeps an argument its point marks as a field', () => {
       const reqdata = { name: 'n', locale: 'en', session_id: 's1' }
       for (const kind of ['header', 'cookie', 'query']) {
@@ -175,7 +189,9 @@ describe('actionstrip: the $action selector never reaches the wire', () => {
 
 // An update whose `version` is read-only and `hidden` inactive, beside the
 // writable `title`, `locale`, `theme` and `lang`, several of them routed too.
-function updatePoint(bf?: any): any {
+// `more` replaces parts of the point, `op` names the operation it belongs to,
+// and `field` the record field the entity keeps its identity in.
+function updatePoint(bf?: any, more: any = {}, op = 'update', field = 'id'): any {
   const arg = (k: string, n: string, or = n) => ({ k, n, or, t: '`$STRING`' })
   const model = {
     const: { Name: 'Marker' },
@@ -186,14 +202,16 @@ function updatePoint(bf?: any): any {
         entity: {
           thing: {
             name: 'thing',
+            id: { name: 'id', field },
             fields: {
               id: { n: 'id' }, title: { n: 'title' }, locale: { n: 'locale' },
               theme: { n: 'theme' }, lang: { n: 'lang' },
               version: { n: 'version', ro: true }, hidden: { n: 'hidden', a: false },
+              ...('id' === field ? {} : { [field]: { n: field } }),
             },
             op: {
-              update: {
-                name: 'update', points: [{
+              [op]: {
+                name: op, points: [{
                   m: 'PUT', o: '/things/{id}', s: [{ lit: 'things' }, { var: 'id' }],
                   g: {
                     params: [arg('param', 'id')],
@@ -203,6 +221,7 @@ function updatePoint(bf?: any): any {
                   },
                   t: { req: '`reqdata`', res: '`body`' },
                   ...(undefined === bf ? {} : { bf }),
+                  ...more,
                 }],
               },
             },
@@ -211,7 +230,7 @@ function updatePoint(bf?: any): any {
       },
     },
   }
-  return configDefinition(model as any).def.entity.thing.op.update.points[0]
+  return configDefinition(model as any).def.entity.thing.op[op].points[0]
 }
 
 
@@ -249,7 +268,161 @@ describe('actionstrip: the config marks a routed argument the body keeps', () =>
         id: 't1', title: 'x', locale: 'en', theme: 'dark', lang: 'fr', version: '2', trace: 't1',
       })
       ctx.point.args = updatePoint(['lang', 'title', 'version']).args
-      deepStrictEqual(transformRequest(ctx), { id: 't1', title: 'x', lang: 'fr' })
+      deepStrictEqual(transformRequest(ctx), { title: 'x', lang: 'fr' })
+    })
+  }
+})
+
+
+describe('actionstrip: the config names the path parameters a body leaves out', () => {
+
+  const left = (...args: Parameters<typeof updatePoint>) =>
+    (updatePoint(...args).args.path || []).map((arg: any) => arg.name)
+  const params = (...names: string[]) => ({
+    g: { params: names.map((n) => ({ k: 'param', n, or: n, t: '`$STRING`' })) },
+  })
+
+
+  test('a parameter the JSON body does not declare is left out', () => {
+    deepStrictEqual(left(['title']), ['id'])
+    deepStrictEqual(left(false), ['id'])
+  })
+
+
+  test('a parameter the JSON body declares too is kept', () => {
+    deepStrictEqual(left(['id', 'title']), [])
+  })
+
+
+  test('without bf an active field is kept, and a name that is no field is left out', () => {
+    deepStrictEqual(left(undefined, params('id', 'group_id')), ['group_id'])
+    deepStrictEqual(left(undefined, params('hidden', 'version')), ['hidden', 'version'])
+  })
+
+
+  test('the record field an entity keeps its identity in is left out beside the parameter', () => {
+    deepStrictEqual(left(['title'], {}, 'update', 'thing_id'), ['id', 'thing_id'])
+    deepStrictEqual(left(['thing_id', 'title'], {}, 'update', 'thing_id'), ['id'])
+  })
+
+
+  test('a parameter the request transform reads is kept', () => {
+    deepStrictEqual(left(['title'], { t: { req: { ref: '`reqdata.id`' }, res: '`body`' } }), [])
+  })
+
+
+  test('a match and a GraphQL call have no such list', () => {
+    for (const op of ['load', 'list', 'remove']) {
+      deepStrictEqual(left(['title'], {}, op), [], op)
+    }
+    deepStrictEqual(left(['title'], { k: 'graphql' }), [])
+  })
+
+
+  for (const op of ['create', 'update', 'patch']) {
+    test('a ' + op + ' leaves its path parameter out', () => {
+      deepStrictEqual(left(['title'], {}, op), ['id'])
+    })
+  }
+})
+
+
+// A point whose definition declares no request body (`nb`) sends one only
+// where the call gives a name that is none of the operation's arguments.
+describe('actionstrip: a point that declares no request body', () => {
+
+  const bodiless = (more: any = {}, op = 'update', field = 'id') =>
+    updatePoint(undefined, { nb: true, ...more }, op, field)
+
+  test('the config gives its body no kind, and says nothing without the mark', () => {
+    for (const op of ['create', 'update', 'patch', 'load', 'list', 'remove']) {
+      deepStrictEqual(bodiless({}, op).body, { kind: 'none' }, op)
+    }
+    strictEqual(updatePoint().body, undefined)
+    strictEqual(updatePoint(undefined, { nb: false }).body, undefined)
+    strictEqual(bodiless({ k: 'graphql' }).body, undefined)
+  })
+
+
+  test('the config marks no argument as a field of the body', () => {
+    deepStrictEqual(marked(bodiless()), [])
+    const left = (point: any) => (point.args.path || []).map((arg: any) => arg.name)
+    deepStrictEqual(left(bodiless()), ['id'])
+    deepStrictEqual(left(bodiless({}, 'update', 'thing_id')), ['id', 'thing_id'])
+    for (const op of ['load', 'list', 'remove']) {
+      deepStrictEqual(bodiless({}, op).fields || [], [], op)
+    }
+  })
+
+
+  for (const [lang, , transformRequest] of IMPL) {
+    const shims = { '../types': {}, '../Schema': schema() }
+    const { prepareBody } = loadTemplate(lang + '/src/utility/PrepareBodyUtility.' + lang, shims)
+    const { makeFetchDef } = loadTemplate(lang + '/src/utility/MakeFetchDefUtility.' + lang, shims)
+
+    const send = (reqdata: any, over: any = {}, input = 'data') => {
+      const ctx: any = {
+        utility: { ...utility, transformRequest, makeUrl: () => 'https://api.test/things/t1' },
+        op: { name: 'update', input },
+        spec: {
+          method: over.method ?? 'PUT',
+          headers: { 'Content-Type': 'application/json', 'x-client': 'c1', ...over.headers },
+        },
+        point: over.point ?? bodiless(),
+        ctrl: over.ctrl ?? {},
+        result: {},
+        ['data' === input ? 'reqdata' : 'reqmatch']: reqdata,
+      }
+      const body = ctx.spec.body = prepareBody(ctx)
+      return { body, headers: makeFetchDef(ctx).headers }
+    }
+    const ARGS = { id: 't1', locale: 'en', trace: 't1', theme: 'dark', lang: 'fr', version: '2' }
+
+    test(lang + ': arguments alone send no body, and no content type in any case', () => {
+      deepStrictEqual(send(ARGS), { body: undefined, headers: { 'x-client': 'c1' } })
+      deepStrictEqual(send({ ...ARGS, $action: 'close' }), { body: undefined, headers: { 'x-client': 'c1' } })
+      deepStrictEqual(send({}), { body: undefined, headers: { 'x-client': 'c1' } })
+      deepStrictEqual(send(ARGS, {}, 'match'), { body: undefined, headers: { 'x-client': 'c1' } })
+    })
+
+
+    test(lang + ': the content type a call passes itself stays without a body', () => {
+      deepStrictEqual(send(ARGS, { headers: { 'Content-Type': 'text/plain' },
+        ctrl: { headers: { 'Content-Type': 'text/plain' } } }),
+      { body: undefined, headers: { 'Content-Type': 'text/plain', 'x-client': 'c1' } })
+      const point = bodiless()
+      point.args.header.push({ kind: 'header', name: 'sent_as', orig: 'content-type' })
+      deepStrictEqual(send({ ...ARGS, sent_as: 'text/csv' }, { point, headers: { 'Content-Type': 'text/csv' } }),
+        { body: undefined, headers: { 'Content-Type': 'text/csv', 'x-client': 'c1' } })
+    })
+
+
+    test(lang + ': a name beyond the arguments is sent, with the content type', () => {
+      const headers = { 'Content-Type': 'application/json', 'x-client': 'c1' }
+      deepStrictEqual(send({ ...ARGS, title: 'x' }), { body: { title: 'x' }, headers })
+      // A falsy value was given all the same.
+      deepStrictEqual(send({ ...ARGS, title: null }).body, { title: null })
+      deepStrictEqual(send({ ...ARGS, count: 0 }).body, { count: 0 })
+    })
+
+
+    test(lang + ': without the mark an empty object is sent, as before', () => {
+      const headers = { 'Content-Type': 'application/json', 'x-client': 'c1' }
+      deepStrictEqual(send({ id: 't1' }, { point: updatePoint(['title']) }), { body: {}, headers })
+    })
+
+
+    test(lang + ': a DELETE states a content type for a body, or where the call passes one', () => {
+      const headers = { 'Content-Type': 'application/json', 'x-client': 'c1' }
+      const remove = (reqmatch: any, over: any = {}) =>
+        send(reqmatch, { point: updatePoint(undefined, {}, 'remove'), method: 'DELETE', ...over }, 'match')
+      deepStrictEqual(remove({ id: 't1' }), { body: undefined, headers: { 'x-client': 'c1' } })
+      deepStrictEqual(remove({ id: 't1' }, { method: 'GET' }), { body: undefined, headers })
+      deepStrictEqual(remove({ id: 't1', title: 'x' }, { point: updatePoint(['title'], {}, 'remove') }),
+        { body: { title: 'x' }, headers })
+      const own = { 'Content-Type': 'text/plain' }
+      deepStrictEqual(remove({ id: 't1' }, { headers: own, ctrl: { headers: own } }),
+        { body: undefined, headers: { ...headers, ...own } })
     })
   }
 })
@@ -384,6 +557,11 @@ describe('actionstrip: every SDK target strips the selector', () => {
         lang + ': ' + SITES[lang].body[0] + ' never leaves the query arguments out')
     })
 
+    test(lang + ': transform-request builds the body without the path arguments', () => {
+      ok(/\bheader\W+cookie\W+query\W+path\b/.test(siteText(SITES[lang].body)),
+        lang + ': ' + SITES[lang].body[0] + ' never leaves the path arguments out')
+    })
+
     test(lang + ': transform-request keeps an argument its point marks as a field', () => {
       ok(/["']field["']|\.field\b/.test(siteText(SITES[lang].body)),
         lang + ': ' + SITES[lang].body[0] + ' never reads the field marker on an argument')
@@ -423,6 +601,61 @@ const BODY_SITES: Record<string, Site> = {
   clojure: ['clojure/src/sdk/core.clj', '(defn- match-body '],
   ocaml: ['ocaml/sdk_prepare_body.ml', 'let prepare_body_util '],
 }
+
+
+// Where each target builds the fetch definition, and settles the content type.
+const FETCH_SITES: Record<string, Site> = {
+  ts: ['ts/src/utility/MakeFetchDefUtility.ts'],
+  js: ['js/src/utility/MakeFetchDefUtility.js'],
+  go: ['go/utility/make_fetch_def.go'],
+  py: ['py/pkg/utility/make_fetch_def.py'],
+  rb: ['rb/utility/make_fetch_def.rb'],
+  php: ['php/utility/MakeFetchDef.php'],
+  java: ['java/utility/MakeFetchDef.java'],
+  c: ['c/utility/make_fetch_def.c'],
+  csharp: ['csharp/utility/MakeFetchDef.cs'],
+  lua: ['lua/utility/make_fetch_def.lua'],
+  perl: ['perl/utility/make_fetch_def.pm'],
+  rust: ['rust/utility/make_fetch_def.rs'],
+  cpp: ['cpp/utility/make_fetch_def.cpp'],
+  zig: ['zig/core/utility.zig', 'fn drop_unused_type('],
+  swift: ['swift/Sources/ProjectNameSDK/utility/Make.swift', 'func dropUnusedType('],
+  kotlin: ['kotlin/utility/MakeFetchDef.kt'],
+  scala: ['scala/utility/Make.scala', 'def dropUnusedType('],
+  elixir: ['elixir/lib/projectname/make_fetch_def.ex'],
+  clojure: ['clojure/src/sdk/core.clj', '(defn- drop-unused-type! '],
+  ocaml: ['ocaml/sdk_make_fetch_def.ml'],
+}
+
+
+describe('actionstrip: every SDK target keeps an undeclared body off the wire', () => {
+
+  // Those whose rule stands too far from the match body to share its window.
+  const UNDECLARED: Record<string, Site> = {
+    elixir: ['elixir/lib/projectname/prepare_body.ex'],
+    clojure: ['clojure/src/sdk/core.clj', '(defn- undeclared-body '],
+  }
+
+  test('the fetch site table covers exactly the SDK targets', () => {
+    deepStrictEqual(Object.keys(FETCH_SITES).sort(), [...SDK_TARGETS].sort())
+  })
+
+  for (const lang of SDK_TARGETS) {
+    test(lang + ': prepare-body reads the kind that declares none', () => {
+      ok(/["']none["']/.test(siteText(UNDECLARED[lang] ?? BODY_SITES[lang])),
+        lang + ': ' + BODY_SITES[lang][0] + ' sends an undeclared body')
+    })
+
+    test(lang + ': the fetch definition of a DELETE, or of a point that declares no body, ' +
+      'reads the call\'s own headers', () => {
+        const text = siteText(FETCH_SITES[lang])
+        ok(/["']DELETE["']/.test(text) && /["']none["']/.test(text) && /["']content-type["']/.test(text),
+          lang + ': ' + FETCH_SITES[lang][0] + ' states a content type without a body')
+        ok(/own[_-]?names/i.test(text),
+          lang + ': ' + FETCH_SITES[lang][0] + ' drops a content type the call passes itself')
+      })
+  }
+})
 
 
 // A list, load or remove routed to POST sends the fields its point lists in

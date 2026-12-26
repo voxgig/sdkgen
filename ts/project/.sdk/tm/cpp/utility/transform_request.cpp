@@ -1,7 +1,6 @@
 #include "transform_request.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,9 +23,9 @@ std::string fieldRef(const Value& val) {
     return "";
   }
   std::string name = ref.substr(prefix.size(), ref.size() - prefix.size() - 1);
-  if (std::isdigit(static_cast<unsigned char>(name[0]))) return "";
+  if (ascii::digit(name[0])) return "";
   for (char c : name) {
-    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return "";
+    if (!(ascii::alnum(c) || c == '_')) return "";
   }
   return name;
 }
@@ -141,11 +140,12 @@ bool fieldArg(CtxPtr ctx, const std::string& name) {
 }
 
 // A header, cookie or query argument travels where prepareHeaders or
-// prepareQuery sends it, so the body is built from the request data without
-// it, unless the point marks it as a field the body keeps.
+// prepareQuery sends it, and a `path` one in the URL, so the body is built
+// from the request data without it, unless the point marks it as a field the
+// body keeps.
 std::vector<std::string> routedArgNames(CtxPtr ctx) {
   std::vector<std::string> names;
-  for (const char* kind : {"header", "cookie", "query"}) {
+  for (const char* kind : {"header", "cookie", "query", "path"}) {
     for (const auto& arg : callArgs(ctx, kind)) {
       if (!fieldArg(ctx, arg.name)) names.push_back(arg.name);
     }

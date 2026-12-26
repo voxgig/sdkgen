@@ -1,6 +1,8 @@
 
 import { cmp, Content } from '@voxgig/sdkgen'
 
+import { phpNamespace } from './utility_php'
+
 
 const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
   const { target, ctx$: { model } } = props
@@ -15,6 +17,13 @@ when the API schema changes. The typed models in
 SDK is regenerated.
 
 Use \`Helpers::to_map()\` to safely validate that a value is an array.
+
+### Namespaces
+
+The client class \`${model.const.Name}SDK\` and the error class
+\`${model.const.Name}Error\` are global. The entity classes, the typed models
+and the libraries the SDK carries are in the namespace
+\`${phpNamespace(model)}\`, so one program can load more than one generated SDK.
 
 ### Directory structure
 

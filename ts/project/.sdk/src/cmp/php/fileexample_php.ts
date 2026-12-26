@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -31,12 +31,14 @@ function phpValue(type: any, placeholder: string): { code: string, value: any } 
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, or
-// its write is sent with.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
+// The record a file example addresses: what a slot's read is matched by, its
+// write is sent with, or a call takes. A handle sends no header and no cookie
+// from it.
+function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
   const idF = entityIdField(ent)
-  const items = 'read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF)
+  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
+    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
+    .filter((it: any) => 'call' === way || null == it.wire)
   return items
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     .map((it: any) => ({
@@ -60,7 +62,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const cls = entityClassName(ent, entityCollection(model), true)
   const err = model.const.Name + 'Error'
   const handle = (slot: string) => eVar + '->binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
-  const switched = feature ? optionPairs(model, [['feature.binary.active', 'true']]) : []
+  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']) : []
   const opened = feature ? '$client = new ' + model.const.Name + 'SDK(' +
     (0 === switched.length ? '' : phpOptionArray(switched)) + ');\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
@@ -223,7 +225,7 @@ function sessionExample(model: any, ent: any, eVar: string, accessor: string,
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'write')
+  const items = fileIdentity(ent, 'create', 'call')
     .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
   return opened +
     '$content = $client->binary()->bytes("\\x01\\x02\\x03\\x04");\n' +
@@ -245,10 +247,10 @@ function attempts(model: any): number {
 
 
 // What the examples read, for the test that runs them: each entity with a
-// slot gets the record its examples address, and each slot it reads holds
-// content of the declared media type. Where a download resumes, the mock
-// cuts the first save's every attempt short, so its example has a token to
-// resume from.
+// slot gets a record under every value they pass, whichever of them is its
+// id, and each slot it reads holds content of the declared media type. Where
+// a download resumes, the mock cuts the first save's every attempt short, so
+// its example has a token to resume from.
 function fileSeed(model: any, entities: any[], target: any): {
   entity: Record<string, any>, binary: Record<string, any>, net?: Record<string, any>
 } {
@@ -260,33 +262,29 @@ function fileSeed(model: any, entities: any[], target: any): {
     'Example file content.'
   for (const ent of entities) {
     const slots = entitySlots(ent)
-    const idF = entityIdField(ent)
     if (0 === slots.length) {
       continue
     }
-    const items = slots.flatMap((s: any) => [
-      ...(null == s.read ? [] : fileIdentity(ent, s.read, 'read')),
-      ...(null == s.write ? [] : fileIdentity(ent, s.write, 'write')),
-    ])
-    // Slots whose routes name no record belong to the entity's one record.
-    const id = 0 === items.length ? 'example_id' : items.find((it) => it.name === idF)?.value
-    if (null == id || (null == idF && 0 < items.length)) {
-      continue
-    }
-    const record: Record<string, any> = { id }
-    for (const it of items) {
-      record[it.name] = it.value
-    }
-    if ('string' === typeof ent.id?.field && '' !== ent.id.field) {
-      record[ent.id.field] = id
-    }
-    entity[ent.name] = { [String(id)]: record }
-    for (const s of slots.filter((s: any) => null != s.read)) {
-      binary[ent.name] = binary[ent.name] || { [String(id)]: {} }
-      binary[ent.name][String(id)]['' === s.name ? '$body' : s.name] = {
-        data: content,
-        type: slotMedia(ent, s).read || 'application/octet-stream',
+    const record: Record<string, any> = {}
+    const held: Record<string, any> = {}
+    for (const s of slots) {
+      if (null != s.write) {
+        fileIdentity(ent, s.write, 'write').forEach((it) => { record[it.name] = it.value })
       }
+      if (null != s.read) {
+        fileIdentity(ent, s.read, 'read').forEach((it) => { record[it.name] = it.value })
+        held['' === s.name ? '$body' : s.name] = {
+          data: content,
+          type: slotMedia(ent, s).read || 'application/octet-stream',
+        }
+      }
+    }
+    // A slot whose route names no record reads the entity's first by key:
+    // `example_id` is seeded for that one.
+    const ids = ['example_id', ...Object.values(record).filter((v) => 'object' !== typeof v).map(String)]
+    entity[ent.name] = Object.fromEntries(ids.map((id) => [id, { ...record, id }]))
+    if (0 < Object.keys(held).length) {
+      binary[ent.name] = Object.fromEntries(ids.map((id) => [id, held]))
     }
   }
   return resumes && 0 < Object.keys(binary).length ?

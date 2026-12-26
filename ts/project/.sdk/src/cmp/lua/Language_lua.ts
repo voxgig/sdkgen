@@ -36,6 +36,7 @@ const LANG: Language = {
       ARRAY: 'table',
       OBJECT: 'table',
       ANY: 'any',
+      BINARY: 'string|table',
     },
     any: 'any',
     union: '|',
@@ -44,6 +45,15 @@ const LANG: Language = {
   string: {
     dollar: '\\u{24}',
     literal: luaString,
+  },
+
+  value: {
+    nul: 'nil',
+    // An empty table reads as a map, but for one marked as an array.
+    list: (items) => 0 === items.length ? 'setmetatable({}, { __jsontype = "array" })' :
+      `{ ${items.join(', ')} }`,
+    map: (pairs) => 0 === pairs.length ? '{}' :
+      `{ ${pairs.map(([k, v]) => `${luaKey(k)} = ${v}`).join(', ')} }`,
   },
 
   reserved: RESERVED,
@@ -56,6 +66,7 @@ const LANG: Language = {
     pair: (name, value) => `${luaKey(name)} = ${value}`,
     factory: (Name) => `client:${Name}()`,
     sep: ':',
+    bind: (call) => `local ${call.resultVar}, err = ${call.expr}`,
   },
 
   fence: 'lua',
@@ -71,7 +82,7 @@ const LANG: Language = {
   },
 
   commands: {
-    install: 'luarocks make',
+    install: 'luarocks make --only-deps',
     viaMake: true,
   },
 }

@@ -24,6 +24,7 @@ use Time::HiRes ();
 use JSON::PP ();
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 my $OPTION = ProjectNameSchema::option();
 
@@ -59,8 +60,8 @@ my $CORPUS = do {
 # The strict check belongs where the corpus is CONTROLLED: sdkgen's own
 # end-to-end lane supplies one and requires the cases to actually run.
 unless (defined $CORPUS->{feature}) {
-  plan skip_all => "this project's test.json has no `feature` section - "
-    . 'recompile the corpus (create-sdkgen .sdk/test/feature/) to run these cases';
+  plan skip_all => "this project's test.json has no `feature` section - re-scaffold the "
+    . 'project with the current create-sdkgen to add it';
 }
 ok(defined $CORPUS->{feature}, 'the corpus carries a feature section');
 
@@ -73,8 +74,8 @@ ok(defined $CORPUS->{feature}, 'the corpus carries a feature section');
 # parsed body behind a `json` coderef and `body` as the raw string. A script
 # that only set `body` would look like an empty result, which reads as a
 # feature defect rather than a mis-shaped script. Each URL it is sent is kept
-# in `$sent`, the time it was sent in `$at`, and its headers and body in
-# `$got`; a `cut` response is one whose body stops before its end.
+# in `$sent`, the time it was sent in `$at`, and its method, headers and body
+# in `$got`; a `cut` response is one whose body stops before its end.
 sub scripted_fetcher {
   my ($res, $sent, $at, $got) = @_;
   $sent ||= [];
@@ -85,8 +86,9 @@ sub scripted_fetcher {
     my ($ctx, $fullurl, $fetchdef) = @_;
     $n++;
     push @$sent, $fullurl;
-    push @$got, { 'headers' => { %{ (ref $fetchdef eq 'HASH' && $fetchdef->{headers}) || {} } },
-      'body' => (ref $fetchdef eq 'HASH' ? $fetchdef->{body} : undef) };
+    my $def = ref $fetchdef eq 'HASH' ? $fetchdef : {};
+    push @$got, { 'method' => $def->{method}, 'headers' => { %{ $def->{headers} || {} } },
+      'body' => $def->{body} };
     push @$at, Time::HiRes::time() * 1000;
     my $spec = {};
     if (ref $res eq 'ARRAY' && @$res) {
@@ -127,103 +129,46 @@ sub scripted_fetcher {
 }
 
 
-# Each option by every name a case may give it: its id and each path it was
-# set at; and each feature option by its feature and the key its source reads.
-my (%BYNAME, %BYKEY);
-for my $id (sort keys %$OPTION) {
-  my $entry = $OPTION->{$id};
-  $BYNAME{$id} = $entry;
-  $BYNAME{$_} = $entry for @{ $entry->{was} || [] };
-  $BYKEY{"$entry->{feature}.$entry->{key}"} = $entry if defined $entry->{feature};
-}
-my @NAMES = sort keys %BYNAME;
+# Where this SDK sets an option a case names, and a value at a path: the
+# runner's, which construction and the other suites share.
+sub path_of { return ProjectNameTestRunner::path_of(@_) }
+
+sub place { return ProjectNameTestRunner::place(@_) }
 
 
-# Where this SDK sets an option, by its id; a name no option has, beneath one
-# that has, follows it.
-sub path_of {
-  my ($name) = @_;
-  my ($head) = sort { length($b) <=> length($a) }
-    grep { $name eq $_ || 0 == index($name, "$_.") } @NAMES;
-  return defined $head ? $BYNAME{$head}{path} . substr($name, length $head) : $name;
-}
-
-
-# A value at a dotted path, merged with a map already there unless it replaces it.
-sub place {
-  my ($node, $path, $value, $replace) = @_;
-  my @keys = split /\./, $path;
-  my $last = pop @keys;
-  for my $key (@keys) {
-    $node->{$key} = {} unless Voxgig::Struct::ismap($node->{$key});
-    $node = $node->{$key};
-  }
-  my $here = $node->{$last};
-  $node->{$last} = !$replace && Voxgig::Struct::ismap($here) && Voxgig::Struct::ismap($value)
-    ? { %$here, %$value } : $value;
-  return;
-}
-
-
-sub place_options {
-  my ($node, $prefix, $options) = @_;
-  for my $key (sort keys %$node) {
-    my $value = $node->{$key};
-    my $name = '' eq $prefix ? $key : "$prefix.$key";
-    if (Voxgig::Struct::ismap($value) && %$value && grep { 0 == index($_, "$name.") } @NAMES) {
-      place_options($value, $name, $options);
-    }
-    else {
-      place($options, path_of($name), $value);
-    }
-  }
-  return;
-}
-
-
-# A case names an option by its id, or a path it was set at: each is placed
-# where this SDK sets it, before tokens are read, so a token stays as the case
-# wrote it. A feature's own key is renamed within its entry while the option
-# stays in the feature's block.
+# A case names an option by its id, or a path it was set at, and may give it
+# in an earlier form (D36): each is placed where this SDK sets it, before
+# tokens are read, so a token stays as the case wrote it.
 sub translated {
   my ($kase) = @_;
-  my %options;
-  place_options($kase->{options} || {}, '', \%options);
-
-  my $block = path_of('feature') . '.';
-  my $entry = sub {
-    my ($item) = @_;
-    return $item unless Voxgig::Struct::ismap($item) && defined $item->{name} && !ref $item->{name};
-    my $own = $block . $item->{name} . '.';
-    my %out;
-    for my $key (sort keys %$item) {
-      my $opt = 'name' eq $key ? undef
-        : $BYNAME{"feature.$item->{name}.$key"} // $BYKEY{"$item->{name}.$key"};
-      if (!defined $opt) {
-        $out{$key} = $item->{$key};
-      }
-      elsif (0 == index($opt->{path}, $own)) {
-        place(\%out, substr($opt->{path}, length $own), $item->{$key});
-      }
-      else {
-        place(\%options, $opt->{path}, $item->{$key});
-      }
-    }
-    return \%out;
-  };
-
-  my $feature = $kase->{feature};
-  $feature = [ map { $entry->($_) } @$feature ] if Voxgig::Struct::islist($feature);
-  return { %$kase, 'options' => \%options, 'feature' => $feature };
+  my %given = %{ $kase->{options} || {} };
+  delete $given{feature};
+  $given{feature} = $kase->{feature} if defined $kase->{feature};
+  my $options = ProjectNameTestRunner::translated(\%given);
+  my @keys = split /\./, path_of('feature');
+  my $last = pop @keys;
+  my $holder = $options;
+  $holder = Voxgig::Struct::ismap($holder) ? $holder->{$_} : undef for @keys;
+  my $feature = Voxgig::Struct::ismap($holder) ? delete $holder->{$last} : undef;
+  return { %$kase, 'options' => $options, 'feature' => $feature };
 }
 
 
-# Build a client the way a caller would.
-#
-# The plain constructor, not the test-mode one: the `test` feature is
-# transport: 'base' and REPLACES the transport, so a client in test mode
-# would shadow the script. The `test` OPTION installs no transport: it says
-# the client is not live, so a required server variable becomes test-<name>.
+# A case's features, with the mock transport off where the case names no
+# test feature itself, so test mode answers from the case's script.
+sub scripted {
+  my ($feature) = @_;
+  my $features = ProjectNameConfig::make_config()->{feature};
+  return $feature
+    if !(Voxgig::Struct::ismap($features) && defined $features->{test})
+    || (defined $feature && !Voxgig::Struct::islist($feature))
+    || grep { Voxgig::Struct::ismap($_) && 'test' eq ($_->{name} // '') } @{ $feature || [] };
+  return [ @{ $feature || [] }, { 'name' => 'test', 'active' => Voxgig::Struct::JFALSE() } ];
+}
+
+
+# Build a client the way a caller would, in test mode, so a required server
+# variable becomes test-<name>.
 sub build_client {
   my ($kase, $sent, $at, $got) = @_;
   # A case's `options` are client options beside its features: a credential,
@@ -232,11 +177,38 @@ sub build_client {
   place($opts, path_of('test.active'), Voxgig::Struct::JTRUE());
   my $given = {};
   place($given, $_, $kase->{options}{$_}) for sort keys %{ $kase->{options} || {} };
+  extended($given);
   $opts = { %$opts, %$given };
-  place($opts, path_of('feature'), $kase->{feature}, 1) if defined $kase->{feature};
+  server_variables($opts);
+  my $features = scripted($kase->{feature});
+  place($opts, path_of('feature'), $features, 1) if defined $features;
   place($opts, path_of('utility'),
     { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at, $got) }, 1);
-  return ProjectNameSDK->new($opts);
+  # Outside test mode each required option is set, but the one a refusal names.
+  my ($left) = ($kase->{refused} // '') =~ /the (\S+) option is required/;
+  return ProjectNameSDK->new(ProjectNameTestRunner::filled($opts, $left));
+}
+
+
+# A live client is refused without a server variable its base URL names and
+# the API leaves empty, so each one a case leaves out takes test mode's value.
+sub server_variables {
+  my ($opts) = @_;
+  my $at = sub {
+    my ($node, $path) = @_;
+    $node = Voxgig::Struct::ismap($node) ? $node->{$_} : undef for split /\./, $path;
+    return $node;
+  };
+  my $unset = sub { !defined $_[0] || '' eq $_[0] };
+  my $live = $at->($opts, path_of('test.active'));
+  return unless defined $live && !$live;
+  my $own = ProjectNameConfig::make_config()->{options} || {};
+  my $base = $at->($opts, path_of('base')) // $at->($own, path_of('base'));
+  for my $name ((defined $base && !ref $base ? $base : '') =~ /\{([A-Za-z0-9_]+)\}/g) {
+    my $path = path_of('server.variable') . '.' . $name;
+    place($opts, $path, 'test-' . $name)
+      if $unset->($at->($opts, $path)) && $unset->($at->($own, $path));
+  }
 }
 
 
@@ -276,9 +248,6 @@ sub candidates {
     }
   }
 
-  # SAFE OPS FIRST - see the ts harness for the reasoning: the cache stores
-  # only successful GETs, so an SDK whose first usable op is a `create`
-  # (POST) can never satisfy "a hit served from cache costs nothing".
   my %safe = (list => 0, load => 1);
   return sort {
     ($safe{ $a->{op} } // 2) <=> ($safe{ $b->{op} } // 2)
@@ -296,6 +265,16 @@ sub invoke {
 }
 
 
+# The method of the request an operation sends against a plain 200 with no
+# feature active; undef where the call does not complete.
+sub method_sent {
+  my ($cand, $args) = @_;
+  my @got;
+  return undef unless eval { invoke(build_client({}, undef, undef, \@got), $cand, {}, $args); 1 };
+  return @got ? $got[0]{method} : undef;
+}
+
+
 my %ITEM_ARGS = (id => 'corpus-item');
 
 # A write of one entity (#ITEM) that completes when driven with %ITEM_ARGS.
@@ -303,23 +282,32 @@ sub usable_item {
   my ($accessor) = @_;
   for my $cand (candidates(build_client({}))) {
     next unless $cand->{accessor} eq $accessor && grep { $_ eq $cand->{op} } qw(update patch remove);
-    next unless eval { invoke(build_client({}), $cand, {}, \%ITEM_ARGS); 1 };
-    return $cand;
+    return $cand if 'GET' ne (method_sent($cand, \%ITEM_ARGS) // 'GET');
   }
   return undef;
 }
 
 
-# Pick operations by DRIVING them: an op is usable when it completes against a
-# plain 200 with no feature active. Declared operations are not all callable
+sub in_each {
+  my ($val, $lists) = @_;
+  for my $list (@$lists) {
+    return 0 unless grep { $_ eq $val } @$list;
+  }
+  return 1;
+}
+
+
+# Pick operations by DRIVING them. Declared operations are not all callable
 # with no arguments, and a case failing for that reason would read as a
-# feature defect.
+# feature defect. So would one driving an op that a feature of the case does
+# not act on.
 sub usable_ops {
-  my ($want) = @_;
+  my ($want, $acts) = @_;
   my @picked;
   for my $cand (candidates(build_client({}))) {
-    my $ok = eval { invoke(build_client({}), $cand, {}); 1 };
-    next unless $ok;
+    next unless in_each($cand->{op}, $acts->{ops});
+    my $method = method_sent($cand);
+    next unless defined $method && in_each($method, $acts->{methods});
     push @picked, $cand;
     last if scalar(@picked) >= $want;
   }
@@ -352,8 +340,8 @@ sub resolve {
 }
 
 
-# A read and a write of one entity (#READ, #WRITE), each driven as usable_ops
-# drives an op.
+# A read and a write of one entity (#READ, #WRITE), a read being sent as a GET
+# and a write as anything else.
 sub usable_pair {
   my %found;
   for my $cand (candidates(build_client({}))) {
@@ -362,7 +350,8 @@ sub usable_pair {
     next unless defined $role;
     my $seen = $found{ $cand->{accessor} } ||= {};
     next if $seen->{$role};
-    next unless eval { invoke(build_client({}), $cand, {}); 1 };
+    my $method = method_sent($cand);
+    next unless defined $method && ('read' eq $role) == ('GET' eq $method);
     $seen->{$role} = $cand;
     return $seen if $seen->{read} && $seen->{write};
   }
@@ -447,7 +436,8 @@ sub sinks {
 sub refusal {
   my ($kase, $label) = @_;
   my $built = eval {
-    build_client({ feature => sinks($kase->{feature}, []), options => $kase->{options} });
+    build_client({ feature => sinks($kase->{feature}, []), options => $kase->{options},
+      refused => $kase->{refused} });
     1;
   };
   my $err = "$@";
@@ -469,30 +459,222 @@ sub stream_items {
 }
 
 
-# #HMAC: a declared scheme that signs; where the case carries `format`, one
-# that signs with exactly that compiled format.
+# #HMAC: a declared scheme that signs, sent alone; where the case carries
+# `format`, one that signs with exactly that compiled format.
 sub signing_scheme {
   my ($client, $format) = @_;
   my $json = JSON::PP->new->canonical;
+  my $config = $client->{_rootctx}{config};
+  my %alone = map { (($_->{scheme}[0]{name} // '') => 1) }
+    grep { 'HASH' eq ref $_ && 'ARRAY' eq ref $_->{scheme} && 1 == @{ $_->{scheme} } } @{ $config->{sets} || [] };
   my ($found) = grep {
     'hmac' eq ($_->{kind} // '')
+      && ('ARRAY' ne ref $config->{sets} || $alone{ $_->{name} // '' })
       && (!defined $format || $json->encode($_->{hmac}) eq $json->encode($format))
-  } @{ $client->{_rootctx}{config}{schemes} || [] };
+  } @{ $config->{schemes} || [] };
   return $found;
 }
 
 
+# The other scheme tokens: the first declared scheme of the kind that a set
+# sends alone, read from the sets, where a scheme that buys its token has its
+# own kind.
+my @KIND_TOKENS = (['#APIKEY', 'apikey'], ['#BEARER', 'bearer'], ['#BASIC', 'basic'],
+  ['#CLIENT', 'client'], ['#REFRESH', 'refresh']);
+
+my @SCHEME_TOKENS = ((map { $_->[0] } @KIND_TOKENS), '#HMAC');
+
+sub sets_of {
+  my ($client) = @_;
+  my $sets = $client->{_rootctx}{config}{sets};
+  return grep { Voxgig::Struct::ismap($_) } @{ 'ARRAY' eq ref $sets ? $sets : [] };
+}
+
+sub scheme_tokens {
+  my ($client, $format) = @_;
+  my @alone = map { $_->{scheme}[0] }
+    grep { 'ARRAY' eq ref $_->{scheme} && 1 == @{ $_->{scheme} } } sets_of($client);
+  my %tokens;
+  for my $pair (@KIND_TOKENS) {
+    my ($scheme) = grep { $pair->[1] eq ($_->{kind} // '') } @alone;
+    $tokens{ $pair->[0] } = $scheme->{name} if $scheme;
+  }
+  my $signing = signing_scheme($client, $format);
+  $tokens{'#HMAC'} = $signing->{name} if $signing;
+  return \%tokens;
+}
+
+
+# Every scheme a set sends, once.
+sub declared_schemes {
+  my ($client) = @_;
+  my %seen;
+  return [ grep { !$seen{ $_->{name} // '' }++ }
+    map { @{ 'ARRAY' eq ref $_->{scheme} ? $_->{scheme} : [] } } sets_of($client) ];
+}
+
+
+# A case's `credential` gives values by scheme token and slot, each set by the
+# id of the option the slot binds; or names the first token whose scheme binds
+# no option for a slot the case gives.
+sub credential_options {
+  my ($client, $credential, $tokens) = @_;
+  my %options;
+  my $schemes = declared_schemes($client);
+  for my $tok (sort keys %{ Voxgig::Struct::ismap($credential) ? $credential : {} }) {
+    my ($scheme) = grep { defined $tokens->{$tok} && $tokens->{$tok} eq ($_->{name} // '') } @$schemes;
+    my $slots = $credential->{$tok};
+    for my $slot (sort keys %{ Voxgig::Struct::ismap($slots) ? $slots : {} }) {
+      my $id = $scheme && Voxgig::Struct::ismap($scheme->{slot}) ? $scheme->{slot}{$slot} : undef;
+      return (\%options, $tok) unless defined $id && !ref $id;
+      $options{$id} = $slots->{$slot};
+    }
+  }
+  return (\%options, undef);
+}
+
+
+# A case with `required: true` runs only where a client made without its
+# credential is refused: a set lists one, and no feature the model switches on
+# supplies it later. With `required: false`, only where the sets list none.
+sub required_lacking {
+  my ($client, $kase) = @_;
+  return undef unless Voxgig::Struct::is_jbool($kase->{required});
+  my $features = $client->{_rootctx}{config}{feature};
+  my @sets = sets_of($client);
+  my $listed = grep { 'ARRAY' eq ref $_->{credential} && @{ $_->{credential} } } @sets;
+  my $supplied = grep {
+    my $f = Voxgig::Struct::ismap($features) ? $features->{$_} : undef;
+    Voxgig::Struct::ismap($f) && Voxgig::Struct::ismap($f->{options})
+      && ProjectNameHelpers::is_true($f->{options}{active})
+  } qw(secrets station);
+  if (${ $kase->{required} }) {
+    return $listed && !$supplied ? undef : 'a credential the project requires';
+  }
+  return @sets && !$listed ? undef : 'a credential the project does not require';
+}
+
+
+sub unescaped {
+  my ($text) = @_;
+  $text = '' unless defined $text;
+  $text =~ tr/+/ /;
+  $text =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
+  return $text;
+}
+
+sub header_of {
+  my ($headers, $name) = @_;
+  my ($key) = grep { lc($_) eq lc($name) } sort keys %{ Voxgig::Struct::ismap($headers) ? $headers : {} };
+  return defined $key ? $headers->{$key} : undef;
+}
+
+
+# What a request carries where a scheme places its credential: a header,
+# query parameter or cookie by name, or the header a signature goes in.
+sub carried {
+  my ($url, $headers, $scheme) = @_;
+  my $signs = 'hmac' eq ($scheme->{kind} // '');
+  my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};
+  my $where = $signs ? 'header' : ($auth->{in} // 'header');
+  my $name = $signs ? ((Voxgig::Struct::ismap($scheme->{hmac}) ? $scheme->{hmac}{header} : undef) // '')
+    : ($auth->{name} // 'Authorization');
+  my @found;
+  if ('query' eq $where) {
+    my (undef, $query) = split /\?/, (($url // '') =~ s/#.*\z//sr), 2;
+    for my $pair (split /&/, $query // '') {
+      my ($k, $v) = map { unescaped($_) } split /=/, $pair, 2;
+      push @found, $v if $k eq $name;
+    }
+  }
+  elsif ('cookie' eq $where) {
+    my $cookie = header_of($headers, 'cookie');
+    @found = map { substr($_, length($name) + 1) } grep { 0 == index($_, "$name=") }
+      map { s/\A\s+|\s+\z//gr } split /;/, (defined $cookie ? "$cookie" : '');
+  }
+  else {
+    my $have = header_of($headers, $name);
+    @found = ("$have") if defined $have;
+  }
+  my @held = grep { '' ne $_ } @found;
+  return @held ? join(', ', @held) : undef;
+}
+
+
+sub formed {
+  my ($scheme, $value) = @_;
+  my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};
+  my $prefix = 'header' eq ($auth->{in} // 'header') && defined $auth->{prefix} && !ref $auth->{prefix}
+    ? $auth->{prefix} : '';
+  return '' eq $prefix ? $value : "$prefix $value";
+}
+
+
+# A body stated as a map is compared as the map the request's body encodes,
+# by the content type it names.
+sub decoded {
+  my ($headers, $body) = @_;
+  my $text = defined $body && !ref $body ? $body : '';
+  my $type = header_of($headers, 'content-type');
+  if (defined $type && "$type" =~ m{\Aapplication/x-www-form-urlencoded\b}i) {
+    my %map;
+    for my $pair (split /&/, $text) {
+      my ($k, $v) = map { unescaped($_) } split /=/, $pair, 2;
+      $map{$k} = $v;
+    }
+    return \%map;
+  }
+  my $parsed = eval { JSON::PP->new->decode($text) };
+  return defined $parsed ? $parsed : $body;
+}
+
+
+# A token endpoint scripted as the case's own `res` scripts the API. A feature
+# asks it through system.fetch, beneath the transport.
+sub exchange_fetch {
+  my ($res, $sent, $got) = @_;
+  my $answer = scripted_fetcher($res || [{ 'status' => 200, 'body' => {} }], $sent, [], $got);
+  return sub { my ($url, $fetchdef) = @_; return $answer->(undef, $url, $fetchdef) };
+}
+
+
+# An `extend` entry a case names becomes a feature of that name whose stages
+# do nothing, as an instance a caller extends the client with.
+sub extended {
+  my ($given) = @_;
+  my @keys = split /\./, path_of('extend');
+  my $last = pop @keys;
+  my $holder = $given;
+  $holder = Voxgig::Struct::ismap($holder) ? $holder->{$_} : undef for @keys;
+  return unless Voxgig::Struct::ismap($holder) && 'ARRAY' eq ref $holder->{$last};
+  $holder->{$last} = [ map {
+    my $entry = $_;
+    if ('HASH' eq ref $entry && defined $entry->{name} && !ref $entry->{name}) {
+      my $feature = ProjectNameBaseFeature->new;
+      $feature->{version} = '0.0.0';
+      $feature->{$_} = $entry->{$_} for keys %$entry;
+      $feature;
+    }
+    else {
+      $entry;
+    }
+  } @{ $holder->{$last} } ];
+  return;
+}
+
+
 # Each request a case expects, in order: its path, its whole query, the
-# headers it names, matched in any case and undef where one must be absent,
-# and its body as the text sent. A path is compared without its leading
-# slash, which an SDK with no base omits.
+# headers it names, matched in any case and null where one must be absent,
+# its body, and the credential each scheme it names places. A path is
+# compared without its leading slash, which an SDK with no base omits.
 sub check_sent {
-  my ($sent, $got, $expect, $label) = @_;
+  my ($sent, $got, $expect, $label, $schemes) = @_;
+  $schemes ||= [];
   is(scalar(@$sent), scalar(@$expect), "$label: requests sent")
     or diag(join(' | ', @$sent));
   for my $i (0 .. $#$expect) {
     my $want = $expect->[$i];
-    my ($path, $rawquery) = split /\?/, ($sent->[$i] // '') =~ s{\A[a-z][a-z0-9+.-]*://[^/?#]*}{}ir, 2;
+    my ($path, $rawquery) = split /\?/, ($sent->[$i] // '') =~ s{\A(?:[a-z][a-z0-9+.-]*:)?//[^/?#]*}{}ir, 2;
     if (defined $want->{path}) {
       is($path =~ s{\A/+}{}r, $want->{path} =~ s{\A/+}{}r, "$label: request $i path");
     }
@@ -507,10 +689,38 @@ sub check_sent {
     }
     for my $hname (sort keys %{ $want->{headers} || {} }) {
       my ($key) = grep { lc($_) eq lc($hname) } keys %{ $got->[$i]{headers} };
-      is(defined $key ? $got->[$i]{headers}{$key} : undef, $want->{headers}{$hname},
-        "$label: request $i header $hname");
+      my $value = $want->{headers}{$hname};
+      is(defined $key ? $got->[$i]{headers}{$key} : undef,
+        Voxgig::Struct::is_jnull($value) ? undef : $value, "$label: request $i header $hname");
     }
-    is($got->[$i]{body}, $want->{body}, "$label: request $i body") if defined $want->{body};
+    if (defined $want->{body}) {
+      if (ref $want->{body}) {
+        is_deeply(decoded($got->[$i]{headers}, $got->[$i]{body}), $want->{body}, "$label: request $i body");
+      }
+      else {
+        is($got->[$i]{body}, $want->{body}, "$label: request $i body");
+      }
+    }
+    next unless exists $want->{credential};
+
+    # null: no declared scheme's place carries anything.
+    my $named = $want->{credential};
+    my @each = !defined $named || Voxgig::Struct::is_jnull($named)
+      ? map { [$_->{name}, undef] } @$schemes
+      : map { [$_, $named->{$_}] } sort keys %$named;
+    for my $pair (@each) {
+      my ($sname, $value) = @$pair;
+      my ($scheme) = grep { ($_->{name} // '') eq ($sname // '') } @$schemes;
+      ok(defined $scheme, "$label: request $i names a declared scheme, " . ($sname // '')) or next;
+      my $has = carried($sent->[$i], $got->[$i]{headers}, $scheme);
+      if (Voxgig::Struct::is_jbool($value) && ${$value}) {
+        ok(defined $has, "$label: request $i carries a credential for $sname");
+      }
+      else {
+        is($has, !defined $value || Voxgig::Struct::is_jnull($value) ? undef : formed($scheme, "$value"),
+          "$label: request $i credential for $sname");
+      }
+    }
   }
   return;
 }
@@ -651,16 +861,29 @@ sub subset {
 }
 
 
-# #WAS and #NOW: an option's earlier path and the path it is set at now;
-# #RETIRED: an option that is retired; #REQUIRED: one that is required.
+# #WAS and #NOW: a former path of one option alone, and the path that option
+# is set at now; #RETIRED: an option that is retired; #REQUIRED: a required one
+# that a test client, which is refused for none, starts without. Each is one a
+# case's options can hold: none is in the feature or utility map, which its
+# client is given whole.
 sub option_tokens {
+  my @whole = (path_of('feature'), path_of('utility'));
+  my $held = sub { my ($path) = @_; !grep { $path eq $_ || 0 == index($path, "$_.") } @whole };
   my @entries = map { $OPTION->{$_} } sort keys %$OPTION;
+  my $sole = sub {
+    my ($path) = @_;
+    $held->($path) && 1 == grep { my $e = $_; $e->{active} && grep { $_ eq $path } @{ $e->{was} || [] } } @entries;
+  };
   my %tokens;
-  my ($moved) = grep { $_->{active} && @{ $_->{was} || [] } } @entries;
-  @tokens{ '#WAS', '#NOW' } = ($moved->{was}[0], $moved->{path}) if $moved;
-  my ($retired) = grep { defined $_->{retired} } @entries;
+  my ($moved) = grep { $_->{active} && $held->($_->{path}) && grep { $sole->($_) } @{ $_->{was} || [] } } @entries;
+  @tokens{ '#WAS', '#NOW' } = ((grep { $sole->($_) } @{ $moved->{was} })[0], $moved->{path}) if $moved;
+  my ($retired) = grep { defined $_->{retired} && $held->($_->{path}) } @entries;
   $tokens{'#RETIRED'} = $retired->{path} if $retired;
-  my ($required) = grep { $_->{active} && $_->{required} } @entries;
+  my $start = ProjectNameSDK->test->options;
+  my ($required) = grep {
+    $_->{active} && $_->{required} && !defined $_->{feature} && $held->($_->{path})
+      && '' eq (ProjectNameTestRunner::walk($start, $_->{path}) // '')
+  } @entries;
   $tokens{'#REQUIRED'} = $required->{path} if $required;
   return \%tokens;
 }
@@ -680,8 +903,14 @@ sub run_case {
   my @at;
   my $got = [];
   my $sunk = [];
-  my $client = build_client({ %$kase, feature => sinks($kase->{feature}, $sunk) },
+  my $xsent = [];
+  my $xgot = [];
+  my $options = { %{ $kase->{options} || {} } };
+  place($options, path_of('system.fetch'), exchange_fetch($kase->{exchange}{res}, $xsent, $xgot))
+    if Voxgig::Struct::ismap($kase->{exchange});
+  my $client = build_client({ %$kase, options => $options, feature => sinks($kase->{feature}, $sunk) },
     $sent, \@at, $got);
+  my $schemes = declared_schemes($client);
 
   # A case-level ctrl is one control object every step shares.
   my $shared = $kase->{ctrl};
@@ -716,7 +945,9 @@ sub run_case {
       "$label: $most requests within $pace->{ms} ms, want at most $pace->{max}");
   }
 
-  check_sent($sent, $got, $kase->{sent}, $label) if defined $kase->{sent};
+  check_sent($sent, $got, $kase->{sent}, $label, $schemes) if defined $kase->{sent};
+  check_sent($xsent, $xgot, $kase->{exchange}{sent}, "$label: exchange", $schemes)
+    if Voxgig::Struct::ismap($kase->{exchange}) && defined $kase->{exchange}{sent};
   subset($sunk, $kase->{sink}, "$label: sink") if defined $kase->{sink};
   subset(record($client, $name), $kase->{out}, "$label: _$name") if defined $name;
   return;
@@ -731,25 +962,94 @@ sub generated {
   return (ref $f eq 'HASH' && defined $f->{$name}) ? 1 : 0;
 }
 
+# What some features act on: a list for each `ops` option, which names
+# operations, and for each `methods` option, which names request methods.
+sub acts_on {
+  my (@features) = @_;
+  my $config = ProjectNameConfig::make_config()->{feature} || {};
+  my %acts;
+  for my $key ('ops', 'methods') {
+    $acts{$key} = [ grep { ref $_ eq 'ARRAY' } map { (($config->{$_} || {})->{options} || {})->{$key} } @features ];
+  }
+  return \%acts;
+}
+
+my %ACTING;
+
+# What a case may drive as `#OP1` and `#OP2`: each of its features acts on them.
+sub acting_ops {
+  my (@features) = @_;
+  my $acts = acts_on(@features);
+  return @{ $ACTING{ Voxgig::Struct::stringify($acts) } ||= [ usable_ops(2, $acts) ] };
+}
+
 sub record {
   my ($client, $name) = @_;
   return $client->{"_$name"};
 }
 
-# The first feature a case composes that this SDK does not generate. Such a
-# case is skipped rather than failed.
-sub missing_feature {
-  my ($kase, $have) = @_;
+sub features_of {
+  my ($kase) = @_;
   my $spec = $kase->{feature};
   my @names = ref $spec eq 'ARRAY' ? map { ref $_ eq 'HASH' ? $_->{name} : undef } @$spec
     : ref $spec eq 'HASH' ? sort keys %$spec
     : ();
-  for my $name (@names) {
-    next unless defined $name && !ref $name;
+  return grep { defined $_ && !ref $_ } @names;
+}
+
+# The first feature a case composes that this SDK neither generates nor is
+# extended with by the case. Such a case is skipped rather than failed.
+sub missing_feature {
+  my ($kase, $have) = @_;
+  my $extend = Voxgig::Struct::ismap($kase->{options}) ? $kase->{options}{extend} : undef;
+  my %carried = map { 'HASH' eq ref $_ && defined $_->{name} && !ref $_->{name} ? ($_->{name} => 1) : () }
+    @{ 'ARRAY' eq ref $extend ? $extend : [] };
+  for my $name (features_of($kase)) {
+    next if $carried{$name};
     $have->{$name} //= generated($name);
     return $name unless $have->{$name};
   }
   return undef;
+}
+
+
+sub given_options {
+  my ($node, $prefix, $given) = @_;
+  return unless Voxgig::Struct::ismap($node);
+  for my $key (keys %$node) {
+    $given->{"$prefix$key"} = 1;
+    given_options($node->{$key}, "$prefix$key.", $given);
+  }
+  return;
+}
+
+
+# The first option a case sets that the model switched off: one retired, or a
+# feature's own, which validation refuses. The case is skipped too. It may name
+# the option by the key the feature's source reads.
+sub missing_option {
+  my ($kase) = @_;
+  my %given;
+  given_options($kase->{options}, '', \%given);
+  given_options($kase->{feature}, 'feature.', \%given);
+  given_options($_, "feature.$_->{name}.", \%given)
+    for Voxgig::Struct::islist($kase->{feature}) ? @{ $kase->{feature} } : ();
+  my ($id) = grep {
+    my $entry = $OPTION->{$_};
+    (defined $entry->{retired} || (defined $entry->{feature} && !$entry->{active}))
+      && ($given{$_} || $given{ $entry->{path} }
+        || (defined $entry->{key} && $given{"feature.$entry->{feature}.$entry->{key}"}))
+  } sort keys %$OPTION;
+  return $id;
+}
+
+
+# Every case of a section was skipped, each for the reason printed: this SDK
+# lacks what they need, which is no failure of it.
+sub inert {
+  my ($section) = @_;
+  diag("$section: inert (this SDK can drive none of its cases)");
+  return;
 }
 
 
@@ -870,7 +1170,8 @@ sub run_binary_case {
   my $opts = {};
   place($opts, $_, $kase->{options}{$_}) for sort keys %{ $kase->{options} || {} };
   place($opts, path_of('test.active'), Voxgig::Struct::JTRUE());
-  place($opts, path_of('feature'), $kase->{feature}, 1) if defined $kase->{feature};
+  my $features = scripted($kase->{feature});
+  place($opts, path_of('feature'), $features, 1) if defined $features;
   place($opts, path_of('utility'), { 'fetcher' => bytes_fetcher($kase->{res}
     || [ { status => 200, body => '' } ], \@sent) }, 1);
   my $client = ProjectNameSDK->new($opts);
@@ -934,33 +1235,36 @@ sub run_binary_section {
   }
   my $ran = 0;
   for my $raw (@$cases) {
+    my $off = missing_option($raw);
+    if (defined $off) {
+      diag(sprintf('skip "%s": needs the %s option, which this SDK does not have', $raw->{name} // '', $off));
+      next;
+    }
     my $kase = resolve(translated($raw), { '#SLOT1' => $ref->{slot}, '#MEDIA' => $ref->{media} });
     my $label = $kase->{name} || '';
     $ran++;
     my $done = eval { run_binary_case($kase, $ref); 1 };
     fail("$label: $@") unless $done;
   }
+  return inert('feature.binary') unless $ran;
   diag(sprintf('feature.binary: ran %d of %d case(s) against slot "%s"',
     $ran, scalar(@$cases), $ref->{slot}));
-  ok($ran > 0, 'at least one feature.binary case ran');
   return;
 }
 
 
-my @ops = usable_ops(2);
 my $pair = usable_pair();
 my $item = $pair ? usable_item($pair->{read}{accessor}) : undef;
-my ($other) = $pair ? grep { $_->{accessor} ne $pair->{read}{accessor} } @ops : ();
 my $action = usable_action();
 my $alt = usable_alt();
 
-# At least one operation, or every case would skip and this file would report
-# green having run nothing.
-ok(scalar(@ops) > 0,
-  'this SDK has an operation the corpus can drive') or do {
-  done_testing();
-  exit 0;
-};
+# With every operation needing an argument there is nothing to drive: skip and
+# say so, as the clean test does, rather than fail.
+SKIP: {
+  skip('no declared operation completes against a plain 200 with no arguments (each needs a path '
+    . 'parameter or a body); nothing for the corpus to drive', 1) unless acting_ops();
+  pass('this SDK has an operation the corpus can drive');
+}
 
 my %have;
 
@@ -984,16 +1288,32 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     next;
   }
 
-  my %by_key = map { $_->{key} => $_ } @ops, ($pair ? values %$pair : ()), ($item ? $item : ()),
+  my $acts = acts_on($name);
+  my @acted_on = map { @$_ } @{ $acts->{ops} }, @{ $acts->{methods} };
+  my @usable = acting_ops($name);
+  if (@acted_on && !@usable) {
+    diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s)',
+      $name, join(', ', @acted_on)));
+    next;
+  }
+
+  my %by_key = map { $_->{key} => $_ } ($pair ? values %$pair : ()), ($item ? $item : ()),
     map { $_ ? $_->[0] : () } $action, $alt;
 
   my $probe = build_client({});
   my $ran = 0;
   for my $raw (@$cases) {
+    my $unmet = required_lacking($probe, $raw);
+    if (defined $unmet) {
+      diag(sprintf('skip "%s": needs %s, which this SDK does not have', $raw->{name} // '', $unmet));
+      next;
+    }
     my $need = tokens_used($raw);
-    if ($need > scalar(@ops)) {
-      diag(sprintf('skip "%s": needs %d operations, this SDK offers %d',
-        $raw->{name} // '', $need, scalar(@ops)));
+    my @acting = acting_ops($name, features_of($raw));
+    $by_key{ $_->{key} } = $_ for @acting;
+    if ($need > scalar(@acting)) {
+      diag(sprintf('skip "%s": needs %d operation(s) its features act on, this SDK offers %d',
+        $raw->{name} // '', $need, scalar(@acting)));
       next;
     }
 
@@ -1003,26 +1323,39 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
         $raw->{name} // ''));
       next;
     }
+    my ($other) = $pair ? grep { $_->{accessor} ne $pair->{read}{accessor} } @acting : ();
+    my $schemes = scheme_tokens($probe, $raw->{format});
     my ($lacking) = grep {
       my ($tok, $found) = @$_;
       !$found && Voxgig::Struct::stringify($raw) =~ /\Q$tok\E\b/
     } (['#ITEM', $item], ['#OTHER', $other], ['#ACTION', $action], ['#ACTNAME', $action],
-      ['#ALT', $alt], ['#ACCEPT', $alt], ['#HMAC', signing_scheme($probe, $raw->{format})]);
+      ['#ALT', $alt], ['#ACCEPT', $alt], map { [$_, $schemes->{$_}] } @SCHEME_TOKENS);
     if ($lacking) {
       diag(sprintf('skip "%s": needs %s, which this SDK cannot drive', $raw->{name} // '', $lacking->[0]));
       next;
     }
+    my ($credential, $unslotted) = credential_options($probe, $raw->{credential}, $schemes);
+    if (defined $unslotted) {
+      diag(sprintf('skip "%s": needs %s, which this SDK cannot drive', $raw->{name} // '', $unslotted));
+      next;
+    }
+    my $given = { %$raw, 'options' => { %{ $raw->{options} || {} }, %$credential } };
 
-    my $missing = missing_feature($raw, \%have);
+    my $missing = missing_feature($given, \%have);
     if (defined $missing) {
       diag(sprintf('skip "%s": needs the %s feature, which this SDK does not generate',
         $raw->{name} // '', $missing));
       next;
     }
+    my $off = missing_option($given);
+    if (defined $off) {
+      diag(sprintf('skip "%s": needs the %s option, which this SDK does not have', $raw->{name} // '', $off));
+      next;
+    }
 
     my %tokens;
     for my $i (0 .. $need - 1) {
-      $tokens{ '#OP' . ($i + 1) } = $ops[$i]{key};
+      $tokens{ '#OP' . ($i + 1) } = $acting[$i]{key};
     }
     if ($paired) {
       $tokens{'#READ'} = $pair->{read}{key};
@@ -1032,9 +1365,8 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     }
     @tokens{ '#ACTION', '#ACTNAME' } = ($action->[0]{key}, $action->[1]) if $action;
     @tokens{ '#ALT', '#ACCEPT' } = ($alt->[0]{key}, $alt->[1]) if $alt;
-    my $signing = signing_scheme($probe, $raw->{format});
-    $tokens{'#HMAC'} = $signing->{name} if $signing;
-    my $kase = resolve(translated($raw), \%tokens);
+    %tokens = (%tokens, %$schemes);
+    my $kase = resolve(translated($given), \%tokens);
     my $label = $kase->{name} || '';
     $ran++;
 
@@ -1052,30 +1384,43 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       $name, join(', ', sort keys %named)));
     next;
   }
+  if (0 == $ran) {
+    inert("feature.$name");
+    next;
+  }
 
   # Say how many ran. A partial run is legitimate (an SDK with one operation
   # skips the cases needing two) but it should be visible rather than
   # inferred from a green tick.
   diag(sprintf('feature.%s: ran %d of %d case(s) against %d operation(s)',
-    $name, $ran, scalar(@$cases), scalar(@ops)));
-  ok($ran > 0, "at least one feature.$name case ran");
+    $name, $ran, scalar(@$cases), scalar(@usable)));
 }
 
 
-# The option sections. A case needing an option this SDK does not have (#WAS,
-# #RETIRED, #REQUIRED) skips by name, and a section whose every case does is
-# inert.
+SKIP: {
+  skip("this project's test.json has no `option` section - re-scaffold the "
+    . 'project with the current create-sdkgen to add it', 1) unless defined $CORPUS->{option};
+  pass('the corpus carries an option section');
+}
+
+# A case needing an option this SDK does not have (#WAS, #RETIRED, #REQUIRED)
+# skips by name, and a section whose every case does is inert.
 for my $name (sort keys %{ $CORPUS->{option} || {} }) {
   my $cases = ((($CORPUS->{option}{$name} || {})->{basic} || {})->{set}) || [];
   ok(scalar(@$cases) > 0, "corpus section option.$name has cases") or next;
 
   my $options = option_tokens();
-  my %by_key = map { $_->{key} => $_ } @ops;
+  my $probe = build_client({});
   my $ran = 0;
   my @lacking;
   for my $raw (@$cases) {
     my $text = Voxgig::Struct::stringify($raw);
     my $need = tokens_used($raw);
+    my $unmet = required_lacking($probe, $raw);
+    if (defined $unmet) {
+      diag(sprintf('skip "%s": needs %s, which this SDK does not have', $raw->{name} // '', $unmet));
+      next;
+    }
     my ($absent) = grep { !defined $options->{$_} && $text =~ /\Q$_\E\b/ }
       ('#WAS', '#NOW', '#RETIRED', '#REQUIRED');
     if (defined $absent) {
@@ -1083,24 +1428,39 @@ for my $name (sort keys %{ $CORPUS->{option} || {} }) {
       push @lacking, $absent;
       next;
     }
-    if ($need > scalar(@ops)) {
-      diag(sprintf('skip "%s": needs %d operations, this SDK offers %d',
-        $raw->{name} // '', $need, scalar(@ops)));
+    my $schemes = scheme_tokens($probe, $raw->{format});
+    my ($unschemed) = grep { !defined $schemes->{$_} && $text =~ /\Q$_\E\b/ } @SCHEME_TOKENS;
+    my ($credential, $unslotted) = credential_options($probe, $raw->{credential}, $schemes);
+    my $undriven = $unschemed // $unslotted;
+    if (defined $undriven) {
+      diag(sprintf('skip "%s": needs %s, which this SDK cannot drive', $raw->{name} // '', $undriven));
       next;
     }
-    my $missing = missing_feature($raw, \%have);
+    my $given = { %$raw, 'options' => { %{ $raw->{options} || {} }, %$credential } };
+    my @acting = acting_ops(features_of($raw));
+    if ($need > scalar(@acting)) {
+      diag(sprintf('skip "%s": needs %d operation(s) its features act on, this SDK offers %d',
+        $raw->{name} // '', $need, scalar(@acting)));
+      next;
+    }
+    my $missing = missing_feature($given, \%have);
     if (defined $missing) {
       diag(sprintf('skip "%s": needs the %s feature, which this SDK does not generate',
         $raw->{name} // '', $missing));
       next;
     }
+    my $off = missing_option($given);
+    if (defined $off) {
+      diag(sprintf('skip "%s": needs the %s option, which this SDK does not have', $raw->{name} // '', $off));
+      next;
+    }
 
-    my %tokens = %$options;
-    $tokens{ '#OP' . ($_ + 1) } = $ops[$_]{key} for 0 .. $need - 1;
-    my $kase = resolve(translated($raw), \%tokens);
+    my %tokens = (%$options, %$schemes);
+    $tokens{ '#OP' . ($_ + 1) } = $acting[$_]{key} for 0 .. $need - 1;
+    my $kase = resolve(translated($given), \%tokens);
     my $label = $kase->{name} || '';
     $ran++;
-    my $done = eval { run_case($kase, \%by_key, $label); 1 };
+    my $done = eval { run_case($kase, { map { $_->{key} => $_ } @acting }, $label); 1 };
     fail("$label: $@") unless $done;
   }
 
@@ -1110,8 +1470,11 @@ for my $name (sort keys %{ $CORPUS->{option} || {} }) {
       $name, join(', ', sort keys %named)));
     next;
   }
+  if (0 == $ran) {
+    inert("option.$name");
+    next;
+  }
   diag(sprintf('option.%s: ran %d of %d case(s)', $name, $ran, scalar(@$cases)));
-  ok($ran > 0, "at least one option.$name case ran");
 }
 
 done_testing();

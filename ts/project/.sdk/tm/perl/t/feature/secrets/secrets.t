@@ -3,9 +3,9 @@
 #
 # Behavioural tests for the secrets feature (vendored @voxgig/sekreto).
 #
-# The contract under test: the `apikey` OPTION keeps its exact old meaning
+# The contract under test: the credential OPTION keeps its exact old meaning
 # and always wins, because the feature places it FIRST in the provider
-# chain (a `memory` store named `options`) - explicit-beats-lookup falls
+# chain (a store named `options`) - explicit-beats-lookup falls
 # out of sekreto's first-hit rule rather than from special-case logic.
 # With the feature inactive nothing changes at all. With it active and the
 # option unset, the chain (env, dotenv, a custom provider, a vault)
@@ -87,6 +87,7 @@ sub counting_fetch {
       'auth' => placed($url, $headers),
       'authorization' => $headers->{'authorization'},
       'values' => join("\n", map { defined $_ ? "$_" : '' } values %$headers),
+      'headers' => { %$headers },
       'redirect' => $fetchdef->{redirect},
       'ctype' => $headers->{'content-type'},
     };
@@ -153,27 +154,49 @@ sub wire {
 }
 
 
-# Where the API's scheme signs, each client is pinned to one placing a key.
+# Options at this SDK's paths. Where the API's scheme signs, each client is
+# pinned to one placing a key.
 sub keyed {
   my ($opts) = @_;
-  return ProjectNameTestRunner::keyed($opts) // $opts;
+  my $placed = ProjectNameTestRunner::at_path($opts);
+  return ProjectNameTestRunner::keyed($placed) // $placed;
+}
+
+my $KEYLESS = !defined ProjectNameTestRunner::keyed({});
+
+
+# The scheme these clients use, the option it reads its credential from, and
+# the variable an env provider finds it in.
+my $SCHEME = $KEYLESS ? undef : ProjectNameTestRunner::scheme_of(keyed({}));
+my $CREDID = (ProjectNameTestRunner::slot_ids($SCHEME))[0] // 'apikey';
+my $CREDKEY = uc join('_', split /\./, $CREDID);
+my $CREDENV = $ENVPREFIX . $CREDKEY;
+
+# The credential at its option, for the scheme these clients use.
+sub cred {
+  my ($value, $second) = @_;
+  return ProjectNameTestRunner::credential($value, $second, $SCHEME);
+}
+
+sub cred_option {
+  my ($sdk) = @_;
+  return ProjectNameTestRunner::walk($sdk->options, ProjectNameTestRunner::path_of($CREDID));
 }
 
 
-# Where the credential travels, as the config says prepare_auth places it.
+# Where the credential travels, as the scheme places it.
 my $CREDIN = do {
-  my $auth = ProjectNameTestRunner::at_home(ProjectNameConfig::make_config()->{options} // {})->{auth};
-  my $in = 'HASH' eq ref $auth ? $auth->{in} : undef;
+  my $in = 'HASH' eq ref $SCHEME && 'HASH' eq ref $SCHEME->{auth} ? $SCHEME->{auth}{in} : undef;
   defined $in && !ref $in && '' ne $in ? "$in" : 'header';
 };
 
 
 # The name it travels under: the DEFAULT client's auth.name, a header's
 # lower-cased as prepare_auth sends it. Read from a default client because a
-# test's `auth => undef` leaves no name to read.
+# test's auth switched off leaves no name to read.
 my $CREDNAME = do {
   my $auth = ProjectNameTestRunner::at_home(
-    ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(keyed({})))->options_map)->{auth};
+    ProjectNameSDK->test(undef, keyed({}))->options)->{auth};
   my $name = 'HASH' eq ref $auth ? $auth->{name} : undef;
   !defined $name || ref $name || '' eq $name ? 'authorization'
     : 'header' eq $CREDIN ? lc $name : "$name";
@@ -222,11 +245,11 @@ sub placed {
 # space-joined. The query and the cookie take the key as it is.
 my $CREDFORM = do {
   my $auth = 'header' eq $CREDIN ? ProjectNameTestRunner::at_home(
-    ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(keyed({})))->options_map)->{auth} : {};
+    ProjectNameSDK->test(undef, keyed({}))->options)->{auth} : {};
   $auth = {} unless 'HASH' eq ref $auth;
   my $prefix = $auth->{prefix};
   { 'prefix' => (defined $prefix && !ref $prefix ? "$prefix" : ''),
-    'basic' => ProjectNameHelpers::is_true($auth->{basic}) ? 1 : 0 };
+    'basic' => 'HASH' eq ref $SCHEME && 'basic' eq ($SCHEME->{kind} // '') ? 1 : 0 };
 };
 
 
@@ -263,7 +286,7 @@ sub live_sdk {
   my ($stub, $opts) = @_;
   my %o = %{ $opts || {} };
   $o{base} = $RAWBASE unless exists $o{base};
-  $o{allow} = { 'op' => 'direct,graphql,list,load,create,update,remove' }
+  $o{allow} = { 'op' => [qw(direct graphql list load create update remove)] }
     unless exists $o{allow};
   $o{system} = { 'fetch' => $stub->{fetch} };
   return ProjectNameTestRunner::extended_client(keyed(\%o));
@@ -275,6 +298,13 @@ sub secrets_sdk {
   my %o = %{ $extra || {} };
   $o{feature} = { 'secrets' => { 'active' => 1, %$sopts } };
   return live_sdk($stub, \%o);
+}
+
+
+# Options with the feature off, whatever the project's model says.
+sub inactive {
+  my ($opts) = @_;
+  return { %{ $opts || {} }, 'feature' => { 'secrets' => { 'active' => 0 } } };
 }
 
 
@@ -291,7 +321,7 @@ my $BROKEN = {
 };
 
 my $WORKING = {
-  'lookup' => sub { my ($n) = @_; return 'apikey' eq $n ? 'RAWKEY01' : undef },
+  'lookup' => sub { my ($n) = @_; return $CREDID eq $n ? 'RAWKEY01' : undef },
   'describe' => sub { 'working:test' },
 };
 
@@ -302,9 +332,8 @@ my $WORKING = {
 # an API's first entity by name need not have a list.
 sub listable_op {
   my ($sdk) = @_;
-  my $entities = ProjectNameHelpers::to_map(
-    ProjectNameHelpers::gp($sdk->options_map, 'entity')) || {};
   my $config = ProjectNameConfig::make_config();
+  my $entities = ProjectNameHelpers::to_map($config->{entity}) || {};
   for my $name (sort keys %$entities) {
     # A list called with no match can take only a route naming no path
     # parameter.
@@ -324,7 +353,7 @@ sub listable_op {
 
 
 sub clear_env {
-  delete $ENV{$ENVPREFIX . 'APIKEY'};
+  delete $ENV{$CREDENV};
   delete $ENV{$ENVPREFIX . 'API_TOKEN'};
   delete $ENV{$ENVPREFIX . 'REFRESH_TOKEN'};
 }
@@ -332,7 +361,7 @@ sub clear_env {
 
 # --- Auth off ---------------------------------------------------------------
 
-# Off by the config where it declares no auth, else by `auth => undef`:
+# Off by the config where it declares no auth, else by the auth.active option:
 # either way the feature places no credential, buys no token and retries
 # nothing.
 sub auth_off {
@@ -345,12 +374,20 @@ sub auth_off {
   };
   my @sent;
   my $bought = 0;
+  my $unnamed = 0;
 
+  # An unnamed exchange names its secret as with auth on, by the scheme's
+  # credential option, or not at all where the API declares no scheme.
   my @scenarios = (
-    ['a key the chain resolves', { 'APIKEY' => 'OFFKEY01' }, {}, envchain(), [200]],
-    ['an explicit apikey', {}, { 'apikey' => 'OFFKEY02' }, envchain(), [200]],
+    ['a key the chain resolves', { $CREDKEY => 'OFFKEY01' }, {}, envchain(), [200]],
+    ['an explicit credential', {}, ProjectNameTestRunner::credential('OFFKEY02'), envchain(), [200]],
     ['a refusal', { 'REFRESH_TOKEN' => 'OFFREFRESH01' }, {},
       envchain('name' => 'refresh_token', 'exchange' => { 'active' => 1 }), [401]],
+    ['an unnamed refresh exchange', {}, { 'refresh' => 'OFFREFRESH01' },
+      envchain('exchange' => { 'active' => 1 }), [401]],
+    ['an unnamed client credentials exchange', {},
+      { 'client' => { 'id' => 'OFFKEY01', 'secret' => 'OFFKEY02' } },
+      envchain('exchange' => { 'active' => 1, 'grant' => 'client_credentials' }), [401]],
   );
 
   for my $scenario (@scenarios) {
@@ -370,11 +407,13 @@ sub auth_off {
 
     push @sent, @$api;
     $bought += scalar @{ token_calls($stub) };
+    $unnamed++ if 0 == index($what, 'an unnamed');
   }
   clear_env();
 
   print STDERR "secrets: auth off by $by: " . scalar(@sent) . ' request(s), '
     . scalar(grep { $carries->($_) } @sent) . " credential(s), $bought token(s)\n";
+  print STDERR "secrets: auth off with an unnamed exchange: $unnamed client(s) built\n";
 }
 
 
@@ -389,8 +428,8 @@ if (!exists ProjectNameTestRunner::at_home(ProjectNameConfig::make_config()->{op
   exit 0;
 }
 
-if (!defined ProjectNameTestRunner::keyed({})) {
-  auth_off('option', 'auth' => undef);
+if ($KEYLESS) {
+  auth_off('option', 'auth' => { 'active' => 0 });
   SKIP: {
     skip(ProjectNameTestRunner::UNKEYED(), 1);
   }
@@ -405,12 +444,12 @@ if (!defined ProjectNameTestRunner::keyed({})) {
   clear_env();
 
   my $stub = counting_fetch();
-  my $sdk = live_sdk($stub, { 'apikey' => 'OPTKEY01', 'secret' => 'PASS01' });
+  my $sdk = live_sdk($stub, inactive(cred('OPTKEY01', 'PASS01')));
   $sdk->direct({ 'path' => '/thing' });
 
   is($stub->{sent}, 1, 'inactive: the request went out');
   credential_is($stub->{calls}[0]{auth}, 'OPTKEY01',
-    'inactive: apikey option behaves exactly as before', 'PASS01');
+    'inactive: the credential option behaves exactly as before', 'PASS01');
 
   # No feature, no instance: the accessor is the only way in.
   is($sdk->secrets, undef, 'inactive: no live sekreto');
@@ -418,11 +457,11 @@ if (!defined ProjectNameTestRunner::keyed({})) {
 
 {
   my $stub = counting_fetch();
-  my $sdk = live_sdk($stub, { 'auth' => undef });
+  my $sdk = live_sdk($stub, inactive({ 'auth' => { 'active' => 0 } }));
   $sdk->direct({ 'path' => '/thing' });
 
   is($stub->{sent}, 1, 'inactive: the request went out');
-  no_credential($stub->{calls}[0]{auth}, 'inactive: no apikey, no header');
+  no_credential($stub->{calls}[0]{auth}, 'inactive: no credential option, no header');
 }
 
 
@@ -430,47 +469,45 @@ if (!defined ProjectNameTestRunner::keyed({})) {
 
 {
   clear_env();
-  $ENV{$ENVPREFIX . 'APIKEY'} = 'ENVKEY01';
+  $ENV{$CREDENV} = 'ENVKEY01';
 
   my $stub = counting_fetch();
-  my $sdk = secrets_sdk($stub, envchain(), { 'apikey' => 'OPTKEY01' });
+  my $sdk = secrets_sdk($stub, envchain(), cred('OPTKEY01'));
   $sdk->direct({ 'path' => '/thing' });
 
   credential_is($stub->{calls}[0]{auth}, 'OPTKEY01',
-    'active: an explicit apikey still wins over the chain');
+    'active: the credential option still wins over the chain');
 
   # The explicit option is a real store, not a special case: a directed
   # read names it like any other.
-  is($sdk->secrets->getfrom('options', 'apikey'), 'OPTKEY01',
-    'active: the explicit apikey is the `options` memory store');
+  is($sdk->secrets->getfrom('options', $CREDID), 'OPTKEY01',
+    'active: the explicit credential is the `options` store');
 }
 
-# The three ways an apikey can be "not given", pinned together because
-# they are easy to conflate and only one of them is a suppression.
-# make_options normalises an omitted apikey to '' before features
-# initialise, so by init time omitted and explicit-empty are
-# indistinguishable - both defer to the chain, deliberately.
+# The three ways a credential can be "not given", pinned together because
+# they are easy to conflate and only one of them is a suppression. Omitted
+# and explicit-empty both defer to the chain, deliberately.
 {
   clear_env();
-  $ENV{$ENVPREFIX . 'APIKEY'} = 'ENVKEY01';
+  $ENV{$CREDENV} = 'ENVKEY01';
 
   my $stub = counting_fetch();
   secrets_sdk($stub, envchain())->direct({ 'path' => '/thing' });
   credential_is($stub->{calls}[0]{auth}, 'ENVKEY01',
-    'active: an OMITTED apikey defers to the chain');
+    'active: an OMITTED credential defers to the chain');
 
   my $stub2 = counting_fetch();
-  secrets_sdk($stub2, envchain(), { 'apikey' => '' })->direct({ 'path' => '/thing' });
+  secrets_sdk($stub2, envchain(), cred(''))->direct({ 'path' => '/thing' });
   credential_is($stub2->{calls}[0]{auth}, 'ENVKEY01',
-    'active: an explicitly EMPTY apikey also defers to the chain');
+    'active: an explicitly EMPTY credential also defers to the chain');
 }
 
 {
   clear_env();
-  $ENV{$ENVPREFIX . 'APIKEY'} = 'ENVKEY03';
+  $ENV{$CREDENV} = 'ENVKEY03';
 
   my $stub = counting_fetch();
-  secrets_sdk($stub, envchain(), { 'secret' => 'PASS01' })->direct({ 'path' => '/thing' });
+  secrets_sdk($stub, envchain(), cred(undef, 'PASS01'))->direct({ 'path' => '/thing' });
   credential_is($stub->{calls}[0]{auth}, 'ENVKEY03',
     'active: a resolved key is placed as prepare_auth places it, the secret kept', 'PASS01');
 }
@@ -489,7 +526,7 @@ if (!defined ProjectNameTestRunner::keyed({})) {
   my $stub = counting_fetch();
   my $sdk = secrets_sdk($stub, {
     'providers' => [{
-      'lookup' => sub { push @asked, $_[0]; return 'CUSTOM01' },
+      'lookup' => sub { push @asked, $_[0]; return $CREDID eq $_[0] ? 'CUSTOM01' : undef },
       'describe' => sub { 'custom:test' },
     }],
   });
@@ -497,7 +534,8 @@ if (!defined ProjectNameTestRunner::keyed({})) {
 
   credential_is($stub->{calls}[0]{auth}, 'CUSTOM01',
     'active: a map of callables is a provider');
-  is_deeply(\@asked, ['apikey'], 'active: the custom provider was asked once');
+  is_deeply(\@asked, [ProjectNameTestRunner::slot_ids($SCHEME)],
+    'active: the custom provider was asked for each of the scheme\'s records once');
 }
 
 # ...and a map that is NEITHER a spec NOR a provider is refused by name,
@@ -530,6 +568,9 @@ if (!defined ProjectNameTestRunner::keyed({})) {
   no_credential($stub->{calls}[0]{auth},
     'active: a miss everywhere leaves the header off');
   is($res->{ok}, 1, 'active: the request succeeded unauthenticated');
+  my $given = cred_option($sdk);
+  ok(!defined $given || '' eq $given,
+    'active: nothing was written into the credential option: ' . ($given // '(none)'));
 }
 
 
@@ -634,7 +675,7 @@ SKIP: {
     'lookup' => sub {
       $calls++;
       die "vault unreachable\n" if 1 == $calls;
-      return 'RECOVERED01';
+      return $CREDID eq $_[0] ? 'RECOVERED01' : undef;
     },
     'describe' => sub { 'flaky:test' },
   };
@@ -654,39 +695,39 @@ SKIP: {
 }
 
 
-# --- auth: null suppresses -------------------------------------------------
+# --- auth switched off suppresses -----------------------------------------
 #
-# `auth => undef` is the documented way to disable auth outright, and
-# prepare_auth honours it before it ever reads the apikey. The transport
+# `auth.active` false is the documented way to disable auth outright, and
+# prepare_auth honours it before it ever reads the credential. The transport
 # seam has to honour it too, or the feature would put back exactly the
 # credential the caller withheld.
 
 {
   clear_env();
-  $ENV{$ENVPREFIX . 'APIKEY'} = 'ENVKEY01';
+  $ENV{$CREDENV} = 'ENVKEY01';
 
   my $stub = counting_fetch();
-  my $sdk = secrets_sdk($stub, envchain(), { 'auth' => undef });
+  my $sdk = secrets_sdk($stub, envchain(), { 'auth' => { 'active' => 0 } });
   $sdk->direct({ 'path' => '/thing' });
 
-  is($stub->{sent}, 1, 'auth null: the request still goes out');
+  is($stub->{sent}, 1, 'auth off: the request still goes out');
   no_credential($stub->{calls}[0]{auth},
-    'auth null suppresses the credential, chain or no chain');
+    'auth switched off suppresses the credential, chain or no chain');
 
-  # The suppression survives option validation rather than being replaced
-  # by the optspec default auth map.
-  ok(!defined ProjectNameTestRunner::at_home($sdk->options_map)->{auth}, 'auth null survives validate');
+  # The switch survives option validation.
+  ok(ProjectNameHelpers::is_false(ProjectNameTestRunner::at_home($sdk->options)->{auth}{active}),
+    'auth off survives validate');
 }
 
 {
   clear_env();
 
   my $stub = counting_fetch();
-  secrets_sdk($stub, envchain(), { 'apikey' => 'OPTKEY01', 'auth' => undef })
+  secrets_sdk($stub, envchain(), { %{ cred('OPTKEY01') }, 'auth' => { 'active' => 0 } })
     ->direct({ 'path' => '/thing' });
 
   no_credential($stub->{calls}[0]{auth},
-    'auth null suppresses an EXPLICIT apikey too');
+    'auth switched off suppresses an EXPLICIT credential too');
 }
 
 
@@ -706,7 +747,11 @@ SKIP: {
   my $calls = 0;
   my $present = 0;
   my $late = {
-    'lookup' => sub { $calls++; return $present ? 'LATEKEY01' : undef },
+    'lookup' => sub {
+      return undef unless $CREDID eq $_[0];
+      $calls++;
+      return $present ? 'LATEKEY01' : undef;
+    },
     'describe' => sub { 'late:test' },
   };
 
@@ -736,7 +781,7 @@ SKIP: {
 
   my $calls = 0;
   my $counting = {
-    'lookup' => sub { $calls++; return 'KEY' . $calls },
+    'lookup' => sub { return $CREDID eq $_[0] ? 'KEY' . (++$calls) : undef },
     'describe' => sub { 'counting:test' },
   };
 
@@ -756,7 +801,7 @@ SKIP: {
 
   my $calls = 0;
   my $counting = {
-    'lookup' => sub { $calls++; return 'KEY' . $calls },
+    'lookup' => sub { return $CREDID eq $_[0] ? 'KEY' . (++$calls) : undef },
     'describe' => sub { 'counting:test' },
   };
 
@@ -791,7 +836,7 @@ SKIP: {
     'an uncached miss after a hit RETRACTS the credential');
 }
 
-# ...and an explicit apikey OPTION is never lost that way: it seats FIRST
+# ...and an explicit credential OPTION is never lost that way: it seats FIRST
 # in the chain as a memory provider, so the chain HITS while one is set.
 {
   clear_env();
@@ -800,12 +845,12 @@ SKIP: {
   my $sdk = secrets_sdk($stub,
     { 'cache' => 0, 'providers' => [{
       'lookup' => sub { undef }, 'describe' => sub { 'empty:test' } }] },
-    { 'apikey' => 'OPTKEY01' });
+    cred('OPTKEY01'));
   $sdk->direct({ 'path' => '/one' });
   $sdk->direct({ 'path' => '/two' });
 
   credential_is($stub->{calls}[1]{auth}, 'OPTKEY01',
-    'an explicit apikey is never retracted by an uncached miss');
+    'an explicit credential is never retracted by an uncached miss');
 }
 
 
@@ -844,9 +889,10 @@ SKIP: {
 # Construction is where an unknown kind is refused, so the Sekreto being
 # built at all IS the regression check: if Config emitted no
 # FEATURE_PLUGINS table (or the feature failed to read it), the chain
-# below is refused and the request never goes out. The memory store comes
-# FIRST so sekreto's first-hit rule answers from it and the vault is never
-# contacted - the kind has to be DECLARABLE, not reachable.
+# below is refused and the request never goes out. The `options` store comes
+# FIRST and holds every record the set asks for, so sekreto's first-hit rule
+# answers from it and the vault is never contacted - the kind has to be
+# DECLARABLE, not reachable.
 #
 # Conditional on the module being present, because this file ships to
 # projects that select the feature without the `vault` plugin group.
@@ -856,17 +902,20 @@ SKIP: {
   my $vaultmod = "$FindBin::Bin/../../../feature/secrets/plugins/Voxgig/Sekreto/Plugins/Hashicorp.pm";
   skip('no vault plugin group in this project', 2) unless -f $vaultmod;
 
+  my (undef, @rest) = ProjectNameTestRunner::slot_ids($SCHEME);
+  my @ids = ($CREDID, @rest);
+  my %held = map { (uc(join('_', split /\./, $ids[$_])) => 'VOCAB0' . ($_ + 1)) } 0 .. $#ids;
   my $stub = counting_fetch();
   my $sdk = secrets_sdk($stub, {
     'providers' => [
-      { 'kind' => 'memory', 'values' => { 'APIKEY' => 'VOCAB01' } },
+      { 'kind' => 'memory', 'values' => \%held },
       { 'kind' => 'hashicorp', 'addr' => 'https://vault.test', 'token' => 'x' },
     ],
   });
   my $res = $sdk->direct({ 'path' => '/thing' });
 
   is($res->{ok}, 1, 'vocabulary: a selected plugin kind is declarable');
-  credential_is($stub->{calls}[0]{auth}, 'VOCAB01', 'vocabulary');
+  credential_is($stub->{calls}[0]{auth}, 'VOCAB01', 'vocabulary', 1 < @ids ? 'VOCAB02' : undef);
 }
 
 # FEATURE ORDER decides wrapper nesting. Main adds features in the
@@ -957,11 +1006,13 @@ sub exchange_sdk {
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'FROMCHAIN';
 
   my $stub = counting_fetch();
-  exchange_sdk($stub, { 'refresh' => 'EXPLICIT01' })->direct({ 'path' => '/thing' });
+  # Pinned, since a scheme holding `refresh` buys where its definition says.
+  exchange_sdk($stub, { 'url' => "$XBASE/auth/token" }, { 'refresh' => 'EXPLICIT01' })
+    ->direct({ 'path' => '/thing' });
 
   is_deeply(Voxgig::Struct::parse_json(token_calls($stub)->[0]{body}),
     { 'refresh_token' => 'EXPLICIT01' },
-    'exchange: an explicit exchange.refresh wins over the chain');
+    'exchange: an explicit refresh option wins over the chain');
 }
 
 {
@@ -1066,7 +1117,7 @@ sub exchange_sdk {
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
   my $stub = counting_fetch('apistatus' => [401, 200]);
-  exchange_sdk($stub, {}, { 'secret' => 'PASS01' })->direct({ 'path' => '/thing' });
+  exchange_sdk($stub, {}, cred(undef, 'PASS01'))->direct({ 'path' => '/thing' });
 
   is(scalar @{ api_calls($stub) }, 2, 'exchange: the request was retried');
   credential_is(api_calls($stub)->[0]{auth}, 'ACCESS01', 'exchange: first try, the secret kept',
@@ -1075,20 +1126,33 @@ sub exchange_sdk {
     'exchange: a token bought on a refusal is placed as prepare_auth places it', 'PASS01');
 }
 
-# Whichever scheme the client chose, and whatever it says of Basic, the
-# re-placed token is what prepare_auth places with it as the credential.
+# Whichever scheme the client chose, the re-placed token is what prepare_auth
+# places with it as the credential.
 {
-  my @auths = ({}, { 'basic' => 1 });
+  my $where = sub {
+    my ($s) = @_;
+    ('HASH' eq ref $s && 'HASH' eq ref $s->{auth} ? $s->{auth}{in} : undef) // 'header';
+  };
+  my $schemes = ProjectNameConfig::make_config()->{schemes} // [];
+  my %placing = map { ($_ => 1) } @{ ProjectNameTestRunner::PLACING() };
+  my $used = 'HASH' eq ref $SCHEME ? $SCHEME->{name} // '' : '';
+  my @auths = ({}, map { +{ 'scheme' => $_->{name} } } grep {
+    '' ne ($_->{name} // '') && ($_->{name} // '') ne $used
+      && $placing{ $_->{kind} // '' } && $where->($_) eq $where->($schemes->[0])
+  } @$schemes);
   my $replaced = 0;
   for my $auth (@auths) {
     clear_env();
     $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
-    my %sdkopts = ('secret' => 'PASS01', 'auth' => $auth);
+    my ($chosen) = grep { ($auth->{scheme} // '') eq ($_->{name} // '') } @$schemes;
+    $chosen //= $SCHEME;
+    my %sdkopts = (%{ ProjectNameTestRunner::credential(undef, 'PASS01', $chosen) }, 'auth' => $auth);
     my $stub = counting_fetch('apistatus' => [401, 200]);
     exchange_sdk($stub, {}, { %sdkopts })->direct({ 'path' => '/thing' });
 
-    my $fetchdef = ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(keyed({ %sdkopts, 'apikey' => 'ACCESS02' })))
+    my $fetchdef = ProjectNameSDK->test(undef, keyed({ %sdkopts,
+      %{ ProjectNameTestRunner::credential('ACCESS02', 'PASS01', $chosen) } }))
       ->prepare({ 'path' => '/' });
 
     my $what = 'exchange: auth ' . join(',', %$auth);
@@ -1160,12 +1224,12 @@ sub exchange_sdk {
   # A caller who already holds an access token should use it; expiry is
   # what moves them onto the exchange, and the API is what says so.
   my $stub = counting_fetch();
-  exchange_sdk($stub, {}, { 'apikey' => 'HELDTOKEN01' })
+  exchange_sdk($stub, {}, cred('HELDTOKEN01'))
     ->direct({ 'path' => '/thing' });
 
   is(scalar @{ token_calls($stub) }, 0, 'exchange: nothing needed buying');
   credential_is(api_calls($stub)->[0]{auth}, 'HELDTOKEN01',
-    'exchange: an explicit apikey is spent before anything is bought');
+    'exchange: an explicit credential is spent before anything is bought');
 }
 
 {
@@ -1173,12 +1237,12 @@ sub exchange_sdk {
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
   my $stub = counting_fetch('apistatus' => [401, 200]);
-  exchange_sdk($stub, {}, { 'apikey' => 'STALETOKEN01' })
+  exchange_sdk($stub, {}, cred('STALETOKEN01'))
     ->direct({ 'path' => '/thing' });
 
   credential_is(api_calls($stub)->[0]{auth}, 'STALETOKEN01', 'exchange: stale');
   credential_is(api_calls($stub)->[1]{auth}, 'ACCESS01',
-    'exchange: a spent apikey falls through to the exchange');
+    'exchange: a spent credential falls through to the exchange');
 }
 
 {
@@ -1280,12 +1344,12 @@ sub exchange_sdk {
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
-  # `auth => undef` is the documented way to send no credential at all. A
+  # `auth.active` false is the documented way to send no credential at all. A
   # refusal of a deliberately unauthenticated request is not an expired
   # token: buying one and retrying would transmit exactly the credential
   # the caller suppressed.
   my $stub = counting_fetch('apistatus' => [401]);
-  exchange_sdk($stub, {}, { 'auth' => undef })->direct({ 'path' => '/thing' });
+  exchange_sdk($stub, {}, { 'auth' => { 'active' => 0 } })->direct({ 'path' => '/thing' });
 
   is(scalar @{ api_calls($stub) }, 1,
     'exchange: a suppressed request must not be retried');
@@ -1297,13 +1361,13 @@ sub exchange_sdk {
   # even here. Stopping the retry does not unsend it, and only the token
   # endpoint can see this.
   is(scalar @{ token_calls($stub) }, 0,
-    'exchange: auth undef suppressed the credential but the refresh token '
+    'exchange: auth off suppressed the credential but the refresh token '
       . 'was still POSTed to the exchange endpoint');
 }
 
 {
   clear_env();
-  $ENV{$ENVPREFIX . 'APIKEY'} = 'PLAINKEY01';
+  $ENV{$CREDENV} = 'PLAINKEY01';
 
   my $stub = counting_fetch();
   secrets_sdk($stub, envchain())->direct({ 'path' => '/thing' });
@@ -1321,7 +1385,7 @@ sub exchange_sdk {
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
   my $stub = counting_fetch();
-  my $sdk = ProjectNameSDK->test({}, ProjectNameTestRunner::at_path(keyed({
+  my $sdk = ProjectNameSDK->test({}, keyed({
     'base' => $XBASE,
     'system' => { 'fetch' => $stub->{fetch} },
     'feature' => {
@@ -1332,7 +1396,7 @@ sub exchange_sdk {
         'exchange' => { 'active' => 1 },
       },
     },
-  })));
+  }));
 
   my $f = $sdk->{_secrets};
   ok(defined $f, 'test mode: the feature initialised');
@@ -1400,15 +1464,17 @@ sub redirect_exchange {
   close $_ for $seen_w, $api, $other;
 
   my $base = "http://127.0.0.1:$apiport/api";
-  my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path(keyed({
+  my $sdk = ProjectNameSDK->new(keyed({
     'base' => $base,
-    'allow' => { 'op' => 'direct,graphql,list,load,create,update,remove' },
+    'refresh' => 'REFRESH01',
+    'allow' => { 'op' => [qw(direct graphql list load create update remove)] },
     'feature' => { 'secrets' => {
       'active' => 1,
       'name' => 'refresh_token',
-      'exchange' => { 'active' => 1, 'refresh' => 'REFRESH01', %{ $exchange // {} } },
+      # Pinned, since a scheme holding `refresh` buys where its definition says.
+      'exchange' => { 'active' => 1, 'url' => "$base/auth/token", %{ $exchange // {} } },
     } },
-  })));
+  }));
   my $res = eval { $sdk->direct({ 'path' => '/thing' }) };
   my $message = defined $res ? (defined $res->{err} ? "$res->{err}" : 'ok') : "$@";
 
@@ -1521,11 +1587,11 @@ SKIP: {
   my %seen = ('bought' => 0, 'refusal' => 0, 'expiry' => 0, 'getonly' => 0, 'leaks' => 0);
 
   my $grant_sdk = sub {
-    my ($stub, $x) = @_;
+    my ($stub, $x, $extra) = @_;
     return secrets_sdk($stub, {
       'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
       'exchange' => { 'active' => 1, 'grant' => 'client_credentials', %{ $x || {} } },
-    }, { 'base' => 'http://grant.test/api' });
+    }, { %{ $extra || {} }, 'base' => 'http://grant.test/api' });
   };
 
   # Every purchase was the grant: this form body, and the client's own Basic
@@ -1542,8 +1608,18 @@ SKIP: {
     $seen{bought} += scalar @{ token_calls($stub) };
   };
 
+  # A value as a form body carries it.
+  my $form = sub {
+    my ($s) = @_;
+    utf8::encode($s) if utf8::is_utf8($s);
+    $s =~ s/([^A-Za-z0-9*\-._ ])/sprintf('%%%02X', ord $1)/ge;
+    $s =~ tr/ /+/;
+    return $s;
+  };
+
   my $stub = counting_fetch();
-  $grant_sdk->($stub, { 'scope' => 'payments:read accounts' })->direct({ 'path' => '/thing' });
+  $grant_sdk->($stub, {}, { 'client' => { 'scope' => 'payments:read accounts' } })
+    ->direct({ 'path' => '/thing' });
   is(scalar @{ token_calls($stub) }, 1, 'grant: one purchase');
   $granted->($stub, $grant . '&scope=payments%3Aread+accounts', undef, 'with a scope');
   is(scalar @{ api_calls($stub) }, 1, 'grant: one API call');
@@ -1557,10 +1633,26 @@ SKIP: {
   $granted->($stub, $grant, undef, 'without a scope');
   credential_is(api_calls($stub)->[1]{auth}, 'ACCESS01', 'grant: the token serves the next request');
 
-  $stub = counting_fetch();
-  $sdk = $grant_sdk->($stub, { 'clientid' => 'EXPLICITID01', 'clientsecret' => 'EXPLICITSECRET01' });
-  $sdk->direct({ 'path' => '/thing' });
-  $granted->($stub, $grant, MIME::Base64::encode_base64('EXPLICITID01:EXPLICITSECRET01', ''),
+  # The pair can meet a set whose scheme declares its own exchange: the
+  # purchase goes there.
+  my $explicit = sub { { 'id' => 'EXPLICITID01', 'secret' => 'EXPLICITSECRET01' } };
+  my $met = ProjectNameTestRunner::set_of(ProjectNameTestRunner::at_path(
+    { 'client' => $explicit->(), 'base' => 'http://grant.test/api' }));
+  my ($exchange) = map { $_->{exchange} } grep { 'HASH' eq ref $_ && defined $_->{exchange} }
+    @{ 'HASH' eq ref $met && 'ARRAY' eq ref $met->{scheme} ? $met->{scheme} : [] };
+  my $xurl = 'HASH' eq ref $exchange ? $exchange->{url} : undef;
+  my $xpath = defined $xurl && "$xurl" =~ m{^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*/+([^?#]*)} ? $1 : '';
+  $stub = counting_fetch('' eq $xpath ? () : ('path' => $xpath));
+  $sdk = $grant_sdk->($stub, {}, { 'client' => $explicit->() });
+  my $paid = $sdk->direct({ 'path' => '/thing' });
+  is($paid->{ok}, 1, 'grant: explicit client credentials: the request succeeded')
+    or diag(defined $paid->{err} ? "$paid->{err}" : '');
+  is(scalar @{ token_calls($stub) }, 1, 'grant: explicit client credentials: one purchase');
+  is(token_calls($stub)->[0]{url}, $xurl, 'grant: explicit client credentials: the declared exchange')
+    if defined $xurl;
+  my $scope = 'HASH' eq ref $exchange && defined $exchange->{scope}
+    ? '&scope=' . $form->($exchange->{scope}) : '';
+  $granted->($stub, $grant . $scope, MIME::Base64::encode_base64('EXPLICITID01:EXPLICITSECRET01', ''),
     'explicit client credentials');
   is($sdk->{_secrets}->sekreto->getfrom('options', 'client.id'), 'EXPLICITID01',
     'grant: an explicit client id is the options store\'s');
@@ -1601,15 +1693,15 @@ SKIP: {
   # Nothing listens on port 9, so a purchase the guard let through fails there.
   {
     local $ENV{'VOXGIG_GETONLY_GUARD'} = 'TRUE';
-    my $guarded = ProjectNameSDK->new(ProjectNameTestRunner::at_path(keyed({
+    my $guarded = ProjectNameSDK->new(keyed({
       'base' => 'http://127.0.0.1:9/api',
-      'allow' => { 'op' => 'direct,graphql,list,load,create,update,remove' },
+      'allow' => { 'op' => [qw(direct graphql list load create update remove)] },
       'feature' => { 'secrets' => {
         'active' => 1,
         'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
         'exchange' => { 'active' => 1, 'grant' => 'client_credentials' },
       } },
-    })));
+    }));
     $res = $guarded->direct({ 'path' => '/thing' });
   }
   my $refusal = $res->{err};
@@ -1638,7 +1730,7 @@ SKIP: {
   };
   my $rootctx = $sdk->get_root_ctx;
   my @surfaces = (
-    $plain->($sdk->options_map),
+    $plain->($sdk->options),
     $plain->($failed),
     $plain->($broken),
     $brokenmsg,
@@ -1678,7 +1770,7 @@ SKIP: {
   };
 
   clear_env();
-  $ENV{$ENVPREFIX . 'APIKEY'} = 'BAREKEY01';
+  $ENV{$CREDENV} = 'BAREKEY01';
   my $stub = counting_fetch('apistatus' => [401]);
   skip('this SDK has no listable entity', 1) unless $refused->($stub, envchain(), 'resolved');
   credential_is(api_calls($stub)->[0]{auth}, 'BAREKEY01', 'bare: the chain resolved');
@@ -1702,8 +1794,605 @@ SKIP: {
     . "$seen{purchased}, with none: $seen{none}\n";
 }
 
+# --- What the caller sets under the credential's name --------------------------
+
+# A header name in lower case, and with its first letter upper case.
+sub spellings { return (lc $_[0], ucfirst lc $_[0]) }
+
+# The values a request carries under a header name, however it is spelled.
+sub values_of {
+  my ($call, $name) = @_;
+  my $headers = 'HASH' eq ref $call->{headers} ? $call->{headers} : {};
+  return [map { "$headers->{$_}" } grep { lc $name eq lc $_ } sort keys %$headers];
+}
+
+# Where a scheme sends its credential, and under what name.
+sub place_of {
+  my ($scheme) = @_;
+  my $auth = 'HASH' eq ref $scheme->{auth} ? $scheme->{auth} : {};
+  return ($auth->{in} // 'header', $auth->{name} // 'Authorization');
+}
+
+# The options that set a value under a scheme's name for every call: a header
+# or a cookie, in each spelling of the header, or a parameter's default.
+sub ways {
+  my ($scheme, $value) = @_;
+  my ($where, $name) = place_of($scheme);
+  return ({ 'params' => { $name => $value } }) if 'query' eq $where;
+  ($name, $value) = ('cookie', "theme=dark; $name=$value") if 'cookie' eq $where;
+  return map { +{ 'headers' => { $_ => $value } } } spellings($name);
+}
+
+sub shown { return Voxgig::Struct::jsonify([@_], { 'indent' => 0 }) }
+
+# Whether a value that went out as a credential is one the cleaned copies mask.
+sub registered {
+  my ($sdk, $value) = @_;
+  return shown($sdk->get_utility->{clean}->($sdk->get_root_ctx, { 'probe' => $value })) !~ /\Q$value\E/;
+}
+
+# An operation that declares the scheme's name as an argument, which its match
+# gives or not, through the steps it takes to its response.
+sub operate {
+  my ($sdk, $scheme, $match) = @_;
+  my ($where, $name) = place_of($scheme);
+  my $utility = $sdk->get_utility;
+  my $ctx = $utility->{make_context}->({
+    'opname' => 'load',
+    'point' => { 'parts' => ['thing'], 'params' => [], 'alias' => {}, 'transform' => {},
+      'args' => { 'params' => [], $where => [{ 'name' => $name, 'orig' => $name, 'kind' => $where }] } },
+    'reqmatch' => $match // {},
+  }, $sdk->get_root_ctx);
+  for my $step (qw(make_spec make_request)) {
+    my (undef, $err) = $utility->{$step}->($ctx);
+    die $err if defined $err;
+  }
+  return;
+}
+
+{
+  # The scheme these clients send.
+  my $owned = { 'auth' => { 'in' => $CREDIN, 'name' => $CREDNAME } };
+  my @ways = ways($owned, 'OWN01');
+
+  # A refused client: the key as its option with the feature off, or the feature
+  # on with a chain that resolves nothing, the key, or a refresh token that buys
+  # one.
+  my $with_chain = sub {
+    my ($state, $extra) = @_;
+    clear_env();
+    $ENV{$CREDENV} = 'HELDKEY01' if 'key' eq $state;
+    $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01' if 'token' eq $state;
+    my $stub = counting_fetch('apistatus' => [401]);
+    my $sopts = envchain('token' eq $state
+      ? ('name' => 'refresh_token', 'exchange' => { 'active' => 1 }) : ());
+    if ('option' eq $state) {
+      $sopts->{active} = 0;
+      $extra = { %{ $extra || {} }, %{ cred('HELDKEY01', 'PASS01') } };
+    }
+    return ($stub, secrets_sdk($stub, $sopts, $extra));
+  };
+
+  my ($own, $kept) = (0, 0);
+  for my $state (qw(option empty key token)) {
+    for my $way (@ways) {
+      my ($stub, $sdk) = $with_chain->($state);
+      my @calls = 'query' ne $CREDIN ? ({ 'ctrl' => $way }, $way)
+        : ({ 'query' => { $CREDNAME => 'OWN01' } }, { 'path' => "/thing?$CREDNAME=OWN01" });
+      $sdk->direct({ 'path' => '/thing', %$_ }) for @calls;
+      # A query argument is not the call's own.
+      operate($sdk, $owned, { $CREDNAME => 'OWN01' }) if 'query' ne $CREDIN;
+      my $which = "own: $state, " . shown($way);
+      is(scalar @{ token_calls($stub) }, 0, "$which: no token bought");
+      is(scalar @{ api_calls($stub) }, 'query' eq $CREDIN ? 2 : 3, "$which: no refusal retried");
+      for my $call (@{ api_calls($stub) }) {
+        $own++;
+        $kept++ if is(carried($call, $owned), 'OWN01', "$which: sent as passed");
+      }
+    }
+  }
+  print STDERR "secrets: the call's own $CREDIN kept on $kept of $own request(s)\n";
+
+  my %count = ('sent' => 0, 'replaced' => 0);
+  my @given = map { [$_, {}] } @ways;
+  # A query argument does as the client's own parameter.
+  push @given, [{}, { $CREDNAME => 'OWN01' }] if 'query' eq $CREDIN;
+  for my $off (0, 1) {
+    for my $state (qw(option empty key token)) {
+      for my $case (@given) {
+        my ($way, $match) = @$case;
+        my ($stub, $sdk) = $with_chain->($state, { %$way, ($off ? ('auth' => { 'active' => 0 }) : ()) });
+        operate($sdk, $owned, $match);
+        my $held = !$off && 'empty' ne $state;
+        my $refused = $held && 'token' eq $state;
+        my $which = ($off ? 'auth off, ' : '') . "$state, " . shown($way, $match);
+        is(scalar @{ token_calls($stub) }, $refused ? 2 : 0, "client's: $which: the tokens bought");
+        my @calls = @{ api_calls($stub) };
+        is(scalar @calls, $refused ? 2 : 1, "client's: $which: the requests sent");
+        for my $i (0 .. $#calls) {
+          my $value = !$held ? 'OWN01' : credential(
+            $refused ? 'ACCESS0' . (1 + $i) : 'HELDKEY01', 'option' eq $state ? 'PASS01' : '');
+          $count{ $held ? 'replaced' : 'sent' }++
+            if is(carried($calls[$i], $owned), $value, "client's: $which: one value goes out");
+        }
+        is(registered($sdk, 'OWN01') ? 1 : 0, $held ? 0 : 1, "client's: $which: a value to clean where it goes out")
+          if %$match;
+      }
+    }
+  }
+  print STDERR "secrets: the client's $CREDIN sent on $count{sent} request(s), replaced on $count{replaced}\n";
+
+  # An uncached chain that no longer has the value: what the client sets goes
+  # out again.
+  for my $way (@ways) {
+    clear_env();
+    my $value = 'REVOCABLE01';
+    my $stub = counting_fetch();
+    my $sdk = secrets_sdk($stub, { 'cache' => 0, 'providers' => [{
+      'lookup' => sub { $CREDID eq $_[0] ? $value : undef }, 'describe' => sub { 'revocable:test' },
+    }] }, $way);
+    operate($sdk, $owned);
+    $value = undef;
+    operate($sdk, $owned) for 1 .. 2;
+    is_deeply([map { carried($_, $owned) } @{ api_calls($stub) }], [credential('REVOCABLE01'), 'OWN01', 'OWN01'],
+      "client's: " . shown($way) . ' where an uncached chain stops answering');
+    ok(registered($sdk, 'OWN01'), "client's: " . shown($way) . ' is then a value to clean');
+  }
+  clear_env();
+}
+
+
+# --- Sets of schemes ---------------------------------------------------------
+
+# The sets of schemes this SDK chooses between.
+my @SETS = grep { 'HASH' eq ref $_ && 'ARRAY' eq ref $_->{scheme} }
+  @{ ProjectNameConfig::make_config()->{sets} // [] };
+
+# What a request carries under one scheme of a set, where that scheme places it.
+sub carried {
+  my ($call, $scheme) = @_;
+  my ($where, $name) = place_of($scheme);
+  my @found = 'header' eq $where ? @{ values_of($call, $name) } : ();
+  if ('query' eq $where) {
+    my (undef, $query) = split /\?/, ($call->{url} // ''), 2;
+    for my $pair (split /&/, $query // '') {
+      my ($key, $val) = split /=/, $pair, 2;
+      push @found, unescape($val // '') if $name eq unescape($key // '');
+    }
+  }
+  elsif ('cookie' eq $where) {
+    for my $piece (split /;/, join(', ', @{ values_of($call, 'cookie') })) {
+      (my $cookie = $piece) =~ s/^\s+|\s+$//g;
+      my ($key, $val) = split /=/, $cookie, 2;
+      push @found, $val // '' if $name eq ($key // '');
+    }
+  }
+  return @found ? join(', ', @found) : undef;
+}
+
+sub formed {
+  my ($scheme, $value) = @_;
+  my $auth = 'HASH' eq ref $scheme->{auth} ? $scheme->{auth} : {};
+  my $prefix = 'header' eq ($auth->{in} // 'header') && defined $auth->{prefix} && !ref $auth->{prefix}
+    ? $auth->{prefix} : '';
+  return '' eq $prefix ? $value : "$prefix $value";
+}
+
+sub env_of {
+  my ($id) = @_;
+  return $ENVPREFIX . uc join('_', split /\./, $id);
+}
+
+sub holding {
+  my $opts = {};
+  my $option = ProjectNameTestRunner::option_table();
+  ProjectNameTestRunner::place($opts, $option->{ $_->[0] }{path}, $_->[1]) for @_;
+  return $opts;
+}
+
+# A live client of a set, never pinned to another scheme, with the secrets
+# feature's options as given.
+sub set_sdk {
+  my ($stub, $set, $sopts, $extra) = @_;
+  my %o = %{ $extra || {} };
+  $o{base} = $RAWBASE unless exists $o{base};
+  $o{allow} = { 'op' => [qw(direct graphql list load create update remove)] };
+  $o{system} = { 'fetch' => $stub->{fetch} };
+  $o{auth} = { 'scheme' => $set->{name} };
+  $o{feature} = { 'secrets' => { 'active' => 1, %$sopts } };
+  return ProjectNameTestRunner::extended_client(\%o);
+}
+
+# A field of a form-encoded body.
+sub form_field {
+  my ($body, $name) = @_;
+  for my $pair (split /&/, $body // '') {
+    my ($key, $val) = map { (my $part = $_) =~ tr/+/ /; unescape($part) } split /=/, $pair, 2;
+    return $val if $name eq $key;
+  }
+  return undef;
+}
+
+# The path of an exchange's url, which the stub answers as the token endpoint.
+sub token_path {
+  my ($exchange) = @_;
+  return 'auth/token' unless defined $exchange->{url} && !ref $exchange->{url};
+  my ($path) = $exchange->{url} =~ m{\A[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*/*([^?#]*)};
+  return $path // '';
+}
+
+{
+  my %seen = ('records' => 0, 'several' => 0, 'basic' => 0, 'signing' => 0, 'first' => 0,
+    'refresh' => 0, 'credname' => 0, 'given' => 0, 'scope' => 0, 'again' => 0,
+    'beside' => 0, 'gave' => 0, 'alone' => 0);
+  my $features = ProjectNameConfig::make_config()->{feature} // {};
+  my $lone = sub {
+    my ($kind, $test) = @_;
+    my ($set) = grep {
+      1 == @{ $_->{scheme} } && $kind eq ($_->{scheme}[0]{kind} // '') && (!$test || $test->($_->{scheme}[0]))
+    } @SETS;
+    return $set;
+  };
+  my %rawkind = map { ($_ => 1) } @{ ProjectNameTestRunner::RAW() };
+  my %buying = map { ($_ => 1) } qw(client refresh);
+  # A set of several schemes that each send a key as given.
+  my $raw = sub {
+    my ($set) = @_;
+    return 1 < @{ $set->{scheme} } && !grep { !$rawkind{ $_->{kind} // '' } } @{ $set->{scheme} };
+  };
+  my $distinct = sub {
+    my @ids = ProjectNameTestRunner::set_ids($_[0]);
+    my %env = map { (env_of($_) => 1) } @ids;
+    return scalar(keys %env) == scalar(@ids);
+  };
+
+  SKIP: {
+    clear_env();
+    # Records that meet as environment names are one variable there.
+    my ($set) = grep { $raw->($_) && $distinct->($_) } @SETS;
+    skip('no set of this SDK sends several schemes that each place a key', 1) unless $set;
+    my @ids = ProjectNameTestRunner::set_ids($set);
+    $ENV{ env_of($ids[$_]) } = 'CHAINED0' . $_ for 0 .. $#ids;
+    my $stub = counting_fetch();
+    my $res = set_sdk($stub, $set, envchain())->direct({ 'path' => '/thing' });
+    is($res->{ok}, 1, 'sets: a set of several schemes is answered');
+    my $call = api_calls($stub)->[0];
+    for my $scheme (@{ $set->{scheme} }) {
+      my ($id) = ProjectNameTestRunner::slot_ids($scheme);
+      my ($at) = grep { $ids[$_] eq $id } 0 .. $#ids;
+      is(carried($call, $scheme), formed($scheme, "CHAINED0$at"),
+        "sets: each record of a set of several schemes is asked of the chain by its own id: $scheme->{name}");
+    }
+    $seen{records} += @ids;
+    $seen{several}++;
+    delete $ENV{ env_of($_) } for @ids;
+  }
+
+  SKIP: {
+    my ($set) = grep { 1 < @{ $_->{scheme} } } @SETS;
+    skip('every set of this SDK holds one scheme', 1) unless $set;
+    my $built = eval {
+      ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path({
+        'auth' => { 'scheme' => $set->{name} },
+        'feature' => { 'secrets' => { 'active' => 1, %{ envchain('name' => 'zzname') } } },
+      }));
+      1;
+    };
+    my $err = $@;
+    ok(!$built, 'sets: feature.secrets.name is refused where the chosen set asks for several records');
+    is(ref $err ? $err->{code} : '', 'secrets_name', 'sets: the refusal is secrets_name') or diag("$err");
+    like("$err", qr/'\Q$set->{name}\E'/, 'sets: the refusal names the set');
+  }
+
+  SKIP: {
+    clear_env();
+    my $set = $lone->('basic');
+    skip('no set of this SDK sends HTTP Basic alone', 1) unless $set;
+    my $scheme = $set->{scheme}[0];
+    my ($user, $pass) = ProjectNameTestRunner::slot_ids($scheme);
+    $ENV{ env_of($user) } = 'CHAINUSER01';
+    $ENV{ env_of($pass) } = 'CHAINPASS01';
+    my $stub = counting_fetch();
+    my $res = set_sdk($stub, $set, envchain())->direct({ 'path' => '/thing' });
+    is($res->{ok}, 1, 'sets: a Basic set is answered');
+    is(carried(api_calls($stub)->[0], $scheme),
+      formed($scheme, MIME::Base64::encode_base64('CHAINUSER01:CHAINPASS01', '')),
+      'sets: a Basic set asks the chain for its user and its password by their ids');
+    $seen{records} += 2;
+    $seen{basic}++;
+    delete $ENV{ env_of($_) } for $user, $pass;
+  }
+
+  SKIP: {
+    clear_env();
+    my $set = $lone->('hmac');
+    skip('no set of this SDK signs alone with the hmac feature generated', 1)
+      unless $set && exists $features->{hmac};
+    my $scheme = $set->{scheme}[0];
+    my ($id, $secret) = ProjectNameTestRunner::slot_ids($scheme);
+    my $header = lc($scheme->{hmac}{header} // 'authorization');
+    my @signed;
+    my $signed_by = sub {
+      my ($opts) = @_;
+      my @sent;
+      my $fetch = sub {
+        my ($url, $fetchdef) = @_;
+        push @sent, { %{ $fetchdef->{headers} || {} } };
+        return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => { 'content-type' => 'application/json' },
+          'json' => sub { {} }, 'body' => '{}' }, undef);
+      };
+      my %feature = (%{ $opts->{feature} || {} }, 'hmac' => { 'active' => 1 });
+      $feature{test} = { 'active' => 0 } if exists $features->{test};
+      my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+        %$opts,
+        'test' => { 'active' => 1 },
+        'base' => 'http://sign.test', 'path' => { 'prefix' => '', 'suffix' => '' },
+        'auth' => { 'scheme' => $set->{name} },
+        'system' => { 'fetch' => $fetch, 'now' => 1664932648, 'nonce' => 'n0' },
+        'feature' => \%feature,
+      }));
+      $sdk->direct({ 'method' => 'GET', 'path' => '/thing' });
+      push @signed, @sent;
+      return $sent[0] ? $sent[0]{$header} : undef;
+    };
+
+    my $given = $signed_by->(holding([$id, 'SIGNID01'], [$secret, 'SIGNSECRET01']));
+    $ENV{ env_of($id) } = 'SIGNID01';
+    $ENV{ env_of($secret) } = 'SIGNSECRET01';
+    my $chained = $signed_by->({ 'feature' => { 'secrets' => { 'active' => 1, %{ envchain() } } } });
+    # With the exchange on, the set has no scheme to place a bought token:
+    # it buys none, and its request goes out signed as before.
+    my $exchanged = $signed_by->({
+      %{ holding([$id, 'SIGNID01'], [$secret, 'SIGNSECRET01']) },
+      'refresh' => 'REFRESH01',
+      'feature' => { 'secrets' => { 'active' => 1, 'exchange' => { 'active' => 1 } } },
+    });
+    ok(defined $given && '' ne $given, 'sets: the signer signed with its key given');
+    is($chained, $given, "sets: the signer asks the chain for its key by each record's id");
+    is($exchanged, $given, 'sets: with the exchange on, the signing set signs as without it');
+    is(scalar @signed, 3, 'sets: one signed request of each client');
+    my $beside = 0;
+    for my $headers (@signed) {
+      my @others = grep {
+        $header ne lc $_ && ('authorization' eq lc $_ || "$headers->{$_}" =~ /SIGNID01|SIGNSECRET01|ACCESS/)
+      } sort keys %$headers;
+      is_deeply(\@others, [], 'sets: no header beside the signature carries a credential');
+      $beside += @others;
+    }
+    print STDERR 'secrets: signed ' . scalar(@signed) . " request(s) in $header, $beside credential header(s) beside it\n";
+    $seen{records} += 2;
+    $seen{signing}++;
+    delete $ENV{ env_of($_) } for $id, $secret;
+  }
+
+  # As the auth step has it for the options' own credentials: what the caller
+  # sets stands in for the scheme it names, and under the first set's name
+  # gives way to another set the chain resolves.
+  SKIP: {
+    clear_env();
+    # Where a scheme sends, and under what name, whatever a header's case.
+    my $named = sub {
+      my ($where, $name) = place_of($_[0]);
+      return "$where:" . ('header' eq $where ? lc $name : $name);
+    };
+    my @raw = grep {
+      $distinct->($_) && !grep { !$rawkind{ $_->{kind} // '' } } @{ $_->{scheme} }
+    } @SETS;
+    my @several = grep { 1 < @{ $_->{scheme} } } @raw;
+    my @first = grep { 'hmac' ne ($_->{kind} // '') } @SETS ? @{ $SETS[0]{scheme} } : ();
+    my %first = map { ($named->($_) => 1) } @first;
+    my @others = !@first ? () : grep {
+      $_ != $SETS[0] && !grep { $first{ $named->($_) } } @{ $_->{scheme} }
+    } @raw;
+    skip('no set of this SDK leaves a name for the caller to set', 1) unless @several || @others;
+
+    my $send = sub {
+      my ($set, $scheme, $way, @ids) = @_;
+      $ENV{ env_of($_) } = 'CHAINED01' for @ids;
+      my $stub = counting_fetch();
+      operate(set_sdk($stub, $set, envchain(), $way), $scheme);
+      delete $ENV{ env_of($_) } for @ids;
+      is(scalar @{ api_calls($stub) }, 1, "caller's: $set->{name}: one request");
+      return api_calls($stub)->[0] // {};
+    };
+
+    for my $set (@several) {
+      for my $scheme (@{ $set->{scheme} }) {
+        my @rest = grep { $_ != $scheme } @{ $set->{scheme} };
+        for my $way (ways($scheme, 'CALLER01')) {
+          my $call = $send->($set, $scheme, $way, map { ProjectNameTestRunner::slot_ids($_) } @rest);
+          my $which = "caller's: $set->{name}: " . shown($way);
+          my $passed = is(carried($call, $scheme), 'CALLER01', "$which goes out");
+          for my $other (@rest) {
+            $passed = is(carried($call, $other), formed($other, 'CHAINED01'), "$which beside $other->{name}") && $passed;
+          }
+          $seen{beside}++ if $passed;
+        }
+      }
+    }
+    for my $set (@others) {
+      for my $scheme (@first) {
+        for my $way (ways($scheme, 'CALLER01')) {
+          my $which = "caller's: $set->{name}: " . shown($way);
+          $seen{gave}++ if is(carried($send->($set, $scheme, $way, ProjectNameTestRunner::set_ids($set)), $scheme),
+            undef, "$which gives way");
+          $seen{alone}++ if is(carried($send->($set, $scheme, $way), $scheme), 'CALLER01',
+            "$which goes out where the set resolves nothing");
+        }
+      }
+    }
+  }
+
+  SKIP: {
+    clear_env();
+    my $set = $lone->('client', sub { 'HASH' eq ref $_[0]{exchange} });
+    skip('no set of this SDK sends a client credentials scheme with a declared exchange', 1) unless $set;
+    my $scheme = $set->{scheme}[0];
+    my $exchange = $scheme->{exchange};
+    my $slot = $scheme->{slot};
+    my $stub = counting_fetch('apistatus' => [401, 200], 'path' => token_path($exchange));
+    my $sdk = set_sdk($stub, $set, { 'providers' => [], 'exchange' => { 'active' => 1 } }, {
+      'base' => 'http://grant.test/api',
+      %{ holding([$slot->{token}, 'CALLER01'], [$slot->{id}, 'CLIENT01'], [$slot->{secret}, 'SECRET01']) },
+    });
+    my $res = $sdk->direct({ 'path' => '/thing' });
+    is($res->{ok}, 1, 'sets: a client set is answered') or diag(defined $res->{err} ? "$res->{err}" : '');
+    my $api = api_calls($stub);
+    is(scalar @$api, 2, 'sets: the refused request and its retry');
+    is(carried($api->[0], $scheme), formed($scheme, 'CALLER01'), "sets: a client scheme spends the caller's token first");
+    is(carried($api->[1], $scheme), formed($scheme, 'ACCESS01'), 'sets: the retry carries the token bought');
+    my $bought = token_calls($stub);
+    is(scalar @$bought, 1, 'sets: one purchase, on the refusal');
+    is($bought->[0]{url}, $exchange->{url}, 'sets: bought at the declared exchange') if defined $exchange->{url};
+    like($bought->[0]{body} // '', qr/\Agrant_type=client_credentials/, 'sets: bought with the client grant');
+    is($bought->[0]{authorization}, 'Basic ' . MIME::Base64::encode_base64('CLIENT01:SECRET01', ''),
+      "sets: bought with the client's own records");
+    $seen{first}++;
+  }
+
+  SKIP: {
+    clear_env();
+    my $set = $lone->('refresh', sub {
+      'HASH' eq ref $_[0]{exchange} && defined $_[0]{slot}{refresh} && !ref $_[0]{slot}{refresh}
+    });
+    skip('no set of this SDK sends a refresh scheme with a declared exchange', 1) unless $set;
+    my $scheme = $set->{scheme}[0];
+    my $exchange = $scheme->{exchange};
+    my $slot = $scheme->{slot};
+    my $field = defined $exchange->{request} && !ref $exchange->{request} ? $exchange->{request} : 'refresh_token';
+    my $tokenname = env_of($slot->{token});
+    my $bought_with = sub {
+      my ($stub) = @_;
+      my $res = set_sdk($stub, $set, envchain('exchange' => { 'active' => 1 }), {
+        'base' => 'http://grant.test/api', %{ holding([$slot->{token}, 'CALLER01']) },
+      })->direct({ 'path' => '/thing' });
+      is($res->{ok}, 1, 'sets: a refresh set is answered') or diag(defined $res->{err} ? "$res->{err}" : '');
+      my $bought = token_calls($stub);
+      is(scalar @$bought, 1, 'sets: one purchase, on the refusal');
+      my $body = @$bought ? Voxgig::Struct::parse_json($bought->[0]{body} // '{}') : {};
+      return 'HASH' eq ref $body ? $body->{$field} : undef;
+    };
+
+    $ENV{ env_of($slot->{refresh}) } = 'CHAINREFRESH01';
+    $ENV{$tokenname} = 'WRONGREFRESH01';
+    my $stub = counting_fetch('apistatus' => [401, 200], 'path' => token_path($exchange));
+    is($bought_with->($stub), 'CHAINREFRESH01',
+      "sets: a refresh scheme asks the chain for its refresh token by that record's id");
+    my $api = api_calls($stub);
+    is(scalar @$api, 2, 'sets: the refused request and its retry');
+    is(carried($api->[0], $scheme), formed($scheme, 'CALLER01'), "sets: the caller's token is spent first");
+    is(carried($api->[1], $scheme), formed($scheme, 'ACCESS01'), 'sets: the retry carries the token bought');
+    $seen{refresh}++;
+
+    # Where the chain holds it under the credential's name alone, as 5.1.0
+    # asked for it, the exchange still finds it.
+    delete $ENV{ env_of($slot->{refresh}) };
+    $ENV{$tokenname} = 'OLDREFRESH01';
+    is($bought_with->(counting_fetch('apistatus' => [401, 200], 'path' => token_path($exchange))),
+      'OLDREFRESH01', "sets: the refresh token is asked for by the credential's name where its own id holds none");
+    $seen{credname}++;
+    delete $ENV{$tokenname};
+  }
+
+  SKIP: {
+    clear_env();
+    my ($set) = grep { $raw->($_) && !$distinct->($_) } @SETS;
+    skip('no set of this SDK sends two keys whose records meet as environment names', 1) unless $set;
+    my @ids = ProjectNameTestRunner::set_ids($set);
+    my $stub = counting_fetch();
+    my $res = set_sdk($stub, $set, { 'providers' => [] },
+      holding(map { [$ids[$_], "GIVEN0$_"] } 0 .. $#ids))->direct({ 'path' => '/thing' });
+    my $pass = is($res->{ok}, 1, 'sets: a set given in code is answered')
+      or diag(defined $res->{err} ? "$res->{err}" : '');
+    my $call = api_calls($stub)->[0];
+    for my $scheme (@{ $set->{scheme} }) {
+      my ($id) = ProjectNameTestRunner::slot_ids($scheme);
+      my ($at) = grep { $ids[$_] eq $id } 0 .. $#ids;
+      $pass = is(carried($call, $scheme), formed($scheme, "GIVEN0$at"), 'sets: each value given in code'
+        . " reaches its own scheme where two records meet as environment names: $scheme->{name}") && $pass;
+    }
+    $seen{given} += @ids if $pass;
+  }
+
+  SKIP: {
+    clear_env();
+    my @sets = grep {
+      my $exchange = $_->{scheme}[0]{exchange};
+      1 == @{ $_->{scheme} } && 'client' eq ($_->{scheme}[0]{kind} // '') && 'HASH' eq ref $exchange
+        && defined $exchange->{scope} && !ref $exchange->{scope} && '' ne $exchange->{scope}
+    } @SETS;
+    skip('no set of this SDK sends a client scheme whose exchange declares a scope', 1) unless @sets;
+    for my $set (@sets) {
+      my $scheme = $set->{scheme}[0];
+      my $slot = $scheme->{slot};
+      my $stub = counting_fetch('path' => token_path($scheme->{exchange}));
+      my $res = set_sdk($stub, $set, { 'providers' => [], 'exchange' => { 'active' => 1 } }, {
+        'base' => 'http://grant.test/api',
+        %{ holding([$slot->{id}, 'CLIENT01'], [$slot->{secret}, 'SECRET01']) },
+      })->direct({ 'path' => '/thing' });
+      my $pass = is($res->{ok}, 1, "sets: $set->{name}: a client set is answered")
+        or diag(defined $res->{err} ? "$res->{err}" : '');
+      my $bought = token_calls($stub);
+      $pass = is(scalar @$bought, 1, "sets: $set->{name}: one purchase") && $pass;
+      $pass = is(form_field($bought->[0]{body}, 'scope'), $scheme->{exchange}{scope},
+        "sets: each client scheme asks for its token with the scope its own exchange declares: $set->{name}")
+        && $pass;
+      $seen{scope}++ if $pass;
+    }
+  }
+
+  SKIP: {
+    clear_env();
+    my @sets = grep {
+      my @schemes = @{ $_->{scheme} };
+      2 == @schemes && (grep { $buying{ $_->{kind} // '' } && 'HASH' eq ref $_->{exchange} } @schemes)
+        && (grep { $rawkind{ $_->{kind} // '' } } @schemes)
+    } @SETS;
+    skip('no set of this SDK sends a key beside a scheme that buys its token', 1) unless @sets;
+    for my $set (@sets) {
+      my ($buyer) = grep { $buying{ $_->{kind} // '' } } @{ $set->{scheme} };
+      my ($key) = grep { $rawkind{ $_->{kind} // '' } } @{ $set->{scheme} };
+      my $keyenv = env_of((ProjectNameTestRunner::slot_ids($key))[0]);
+      my $slot = $buyer->{slot};
+      my @given = 'client' eq $buyer->{kind} ? ([$slot->{id}, 'CLIENT01'], [$slot->{secret}, 'SECRET01'])
+        : ([$slot->{refresh}, 'REFRESH01']);
+      my $stub = counting_fetch('path' => token_path($buyer->{exchange}));
+      delete $ENV{$keyenv};
+      my $sdk = set_sdk($stub, $set, envchain('exchange' => { 'active' => 1 }), {
+        'base' => 'http://grant.test/api', %{ holding(@given) },
+      });
+      my $first = $sdk->direct({ 'path' => '/one' });
+      $ENV{$keyenv} = 'LATEKEY01';
+      my $second = $sdk->direct({ 'path' => '/two' });
+      delete $ENV{$keyenv};
+      my $pass = is($first->{ok}, 1, "sets: $set->{name}: the first request is answered")
+        or diag(defined $first->{err} ? "$first->{err}" : '');
+      $pass = (is($second->{ok}, 1, "sets: $set->{name}: the second request is answered")
+        or diag(defined $second->{err} ? "$second->{err}" : '')) && $pass;
+      my $api = api_calls($stub);
+      $pass = is(scalar @$api, 2, "sets: $set->{name}: two requests") && $pass;
+      $pass = is(carried($api->[0], $key), undef, "sets: $set->{name}: the first request carries no key") && $pass;
+      $pass = is(carried($api->[1], $key), formed($key, 'LATEKEY01'),
+        "sets: a set the chain resolves in part is asked again on the next request: $set->{name}") && $pass;
+      $pass = is(carried($api->[1], $buyer), formed($buyer, 'ACCESS01'), "sets: $set->{name}: the token bought")
+        && $pass;
+      $seen{again}++ if $pass;
+    }
+  }
+
+  print STDERR "secrets: sets asked the chain for $seen{records} record(s) of $seen{several} set(s) of several"
+    . " schemes, $seen{basic} Basic set(s) and $seen{signing} signing set(s), and spent the caller's token"
+    . " first in $seen{first} client set(s)\n";
+  print STDERR "secrets: refresh sets asked the chain for the refresh token by its own id in $seen{refresh}"
+    . " set(s), and by the credential's name where that held none in $seen{credname}\n";
+  print STDERR "secrets: $seen{given} value(s) given in code reached their own scheme, $seen{scope} token"
+    . " request(s) carried their scheme's scope, and $seen{again} set(s) resolved in part were asked again\n";
+  print STDERR "secrets: the caller's credential went out beside $seen{beside} set(s) resolved in part, gave way to"
+    . " $seen{gave} other set(s), and went out for $seen{alone} that resolved none\n";
+}
+
 clear_env();
 
-auth_off('option', 'auth' => undef);
+auth_off('option', 'auth' => { 'active' => 0 });
 
 done_testing;

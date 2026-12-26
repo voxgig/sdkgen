@@ -13,10 +13,10 @@ main: kit: feature: proxy: {
     options: {
       active: *false | boolean
       # proxy URL, e.g. 'http://proxy.internal:8080' ('' = use env when fromEnv)
-      url: ''
+      url: *'' | string
       # read HTTPS_PROXY / HTTP_PROXY / NO_PROXY from the environment
-      fromEnv: false
-      # hosts that bypass the proxy (comma string or list)
+      fromEnv: *false | boolean
+      # hosts that bypass the proxy ([] = use NO_PROXY when fromEnv)
       noProxy: []
     }
   }
@@ -34,7 +34,11 @@ main: kit: feature: proxy: config: optspec: {
 
 main: kit: feature: proxy: option: {
   fromEnv: { name: 'env', desc: 'Whether the proxy is read from `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.' }
-  noProxy: { name: 'bypass', desc: 'The hosts reached without the proxy, as a list or a comma-separated string.' }
+  noProxy: {
+    name: 'bypass'
+    desc: 'The hosts reached without the proxy.'
+    retyped: { from: 'string', was: "'localhost,.internal'", form: "['localhost', '.internal']" }
+  }
   url: desc: 'The proxy URL.'
   agent: desc: 'A function that makes the transport\'s agent for the proxy.'
 }

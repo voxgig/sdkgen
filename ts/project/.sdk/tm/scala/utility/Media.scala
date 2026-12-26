@@ -127,10 +127,7 @@ object Media {
   // A caller's bare stream, read whole within limit.buffer; past it the read
   // stops, the stream is closed, and nothing is sent.
   private def readWithin(ctx: SCALAPACKAGE.core.Context, stream: java.io.InputStream): Array[Byte] = {
-    val max = OptionUtility.option(ctx, OptionUtility.OPTION.get("limit.buffer")) match {
-      case n: java.lang.Number if 0 <= n.doubleValue => n.longValue
-      case _ => 16777216L
-    }
+    val max = Transfer.numericOption(OptionUtility.option(ctx, OptionUtility.OPTION.get("limit.buffer")), 16777216L)
     val out = new java.io.ByteArrayOutputStream()
     val buf = new Array[Byte](8192)
     var n = stream.read(buf)

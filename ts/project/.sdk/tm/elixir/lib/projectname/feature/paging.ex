@@ -303,7 +303,10 @@ defmodule ProjectName.Feature.Paging do
 
         S.setprop(result, "paging", paging)
         write_back(S.getprop(ctx, "ctrl"), paging)
-        S.setprop(S.getprop(f, "client"), "_paging", S.jm(["last", paging]))
+        client = S.getprop(f, "client")
+        last = S.jm(["last", paging])
+        # Each feature of the client writes the client node.
+        F.locked(client, fn -> S.setprop(client, "_paging", last) end)
       end
     end
 
@@ -412,6 +415,7 @@ defmodule ProjectName.Feature.Paging do
     S.setprop(spec, "prefix", "")
     S.setprop(spec, "path", path)
     S.setprop(spec, "suffix", "")
+    S.setprop(spec, "followed", true)
     S.setprop(spec, "query", query)
     nil
   end
@@ -449,11 +453,10 @@ defmodule ProjectName.Feature.Paging do
     if v == nil or v == false or v == 0 or v == "", do: d, else: v
   end
 
-  # Struct list node -> plain Elixir list; nil/empty -> default.
+  # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
     cond do
-      v == nil -> default
-      S.islist(v) and S.isempty(v) -> default
+      S.islist(v) and S.isempty(v) -> []
       S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
       true -> default
     end

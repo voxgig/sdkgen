@@ -16,6 +16,7 @@
 local BaseFeature = require("feature.base_feature")
 local vs = require("utility.struct.struct")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local PagingFeature = {}
 PagingFeature.__index = PagingFeature
@@ -27,9 +28,9 @@ local function header_get(headers, name)
   if type(headers) ~= "table" then
     return nil
   end
-  local lower = string.lower(name)
+  local lower = ascii.lower(name)
   for k, v in pairs(headers) do
-    if type(k) == "string" and string.lower(k) == lower then
+    if type(k) == "string" and ascii.lower(k) == lower then
       return v
     end
   end
@@ -62,8 +63,8 @@ end
 
 
 local function foreign(link, base)
-  local origin = string.lower(origin_of(link))
-  return origin ~= "" and origin ~= string.lower(origin_of(base))
+  local origin = ascii.lower(origin_of(link))
+  return origin ~= "" and origin ~= ascii.lower(origin_of(base))
 end
 
 
@@ -153,6 +154,7 @@ local function follow(spec, nxt)
   spec.prefix = ""
   spec.path = path or ""
   spec.suffix = ""
+  spec.followed = true
   spec.query = query
 end
 

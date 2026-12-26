@@ -11,6 +11,7 @@ import (
 	"time"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 )
 
 // Requests in flight at once on one client. Each resolves its operation
@@ -24,9 +25,9 @@ const concurrencyOps = 32
 // concurrencyClient is a live client whose transport answers at once.
 func concurrencyClient() *sdk.ProjectNameSDK {
 	return newClient(atPath(map[string]any{
-		"auth":  nil,
+		"auth":  map[string]any{"active": false},
 		"base":  "http://concurrency.test/api",
-		"allow": map[string]any{"op": "direct"},
+		"allow": map[string]any{"op": []any{"direct"}},
 		"system": map[string]any{
 			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
 				return map[string]any{
@@ -269,7 +270,7 @@ func TestConcurrentStreams(t *testing.T) {
 	hook := &streamOptionsHook{
 		BaseFeature: sdk.BaseFeature{Version: "0.0.1", Name: "streamoptions", Active: true}}
 	client, err := extendedClient(map[string]any{
-		"auth": nil,
+		"auth": map[string]any{"active": false},
 		"base": "http://concurrency.test/api",
 		"system": map[string]any{
 			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
@@ -336,7 +337,7 @@ var concurrentFeatures = map[string]concurrentFeature{
 	"ratelimit": {options: map[string]any{"rate": 1000000}},
 	"rbac": {options: map[string]any{"rules": map[string]any{"*": "read"},
 		"permissions": []any{"read"}}, count: "Allowed"},
-	"retry": {options: map[string]any{"retries": 1, "minDelay": 0, "maxDelay": 0},
+	"retry": {options: map[string]any{"count": 1, "delay": map[string]any{"min": 0, "max": 0}},
 		answer: "fail", count: "Attempts"},
 	"streaming": {count: "Opened"},
 	"telemetry": {count: "Spans"},
@@ -410,7 +411,7 @@ func concurrentCount(client *sdk.ProjectNameSDK, name, path string) int {
 // with none where name is "".
 func concurrentFeatureClient(name string, run concurrentFeature) (*sdk.ProjectNameSDK, error) {
 	opts := map[string]any{
-		"auth":   nil,
+		"auth":   map[string]any{"active": false},
 		"base":   "http://concurrency.test/api",
 		"system": map[string]any{"fetch": concurrentFetch(run.answer)},
 	}
@@ -455,11 +456,26 @@ func TestConcurrentFeatures(t *testing.T) {
 			if nil != err {
 				t.Skipf("the client refuses %s: %v", name, err)
 			}
+			// A feature can refuse a request by its shape, as validate refuses
+			// a list missing a required parameter: list an entity it accepts.
+			// The limit of a slow run is left out, as a busy machine passes it.
+			probed := concurrentFeature{options: run.options}
+			if "slow" == run.answer {
+				probed = concurrentFeature{}
+			}
+			probe, err := concurrentFeatureClient(name, probed)
+			lister := ""
+			if nil == err {
+				lister = concurrentLister(probe)
+			}
+			if "" == lister {
+				t.Skipf("no entity lists with %s active", name)
+			}
 			rounds := concurrencyRounds / 10
 			failed := make([]error, rounds*concurrencyWidth)
 			for round := 0; round < rounds; round++ {
 				atOnce(func(n int) {
-					failed[round*concurrencyWidth+n] = concurrentList(client, entity)
+					failed[round*concurrencyWidth+n] = concurrentList(client, lister)
 				})
 			}
 			for i, err := range failed {
@@ -479,4 +495,204 @@ func TestConcurrentFeatures(t *testing.T) {
 		})
 	}
 	t.Logf("features: ran %d of %d", ran, len(names))
+}
+
+const abandonedRounds = 10
+const heldMark = "x-held"
+
+// heldFeature sits between timeout and cost, and holds an attempt until the
+// test lets it go: before it is sent where early, else, by the transport, once
+// it is. The attempt then writes on its call, as a wrapper does.
+type heldFeature struct {
+	sdk.BaseFeature
+	early                 bool
+	sent, released, ended chan struct{}
+	call                  *sdk.Context
+}
+
+func newHeld(early bool) *heldFeature {
+	return &heldFeature{
+		BaseFeature: sdk.BaseFeature{Version: "0.0.1", Name: "held", Active: true},
+		early:       early,
+		sent:        make(chan struct{}),
+		released:    make(chan struct{}),
+		ended:       make(chan struct{}),
+	}
+}
+
+func (h *heldFeature) Init(ctx *sdk.Context, options map[string]any) {
+	inner := ctx.Utility.Fetcher
+	ctx.Utility.Fetcher = func(ctx *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+		defer close(h.ended)
+		if h.early {
+			<-h.released
+		}
+		res, err := inner(ctx, url, fetchdef)
+		headers, _ := fetchdef["headers"].(map[string]any)
+		for _, written := range []map[string]any{ctx.Out, ctx.Ctrl.Explain, headers} {
+			written[heldMark] = "1"
+		}
+		return res, err
+	}
+}
+
+// The caller comes here with its own call once it has an answer or has given
+// up, and goes on once the attempt is sent, unless that is held.
+func (h *heldFeature) PreResponse(ctx *sdk.Context) {
+	h.call = ctx
+	if !h.early {
+		<-h.sent
+	}
+}
+
+// marks counts what the attempt wrote and the caller's call holds.
+func (h *heldFeature) marks() int {
+	marks := 0
+	for _, written := range []map[string]any{h.call.Out, h.call.Ctrl.Explain, h.call.Spec.Headers} {
+		if nil != written[heldMark] {
+			marks++
+		}
+	}
+	return marks
+}
+
+// heldLister names the client's accessor of an entity that lists, on an SDK
+// that takes a feature of the test's own and these options.
+func heldLister(t *testing.T, options ...string) string {
+	t.Helper()
+	for _, id := range append(options, "extend") {
+		if entry := core.OPTION[id]; nil == entry || nil != entry.Retired {
+			t.Skipf("this SDK takes no %s option", id)
+		}
+	}
+	probe, err := concurrentFeatureClient("", concurrentFeature{})
+	if nil != err {
+		t.Fatal(err)
+	}
+	accessor := concurrentLister(probe)
+	if "" == accessor {
+		t.Skip("no entity of this SDK lists")
+	}
+	return accessor
+}
+
+// heldList lists once on a new client whose attempt held holds, and returns
+// the client.
+func heldList(t *testing.T, held *heldFeature, accessor string, ms int, cost map[string]any) *sdk.ProjectNameSDK {
+	t.Helper()
+	features := []any{
+		map[string]any{"name": "held", "active": true},
+		map[string]any{"name": "timeout", "active": true, "ms": ms},
+	}
+	if nil != cost {
+		features = append([]any{cost}, features...)
+	}
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{
+		"auth": map[string]any{"active": false},
+		"base": "http://concurrency.test/api",
+		"system": map[string]any{
+			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
+				close(held.sent)
+				<-held.released
+				return concurrentFetch("")(url, fetchdef)
+			},
+		},
+		"feature": features,
+		"extend":  []any{held},
+	}))
+	if nil != err {
+		t.Fatal(err)
+	}
+
+	ent := reflect.ValueOf(client).MethodByName(accessor).
+		Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].
+		Interface().(sdk.ProjectNameEntityBase)
+	if _, err := ent.List(nil, map[string]any{"explain": map[string]any{}, "throw": false}); nil != err {
+		t.Fatal(err)
+	}
+	return client
+}
+
+// land lets an attempt the deadline gave up on finish.
+func (h *heldFeature) land(t *testing.T) {
+	t.Helper()
+	close(h.released)
+	// Read as the attempt writes, for the race detector to judge.
+	h.marks()
+	<-h.ended
+	if failed, ok := h.call.Ctrl.Err.(*sdk.ProjectNameError); !ok || "timeout" != failed.Code {
+		t.Fatalf("a request whose attempt outlived the deadline failed with %v", h.call.Ctrl.Err)
+	}
+}
+
+// An attempt the deadline gave up on runs on in a goroutine of its own, and
+// nothing it writes then reaches the caller. What an attempt taken in time
+// wrote does.
+func TestConcurrentAbandonedAttempt(t *testing.T) {
+	accessor := heldLister(t, "feature.timeout.ms")
+	seen := 0
+	for round := 0; round < abandonedRounds; round++ {
+		held := newHeld(1 == round%2)
+		heldList(t, held, accessor, 5, nil)
+		held.land(t)
+		seen += held.marks()
+	}
+	t.Logf("timeout: %d abandoned attempt(s), %d write(s) seen by the caller", abandonedRounds, seen)
+	if 0 != seen {
+		t.Error("an abandoned attempt wrote on its caller's call")
+	}
+
+	held := newHeld(false)
+	close(held.released)
+	heldList(t, held, accessor, 60000, nil)
+	if marks := held.marks(); 3 != marks {
+		t.Errorf("the caller sees %d of the 3 writes of an attempt taken in time", marks)
+	}
+}
+
+// chargedAttempts counts the attempts the client's cost feature charged, at a
+// price of 1 each: those filed under an operation, and those under _.direct.
+func chargedAttempts(client *sdk.ProjectNameSDK) (int, int) {
+	charged, direct := 0, 0
+	for _, f := range client.Features {
+		if "cost" != f.GetName() {
+			continue
+		}
+		ops := reflect.ValueOf(f).Elem().FieldByName("Ops")
+		for _, key := range ops.MapKeys() {
+			amount := int(ops.MapIndex(key).Elem().FieldByName("Amount").Float())
+			if "_.direct" == key.String() {
+				direct += amount
+			} else {
+				charged += amount
+			}
+		}
+	}
+	return charged, direct
+}
+
+// cost files an attempt the deadline gave up on once, under the operation that
+// sent it, whether it was sent before the deadline or after.
+func TestConcurrentAbandonedCost(t *testing.T) {
+	accessor := heldLister(t, "feature.timeout.ms", "feature.cost.unit")
+	charged, direct := 0, 0
+	for round := 0; round < abandonedRounds; round++ {
+		held := newHeld(1 == round%2)
+		client := heldList(t, held, accessor, 5, map[string]any{"name": "cost", "active": true, "unit": 1})
+		early, _ := chargedAttempts(client)
+		held.land(t)
+		if !held.early && 1 != early {
+			t.Errorf("round %d: %d attempt(s) charged as the caller gave up on one", round, early)
+		}
+		if calls := concurrentCount(client, "cost", "Total.Calls"); 1 != calls {
+			t.Errorf("round %d: one request counts as %d call(s)", round, calls)
+		}
+		own, other := chargedAttempts(client)
+		charged, direct = charged+own, direct+other
+	}
+	t.Logf("cost: %d timed out request(s) charged %d attempt(s) to their operation, %d to _.direct",
+		abandonedRounds, charged, direct)
+	if abandonedRounds != charged || 0 != direct {
+		t.Error("an abandoned attempt is not charged to its operation")
+	}
 }

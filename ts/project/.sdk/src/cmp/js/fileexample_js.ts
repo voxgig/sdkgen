@@ -2,7 +2,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -19,12 +19,14 @@ const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 type Item = { name: string, code: string, value: any }
 
 
-// The record a file example addresses: what a slot's read is matched by, or
-// its write is sent with, each with the literal the example writes for it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
+// The record a file example addresses: what a slot's read is matched by, its
+// write is sent with, or a call takes, each with the literal the example
+// writes for it. A handle sends no header and no cookie from it.
+function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
   const idF = entityIdField(ent)
-  const items = 'read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF)
+  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
+    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
+    .filter((it: any) => 'call' === way || null == it.wire)
   return items
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     .map((it: any) => {
@@ -37,7 +39,8 @@ function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
 
 
 function objectLiteral(items: Item[]): string {
-  return '{ ' + items.map((it) => jsKey(it.name) + ': ' + it.code).join(', ') + ' }'
+  return 0 === items.length ? '{}' :
+    '{ ' + items.map((it) => jsKey(it.name) + ': ' + it.code).join(', ') + ' }'
 }
 
 
@@ -49,7 +52,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : '\'' + slot + '\'') + ')'
   const opened = feature ? 'const client = new ' + model.Name + 'SDK(' +
-    jsObject(optionPairs(model, [['feature.binary.active', 'true']])) + ')\n' : ''
+    jsObject(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
@@ -207,7 +210,7 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'write')
+  const items = fileIdentity(ent, 'create', 'call')
     .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
   return opened +
     'const content = client.binary.bytes(new Uint8Array([1, 2, 3, 4]))\n' +

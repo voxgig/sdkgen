@@ -48,7 +48,7 @@ public static partial class SdkUtility
         // PrepareMethod), which the allow list can never contain.
         if (!SdkOption.Allows(SdkOption.Option(ctx, SdkOption.DERIVED.AllowMethod), ctx.Spec.Method))
         {
-            var allowMethod = SdkOption.Option(ctx, SdkOption.OPTION["allow.method"]) as string ?? "";
+            var allowMethod = SdkOption.ListText(SdkOption.Option(ctx, SdkOption.OPTION["allow.method"]));
             throw ctx.MakeError("spec_method_allow",
                 "Method \"" + ctx.Spec.Method + "\" not allowed by SDK option " +
                 SdkOption.Path("allow.method") + " value: \"" + allowMethod + "\"");
@@ -102,14 +102,16 @@ public static partial class SdkUtility
             ctx.Ctrl.Explain["spec"] = ctx.Spec;
         }
 
-        // Whatever PrepareAuth sets in the query, under whichever name, is the
-        // credential; a key it leaves as it was is the caller's.
+        // Whatever PrepareAuth sets in the query, under whichever name, is a
+        // credential, and so is what the caller sends under a scheme's name.
         var query = new Dictionary<string, object?>(ctx.Spec.Query);
 
         var spec = utility.PrepareAuth(ctx);
 
+        var names = CredentialNames(ctx, ConfigSets(ctx));
         spec.AuthQuery = spec.Query
-            .Where(e => !query.TryGetValue(e.Key, out var was) || !Equals(was, e.Value))
+            .Where(e => !query.TryGetValue(e.Key, out var was) || !Equals(was, e.Value) ||
+                names.Contains(Placed("query", e.Key)))
             .Select(e => e.Key)
             .ToList();
 

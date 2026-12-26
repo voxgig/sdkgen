@@ -22,16 +22,9 @@ require_relative 'ProjectName_types'
 class ProjectNameSDK
   attr_accessor :mode, :features
 
-  # A copy of the options as construction validated them. The client reads
-  # each one once, at construction, from a map of its own: a change written
-  # into this one, or a new map assigned here, changes no request, so build
-  # another client for other options.
-  attr_accessor :options
-
   def initialize(options = {})
     @mode = "live"
     @features = []
-    @options = nil
 
     utility = ProjectNameUtility.new
     @_utility = utility
@@ -47,7 +40,6 @@ class ProjectNameSDK
     }, nil)
 
     @_options = utility.make_options.call(@_rootctx)
-    @options = ProjectNameStruct.clone(@_options)
 
     rootctx = @_rootctx
 
@@ -55,7 +47,8 @@ class ProjectNameSDK
       @mode = "test"
     end
 
-    @_rootctx.options = @_options
+    @_rootctx.options = ProjectNameHelpers.options_copy(@_options)
+    @_rootctx.fix_options
 
     # Add features in the resolved order (make_options puts an explicit array
     # order first, else defaults to test-first). Ordering matters: the `test`
@@ -109,9 +102,12 @@ class ProjectNameSDK
     utility.feature_hook.call(@_rootctx, "PostConstruct")
   end
 
-  # What the client reads, not the copy a caller may have written into.
-  def options_map
-    out = ProjectNameStruct.clone(@_options)
+  # A copy of the options as construction validated them, made on each
+  # read; there is no writer. The client reads each one once, at
+  # construction, from a map of its own, so build another client for other
+  # options.
+  def options
+    out = ProjectNameHelpers.options_copy(@_options)
     out.is_a?(Hash) ? out : {}
   end
 
@@ -132,7 +128,7 @@ class ProjectNameSDK
   end
 
   # The options and the root context both hold the credential, so the
-  # client's printed form is its name alone; `options_map` is the
+  # client's printed form is its name alone; `options` is the
   # documented way to read them back.
   def to_s
     "ProjectName " + ProjectNameStruct.jsonify({ "name" => "ProjectName" })
@@ -146,12 +142,12 @@ class ProjectNameSDK
     utility = @_utility
     fetchargs ||= {}
 
-    ctrl = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "ctrl")) || {}
-
     ctx = utility.make_context.call({
       "opname" => "prepare",
-      "ctrl" => ctrl,
+      "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
+    ctx.out["direct"] = { "query" => ProjectNameStruct.getprop(fetchargs, "query"),
+                          "path" => ProjectNameStruct.getprop(fetchargs, "path") }
 
     path = ProjectNameStruct.getprop(fetchargs, "path") || ""
     path = "" unless path.is_a?(String)
@@ -162,11 +158,11 @@ class ProjectNameSDK
       allow_method = ProjectNameUtilities::OPTION["allow.method"]
       raise ctx.make_error("spec_method_allow",
         "Method \"#{method_val}\" not allowed by SDK option #{allow_method["path"]} value: " \
-        "\"#{ProjectNameUtilities.option(ctx, allow_method)}\"")
+        "\"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(ctx, allow_method))}\"")
     end
     params = ProjectNameUtilities.direct_params(ctx, path,
       ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")))
-    query = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "query")) || {}
+    query = (ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "query")) || {}).dup
     headers = utility.prepare_headers.call(ctx)
 
     base = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"]) || ""
@@ -183,12 +179,6 @@ class ProjectNameSDK
       "body" => ProjectNameStruct.getprop(fetchargs, "body"),
       "step" => "start",
     })
-
-    # Merge user-provided headers.
-    uh = ProjectNameStruct.getprop(fetchargs, "headers")
-    if uh.is_a?(Hash)
-      uh.each { |k, v| ctx.spec.headers[k] = v }
-    end
 
     # A raw request has no point to declare its response type, so it asks
     # for the JSON it reads: an API that negotiates on Accept otherwise
@@ -230,7 +220,8 @@ class ProjectNameSDK
       "ok" => false,
       "err" => ProjectNameError.new(
         "ProjectNameSDK: #{op}: operation not allowed by" \
-        " SDK option #{allow_op["path"]} value: \"#{ProjectNameUtilities.option(@_rootctx, allow_op)}\"",
+        " SDK option #{allow_op["path"]} value: " \
+        "\"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(@_rootctx, allow_op))}\"",
         code: "#{op}_allow"),
     }
   end
@@ -251,13 +242,12 @@ class ProjectNameSDK
       return { "ok" => false, "err" => err }
     end
 
-    fetchargs ||= {}
-    ctrl = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "ctrl")) || {}
-
     ctx = utility.make_context.call({
       "opname" => "direct",
-      "ctrl" => ctrl,
+      "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
+    ctx.out["direct"] = { "query" => ProjectNameStruct.getprop(fetchargs, "query"),
+                          "path" => ProjectNameStruct.getprop(fetchargs, "path") }
 
     url = fetchdef["url"] || ""
     fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)

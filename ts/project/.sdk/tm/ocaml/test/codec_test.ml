@@ -303,7 +303,7 @@ let at_params (ent : entity_obj) (point : value) =
 (* An upload session's append is its driver's, not a slot: the generator
    marks a session entity, and the scans below leave it out. *)
 let session_entity (ename : string) : bool =
-  match Sdk_client.entity (make_client (jo [("base", Str "http://probe.test"); ("auth", Null)])) ename Noval with
+  match Sdk_client.entity (make_client (jo [("base", Str "http://probe.test"); ("auth", Testutil.auth_off ())])) ename Noval with
   | Some ent -> ent.e_session <> None
   | None -> false
 
@@ -419,7 +419,7 @@ let refusal (f : unit -> 'a) : sdk_error =
   | exception Sdk_error_exc e -> e
 
 (* A caller's bare reader as a raw body is read into memory first, within
- * maxBuffer, for every raw body; and the test feature's byte store keeps a
+ * limit.buffer, for every raw body; and the test feature's byte store keeps a
  * slot outside the record, offline. *)
 let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
   let config = Sdk_config.make_config () in
@@ -438,7 +438,8 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
       let send n size =
         let pulled = ref 0 in
         let reader = Func (fun _ _ _ _ -> if !pulled >= n then Noval else (incr pulled; Str (String.make size 'b'))) in
-        let cl = make_client (jo [("base", Str base); ("auth", Null); ("system", jo [("fetch", fetch port)]); ("maxBuffer", Num 1024.)]) in
+        let cl = make_client (jo [("base", Str base); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", fetch port)]);
+                                   ("limit", jo [("buffer", Num 1024.)])]) in
         let ent = match Sdk_client.entity cl ename Noval with Some e -> e | None -> raise (Check "entity") in
         at_params ent point;
         let data = jo (params point @ select point @ [("$body", reader)]) in
@@ -446,7 +447,7 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
           | "create" -> ent.e_create data Noval | "patch" -> ent.e_patch data Noval | _ -> ent.e_update data Noval in
         (run, pulled) in
       let label = ename ^ "." ^ op ^ (match action point with None -> "" | Some a -> ":" ^ a) in
-      add (label ^ " refuses a bare stream past maxBuffer, read no further") (fun () ->
+      add (label ^ " refuses a bare stream past limit.buffer, read no further") (fun () ->
           answer json_answer;
           let (run, pulled) = send 64 512 in
           let e = refusal run in
@@ -550,9 +551,10 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) * string 
             ("headers", jo [("location", Str (other ^ "/far?sig=" ^ capability))]);
             ("json", json_thunk Noval)]) in
   let client ?(self = false) want =
-    make_client (Testutil.signed (jo [("base", Str api); ("apikey", Str secret); ("secret", Str secret); ("system", jo [("fetch", fetch ~self)]);
-                         ("clean", jo [("values", Str secret)]);
-                         ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])])) in
+    make_client (Testutil.signed (Testutil.bound ~key:secret ~pass:secret
+                                    (jo [("base", Str api); ("system", jo [("fetch", fetch ~self)]);
+                                         ("clean", jo [("values", lst [Str secret])]);
+                                         ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])]))) in
   (* The credential where a listener may see it: where this API's own auth
    * puts it (a header, a Basic pair, a cookie, the query), or in the header
    * these cases set, which is all an API declaring no auth carries. *)
@@ -653,7 +655,7 @@ let core_cases () : (string * (unit -> unit)) list =
               ("cancel", Func (fun _ _ _ _ -> incr cancels; Noval))]) in
     let read () =
       cancels := 0;
-      let cl = make_client (jo [("base", Str "http://core.test"); ("auth", Null); ("system", jo [("fetch", fetch)])]) in
+      let cl = make_client (jo [("base", Str "http://core.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", fetch)])]) in
       match Sdk_client.entity cl ename Noval with
       | Some ent -> at_params ent point; (ent.e_binary (action point)).bh_bytes ()
       | None -> raise (Check "entity") in
@@ -702,7 +704,7 @@ let core_cases () : (string * (unit -> unit)) list =
 let () =
   let port = listen () in
   let base = "http://127.0.0.1:" ^ string_of_int port in
-  let client () = make_client (jo [("base", Str base); ("auth", Null);
+  let client () = make_client (jo [("base", Str base); ("auth", Testutil.auth_off ());
                                            ("system", jo [("fetch", fetch port)])]) in
   let (origins, origins_line, origins_lack) = origins_cases () in
   if origins <> [] && origins_lack <> [] then

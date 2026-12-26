@@ -4,8 +4,12 @@ import * as Path from 'node:path'
 import {
   envName,
   fact,
-  optionPairs,
+  credentialIds,
+  litFor,
+  mockExample,
+  clientPairs,
   serverVariableOption,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -17,9 +21,25 @@ import {
   walk,
 } from '@voxgig/struct'
 
+import { LANG } from './Language_php'
+
 
 function projectPath(suffix?: string): string {
   return Path.normalize(Path.join(__dirname, '../../..', suffix ?? ''))
+}
+
+
+// The namespace of the entity classes, the typed models and the SDK's copies of its libraries.
+function phpNamespace(model: any): string {
+  return model.const.Name + 'SDK'
+}
+
+
+// PHP has one table of classes, so a second SDK's copy of a library needs a name of its own.
+function ownLibraries(model: any): Record<string, any> {
+  return {
+    '/Voxgig\\\\(?=(Plugin|Sekreto|Struct)\\b)/': () => phpNamespace(model) + '\\',
+  }
 }
 
 
@@ -122,11 +142,11 @@ function clean(o: any, dropDefaults?: boolean): any {
 function phpOptionArray(pairs: OptionPairs, indent?: string, step: string = '    '): string {
   if (null == indent) {
     return '[' + pairs.map(([k, v]) =>
-      JSON.stringify(k) + ' => ' + (Array.isArray(v) ? phpOptionArray(v) : v)).join(', ') + ']'
+      stringLiteral(LANG, k) + ' => ' + (Array.isArray(v) ? phpOptionArray(v) : v)).join(', ') + ']'
   }
   const inner = indent + step
   return '[' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '// ' + note) +
-    '\n' + inner + JSON.stringify(k) + ' => ' +
+    '\n' + inner + stringLiteral(LANG, k) + ' => ' +
     (Array.isArray(v) ? phpOptionArray(v, inner, step) : v) + ',')
     .join('') + '\n' + indent + ']'
 }
@@ -144,13 +164,16 @@ function phpPair(path: string, value: string): string {
 
 
 // The client a quick start creates: its credential read from the environment
-// where the start shows one, and each server variable the URL has no default
-// for, every option at its path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, every option at its path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ? [['password', `getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+  const [credId, secretId] = credentialIds(model)
+  const pairs = clientPairs(model, target, LANG, [
+    ...(showKey && null != credId ?
+      [[credId, `getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])
@@ -158,12 +181,30 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' :
+    phpOptionArray([['entity', phpOptionArray([[ent.name, [[key, record]]]])]], '')
+  return {
+    client: `${model.const.Name}SDK::test(${seed})`,
+    arg: null == call ? '' : phpOptionArray(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   clean,
   formatPhpArray,
   formatPhpValue,
+  ownLibraries,
+  phpNamespace,
   phpOptionArray,
   phpPair,
   projectPath,
   quickClient,
+  testExample,
 }

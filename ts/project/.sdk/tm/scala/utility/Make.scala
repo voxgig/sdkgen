@@ -171,10 +171,7 @@ object MakePoint {
     val allowop = OptionUtility.option(ctx, OptionUtility.DERIVED.allowop)
     if (!Helpers.opKeys(ctx).stream().anyMatch(key => OptionUtility.allows(allowop, key))) {
       val action = Helpers.opAction(ctx)
-      val allowOp = OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.op")) match {
-        case s: String => s
-        case _ => ""
-      }
+      val allowOp = OptionUtility.listText(OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.op")))
       throw ctx.makeError("point_op_allow",
         "Operation \"" + op.name + (if (action == null) "" else ":" + action) + "\" not allowed by SDK option " +
           OptionUtility.path("allow.op") + " value: \"" + allowOp + "\"")
@@ -326,6 +323,7 @@ object MakeFetchDef {
 
     val url = ctx.utility.makeUrl(ctx)
     spec.url = url
+    dropUnusedType(ctx, spec)
 
     val fetchdef = new LinkedHashMap[String, Object]()
     fetchdef.put("url", url)
@@ -360,6 +358,17 @@ object MakeFetchDef {
     }
 
     fetchdef
+  }
+
+  // A server may refuse a content type without a body. A GET, where none does,
+  // keeps the client's, and a call that passes a type itself keeps its own.
+  private def dropUnusedType(ctx: Context, spec: Spec): Unit = {
+    val kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")
+    val bare = null == spec.body && ("DELETE" == spec.method || "none" == kind)
+    if (bare && spec.headers != null &&
+      !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
+      PrepareHeaders.dropHeaders(spec.headers, Seq("content-type"))
+    }
   }
 
   // A body streamed from its sources: sized where every part is, and opened
@@ -544,20 +553,28 @@ object MakeUrl {
     if (spec == null) throw ctx.makeError("url_no_spec", "Expected context spec property to be defined.")
     if (result == null) throw ctx.makeError("url_no_result", "Expected context result property to be defined.")
 
+    // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+    val path = if (spec.path == null) "" else spec.path
+    val route = partUrl(path)._1
+    var tail = path.substring(route.length)
     val joinParts = new ArrayList[Object]()
     joinParts.add(spec.base)
     joinParts.add(spec.prefix)
-    joinParts.add(spec.path)
+    joinParts.add(route)
     joinParts.add(spec.suffix)
     var url = Struct.join(joinParts, "/", true)
+    if (spec.followed) {
+      url = spec.base + "/" + (if (spec.base.isEmpty) route.dropWhile(_ == '/') else route.stripPrefix("/"))
+    }
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
-    val orig = if (ctx.point == null) null else Struct.getprop(ctx.point, "orig", null)
+    // A followed link keeps its own ending, whatever the route's.
+    val orig = if (spec.followed || ctx.point == null) null else Struct.getprop(ctx.point, "orig", null)
     val slashed = (orig match {
-      case o: String => o.endsWith("/")
+      case o: String => partUrl(o)._1.endsWith("/")
       case _ => false
-    }) || (spec.path != null && spec.path.endsWith("/"))
+    }) || route.endsWith("/")
     if (slashed && (spec.suffix == null || spec.suffix.isEmpty) && !url.endsWith("/")) {
       url = url + "/"
     }
@@ -583,8 +600,10 @@ object MakeUrl {
         if (text == "." || text == "..") {
           throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
         }
-        url = url.replaceAll("\\{" + Struct.escre(key) + "\\}",
-          java.util.regex.Matcher.quoteReplacement(Struct.escurl(text)))
+        val placeholder = "\\{" + Struct.escre(key) + "\\}"
+        val fill = java.util.regex.Matcher.quoteReplacement(Struct.escurl(text))
+        url = url.replaceAll(placeholder, fill)
+        tail = tail.replaceAll(placeholder, fill)
         resmatch.put(key, v)
       }
     }
@@ -592,12 +611,14 @@ object MakeUrl {
     // A placeholder left in the route would send the request to the wrong route.
     // The base's own placeholders are server variables, resolved with the options.
     val base = if (null == spec.base) "" else spec.base.replaceAll("/+$", "")
-    val unfilled = "\\{[^{}/]+\\}".r.findAllIn(url.stripPrefix(base)).toList
+    val unfilled = "\\{[^{}/]+\\}".r.findAllIn(url.stripPrefix(base) + tail).toList
     if (unfilled.nonEmpty) {
       throw ctx.makeError("url_param_missing", "URL path has no value for " + unfilled.mkString(", ") + ".")
     }
 
-    var qsep = "?"
+    val (_, own, fragment) = partUrl(tail)
+    url += own
+    var qsep = if (own.isEmpty) "?" else if (own.endsWith("?") || own.endsWith("&")) "" else "&"
     val qit = Struct.items(spec.query).iterator()
     while (qit.hasNext) {
       val item = qit.next()
@@ -613,7 +634,14 @@ object MakeUrl {
     }
 
     result.resmatch = resmatch
-    url
+    url + fragment
+  }
+
+  // A URL's or a path's route, its query with the ?, and its fragment with the #.
+  def partUrl(url: String): (String, String, String) = {
+    val (bare, fragment) = url.span(_ != '#')
+    val (route, query) = bare.span(_ != '?')
+    (route, query, fragment)
   }
 
   private val QueryDelimiter =

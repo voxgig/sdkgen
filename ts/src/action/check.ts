@@ -1,11 +1,13 @@
 import { kindCollection } from '../helpers/kindCollection'
 
 import { unknownTags, TAGS } from '../helpers/applicability'
-import { SURFACES, SURFACE_SINCE } from '../helpers/surface'
+import { OPTION_CONTRACT, optionContractProblem } from '../helpers/optioncontract'
+import { SURFACE_TERM, TERM_SINCE, ownTerm } from '../helpers/term'
 import { applyFacts, fact } from '../helpers/facts'
 import { admitsBelow } from '../helpers/semver'
 import { SDKGEN_VERSION } from '../helpers/shipped'
 import { entityless, entitylessNote } from '../helpers/targetguard'
+import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { KIT } from '../types'
@@ -185,8 +187,12 @@ function checkItems(fs: any, sdk: string, manifest?: Manifest): Finding[] {
   const found: Finding[] = []
 
   // The bundled scaffold ships inside this generator, so no other release reads it.
-  const range = manifest?.engines?.sdkgen ??
-    (Path.resolve(sdk) === Path.resolve(scaffoldFolder()) ? SDKGEN_VERSION : undefined)
+  const self = Path.resolve(sdk) === Path.resolve(scaffoldFolder())
+  const range = manifest?.engines?.sdkgen ?? (self ? SDKGEN_VERSION : undefined)
+  const features = Array.from(new Set([
+    ...definitionNames(fs, sdk, 'feature'),
+    ...definitionNames(Fs, scaffoldFolder(), 'feature'),
+  ]))
 
   for (const kind of Object.keys(KINDS).sort()) {
     const claimed = claims(manifest?.provides, kind)
@@ -205,6 +211,8 @@ function checkItems(fs: any, sdk: string, manifest?: Manifest): Finding[] {
         manifest: Path.join(sdk, '..', MANIFEST),
         tier: manifest?.parity?.[name],
         range,
+        self,
+        features,
       }))
     }
   }
@@ -214,7 +222,10 @@ function checkItems(fs: any, sdk: string, manifest?: Manifest): Finding[] {
 
 
 // What the manifest says about an item, for the checks that compare the two.
-type Declared = { manifest: string, tier?: string, range?: string }
+// `self` marks the bundled scaffold, which only this release reads.
+type Declared = {
+  manifest: string, tier?: string, range?: string, self?: boolean, features?: string[]
+}
 
 
 function checkDefinition(
@@ -353,6 +364,25 @@ function checkDefinition(
   if ('target' === kind) {
     found.push(...checkTargetModel(checked, name, file, at))
 
+    const contract = null == declared ? '' : optionContractProblem((declared as any).provides?.option)
+    if ('' !== contract) {
+      found.push(at('error', 'target-option-contract',
+        contract + ', and sdkgen ' + OPTION_CONTRACT + ' refuses to generate a target that ' +
+        'reads another release\'s table. Port the target to the table of sdkgen ' +
+        OPTION_CONTRACT + ', declare `provides: { option: ' + OPTION_CONTRACT + ' }`, and raise ' +
+        'the manifest\'s `engines.sdkgen` to `>=' + OPTION_CONTRACT + '.0.0`'))
+    }
+
+    const carried = Object.keys((declared as any)?.feature?.carries ?? {})
+    const stray = null == pkg?.features ? [] :
+      carried.filter((f: string) => !pkg.features?.includes(f))
+    if (0 < stray.length) {
+      found.push(at('warn', 'target-carries-unknown',
+        'names feature(s) in `feature.carries` that neither this package nor sdkgen ' +
+        'defines: ' + stray.join(', ') + ' (a name with a typo leaves that feature out of ' +
+        'this target)'))
+    }
+
     if (0 === unified.errors.length && null != declared) {
       found.push(...checkTargetSurface(unified.model, name, pkg, at))
     }
@@ -378,8 +408,9 @@ type At = (level: 'error' | 'warn' | 'info', point: string, note: string) => Fin
 
 
 // The surface the fact rules give the target, against its parity tier, and
-// its declared word against the releases that read it. Generation reads a
-// word it does not know as unknown, so no word fails it.
+// its declared word and term against the releases that read them. Generation
+// reads a word it does not know, and the target does not word, as unknown, so
+// no word fails it.
 function checkTargetSurface(
   model: any, name: string, pkg: Declared | undefined, at: At,
 ): Finding[] {
@@ -406,20 +437,34 @@ function checkTargetSurface(
     return found
   }
 
-  const since = SURFACE_SINCE[word]
-  if (null == since) {
+  const floor = null == pkg?.range ? 'the manifest declares no `engines.sdkgen`, so it' :
+    '`engines.sdkgen` `' + pkg.range + '`'
+  const older = (since: string) => true !== pkg?.self && false !== admitsBelow(pkg?.range ?? '', since)
+  const known = SURFACE_TERM.get(word)
+  const own = ownTerm(target)
+
+  if (null != known) {
+    if (null != own) {
+      found.push(at('warn', 'target-term-ignored',
+        'declares surface `' + word + '`, which sdkgen words itself, so its `term` is ignored'))
+    }
+    if (older(known.since)) {
+      found.push(at('info', 'target-surface-since',
+        'declares surface `' + word + '`, which sdkgen reads from ' + known.since + '; ' +
+        floor + ' admits older releases, which ignore the slot'))
+    }
+  }
+  else if (null == own) {
     found.push(at('warn', 'target-surface-unknown',
       'declares surface `' + word + '`, which sdkgen ' + SDKGEN_VERSION +
-      ' does not know (' + SURFACES.join(', ') + '): generation reads it as unknown ' +
-      'and names the target by its title. A release that introduces the word reads it, ' +
-      'from that release on; otherwise it is a misspelling'))
+      ' does not word itself (' + [...SURFACE_TERM.keys()].join(', ') + '), and no `term` words it: ' +
+      'generation reads it as unknown and names the target by its title. Give a surface of ' +
+      'the target\'s own a `term: { word, noun }`; otherwise it is a misspelling'))
   }
-  else if (false !== admitsBelow(pkg?.range ?? '', since)) {
-    found.push(at('info', 'target-surface-since',
-      'declares surface `' + word + '`, which sdkgen reads from ' + since + '; ' +
-      (null == pkg?.range ? 'the manifest declares no `engines.sdkgen`, so it' :
-        '`engines.sdkgen` `' + pkg.range + '`') +
-      ' admits older releases, which ignore the slot'))
+  else if (older(TERM_SINCE)) {
+    found.push(at('info', 'target-term-since',
+      'words surface `' + word + '` with its own `term`, which sdkgen reads from ' +
+      TERM_SINCE + '; ' + floor + ' admits older releases, which ignore it'))
   }
 
   return found

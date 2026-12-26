@@ -144,13 +144,7 @@ func rawBody(ctx *core.Context, sources map[string]any) any {
 // maxBuffer: past it the read stops and the reader is closed, before any
 // request. A source the binary feature streams is never read here.
 func readWithin(ctx *core.Context, r io.Reader) any {
-	max := int64(16777216)
-	limit := core.Option(ctx, core.OPTION["limit.buffer"])
-	if n, ok := limit.(int); ok && 0 <= n {
-		max = int64(n)
-	} else if f, ok := limit.(float64); ok && 0 <= f {
-		max = int64(f)
-	}
+	max := core.NumericOption(core.Option(ctx, core.OPTION["limit.buffer"]), 16777216, 0)
 	data, err := io.ReadAll(io.LimitReader(r, max+1))
 	if int64(len(data)) > max {
 		if closer, ok := r.(io.Closer); ok {

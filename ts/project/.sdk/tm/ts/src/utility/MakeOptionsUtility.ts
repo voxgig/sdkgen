@@ -1,22 +1,32 @@
 
 import { Context } from '../types'
 
-import type { StructUtility } from './StructUtility'
 import { OPTSPEC } from '../Schema'
 
-import { clean, cleanAdd, cleanAddSensitive, makeCleanConfig, splitvalues } from './CleanUtility'
 import {
-  OPTION, allowSet, featurePath, makeOptionTable, refusedOption, secretsActive as secretsPlace,
+  clean, cleanAdd, cleanAddSensitive, cleanDefaults, cleanValues, makeCleanConfig,
+} from './CleanUtility'
+import {
+  OPTION, allowSet, featureOption, featurePath, isMap, kindOf, makeOptionTable, refusedOption,
+  secretsActive as secretsPlace,
 } from './OptionUtility'
+import { dropHeaders } from './PrepareHeadersUtility'
 
-
-const CLEAN = ['active', 'keys', 'values', 'mask', 'hint', 'min']
 
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
-const SCHEME_AUTH = ['prefix', 'basic', 'in', 'name']
+const SCHEME_AUTH = ['prefix', 'name']
 
 // A credential is one by its record, wherever the model moves it.
 const SECRETS = Object.values(OPTION).filter((entry) => entry.active && entry.secret)
+
+// The options whose type the spec cannot default: lists and integers.
+const TYPED = Object.values(OPTION).filter((entry) => entry.active && undefined !== entry.default)
+
+const CLEAN_DEFAULTS = cleanDefaults()
+
+// The clean settings, wherever the model places them.
+const CLEAN_PATHS = ['clean', ...Object.keys(CLEAN_DEFAULTS)
+  .map((key) => OPTION['clean.' + key]?.path ?? 'clean.' + key)]
 
 
 function makeOptions(ctx: Context): Record<string, any> {
@@ -25,28 +35,30 @@ function makeOptions(ctx: Context): Record<string, any> {
   const struct = utility.struct
   const items = struct.items
   const setprop = struct.setprop
-  const merge = struct.merge
   const validate = struct.validate
 
   let opts = struct.clone(options || {})
-
-  const authSuppressed = null === read(options || {}, 'auth')
 
   let config = ctx.config || {}
   let cfgopts = config.options || {}
   const sdkname = config?.main?.name || 'SDK'
   const given = options || {}
 
-  // The registry exists BEFORE validation, so rejecting a mistyped credential
-  // is clean too. An absent setting is left out, or merge would erase the defaults.
-  const layer = (b: any) => Object.fromEntries(CLEAN.map((key) => [key, read(b, 'clean.' + key)])
-    .filter(([, val]) => undefined !== val))
-  const cleancfg = makeCleanConfig(merge([{}, layer(OPTSPEC),
-    struct.clone(layer(cfgopts)), layer(opts)]))
+  // Registered BEFORE validation, so refusing a mistyped credential is clean too.
+  const cleanopts: Record<string, any> = { ...CLEAN_DEFAULTS }
+  for (const layer of [cfgopts, opts]) {
+    for (const key of Object.keys(CLEAN_DEFAULTS)) {
+      const val = read(layer, 'clean.' + key)
+      if (undefined !== val && kindOf(val) === kindOf(CLEAN_DEFAULTS[key])) {
+        cleanopts[key] = val
+      }
+    }
+  }
+  const cleancfg = makeCleanConfig(cleanopts)
   const cleanctx: Partial<Context> = { cleancfg }
   cleanAddSensitive(cleanctx, settings(opts))
-  for (const raw of [...splitvalues(read(cfgopts, 'clean.values')),
-    ...splitvalues(read(opts, 'clean.values'))]) {
+  for (const raw of [...cleanValues(read(cfgopts, 'clean.values')),
+    ...cleanValues(read(opts, 'clean.values'))]) {
     cleanAdd(cleanctx, raw)
   }
 
@@ -64,15 +76,46 @@ function makeOptions(ctx: Context): Record<string, any> {
   }
   addSecrets(cleanctx, opts)
 
-  // Refused before validation: a moved or retired option, naming where it is set now.
+  // Refused before validation: an option in a former form, at a former path,
+  // retired, or a credential no scheme reads, saying why.
   const refused = refusedOption(opts)
   if (null != refused) {
-    const { entry, at } = refused
-    throw clean(cleanctx, refused.moved ?
-      ctx.error('option_moved', sdkname + ': the ' + at + ' option has moved: set ' +
-        entry.path + ' instead') :
-      ctx.error('option_retired', sdkname + ': the ' + at + ' option is retired' +
-        ('' === entry.retired ? '' : ': ' + entry.retired)))
+    throw clean(cleanctx, ctx.error(refused.code,
+      sdkname + ': the ' + refused.at + ' option ' + refused.text))
+  }
+
+  // Either switch puts the client in test mode; the mock transport is on
+  // unless the caller switched the feature off itself.
+  if (true === read(opts, 'test.active') && null != config.feature?.test &&
+    undefined === walk(opts, featurePath('test', 'active'))) {
+    place(opts, featurePath('test', 'active'), true)
+  }
+
+  // The chosen set's auth options and exchange sit beneath the caller's, as
+  // the primary's do. A set of several schemes places each where the API
+  // declares it.
+  const chosen = authSet(ctx, cleanctx, config, given, opts, cfgopts, sdkname)
+  const set = chosen?.set
+  if (null != set) {
+    const lone = 1 === set.scheme.length ? set.scheme[0] : undefined
+    const placed = null != lone ? undefined :
+      SCHEME_AUTH.find((key) => ![undefined, null, ''].includes(read(given, 'auth.' + key)))
+    if (null != placed) {
+      throw clean(cleanctx, ctx.error('set_placement', sdkname + ": the auth set '" + set.name +
+        "' places each of its schemes where the API declares it, so it takes no " +
+        OPTION['auth.' + placed].path + ' option'))
+    }
+    const secretname = walk(opts, featurePath('secrets', 'name'))
+    if (null == lone && null != config.feature?.secrets && 'string' === typeof secretname &&
+      '' !== secretname) {
+      throw clean(cleanctx, ctx.error('secrets_name', sdkname + ": the auth set '" + set.name +
+        "' asks the secrets feature for each of its credentials by its option's id, so it takes no " +
+        featurePath('secrets', 'name') + ' option'))
+    }
+    if (null == lone || null != lone.auth) {
+      cfgopts = schemeAuth(struct, cfgopts, lone?.auth ?? {})
+    }
+    ;[config, cfgopts] = setExchange(struct, config, cfgopts, set)
   }
 
   const fdefaults = featureDefaults(struct, config.feature, opts.feature)
@@ -80,56 +123,53 @@ function makeOptions(ctx: Context): Record<string, any> {
     opts = { ...opts, feature: fdefaults }
   }
 
-  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  const scheme = authScheme(ctx, cleanctx, config, given, sdkname)
-  if (null != scheme?.auth) {
-    cfgopts = schemeAuth(struct, cfgopts, scheme.auth)
-  }
-
   const customUtils = read(opts, 'utility') || {}
   for (let [key, val] of items(customUtils)) {
     setprop(utility, key, val)
   }
 
-  const optspec = OPTSPEC
-
-  // Both sides are clones: merge uses their nested maps as merge TARGETS, so
-  // the module-level `config` singleton would carry one instance's options
-  // into the next, and the caller's own maps would be swapped for merge's.
-  opts = merge([{}, struct.clone(cfgopts), opts])
+  // Cloned: the module-level `config` must not carry one client's options into the next.
+  const beneath = struct.clone(cfgopts)
+  // A header of the caller's replaces the default of its name in any case.
+  dropHeaders(read(beneath, 'headers'), Object.keys(read(opts, 'headers') ?? {})
+    .map((name) => name.toLowerCase()))
+  opts = overlay(beneath, opts)
+  for (const entry of TYPED) {
+    if (undefined === walk(opts, entry.path)) {
+      place(opts, entry.path, struct.clone(entry.default))
+    }
+  }
   addSecrets(cleanctx, opts)
 
   try {
-    opts = validate(opts, givenOptspec(struct, optspec, opts))
+    opts = validate(opts, givenOptspec(struct, OPTSPEC, opts))
   }
   catch (err: any) {
-    throw clean(cleanctx, err)
+    throw clean(cleanctx, ctx.error('options_invalid', String(err?.message ?? err)))
   }
 
   if (null == read(opts, 'system.fetch')) {
     place(opts, OPTION['system.fetch'].path, global.fetch)
   }
 
-  // Restore the suppression the optspec default would otherwise erase.
-  if (authSuppressed) {
-    place(opts, OPTION.auth.path, null)
-  }
+  const authoff = false === read(opts, 'auth.active')
 
   const testmode = true === read(opts, 'test.active') ||
     true === read(opts, 'feature.test.active')
 
   const unset = testmode ? undefined : Object.values(OPTION).find((entry) =>
-    entry.required && [undefined, null, ''].includes(walk(opts, entry.path)))
+    entry.required && [undefined, null, ''].includes(walk(opts, entry.path)) &&
+    (null == entry.feature || featureActive(opts, entry.feature)))
   if (null != unset) {
     throw clean(cleanctx, ctx.error('option_required', sdkname + ': the ' + unset.path +
       ' option is required'))
   }
 
   // A server named by the caller gives the base URL, unless the caller gave
-  // one, and its own variables' defaults.
+  // one, and its variables' defaults, beneath the caller's.
   const named = read(given, 'server.name')
   const givenbase = read(given, 'base')
-  let server = read(opts, 'server.name')
+  let variables = read(opts, 'server.variable')
   if ('string' === typeof named) {
     const servers: any[] = Array.isArray(config.servers) ? config.servers : []
     const found = servers.find((s: any) => named === s.name)
@@ -141,12 +181,13 @@ function makeOptions(ctx: Context): Record<string, any> {
     if ('string' !== typeof givenbase || '' === givenbase) {
       place(opts, OPTION.base.path, found.url)
     }
-    server = found.variables
+    variables = overlay(struct.clone(found.variables || {}), read(given, 'server.variable'))
+    place(opts, OPTION['server.variable'].path, variables)
   }
 
   const base = read(opts, 'base')
   if ('string' === typeof base && base.includes('{')) {
-    const vars = null != server && 'object' === typeof server ? server : {}
+    const vars = isMap(variables) ? variables : {}
     place(opts, OPTION.base.path, base.replace(/\{([A-Za-z0-9_]+)\}/g,
       (_m: string, name: string) => {
         let val = vars[name]
@@ -155,11 +196,11 @@ function makeOptions(ctx: Context): Record<string, any> {
           if (testmode) {
             return 'test-' + name
           }
-          throw new Error(
+          throw clean(cleanctx, ctx.error('server_var_required',
             `${sdkname}: the server variable '${name}' is required: ` +
             `the API base URL is '${base}' — pass ` +
-            `${passed(OPTION['server.name'].path, `{ ${name}: '...' }`)} ` +
-            `in the SDK options`)
+            `${passed(OPTION['server.variable'].path, `{ ${name}: '...' }`)} ` +
+            `in the SDK options`))
         }
         return val
       }))
@@ -177,24 +218,32 @@ function makeOptions(ctx: Context): Record<string, any> {
       unknown + "': the SDK generates " + (0 === generated.length ? 'none' : generated.join(', '))))
   }
 
-  // Refused without the credential the scheme needs, unless auth is off,
-  // the client is in test mode, or the secrets feature supplies it later.
-  const credential: string[] = Array.isArray(scheme?.credential) ? scheme.credential :
+  // Where the project requires its credential, a client is refused without
+  // the chosen set's, unless auth is off, the client is in test mode, or the
+  // secrets or station feature supplies it later. With none chosen, every set
+  // is named.
+  const required: any[] = (Array.isArray(config.sets) ? config.sets : [])
+    .filter((s: any) => 0 < (s.credential ?? []).length)
+  const credential: string[] = null != set ? (set.credential ?? []).map(optionPath) :
     Array.isArray(config.credential) ? config.credential : []
   const missing = credential.filter((path: string) =>
     'string' !== typeof walk(opts, path) || '' === walk(opts, path))
-  if (0 < missing.length && !authSuppressed && !testmode && !secretsActive(opts)) {
-    throw clean(cleanctx, ctx.error('auth_required', sdkname +
-      ': the API requires a credential: set the ' + missing.join(' and ') + ' option' +
-      (1 < missing.length ? 's' : '') + ', or, for a client that calls only endpoints ' +
-      'needing no credential, pass ' + OPTION.auth.path + ': null'))
+  if (0 < missing.length && !authoff && !testmode && !secretsActive(opts)) {
+    throw clean(cleanctx, ctx.error('auth_required', sdkname + ': the API requires a credential: ' +
+      ('first' === chosen?.by && 1 < required.length ? 'set ' + required.map((s: any) =>
+        s.credential.map((id: string) => '`' + optionPath(id) + '`').join(' and ')).join(', or ') :
+        'set the ' + missing.join(' and ') + ' option' + (1 < missing.length ? 's' : '')) +
+      ', or, for a client that calls only endpoints needing no credential, set ' +
+      OPTION['auth.active'].path + ' to false'))
   }
 
-  if (null != scheme && !authSuppressed) {
-    place(opts, OPTION['auth.scheme'].path, scheme.name)
-    if ('hmac' === scheme.kind && !testmode && true !== read(opts, 'feature.hmac.active')) {
+  if (null != set && !authoff) {
+    place(opts, OPTION['auth.scheme'].path, set.name)
+    const signs = set.scheme.find((s: any) => 'hmac' === s.kind)
+    if (0 < (set.credential ?? []).length && null != signs && !testmode &&
+      true !== read(opts, 'feature.hmac.active')) {
       throw clean(cleanctx, ctx.error('hmac_inactive', sdkname + ": the auth scheme '" +
-        scheme.name + "' signs every request, and the hmac feature that signs " +
+        signs.name + "' signs every request, and the hmac feature that signs " +
         (generated.includes('hmac') ? 'is not active: set ' + featurePath('hmac', 'active') +
           ', or' : 'is not in this SDK:') + ' choose another scheme with ' +
         OPTION['auth.scheme'].path))
@@ -229,7 +278,7 @@ function makeOptions(ctx: Context): Record<string, any> {
   // Last, once the options are final: each is read here, once, by its path.
   ctx.optable = makeOptionTable(opts, {
     featureorder, testmode,
-    scheme: null == scheme || authSuppressed ? undefined : struct.clone(scheme),
+    set: null == set || authoff ? undefined : struct.clone(set),
     allowmethod: allowSet(read(opts, 'allow.method')),
     allowop: allowSet(read(opts, 'allow.op')),
   })
@@ -238,11 +287,27 @@ function makeOptions(ctx: Context): Record<string, any> {
 }
 
 
+// The over values on base, which it changes: maps merge at every depth, and
+// anything else, a list among them, replaces what is beneath it. A key is
+// read and defined as base's own, so `__proto__` stays a key.
+function overlay(base: any, over: any): any {
+  if (!isMap(base) || !isMap(over)) {
+    return undefined === over ? base : over
+  }
+  for (const key of Object.keys(over)) {
+    const beneath = Object.prototype.hasOwnProperty.call(base, key) ? base[key] : undefined
+    Object.defineProperty(base, key, {
+      value: overlay(beneath, over[key]), writable: true, enumerable: true, configurable: true,
+    })
+  }
+  return base
+}
+
+
 // A copy of the config's options with the primary's auth options replaced by
 // the scheme's, each at its option's path.
 function schemeAuth(struct: any, cfgopts: any, auth: any): any {
   const out = struct.clone(cfgopts)
-  place(out, OPTION.auth.path, {})
   for (const key of SCHEME_AUTH) {
     place(out, OPTION['auth.' + key].path, auth[key])
   }
@@ -281,16 +346,19 @@ function passed(path: string, value: string): string {
 }
 
 
-// Sets a value at a path, making the maps on the way; undefined removes it.
+// Sets a value at a path unless a non-map is on the way; undefined removes it.
 function place(map: any, path: string, value: any): void {
   const keys = path.split('.')
   let node = map
   for (const key of keys.slice(0, -1)) {
-    if (null == node[key] || 'object' !== typeof node[key]) {
+    if (null == node[key]) {
       if (undefined === value) {
         return
       }
       node[key] = {}
+    }
+    else if (!isMap(node[key])) {
+      return
     }
     node = node[key]
   }
@@ -303,14 +371,14 @@ function place(map: any, path: string, value: any): void {
 }
 
 
-// The caller's scheme, else the named server's, else the default server's
-// where the caller gave no base, else the primary.
-function authScheme(
+// The set the caller names, else the server in use's, else the first whose
+// every credential has a value, else the first.
+function authSet(
   ctx: Context, cleanctx: Partial<Context>, config: Record<string, any>, given: Record<string, any>,
-  sdkname: string,
-): Record<string, any> | undefined {
-  const schemes: any[] = Array.isArray(config.schemes) ? config.schemes : []
-  if (null === read(given, 'auth') || 0 === schemes.length) {
+  opts: Record<string, any>, cfgopts: Record<string, any>, sdkname: string,
+): { set: any, by: string } | undefined {
+  const sets: any[] = Array.isArray(config.sets) ? config.sets : []
+  if (false === read(given, 'auth.active') || 0 === sets.length) {
     return undefined
   }
 
@@ -321,43 +389,108 @@ function authScheme(
     servers.find((s: any) => named === s.name) :
     'string' !== typeof givenbase || '' === givenbase ? servers[0] : undefined
   const asked = read(given, 'auth.scheme')
-  const name = 'string' === typeof asked && '' !== asked ? asked : server?.scheme
-  if (null == name || '' === name) {
-    return schemes[0]
+  const name = 'string' === typeof asked && '' !== asked ? asked : server?.set ?? server?.scheme
+  if ('string' === typeof name && '' !== name) {
+    return { set: namedSet(ctx, cleanctx, sets, name, sdkname), by: 'name' }
   }
 
-  // A declared name, else a kind exactly one scheme has.
-  const kinded = schemes.filter((s: any) => name === s.kind)
-  const found = schemes.find((s: any) => name === s.name) ??
-    (1 === kinded.length ? kinded[0] : undefined)
-  const names = schemes.map((s: any) => s.name).filter((n: string) => '' !== n)
-  if (null == found && 1 < kinded.length) {
-    throw clean(cleanctx, ctx.error('scheme_ambiguous', sdkname + ": the API declares " +
-      kinded.length + " '" + name + "' schemes: name one of " +
-      kinded.map((s: any) => s.name).join(', ')))
+  const value = (id: string) => {
+    const val = walk(opts, optionPath(id)) ?? walk(cfgopts, optionPath(id))
+    return 'string' === typeof val && '' !== val
   }
-  if (null == found) {
-    throw clean(cleanctx, ctx.error('scheme_unknown', sdkname + ": no auth scheme is named '" +
-      name + "': the API declares " + (0 === names.length ? 'none' : names.join(', '))))
-  }
-
-  // PrepareAuth places a credential where the primary scheme does, and nowhere else.
-  const where = (s: any) => s?.auth?.in || 'header'
-  const primary = read(config.options, 'auth.in') || 'header'
-  if ('hmac' !== found.kind && where(found) !== primary) {
-    throw clean(cleanctx, ctx.error('scheme_placement', sdkname + ": the auth scheme '" + name +
-      "' sends its credential in the " + where(found) + ', and this client places one in the ' +
-      primary))
-  }
-
-  return found
+  const met = sets.find((set: any) => set.scheme.every((s: any) => schemeMet(s, value)))
+  return null != met ? { set: met, by: 'met' } : { set: sets[0], by: 'first' }
 }
 
 
-// The model's options for a feature sit beneath the caller's, key by key: a
-// key the caller sets replaces the default whole, so a list is never merged.
-function featureDefaults(struct: StructUtility, cfgfeature: any, feature: any): Record<string, any> {
-  const isMap = (b: any) => null != b && 'object' === typeof b && !Array.isArray(b)
+// A scheme has what it sends with: every slot's credential, or for a kind
+// that buys its token, the token or what buys one.
+function schemeMet(scheme: any, value: (id: string) => boolean): boolean {
+  const slot = scheme.slot ?? {}
+  return 'client' === scheme.kind ? value(slot.token) || (value(slot.id) && value(slot.secret)) :
+    'refresh' === scheme.kind ? value(slot.token) || value(slot.refresh) :
+      Object.values(slot).every((id: any) => value(id))
+}
+
+
+// A set by its name, its schemes' names joined by + in any order, else the
+// set a declared scheme, or a kind only one scheme has, is sent alone in.
+function namedSet(
+  ctx: Context, cleanctx: Partial<Context>, sets: any[], name: string, sdkname: string,
+): any {
+  const key = (n: string) => n.split('+').sort().join('+')
+  const found = sets.find((set: any) => key(name) === key(set.name))
+  if (null != found) {
+    return found
+  }
+
+  const schemes: any[] = sets.flatMap((set: any) => set.scheme)
+  const kinded = [...new Set(schemes.filter((s: any) => name === s.kind).map((s: any) => s.name))]
+  const scheme = schemes.some((s: any) => name === s.name) ? name :
+    1 === kinded.length ? kinded[0] : undefined
+  const holding = (names: string[]) => sets.filter((set: any) =>
+    set.scheme.some((s: any) => names.includes(s.name))).map((set: any) => set.name)
+
+  if (null != scheme) {
+    const alone = sets.find((set: any) => 1 === set.scheme.length && scheme === set.scheme[0].name)
+    if (null != alone) {
+      return alone
+    }
+    const sending = holding([scheme])
+    throw clean(cleanctx, ctx.error('scheme_unknown', sdkname + ": no set sends the auth scheme '" +
+      scheme + "' alone: name " + (1 === sending.length ? 'the set ' : 'one of the sets ') +
+      sending.map((n: string) => "'" + n + "'").join(', ')))
+  }
+
+  if (1 < kinded.length) {
+    throw clean(cleanctx, ctx.error('scheme_ambiguous', sdkname + ': the API declares ' +
+      kinded.length + " '" + name + "' schemes: name one of " + holding(kinded).join(', ')))
+  }
+
+  const names = sets.map((set: any) => set.name).filter((n: string) => '' !== n)
+  throw clean(cleanctx, ctx.error('scheme_unknown', sdkname + ": no auth scheme is named '" +
+    name + "': the API declares " + (0 === names.length ? 'none' : names.join(', '))))
+}
+
+
+// The chosen set's exchange in the feature's options, where the model's hold
+// the primary's. A key bound to an option of its own goes to that option.
+function setExchange(struct: any, config: any, cfgopts: any, set: any): [any, any] {
+  const scheme = set.scheme.find((s: any) => isMap(s.exchange))
+  const exchange = scheme?.exchange
+  const fopts = config.feature?.secrets?.options
+  if (null == exchange || !isMap(fopts)) {
+    return [config, cfgopts]
+  }
+  const block = featurePath('secrets', 'exchange')
+  const own: Record<string, any> = {}
+  let placed = cfgopts
+  for (const key of Object.keys(exchange)) {
+    const bound = 'scope' === key ? scheme.slot?.scope : undefined
+    const at = 'string' === typeof bound ? OPTION[bound]?.path ?? bound :
+      featurePath('secrets', 'exchange.' + key)
+    if (block + '.' + key === at) {
+      own[key] = struct.clone(exchange[key])
+    }
+    else {
+      placed = placed === cfgopts ? struct.clone(cfgopts) : placed
+      place(placed, at, struct.clone(exchange[key]))
+    }
+  }
+  const options = { ...fopts, exchange: overlay(struct.clone(fopts.exchange ?? {}), own) }
+  const secrets = { ...config.feature.secrets, options }
+  return [{ ...config, feature: { ...config.feature, secrets } }, placed]
+}
+
+
+// Where a caller sets an option, by its id.
+function optionPath(id: string): string {
+  return OPTION[id]?.path ?? id
+}
+
+
+// The model's options for a feature sit beneath the caller's.
+function featureDefaults(struct: any, cfgfeature: any, feature: any): Record<string, any> {
   if (null != feature && !isMap(feature)) {
     return feature
   }
@@ -369,7 +502,7 @@ function featureDefaults(struct: StructUtility, cfgfeature: any, feature: any): 
       (null != given && !isMap(given))) {
       continue
     }
-    out[name] = { ...struct.clone(dflt), ...(given || {}) }
+    out[name] = overlay(struct.clone(dflt), given)
   }
   return null == feature && 0 === Object.keys(out).length ? feature : out
 }
@@ -423,8 +556,8 @@ function optionalEntry(struct: any, spec: any): boolean {
 }
 
 
-// Registration skips entity blocks, rbac's rules, keyed by entity and op names,
-// and the clean settings wherever the model places them.
+// Registration skips rbac's rules, keyed by entity and op names, the test
+// feature's entity data, and the clean settings wherever the model places them.
 function settings(opts: Record<string, any>): Record<string, any> {
   const plain = (b: any, name?: string) => null != b && 'object' === typeof b && !Array.isArray(b)
     ? { ...b, entity: undefined, ...('rbac' === name ? { rules: undefined } : {}) } : b
@@ -432,8 +565,7 @@ function settings(opts: Record<string, any>): Record<string, any> {
     : null != opts.feature && 'object' === typeof opts.feature
       ? Object.fromEntries(Object.entries(opts.feature).map(([k, v]) => [k, plain(v, k)]))
       : opts.feature
-  const skip = ['clean', ...CLEAN.map((key) => OPTION['clean.' + key]?.path ?? 'clean.' + key)]
-  return skip.reduce(without, { ...opts, entity: undefined, test: plain(opts.test), feature })
+  return CLEAN_PATHS.reduce(without, { ...opts, feature })
 }
 
 
@@ -446,10 +578,15 @@ function without(map: any, path: string): any {
 }
 
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 function secretsActive(options: any): boolean {
   return secretsPlace({ options } as Context)
+}
+
+
+function featureActive(options: any, name: string): boolean {
+  return true === featureOption({ options } as Context, name, 'active')
 }
 
 

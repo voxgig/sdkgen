@@ -1,11 +1,13 @@
 package JAVAPACKAGE.utility;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
+import JAVAPACKAGE.utility.struct.Struct;
 
 final class MakeFetchDef {
 
@@ -27,6 +29,7 @@ final class MakeFetchDef {
     String url = ctx.utility.makeUrl.apply(ctx);
 
     spec.url = url;
+    dropUnusedType(ctx, spec);
 
     Map<String, Object> fetchdef = new LinkedHashMap<>();
     fetchdef.put("url", url);
@@ -68,6 +71,17 @@ final class MakeFetchDef {
     }
 
     return fetchdef;
+  }
+
+  // A server may refuse a content type without a body. A GET, where none does,
+  // keeps the client's, and a call that passes a type itself keeps its own.
+  private static void dropUnusedType(Context ctx, Spec spec) {
+    boolean bare = spec.body == null && ("DELETE".equals(spec.method)
+        || "none".equals(Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")));
+    if (bare && spec.headers != null
+        && !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
+      PrepareHeaders.dropHeaders(spec.headers, List.of("content-type"));
+    }
   }
 
   // A body streamed from its sources: sized where every part is, and opened

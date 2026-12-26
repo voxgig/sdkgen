@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import os
+import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -22,6 +23,7 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -58,7 +60,8 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
             "ok": None,
         }
         ctx._telemetry_span = span
-        self.client._telemetry["active"] += 1
+        with self._lock:
+            self.client._telemetry["active"] += 1
 
     def PreRequest(self, ctx):
         if not self.active:
@@ -104,8 +107,9 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
         out = ctx.utility.clean(ctx, span)
 
         telemetry = self.client._telemetry
-        telemetry["active"] -= 1
-        telemetry["spans"].append(out)
+        with self._lock:
+            telemetry["active"] -= 1
+            telemetry["spans"].append(out)
 
         exporter = self.options.get("exporter")
         if callable(exporter):

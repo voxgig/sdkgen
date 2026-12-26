@@ -103,7 +103,7 @@ fn with_retry(
         }
 
         let wait = backoff(options, &out, attempt, min_delay, max_delay, factor);
-        track_attempt(track, attempt + 1, &out, wait);
+        track_attempt(ctx, track, attempt + 1, &out, wait);
         if fwait(options, fetchdef, wait) {
             return Err(ctx.make_error("request_aborted", "request aborted"));
         }
@@ -224,6 +224,7 @@ pub fn retry_after_ms(value: &str, now: i64) -> Option<i64> {
 }
 
 fn track_attempt(
+    ctx: &Rc<Context>,
     track: &Rc<RefCell<RetryTrack>>,
     attempt: i64,
     out: &Result<Value, ProjectNameError>,
@@ -242,7 +243,7 @@ fn track_attempt(
             }
         }
         Err(e) => {
-            crate::core::helpers::setp(&entry, "error", Value::str(e.msg.clone()));
+            crate::core::helpers::setp(&entry, "error", Value::str(ctx.util().clean_str(ctx, &e.msg)));
         }
     }
     t.retries.push(entry);

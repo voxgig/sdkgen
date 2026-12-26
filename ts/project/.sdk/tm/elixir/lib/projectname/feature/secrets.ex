@@ -5,11 +5,11 @@
 # tm/ts/src/feature/secrets/SecretsFeature.ts - same contract, elixir idiom,
 # and the same structural choices go made (see tm/go/feature/secrets_feature.go).
 #
-# The SDK's `apikey` option keeps exactly its old meaning: an explicit
+# The credential option the scheme binds keeps its old meaning: an explicit
 # credential given in code. This feature makes it ONE SOURCE among several
-# rather than the only one: when active, the apikey is resolved through a
+# rather than the only one: when active, the credential is resolved through a
 # sekreto chain in which the explicit option (when set) is the FIRST
-# provider - a `memory` store named `options` - so an explicit value always
+# provider - a store named `options` - so an explicit value always
 # wins, by sekreto's own first-hit rule rather than by special-case logic.
 # When the option is unset the remaining providers (env, dotenv, a vault)
 # are asked in order, and moving a credential from code to a vault becomes
@@ -51,14 +51,13 @@
 # buys another and retries the same request once. Test mode buys nothing
 # and answers with a deterministic fake token.
 #
-# CONCURRENCY is weaker than go's, deliberately. There is no mutex idiom
-# here, and the obvious substitute - an Agent for single-flight resolution -
-# would reintroduce exactly the lifetime hazard documented below. The
-# resolved credential is held on the feature's own ETS-backed struct node,
-# so individual reads and writes are atomic and a lost update is benign
-# (both values are valid credentials); two concurrent FIRST resolutions may
-# each ask the chain, and sekreto's own read cache absorbs that from the
-# second hit onwards. Stated rather than discovered later.
+# CONCURRENCY. A struct write rewrites the whole node, so each write of this
+# feature's state takes the feature's lock, for that write alone. A purchase
+# is a flight, as go's is: a request that needs a token while one is being
+# bought, or that found it needed one before a purchase ended, takes that
+# purchase's token or its error, and a request after it buys again. The chain
+# is asked outside every lock, so two concurrent FIRST resolutions may each
+# ask it; sekreto's own read cache absorbs that from the second hit onwards.
 #
 # THE DEAD CELL. `Sekreto.Cell.new/1` is `Agent.start_link`, so the chain's
 # state process is LINKED to whichever process built the client. A client
@@ -76,6 +75,7 @@ defmodule ProjectName.Feature.Secrets do
   alias ProjectName.Helpers, as: H
   alias ProjectName.Feature, as: F
   alias ProjectName.Option, as: O
+  alias ProjectName.PrepareHeaders, as: P
 
   # The elixir sekreto port has no `SpecOf` (go and py both do), so a spec
   # given as SDK option data is built here. The field lists come from the
@@ -93,6 +93,10 @@ defmodule ProjectName.Feature.Secrets do
   @client_id "client.id"
   @client_secret "client.secret"
 
+  # A scheme's slots in the order the generator declares them, which is the
+  # order the chain is asked for their records.
+  @slot_order ["key", "token", "user", "id", "pass", "secret", "refresh", "scope"]
+
   def new do
     f = F.base("secrets", "0.1.0")
     F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
@@ -104,41 +108,67 @@ defmodule ProjectName.Feature.Secrets do
     active = F.init_common(f, ctx, options)
 
     if active do
-      # The client's root context: `auth` suppression and the starting
-      # `apikey` are read through it on every request.
+      # The client's root context: whether auth is on and the starting
+      # credential are read through it on every request.
       S.setprop(f, "_rootctx", ctx)
 
-      # What prepare_auth was generated from: the config declares auth only
-      # where it places a credential, and composes Basic where the primary or
-      # a scheme the caller may choose is Basic.
+      # What prepare_auth places: the config declares auth only where it
+      # places a credential, and the client's set gives each scheme's kind and
+      # placement, with auth on or off. A bought token goes to the scheme that
+      # buys one, else to the set's first that sends a credential.
       declared = O.config_option(ctx, O.entry("auth"))
-      schemes = S.getprop(S.getprop(ctx, "config"), "schemes")
       S.setprop(f, "_declared", S.ismap(declared))
+      set = O.declared_set(ctx)
+      schemes = O.schemes(set)
 
-      S.setprop(f, "_basic",
-        (S.ismap(declared) and O.config_option(ctx, O.entry("auth.basic")) == true) or
-          (S.islist(schemes) and
-             Enum.any?(0..(S.size(schemes) - 1)//1, &("basic" == S.getprop(S.getelem(schemes, &1), "kind")))))
+      target =
+        Enum.find(schemes, &(S.getprop(&1, "feature") == "secrets")) ||
+          Enum.find(schemes, &(S.getprop(&1, "kind") != "hmac"))
 
-      where = O.config_option(ctx, O.entry("auth.in"))
-      S.setprop(f, "_where", if(where in ["query", "cookie"], do: where, else: "header"))
-      S.setprop(f, "_credname", H.str_or(O.config_option(ctx, O.entry("auth.name")), "Authorization"))
+      lone = length(schemes) == 1
+      tokenid = O.slot_id(target)
+      S.setprop(f, "_set", set)
+      S.setprop(f, "_target", target)
+      S.setprop(f, "_lone", lone)
+      S.setprop(f, "_tokenid", tokenid)
+      S.setprop(f, "_credname", H.str_or(O.walk(target, "auth.name"), "Authorization"))
 
-      name = H.str_or(S.getprop(options, "name"), "apikey")
+      # The provider chain is asked for each credential by its option's id, or
+      # for the one of a set of one scheme by the name the caller gives.
+      named = H.str_or(S.getprop(options, "name"), "")
+      name = if tokenid == nil, do: named, else: name_of(lone, named, target, tokenid)
       S.setprop(f, "_secretname", name)
+
+      # A refresh token is asked for by its record's id, else the credential's name.
+      refreshid =
+        if S.getprop(target, "feature") == "secrets", do: O.walk(target, "slot.refresh")
+
+      S.setprop(
+        f,
+        "_refreshname",
+        cond do
+          not is_binary(refreshid) -> name
+          lone and named != "" -> named
+          true -> refreshid
+        end
+      )
+
       S.setprop(f, "_cache", S.getprop(options, "cache") != false)
+      S.setprop(f, "_held", %{})
       S.setprop(f, "_cred", "")
       S.setprop(f, "_refresh", "")
       S.setprop(f, "_clientid", "")
       S.setprop(f, "_clientsecret", "")
       S.setprop(f, "_resolved", false)
+      S.setprop(f, "_bought", 0)
 
       # Exchange config, normalised once. nil when off, so every later
-      # decision is a nil check rather than a repeated active test.
+      # decision is a nil check rather than a repeated active test. A set
+      # with no scheme to place a bought token buys none.
       xopts = H.to_map(S.getprop(options, "exchange"))
 
       exchange =
-        if xopts != nil and S.getprop(xopts, "active") == true do
+        if target != nil and xopts != nil and S.getprop(xopts, "active") == true do
           %{
             grant:
               if(S.getprop(xopts, "grant") == @grant_client, do: @grant_client, else: "refresh_token"),
@@ -155,6 +185,14 @@ defmodule ProjectName.Feature.Secrets do
           }
         end
 
+      # The client grant reads the scope of the scheme it buys for, where it has one.
+      scope = O.walk(buyer_slot(f), "scope")
+
+      exchange =
+        if exchange != nil and exchange.grant == @grant_client and is_binary(scope),
+          do: %{exchange | scope: tostr(O.option(ctx, O.entry(scope)))},
+          else: exchange
+
       S.setprop(f, "_exchange", exchange)
 
       # Construction can refuse the chain outright (an unknown kind, a bad
@@ -164,7 +202,7 @@ defmodule ProjectName.Feature.Secrets do
       # a misconfigured chain fail-closed rather than silently
       # unauthenticated.
       try do
-        specs = chain(f, options, xopts, exchange, name)
+        specs = chain(f, options, xopts, exchange, named)
         plugs = plugins()
         # Kept, because the dead-cell rebuild below needs to construct the
         # SAME chain again without re-reading the options node.
@@ -213,6 +251,25 @@ defmodule ProjectName.Feature.Secrets do
     if f == nil, do: "", else: getcred(f)
   end
 
+  # What the chain resolved for a record, or the token held for the target's
+  # credential; nil when none.
+  def credential(client_or_feature, id) do
+    f = feature(client_or_feature)
+
+    cond do
+      f == nil -> nil
+      id == nil or id == S.getprop(f, "_tokenid") -> getcred(f)
+      true -> Map.get(held_map(f), id)
+    end
+  end
+
+  defp held_map(f) do
+    case S.getprop(f, "_held") do
+      held when is_map(held) -> held
+      _ -> %{}
+    end
+  end
+
   # The feature node on a client, or nil. Accepts a feature node directly so
   # the accessors above work either way.
   def feature(client) do
@@ -235,40 +292,85 @@ defmodule ProjectName.Feature.Secrets do
     end
   end
 
+  # The name the chain is asked for a record by: the caller's, for the
+  # credential of a set of one scheme, else the record's id.
+  defp name_of(lone, named, scheme, id) do
+    if lone and named != "" and id == O.slot_id(scheme), do: named, else: id
+  end
+
+  # The slots of the scheme the exchange buys for, where the set has one.
+  defp buyer_slot(f) do
+    target = S.getprop(f, "_target")
+    if S.getprop(target, "feature") == "secrets", do: S.getprop(target, "slot")
+  end
+
   # ---- the chain -----------------------------------------------------------
 
-  defp chain(f, options, xopts, exchange, name) do
-    # The explicit credential, when set, is the first store in the chain.
-    #
-    # WHICH option that is depends on the exchange. Without one, the secret
-    # being resolved IS the credential the transport sends, so `apikey` is
-    # it. With one, the secret is a REFRESH token, or the client's own id and
-    # secret, and `apikey` means the opposite thing - an access token the
-    # caller already holds - so the explicit seats belong to the exchange's
-    # options, and apikey is left alone to serve as the starting access token
-    # (see hold/1).
-    given =
+  defp chain(f, options, xopts, exchange, named) do
+    # What the caller set, when set, is the first store in the chain. A
+    # scheme that buys its token is asked for that token alone, and with the
+    # exchange on, the chain holds what buys it instead: the client's own id
+    # and secret, or a refresh token. The token option then means an access
+    # token the caller already holds, spent first (see hold/2).
+    rootctx = S.getprop(f, "_rootctx")
+    target = S.getprop(f, "_target")
+    lone = S.getprop(f, "_lone") == true
+    value = fn id -> if is_binary(id), do: O.option(rootctx, O.entry(id)) end
+
+    records =
+      O.schemes(S.getprop(f, "_set"))
+      |> Enum.reject(&(exchange != nil and &1 == target))
+      |> Enum.flat_map(fn scheme ->
+        own = O.slot_id(scheme)
+
+        ids =
+          if S.getprop(scheme, "feature") == "secrets",
+            do: List.wrap(own),
+            else:
+              H.entries(H.or_(S.getprop(scheme, "slot"), S.jm([])))
+              |> Enum.sort_by(&(Enum.find_index(@slot_order, fn name -> name == elem(&1, 0) end) || length(@slot_order)))
+              |> Enum.map(&elem(&1, 1))
+
+        for id <- ids, is_binary(id),
+            do: %{id: id, name: name_of(lone, named, scheme, id), sends: id == own}
+      end)
+      |> Enum.uniq_by(& &1.id)
+
+    S.setprop(f, "_records", records)
+
+    # The exchange reads the records of the scheme it buys for, where the set
+    # has one, else the feature's own options.
+    slot = buyer_slot(f)
+    clientnames = {H.str_or(O.walk(slot, "id"), @client_id), H.str_or(O.walk(slot, "secret"), @client_secret)}
+    S.setprop(f, "_clientnames", clientnames)
+
+    bought =
       cond do
         exchange == nil ->
-          [{name, opt(f, "apikey")}]
+          []
 
         exchange.grant == @grant_client ->
-          [{@client_id, S.getprop(xopts, "clientid")},
-           {@client_secret, S.getprop(xopts, "clientsecret")}]
+          [{elem(clientnames, 0), if(is_binary(O.walk(slot, "id")), do: value.(O.walk(slot, "id")), else: S.getprop(xopts, "clientid"))},
+           {elem(clientnames, 1), if(is_binary(O.walk(slot, "secret")), do: value.(O.walk(slot, "secret")), else: S.getprop(xopts, "clientsecret"))}]
 
         true ->
-          [{name, S.getprop(xopts, "refresh")}]
+          [{S.getprop(f, "_refreshname"),
+            if(is_binary(O.walk(slot, "refresh")), do: value.(O.walk(slot, "refresh")), else: S.getprop(xopts, "refresh"))}]
       end
 
-    seated =
-      for {key, value} <- given, is_binary(value) and value != "" do
-        register(f, value)
-        {Sekreto.envkey(key), value}
-      end
+    given = Enum.map(records, &{&1.name, value.(&1.id)}) ++ bought
+
+    # A value is a secret the SDK handles whatever its name, and an empty name seats nothing.
+    filled = for {key, value} <- given, is_binary(value) and value != "", do: {key, value}
+    Enum.each(filled, fn {_key, value} -> register(f, value) end)
+
+    # Each value under the name its record is asked by: a `memory` store keys
+    # it as an environment variable, where records can meet.
+    seated = for {key, value} <- filled, key != "", into: %{}, do: {Sekreto.checkname(key), value}
 
     first =
-      if seated != [] do
-        [%Sekreto.ProviderSpec{kind: "memory", name: "options", values: seated}]
+      if seated != %{} do
+        [%{lookup: &Map.get(seated, &1), describe: fn -> "options" end}]
       else
         []
       end
@@ -438,25 +540,71 @@ defmodule ProjectName.Feature.Secrets do
     sek = S.getprop(f, "_sekreto")
     x = S.getprop(f, "_exchange")
 
-    cond do
-      sek == nil ->
-        :ok
+    if sek == nil do
+      :ok
+    else
+      case records(f) do
+        {:error, err} ->
+          {:error, err}
 
-      x != nil and x.grant == @grant_client ->
-        with {:ok, id} <- tryget(f, sek, @client_id),
-             {:ok, secret} <- tryget(f, S.getprop(f, "_sekreto"), @client_secret) do
-          register(f, id)
-          register(f, secret)
-          S.setprop(f, "_clientid", tostr(id))
-          S.setprop(f, "_clientsecret", tostr(secret))
-          hold(f, x)
-        end
+        {:ok, hit} ->
+          cond do
+            x != nil and x.grant == @grant_client ->
+              {idname, secretname} = S.getprop(f, "_clientnames")
 
-      true ->
-        case tryget(f, sek, S.getprop(f, "_secretname")) do
-          {:error, err} -> {:error, err}
-          {:ok, found} -> settle(f, found)
-        end
+              with {:ok, id} <- tryget(f, S.getprop(f, "_sekreto"), idname),
+                   {:ok, secret} <- tryget(f, S.getprop(f, "_sekreto"), secretname) do
+                register(f, id)
+                register(f, secret)
+
+                F.locked(f, fn ->
+                  S.setprop(f, "_clientid", tostr(id))
+                  S.setprop(f, "_clientsecret", tostr(secret))
+                end)
+
+                hold(f, x, hit)
+              end
+
+            x == nil ->
+              settle(f, Map.get(held_map(f), S.getprop(f, "_tokenid")), hit)
+
+            true ->
+              refreshname = S.getprop(f, "_refreshname")
+              secretname = S.getprop(f, "_secretname")
+
+              with {:ok, found} <- tryget(f, S.getprop(f, "_sekreto"), refreshname),
+                   {:ok, found} <-
+                     (if found == nil and secretname != "" and secretname != refreshname,
+                        do: tryget(f, S.getprop(f, "_sekreto"), secretname),
+                        else: {:ok, found}) do
+                settle(f, found, hit)
+              end
+          end
+      end
+    end
+  end
+
+  # Each record asked of the chain by its name, kept by its id. A credential
+  # each scheme sends decides the hit.
+  defp records(f) do
+    Enum.reduce_while(H.or_(S.getprop(f, "_records"), []), {:ok, %{}, true}, fn record, {:ok, held, hit} ->
+      case tryget(f, S.getprop(f, "_sekreto"), record.name) do
+        {:error, err} ->
+          {:halt, {:error, err}}
+
+        {:ok, found} ->
+          register(f, found)
+          value = if is_binary(found), do: found
+          {:cont, {:ok, Map.put(held, record.id, value), hit and not (record.sends and value == nil)}}
+      end
+    end)
+    |> case do
+      {:error, err} ->
+        {:error, err}
+
+      {:ok, held, hit} ->
+        F.locked(f, fn -> S.setprop(f, "_held", held) end)
+        {:ok, hit}
     end
   end
 
@@ -479,7 +627,7 @@ defmodule ProjectName.Feature.Secrets do
   defp revive(f, name, reason) do
     try do
       sek = build(f, S.getprop(f, "_specs"), S.getprop(f, "_plugins"), S.getprop(f, "_cache"))
-      S.setprop(f, "_sekreto", sek)
+      F.locked(f, fn -> S.setprop(f, "_sekreto", sek) end)
 
       try do
         {:ok, Sekreto.tryget(sek, name)}
@@ -505,46 +653,47 @@ defmodule ProjectName.Feature.Secrets do
     nil
   end
 
-  defp settle(f, found) do
+  defp settle(f, found, hit) do
     register(f, found)
     x = S.getprop(f, "_exchange")
 
     if x == nil do
       # An UNCACHED miss after an earlier hit is a revocation: the chain now
       # says no provider has the secret, so the resolved value must not keep
-      # going out on the wire. (An explicit apikey OPTION is never lost here
-      # - it seats FIRST in the chain as a memory provider, so the chain
-      # HITS while one is set and the miss branch is unreachable.)
-      S.setprop(f, "_cred", tostr(found))
+      # going out on the wire. (An explicit credential OPTION is never lost
+      # here - it seats FIRST in the chain, so the chain HITS while one is set
+      # and the miss branch is unreachable.)
+      F.locked(f, fn -> S.setprop(f, "_cred", tostr(found)) end)
       # Only a HIT is kept: see resolve/1.
-      if found != nil, do: keep(f)
+      if hit, do: keep(f)
       :ok
     else
       # Exchanging: what the chain resolved is the REFRESH token, kept for
-      # every later purchase. A miss is not fatal here - an explicit
-      # `apikey` may already hold a usable access token, and the API is what
+      # every later purchase. A miss is not fatal here - the credential the
+      # caller set may already be a usable access token, and the API is what
       # gets to say whether it does.
-      S.setprop(f, "_refresh", tostr(found))
-      hold(f, x)
+      F.locked(f, fn -> S.setprop(f, "_refresh", tostr(found)) end)
+      hold(f, x, hit)
     end
   end
 
-  defp hold(f, x) do
-    cred = held(f)
+  # Only a HIT is kept: a record of the set the chain missed is asked again.
+  defp hold(f, x, hit) do
+    {cred, seen} = held(f)
 
     if cred != "" do
       # A starting access token was supplied. Spend it: if it is stale the
       # API answers with an expiry status and the wrapper buys another,
       # which is the same path expiry takes anyway.
-      keep(f)
+      if hit, do: keep(f)
       :ok
     else
       # No suppression check here: transport/5 returns before resolve/1
       # when auth is off, so a suppressed request never reaches this
       # purchase at all.
-      case buy(f, x) do
+      case buy(f, x, seen) do
         {:ok, _token} ->
-          keep(f)
+          if hit, do: keep(f)
           :ok
 
         {:error, err} ->
@@ -554,21 +703,24 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # The access token this client already holds: the resolved one, else the
-  # starting `apikey` option.
+  # credential option the scheme binds; and the purchases ended when it looked.
   defp held(f) do
-    cred = getcred(f)
+    F.locked(f, fn ->
+      cred = getcred(f)
 
-    if cred != "" do
-      cred
-    else
-      k = tostr(opt(f, "apikey"))
-      S.setprop(f, "_cred", k)
-      k
-    end
+      if cred != "" do
+        {cred, S.getprop(f, "_bought")}
+      else
+        tokenid = S.getprop(f, "_tokenid")
+        k = if tokenid == nil, do: "", else: tostr(opt(f, tokenid))
+        S.setprop(f, "_cred", k)
+        {k, S.getprop(f, "_bought")}
+      end
+    end)
   end
 
   defp keep(f) do
-    if S.getprop(f, "_cache") == true, do: S.setprop(f, "_resolved", true)
+    if S.getprop(f, "_cache") == true, do: F.locked(f, fn -> S.setprop(f, "_resolved", true) end)
     nil
   end
 
@@ -582,7 +734,8 @@ defmodule ProjectName.Feature.Secrets do
   # A failed renewal leaves the token held for the API to judge, as a failed
   # purchase on a refusal does.
   defp renew(f, x) do
-    if x != nil and expired?(f), do: buy(f, x)
+    seen = S.getprop(f, "_bought")
+    if x != nil and expired?(f), do: buy(f, x, seen)
     nil
   end
 
@@ -596,42 +749,82 @@ defmodule ProjectName.Feature.Secrets do
   # unauthenticated send.
   defp transport(f, ctx, url, fetchdef, inner) do
     x = S.getprop(f, "_exchange")
+    own = P.own_names(ctx)
+    owned = owns?(f, S.getprop(f, "_target"), own)
 
-    if suppressed?(f) do
-      # Auth off sends NO credential, as prepare_auth places none. There is
+    cond do
+      # Auth off places NO credential, as prepare_auth places none. There is
       # then nothing to resolve and nothing to buy: asking the chain could
-      # only fail a request that was never going to carry a credential.
-      url = reauth(f, url, fetchdef, "")
-      inner.(ctx, url, fetchdef)
-    else
-      case resolve(f) do
-        {:error, err} ->
-          {nil, err}
+      # only fail a request that needs nothing from it.
+      suppressed?(f) ->
+        P.register_query(S.getprop(f, "_rootctx"), url)
+        inner.(ctx, url, fetchdef)
 
-        :ok ->
-          renew(f, x)
+      # A call that passes the client's one credential itself needs nothing
+      # resolved or bought for it.
+      S.getprop(f, "_initerr") == nil and S.getprop(f, "_lone") == true and owned ->
+        P.register_query(S.getprop(f, "_rootctx"), url)
+        inner.(ctx, url, fetchdef)
 
-          # Inject the resolved credential into THIS request, where
-          # prepare_auth placed the options apikey; the chain-resolved value
-          # lives in feature state instead, so the wrapper places it here -
-          # same construction, same suppression rules - and the shared
-          # options node stays untouched.
-          token = getcred(f)
-          url = if token != "", do: reauth(f, url, fetchdef, token), else: url
+      true ->
+        case resolve(f) do
+          {:error, err} ->
+            {nil, err}
 
-          if x == nil do
-            inner.(ctx, url, fetchdef)
-          else
-            exchange_loop(f, ctx, url, fetchdef, inner, x, 0)
-          end
-      end
+          :ok ->
+            renew(f, x)
+            url = place(f, own, url, fetchdef)
+            P.register_query(S.getprop(f, "_rootctx"), url)
+
+            # A refusal of the call's own credential is not one of an expired token.
+            if x == nil or owned,
+              do: inner.(ctx, url, fetchdef),
+              else: exchange_loop(f, ctx, url, fetchdef, inner, x, 0)
+        end
     end
   end
 
+  # Inject each resolved credential of the set into THIS request, where
+  # prepare_auth placed the options', over what the caller set under a scheme's
+  # name and beside what the call passes; the chain-resolved values live in
+  # feature state instead, so the wrapper places them here - same
+  # construction, same suppression rules - and the shared options node stays
+  # untouched. A MISS leaves what prepare_auth built.
+  defp place(f, own, url, fetchdef) do
+    root = S.getprop(f, "_rootctx")
+    signing = O.feature_option(root, "hmac", "active") == true
+
+    {tokens, lacking} =
+      Enum.reduce(O.schemes(S.getprop(f, "_set")), {[], []}, fn scheme, {tokens, lacking} ->
+        signs = S.getprop(scheme, "kind") == "hmac"
+
+        if (signs and signing) or owns?(f, scheme, own) do
+          {tokens, lacking}
+        else
+          case if(signs, do: "", else: tostr(credential(f, O.slot_id(scheme)))) do
+            "" -> {tokens, lacking ++ [scheme]}
+            token -> {tokens ++ [{scheme, token}], lacking}
+          end
+        end
+      end)
+
+    gone =
+      if tokens == [], do: [], else: P.drop_caller(root, S.getprop(fetchdef, "headers"), own, lacking)
+
+    url = Enum.reduce(gone, url, &requery(&2, &1, ""))
+    Enum.reduce(tokens, url, fn {scheme, token}, url -> reauth(f, scheme, url, fetchdef, token) end)
+  end
+
+  # Whether a call passes a scheme's credential itself.
+  defp owns?(f, scheme, own) do
+    S.ismap(scheme) and
+      P.carries?(S.getprop(f, "_rootctx"), scheme, S.getprop(f, "_lone") == true, own)
+  end
+
   # prepare_auth's decision: suppressed where the config declares no auth,
-  # and where `auth` is nil.
+  # and where the caller switched auth off.
   defp suppressed?(f),
-    do: S.getprop(f, "_declared") != true or opt(f, "auth") == nil
+    do: S.getprop(f, "_declared") != true or opt(f, "auth.active") == false
 
   # Buy a token and try the request again when the API says the current one
   # is spent.
@@ -655,18 +848,13 @@ defmodule ProjectName.Feature.Secrets do
       # token that is already fresh is wasted, and on a provider that
       # invalidates the previous credential on issuance it breaks the first
       # request's own retry.
+      seen = S.getprop(f, "_bought")
       current = getcred(f)
-
-      bought =
-        if current != "" and current != used do
-          {:ok, current}
-        else
-          buy(f, x)
-        end
+      bought = if current != "" and current != used, do: {:ok, current}, else: buy(f, x, seen)
 
       case bought do
         {:ok, token} ->
-          url = reauth(f, url, fetchdef, token)
+          url = reauth(f, S.getprop(f, "_target"), url, fetchdef, token)
           exchange_loop(f, ctx, url, fetchdef, inner, x, attempt + 1)
 
         {:error, _err} ->
@@ -687,54 +875,37 @@ defmodule ProjectName.Feature.Secrets do
     end
   end
 
-  # The credential, written where prepare_auth places it and the way it
-  # writes it: a header, the query of the URL it returns, or the cookie.
-  defp reauth(f, url, fetchdef, token) do
+  # A scheme's credential, written where prepare_auth places it and the way it
+  # writes it: a header, the query of the URL it returns, or the cookie. The
+  # caller's auth.name and auth.prefix apply to a set of one scheme alone.
+  defp reauth(f, scheme, url, fetchdef, token) do
     headers = if S.ismap(fetchdef), do: S.getprop(fetchdef, "headers"), else: nil
-    where = S.getprop(f, "_where")
+    lone = S.getprop(f, "_lone") == true
+    where = O.walk(scheme, "auth.in")
+    declared = H.str_or(O.walk(scheme, "auth.name"), S.getprop(f, "_credname"))
+    name = if lone, do: H.str_or(opt(f, "auth.name"), declared), else: declared
 
-    if where == "query" or where == "cookie" do
-      name = H.str_or(opt(f, "auth.name"), S.getprop(f, "_credname"))
-      # Taken out wherever the header path deletes the header.
-      token = if suppressed?(f), do: "", else: token
+    cond do
+      where == "query" ->
+        requery(url, name, token)
 
-      cond do
-        where == "query" ->
-          requery(url, name, token)
+      not S.ismap(headers) ->
+        url
 
-        S.ismap(headers) ->
-          recookie(headers, name, token)
-          url
+      where == "cookie" ->
+        P.set_cookies(headers, P.sent_cookies(headers, [name]) ++ [name <> "=" <> token])
+        url
 
-        true ->
-          url
-      end
-    else
-      if S.ismap(headers) do
-        # Suppressed auth means NO header, the same answer prepare_auth gives.
-        # Reached defensively - the transport does not resolve at all when
-        # auth is suppressed - but this is the function that writes the
-        # credential, so it is where the rule has to hold.
-        # The header prepare_auth writes: auth.name, lower-cased.
-        name = opt(f, "auth.name")
-        name = if is_binary(name) and name != "", do: String.downcase(name), else: "authorization"
+      true ->
+        # The header prepare_auth writes, lower-cased.
+        name = String.downcase(name)
+        value = if S.getprop(scheme, "kind") == "basic", do: pair(f, scheme, token), else: token
 
-        if suppressed?(f) or token == "" do
-          S.delprop(headers, name)
-        else
-          value =
-            if S.getprop(f, "_basic") == true and
-                 opt(f, "auth.basic") == true,
-               do: pair(f, token),
-               else: token
-
-          prefix = opt(f, "auth.prefix")
-          prefix = if is_binary(prefix), do: prefix, else: ""
-          S.setprop(headers, name, if(prefix != "", do: prefix <> " " <> value, else: value))
-        end
-      end
-
-      url
+        prefix = if lone, do: opt(f, "auth.prefix"), else: O.walk(scheme, "auth.prefix")
+        prefix = if is_binary(prefix), do: prefix, else: ""
+        P.drop_headers(headers, [name])
+        S.setprop(headers, name, if(prefix != "", do: prefix <> " " <> value, else: value))
+        url
     end
   end
 
@@ -743,8 +914,8 @@ defmodule ProjectName.Feature.Secrets do
   # pair is taken out.
   defp requery(url, name, token) do
     key = S.escurl(name)
-    [base | query] = String.split(url, "?", parts: 2)
-    pairs = if query == [], do: [], else: String.split(hd(query), "&")
+    {base, query, fragment} = ProjectName.MakeUrl.part_url(url)
+    pairs = if query in ["", "?"], do: [], else: String.split(String.replace_prefix(query, "?", ""), "&")
     ours? = &(hd(String.split(&1, "=", parts: 2)) == key)
     kept = Enum.reject(pairs, ours?)
 
@@ -753,37 +924,26 @@ defmodule ProjectName.Feature.Secrets do
         do: kept,
         else: List.insert_at(kept, Enum.find_index(pairs, ours?) || length(kept), key <> "=" <> S.escurl(token))
 
-    if kept == [], do: base, else: base <> "?" <> Enum.join(kept, "&")
+    base <> if(kept == [], do: "", else: "?" <> Enum.join(kept, "&")) <> fragment
   end
 
-  # The cookie header as prepare_auth's apply_cookie writes it: the caller's
-  # other cookies kept, the credential's replaced, or taken out with no token.
-  defp recookie(headers, name, token) do
-    existing = S.getprop(headers, "cookie")
-
-    kept =
-      if is_binary(existing) and existing != "",
-        do: ProjectName.Utility.cookie_keep(existing, [name]),
-        else: []
-
-    kept = if token == "", do: kept, else: kept ++ [name <> "=" <> token]
-
-    if kept == [],
-      do: S.delprop(headers, "cookie"),
-      else: S.setprop(headers, "cookie", Enum.join(kept, "; "))
-  end
-
-  # Under Basic the token is the key half, as apikey is: prepare_auth's pair.
-  defp pair(f, token) do
-    joined = Base.encode64(token <> ":" <> tostr(opt(f, "password")))
+  # Under Basic the token is the user half: prepare_auth's pair, with the
+  # password as the chain resolved it, else as the caller set it.
+  defp pair(f, scheme, token) do
+    passid = O.slot_id(scheme, "pass")
+    resolved = tostr(if passid != nil, do: Map.get(held_map(f), passid))
+    pass = if resolved != "" or passid == nil, do: resolved, else: tostr(opt(f, passid))
+    joined = Base.encode64(token <> ":" <> pass)
     register(f, joined)
     joined
   end
 
   # ---- the exchange --------------------------------------------------------
 
-  # Buy an access token with the refresh token.
-  defp buy(f, x) do
+  # Buy an access token with the refresh token, one purchase at a time. `seen`
+  # counts the purchases that had ended when the request found it needed one:
+  # the result of any that ended since is its result too.
+  defp buy(f, x, seen) do
     client = S.getprop(f, "client")
 
     # TEST MODE BUYS NOTHING. The test feature replaces the transport so no
@@ -794,19 +954,32 @@ defmodule ProjectName.Feature.Secrets do
     # required server variable, for the same reason.
     if S.getprop(client, "mode") != "live" do
       token = "test-" <> x.response
-      S.setprop(f, "_cred", token)
       register(f, token)
+      F.locked(f, fn -> S.setprop(f, "_cred", token) end)
       {:ok, token}
     else
-      case buy_once(f, x) do
-        {:ok, token} ->
-          S.setprop(f, "_cred", token)
-          register(f, token)
-          {:ok, token}
+      {ended, result} =
+        F.flight(f, fn ->
+          ended = S.getprop(f, "_bought")
 
-        other ->
-          other
-      end
+          if ended != seen do
+            {ended, S.getprop(f, "_last")}
+          else
+            result = buy_once(f, x)
+
+            with {:ok, token} <- result, do: register(f, token)
+
+            F.locked(f, fn ->
+              with {:ok, token} <- result, do: S.setprop(f, "_cred", token)
+              S.setprop(f, "_last", result)
+              S.setprop(f, "_bought", ended + 1)
+            end)
+
+            {ended + 1, result}
+          end
+        end)
+
+      if ended > seen, do: result, else: buy(f, x, seen)
     end
   end
 
@@ -888,7 +1061,8 @@ defmodule ProjectName.Feature.Secrets do
                err("secrets_exchange_failed",
                  "secrets: token exchange returned no '" <> x.response <> "' field from " <> url)}
             else
-              S.setprop(f, "_renewat", expiry(bodyfield(res, "expires_in")))
+              renewat = expiry(bodyfield(res, "expires_in"))
+              F.locked(f, fn -> S.setprop(f, "_renewat", renewat) end)
               {:ok, token}
             end
           end
@@ -896,27 +1070,43 @@ defmodule ProjectName.Feature.Secrets do
     end
   end
 
-  # The error naming what a purchase lacks, or nil.
+  # The error naming what a purchase lacks, or nil. Each is named by the
+  # option the caller sets it with.
   defp lacking(f, true, _refresh) do
+    slot = buyer_slot(f)
+    {idname, secretname} = S.getprop(f, "_clientnames")
+
     Enum.find_value(
-      [{"_clientid", @client_id, "clientid"}, {"_clientsecret", @client_secret, "clientsecret"}],
-      fn {key, name, option} ->
-        if tostr(S.getprop(f, key)) == "",
+      [{"_clientid", idname, record_path(O.walk(slot, "id"), "exchange.clientid")},
+       {"_clientsecret", secretname, record_path(O.walk(slot, "secret"), "exchange.clientsecret")}],
+      fn {held, name, at} ->
+        if tostr(S.getprop(f, held)) == "",
           do: err("secrets_no_client",
                 "secrets: no client credentials: the provider chain has no '" <> name <>
-                  "', and " <> O.feature_path("secrets", "exchange") <> "." <> option <> " is unset")
+                  "', and " <> at <> " is unset")
       end
     )
   end
 
   defp lacking(f, false, "") do
+    refreshname = tostr(S.getprop(f, "_refreshname"))
+    secretname = tostr(S.getprop(f, "_secretname"))
+    also = if secretname != "" and secretname != refreshname, do: "' or '" <> secretname, else: ""
+
     err("secrets_no_refresh",
-      "secrets: no refresh token: the provider chain has no '" <>
-        tostr(S.getprop(f, "_secretname")) <>
-        "', and " <> O.feature_path("secrets", "exchange") <> ".refresh is unset")
+      "secrets: no refresh token: the provider chain has no '" <> refreshname <> also <>
+        "', and " <> record_path(O.walk(buyer_slot(f), "refresh"), "exchange.refresh") <> " is unset")
   end
 
   defp lacking(_f, false, _refresh), do: nil
+
+  # Where the caller sets a record: its option's path, else the feature's own.
+  defp record_path(id, key) do
+    case is_binary(id) and O.entry(id) do
+      %{"path" => path} -> path
+      _ -> O.feature_path("secrets", key)
+    end
+  end
 
   # RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
   defp clientpair(f) do

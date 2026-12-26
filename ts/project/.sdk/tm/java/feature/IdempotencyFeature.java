@@ -2,6 +2,7 @@ package JAVAPACKAGE.feature;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
@@ -23,6 +24,7 @@ public class IdempotencyFeature extends BaseFeature {
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._idempotency record).
+  private final Object lock = new Object();
   public int issued = 0;
   public String last = "";
 
@@ -65,8 +67,10 @@ public class IdempotencyFeature extends BaseFeature {
     String key = genkey();
     spec.headers.put(header, key);
 
-    this.issued++;
-    this.last = key;
+    synchronized (this.lock) {
+      this.issued++;
+      this.last = key;
+    }
   }
 
   private boolean mutating(Context ctx) {
@@ -76,11 +80,11 @@ public class IdempotencyFeature extends BaseFeature {
     }
     String method = "";
     if (ctx.spec != null) {
-      method = ctx.spec.method.toUpperCase();
+      method = ctx.spec.method.toUpperCase(Locale.ROOT);
     }
     if (!"".equals(method)) {
       for (String m : methods) {
-        if (m.toUpperCase().equals(method)) {
+        if (m.toUpperCase(Locale.ROOT).equals(method)) {
           return true;
         }
       }

@@ -84,7 +84,7 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
 
     payload = _payload(ctx, opname)
     checked, contenterrs = _lifted_content(ctx, opspec, payload)
-    errs = contenterrs + _check(ctx, payload, checked, "request")
+    errs = _check(ctx, payload, checked, "request", contenterrs)
     return if errs.empty? || @mode == "report"
 
     err = ctx.make_error("validate_failed",
@@ -235,7 +235,7 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
   # One validate call. Errors are COLLECTED, never raised: struct raises on the
   # first failure unless given an errs array, and a caller fixing a payload
   # wants every problem with it, not the first one.
-  def _check(ctx, data, spec, direction)
+  def _check(ctx, data, spec, direction, prior = [])
     errs = []
 
     begin
@@ -247,19 +247,19 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
       errs << e.message if errs.empty?
     end
 
-    errs = errs.map(&:to_s)
+    errs = prior + errs.map(&:to_s)
 
     if !errs.empty?
       on_invalid = @options["onInvalid"]
       if on_invalid.respond_to?(:call)
         begin
-          on_invalid.call({
+          on_invalid.call(ctx.utility.clean.call(ctx, {
             "entity" => _entname(ctx),
             "op" => _opname(ctx),
             "direction" => direction,
             "errs" => errs,
             "data" => data,
-          })
+          }))
         rescue StandardError
           nil
         end

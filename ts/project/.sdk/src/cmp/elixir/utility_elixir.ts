@@ -10,11 +10,13 @@ import {
   canonKey,
   canonScalarKey,
   canonToType,
+  credentialIds,
   envName,
   fact,
-  optionPairs,
+  clientPairs,
   requiredItems,
   serverVariableOption,
+  mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -163,17 +165,33 @@ function elixirOptions(pairs: OptionPairs, indent?: string): string {
 
 
 // The client a quick start creates: its credential read from the environment
-// where the start shows one, and each server variable the URL has no default
-// for, every option at its path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, every option at its path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `System.get_env("${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ? [['password', `System.get_env("${envName(model)}_SECRET")`] as [string, any]] : []),
+  const [credId, secretId] = credentialIds(model)
+  const pairs = clientPairs(model, target, LANG, [
+    ...(showKey && null != credId ? [[credId, `System.get_env("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ? [[secretId, `System.get_env("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])
   return `${model.const.Name}.new(${0 === pairs.length ? '' : 'H.deep(' + elixirOptions(pairs) + ')'})`
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => elixirLit(it.type, it.text))
+  const seed = null == record ? '' :
+    `H.deep(${elixirOptions([['entity', [[ent.name, [[key, record]]]]]], '')})`
+  return {
+    client: `${model.const.Name}.test(${seed})`,
+    arg: `H.deep(${elixirOptions(call ?? [])})`,
+    seeded: null != record,
+  }
 }
 
 
@@ -187,4 +205,5 @@ export {
   elixirListArgs,
   projectPath,
   quickClient,
+  testExample,
 }

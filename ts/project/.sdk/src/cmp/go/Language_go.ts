@@ -86,6 +86,7 @@ const LANG: Language = {
       ARRAY: '[]any',
       OBJECT: 'map[string]any',
       ANY: 'any',
+      BINARY: '[]byte',
     },
     any: 'any',
   },
@@ -93,6 +94,12 @@ const LANG: Language = {
   string: {
     dollar: '\\u0024',
     literal: JSON.stringify,
+  },
+
+  value: {
+    nul: 'nil',
+    list: (items) => `[]any{${items.join(', ')}}`,
+    map: (pairs) => `map[string]any{${pairs.map(([k, v]) => `${JSON.stringify(k)}: ${v}`).join(', ')}}`,
   },
 
   reserved: RESERVED,
@@ -109,6 +116,8 @@ const LANG: Language = {
     factory: (Name) => `client.${Name}(nil)`,
     noArg: 'nil',
     args: (arg) => arg + ', nil',
+    // Go rejects an unused variable, so every result is printed.
+    bind: (call) => `${call.resultVar}, err := ${call.expr}\nif err != nil {\n    panic(err)\n}\nfmt.Println(${call.resultVar})`,
   },
 
   fence: 'go',

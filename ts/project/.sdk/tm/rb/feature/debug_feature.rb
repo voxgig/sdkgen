@@ -17,6 +17,7 @@ class ProjectNameDebugFeature < ProjectNameBaseFeature
     @client = nil
     @options = {}
     @entries = {}
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -154,15 +155,17 @@ class ProjectNameDebugFeature < ProjectNameBaseFeature
     # above never saw.
     entry = ctx.utility.clean.call(ctx, entry)
 
-    track = @client.instance_variable_get(:@_debug)
-    if track.nil?
-      track = { "entries" => [] }
-      @client.instance_variable_set(:@_debug, track)
-    end
-    buf = track["entries"]
-    buf << entry
     max = @options["max"].nil? ? 100 : @options["max"]
-    buf.shift while buf.length > max
+    @lock.synchronize do
+      track = @client.instance_variable_get(:@_debug)
+      if track.nil?
+        track = { "entries" => [] }
+        @client.instance_variable_set(:@_debug, track)
+      end
+      buf = track["entries"]
+      buf << entry
+      buf.shift while buf.length > max
+    end
 
     on_entry = @options["onEntry"]
     if on_entry.is_a?(Proc)

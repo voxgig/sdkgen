@@ -12,9 +12,9 @@ main: kit: feature: idempotency: {
   config: {
     options: {
       active: *false | boolean
-      header: 'Idempotency-Key'
-      methods: ['POST', 'PUT', 'PATCH', 'DELETE']
-      ops: ['create', 'update', 'remove']
+      header: *'Idempotency-Key' | string
+      methods: *['POST', 'PUT', 'PATCH', 'DELETE'] | [&: string]
+      ops: *['create', 'update', 'remove'] | [&: string]
     }
   }
 

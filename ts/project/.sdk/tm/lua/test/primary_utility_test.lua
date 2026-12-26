@@ -24,6 +24,7 @@
 
 local sdk = require("project-name-_sdk")
 local omni = require("test.omni")
+local ou = require("test.vendor.omni.util")
 local testrunner = require("test.runner")
 local Context = require("core.context")
 local Spec = require("core.spec")
@@ -32,6 +33,7 @@ local Response = require("core.response")
 local Operation = require("core.operation")
 local BaseFeature = require("feature.base_feature")
 local ProjectNameError = require("core.error")
+local ascii = require("utility.ascii")
 
 
 -- Resolved against test/omni.lua's own directory, so the suite works from
@@ -45,6 +47,66 @@ local run = runner("primary")
 local spec = run.spec
 local runset = run.runset
 local runsetflags = run.runsetflags
+
+
+-- omni's model and the runner's, which carries a null as the SDK does.
+local function runnerval(val)
+  if ou.NULL == val then return "__NULL__" end
+  if type(val) ~= "table" or not (ou.ismap(val) or ou.islist(val)) then return val end
+  local out = setmetatable({}, { __jsontype = ou.islist(val) and "array" or "object" })
+  for k, v in pairs(val) do out[k] = runnerval(v) end
+  return out
+end
+
+local function omnival(val)
+  if "__NULL__" == val then return ou.NULL end
+  if type(val) ~= "table" then return val end
+  local mt = getmetatable(val)
+  if mt ~= nil and mt.__jsontype == nil then return val end
+  local out = require("utility.struct.struct").islist(val) and ou.list({}) or ou.map({})
+  for k, v in pairs(val) do out[k] = omnival(v) end
+  return out
+end
+
+
+-- The options a case gives, by id or by a former path, where this SDK sets
+-- them, with what make_options returns; an error naming an option by a former
+-- name names it by today's.
+local function translated_corpus(corpus)
+  local function translated(opts) return omnival(testrunner.translated(runnerval(opts))) end
+  local function at(node, keys)
+    for _, k in ipairs(keys) do
+      if type(node) ~= "table" then return nil end
+      node = node[k]
+    end
+    return node
+  end
+  for name, section in pairs(corpus) do
+    local setup = at(section, { "DEF", "setup" })
+    if ou.ismap(setup) then
+      for key, opts in pairs(setup) do setup[key] = translated(opts) end
+    end
+    for _, group in pairs(ou.ismap(section) and section or {}) do
+      local set = type(group) == "table" and group.set or nil
+      for _, kase in ipairs(ou.islist(set) and set or {}) do
+        for _, keys in ipairs({ { "ctx" }, { "in" }, { "in", "config" } }) do
+          local holder = at(kase, keys)
+          if ou.ismap(holder) and ou.ismap(holder.options) then
+            holder.options = translated(holder.options)
+          end
+        end
+        if "makeOptions" == name and ou.ismap(at(kase, { "match", "out" })) then
+          kase.match.out = translated(kase.match.out)
+        end
+        if type(kase.err) == "string" then
+          kase.err = testrunner.renamed_text(kase.err)
+        end
+      end
+    end
+  end
+end
+
+translated_corpus(spec)
 
 -- Under the old inline runner the suite drove the SDK directly; under omni
 -- the runpack's client is the read-through provider wrapping it. This
@@ -184,7 +246,7 @@ local function make_ctx_from_map(ctxmap, ctxclient, ctxutility)
     ctx.utility = ctxutility
   end
   if ctx.options == nil and ctxclient ~= nil then
-    ctx.options = ctxclient:options_map()
+    ctx.options = ctxclient:options()
   end
 
   -- A context starts with no step output; a case may set some, such as the auth step's mark.
@@ -222,7 +284,7 @@ local function make_ctx_from_map(ctxmap, ctxclient, ctxutility)
     if type(respmap["headers"]) == "table" then
       local lower_headers = {}
       for k, v in pairs(respmap["headers"]) do
-        lower_headers[string.lower(k)] = v
+        lower_headers[ascii.lower(k)] = v
       end
       ctx.response.headers = lower_headers
     end
@@ -235,7 +297,7 @@ end
 -- Fix context options
 local function fixctx(ctx, ctxclient)
   if ctx ~= nil and ctx.client ~= nil and ctx.options == nil then
-    ctx.options = ctx.client:options_map()
+    ctx.options = ctx.client:options()
   end
 end
 
@@ -412,7 +474,9 @@ describe("PrimaryUtility", function()
     local init_client = sdk.test(nil, nil)
     local init_utility = init_client:get_utility()
     local ctx = make_test_ctx(init_client, init_utility, nil)
-    ctx.options["feature"]["initfeat"] = { active = true }
+    -- The context reads the options it holds, not its client's table.
+    ctx.optable = nil
+    ctx.options = { feature = { initfeat = { active = true } } }
 
     local init_called = false
     local feature = BaseFeature.new()
@@ -433,7 +497,9 @@ describe("PrimaryUtility", function()
     local init_client = sdk.test(nil, nil)
     local init_utility = init_client:get_utility()
     local ctx = make_test_ctx(init_client, init_utility, nil)
-    ctx.options["feature"]["nofeat"] = { active = false }
+    -- The context reads the options it holds, not its client's table.
+    ctx.optable = nil
+    ctx.options = { feature = { nofeat = { active = false } } }
 
     local init_called = false
     local feature = BaseFeature.new()
@@ -453,7 +519,7 @@ describe("PrimaryUtility", function()
   it("fetcher-live", function()
     local calls = {}
     local live_client = sdk.new(testrunner.at_path({
-      auth = false,
+      auth = { active = false },
       -- Concrete base: a live construction must satisfy any server variables
       -- a templated base URL declares; a literal base sidesteps the requirement.
       base = "http://localhost:8080",
@@ -481,7 +547,7 @@ describe("PrimaryUtility", function()
 
   it("fetcher-blocked-test-mode", function()
     local blocked_client = sdk.new(testrunner.at_path({
-      auth = false,
+      auth = { active = false },
       base = "http://localhost:8080",
       system = {
         fetch = function(url, fetchdef)
@@ -548,7 +614,7 @@ describe("PrimaryUtility", function()
     local child = assert(io.popen(string.format("%q %q", lua, script)))
     local base = "http://127.0.0.1:" .. assert(child:read("*l"))
 
-    local live_client = sdk.new(testrunner.at_path({ base = base, auth = false }))
+    local live_client = sdk.new(testrunner.at_path({ base = base, auth = { active = false } }))
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({
       opname = "load",
@@ -625,8 +691,8 @@ describe("PrimaryUtility", function()
     end
   ]]
 
-  -- The secret is registered as a caller's is: as the apikey. Answers the
-  -- response, the error and what arrived.
+  -- The secret is registered as a caller's is, as a value clean masks.
+  -- Answers the response, the error and what arrived.
   local function redirect_fetch(options, path, fetchdef)
     local first = 0
     while arg and arg[first - 1] ~= nil do first = first - 1 end
@@ -639,10 +705,14 @@ describe("PrimaryUtility", function()
     local port = assert(child:read("*l"))
     local base = "http://127.0.0.1:" .. port
 
-    local live_options = { base = base, apikey = REDIRECT_SECRET, auth = false }
+    local live_options = { base = base, auth = { active = false } }
     for k, v in pairs(options) do
       live_options[k] = v
     end
+    local clean = {}
+    for k, v in pairs(type(options.clean) == "table" and options.clean or {}) do clean[k] = v end
+    clean.values = { REDIRECT_SECRET }
+    live_options.clean = clean
     local live_client = sdk.new(testrunner.at_path(live_options))
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({ opname = "load" }, live_client:get_root_ctx())
@@ -711,7 +781,7 @@ describe("PrimaryUtility", function()
 
   -- A PUT follows nothing. A GET follows, and luasocket sends the body it is given.
   for _, method in ipairs({ "PUT", "GET" }) do
-    ;(has_socket and it or pending)("fetcher-redirect-body-" .. string.lower(method), function()
+    ;(has_socket and it or pending)("fetcher-redirect-body-" .. ascii.lower(method), function()
       local body = "BODY-" .. REDIRECT_SECRET
       local res, err, arrived = redirect_fetch({}, "/out307",
         { method = method, headers = redirect_headers(), body = body })
@@ -726,7 +796,7 @@ describe("PrimaryUtility", function()
   -- Nothing listens on port 9: a request the guard let through fails there.
   -- Lua cannot set its own environment, so the test answers for os.getenv.
   it("fetcher-getonly-guard", function()
-    local live_client = sdk.new(testrunner.at_path({ base = "http://127.0.0.1:9", auth = false }))
+    local live_client = sdk.new(testrunner.at_path({ base = "http://127.0.0.1:9", auth = { active = false } }))
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({
       opname = "create",
@@ -880,20 +950,14 @@ describe("PrimaryUtility", function()
       if type(vin) ~= "table" then
         vin = {}
       end
-      local config = vin["config"]
-      if type(config) == "table" and config["options"] ~= nil then
-        local placed = {}
-        for k, v in pairs(config) do placed[k] = v end
-        placed["options"] = testrunner.at_path(config["options"])
-        config = placed
-      end
-      local ctx = utility.make_context({
-        options = testrunner.at_path(vin["options"]),
-        config = config,
-      }, nil)
+      -- Test mode, so a case may leave out an option this SDK requires.
+      local options = {}
+      for k, v in pairs(vin["options"] or {}) do options[k] = v end
+      testrunner.place(options, testrunner.path_of("test.active"), true)
+      local ctx = utility.make_context({ options = options, config = vin["config"] }, nil)
       ctx.client = client
       ctx.utility = utility
-      return (testrunner.at_home(utility.make_options(ctx)))
+      return (utility.make_options(ctx))
     end)
   end)
 
@@ -904,7 +968,7 @@ describe("PrimaryUtility", function()
         cin = {}
       end
       local ctx = make_ctx_from_map(cin, client, utility)
-      ctx.options = client:options_map()
+      ctx.options = client:options()
 
       unwrap(utility.make_request(ctx))
 
@@ -1003,7 +1067,7 @@ describe("PrimaryUtility", function()
 
   it("makeSpec-basic", function()
     local setup_opts = omni.tostruct(get_spec(spec, "makeSpec", "DEF", "setup", "a"))
-    local spec_client = sdk.test(nil, testrunner.at_path(setup_opts))
+    local spec_client = sdk.test(nil, setup_opts)
     local spec_utility = spec_client:get_utility()
 
     runsection("makeSpec", function(cin)
@@ -1011,7 +1075,7 @@ describe("PrimaryUtility", function()
         cin = {}
       end
       local ctx = make_ctx_from_map(cin, spec_client, spec_utility)
-      ctx.options = spec_client:options_map()
+      ctx.options = spec_client:options()
 
       unwrap(utility.make_spec(ctx))
 
@@ -1040,7 +1104,6 @@ describe("PrimaryUtility", function()
         cin = {}
       end
       local ctx = make_ctx_from_map(cin, client, utility)
-      ctx.options = testrunner.at_path(ctx.options)
       -- The case names its entity by a table, which the context cannot resolve an op from.
       local entname = (type(cin.entity) == "table" and cin.entity.name) or ""
       local opname = cin.opname or ""
@@ -1144,12 +1207,14 @@ describe("PrimaryUtility", function()
       return
     end
 
-    local setup_opts = testrunner.keyed(omni.tostruct(get_spec(spec, "prepareAuth", "DEF", "setup", "a")))
+    -- The case sends its key as given: a scheme that encodes or signs it cannot.
+    local setup = omni.tostruct(get_spec(spec, "prepareAuth", "DEF", "setup", "a")) or {}
+    local setup_opts = testrunner.keyed(setup, testrunner.RAW)
     if nil == setup_opts then
-      pending(testrunner.UNKEYED)
+      pending(nil == testrunner.keyed(setup) and testrunner.UNKEYED or testrunner.UNRAW)
       return
     end
-    local auth_client = sdk.test(nil, testrunner.at_path(setup_opts))
+    local auth_client = sdk.test(nil, setup_opts)
     local auth_utility = auth_client:get_utility()
 
     -- The corpus writes the credential as `headers.authorization`: a
@@ -1173,7 +1238,10 @@ describe("PrimaryUtility", function()
         cin = {}
       end
       local ctx = make_ctx_from_map(cin, auth_client, auth_utility)
-      fixctx(ctx, auth_client)
+      -- The client's own option table, scheme and all.
+      if cin["options"] == nil then
+        ctx.options = nil
+      end
 
       unwrap(utility.prepare_auth(ctx))
 

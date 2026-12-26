@@ -57,10 +57,16 @@ let wait_of opts fetchdef (ms : float) =
        else sleep_of opts ms);
       signal_cancelled signal)
 
+(* Each feature changes its bucket holding a lock of its own, and holds none
+ * across a request. *)
 let track_bucket (client : sdk_client) (name : string) (mk : unit -> value) : value =
   match track_get client name with
   | Map _ as m -> m
-  | _ -> let m = mk () in track_set client name m; m
+  | _ ->
+    locked track_lock (fun () ->
+        match track_get client name with
+        | Map _ as m -> m
+        | _ -> let m = mk () in setp client.cl_track name m; m)
 
 let bump_num (m : value) (key : string) (by : float) =
   setp m key (Num ((match getp m key with Num n -> n | _ -> 0.) +. by))
@@ -109,8 +115,14 @@ let base_feature () : feature =
 let log_hooks = ["PostConstruct"; "PostConstructEntity"; "SetData"; "GetData"; "SetMatch";
                  "GetMatch"; "PrePoint"; "PreSpec"; "PreRequest"; "PreResponse"; "PreResult"]
 
+(* An unknown name is read as info. *)
+let log_level = function
+  | "trace" -> 10 | "debug" -> 20 | "warn" -> 40 | "error" -> 50
+  | "fatal" -> 60 | "silent" -> 70 | _ -> 30
+
 let log_feature () : feature =
   let options = ref (empty_map ()) in
+  let floor = ref 0 in
   let f = { f_name = "log"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   (* A log line leaves the pipeline, so it carries the cleaned record: the
@@ -127,8 +139,12 @@ let log_feature () : feature =
                           ^ jsonify ~flags:(jo [("indent", Num 0.)]) record) in
   f.f_init <- (fun _ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
+      (* The level is the built-in logger's: a supplied one takes every record. *)
+      floor := (match getp !options "logger" with
+          | Func _ -> 0 | _ -> log_level (vstr_of (getp !options "level")));
       f.f_active <- opt_active opts);
-  f.f_hook <- (fun name ctx -> if f.f_active && List.mem name log_hooks then loghook name ctx);
+  f.f_hook <- (fun name ctx ->
+      if f.f_active && !floor <= log_level "info" && List.mem name log_hooks then loghook name ctx);
   f
 
 (* ------------------------------------------------------------------ *)
@@ -182,6 +198,7 @@ let retry_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "retry"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let retry_after res_v =
     match res_v with
     | Map _ ->
@@ -214,7 +231,7 @@ let retry_feature () : feature =
   let track ctx =
     let cl = cc ctx in
     let bucket = track_bucket cl "retry" (fun () -> jo [("attempts", Num 0.); ("retries", empty_list ())]) in
-    bump_num bucket "attempts" 1. in
+    locked lock (fun () -> bump_num bucket "attempts" 1.) in
   (* A method whose request may be sent again with the same effect, or one
      the idempotency feature keyed. *)
   let idempotent ctx fetchdef =
@@ -222,7 +239,7 @@ let retry_feature () : feature =
     List.mem meth ["GET"; "HEAD"; "OPTIONS"; "PUT"; "DELETE"; "TRACE"]
     || (let name = String.lowercase_ascii
             (match Sdk_option.feature_option ctx "idempotency" "header" with
-             | Str s -> s
+             | Str s when s <> "" -> s
              | _ -> "idempotency-key") in
         List.exists (fun k -> String.lowercase_ascii k = name) (keysof (getp fetchdef "headers"))) in
   let spent res err raised =
@@ -293,10 +310,11 @@ let timeout_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "timeout"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let track ctx ms =
     let cl = cc ctx in
     let bucket = track_bucket cl "timeout" (fun () -> jo [("count", Num 0.); ("ms", Num ms)]) in
-    bump_num bucket "count" 1. in
+    locked lock (fun () -> bump_num bucket "count" 1.) in
   let with_timeout ctx url fetchdef inner =
     let ms = opt_num !options "ms" ~default:30000. in
     (* A file transfer is bounded by its connect and idle limits instead,
@@ -332,22 +350,25 @@ let ratelimit_feature () : feature =
   let tokens = ref 0. and last = ref 0. in
   let f = { f_name = "ratelimit"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let rate () = match getp !options "rate" with Num n when n <> 0. -> n | _ -> 5. in
   let burst () = match getp !options "burst" with Num n -> n | _ -> rate () in
   let track ctx wait_ms =
     let cl = cc ctx in
     let bucket = track_bucket cl "ratelimit" (fun () -> jo [("throttled", Num 0.); ("waitMs", Num 0.)]) in
-    bump_num bucket "throttled" 1.; bump_num bucket "waitMs" wait_ms in
+    locked lock (fun () -> bump_num bucket "throttled" 1.; bump_num bucket "waitMs" wait_ms) in
   let acquire ctx fetchdef =
     let r = rate () and b = burst () in
-    let now = now_of !options in
-    let elapsed = now -. !last in
     (* Refill, then reserve this call's token before any wait: a negative
        count is the calls already queued, so overlapping calls pace in turn. *)
-    last := now;
-    tokens := Float.min b (!tokens +. (elapsed /. 1000.) *. r) -. 1.;
-    if !tokens < 0. then begin
-      let wait_ms = Float.of_int (int_of_float (ceil ((-. !tokens /. r) *. 1000.))) in
+    let left = locked lock (fun () ->
+        let now = now_of !options in
+        let elapsed = now -. !last in
+        last := now;
+        tokens := Float.min b (!tokens +. (elapsed /. 1000.) *. r) -. 1.;
+        !tokens) in
+    if left < 0. then begin
+      let wait_ms = Float.of_int (int_of_float (ceil ((-. left /. r) *. 1000.))) in
       track ctx wait_ms;
       wait_of !options fetchdef wait_ms
     end else false in
@@ -458,10 +479,11 @@ let cache_feature () : feature =
   let secret = ref "" in
   let f = { f_name = "cache"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let track ctx kind =
     let cl = cc ctx in
     let bucket = track_bucket cl "cache" (fun () -> jo [("hit", Num 0.); ("miss", Num 0.); ("bypass", Num 0.)]) in
-    bump_num bucket kind 1. in
+    locked lock (fun () -> bump_num bucket kind 1.) in
   (* A body the transport could not read as JSON passes through, for the operation to report. *)
   let cacheable res = match res with
     | Map _ when getp res "unreadable" = Bool true -> false
@@ -488,13 +510,17 @@ let cache_feature () : feature =
         ("headers", (match clone (getp snap "headers") with Map _ as m -> m | _ -> empty_map ()))] in
   let evict () =
     let mx = opt_int !options "max" ~default:256 in
-    while List.length !store >= mx do (match !store with _ :: tl -> store := tl | [] -> ()) done in
+    let rec drop () = match !store with
+      | _ :: tl when List.length !store >= mx -> store := tl; drop ()
+      | _ -> () in
+    drop () in
   let invalidate url =
     let path = cache_scope url in
     let collection = cache_parent path in
-    store := List.filter (fun (_, e) ->
-        let scope = vstr_of (getp e "scope") in
-        not (cache_under scope path || scope = collection)) !store in
+    locked lock (fun () ->
+        store := List.filter (fun (_, e) ->
+            let scope = vstr_of (getp e "scope") in
+            not (cache_under scope path || scope = collection)) !store) in
   let through ctx url fetchdef inner =
     let meth = match getp fetchdef "method" with Str s -> string_upper s | _ -> "GET" in
     let methods = List.map string_upper (opt_str_list !options "methods" ~default:["GET"]) in
@@ -504,7 +530,7 @@ let cache_feature () : feature =
     end else begin
       let key = meth ^ " " ^ url ^ " " ^ cache_digest !secret (getp fetchdef "headers") in
       let now = now_of !options in
-      match List.assoc_opt key !store with
+      match locked lock (fun () -> List.assoc_opt key !store) with
       | Some hit when (match getp hit "expiry" with Num e -> e > now | _ -> false) ->
         track ctx "hit"; (replay (getp hit "snapshot"), None)
       | _ ->
@@ -516,10 +542,11 @@ let cache_feature () : feature =
           let ttl = cache_lifetime (getp snap "headers") (opt_num !options "ttl" ~default:5000.) in
           if ttl <= 0. then (track ctx "bypass"; (replay snap, None))
           else begin
-            store := List.remove_assoc key !store;
-            evict ();
-            store := !store @ [(key, jo [("expiry", Num (now +. ttl)); ("scope", Str (cache_scope url));
-                                         ("snapshot", snap)])];
+            let entry = jo [("expiry", Num (now +. ttl)); ("scope", Str (cache_scope url)); ("snapshot", snap)] in
+            locked lock (fun () ->
+                store := List.remove_assoc key !store;
+                evict ();
+                store := !store @ [(key, entry)]);
             track ctx "miss";
             (replay snap, None)
           end
@@ -545,6 +572,7 @@ let idempotency_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "idempotency"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let genkey () = match getp !options "keygen" with Func _ as fn -> vstr_of (call_vfn fn Noval) | _ -> random_id16 () in
   let mutating ctx =
     let methods = List.map string_upper (opt_str_list !options "methods" ~default:["POST"; "PUT"; "PATCH"; "DELETE"]) in
@@ -560,14 +588,17 @@ let idempotency_feature () : feature =
         | None -> ()
         | Some spec ->
           if mutating ctx then begin
-            let header = opt_str !options "header" ~default:"Idempotency-Key" in
+            let header = match opt_str !options "header" ~default:"" with
+              | "" -> "Idempotency-Key"
+              | named -> named in
             if is_noval (header_ci spec.sp_headers header) then begin
               let key = genkey () in
               setp spec.sp_headers header (Str key);
               let cl = cc ctx in
               let bucket = track_bucket cl "idempotency" (fun () -> jo [("issued", Num 0.); ("last", Noval)]) in
-              bump_num bucket "issued" 1.;
-              setp bucket "last" (Str key)
+              locked lock (fun () ->
+                  bump_num bucket "issued" 1.;
+                  setp bucket "last" (Str key))
             end
           end);
   f
@@ -581,13 +612,16 @@ let rbac_feature () : feature =
   let perms = ref [] in
   let f = { f_name = "rbac"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let track ctx required allowed =
     let cl = cc ctx in
     let bucket = track_bucket cl "rbac" (fun () -> jo [("allowed", Num 0.); ("denied", Num 0.); ("last", Noval)]) in
-    bump_num bucket (if allowed then "allowed" else "denied") 1.;
-    setp bucket "last" ((cu ctx).u_clean ctx
-                          (jo ([("required", Str required); ("allowed", Bool allowed);
-                                ("op", Str ctx.c_op.op_name)] @ action_fields ctx))) in
+    let last = (cu ctx).u_clean ctx
+        (jo ([("required", Str required); ("allowed", Bool allowed);
+              ("op", Str ctx.c_op.op_name)] @ action_fields ctx)) in
+    locked lock (fun () ->
+        bump_num bucket (if allowed then "allowed" else "denied") 1.;
+        setp bucket "last" last) in
   let required ctx =
     let rules = match getp !options "rules" with Map _ as m -> m | _ -> empty_map () in
     let rule_for k = match getp rules k with Noval | Null -> None | v -> Some (vstr_of v) in
@@ -843,6 +877,7 @@ let metrics_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "metrics"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let metrics ctx = track_bucket (cc ctx) "metrics"
       (fun () -> jo [("total", jo [("count", Num 0.); ("ok", Num 0.); ("err", Num 0.); ("totalMs", Num 0.); ("maxMs", Num 0.)]);
                      ("ops", empty_map ())]) in
@@ -866,22 +901,27 @@ let metrics_feature () : feature =
       let dur = Float.max 0. (now_of !options -. start) in
       let m = metrics ctx in
       let key = op_file_key ctx in
-      let ops = getp m "ops" in
-      let opb = match getp ops key with Map _ as b -> b
-        | _ -> let b = jo [("count", Num 0.); ("ok", Num 0.); ("err", Num 0.); ("totalMs", Num 0.); ("maxMs", Num 0.)] in setp ops key b; b in
-      bump (getp m "total") ok dur; bump opb ok dur;
-      (* Bytes a file transfer moved, beside the counts; never the bytes. *)
-      (match Sdk_binary.transfer_moved ctx with
-       | Some (_, way, Some n) ->
-         List.iter (fun b ->
-             let bytes = match getp b "bytes" with
-               | Map _ as x -> x
-               | _ -> let x = jo [("read", Num 0.); ("written", Num 0.)] in setp b "bytes" x; x in
-             bump_num bytes (if way = "read" then "read" else "written") (float_of_int n))
-           [getp m "total"; opb]
-       | Some (_, _, None) | None -> ());
-      (match getp !options "sink" with
-       | Func _ as fn -> (try ignore (call_vfn fn (counters ctx m)) with _ -> ())
+      let moved = Sdk_binary.transfer_moved ctx in
+      let sink = getp !options "sink" in
+      (* The sink is called without the lock, with the counters as they were. *)
+      let held = locked lock (fun () ->
+          let ops = getp m "ops" in
+          let opb = match getp ops key with Map _ as b -> b
+            | _ -> let b = jo [("count", Num 0.); ("ok", Num 0.); ("err", Num 0.); ("totalMs", Num 0.); ("maxMs", Num 0.)] in setp ops key b; b in
+          bump (getp m "total") ok dur; bump opb ok dur;
+          (* Bytes a file transfer moved, beside the counts; never the bytes. *)
+          (match moved with
+           | Some (_, way, Some n) ->
+             List.iter (fun b ->
+                 let bytes = match getp b "bytes" with
+                   | Map _ as x -> x
+                   | _ -> let x = jo [("read", Num 0.); ("written", Num 0.)] in setp b "bytes" x; x in
+                 bump_num bytes (if way = "read" then "read" else "written") (float_of_int n))
+               [getp m "total"; opb]
+           | Some (_, _, None) | None -> ());
+          match sink with Func _ -> clone m | _ -> Noval) in
+      (match sink with
+       | Func _ as fn -> (try ignore (call_vfn fn (counters ctx held)) with _ -> ())
        | _ -> ())
     | _ -> () in
   f.f_init <- (fun ctx opts ->
@@ -927,6 +967,7 @@ let telemetry_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "telemetry"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let telemetry ctx = track_bucket (cc ctx) "telemetry"
       (fun () -> jo [("spans", empty_list ()); ("active", Num 0.)]) in
   let gen_id kind =
@@ -943,8 +984,9 @@ let telemetry_feature () : feature =
       setp span "ok" (Bool ok);
       let out = (cu ctx).u_clean ctx span in
       let t = telemetry ctx in
-      bump_num t "active" (-1.);
-      (match getp t "spans" with List r -> r := !r @ [out] | _ -> ());
+      locked lock (fun () ->
+          bump_num t "active" (-1.);
+          match getp t "spans" with List r -> r := !r @ [out] | _ -> ());
       (match getp !options "exporter" with Func _ as fn -> (try ignore (call_vfn fn out) with _ -> ()) | _ -> ())
     | _ -> () in
   f.f_init <- (fun ctx opts ->
@@ -961,7 +1003,8 @@ let telemetry_feature () : feature =
                          ("name", Str (entity ^ "." ^ opname)); ("start", Num (now_of !options));
                          ("end", Noval); ("durationMs", Noval); ("ok", Noval)] in
           scratch_set ctx "telemetry_span" span;
-          bump_num (telemetry ctx) "active" 1.
+          let t = telemetry ctx in
+          locked lock (fun () -> bump_num t "active" 1.)
         | "PreRequest" ->
           (match scratch_get ctx "telemetry_span", ctx.c_spec with
            | Some (Map _ as span), Some spec ->
@@ -987,6 +1030,7 @@ let debug_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "debug"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let debug ctx = track_bucket (cc ctx) "debug" (fun () -> jo [("entries", empty_list ())]) in
   (* The core clean rules apply (clean.keys, every registered value); the
      feature's own `redact` list ADDS header names on top of them. *)
@@ -1035,9 +1079,13 @@ let debug_feature () : feature =
          never saw. *)
       let entry = (cu ctx).u_clean ctx entry in
       let buf = getp (debug ctx) "entries" in
-      (match buf with List r -> r := !r @ [entry] | _ -> ());
       let mx = opt_int !options "max" ~default:100 in
-      (match buf with List r -> while List.length !r > mx do (match !r with _ :: tl -> r := tl | [] -> ()) done | _ -> ());
+      locked lock (fun () ->
+          match buf with
+          | List r ->
+            r := !r @ [entry];
+            while List.length !r > mx do (match !r with _ :: tl -> r := tl | [] -> ()) done
+          | _ -> ());
       (match getp !options "onEntry" with Func _ as fn -> (try ignore (call_vfn fn entry) with _ -> ()) | _ -> ())
     | _ -> () in
   f.f_init <- (fun ctx opts ->
@@ -1114,18 +1162,18 @@ let audit_feature () : feature =
   let seq = ref 0 in
   let f = { f_name = "audit"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let audit ctx = track_bucket (cc ctx) "audit" (fun () -> jo [("records", empty_list ())]) in
   let emit ctx outcome =
     match scratch_get ctx "audit_seen" with
     | Some (Bool true) -> ()
     | _ ->
       scratch_set ctx "audit_seen" (Bool true);
-      incr seq;
       let actor = match ctx.c_ctrl.ctrl_actor with
         | Noval | Null -> (match getp !options "actor" with Noval | Null -> Str "anonymous" | a -> a)
         | a -> a in
-      let record = (cu ctx).u_clean ctx (jo ([
-        ("seq", vint_of !seq); ("ts", Num (now_of !options)); ("actor", actor);
+      let fields = [
+        ("ts", Num (now_of !options)); ("actor", actor);
         ("entity", Str (if ctx.c_op.op_entity <> "" then ctx.c_op.op_entity else "_"));
         ("op", Str (if ctx.c_op.op_name <> "" then ctx.c_op.op_name else "_"));
         ("outcome", Str outcome);
@@ -1134,11 +1182,20 @@ let audit_feature () : feature =
         @ (match Sdk_binary.transfer_moved ctx with
             | Some (slot, _, Some n) -> [("slot", Str slot); ("bytes", vint_of n)]
             | Some (slot, _, None) -> [("slot", Str slot); ("streamed", Bool true)]
-            | None -> []))) in
+            | None -> []) in
       let records = getp (audit ctx) "records" in
-      (match records with List r -> r := !r @ [record] | _ -> ());
       let mx = opt_int !options "max" ~default:1000 in
-      (match records with List r -> while List.length !r > mx do (match !r with _ :: tl -> r := tl | [] -> ()) done | _ -> ());
+      (* The sequence number is taken with the append, so the records keep
+         its order. *)
+      let record = locked lock (fun () ->
+          incr seq;
+          let record = (cu ctx).u_clean ctx (jo (("seq", vint_of !seq) :: fields)) in
+          (match records with
+           | List r ->
+             r := !r @ [record];
+             while List.length !r > mx do (match !r with _ :: tl -> r := tl | [] -> ()) done
+           | _ -> ());
+          record) in
       (match getp !options "sink" with Func _ as fn -> (try ignore (call_vfn fn record) with _ -> ()) | _ -> ()) in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
@@ -1173,6 +1230,8 @@ let cost_feature () : feature =
   let seq = ref 0 in
   let f = { f_name = "cost"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  (* The pending table and the record; a call's own pending entry is its alone. *)
+  let lock = Atomic.make false in
 
   let per_unit () = opt_num !options "perUnit" ~default:0. in
   let limit () = opt_num !options "budget" ~default:0. in
@@ -1193,9 +1252,10 @@ let cost_feature () : feature =
         ("estimated", Num 0.); ("source", Str "none"); ("piped", Bool false)] in
 
   let pending_for ctx =
-    match Hashtbl.find_opt pending ctx.c_id with
-    | Some p -> p
-    | None -> let p = new_pending () in Hashtbl.replace pending ctx.c_id p; p in
+    locked lock (fun () ->
+        match Hashtbl.find_opt pending ctx.c_id with
+        | Some p -> p
+        | None -> let p = new_pending () in Hashtbl.replace pending ctx.c_id p; p) in
 
   (* A header figure is server-stated, so it beats the table and the unit. *)
   let price_header res =
@@ -1274,31 +1334,34 @@ let cost_feature () : feature =
      | Some b -> amount := b; reported := b; estimated := 0.; source := "body"
      | None -> ());
 
-    spend rec_ !amount !reported !estimated;
-
     let actor = match ctx.c_ctrl.ctrl_actor with
       | Str a when a <> "" -> a
       | _ -> opt_str !options "actor" ~default:"anonymous" in
 
-    bump_num (getp rec_ "total") "calls" 1.;
-    bump (getp rec_ "ops") key !amount;
-    bump (getp rec_ "actors") actor !amount;
-
-    incr seq;
-    let last = (cu ctx).u_clean ctx
-        (jo ([("seq", Num (float_of_int !seq)); ("entity", Str entity); ("op", Str opname);
-              ("actor", Str actor); ("amount", Num !amount);
-              ("currency", getp rec_ "currency"); ("source", Str !source);
-              ("attempts", getp p "attempts")] @ action)) in
-    setp rec_ "last" last;
+    (* The spend, its sequence number and the last record change together. *)
+    let last = locked lock (fun () ->
+        spend rec_ !amount !reported !estimated;
+        bump_num (getp rec_ "total") "calls" 1.;
+        bump (getp rec_ "ops") key !amount;
+        bump (getp rec_ "actors") actor !amount;
+        incr seq;
+        let last = (cu ctx).u_clean ctx
+            (jo ([("seq", Num (float_of_int !seq)); ("entity", Str entity); ("op", Str opname);
+                  ("actor", Str actor); ("amount", Num !amount);
+                  ("currency", getp rec_ "currency"); ("source", Str !source);
+                  ("attempts", getp p "attempts")] @ action)) in
+        setp rec_ "last" last;
+        last) in
     (match getp !options "sink" with Func _ as fn -> (try ignore (call_vfn fn last) with _ -> ()) | _ -> ()) in
 
   let finish ctx done_ =
     if f.f_active then
-      match Hashtbl.find_opt pending ctx.c_id with
+      match locked lock (fun () ->
+          let p = Hashtbl.find_opt pending ctx.c_id in
+          Hashtbl.remove pending ctx.c_id;
+          p) with
       | None -> ()
       | Some p ->
-        Hashtbl.remove pending ctx.c_id;
         let attempts = match getp p "attempts" with Num n -> n | _ -> 0. in
         (* A FAILED operation that made no attempt never reached the network:
            the budget gate (or rbac, or an unresolvable endpoint) refused it.
@@ -1324,13 +1387,14 @@ let cost_feature () : feature =
     bump_num p "amount" amount;
     bump_num p (if source = "header" || source = "body" then "reported" else "estimated") amount;
     setp p "source" (Str source);
-    bump_num (getp (record ctx) "total") "attempts" 1.;
+    let rec_ = record ctx in
+    locked lock (fun () -> bump_num (getp rec_ "total") "attempts" 1.);
 
     (* direct() and graphql() dispatch no pipeline hooks at all - no PrePoint
        to gate on and no PreDone to commit - so their spend is committed here
        or never. `piped` is set by PrePoint, so its absence is the signal. *)
     if getp p "piped" <> Bool true then begin
-      Hashtbl.remove pending ctx.c_id;
+      locked lock (fun () -> Hashtbl.remove pending ctx.c_id);
       commit ctx p "_.direct" "_" "direct" []
     end;
     (res, err) in
@@ -1357,9 +1421,11 @@ let cost_feature () : feature =
           let lim = limit () in
           if lim > 0. then begin
             let rec_ = record ctx in
-            let spent = match getp (getp rec_ "total") "amount" with Num n -> n | _ -> 0. in
+            let spent = locked lock (fun () ->
+                let spent = match getp (getp rec_ "total") "amount" with Num n -> n | _ -> 0. in
+                if spent >= lim then setp (getp rec_ "budget") "exceeded" (Bool true);
+                spent) in
             if spent >= lim then begin
-              setp (getp rec_ "budget") "exceeded" (Bool true);
               if opt_str !options "onBudget" ~default:"warn" = "deny" then begin
                 let err = ctx_make_error ctx "cost_budget"
                     ("Cost budget of " ^ js_string (Num lim) ^ " " ^ vstr_of (getp rec_ "currency")
@@ -1386,6 +1452,7 @@ let clienttrack_feature () : feature =
   let session = ref "" and requests = ref 0 in
   let f = { f_name = "clienttrack"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let name () = (opt_str !options "clientName" ~default:"ProjectName-SDK") ^ "/" ^ (opt_str !options "clientVersion" ~default:"0.0.1") in
   let gen_id kind =
     match getp !options "idgen" with
@@ -1402,25 +1469,31 @@ let clienttrack_feature () : feature =
   f.f_hook <- (fun hname ctx ->
       if f.f_active then match hname with
         | "PostConstruct" ->
-          session := (match getp !options "sessionId" with Str s -> s | _ -> gen_id "session");
+          let sid = locked lock (fun () ->
+              session := (match getp !options "sessionId" with Str s -> s | _ -> gen_id "session");
+              !session) in
           let cl = cc ctx in
-          track_set cl "clienttrack" (jo [("session", Str !session); ("requests", Num 0.); ("clientName", Str (name ()))])
+          track_set cl "clienttrack" (jo [("session", Str sid); ("requests", Num 0.); ("clientName", Str (name ()))])
         | "PreRequest" ->
           (match ctx.c_spec with
            | None -> ()
            | Some spec ->
-             if !session = "" then session := (match getp !options "sessionId" with Str s -> s | _ -> gen_id "session");
+             let cl = cc ctx in
+             (* Requests at once share the session the first of them sets, and
+                the record names the request counted last. *)
+             let (sid, request_id) = locked lock (fun () ->
+                 if !session = "" then session := (match getp !options "sessionId" with Str s -> s | _ -> gen_id "session");
+                 incr requests;
+                 let request_id = gen_id "request" in
+                 let bucket = track_bucket cl "clienttrack" (fun () -> jo [("session", Str !session); ("requests", Num 0.); ("clientName", Str (name ()))]) in
+                 setp bucket "requests" (vint_of !requests);
+                 setp bucket "lastRequestId" (Str request_id);
+                 (!session, request_id)) in
              let hopt = match getp !options "headers" with Map _ as h -> h | _ -> empty_map () in
              let hget k d = match getp hopt k with Str s -> s | _ -> d in
-             incr requests;
-             let request_id = gen_id "request" in
              set_nc spec.sp_headers (hget "agent" "User-Agent") (name ());
-             set_nc spec.sp_headers (hget "client" "X-Client-Id") !session;
-             setp spec.sp_headers (hget "request" "X-Request-Id") (Str request_id);
-             let cl = cc ctx in
-             let bucket = track_bucket cl "clienttrack" (fun () -> jo [("session", Str !session); ("requests", Num 0.); ("clientName", Str (name ()))]) in
-             setp bucket "requests" (vint_of !requests);
-             setp bucket "lastRequestId" (Str request_id))
+             set_nc spec.sp_headers (hget "client" "X-Client-Id") sid;
+             setp spec.sp_headers (hget "request" "X-Request-Id") (Str request_id))
         | _ -> ());
   f
 
@@ -1491,25 +1564,7 @@ let paging_foreign (link : string) (base : string) : bool =
   origin <> "" && origin <> paging_origin_of base
 
 let paging_unescape (s : string) : string =
-  let n = String.length s in
-  let b = Buffer.create n in
-  let hex c = match c with
-    | '0'..'9' -> Some (Char.code c - 48)
-    | 'a'..'f' -> Some (Char.code c - 87)
-    | 'A'..'F' -> Some (Char.code c - 55)
-    | _ -> None in
-  let i = ref 0 in
-  while !i < n do
-    (match s.[!i] with
-     | '+' -> Buffer.add_char b ' '
-     | '%' when !i + 2 < n ->
-       (match hex s.[!i + 1], hex s.[!i + 2] with
-        | Some h, Some l -> Buffer.add_char b (Char.chr (h * 16 + l)); i := !i + 2
-        | _ -> Buffer.add_char b '%')
-     | c -> Buffer.add_char b c);
-    incr i
-  done;
-  Buffer.contents b
+  pct_decode (String.map (fun c -> if c = '+' then ' ' else c) s)
 
 let paging_has_scheme (s : string) : bool =
   let n = String.length s in
@@ -1594,6 +1649,7 @@ let paging_follow (spec : spec) (next : string) : unit =
   spec.sp_prefix <- "";
   spec.sp_path <- path;
   spec.sp_suffix <- "";
+  spec.sp_followed <- true;
   spec.sp_query <- query
 
 let paging_feature () : feature =
@@ -1781,6 +1837,7 @@ let streaming_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "streaming"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let streamable ctx = List.mem ctx.c_op.op_name (opt_str_list !options "ops" ~default:["list"]) in
   let iterate (result : result) : value list =
     let chunk_delay = opt_num !options "chunkDelay" ~default:0. in
@@ -1808,7 +1865,7 @@ let streaming_feature () : feature =
           result.rt_streaming <- true;
           result.rt_stream <- Some (fun () -> iterate result);
           let bucket = track_bucket (cc ctx) "streaming" (fun () -> jo [("opened", Num 0.)]) in
-          bump_num bucket "opened" 1.);
+          locked lock (fun () -> bump_num bucket "opened" 1.));
   f
 
 (* ------------------------------------------------------------------ *)
@@ -1829,23 +1886,13 @@ let url_userinfo (url : string) : string list =
       if String.contains ui '/' then []
       else List.filter (fun s -> s <> "") (String.split_on_char ':' ui)
 
-let pct_decode (s : string) : string =
-  let n = String.length s in
-  let b = Buffer.create n in
-  let i = ref 0 in
-  while !i < n do
-    (match s.[!i], (if !i + 2 < n then int_of_string_opt ("0x" ^ String.sub s (!i + 1) 2) else None) with
-     | '%', Some c -> Buffer.add_char b (Char.chr (c land 0xff)); i := !i + 3
-     | c, _ -> Buffer.add_char b c; incr i)
-  done;
-  Buffer.contents b
-
 let proxy_feature () : feature =
   let options = ref (empty_map ()) in
   let purl = ref Noval and noproxy = ref [] in
   let clean_url = ref Noval in
   let f = { f_name = "proxy"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let env k = match Sys.getenv_opt k with Some v when v <> "" -> Some v | _ -> None in
   let bypass url =
     if !noproxy = [] then false
@@ -1856,7 +1903,7 @@ let proxy_feature () : feature =
   let track ctx =
     let cl = cc ctx in
     let bucket = track_bucket cl "proxy" (fun () -> jo [("routed", Num 0.); ("url", !clean_url)]) in
-    bump_num bucket "routed" 1. in
+    locked lock (fun () -> bump_num bucket "routed" 1.) in
   let route ctx url fetchdef =
     if is_nullish !purl || bypass url then fetchdef
     else begin
@@ -1873,7 +1920,7 @@ let proxy_feature () : feature =
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts;
       if f.f_active then begin
-        purl := getp !options "url";
+        purl := (match getp !options "url" with Str "" -> Noval | v -> v);
         let np = getp !options "noProxy" in
         let np_list = ref (match np with
             | List r -> List.filter_map (function Str s -> Some s | _ -> None) !r
@@ -1912,9 +1959,11 @@ let netsim_feature () : feature =
   let faults = ref (fun _ res -> res) in
   let f = { f_name = "netsim"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  let lock = Atomic.make false in
   let rand () =
-    seed := (!seed * 1103515245 + 12345) land 0x7fffffff;
-    float_of_int !seed /. float_of_int 0x7fffffff in
+    locked lock (fun () ->
+        seed := (!seed * 1103515245 + 12345) land 0x7fffffff;
+        float_of_int !seed /. float_of_int 0x7fffffff) in
   let pick_latency () =
     match getp !options "latency" with
     | Noval | Null -> 0.
@@ -1928,9 +1977,16 @@ let netsim_feature () : feature =
   let track ctx applied =
     let cl = cc ctx in
     let bucket = track_bucket cl "netsim" (fun () -> jo [("calls", Num 0.); ("applied", empty_list ())]) in
-    bump_num bucket "calls" 1.;
-    (match getp bucket "applied" with List r -> r := !r @ [applied] | _ -> ());
-    (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "netsim" bucket | _ -> ()) in
+    (* A call's explain record gets the bucket as this call left it. An append
+       replaces the list, so the record can share it. *)
+    locked lock (fun () ->
+        bump_num bucket "calls" 1.;
+        let seen = match getp bucket "applied" with
+          | List r -> r := !r @ [applied]; List (ref !r)
+          | v -> v in
+        match ctx.c_ctrl.ctrl_explain with
+        | Map _ as ex -> setp ex "netsim" (jo [("calls", getp bucket "calls"); ("applied", seen)])
+        | _ -> ()) in
   let respond ctx status data extra =
     ignore ctx;
     let out = jo [("status", vint_of status); ("statusText", Str "OK"); ("json", json_thunk data); ("body", ja [Str "not-used"])] in
@@ -1942,7 +1998,7 @@ let netsim_feature () : feature =
     (out, None) in
   let simulate ctx url fetchdef inner =
     let opts = !options in
-    incr calls; let call = !calls in
+    let call = locked lock (fun () -> incr calls; !calls) in
     let applied = empty_map () in
     let aborted () = (Noval, Some (ctx_make_error ctx "request_aborted" "request aborted")) in
     if getp opts "offline" = Bool true then begin
@@ -2049,6 +2105,12 @@ let seed_bytes (v : value) : string =
   | List r -> String.concat "" (List.map (function
       | Num n -> String.make 1 (Char.chr (int_of_float n land 255)) | _ -> "") !r)
   | _ -> ""
+
+(* Raised by a mock answer that needs the request body it was not given. *)
+exception Body_needed
+
+let body_given (data : string option) : string =
+  match data with Some d -> d | None -> raise Body_needed
 
 (* The whole request body, as the server reads it: a string, or a reader
  * pulled to its end. *)
@@ -2227,6 +2289,9 @@ let test_seed_slots (client : sdk_client) (seeds : value) : unit =
 let test_feature () : feature =
   let f = { f_name = "test"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
+  (* Requests at once read and write the records, the slots and the call
+     count one at a time. *)
+  let lock = Atomic.make false in
   (* The key a list's response transform
      ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record
      under. *)
@@ -2336,15 +2401,19 @@ let test_feature () : feature =
         if is_id || is_reqd then begin
           let v = param_value ctx ctx.c_point key in
           let ka = (match op.op_alias with Map _ -> (match getp op.op_alias key with Str s -> Some s | _ -> None) | _ -> None) in
-          let qor = ref [jo [(key, v)]] in
-          (match ka with Some k -> qor := !qor @ [jo [(k, v)]] | None -> ());
-          (* An alternative, never a replacement: a seed keeping the parameter
-             flat is still found. *)
-          (match (match idfrom with Map _ -> getp idfrom key | _ -> Noval) with
-           | Str kf when kf <> key ->
-             qor := !qor @ [List.fold_right (fun seg acc -> jo [(seg, acc)]) (String.split_on_char '.' kf) v]
-           | _ -> ());
-          qand := !qand @ [jo [("`$OR`", ja !qor)]]
+          let kf = match idfrom with Map _ -> getp idfrom key | _ -> Noval in
+          (* A record's id is its map key, so a number is also tried as its text. *)
+          let forms = match v with Num _ -> [v; Str (vstring v)] | _ -> [v] in
+          let qor = List.concat_map (fun form ->
+              jo [(key, form)]
+              :: (match ka with Some k -> [jo [(k, form)]] | None -> [])
+              (* An alternative, never a replacement: a seed keeping the parameter
+                 flat is still found. *)
+              @ (match kf with
+                  | Str kf when kf <> key ->
+                    [List.fold_right (fun seg acc -> jo [(seg, acc)]) (String.split_on_char '.' kf) form]
+                  | _ -> [])) forms in
+          qand := !qand @ [jo [("`$OR`", ja qor)]]
         end) names;
     let q = jo [("`$AND`", ja !qand)] in
     (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "test" (jo [("query", q)]) | _ -> ());
@@ -2354,6 +2423,7 @@ let test_feature () : feature =
    * the entity's unnamed slot is seeded as `$body`. A seeded digest is
    * answered as given. *)
   let seed_slots seeds =
+    let seed_slot key st = locked lock (fun () -> Hashtbl.replace store key st) in
     List.iter (fun ename ->
         let ids = getp seeds ename in
         List.iter (fun id ->
@@ -2361,7 +2431,7 @@ let test_feature () : feature =
             List.iter (fun slot ->
                 let seed = getp slots slot in
                 let plain = match seed with Map _ -> true | _ -> false in
-                Hashtbl.replace store (ename, id, if slot = "$body" then "" else slot)
+                seed_slot (ename, id, if slot = "$body" then "" else slot)
                   { sd_data = seed_bytes (if plain then getp seed "data" else seed);
                     sd_type = (match getp seed "type" with Str t when plain -> t | _ -> "application/octet-stream");
                     sd_untyped = (match getp seed "type" with Str _ when plain -> false | _ -> true);
@@ -2370,12 +2440,13 @@ let test_feature () : feature =
               (keysof slots)) (keysof ids)) (keysof seeds) in
   let describe_store () =
     let out = empty_map () in
-    Hashtbl.iter (fun (e, id, slot) st ->
-        let em = match getp out e with Map _ as m -> m | _ -> let m = empty_map () in setp out e m; m in
-        let im = match getp em id with Map _ as m -> m | _ -> let m = empty_map () in setp em id m; m in
-        (* An empty key does not survive a value map: the unnamed slot is
-           described under `$body`, as it is seeded. *)
-        setp im (if slot = "" then "$body" else slot) (describe_slot (tagged st))) store;
+    locked lock (fun () ->
+        Hashtbl.iter (fun (e, id, slot) st ->
+            let em = match getp out e with Map _ as m -> m | _ -> let m = empty_map () in setp out e m; m in
+            let im = match getp em id with Map _ as m -> m | _ -> let m = empty_map () in setp em id m; m in
+            (* An empty key does not survive a value map: the unnamed slot is
+               described under `$body`, as it is seeded. *)
+            setp im (if slot = "" then "$body" else slot) (describe_slot (tagged st))) store);
     out in
   let explain_slot ctx st =
     match ctx.c_ctrl.ctrl_explain with
@@ -2393,7 +2464,7 @@ let test_feature () : feature =
       let ent = getelem (select entmap (build_args fctx op args)) (Num 0.0) in
       (match ent with Map _ -> ignore (delprop ent (Str "$KEY")) | _ -> ());
       ent in
-  let slot_answer fctx op entmap fetchdef way =
+  let slot_answer fctx op entmap fetchdef way data =
     let ent = slot_record fctx op entmap in
     if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
     else begin
@@ -2402,7 +2473,7 @@ let test_feature () : feature =
       let headers = getp fetchdef "headers" in
       let stored = Option.map tagged (Hashtbl.find_opt store key) in
       if way = "write" then begin
-        let data = body_bytes (getp fetchdef "body") in
+        let data = body_given data in
         if precondition stored headers false <> None then
           respond fctx 412 Noval (Some (jo [("statusText", Str "Precondition Failed")]))
         else if not (digest_holds (vstr_of (header_ci headers "repr-digest")) data) then
@@ -2450,11 +2521,12 @@ let test_feature () : feature =
                  (Some st.sd_data), None)
     end in
   (* A multipart write fills a slot per binary field, named for the field. *)
-  let parts_answer fctx entity id fetchdef answer =
+  let parts_answer fctx entity id fetchdef data answer =
+    let data = body_given data in
     let binary = match getp (getp fctx.c_point "body") "fields" with
       | List r -> List.filter_map (fun f -> if getp f "binary" = Bool true then Some (vstr_of (getp f "name")) else None) !r
       | _ -> [] in
-    match multipart_parts (body_bytes (getp fetchdef "body")) (vstr_of (header_ci (getp fetchdef "headers") "content-type")) with
+    match multipart_parts data (vstr_of (header_ci (getp fetchdef "headers") "content-type")) with
     | None -> (jo [("status", vint_of 400); ("statusText", Str "Bad Request"); ("json", json_thunk Noval);
                    ("headers", empty_map ())], None)
     | Some parts ->
@@ -2465,7 +2537,7 @@ let test_feature () : feature =
                         sd_etag = None; sd_digest = None })) parts;
       answer () in
   let make_mock entity =
-    fun fctx _url fetchdef ->
+    let answer fctx fetchdef data =
       let op = fctx.c_op in
       (* A record created for an entity nothing seeded is kept for the next call. *)
       let entmap = match getp entity op.op_entity with
@@ -2473,10 +2545,10 @@ let test_feature () : feature =
         | _ -> let m = empty_map () in setp entity op.op_entity m; m in
       let slotkind = slot_kind fctx.c_config op.op_entity fctx.c_point op.op_name in
       match slotkind with
-      | Some ("read" | "write" as way) -> slot_answer fctx op entmap fetchdef way
+      | Some ("read" | "write" as way) -> slot_answer fctx op entmap fetchdef way data
       | _ ->
       let parts out_ent answer = match slotkind with
-        | Some "parts" -> parts_answer fctx op.op_entity (getp out_ent "id") fetchdef answer
+        | Some "parts" -> parts_answer fctx op.op_entity (getp out_ent "id") fetchdef data answer
         | _ -> answer () in
       (match op.op_name with
        | "load" ->
@@ -2501,6 +2573,7 @@ let test_feature () : feature =
          (* update miss: 404, never another record *)
          if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else begin
+           if slotkind = Some "parts" then ignore (body_given data);
            (match ent, fctx.c_reqdata with
             | Map _, Map _ -> ignore (merge (ja [ent; rest]))
             | _ -> ());
@@ -2514,6 +2587,7 @@ let test_feature () : feature =
          respond fctx 200 Noval None
        | "create" ->
          ignore (build_args fctx op fctx.c_reqdata);
+         if slotkind = Some "parts" then ignore (body_given data);
          let eid = let v = param_value fctx fctx.c_point "id" in if is_nullish v then Str (random_id16 ()) else v in
          let ent = clone fctx.c_reqdata in
          (match ent with
@@ -2528,6 +2602,13 @@ let test_feature () : feature =
             parts ent (fun () -> respond fctx 200 (clone ent) None)
           | _ -> respond fctx 200 ent None)
        | _ -> respond fctx 404 Noval (Some (jo [("statusText", Str "Unknown operation")]))) in
+    (* A body is read only for a record that is there, and outside the lock,
+     * as a caller's reader can block; the answer then looks the record up again. *)
+    fun fctx _url fetchdef ->
+      try locked lock (fun () -> answer fctx fetchdef None)
+      with Body_needed ->
+        let data = body_bytes (getp fetchdef "body") in
+        locked lock (fun () -> answer fctx fetchdef (Some data)) in
   let make_netsim net inner =
     let netcalls = ref 0 in
     let pick_latency () =
@@ -2541,7 +2622,7 @@ let test_feature () : feature =
       | _ -> 0. in
     let faults = Sdk_binary.body_faults (getp net "body") (sleep_of net) in
     fun fctx url fetchdef ->
-      incr netcalls; let call = !netcalls in
+      let call = locked lock (fun () -> incr netcalls; !netcalls) in
       let aborted () = (Noval, Some (ctx_make_error fctx "request_aborted" "request aborted")) in
       let sleep ms = wait_of net fetchdef ms in
       if getp net "offline" = Bool true then
@@ -2588,20 +2669,21 @@ let test_feature () : feature =
 let make_client_base ~(config : value) ~(make_feature : string -> feature) (options : value) : sdk_client =
   let utility = new_utility () in
   register utility;
-  let client = { cl_mode = "live"; cl_features = []; cl_options = Noval; cl_held = Noval;
+  let client = { cl_mode = "live"; cl_features = []; cl_held = empty_map ();
                  cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None;
                  cl_signer = None } in
   let rootopts = if is_noval options then empty_map () else options in
-  let rootctx = utility.u_make_context
+  let given = utility.u_make_context
       { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility;
                                   cs_config = Some config; cs_options = Some rootopts;
                                   cs_shared = Some (empty_map ()) } None in
+  client.cl_rootctx <- Some given;
+  let opts = utility.u_make_options given in
+  (* Filled in place: the root context holds the client before its options are validated. *)
+  (match opts with Map o -> List.iter (fun (k, v) -> setp client.cl_held k v) o.entries | _ -> ());
+  (* A copy: the pipeline reads the table, so a write inside it changes no request. *)
+  let rootctx = { given with c_options = clone opts } in
   client.cl_rootctx <- Some rootctx;
-  let opts = utility.u_make_options rootctx in
-  client.cl_held <- opts;
-  (* Copies: the pipeline reads the table, so a write into either changes no request. *)
-  client.cl_options <- clone opts;
-  rootctx.c_options <- clone opts;
   if is_true (Sdk_option.feature_option rootctx "test" "active") then client.cl_mode <- "test";
   (* Add features in the resolved order (make_options records an explicit
      array order, else defaults to test-first). Ordering matters: the `test`
@@ -2632,8 +2714,9 @@ let make_client_base ~(config : value) ~(make_feature : string -> feature) (opti
 let prepare (client : sdk_client) (fetchargs : value) : value =
   let u = client.cl_utility in
   let fetchargs = if is_noval fetchargs then empty_map () else fetchargs in
-  let ctrl = match to_map (getp fetchargs "ctrl") with Map _ as m -> m | _ -> empty_map () in
+  let ctrl = direct_ctrl fetchargs in
   let ctx = u.u_make_context { (default_ctxspec ()) with cs_opname = Some "prepare"; cs_ctrl = Some ctrl } client.cl_rootctx in
+  scratch_set ctx "direct" fetchargs;
   let text id = match Sdk_option.option ctx (Sdk_option.entry id) with Str s -> s | _ -> "" in
   let path = match getp fetchargs "path" with Str s -> s | _ -> "" in
   let method_ = String.uppercase_ascii
@@ -2641,9 +2724,9 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
   if not (Sdk_option.allows (Sdk_option.option ctx Sdk_option.derived_allowmethod) method_) then
     raise (Sdk_error_exc (ctx_make_error ctx "spec_method_allow"
       ("Method \"" ^ method_ ^ "\" not allowed by SDK option " ^ Sdk_option.path "allow.method"
-       ^ " value: \"" ^ text "allow.method" ^ "\"")));
+       ^ " value: \"" ^ Sdk_option.listed (Sdk_option.option ctx (Sdk_option.entry "allow.method")) ^ "\"")));
   let params = direct_params ctx path (to_map (getp fetchargs "params")) in
-  let query = match to_map (getp fetchargs "query") with Map _ as m -> m | _ -> empty_map () in
+  let query = match clone (getp fetchargs "query") with Map _ as m -> m | _ -> empty_map () in
   let headers = u.u_prepare_headers ctx in
   let base = text "base" in
   let prefix = text "path.prefix" in
@@ -2653,7 +2736,6 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
                          ("query", query); ("headers", headers); ("body", getp fetchargs "body");
                          ("step", Str "start")]) in
   ctx.c_spec <- Some sp;
-  (match getp fetchargs "headers" with Map _ as uh -> List.iter (fun k -> setp sp.sp_headers k (getp uh k)) (keysof uh) | _ -> ());
   (* A raw request has no point to declare its response type, so it asks for
    * the JSON it reads: an API that negotiates on Accept otherwise answers in
    * its own default format. A caller's own accept wins. *)
@@ -2673,7 +2755,7 @@ let op_allowed (client : sdk_client) (op : string) : bool =
 
 let op_denied (client : sdk_client) (op : string) : value =
   let allow = match client.cl_rootctx with
-    | Some root -> (match Sdk_option.option root (Sdk_option.entry "allow.op") with Str s -> s | _ -> "")
+    | Some root -> Sdk_option.listed (Sdk_option.option root (Sdk_option.entry "allow.op"))
     | None -> "" in
   jo [("ok", Bool false);
       ("err", Str ("ProjectNameSDK: " ^ op ^ ": operation not allowed by" ^
@@ -2689,8 +2771,9 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
   match (try `Ok (prepare client fetchargs) with Sdk_error_exc e -> `Err e) with
   | `Err e -> jo [("ok", Bool false); ("err", err_to_value e)]
   | `Ok fetchdef ->
-    let ctrl = match to_map (getp fetchargs "ctrl") with Map _ as m -> m | _ -> empty_map () in
+    let ctrl = direct_ctrl fetchargs in
     let ctx = u.u_make_context { (default_ctxspec ()) with cs_opname = Some "direct"; cs_ctrl = Some ctrl } client.cl_rootctx in
+    scratch_set ctx "direct" fetchargs;
     let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
     let (fetched, fetch_err) = u.u_fetcher ctx url fetchdef in
     (match fetch_err with

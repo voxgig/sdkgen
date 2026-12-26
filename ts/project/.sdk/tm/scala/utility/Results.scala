@@ -31,8 +31,8 @@ object ResultBasic {
   }
 
   // A 401 or 403 to a request the auth step marked as sent without a
-  // credential names the options the scheme takes that the client has not set,
-  // or says auth is switched off. No mark, no hint.
+  // credential names the options the set takes that the client has not set,
+  // and the feature it lacked, or says auth is switched off. No mark, no hint.
   private def credentialHint(ctx: Context, status: Int): String = {
     val marked = if (ctx.out == null) null else ctx.out.get("credential")
     val mark = marked match { case m: JMap[?, ?] => m; case _ => new LinkedHashMap[String, Object]() }
@@ -44,8 +44,11 @@ object ResultBasic {
     if (java.lang.Boolean.TRUE == mark.get("off")) {
       return ": auth is switched off for this client"
     }
-    if (unset.isEmpty) "" else
-      ": the " + unset.mkString(" and ") + (if (1 < unset.size) " options are" else " option is") + " not set"
+    val named = if (2 < unset.size) unset.init.mkString(", ") + " and " + unset.last else unset.mkString(" and ")
+    val missing = (if (unset.isEmpty) Nil
+      else List("the " + named + (if (1 < unset.size) " options are" else " option is") + " not set")) ++
+      (mark.get("feature") match { case f: String => List("the " + f + " feature is not active"); case _ => Nil })
+    if (missing.isEmpty) "" else ": " + missing.mkString(if (1 < unset.size) ", and " else " and ")
   }
 }
 

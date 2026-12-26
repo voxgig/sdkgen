@@ -30,6 +30,8 @@ sub new {
     # The query parameters prepare_auth placed: the credential, which the
     # request sends and the entity's match leaves out.
     authquery => $g->('authquery', []),
+    # Whether the path is a followed link's, not the route's.
+    followed => $g->('followed', 0),
   }, $class;
 }
 

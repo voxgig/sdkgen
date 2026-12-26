@@ -31,8 +31,8 @@
 #include "feature_harness.h" /* test_sdk + Fetcher helpers + ctest.h */
 #include "omni_resolver.h"   /* vendored omni + the voxgig<->omni bridge */
 #include "voxgig_struct.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,7 +77,7 @@ static voxgig_value* mget(voxgig_value* m, const char* k) {
 
 static char* lower_dup(const char* s) {
   char* o = strdup(s ? s : "");
-  for (char* p = o; *p; p++) *p = (char)tolower((unsigned char)*p);
+  for (char* p = o; *p; p++) *p = (char)ascii_lower((unsigned char)*p);
   return o;
 }
 
@@ -158,7 +158,7 @@ static Context* corpus_ctx(ProjectNameSDK* cl, voxgig_value* ctxmap) {
   /* A case's own options are read as a context built by hand reads them. */
   voxgig_value* op = mget(ctxmap, "options");
   if (voxgig_is_map(op)) {
-    ctx->options = at_path(voxgig_clone(op));
+    ctx->options = voxgig_clone(op);
     ctx->optable = NULL;
   }
   voxgig_value* cf = mget(ctxmap, "config");
@@ -240,7 +240,7 @@ static ProjectNameSDK* SHARED = NULL;
 static ProjectNameSDK* client_for(omni_json* spec) {
   omni_json* setup = omni_map_get(omni_map_get(omni_map_get(spec, "DEF"), "setup"), "a");
   if (omni_ismap(setup)) {
-    return test_sdk(v_undef(), at_path(omnivx_tovx(setup)));
+    return test_sdk(v_undef(), omnivx_tovx(setup));
   }
   return SHARED;
 }
@@ -382,10 +382,9 @@ static voxgig_value* s_make_spec(Context* c, voxgig_value* a, char** e) {
   if (s) c->spec = s;
   return s ? spec_to_value(s) : v_undef();
 }
-/* Where this SDK's prepare_auth puts the credential, probed once over empty
- * headers and query. `pair` is the `<scheme>=` lead-in of a cookie
- * credential, which rides the header bag under "cookie". A `scheme` given is
- * the one the section's own client was pinned to. */
+/* Where a client's prepare_auth puts the credential, probed once over empty
+ * headers and query. `pair` is the `<name>=` lead-in of a cookie credential,
+ * which rides the header bag under "cookie". */
 typedef struct acred {
   int found;
   int query;
@@ -393,14 +392,10 @@ typedef struct acred {
   char pair[128];
 } acred;
 
-static acred auth_credential(const char* scheme) {
+static acred auth_credential(ProjectNameSDK* cl) {
   acred cred;
   int q;
   PNError* pe = NULL;
-  voxgig_value* auth = cmap(2, "prefix", v_str(""), "basic", v_bool(false));
-  ProjectNameSDK* cl;
-  if (NULL != scheme) setp(auth, "scheme", v_str(scheme));
-  cl = test_sdk(v_undef(), at_path(cmap(2, "apikey", v_str("PROBE"), "auth", auth)));
   Context* ctx = corpus_ctx(cl, cmap(1, "spec", cmap(1, "step", v_str("s"))));
 
   memset(&cred, 0, sizeof(cred));
@@ -414,12 +409,12 @@ static acred auth_credential(const char* scheme) {
     if (!voxgig_is_map(bag) || 0 == voxgig_as_map(bag)->len) continue;
     m = voxgig_as_map(bag);
     text = voxgig_is_string(m->entries[0].value) ? voxgig_as_string(m->entries[0].value) : "";
-    n = strlen(text);
     cred.found = 1;
     cred.query = q;
     snprintf(cred.name, sizeof(cred.name), "%s", m->entries[0].key);
-    if (!q && 0 == strcmp(cred.name, "cookie") && 6 <= n && 0 == strcmp(text + n - 6, "=PROBE")) {
-      snprintf(cred.pair, sizeof(cred.pair), "%.*s", (int)(n - 5), text);
+    if (!q && 0 == strcmp(cred.name, "cookie") && NULL != strchr(text, '=')) {
+      n = (size_t)(strchr(text, '=') - text) + 1;
+      snprintf(cred.pair, sizeof(cred.pair), "%.*s", (int)n, text);
     }
     return cred;
   }
@@ -477,19 +472,21 @@ static void auth_retarget(omni_json* node, const acred* cred) {
  * pair: every other header and query parameter stays where it was. */
 static int auth_prep(omni_json* spec, omni_json* basic, ProjectNameSDK** cl, const char** why) {
   omni_json* setup = omni_map_get(omni_map_get(omni_map_get(spec, "DEF"), "setup"), "a");
-  voxgig_value* opts = fh_keyed(omni_ismap(setup) ? omnivx_tovx(setup) : v_map());
+  voxgig_value* given = omni_ismap(setup) ? omnivx_tovx(setup) : v_map();
+  /* The case sends its key as given: a scheme that encodes or signs it cannot. */
+  voxgig_value* opts = keyed(given, RAW);
   acred cred;
   if (NULL == opts) {
-    *why = FH_UNKEYED;
+    *why = NULL == keyed(given, PLACING) ? UNKEYED : UNRAW;
     return -1;
   }
-  cred = auth_credential(get_str(getp(opts, "auth"), "scheme"));
+  *cl = test_sdk(v_undef(), opts);
+  cred = auth_credential(*cl);
   if (!cred.found) {
     *why = "prepare_auth placed no credential in headers or query";
     return 0;
   }
   auth_retarget(basic, &cred);
-  *cl = test_sdk(v_undef(), at_path(opts));
   return 1;
 }
 
@@ -601,17 +598,19 @@ static voxgig_value* s_make_options(voxgig_value* a, char** e) {
   voxgig_value* in = arg_at(a, 0);
   Context* c = corpus_ctx(SHARED, v_map());
   voxgig_value* cf = mget(in, "config");
-  if (cf) {
-    c->config = voxgig_clone(cf);
-    voxgig_value* cfo = mget(cf, "options");
-    if (voxgig_is_map(cfo)) setp(c->config, "options", at_path(cfo));
-  }
+  if (cf) c->config = voxgig_clone(cf);
   voxgig_value* op = mget(in, "options");
-  if (op) c->options = at_path(op);
+  if (op) {
+    /* Test mode, so a case may leave out an option this SDK requires. */
+    c->options = voxgig_clone(op);
+    char* mode = path_of("test.active");
+    place(c->options, mode, v_bool(true), false);
+    free(mode);
+  }
   PNError* pe = NULL;
   voxgig_value* r = make_options_util(c, &pe);
   ERRSET(e, pe);
-  return NULL == r ? r : at_home(r);
+  return r;
 }
 static voxgig_value* s_operator(voxgig_value* a, char** e) {
   (void)e;
@@ -626,6 +625,45 @@ static voxgig_value* s_operator(voxgig_value* a, char** e) {
               "name", nm ? voxgig_retain(nm) : v_str("_"),
               "points", voxgig_is_list(pts) ? voxgig_retain(pts) : v_list());
 }
+/* The options a case gives, by id or by a former path, where this SDK sets
+ * them, with what make_options returns; an error naming an option by a former
+ * name names it by today's. */
+static void translated_corpus(voxgig_value* spec) {
+  voxgig_map* sm = voxgig_is_map(spec) ? voxgig_as_map(spec) : NULL;
+  for (size_t s = 0; NULL != sm && s < sm->len; s++) {
+    const char* name = sm->entries[s].key;
+    voxgig_value* section = sm->entries[s].value;
+    voxgig_value* setup = getpath2(section, "DEF", "setup");
+    voxgig_map* um = voxgig_is_map(setup) ? voxgig_as_map(setup) : NULL;
+    for (size_t k = 0; NULL != um && k < um->len; k++) {
+      setp(setup, um->entries[k].key, translated(um->entries[k].value));
+    }
+    voxgig_map* gm = voxgig_is_map(section) ? voxgig_as_map(section) : NULL;
+    for (size_t g = 0; NULL != gm && g < gm->len; g++) {
+      voxgig_value* set = getp(gm->entries[g].value, "set");
+      voxgig_list* cl = v_is_list(set) ? voxgig_as_list(set) : NULL;
+      for (size_t c = 0; NULL != cl && c < cl->len; c++) {
+        voxgig_value* kase = cl->items[c];
+        voxgig_value* holders[3] = { getp(kase, "ctx"), getp(kase, "in"), getpath2(kase, "in", "config") };
+        for (int h = 0; h < 3; h++) {
+          voxgig_value* opts = getp(holders[h], "options");
+          if (voxgig_is_map(opts)) setp(holders[h], "options", translated(opts));
+        }
+        voxgig_value* out = getpath2(kase, "match", "out");
+        if (0 == strcmp("makeOptions", name) && voxgig_is_map(out)) {
+          setp(getp(kase, "match"), "out", translated(out));
+        }
+        voxgig_value* err = getp(kase, "err");
+        if (voxgig_is_string(err)) {
+          char* renamed = renamed_text(voxgig_as_string(err));
+          setp(kase, "err", v_str(renamed));
+          free(renamed);
+        }
+      }
+    }
+  }
+}
+
 /* ---- main --------------------------------------------------------------- */
 
 int main(int argc, char** argv) {
@@ -638,7 +676,13 @@ int main(int argc, char** argv) {
   NONLY = argc - 1;
   POOL = omni_pool_new();
 
-  RUNNER = omni_make_runner(POOL, TEST_JSON_FILE, NULL, NULL, &err);
+  omni_json* all = omni_loadspec(POOL, TEST_JSON_FILE, &err);
+  if (NULL != all) {
+    voxgig_value* vx = omnivx_tovx(all);
+    translated_corpus(getp(vx, "primary"));
+    all = omnivx_tomni(POOL, vx);
+  }
+  RUNNER = NULL == all ? NULL : omni_make_runner(POOL, TEST_JSON_FILE, all, NULL, &err);
   if (NULL == RUNNER) {
     fprintf(stderr, "primary corpus: %s\n", NULL == err ? "cannot make runner" : err);
     return 1;

@@ -1,5 +1,5 @@
 
-import { cmp, Content, packageName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, packageName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, fact, entityListVar, entityItemsPhrase, hasParamAncestors, entityPrimaryOp, entityOpPhrase, primaryOpCall } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -14,13 +14,15 @@ import { LANG, jsKey } from './Language_js'
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const { target, ctx$: { model } } = props
-  const showKey = fact(model.main[KIT], 'quick').top.key
-  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const ctor = quickClient(model, showKey, showSecret)
+  const showKey = quick.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`\`\`\`js
 const { ${model.const.Name}SDK } = require('${packageName(model, target.name)}')
@@ -33,8 +35,7 @@ const client = ${ctor}
     const eName = nom(exampleEntity, 'Name')
     const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
-
-    let hasCall = false
+    const primary = entityPrimaryOp(exampleEntity)
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (an array of entities, one per record)
@@ -43,7 +44,6 @@ for (const ${eVar} of ${entityListVar(eVar, LANG)}) {
   console.log(${eVar}.data())
 }
 `)
-      hasCall = true
     }
 
     // Find a nested entity for a more interesting example: one with a parent
@@ -57,6 +57,22 @@ for (const ${eVar} of ${entityListVar(eVar, LANG)}) {
       opRequestShape(e, 'load').items.some((it: any) =>
         !it.optional && it.name !== entityIdField(e))
     ) as any
+
+    if ('load' === primary && nestedEntity !== exampleEntity) {
+      // The id and every required parameter: a load without them has no route.
+      const idF = entityIdField(exampleEntity)
+      const loadItems = matchExampleItems(exampleEntity, 'load', idF)
+        .sort((a: any, b: any) =>
+          (a.name === idF ? 1 : 0) - (b.name === idF ? 1 : 0))
+        .map((it: any) =>
+          `  ${jsKey(it.name)}: ${exampleValue(exampleEntity, exampleEntity.op && exampleEntity.op.load, it.name,
+            it.name === idF ? 'example_id' : 'example_' + it.name)},`)
+      const loadArg = 0 < loadItems.length ? `{\n${loadItems.join('\n')}\n}` : ''
+      Content(`// Load a specific ${eName.toLowerCase()} (returns the entity)
+const ${eVar} = await client.${eName}().load(${loadArg})
+console.log(${eVar}.data())
+`)
+    }
 
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
@@ -81,22 +97,13 @@ ${neMatchLines.join('\n')}
 })
 console.log(${neVar}.data())
 `)
-      hasCall = true
     }
 
-    if (!hasCall && opnames.includes('load')) {
-      // The id and every required parameter: a load without them has no route.
-      const idF = entityIdField(exampleEntity)
-      const loadItems = matchExampleItems(exampleEntity, 'load', idF)
-        .sort((a: any, b: any) =>
-          (a.name === idF ? 1 : 0) - (b.name === idF ? 1 : 0))
-        .map((it: any) =>
-          `  ${jsKey(it.name)}: ${exampleValue(exampleEntity, exampleEntity.op && exampleEntity.op.load, it.name,
-            it.name === idF ? 'example_id' : 'example_' + it.name)},`)
-      const loadArg = 0 < loadItems.length ? `{\n${loadItems.join('\n')}\n}` : ''
-      Content(`// Load a specific ${eName.toLowerCase()} (returns the entity)
-const ${eVar} = await client.${eName}().load(${loadArg})
-console.log(${eVar}.data())
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const call = primaryOpCall(LANG, eName, eVar, primary, entityIdField(exampleEntity), exampleEntity)
+      Content(`// ${entityOpPhrase(primary, eName.toLowerCase())} (returns the entity)
+const ${call.resultVar} = await ${call.expr}
+console.log(${call.resultVar}.data())
 `)
     }
   }

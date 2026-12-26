@@ -3,8 +3,12 @@
 package testsupport
 
 import (
+	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 
 	sdk "GOMODULE"
 	"GOMODULE/core"
@@ -38,8 +42,14 @@ func deepest(moves [][2]string) [][2]string {
 }
 
 // AtPath moves options a test writes at the generator's paths to this SDK's
-// model paths.
+// model paths, with each one this SDK requires that the test leaves out.
 func AtPath(opts map[string]any) map[string]any {
+	return Filled(AsGiven(opts))
+}
+
+// AsGiven is AtPath with nothing added: for a test whose subject is an option
+// left out.
+func AsGiven(opts map[string]any) map[string]any {
 	return moved(opts, toPath)
 }
 
@@ -48,9 +58,120 @@ func AtHome(opts map[string]any) map[string]any {
 	return moved(opts, toHome)
 }
 
-// PathOf gives where this SDK's model sets what the generator sets at a path.
-func PathOf(home string) string {
-	return renamed(home, toPath)
+// The option ids the first set binds, a key or user slot before a secret.
+var slots = []string{"key", "token", "user", "id", "pass", "secret"}
+
+var bound = firstBound()
+
+func firstBound() []string {
+	if sets := Sets(); 0 < len(sets) {
+		return SetIds(sets[0])
+	}
+	return SlotIds(schemeAt(0))
+}
+
+// One option of the table, by its id.
+type option struct {
+	id    string
+	entry *core.OptionEntry
+}
+
+// Each option in slot order.
+var entries = optionEntries()
+
+// Each option by its id, and each active one by each path it was set at. A
+// former path several options list names the one the first scheme binds, else
+// the first.
+var byName = optionNames()
+
+var names = sortedKeys(byName)
+
+// The earlier names a message can quote: camel-cased or dotted, never a word.
+var quoted = quotedNames()
+
+// A feature's option by the key its source reads, where no id or former path names it.
+var byKey = featureKeys()
+
+func optionEntries() []option {
+	out := []option{}
+	for id, entry := range core.OPTION {
+		out = append(out, option{id, entry})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].entry.Slot < out[j].entry.Slot })
+	return out
+}
+
+func optionNames() map[string]option {
+	out := map[string]option{}
+	for _, opt := range entries {
+		out[opt.id] = opt
+	}
+	claims := func(opt option) int {
+		for _, id := range bound {
+			if id == opt.id {
+				return 0
+			}
+		}
+		return 1
+	}
+	claimed := append([]option{}, entries...)
+	sort.SliceStable(claimed, func(i, j int) bool { return claims(claimed[i]) < claims(claimed[j]) })
+	for _, opt := range claimed {
+		for _, was := range opt.entry.Was {
+			if have, has := out[was]; opt.entry.Active && (!has || !have.entry.Active) {
+				out[was] = opt
+			}
+		}
+	}
+	return out
+}
+
+func quotedNames() []string {
+	out := []string{}
+	for _, name := range names {
+		if name != byName[name].id && strings.ContainsAny(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ.") {
+			out = append(out, name)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+func featureKeys() map[string]string {
+	out := map[string]string{}
+	for _, opt := range entries {
+		if opt.entry.Active && "" != opt.entry.Feature {
+			key := "feature." + opt.entry.Feature + "." + opt.entry.Key
+			if _, has := byName[key]; !has {
+				out[key] = opt.id
+			}
+		}
+	}
+	return out
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// PathOf gives where this SDK sets an option a test names by its id or by a
+// path it was set at. A name no option has, beneath one that has, follows it.
+func PathOf(name string) string {
+	head := ""
+	for _, n := range names {
+		if (name == n || strings.HasPrefix(name, n+".")) && len(n) > len(head) {
+			head = n
+		}
+	}
+	if "" == head {
+		return renamed(name, toPath)
+	}
+	return byName[head].entry.Path + name[len(head):]
 }
 
 // HomeOf gives where the generator sets what this SDK's model sets at a path.
@@ -73,11 +194,79 @@ func renamed(path string, moves [][2]string) string {
 }
 
 // Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
+// already at its new path.
 func moved(opts map[string]any, moves [][2]string) map[string]any {
 	if 0 == len(moves) || nil == opts {
 		return opts
 	}
+	return changed(opts, func(out map[string]any) {
+		for _, move := range moves {
+			if val, ok := take(out, strings.Split(move[0], ".")); ok {
+				put(out, strings.Split(move[1], "."), val)
+			}
+		}
+	})
+}
+
+// The options the model requires, each with the value a test that leaves it out gives.
+var asked = slices.DeleteFunc(slices.Clone(entries), func(opt option) bool { return nil == opt.entry.Example })
+
+// Filled gives options at their paths the example of each required one a live
+// client lacks but those at `left`: a feature's only where they, or the model,
+// turn the feature on, and for the scheme the set their own credential chooses.
+func Filled(opts map[string]any, left ...string) map[string]any {
+	if 0 == len(asked) {
+		return opts
+	}
+	return changed(opts, func(out map[string]any) {
+		if true == Walk(out, PathOf("test.active")) || true == Walk(out, PathOf("feature.test.active")) {
+			return
+		}
+		for _, opt := range asked {
+			entry := opt.entry
+			if slices.Contains(left, entry.Path) || !vacant(out, entry.Path) ||
+				("" != entry.Feature && !turnedOn(out, entry.Feature)) {
+				continue
+			}
+			example := entry.Example
+			if "auth.scheme" == opt.id {
+				if name, _ := SetOf(out)["name"].(string); "" != name {
+					example = name
+				}
+			}
+			put(out, strings.Split(entry.Path, "."), copied(example))
+		}
+	})
+}
+
+// Whether a value put at a path would replace none.
+func vacant(node any, path string) bool {
+	for _, key := range strings.Split(path, ".") {
+		held, ok := node.(map[string]any)
+		if !ok {
+			return false
+		}
+		if node, ok = held[key]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// The options of a client that sets none, read once.
+var started = sync.OnceValue(func() map[string]any { return sdk.TestSDK(nil, nil).Options() })
+
+func turnedOn(opts map[string]any, name string) bool {
+	path := PathOf("feature." + name + ".active")
+	given := Walk(opts, path)
+	if nil == given {
+		given = Walk(started(), path)
+	}
+	return true == given
+}
+
+// A copy of options, changed while a feature list is the map it names.
+func changed(opts map[string]any, change func(out map[string]any)) map[string]any {
 	out := copyMap(opts)
 	list, listed := out["feature"].([]any)
 	if listed {
@@ -91,11 +280,7 @@ func moved(opts map[string]any, moves [][2]string) map[string]any {
 		}
 		out["feature"] = fmap
 	}
-	for _, move := range moves {
-		if val, ok := take(out, strings.Split(move[0], ".")); ok {
-			put(out, strings.Split(move[1], "."), val)
-		}
-	}
+	change(out)
 	if listed {
 		fmap, _ := out["feature"].(map[string]any)
 		entry := func(name string) map[string]any {
@@ -139,13 +324,16 @@ func named(item any) (map[string]any, string) {
 func copyMap(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		if vm, ok := v.(map[string]any); ok {
-			out[k] = copyMap(vm)
-		} else {
-			out[k] = v
-		}
+		out[k] = copied(v)
 	}
 	return out
+}
+
+func copied(val any) any {
+	if vm, ok := val.(map[string]any); ok {
+		return copyMap(vm)
+	}
+	return val
 }
 
 func take(node map[string]any, keys []string) (any, bool) {
@@ -196,6 +384,209 @@ func put(node map[string]any, keys []string, val any) {
 	node[last] = merged
 }
 
+// Credential gives the options setting the first scheme's slots, by its
+// options in slot order: the credential first. A nil value sets nothing.
+func Credential(values ...any) map[string]any {
+	return credentialAt(bound, values)
+}
+
+// SchemeCredential gives the options setting a scheme's slots, as Credential.
+func SchemeCredential(scheme map[string]any, values ...any) map[string]any {
+	return credentialAt(SlotIds(scheme), values)
+}
+
+func credentialAt(ids []string, values []any) map[string]any {
+	opts := map[string]any{}
+	for i, id := range ids {
+		if i < len(values) && nil != values[i] {
+			Place(opts, SettingPath(id), values[i])
+		}
+	}
+	return opts
+}
+
+// Where a test sets an option by its id: the generator's path, which AtPath
+// moves to this SDK's, else the option's own path.
+func SettingPath(id string) string {
+	entry := core.OPTION[id]
+	if nil == entry {
+		return id
+	}
+	if "" != entry.Home {
+		return entry.Home
+	}
+	return entry.Path
+}
+
+// Place sets a value at a dotted path, merged with a map already there unless
+// it replaces it.
+func Place(node map[string]any, path string, value any, replace ...bool) {
+	place(node, path, value, 0 < len(replace) && replace[0])
+}
+
+func place(node map[string]any, path string, value any, replace bool) {
+	keys := strings.Split(path, ".")
+	for _, key := range keys[:len(keys)-1] {
+		next, ok := node[key].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			node[key] = next
+		}
+		node = next
+	}
+	last := keys[len(keys)-1]
+	here, isMap := node[last].(map[string]any)
+	given, givenMap := value.(map[string]any)
+	if replace || !isMap || !givenMap {
+		node[last] = value
+		return
+	}
+	merged := map[string]any{}
+	for k, v := range here {
+		merged[k] = v
+	}
+	for k, v := range given {
+		merged[k] = v
+	}
+	node[last] = merged
+}
+
+func beneath(name string) bool {
+	for _, n := range names {
+		if strings.HasPrefix(n, name+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// A corpus value in a former form, given to `into` in today's; true where it was one.
+// A map holding keys no option has replaced a scalar: a number sets each leaf; a string
+// sets a list of its comma-separated parts, or a number; null switches it off.
+func former(name string, value any, into func(name string, value any)) bool {
+	kind := core.KindOf(value)
+	replaced := "map" != kind
+	if vm, ok := value.(map[string]any); ok {
+		for key := range vm {
+			if _, has := byName[name+"."+key]; !has && !beneath(name+"."+key) {
+				replaced = true
+			}
+		}
+	}
+	var found *option
+	for i, opt := range entries {
+		earlier := opt.entry.Earlier
+		if nil != earlier && (name == earlier.At || PathOf(name) == earlier.At) &&
+			kind == earlier.From && replaced {
+			found = &entries[i]
+			break
+		}
+	}
+	if nil == found {
+		return false
+	}
+	switch {
+	case "option_moved" == found.entry.Earlier.Code:
+		into(found.id, value)
+	case "null" == kind:
+		into(name+".active", false)
+	case found.id != name:
+		for _, opt := range entries {
+			if opt.entry.Active && strings.HasPrefix(opt.id, name+".") {
+				into(opt.id, value)
+			}
+		}
+	default:
+		text := fmt.Sprint(value)
+		if _, list := found.entry.Default.([]any); list {
+			parts := []any{}
+			for _, part := range strings.Split(text, ",") {
+				if part = strings.TrimSpace(part); "" != part {
+					parts = append(parts, part)
+				}
+			}
+			into(found.id, parts)
+		} else if num, err := strconv.ParseFloat(strings.TrimSpace(text), 64); nil == err {
+			if num == float64(int64(num)) {
+				into(found.id, int64(num))
+			} else {
+				into(found.id, num)
+			}
+		} else {
+			into(found.id, value)
+		}
+	}
+	return true
+}
+
+// Translated gives the options a corpus case writes where this SDK sets them: by
+// id or former path, in today's form, less any it does not take, a retired one
+// among them. A feature's options in the list form of `feature` stay in its entry.
+func Translated(opts map[string]any) map[string]any {
+	out := map[string]any{}
+	var visit func(node map[string]any, prefix string, into func(string, any))
+	visit = func(node map[string]any, prefix string, into func(string, any)) {
+		for _, key := range sortedKeys(node) {
+			name := key
+			if "" != prefix {
+				name = prefix + "." + key
+			}
+			value := node[key]
+			if former(name, value, into) {
+				continue
+			}
+			if vm, ok := value.(map[string]any); ok && 0 < len(vm) && beneath(name) {
+				visit(vm, name, into)
+			} else if opt, has := byName[name]; !has || opt.entry.Active {
+				into(name, value)
+			}
+		}
+	}
+	at := func(name string) string {
+		if id, has := byKey[name]; has {
+			return PathOf(id)
+		}
+		return PathOf(name)
+	}
+	feature, listed := opts["feature"].([]any)
+	rest := map[string]any{}
+	for k, v := range opts {
+		if !listed || "feature" != k {
+			rest[k] = v
+		}
+	}
+	visit(rest, "", func(name string, value any) { Place(out, at(name), value) })
+	if listed {
+		block := PathOf("feature") + "."
+		entries := make([]any, len(feature))
+		for i, item := range feature {
+			m, name := named(item)
+			if "" == name {
+				entries[i] = item
+				continue
+			}
+			entry := map[string]any{"name": name}
+			own := block + name + "."
+			fopts := map[string]any{}
+			for k, v := range m {
+				if "name" != k {
+					fopts[k] = v
+				}
+			}
+			visit(fopts, "feature."+name, func(key string, value any) {
+				if path := at(key); strings.HasPrefix(path, own) {
+					Place(entry, path[len(own):], value)
+				} else {
+					Place(out, path, value)
+				}
+			})
+			entries[i] = entry
+		}
+		place(out, PathOf("feature"), entries, true)
+	}
+	return out
+}
+
 // ExtendedClient builds a client with features of a test's own, given as
 // `extend`. Where this SDK retires that option, each active one joins the
 // client after construction, at the end of its features, as the constructor
@@ -224,66 +615,266 @@ func ExtendedClient(opts map[string]any) (*sdk.ProjectNameSDK, error) {
 	return client, nil
 }
 
-// Signs tells whether a client of these options would sign: its scheme is
-// one the hmac feature signs with.
-func Signs(opts map[string]any) bool {
-	scope := map[string]any{}
-	for _, key := range []string{"auth", "server", "base"} {
-		if v, has := opts[key]; has {
-			scope[key] = v
+// RenamedText gives a message naming an option by a former name as naming it
+// as this SDK sets it.
+func RenamedText(text string) string {
+	for _, name := range quoted {
+		var out strings.Builder
+		rest := text
+		for {
+			at := strings.Index(rest, name)
+			if at < 0 {
+				out.WriteString(rest)
+				break
+			}
+			end := at + len(name)
+			if (0 < at && wordByte(rest[at-1], true)) || (end < len(rest) && wordByte(rest[end], false)) {
+				out.WriteString(rest[:end])
+			} else {
+				out.WriteString(rest[:at] + byName[name].entry.Path)
+			}
+			rest = rest[end:]
 		}
+		text = out.String()
 	}
-	auth, _ := AtHome(sdk.TestSDK(nil, AtPath(scope)).OptionsMap())["auth"].(map[string]any)
-	name, _ := auth["scheme"].(string)
-	schemes, _ := sdk.MakeConfig()["schemes"].([]any)
-	for _, s := range schemes {
-		if scheme, _ := s.(map[string]any); "" != name && name == scheme["name"] {
-			return "hmac" == scheme["kind"]
-		}
-	}
-	return false
+	return text
 }
 
-// Keyed pins options whose client would sign to the first declared scheme
-// placing a key where the primary does: a test of where the credential goes
-// needs one. Nil where the API declares none.
-func Keyed(opts map[string]any) map[string]any {
-	if nil == opts {
-		opts = map[string]any{}
-	}
-	if !Signs(opts) {
-		return opts
-	}
-	config := sdk.MakeConfig()
-	where := func(auth any) any {
-		if in, _ := core.ToMapAny(auth)["in"].(string); "" != in {
-			return in
+// A byte that continues a name: a word byte or `$`, and before it a `.` too.
+func wordByte(b byte, before bool) bool {
+	return '_' == b || '$' == b || (before && '.' == b) ||
+		('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z') || ('0' <= b && b <= '9')
+}
+
+// Walk reads the value at a dotted path.
+func Walk(node any, path string) any {
+	return core.OptionWalk(node, path)
+}
+
+func schemes() []map[string]any {
+	return configList("schemes")
+}
+
+// Sets gives the sets of schemes this SDK's config declares.
+func Sets() []map[string]any {
+	return configList("sets")
+}
+
+func configList(key string) []map[string]any {
+	list, _ := sdk.MakeConfig()[key].([]any)
+	out := make([]map[string]any, 0, len(list))
+	for _, s := range list {
+		if item, ok := s.(map[string]any); ok {
+			out = append(out, item)
 		}
-		return "header"
 	}
-	primary := AtHome(core.ToMapAny(config["options"]))["auth"]
-	schemes, _ := config["schemes"].([]any)
-	for _, s := range schemes {
-		scheme, _ := s.(map[string]any)
-		if "hmac" != scheme["kind"] && where(primary) == where(scheme["auth"]) {
-			auth := map[string]any{}
-			for k, v := range core.ToMapAny(opts["auth"]) {
-				auth[k] = v
+	return out
+}
+
+func schemeAt(i int) map[string]any {
+	if all := schemes(); i < len(all) {
+		return all[i]
+	}
+	return nil
+}
+
+// SetOf gives the set a client of these options (at their paths) uses. A set
+// is chosen by the values its schemes' slots hold too.
+func SetOf(opts map[string]any) map[string]any {
+	ids := []string{"auth.active", "auth.scheme", "server.name", "base"}
+	for _, set := range Sets() {
+		for _, scheme := range core.SetSchemes(set) {
+			for _, id := range core.ToMapAny(scheme["slot"]) {
+				if text, ok := id.(string); ok && !slices.Contains(ids, text) {
+					ids = append(ids, text)
+				}
 			}
-			auth["scheme"] = scheme["name"]
-			out := map[string]any{}
-			for k, v := range opts {
-				out[k] = v
-			}
-			out["auth"] = auth
-			return out
+		}
+	}
+	scope := map[string]any{}
+	for _, id := range ids {
+		if val, has := core.OptionLookup(opts, PathOf(id)); has {
+			Place(scope, PathOf(id), val)
+		}
+	}
+	name, named := Walk(sdk.TestSDK(nil, scope).Options(), PathOf("auth.scheme")).(string)
+	for _, set := range Sets() {
+		if named && name == set["name"] {
+			return set
 		}
 	}
 	return nil
 }
 
-const Unkeyed = "a client of these options signs, and this SDK declares no scheme " +
-	"placing a credential where its primary does"
+// SchemeOf gives the scheme a client of these options uses, where its set
+// holds one.
+func SchemeOf(opts map[string]any) map[string]any {
+	if inset := core.SetSchemes(SetOf(opts)); 1 == len(inset) {
+		for _, scheme := range schemes() {
+			if inset[0]["name"] == scheme["name"] {
+				return scheme
+			}
+		}
+	}
+	return nil
+}
+
+// Signs tells whether a client of these options would sign.
+func Signs(opts map[string]any) bool {
+	for _, scheme := range core.SetSchemes(SetOf(opts)) {
+		if "hmac" == scheme["kind"] {
+			return true
+		}
+	}
+	return false
+}
+
+// The kinds of scheme that place a credential, and those that send it as given.
+var (
+	Placing = []string{"apikey", "bearer", "basic"}
+	Raw     = []string{"apikey", "bearer"}
+)
+
+// SlotIds gives a scheme's options by slot, the credential's slot first.
+func SlotIds(scheme map[string]any) []string {
+	slot := core.ToMapAny(scheme["slot"])
+	order := func(name string) int {
+		for i, s := range slots {
+			if s == name {
+				return i
+			}
+		}
+		return len(slots)
+	}
+	names := sortedKeys(slot)
+	sort.SliceStable(names, func(i, j int) bool { return order(names[i]) < order(names[j]) })
+	ids := []string{}
+	for _, name := range names {
+		if id, ok := slot[name].(string); ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// SetIds gives a set's options, scheme by scheme; of a scheme that buys its
+// token, the token.
+func SetIds(set map[string]any) []string {
+	ids := []string{}
+	for _, scheme := range core.SetSchemes(set) {
+		each := SlotIds(scheme)
+		if "client" == scheme["kind"] || "refresh" == scheme["kind"] {
+			each = []string{core.SlotId(scheme, "token")}
+		}
+		for _, id := range each {
+			if "" != id && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+// Keyed pins options to the first lone scheme of one of `kinds` (by default,
+// one that places a credential) placing it where the primary does, moving each
+// value slot by slot, unless their client already uses such a scheme and
+// holds its values there. Nil where the API declares none.
+func Keyed(opts map[string]any, kinds ...string) map[string]any {
+	if nil == opts {
+		opts = map[string]any{}
+	}
+	if 0 == len(kinds) {
+		kinds = Placing
+	}
+	set := SetOf(opts)
+	if nil == set {
+		return opts
+	}
+	chosen := SchemeOf(opts)
+	own := SetIds(set)
+	if nil != chosen {
+		own = SlotIds(chosen)
+	}
+	holds := func(ids []string) bool {
+		for _, id := range ids {
+			if entry := core.OPTION[id]; nil != entry && nil != Walk(opts, entry.Path) {
+				return true
+			}
+		}
+		return false
+	}
+	// Where the client's own scheme holds no value, the values are those of
+	// the first scheme of such a kind that holds one.
+	var given map[string]any
+	if !holds(own) {
+		for _, each := range Sets() {
+			for _, scheme := range core.SetSchemes(each) {
+				if nil == given && kindIn(scheme, kinds) && holds(SlotIds(scheme)) {
+					given = scheme
+				}
+			}
+		}
+	}
+	if nil != chosen && kindIn(chosen, kinds) && nil == given {
+		return opts
+	}
+	alone := []any{}
+	for _, each := range Sets() {
+		if inset := core.SetSchemes(each); 1 == len(inset) {
+			alone = append(alone, inset[0]["name"])
+		}
+	}
+	where := func(scheme map[string]any) any {
+		if in, _ := core.ToMapAny(scheme["auth"])["in"].(string); "" != in {
+			return in
+		}
+		return "header"
+	}
+	primary := schemeAt(0)
+	for _, scheme := range schemes() {
+		if !slices.Contains(alone, scheme["name"]) || !kindIn(scheme, kinds) ||
+			where(scheme) != where(primary) {
+			continue
+		}
+		out := copyMap(opts)
+		to := SlotIds(scheme)
+		from := own
+		if nil != given {
+			from = SlotIds(given)
+		}
+		values := []any{}
+		for _, id := range from {
+			val, _ := take(out, strings.Split(core.OPTION[id].Path, "."))
+			values = append(values, val)
+		}
+		Place(out, PathOf("auth.scheme"), scheme["name"])
+		for i, val := range values {
+			if nil != val && i < len(to) {
+				Place(out, core.OPTION[to[i]].Path, val)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func kindIn(scheme map[string]any, kinds []string) bool {
+	for _, kind := range kinds {
+		if kind == scheme["kind"] {
+			return true
+		}
+	}
+	return false
+}
+
+// Why a test of where the credential goes skips: no scheme places one where
+// the client signs, or each that does encodes the key a raw case sends as given.
+const (
+	Unkeyed = "a client of these options signs, and this SDK declares no scheme " +
+		"placing a credential where its primary does"
+	Unraw = "this SDK declares no scheme sending a key as given where its primary " +
+		"places one"
+)
 
 // Signed switches the signer on in options whose client would sign, where
 // this SDK carries it, as a caller would: such a client is refused while the
@@ -293,20 +884,7 @@ func Signed(opts map[string]any) map[string]any {
 	if _, has := carried["hmac"]; !has || !Signs(opts) {
 		return opts
 	}
-	feature := map[string]any{}
-	for k, v := range core.ToMapAny(opts["feature"]) {
-		feature[k] = v
-	}
-	hmac := map[string]any{}
-	for k, v := range core.ToMapAny(feature["hmac"]) {
-		hmac[k] = v
-	}
-	hmac["active"] = true
-	feature["hmac"] = hmac
-	out := map[string]any{}
-	for k, v := range opts {
-		out[k] = v
-	}
-	out["feature"] = feature
+	out := copyMap(opts)
+	Place(out, "feature.hmac.active", true)
 	return out
 }

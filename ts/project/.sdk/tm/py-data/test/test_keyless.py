@@ -14,8 +14,10 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from projectname_data import auth, data
-from projectname_data.options import OPTION, feature_path, option_at, with_option
+from projectname_data.options import OPTION, feature_path, option_at, with_default, with_option
+from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
 # A base of its own, so the client takes the first scheme, not a server's.
@@ -30,12 +32,30 @@ def configured(options, id):
     return option_at(options, OPTION[id]["path"])
 
 
-# Keyword arguments for data(), each value at the path the SDK reads it from.
+# Keyword arguments for data(), each value at the path the SDK reads it from,
+# with the options the project requires that a live client leaves out.
 def placed(*pairs):
     out = {}
     for path, value in pairs:
         out = with_option(out, path, value)
+    if option_at(out, feature_path("test", "active")) is True:
+        return out
+    for entry in OPTION.values():
+        if entry.get("example") is not None and turned_on(out, entry.get("feature")):
+            out = with_default(out, entry["path"], entry["example"])
     return out
+
+
+# Whether a client has the feature an option is of, where it is of one: the
+# caller, the model or, for paging, data() itself turns it on.
+def turned_on(options, name):
+    if name is None:
+        return True
+    path = feature_path(name, "active")
+    given = option_at(options, path)
+    if given is None:
+        given = "paging" == name or option_at(ProjectNameSDK.test().options, path)
+    return given is True
 
 
 # The SDK's config as its keyless test reads it, or a skip where that test
@@ -50,13 +70,19 @@ def keyless_config():
         credential = config.get("credential") or []
     sdkauth = scheme.get("auth")
     if not isinstance(sdkauth, dict):
-        sdkauth = {key: configured(options, "auth." + key) for key in ("name", "in")}
+        sdkauth = configured(options, "auth") or {}
     if "hmac" == scheme.get("kind"):
         pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
     if any(isinstance(configured(options, id), str) and "" != configured(options, id)
-           for id in ("apikey", "password")):
+           for id in bound(scheme)):
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
     return config, credential, sdkauth
+
+
+# The options a scheme reads its credential from, by their ids.
+def bound(scheme):
+    slots = scheme.get("slot") if isinstance(scheme, dict) else None
+    return [id for id in (slots or {}).values() if isinstance(id, str)]
 
 
 def has_feature(config, name):
@@ -117,6 +143,10 @@ def carries(request, key):
 def test_data_keyless(monkeypatch):
     _config, credential, sdkauth = keyless_config()
     find_nothing(monkeypatch)
+    off = data(base_url=KEYLESS_BASE, **placed((OPTION["auth.active"]["path"], False)))
+    for name in ["secrets", "station"]:
+        if option_at(off.sdk.options, feature_path(name, "active")) is True:
+            pytest.skip("keyless: skipped, the " + name + " feature resolves the credential")
     fetcher, sent = stub()
 
     if credential:
@@ -136,14 +166,14 @@ def test_data_keyless(monkeypatch):
 
 # The SDK's exemptions from its refusal, which data() follows.
 
-def test_data_keyless_auth_none(monkeypatch):
+def test_data_keyless_auth_off(monkeypatch):
     _config, _credential, sdkauth = keyless_config()
     find_nothing(monkeypatch)
     fetcher, sent = stub()
-    ad = data(base_url=KEYLESS_BASE, **placed((OPTION["auth"]["path"], None),
+    ad = data(base_url=KEYLESS_BASE, **placed((OPTION["auth.active"]["path"], False),
                                               (OPTION["utility"]["path"], {"fetcher": fetcher})))
     assert_no_credential(send_one(ad, sent), sdkauth)
-    print("keyless: auth=None, sent 1 request, no credential")
+    print("keyless: auth off, sent 1 request, no credential")
 
 
 def test_data_keyless_test_mode(monkeypatch):
@@ -160,10 +190,14 @@ def test_data_keyless_secrets(monkeypatch):
     config, _credential, _sdkauth = keyless_config()
     if not has_feature(config, "secrets"):
         pytest.skip("keyless: skipped secrets, this SDK has no secrets feature")
+    # The feature asks for each credential by the id of the option it fills.
+    ids = bound(((config.get("schemes") or [None])[0]))
+    if not ids:
+        pytest.skip("keyless: skipped secrets, no scheme of this SDK reads a credential option")
     find_nothing(monkeypatch)
     fetcher, sent = stub()
     held = [{
-        "lookup": lambda name: HELD if "apikey" == name else None,
+        "lookup": lambda name: HELD if name in ids else None,
         "describe": lambda: "keyless:held",
     }]
     ad = data(base_url=KEYLESS_BASE, **placed((feature_path("secrets", "active"), True),
@@ -172,3 +206,28 @@ def test_data_keyless_secrets(monkeypatch):
     request = send_one(ad, sent)
     assert carries(request, HELD), "the held credential was not sent: " + repr(request)
     print("keyless: secrets, sent 1 request with the credential it held")
+
+
+class _Station(ProjectNameBaseFeature):
+    def __init__(self):
+        super().__init__()
+        self.name = "station"
+
+
+# Station places the credential at the transport, as secrets does. An extend
+# instance carries it, as station's adopt() does; this one places nothing, and
+# secrets is off, where a config that starts it would place one.
+def test_data_keyless_station(monkeypatch):
+    config, _credential, sdkauth = keyless_config()
+    if has_feature(config, "station"):
+        pytest.skip("keyless: skipped station, this SDK generates the feature")
+    if OPTION["extend"].get("retired") is not None:
+        pytest.skip("keyless: skipped station, this SDK takes no extend instance")
+    find_nothing(monkeypatch)
+    fetcher, sent = stub()
+    quiet = [(feature_path("secrets", "active"), False)] if has_feature(config, "secrets") else []
+    ad = data(base_url=KEYLESS_BASE, **placed((feature_path("station", "active"), True),
+                                              (OPTION["extend"]["path"], [_Station()]),
+                                              (OPTION["utility"]["path"], {"fetcher": fetcher}), *quiet))
+    assert_no_credential(send_one(ad, sent), sdkauth)
+    print("keyless: station, sent 1 request, no credential")

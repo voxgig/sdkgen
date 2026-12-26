@@ -472,6 +472,30 @@ fn feature_retry_retries_transport_error_then_returns_it() {
 }
 
 #[test]
+fn feature_retry_record_masks_a_secret_its_error_quotes() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let server: RUSTCRATE::FetcherFn = Rc::new(|ctx: &Rc<Context>, url: &str, _f: &Value| {
+        Err(ctx.make_error("boom", &format!("no answer from {}?key={}", url, AK_SECRET)))
+    });
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(
+        Some(server),
+        vec![(
+            fr(&rf),
+            jo(vec![("retries", Value::Num(1.0)), ("minDelay", Value::Num(0.0))]),
+        )],
+    );
+    h.utility.clean_add(&h.rootctx, AK_SECRET);
+    h.op(opspec("load"));
+    let feature = rf.borrow();
+    let track = feature.track.borrow();
+    let text = vs::stringify(&getp(&track.retries[0], "error"), None, false);
+    assert!(text.ends_with("?key=[redacted]"), "{}", text);
+}
+
+#[test]
 fn feature_retry_retries_nil_transport_result() {
     if !fh_present(&["retry"]) {
         return;
@@ -2773,31 +2797,65 @@ fn feature_proxy_bypasses_noproxy_hosts() {
     );
 }
 
+// The tests of this binary share one environment, so a single test sets it.
 #[test]
-fn feature_proxy_fromenv_reads_https_proxy() {
+fn feature_proxy_fromenv_reads_the_environment() {
     if !fh_present(&["proxy"]) {
         return;
     }
-    let prev = std::env::var("HTTPS_PROXY").ok();
-    std::env::set_var("HTTPS_PROXY", "http://env-proxy:8080");
+    let vars = [
+        ("HTTPS_PROXY", "http://env-proxy:8080"),
+        ("NO_PROXY", "api.test"),
+    ];
+    let prev = vars.map(|(key, _)| (key, std::env::var(key).ok()));
+    for (key, value) in vars {
+        std::env::set_var(key, value);
+    }
 
+    let route = |mut options: Vec<(&str, Value)>| {
+        options.push(("fromEnv", Value::Bool(true)));
+        let (server, calls) = fh_recorder(None);
+        let f = Rc::new(RefCell::new(ProxyFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), jo(options))]);
+        h.op(opspec("load"));
+        getp(&rec_fetchdef(&calls, 0), "proxy")
+    };
+    let other = || ja(vec![Value::str("other.test")]);
+    let absent = route(vec![("noProxy", other())]);
+    let empty = route(vec![("url", Value::str("")), ("noProxy", ja(vec![]))]);
+    let listed = route(vec![("url", Value::str("")), ("noProxy", other())]);
+
+    for (key, value) in prev {
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+    }
+
+    let proxy = Value::str("http://env-proxy:8080");
+    assert_eq!(absent, proxy, "an absent url reads HTTPS_PROXY");
+    assert!(empty.is_noval(), "an empty noProxy reads NO_PROXY");
+    assert_eq!(listed, proxy, "an empty url reads HTTPS_PROXY");
+}
+
+#[test]
+fn feature_proxy_an_empty_url_is_no_url() {
+    if !fh_present(&["proxy"]) {
+        return;
+    }
     let (server, calls) = fh_recorder(None);
     let f = Rc::new(RefCell::new(ProxyFeature::new()));
     let h = fh_make(
         Some(server),
-        vec![(fr(&f), jo(vec![("fromEnv", Value::Bool(true))]))],
+        vec![(
+            fr(&f),
+            jo(vec![("url", Value::str("")), ("noProxy", ja(vec![]))]),
+        )],
     );
     h.op(opspec("load"));
-
-    match prev {
-        Some(v) => std::env::set_var("HTTPS_PROXY", v),
-        None => std::env::remove_var("HTTPS_PROXY"),
-    }
-
-    assert_eq!(
-        getp(&rec_fetchdef(&calls, 0), "proxy"),
-        Value::str("http://env-proxy:8080"),
-        "expected env proxy"
+    assert!(
+        getp(&rec_fetchdef(&calls, 0), "proxy").is_noval(),
+        "an empty url must not route"
     );
 }
 
@@ -3283,6 +3341,27 @@ fn feature_retry_sends_a_stream_again_only_from_a_fresh_open() {
     assert_eq!(bodies.borrow().len(), 3);
 }
 
+// An empty header option names the default header, as the idempotency
+// feature reads it.
+#[test]
+fn feature_retry_reads_an_empty_idempotency_header_as_the_default() {
+    let client = RUSTCRATE::test_sdk(Value::Noval, at_path(&jo(vec![(
+        "feature",
+        jo(vec![("idempotency", jo(vec![("header", Value::str(""))]))]),
+    )])));
+    let ctx = client.get_root_ctx();
+    let write = |headers: Value| jo(vec![("method", Value::str("POST")), ("headers", headers)]);
+    assert!(
+        RUSTCRATE::utility::transfer::idempotent(
+            &ctx, &write(jo(vec![("Idempotency-Key", Value::str("k1"))]))),
+        "a write keyed under the default header may be sent again"
+    );
+    assert!(
+        !RUSTCRATE::utility::transfer::idempotent(&ctx, &write(Value::empty_map())),
+        "an unkeyed write may not"
+    );
+}
+
 #[test]
 fn feature_retry_never_asks_again_for_a_body_that_fails_inside() {
     if !fh_present(&["retry"]) {
@@ -3417,6 +3496,56 @@ fn feature_validate_checks_a_binary_field_as_content() {
     assert!(errs.iter().any(|e| e.contains("audio to be file content")), "F3: {:?}", errs);
     let (errs, _) = check(None, false);
     assert!(errs.iter().any(|e| e.contains("audio")), "F4: {:?}", errs);
+}
+
+#[test]
+fn feature_validate_tells_its_callback_of_a_wrong_file_once_and_masked() {
+    if !fh_present(&["validate"]) {
+        return;
+    }
+    use RUSTCRATE::feature::validate::ValidateFeature;
+    use RUSTCRATE::Feature;
+    let client = RUSTCRATE::test_sdk(Value::Noval, Value::Noval);
+    for mode in ["throw", "report"] {
+        for (title, count) in [(Value::str("t"), 1), (Value::Num(5.0), 2)] {
+            let seen: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+            let told = seen.clone();
+            let ctx = client.get_utility().make_context(CtxSpec {
+                opname: Some("create".into()),
+                reqdata: Some(jo(vec![("title", title), ("password", Value::str("hunter22"))])),
+                ..CtxSpec::default()
+            }, Some(&client.get_root_ctx()));
+            *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+                ("entity", Value::str("episode")), ("name", Value::str("create")),
+            ])));
+            *ctx.sources.borrow_mut() = Some(vec![("audio".into(), Lifted::Data(Value::Num(7.0)))]);
+            let mut f = ValidateFeature::new();
+            f.init(&ctx, &jo(vec![
+                ("active", Value::Bool(true)),
+                ("mode", Value::str(mode)),
+                ("onInvalid", vfn(move |report: &Value| {
+                    told.borrow_mut().push(report.clone());
+                    Value::Noval
+                })),
+            ]));
+            f.spec = jo(vec![("episode", jo(vec![("op", jo(vec![("create", jo(vec![
+                ("`$OPEN`", Value::Bool(true)),
+                ("title", Value::str("`$STRING`")),
+                ("audio", Value::str("`$STRING`")),
+            ]))]))]))]);
+            f.pre_spec(&ctx);
+            assert_eq!(ctx.out_get("spec").is_none(), "report" == mode, "{}", mode);
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1, "{}", mode);
+            let errs: Vec<String> = match getp(&seen[0], "errs") {
+                Value::List(l) => l.borrow().iter().map(|e| vs::stringify(e, None, false)).collect(),
+                _ => vec![],
+            };
+            assert_eq!(errs.len(), count, "{}: {:?}", mode, errs);
+            assert!(errs[0].contains("audio to be file content"), "{:?}", errs);
+            assert_eq!(get_str(&getp(&seen[0], "data"), "password"), Some("[redacted]".to_string()));
+        }
+    }
 }
 
 #[test]

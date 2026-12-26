@@ -7,6 +7,7 @@ import { LANG } from './Language_zig'
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)

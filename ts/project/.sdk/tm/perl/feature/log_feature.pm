@@ -16,6 +16,8 @@ package ProjectNameLogFeature;
 
 our @ISA = ('ProjectNameBaseFeature');
 
+my %LEVELS = (trace => 10, debug => 20, info => 30, warn => 40, error => 50, fatal => 60, silent => 70);
+
 sub new {
   my ($class) = @_;
   my $self = ProjectNameBaseFeature::new($class);
@@ -25,6 +27,7 @@ sub new {
   $self->{client} = undef;
   $self->{options} = undef;
   $self->{logger} = undef;
+  $self->{floor} = 0;
   return $self;
 }
 
@@ -40,6 +43,9 @@ sub init {
     }
     else {
       $self->{logger} = sub { print {*STDERR} $_[0], "\n" };
+      # The built-in logger's alone: a caller's own filters for itself. An
+      # unknown name is read as info.
+      $self->{floor} = $LEVELS{$options->{level} // 'info'} // $LEVELS{info};
     }
   }
   return;
@@ -51,6 +57,7 @@ sub _loghook {
   my ($self, $hook, $ctx, $level) = @_;
   return unless $self->{logger};
   $level = 'info' unless defined $level;
+  return if ($LEVELS{$level} // $self->{floor}) < $self->{floor};
   my $opname = $ctx->{op} ? $ctx->{op}{name} : '';
   my $msg = $ctx->{utility}{clean}->($ctx, "hook=$hook op=$opname");
   my $line = '[' . uc($level) . "] $msg";

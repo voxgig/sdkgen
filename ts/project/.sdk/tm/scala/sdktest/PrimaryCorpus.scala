@@ -11,6 +11,7 @@
 // built from each corpus entry and published back for `match` to read.
 
 import voxgig.struct.{clone as sclone, *}
+import voxgig.omni.Json as OJson
 import SCALAPACKAGE.core.*
 
 import java.util.{ArrayList, LinkedHashMap, List as JList, Map as JMap}
@@ -144,7 +145,7 @@ object PrimaryCorpus {
         vget(m, "headers") match {
           case VMap(hm) =>
             val low = new LinkedHashMap[String, Object]()
-            hm.foreach { case (k, x) => low.put(k.toLowerCase, toJava(x)) }
+            hm.foreach { case (k, x) => low.put(k.toLowerCase(java.util.Locale.ROOT), toJava(x)) }
             resp.headers = low
           case _ =>
         }
@@ -220,9 +221,11 @@ object PrimaryCorpus {
   // rather than `run.set`: the group carries its parent, so a `basic` that
   // has gone missing out of a section this corpus carries FAILS instead of
   // being skipped past (OmniResolver decision 7).
-  private def runset(name: String, client: ProjectNameSDK)(f: (Context, Seq[Value]) => Value): Unit = {
+  private def runset(name: String, client: ProjectNameSDK, prep: OJson => OJson = identity)(
+      f: (Context, Seq[Value]) => Value): Unit = {
     val run = sectionRun(name)
-    run.runsetargs(name, run.group("basic")) { args =>
+    val grp = run.group("basic")
+    run.runsetargs(name, grp.copy(node = prep(grp.node))) { args =>
       val ctxmap = argAt(args, 0)
       val ctx = corpusCtx(client, ctxmap)
       val out = f(ctx, args)
@@ -242,6 +245,31 @@ object PrimaryCorpus {
       case m @ VMap(_) => ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(jmap(m)))
       case _           => shared
     }
+
+  // Where a client's credential goes, as prepareAuth places it on a blank spec.
+  private def placed(client: ProjectNameSDK): Option[(String, String)] = {
+    val u = client.getUtility()
+    val ctx = u.makeContext(new LinkedHashMap[String, Object](), client.getRootCtx())
+    ctx.spec = new Spec(new LinkedHashMap[String, Object]())
+    val ran = try { u.prepareAuth(ctx); true } catch { case _: RuntimeException => false }
+    if (!ran) None
+    else List("headers" -> ctx.spec.headers, "query" -> ctx.spec.query).collectFirst {
+      case (where, bag) if null != bag && !bag.isEmpty => (where, bag.keySet.iterator.next)
+    }
+  }
+
+  // Rename the corpus's `headers` bag to the real container, and the
+  // `authorization` key inside it to the real credential name.
+  private def retarget(node: OJson, where: String, name: String): OJson = node match {
+    case OJson.JList(items) => OJson.JList(items.map(retarget(_, where, name)))
+    case OJson.JMap(entries) => OJson.JMap(entries.map {
+      case ("headers", OJson.JMap(bag)) => where -> OJson.JMap(bag.map { case (key, value) =>
+        (if ("authorization" == key) name else key) -> retarget(value, where, name)
+      })
+      case (key, value) => key -> retarget(value, where, name)
+    })
+    case other => other
+  }
 
   // ---- body codec sections -----------------------------------------------
 
@@ -366,8 +394,51 @@ object PrimaryCorpus {
     }
   }
 
+  // The options a case gives, by id or by an earlier path, where this SDK sets
+  // them, with what makeOptions returns; an error naming an option by an
+  // earlier name names it by today's.
+  private def translatedCorpus(all: OJson): OJson = {
+    def opts(node: OJson): OJson = node match {
+      case OJson.JMap(_) =>
+        OmniResolver.toomni(toValue(SdkTestSupport.translated(jmap(OmniResolver.tostruct(node)))))
+      case other => other
+    }
+    def at(node: OJson, key: String)(f: OJson => OJson): OJson = node match {
+      case OJson.JMap(xs) if xs.contains(key) =>
+        OJson.JMap(xs.map { case (k, v) => (k, if (k == key) f(v) else v) })
+      case other => other
+    }
+    def kase(name: String, node: OJson): OJson = {
+      var out = at(node, "ctx")(at(_, "options")(opts))
+      out = at(out, "in")(at(_, "options")(opts))
+      out = at(out, "in")(at(_, "config")(at(_, "options")(opts)))
+      if ("makeOptions" == name) out = at(out, "match")(at(_, "out")(opts))
+      at(out, "err") {
+        case OJson.Str(text) => OJson.Str(SdkTestSupport.renamedText(text))
+        case other => other
+      }
+    }
+    def section(name: String, node: OJson): OJson = node match {
+      case OJson.JMap(xs) => OJson.JMap(xs.map {
+        case ("DEF", d) => ("DEF", at(d, "setup") {
+          case OJson.JMap(setups) => OJson.JMap(setups.map { case (k, v) => (k, opts(v)) })
+          case other => other
+        })
+        case (key, group) => (key, at(group, "set") {
+          case OJson.JList(cases) => OJson.JList(cases.map(c => kase(name, c)))
+          case other => other
+        })
+      })
+      case other => other
+    }
+    at(all, "primary") {
+      case OJson.JMap(sections) => OJson.JMap(sections.map { case (name, node) => (name, section(name, node)) })
+      case other => other
+    }
+  }
+
   def run(testfile: String): Int = {
-    ALL = OmniResolver.loadspec(testfile)
+    ALL = translatedCorpus(OmniResolver.loadspec(testfile))
     PACK = OmniResolver.makeRunner(ALL)
     REPORT = new OmniReport("PRIMARY CORPUS: ")
 
@@ -401,13 +472,23 @@ object PrimaryCorpus {
     // credential is the regression this section exists to catch.
     if (SdkTestSupport.atHome(SCALAPACKAGE.core.Config.sharedConfig().get("options").asInstanceOf[JMap[String, Object]])
       .containsKey("auth")) {
-      val pinned = SdkTestSupport.keyed(sectionSetup(sectionRun("prepareAuth")) match {
+      // The case sends its key as given: a scheme that encodes or signs it cannot.
+      val setup = sectionSetup(sectionRun("prepareAuth")) match {
         case m @ VMap(_) => jmap(m)
         case _           => null
-      })
-      if (null == pinned) REPORT.skip("prepareAuth", SdkTestSupport.UNKEYED)
-      else runset("prepareAuth", ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(pinned))) { (c, _) =>
-        u.prepareAuth(c); specValue(c.spec)
+      }
+      val pinned = SdkTestSupport.keyed(setup, SdkTestSupport.RAW)
+      if (null == pinned) REPORT.skip("prepareAuth",
+        if (null == SdkTestSupport.keyed(setup)) SdkTestSupport.UNKEYED else SdkTestSupport.UNRAW)
+      else {
+        val authClient = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(pinned))
+        placed(authClient) match {
+          case Some((where, name)) =>
+            runset("prepareAuth", authClient, retarget(_, where, name)) { (c, _) =>
+              u.prepareAuth(c); specValue(c.spec)
+            }
+          case None => REPORT.fail("prepareAuth", "prepareAuth placed no credential in headers or query")
+        }
       }
     }
     else REPORT.skip("prepareAuth", "this SDK's config declares no auth, so it places no credential")
@@ -458,17 +539,11 @@ object PrimaryCorpus {
     runsetArgs("makeOptions") { args =>
       val in = argAt(args, 0)
       val c = corpusCtx(sdk, VMap(MLinkedHashMap.empty[String, Value]))
-      vget(in, "config") match {
-        case Noval => ()
-        case v =>
-          c.config = jmap(v)
-          c.config.get("options") match {
-            case o: JMap[_, _] => c.config.put("options", SdkTestSupport.atPath(o.asInstanceOf[JMap[String, Object]]))
-            case _ =>
-          }
-      }
-      vget(in, "options") match { case Noval => (); case v => c.options = SdkTestSupport.atPath(jmap(v)) }
-      toValue(SdkTestSupport.atHome(u.makeOptions(c)))
+      vget(in, "config") match { case Noval => (); case v => c.config = jmap(v) }
+      // Test mode, so a case may leave out an option this SDK requires.
+      c.options = jmap(vget(in, "options"))
+      SdkTestSupport.place(c.options, SdkTestSupport.pathOf("test.active"), java.lang.Boolean.TRUE)
+      toValue(u.makeOptions(c))
     }
     runsetArgs("operator") { args =>
       val in = argAt(args, 0)

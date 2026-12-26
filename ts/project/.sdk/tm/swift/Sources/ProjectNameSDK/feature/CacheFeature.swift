@@ -9,14 +9,16 @@ import Foundation
 public final class CacheFeature: BaseFeature {
   private weak var client: ProjectNameSDK?
   private var options: VMap?
-  private var store: [String: CacheEntry] = [:]
-  private var order: [String] = []
   private var salt: [UInt8] = []
 
   private static let safeMethods: Set<String> = ["GET", "HEAD"]
   private static let unstored: Set<String> = ["no-store", "private", "no-cache"]
 
-  // Activity tracking (mirrors the ts client._cache record).
+  // The store, its order and the activity tracking (mirrors the ts
+  // client._cache record) change under the lock.
+  private let lock = NSLock()
+  private var store: [String: CacheEntry] = [:]
+  private var order: [String] = []
   public var hit = 0
   public var miss = 0
   public var bypass = 0
@@ -83,10 +85,13 @@ public final class CacheFeature: BaseFeature {
     let key = method + " " + url + " " + digest(fetchdef.entries["headers"])
     let now = foptNow(options)()
 
+    lock.lock()
     if let entry = store[key], entry.expiry > now {
       hit += 1
+      lock.unlock()
       return CacheFeature.replay(entry.snapshot)
     }
+    lock.unlock()
 
     var res: Value = .noval
     var err: Error? = nil
@@ -98,7 +103,7 @@ public final class CacheFeature: BaseFeature {
 
     // A body that declares another type than JSON passes by, unread.
     if err == nil && CacheFeature.storable(res) && !CacheFeature.json(res) {
-      bypass += 1
+      bypassed()
       return res
     }
 
@@ -106,22 +111,24 @@ public final class CacheFeature: BaseFeature {
       let snap = CacheFeature.snapshot(res)
       let ttl = CacheFeature.lifetime(snap.headers, Int64(foptInt(options, "ttl", 5000)))
       if ttl <= 0 {
-        bypass += 1
+        bypassed()
         return CacheFeature.replay(snap)
       }
-      drop(key)
-      evict()
       let entry = CacheEntry()
       entry.expiry = now + ttl
       entry.scope = CacheFeature.scope(url)
       entry.snapshot = snap
+      lock.lock()
+      drop(key)
+      evict()
       store[key] = entry
       order.append(key)
       miss += 1
+      lock.unlock()
       return CacheFeature.replay(snap)
     }
 
-    bypass += 1
+    bypassed()
     if let err = err {
       throw err
     }
@@ -156,15 +163,24 @@ public final class CacheFeature: BaseFeature {
     }
   }
 
+  private func bypassed() {
+    lock.lock()
+    bypass += 1
+    lock.unlock()
+  }
+
   private func invalidate(_ url: String) {
     let path = CacheFeature.scope(url)
     let collection = CacheFeature.parent(path)
+    lock.lock()
+    defer { lock.unlock() }
     for (key, entry) in store
       where CacheFeature.under(entry.scope, path) || entry.scope == collection {
       drop(key)
     }
   }
 
+  // drop and evict run under the lock.
   private func drop(_ key: String) {
     if store.removeValue(forKey: key) != nil {
       order.removeAll { $0 == key }

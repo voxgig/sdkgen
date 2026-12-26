@@ -1,8 +1,10 @@
 # ProjectName SDK test runner
 
 from __future__ import annotations
+import functools
 import os
 import json
+import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.schema import OPTION
@@ -116,7 +118,7 @@ class ProjectNameTestRunner:
         to the project and to nothing in the toolchain.
 
         Merged UNDER the generated fields, so the suite's own
-        base/apikey/server values win: this ADDS to the live client, it does
+        base/credential/server values win: this ADDS to the live client, it does
         not redirect it.
 
         Reserved fields are stripped HERE rather than at each merge site:
@@ -129,7 +131,8 @@ class ProjectNameTestRunner:
         opts = ctrl.get("test", {}).get("client", {}).get("options")
         if not isinstance(opts, dict):
             return {}
-        reserved = ("base", "prefix", "suffix", "server", "apikey", "secret")
+        reserved = ("base", "path", "server", "apikey", "token", "username", "password", "key",
+                    "prefix", "suffix", "secret")
         return {k: v for k, v in opts.items() if k not in reserved}
 
     @staticmethod
@@ -326,9 +329,86 @@ _TO_PATH = sorted([(entry["home"], entry["path"]) for entry in _MOVED],
 _TO_HOME = sorted([(entry["path"], entry["home"]) for entry in _MOVED],
                   key=lambda move: -len(move[0].split(".")))
 
+# The option ids a scheme binds, a key or user slot before a secret.
+_SLOTS = ["key", "token", "user", "id", "pass", "secret"]
+
+
+def _config():
+    from projectname_sdk.config import shared_config
+    return shared_config()
+
+
+def slot_ids(scheme):
+    """A scheme's options by slot, the credential's slot first."""
+    slots = scheme.get("slot") if isinstance(scheme, dict) else None
+    if not isinstance(slots, dict):
+        return []
+    rank = {name: i for i, name in enumerate(_SLOTS)}
+    return [id for _slot, id in sorted(slots.items(), key=lambda item: rank.get(item[0], -1))]
+
+
+def set_ids(found):
+    """A set's options, scheme by scheme; of a scheme that buys its token, the token."""
+    ids = []
+    for scheme in (found.get("scheme") if isinstance(found, dict) else None) or []:
+        each = [(scheme.get("slot") or {}).get("token")] \
+            if scheme.get("kind") in ("client", "refresh") else slot_ids(scheme)
+        for id in each:
+            if isinstance(id, str) and id not in ids:
+                ids.append(id)
+    return ids
+
+
+def _bound():
+    """The option ids the first set binds, a key or user slot before a secret."""
+    sets = _config().get("sets") or []
+    return set_ids(sets[0]) if sets else slot_ids((_config().get("schemes") or [None])[0])
+
+
+class _Names:
+    """Each option by its id, and each active one by each path it was set at:
+    a former path several options list names the one the first set binds,
+    else the first. Built on first use, as the config is."""
+
+    def __init__(self):
+        bound = _bound()
+        self.entries = [dict(entry, id=id) for id, entry in OPTION.items()]
+        self.byname = {entry["id"]: entry for entry in self.entries}
+        claimed = sorted(self.entries, key=lambda e: (0 if e["id"] in bound else 1, e["slot"]))
+        for entry in claimed:
+            for was in (entry.get("was") or []) if entry["active"] is True else []:
+                if (self.byname.get(was) or {}).get("active") is not True:
+                    self.byname[was] = entry
+        self.names = list(self.byname.keys())
+        # The earlier names a message can quote: camel-cased or dotted, never a word.
+        self.quoted = sorted([name for name in self.names if name != self.byname[name]["id"]
+                              and re.search(r"[A-Z.]", name)], key=lambda n: -len(n))
+        # A feature's option by the key its source reads, where no id or former path names it.
+        self.bykey = {}
+        for entry in self.entries:
+            if entry["active"] is True and entry.get("feature") is not None:
+                key = "feature." + entry["feature"] + "." + str(entry.get("key"))
+                if key not in self.byname:
+                    self.bykey[key] = entry["id"]
+
+
+_NAMES = []
+
+
+def _names():
+    if not _NAMES:
+        _NAMES.append(_Names())
+    return _NAMES[0]
+
 
 def at_path(opts):
-    """Options a test writes at the generator's paths, at this SDK's model paths."""
+    """Options a test writes at the generator's paths, at this SDK's model
+    paths, with each one this SDK requires that the test leaves out."""
+    return filled(as_given(opts))
+
+
+def as_given(opts):
+    """The same with nothing added: for a test whose subject is an option left out."""
     return _moved(opts, _TO_PATH)
 
 
@@ -337,9 +417,14 @@ def at_home(opts):
     return _moved(opts, _TO_HOME)
 
 
-def path_of(home):
-    """Where this SDK's model sets what the generator sets at a path."""
-    return _renamed(home, _TO_PATH)
+def path_of(name):
+    """Where this SDK sets an option a test names by its id or by a path it
+    was set at. A name no option has, beneath one that has, follows it."""
+    names = _names()
+    heads = sorted([n for n in names.names if name == n or name.startswith(n + ".")],
+                   key=lambda n: -len(n))
+    return _renamed(name, _TO_PATH) if not heads else \
+        names.byname[heads[0]]["path"] + name[len(heads[0]):]
 
 
 def home_of(path):
@@ -354,8 +439,65 @@ def _renamed(path, moves):
 
 def _moved(opts, moves):
     """Deepest first, each value leaves the maps it emptied and merges into a
-    map already at its new path. A feature list is moved as the map it names."""
-    if not moves or not isinstance(opts, dict):
+    map already at its new path."""
+    def change(out):
+        for frm, to in moves:
+            found, val = _take(out, frm.split("."))
+            if found:
+                _put(out, to.split("."), val)
+    return _changed(opts, change) if moves else opts
+
+
+# The options the model requires, each with the value a test that leaves it out gives.
+_ASKED = [dict(entry, id=id) for id, entry in OPTION.items() if entry.get("example") is not None]
+
+
+def filled(opts, *left):
+    """Options at their paths, with the example of each required one a live
+    client lacks but those at `left`: a feature's only where they, or the
+    model, turn the feature on, and for the scheme the set their own
+    credential chooses."""
+    def change(out):
+        if any(walk(out, path_of(id)) is True for id in ["test.active", "feature.test.active"]):
+            return
+        for entry in _ASKED:
+            feature = entry.get("feature")
+            if entry["path"] not in left and _vacant(out, entry["path"]) and \
+                    (feature is None or _turned_on(out, feature)):
+                chosen = set_of(out) if "auth.scheme" == entry["id"] else None
+                example = (chosen or {}).get("name") or entry["example"]
+                _put(out, entry["path"].split("."), _copy(example))
+    return _changed({} if opts is None else opts, change) if _ASKED else opts
+
+
+def _vacant(node, path):
+    """Whether a value put at a path would replace none."""
+    for key in path.split("."):
+        if not isinstance(node, dict):
+            return False
+        if key not in node:
+            return True
+        node = node[key]
+    return False
+
+
+@functools.cache
+def _started():
+    """The options of a client that sets none, read once."""
+    from projectname_sdk import ProjectNameSDK
+
+    return ProjectNameSDK.test().options
+
+
+def _turned_on(opts, name):
+    path = path_of("feature." + name + ".active")
+    given = walk(opts, path)
+    return True is (walk(_started(), path) if given is None else given)
+
+
+def _changed(opts, change):
+    """A copy of options, changed while a feature list is the map it names."""
+    if not isinstance(opts, dict):
         return opts
     out = _copy(opts)
     flist = out.get("feature") if isinstance(out.get("feature"), list) else None
@@ -366,10 +508,7 @@ def _moved(opts, moves):
     if flist is not None:
         out["feature"] = {item["name"]: _copy({k: v for k, v in item.items() if "name" != k})
                           for item in flist if named(item)}
-    for frm, to in moves:
-        found, val = _take(out, frm.split("."))
-        if found:
-            _put(out, to.split("."), val)
+    change(out)
     if flist is not None:
         fmap = out.get("feature") if isinstance(out.get("feature"), dict) else {}
         out["feature"] = [
@@ -412,6 +551,151 @@ def _put(node, keys, val):
         if isinstance(node.get(last), dict) and isinstance(val, dict) else val
 
 
+def place(node, path, value, replace=False):
+    """A value at a dotted path, merged with a map already there unless it replaces it."""
+    keys = path.split(".")
+    for key in keys[:-1]:
+        if not isinstance(node.get(key), dict):
+            node[key] = {}
+        node = node[key]
+    here = node.get(keys[-1])
+    node[keys[-1]] = {**here, **value} \
+        if not replace and isinstance(here, dict) and isinstance(value, dict) else value
+
+
+def walk(node, path):
+    for key in path.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(key)
+    return node
+
+
+def credential(value, second=None, scheme=None):
+    """The options giving a scheme (the first set's by default) `value` and `second` by slot."""
+    ids = _bound() if scheme is None else slot_ids(scheme)
+    opts = {}
+    for i, id in enumerate(ids[:2]):
+        val = value if 0 == i else second
+        if val is not None:
+            place(opts, setting_path(id), val)
+    return opts
+
+
+def setting_path(id):
+    entry = OPTION.get(id) or {}
+    return entry.get("home") or entry.get("path") or id
+
+
+def _kind(val):
+    if val is None:
+        return "null"
+    if isinstance(val, list):
+        return "list"
+    if isinstance(val, dict):
+        return "map"
+    if isinstance(val, bool):
+        return "boolean"
+    if isinstance(val, (int, float)):
+        return "number"
+    return "string" if isinstance(val, str) else "other"
+
+
+def _number(val):
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return val
+    return int(num) if num.is_integer() else num
+
+
+def _former(name, value, into):
+    """A corpus value in a former form, given to `into` in today's; True where
+    it was one. A map holding keys no option has replaced a scalar: a number
+    sets each leaf; a string sets a list of its comma-separated parts, or a
+    number; None switches it off."""
+    names = _names()
+    kind = _kind(value)
+    mapped = "map" != kind or any(
+        not any(n == name + "." + key or n.startswith(name + "." + key + ".") for n in names.names)
+        for key in value)
+    entry = next((e for e in names.entries if isinstance(e.get("earlier"), dict)
+                  and e["earlier"]["at"] in (name, path_of(name))
+                  and kind == e["earlier"]["from"] and mapped), None)
+    if entry is None:
+        return False
+    if "option_moved" == entry["earlier"]["code"]:
+        into(entry["id"], value)
+    elif "null" == kind:
+        into(name + ".active", False)
+    elif entry["id"] != name:
+        for e in names.entries:
+            if e["active"] is True and e["id"].startswith(name + "."):
+                into(e["id"], value)
+    else:
+        into(entry["id"], [part.strip() for part in str(value).split(",") if "" != part.strip()]
+             if isinstance(entry.get("default"), list) else _number(value))
+    return True
+
+
+def translated(opts):
+    """The options a corpus case writes, where this SDK sets them: by id or
+    former path, in today's form, less any it does not take, a retired one
+    among them. A feature's options in the array form of `feature` stay in its
+    entry."""
+    names = _names()
+    out = {}
+
+    def visit(node, prefix, into):
+        for key, value in node.items():
+            name = key if "" == prefix else prefix + "." + key
+            if _former(name, value, into):
+                continue
+            if isinstance(value, dict) and 0 < len(value) and \
+                    any(n.startswith(name + ".") for n in names.names):
+                visit(value, name, into)
+            elif (names.byname.get(name) or {}).get("active") is not False:
+                into(name, value)
+
+    def at(name):
+        return path_of(names.bykey.get(name, name))
+
+    opts = opts if isinstance(opts, dict) else {}
+    feature = opts.get("feature") if isinstance(opts.get("feature"), list) else None
+    visit({k: v for k, v in opts.items() if feature is None or "feature" != k}, "",
+          lambda name, value: place(out, at(name), value))
+    if feature is not None:
+        block = path_of("feature") + "."
+
+        def entry(item):
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                return item
+            fentry = {"name": item["name"]}
+            own = block + item["name"] + "."
+
+            def into(key, value):
+                path = at(key)
+                if path.startswith(own):
+                    place(fentry, path[len(own):], value)
+                else:
+                    place(out, path, value)
+
+            visit({k: v for k, v in item.items() if "name" != k}, "feature." + item["name"], into)
+            return fentry
+
+        place(out, path_of("feature"), [entry(item) for item in feature], True)
+    return out
+
+
+def renamed_text(text):
+    """A message naming an option by a former name, renamed as this SDK sets it."""
+    names = _names()
+    for name in names.quoted:
+        path = names.byname[name]["path"]
+        text = re.sub(r"(?<![\w.$])" + re.escape(name) + r"(?![\w$])", lambda _m: path, text)
+    return text
+
+
 def extended_client(opts):
     """A client with features of a test's own, given as `extend`. Where this
     SDK retires that option, each active one joins the client after
@@ -431,56 +715,110 @@ def extended_client(opts):
     return client
 
 
-def signs(opts=None):
-    """Whether a client of these options would sign: its scheme is one the
-    hmac feature signs with."""
+def set_of(opts=None):
+    """The set a client of these options (at their paths) uses. A set is
+    chosen by the values its schemes' slots hold too."""
     from projectname_sdk import ProjectNameSDK
-    from projectname_sdk.config import shared_config
 
     opts = {} if opts is None else opts
-    scope = {k: opts[k] for k in ("auth", "server", "base") if k in opts}
-    held = at_home(ProjectNameSDK.test(None, at_path(scope)).options_map())
-    name = (held.get("auth") or {}).get("scheme")
-    return "hmac" == next((s.get("kind") for s in shared_config().get("schemes") or []
-                           if name == s.get("name")), None)
+    scope = {}
+    slots = [id for found in _config().get("sets") or [] for s in found.get("scheme") or []
+             for id in (s.get("slot") or {}).values()]
+    for id in dict.fromkeys(["auth.active", "auth.scheme", "server.name", "base"] + slots):
+        path = path_of(id)
+        if _present(opts, path):
+            place(scope, path, walk(opts, path))
+    name = walk(ProjectNameSDK.test(None, scope).options, path_of("auth.scheme"))
+    return next((s for s in _config().get("sets") or [] if name == s.get("name")), None)
 
 
-def keyed(opts=None):
-    """A test of where the credential goes needs a scheme that places one.
-    Where a client of these options would sign, they are pinned to the first
-    declared scheme placing a key where the primary does; None where there is
-    none."""
-    from projectname_sdk.config import shared_config
+def scheme_of(opts=None):
+    """The scheme of a set of one that a client of these options uses."""
+    found = set_of(opts)
+    schemes = (found or {}).get("scheme") or []
+    if 1 != len(schemes):
+        return None
+    return next((s for s in _config().get("schemes") or []
+                 if schemes[0].get("name") == s.get("name")), None)
 
+
+def _present(node, path):
+    for key in path.split("."):
+        if not isinstance(node, dict) or key not in node:
+            return False
+        node = node[key]
+    return True
+
+
+def signs(opts=None):
+    """Whether a client of these options would sign."""
+    return any("hmac" == s.get("kind") for s in (set_of(opts) or {}).get("scheme") or [])
+
+
+# The kinds of scheme that place a credential, and those that send it as given.
+PLACING = ["apikey", "bearer", "basic"]
+RAW = ["apikey", "bearer"]
+
+
+def keyed(opts=None, kinds=None):
+    """A test of where the credential goes needs a scheme of one of `kinds`,
+    sent alone: options whose client would use another set, or that hold the
+    credential of another scheme only, are pinned to the first such scheme
+    placing it where the primary does, each credential at the option of the
+    same slot; None where there is none."""
     opts = {} if opts is None else opts
-    if not signs(opts):
+    kinds = PLACING if kinds is None else kinds
+    sets = _config().get("sets") or []
+    schemes = _config().get("schemes") or []
+    found = set_of(opts)
+    if found is None:
         return opts
+    chosen = scheme_of(opts)
+    own = set_ids(found) if chosen is None else slot_ids(chosen)
 
-    def where(auth):
-        return (auth if isinstance(auth, dict) else {}).get("in") or "header"
+    def held(id):
+        return _present(opts, OPTION[id]["path"])
 
-    config = shared_config()
-    primary = where(at_home(config.get("options") or {}).get("auth"))
-    for scheme in config.get("schemes") or []:
-        if "hmac" != scheme.get("kind") and primary == where(scheme.get("auth")):
-            auth = dict(opts.get("auth") or {})
-            auth["scheme"] = scheme.get("name")
-            return {**opts, "auth": auth}
-    return None
+    given = None
+    if not any(held(id) for id in own):
+        given = next((s for each in sets for s in each.get("scheme") or []
+                      if s.get("kind") in kinds and any(held(id) for id in slot_ids(s))), None)
+    if (chosen or {}).get("kind") in kinds and given is None:
+        return opts
+    alone = [s["scheme"][0].get("name") for s in sets if 1 == len(s.get("scheme") or [])]
+
+    def where(s):
+        return ((s or {}).get("auth") or {}).get("in") or "header"
+
+    scheme = next((s for s in schemes if s.get("name") in alone and s.get("kind") in kinds
+                   and where(s) == where(schemes[0])), None)
+    if scheme is None:
+        return None
+    out = _copy(opts)
+    frm = own if given is None else slot_ids(given)
+    to = slot_ids(scheme)
+    values = [_take(out, OPTION[id]["path"].split(".")) for id in frm]
+    place(out, path_of("auth.scheme"), scheme.get("name"))
+    for i, (present, value) in enumerate(values):
+        if present and i < len(to):
+            place(out, OPTION[to[i]]["path"], value)
+    return out
 
 
+# Why a test of where the credential goes skips: no scheme places one where
+# the client signs, or each that does encodes the key a raw case sends as given.
 UNKEYED = ("a client of these options signs, and this SDK declares no scheme "
            "placing a credential where its primary does")
+UNRAW = ("this SDK declares no scheme sending a key as given where its primary "
+         "places one")
 
 
 def signed(opts=None):
     """A client that would sign is refused while the signer is off, so where
     this SDK carries the signer these options switch it on, as a caller
     would."""
-    from projectname_sdk.config import shared_config
-
     opts = {} if opts is None else opts
-    if "hmac" not in (shared_config().get("feature") or {}) or not signs(opts):
+    if "hmac" not in (_config().get("feature") or {}) or not signs(opts):
         return opts
     feature = dict(opts.get("feature") or {})
     feature["hmac"] = {**(feature.get("hmac") or {}), "active": True}

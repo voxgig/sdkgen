@@ -53,7 +53,7 @@ class ProjectNameProxyFeature extends ProjectNameBaseFeature
             $this->url = $this->url
                 ?? $this->_env('HTTPS_PROXY') ?? $this->_env('https_proxy')
                 ?? $this->_env('HTTP_PROXY') ?? $this->_env('http_proxy');
-            if ($no_proxy === null) {
+            if (empty($no_proxy)) {
                 $no_proxy = $this->_env('NO_PROXY') ?? $this->_env('no_proxy');
             }
         }

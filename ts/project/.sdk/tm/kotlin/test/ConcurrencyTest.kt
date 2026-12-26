@@ -7,18 +7,27 @@ package KOTLINPACKAGE.sdktest
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.TimeUnit
 import java.util.function.BiFunction
 import java.util.function.Supplier
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 
+import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ProjectNameSDK
+import KOTLINPACKAGE.core.SdkEntity
+import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Utility
+import KOTLINPACKAGE.feature.BaseFeature
+import KOTLINPACKAGE.utility.Option
 
 class ConcurrencyTest {
 
@@ -37,9 +46,9 @@ class ConcurrencyTest {
       )
     }
     return ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>(
-      "auth" to null,
+      "auth" to mapOf("active" to false),
       "base" to "http://concurrency.test/api",
-      "allow" to linkedMapOf<String, Any?>("op" to "direct"),
+      "allow" to linkedMapOf<String, Any?>("op" to listOf("direct")),
       "system" to linkedMapOf<String, Any?>("fetch" to fetch),
     )))
   }
@@ -190,5 +199,356 @@ class ConcurrencyTest {
       assertTrue(failed.isEmpty(), "round $round, a request failed: $failed")
       assertEverySecretMasked(utility, root, round)
     }
+  }
+
+  // A feature's requests and what it keeps for the client: options set beside
+  // active, the transport's answer ("fail" with a 503, "slow" after the
+  // deadline) and the field that counts each request once.
+  private data class ConcurrentFeature(
+    val options: MutableMap<String, Any?>? = null,
+    val answer: String = "",
+    val count: String? = null,
+  )
+
+  private val concurrentFeatures = mapOf(
+    "audit" to ConcurrentFeature(count = "records"),
+    "clienttrack" to ConcurrentFeature(count = "requests"),
+    "cost" to ConcurrentFeature(count = "total.calls"),
+    "idempotency" to ConcurrentFeature(
+      linkedMapOf("methods" to mutableListOf<Any?>("GET")), count = "issued"),
+    "metrics" to ConcurrentFeature(count = "total.count"),
+    "netsim" to ConcurrentFeature(count = "calls"),
+    "proxy" to ConcurrentFeature(
+      linkedMapOf("url" to "http://proxy.concurrency.test:3128"), count = "routed"),
+    "ratelimit" to ConcurrentFeature(linkedMapOf("rate" to 1000000)),
+    "rbac" to ConcurrentFeature(
+      linkedMapOf("rules" to linkedMapOf<String, Any?>("*" to "read"),
+        "permissions" to mutableListOf<Any?>("read")), count = "allowed"),
+    "retry" to ConcurrentFeature(
+      linkedMapOf("count" to 1, "delay" to linkedMapOf("min" to 0, "max" to 0)), "fail", "attempts"),
+    "streaming" to ConcurrentFeature(count = "opened"),
+    "telemetry" to ConcurrentFeature(count = "spans"),
+    "timeout" to ConcurrentFeature(linkedMapOf("ms" to 1), "slow", "count"),
+  )
+
+  // Answers each request with a list of one record, or as answer says.
+  private fun concurrentFetch(answer: String) =
+    BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>> { _, _ ->
+      if ("slow" == answer) {
+        Thread.sleep(10)
+      }
+      val fail = "fail" == answer
+      linkedMapOf<String, Any?>(
+        "status" to if (fail) 503 else 200,
+        "statusText" to if (fail) "Service Unavailable" else "OK",
+        "headers" to linkedMapOf<String, Any?>("content-type" to "application/json"),
+        "json" to Supplier<Any?> { mutableListOf<Any?>(linkedMapOf<String, Any?>("id" to "c1")) },
+      )
+    }
+
+  // The client's entity accessors, by name.
+  private fun accessors(): List<String> =
+    ProjectNameSDK::class.java.methods
+      .filter {
+        SdkEntity::class.java == it.returnType && 1 == it.parameterCount &&
+          Map::class.java == it.parameterTypes[0]
+      }
+      .map { it.name }
+      .sorted()
+
+  private fun entity(client: ProjectNameSDK, accessor: String): SdkEntity =
+    ProjectNameSDK::class.java.getMethod(accessor, Map::class.java)
+      .invoke(client, *arrayOf<Any?>(null)) as SdkEntity
+
+  // Lists the entity the client's named accessor makes, and returns what the
+  // list threw.
+  private fun concurrentList(client: ProjectNameSDK, accessor: String): RuntimeException? =
+    try {
+      entity(client, accessor).list(null, null)
+      null
+    } catch (err: RuntimeException) {
+      err
+    }
+
+  // The field of the client's feature that path names: an int, or the size of
+  // a list.
+  private fun concurrentCount(client: ProjectNameSDK, name: String, path: String): Int {
+    var v: Any? = client.features.firstOrNull { name == it.name } ?: return -1
+    for (field in path.split(".")) {
+      v = v!!.javaClass.getMethod("get" + field.replaceFirstChar { it.uppercase() }).invoke(v)
+    }
+    return if (v is List<*>) v.size else (v as Number).toInt()
+  }
+
+  // A live client with the named feature active, or with none where name is
+  // null.
+  private fun concurrentFeatureClient(name: String?, run: ConcurrentFeature): ProjectNameSDK {
+    val opts = linkedMapOf<String, Any?>(
+      "auth" to mapOf("active" to false),
+      "base" to "http://concurrency.test/api",
+      "system" to linkedMapOf<String, Any?>("fetch" to concurrentFetch(run.answer)),
+    )
+    if (null != name) {
+      val options = linkedMapOf<String, Any?>("active" to true)
+      run.options?.let { options.putAll(it) }
+      opts["feature"] = linkedMapOf<String, Any?>(name to options)
+    }
+    return ProjectNameSDK(RunnerSupport.atPath(opts))
+  }
+
+  // Rounds of lists at once on the client, and what went wrong, or null.
+  private fun concurrentRequests(
+    client: ProjectNameSDK, name: String, run: ConcurrentFeature, accessor: String,
+  ): String? {
+    val failed = arrayOfNulls<RuntimeException>(rounds / 10 * width)
+    for (round in 0 until rounds / 10) {
+      val thrown = atOnce { n -> failed[round * width + n] = concurrentList(client, accessor) }
+      if (thrown.isNotEmpty()) {
+        return "round $round threw: $thrown"
+      }
+    }
+    // A request its deadline cut short leaves the transport's answer running
+    // in the common pool, where a later deadline would wait behind it.
+    ForkJoinPool.commonPool().awaitQuiescence(30, TimeUnit.SECONDS)
+    failed.forEachIndexed { i, err ->
+      if ("" == run.answer && null != err) {
+        return "request $i failed: $err"
+      }
+      if ("" != run.answer && null == err) {
+        return "request $i succeeded against a ${run.answer} transport"
+      }
+    }
+    val count = run.count ?: return null
+    val got = concurrentCount(client, name, count)
+    return if (failed.size == got) null else "$count is $got after ${failed.size} requests"
+  }
+
+  // Requests at once on one client with each of the SDK's features active:
+  // what a feature keeps for the client is shared by every request, and
+  // counts each request once.
+  @Test
+  fun concurrentFeaturesCountEachRequestOnce() {
+    val plain = concurrentFeatureClient(null, ConcurrentFeature())
+    val accessor = accessors().firstOrNull { null == concurrentList(plain, it) }
+    assumeTrue(null != accessor, "no entity of this SDK lists")
+
+    // The test feature answers in place of the transport.
+    val names = (Helpers.toMapAny(Config.sharedConfig()["feature"])?.keys ?: emptySet())
+      .filter { "test" != it }
+      .sorted()
+
+    var ran = 0
+    val failures = mutableListOf<String>()
+    for (name in names) {
+      val run = concurrentFeatures[name] ?: ConcurrentFeature()
+      val client = try {
+        concurrentFeatureClient(name, run)
+      } catch (err: RuntimeException) {
+        println("features: the client refuses $name: ${err.message}")
+        continue
+      }
+      // A feature can refuse a request by its shape, as validate refuses a
+      // list missing a required parameter: list an entity it accepts. The limit
+      // of a slow run is left out, as a busy machine passes it.
+      val probed = if ("slow" == run.answer) ConcurrentFeature() else ConcurrentFeature(run.options)
+      val probe = concurrentFeatureClient(name, probed)
+      val lister = accessors().firstOrNull { null == concurrentList(probe, it) }
+      if (null == lister) {
+        println("features: no entity lists with $name active")
+        continue
+      }
+      val failure = concurrentRequests(client, name, run, lister)
+      if (null == failure) {
+        ran++
+      } else {
+        failures.add("$name: $failure")
+      }
+    }
+    println("features: ran $ran of ${names.size}")
+    assertTrue(failures.isEmpty(), failures.joinToString("\n"))
+  }
+
+  // Loads at once on one test-mode client, whose mock keeps the records every
+  // request of the client reads and writes.
+  @Test
+  fun concurrentTestModeRequestsSucceed() {
+    val plain = ProjectNameSDK.testSDK()
+    val seed = linkedMapOf<String, Any?>()
+    for (accessor in accessors()) {
+      seed[entity(plain, accessor).name] =
+        linkedMapOf<String, Any?>("c1" to linkedMapOf<String, Any?>("id" to "c1"))
+    }
+    val client = ProjectNameSDK.testSDK(linkedMapOf<String, Any?>("entity" to seed), null)
+    val accessor = accessors().firstOrNull { null == concurrentLoad(client, it) }
+    assumeTrue(null != accessor, "no entity of this SDK loads a seeded record")
+
+    val failed = ConcurrentLinkedQueue<String>()
+    val thrown = atOnce { _ ->
+      for (i in 0 until rounds) {
+        val err = concurrentLoad(client, accessor!!)
+        if (null != err) {
+          failed.add("load $i: $err")
+          return@atOnce
+        }
+      }
+    }
+
+    assertTrue(thrown.isEmpty(), "threw: $thrown")
+    assertTrue(failed.isEmpty(), "failed: $failed")
+  }
+
+  private fun concurrentLoad(client: ProjectNameSDK, accessor: String): RuntimeException? =
+    try {
+      entity(client, accessor).load(linkedMapOf<String, Any?>("id" to "c1"), null)
+      null
+    } catch (err: RuntimeException) {
+      err
+    }
+
+  private val abandonedRounds = 10
+
+  // Sits between timeout and cost, and holds an attempt until the test lets it
+  // go: before it is sent where early, else, by the transport, once it is. The
+  // attempt then writes on its call, as a wrapper does.
+  class HeldFeature(val early: Boolean) : BaseFeature("held", "0.0.1", true) {
+
+    val sent = CountDownLatch(1)
+    val released = CountDownLatch(1)
+    private val ended = CountDownLatch(1)
+    private var call: Context? = null
+    private val mark = "x-held"
+
+    override fun init(ctx: Context, options: MutableMap<String, Any?>) {
+      val inner = ctx.utility!!.fetcher
+      ctx.utility!!.fetcher = { own, url, fetchdef ->
+        if (early) {
+          released.await()
+        }
+        try {
+          inner(own, url, fetchdef)
+        } finally {
+          written(own, fetchdef["headers"]).forEach { it!![mark] = "1" }
+          ended.countDown()
+        }
+      }
+    }
+
+    // The caller comes here with its own call once it has an answer or has
+    // given up, and goes on once the attempt is sent, unless that is held.
+    override fun preResponse(ctx: Context) {
+      call = ctx
+      if (!early) {
+        sent.await()
+      }
+    }
+
+    private fun written(ctx: Context, headers: Any?) =
+      listOf(ctx.out, ctx.ctrl.explain, Helpers.toMapAny(headers))
+
+    // How much of what the attempt wrote the caller's call holds.
+    fun marks() = written(call!!, call!!.spec!!.headers).count { it!!.containsKey(mark) }
+
+    // Lets an attempt the deadline gave up on finish.
+    fun land() {
+      released.countDown()
+      ended.await()
+      assertEquals("timeout", (call!!.ctrl.err as SdkError).code)
+    }
+  }
+
+  // An entity accessor that lists, on an SDK that takes a feature of the test's
+  // own and these options.
+  private fun heldLister(vararg options: String): String {
+    for (id in listOf("extend", *options)) {
+      val entry = Option.OPTION[id]
+      assumeTrue(null != entry && null == entry.retired, "this SDK takes no $id option")
+    }
+    val plain = concurrentFeatureClient(null, ConcurrentFeature())
+    val accessor = accessors().firstOrNull { null == concurrentList(plain, it) }
+    assumeTrue(null != accessor, "no entity of this SDK lists")
+    return accessor!!
+  }
+
+  // Lists once on a new client whose attempt held holds, and returns the client.
+  private fun heldList(
+    held: HeldFeature, accessor: String, ms: Int, cost: Map<String, Any?>? = null,
+  ): ProjectNameSDK {
+    val fetch = BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>> { url, def ->
+      held.sent.countDown()
+      held.released.await()
+      concurrentFetch("").apply(url, def)
+    }
+    val client = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>(
+      "auth" to mapOf("active" to false),
+      "base" to "http://concurrency.test/api",
+      "system" to linkedMapOf<String, Any?>("fetch" to fetch),
+      "feature" to listOfNotNull(
+        cost,
+        linkedMapOf<String, Any?>("name" to "held", "active" to true),
+        linkedMapOf<String, Any?>("name" to "timeout", "active" to true, "ms" to ms),
+      ),
+      "extend" to listOf(held),
+    )))
+    entity(client, accessor).list(
+      null, linkedMapOf("explain" to linkedMapOf<String, Any?>(), "throw" to false))
+    return client
+  }
+
+  // An attempt the deadline gave up on runs on, on a thread of its own, and
+  // nothing it writes then reaches the caller. What an attempt taken in time
+  // wrote does.
+  @Test
+  fun concurrentAbandonedAttemptLeavesItsCallAlone() {
+    val accessor = heldLister("feature.timeout.ms")
+    var seen = 0
+    repeat(abandonedRounds) { round ->
+      val held = HeldFeature(1 == round % 2)
+      heldList(held, accessor, 5)
+      held.land()
+      seen += held.marks()
+    }
+    println("timeout: $abandonedRounds abandoned attempt(s), $seen write(s) seen by the caller")
+    assertEquals(0, seen, "write(s) of an abandoned attempt on its caller's call")
+
+    val held = HeldFeature(false)
+    held.released.countDown()
+    heldList(held, accessor, 60000)
+    assertEquals(3, held.marks(), "of the 3 writes of an attempt taken in time")
+  }
+
+  // The attempts the client's cost feature charged, at a price of 1 each: those
+  // filed under an operation, then those under _.direct.
+  private fun chargedAttempts(client: ProjectNameSDK): Pair<Int, Int> {
+    val cost = client.features.first { "cost" == it.name }
+    val ops = cost.javaClass.getMethod("getOps").invoke(cost) as Map<*, *>
+    val (direct, own) = ops.entries.partition { "_.direct" == it.key }
+    fun amount(filed: List<Map.Entry<*, *>>) = filed.sumOf { (_, bucket) ->
+      (bucket!!.javaClass.getMethod("getAmount").invoke(bucket) as Number).toInt()
+    }
+    return amount(own) to amount(direct)
+  }
+
+  // cost files an attempt the deadline gave up on once, under the operation
+  // that sent it, whether it was sent before the deadline or after.
+  @Test
+  fun concurrentAbandonedAttemptIsChargedToItsOperation() {
+    val accessor = heldLister("feature.timeout.ms", "feature.cost.unit")
+    var charged = 0
+    var direct = 0
+    repeat(abandonedRounds) { round ->
+      val held = HeldFeature(1 == round % 2)
+      val client = heldList(held, accessor, 5, linkedMapOf("name" to "cost", "active" to true, "unit" to 1))
+      val early = chargedAttempts(client).first
+      held.land()
+      assertEquals(if (held.early) 0 else 1, early, "attempt(s) charged as the caller gave up on one")
+      assertEquals(1, concurrentCount(client, "cost", "total.calls"), "call(s) for one request")
+      val (own, other) = chargedAttempts(client)
+      charged += own
+      direct += other
+    }
+    println("cost: $abandonedRounds timed out request(s) charged $charged attempt(s) " +
+      "to their operation, $direct to _.direct")
+    assertEquals(abandonedRounds, charged, "attempt(s) charged to their operation")
+    assertEquals(0, direct, "attempt(s) filed under _.direct")
   }
 }

@@ -14,7 +14,8 @@ import {
 import { warnServerSets } from '../dist/helpers/facts'
 import { API_MODEL, BASIC_QUERY, BASIC_TEMPLATED, STAGE, makeModel } from './generateharness'
 import { PAYCONEX_FORMAT, PAYCONEX_MODEL, PAYCONEX_MODEL_9, PAYCONEX_SCHEME } from './hmacvectors'
-import { SURFACES, surfaceOf } from '../dist/helpers/surface'
+import { surfaceOf, surfaceName } from '../dist/helpers/surface'
+import { SURFACE_TERM } from '../dist/helpers/term'
 
 
 const KIT = 'kit'
@@ -107,8 +108,9 @@ describe('facts', () => {
       const legacy = applyFacts({ main: { [KIT]: { target: {
         [t]: { name: t }, [wraps]: { name: wraps },
       } } } }).main[KIT].target[t]
-      deepStrictEqual([fact(legacy, 'surfaceFrom'), fact(legacy, 'surface'), fact(legacy, 'consumes')],
-        ['legacy', target[t].surface, wraps], t + ': the legacy table disagrees with its model file')
+      deepStrictEqual([fact(legacy, 'surfaceFrom'), fact(legacy, 'surface'), fact(legacy, 'consumes'),
+        fact(legacy, 'term')], ['legacy', target[t].surface, wraps, fact(target[t], 'term')],
+      t + ': the legacy table disagrees with its model file')
     }
 
     ok(TARGETS.filter((t) => !consumers.includes(t))
@@ -132,16 +134,60 @@ describe('facts', () => {
     deepStrictEqual(fact(target.go, 'consumers'), ['cli2'])
   })
 
-  test('surface: a declared word wins, and a word outside the list reads as unknown', () => {
+  test('surface: a declared word wins, and a word the generator and the target leave unworded reads as unknown', () => {
+    const off = { entity: { active: false } }
     const target = applyFacts({ main: { [KIT]: { target: {
-      sp: { name: 'sp', surface: 'seneca-provider', phase: { entity: { active: false } } },
+      sp: { name: 'sp', title: 'Seneca Provider', surface: 'seneca-provider', phase: off,
+        term: { word: 'Seneca provider', noun: 'Seneca provider' } },
+      half: { name: 'half', surface: 'seneca-provider', phase: off, term: { word: 'Seneca provider' } },
       odd: { name: 'odd', surface: 'banana' },
-      bare: { name: 'bare', phase: { entity: { active: false } } },
+      bare: { name: 'bare', phase: off },
     } } } }).main[KIT].target
-    ok(SURFACES.includes('seneca-provider'))
-    deepStrictEqual([surfaceOf(target.sp), fact(target.sp, 'surfaceFrom')], ['seneca-provider', 'slot'])
+    deepStrictEqual([...SURFACE_TERM.keys()], ['sdk', 'cli', 'mcp'])
+    deepStrictEqual([surfaceOf(target.sp), fact(target.sp, 'surfaceFrom'), surfaceName(target.sp)],
+      ['seneca-provider', 'slot', 'Seneca Provider'])
+    deepStrictEqual(fact(target.sp, 'term'), { word: 'Seneca provider', noun: 'Seneca provider' })
+    deepStrictEqual([surfaceOf(target.half), fact(target.half, 'term')], ['', { word: '', noun: '' }])
     deepStrictEqual([fact(target.odd, 'surface'), surfaceOf(target.odd)], ['banana', ''])
     deepStrictEqual([surfaceOf(target.bare), fact(target.bare, 'surfaceFrom')], ['', 'unknown'])
+  })
+
+  test('term: a bundled target words a surface the generator does not branch on', () => {
+    const target = makeModel(TARGETS).main[KIT].target
+    const own = TARGETS.filter((t) => !SURFACE_TERM.has(fact(target[t], 'surface')))
+    deepStrictEqual(Object.fromEntries(own.map((t) => [t, fact(target[t], 'term')])),
+      { 'py-data': { word: 'data', noun: 'data package' } })
+  })
+
+  // A copy made before the definition declared `term` has none of its own.
+  test('term: an older copy of a bundled consumer keeps its words while it declares that surface', () => {
+    const off = { entity: { active: false } }
+    const target = applyFacts({ main: { [KIT]: { target: {
+      py: { name: 'py' },
+      'py-data': { name: 'py-data', surface: 'data', consumes: 'py', phase: off },
+      frame: { name: 'frame', origname: 'py-data', surface: 'frame', consumes: 'py', phase: off },
+      other: { name: 'other', origname: 'py-data', surface: 'data', consumes: 'py', phase: off,
+        base: 'node_modules/@acme/sdkgen-data/.sdk' },
+    } } } }).main[KIT].target
+    deepStrictEqual([fact(target['py-data'], 'term'), surfaceOf(target['py-data']),
+      surfaceName(target['py-data'])],
+    [{ word: 'data', noun: 'data package' }, 'data', 'Python Data package'])
+    deepStrictEqual([fact(target.frame, 'term'), surfaceOf(target.frame)],
+      [{ word: '', noun: '' }, ''])
+    deepStrictEqual([fact(target.other, 'term'), surfaceOf(target.other)],
+      [{ word: '', noun: '' }, ''])
+  })
+
+  test('term: the generator words its own surfaces, whatever the target declares', () => {
+    const target = applyFacts({ main: { [KIT]: { target: {
+      cli: { name: 'cli', title: 'Go CLI', surface: 'cli', phase: { entity: { active: false } },
+        term: { word: 'command line', noun: 'command line' } },
+      ts: { name: 'ts', title: 'TypeScript' },
+    } } } }).main[KIT].target
+    deepStrictEqual([fact(target.cli, 'term'), surfaceName(target.cli)],
+      [{ word: 'CLI', noun: 'CLI' }, 'Go CLI'])
+    deepStrictEqual([fact(target.ts, 'term'), surfaceName(target.ts)],
+      [{ word: 'SDK', noun: 'SDK' }, 'TypeScript SDK'])
   })
 
   test('consumes: an alias of the wrapped target answers, and two of them name both', () => {
@@ -256,8 +302,11 @@ describe('escaped text', () => {
     strictEqual(fact(kit.entity.moon, 'desc').raw, 'M | N')
     strictEqual(fact(kit.entity.moon, 'desc').vendor, true)
     strictEqual(fact(kit.feature.netsim, 'title').raw, kit.feature.netsim.title)
-    for (const name of Object.keys(kit.feature.netsim.config.options)) {
-      ok(null != fact(kit.feature.netsim, 'option')[name].value, name)
+    const own = Object.values(fact(kit, 'option'))
+      .filter((rec: any) => 'netsim' === rec.feature && undefined !== rec.default) as any[]
+    ok(0 < own.length)
+    for (const rec of own) {
+      ok(null != fact(kit.feature.netsim, 'option')[rec.path.slice('feature.netsim.'.length)].value, rec.path)
     }
   })
 
@@ -286,6 +335,19 @@ describe('escaped text', () => {
     strictEqual(option.cb.type.cell, 'number \\| map')
     strictEqual(option.sep.type, undefined)
   })
+
+  test('a feature option goes by the name a caller sets, and a secret one shows its type alone', () => {
+    const kit = applyFacts({ main: { [KIT]: {
+      feature: { f: { name: 'f', title: 'F', config: { options: { maxSize: 5, key: 'not-printed-1', old: 1 } },
+        option: { maxSize: { name: 'size.max' } } } },
+      option: { 'feature.f.key': { secret: true }, 'feature.f.old': { active: false } },
+    } } }).main[KIT]
+    const option = fact(kit.feature.f, 'option')
+    deepStrictEqual(Object.keys(option).sort(), ['key', 'size.max'])
+    strictEqual(option['size.max'].value.raw, '5')
+    deepStrictEqual(Object.keys(option.key), ['type'])
+    strictEqual(option.key.type.raw, 'string')
+  })
 })
 
 
@@ -310,12 +372,28 @@ const AUTH_STATES: [string, string, string?][] = [
 const NEEDS: Record<string, string[]> = {
   'public': [],
   'bearer, renamed, no prefix': ['apikey'],
-  'basic in the header': ['apikey', 'secret'],
+  'basic in the header': ['username', 'password'],
   'basic in the query': ['apikey'],
   'basic, suppressed': [],
-  'spec http basic': ['apikey', 'secret'],
+  'spec http basic': ['username', 'password'],
   'spec cookie key': [],
   'basic while the spec declares no auth': [],
+}
+
+// Each state's kind, and the record each of its slots reads. Basic joins user
+// and password in the header, so Basic placed elsewhere sends a key.
+const KEY = { kind: 'apikey', slot: { key: 'apikey' } }
+const BASIC = { kind: 'basic', slot: { user: 'username', pass: 'password' } }
+const NONE = { kind: '', slot: {} }
+const KINDS: Record<string, { kind: string, slot: Record<string, string> }> = {
+  'public': NONE,
+  'bearer, renamed, no prefix': KEY,
+  'basic in the header': BASIC,
+  'basic in the query': KEY,
+  'basic, suppressed': NONE,
+  'spec http basic': BASIC,
+  'spec cookie key': KEY,
+  'basic while the spec declares no auth': NONE,
 }
 
 
@@ -339,8 +417,14 @@ describe('auth, server and environment facts', () => {
           prefix: resolveAuthPrefix(model),
           secret: basic && 'header' === where && !suppressed,
           required: required && !suppressed,
+          takes: 0 < NEEDS[label].length,
+          ...KINDS[label],
           needs: NEEDS[label],
           credential: required ? NEEDS[label] : [],
+          refuses: required && 0 < NEEDS[label].length,
+          renamed: [],
+          dropped: [],
+          unchosen: [],
         }, label + (required ? ', required' : ''))
       }
     }
@@ -438,29 +522,31 @@ describe('security scheme facts', () => {
 
   const BASIC_ALTERNATIVE = {
     scheme: 'basicAuth', primary: false, kind: 'basic', in: 'header', name: 'Authorization',
-    prefix: 'Basic', needs: ['apikey', 'secret'], credential: ['apikey', 'secret'],
+    prefix: 'Basic', slot: { user: 'username', pass: 'password' }, needs: ['username', 'password'],
+    credential: ['username', 'password'],
   }
 
   test('schemes: an hmac primary compiles its format once, beside its Basic alternative', () => {
     const kit = payconex().main[KIT]
     deepStrictEqual(fact(kit, 'schemes'), [{
       scheme: 'hmac', primary: true, kind: 'hmac', in: 'header', name: 'Authorization',
-      prefix: 'Bearer', needs: ['apikey', 'secret'], credential: ['apikey', 'secret'], hmac: PAYCONEX_FORMAT,
+      prefix: 'Bearer', slot: { id: 'key.id', secret: 'key.secret' }, needs: ['key.id', 'key.secret'],
+      credential: ['key.id', 'key.secret'], hmac: PAYCONEX_FORMAT,
     }, BASIC_ALTERNATIVE])
     deepStrictEqual(fact(kit, 'servers').map((s: any) => [s.name, s.scheme]),
       [['prod', 'hmac'], ['cert', 'basicAuth']])
     strictEqual(fact(kit, 'auth').secret, true)
     strictEqual(fact(kit, 'auth').required, true)
-    deepStrictEqual(fact(kit, 'auth').credential, ['apikey', 'secret'])
+    deepStrictEqual(fact(kit, 'auth').credential, ['key.id', 'key.secret'])
   })
 
   test('schemes: a project that does not require its credential is refused without none', () => {
     const kit = payconex('').main[KIT]
     strictEqual(fact(kit, 'auth').required, false)
-    deepStrictEqual(fact(kit, 'auth').needs, ['apikey', 'secret'])
+    deepStrictEqual(fact(kit, 'auth').needs, ['key.id', 'key.secret'])
     deepStrictEqual(fact(kit, 'auth').credential, [])
     deepStrictEqual(fact(kit, 'schemes').map((s: any) => [s.scheme, s.needs, s.credential]), [
-      ['hmac', ['apikey', 'secret'], []], ['basicAuth', ['apikey', 'secret'], []]])
+      ['hmac', ['key.id', 'key.secret'], []], ['basicAuth', ['username', 'password'], []]])
 
     const off = payconex(REQUIRED + 'main: kit: config: auth: active: false\n').main[KIT]
     strictEqual(fact(off, 'auth').required, false)
@@ -468,16 +554,19 @@ describe('security scheme facts', () => {
   })
 
   test('config: every target carries the schemes a client chooses between', () => {
-    const needs = ['apikey', 'secret']
-    const basic = (credential: string[]) => ({
-      name: 'basicAuth', kind: 'basic', credential, needs,
-      auth: { prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' },
+    const needs = ['key.id', 'key.secret']
+    const pair = ['username', 'password']
+    const basic = (required: boolean) => ({
+      name: 'basicAuth', kind: 'basic', slot: { user: 'username', pass: 'password' },
+      credential: required ? pair : [], needs: pair,
+      auth: { prefix: 'Basic', in: 'header', name: 'Authorization' },
     })
-    for (const [extra, credential] of [[REQUIRED, ['apikey', 'secret']], ['', []]] as [string, string[]][]) {
+    for (const [extra, credential] of [[REQUIRED, needs], ['', []]] as [string, string[]][]) {
       const model = payconex(extra)
       for (const target of ['ts', 'go']) {
         const def = configDefinition(model, target).def
-        deepStrictEqual(def.schemes, [{ ...PAYCONEX_SCHEME, credential, needs }, basic(credential)], target)
+        deepStrictEqual(def.schemes, [{ ...PAYCONEX_SCHEME, credential, needs },
+          basic(0 < credential.length)], target)
         deepStrictEqual(def.credential, 0 === credential.length ? undefined : credential, target)
         deepStrictEqual(def.needs, needs, target)
         deepStrictEqual(def.servers.map((s: any) => s.scheme), ['hmac', 'basicAuth'], target)
@@ -487,24 +576,25 @@ describe('security scheme facts', () => {
   })
 
   test('optdoc: the scheme option is listed where there is a choice, the seam where a scheme signs', () => {
-    const listed = (model: any) => Object.fromEntries(['auth.scheme', 'secret', 'system.now', 'system.nonce']
-      .map((name) => [name, fact(model.main[KIT], 'optdoc')[name].listed]))
+    const listed = (model: any, ids: string[]) => Object.fromEntries(
+      ['auth.scheme', ...ids, 'system.now', 'system.nonce']
+        .map((name) => [name, fact(model.main[KIT], 'optdoc')[name]?.listed ?? null]))
     for (const extra of [REQUIRED, '']) {
-      deepStrictEqual(listed(payconex(extra)), {
-        'auth.scheme': true, secret: true, 'system.now': true, 'system.nonce': true,
+      deepStrictEqual(listed(payconex(extra), ['key.secret', 'password']), {
+        'auth.scheme': true, 'key.secret': true, password: true, 'system.now': true, 'system.nonce': true,
       })
     }
     deepStrictEqual(listed(makeModel(['ts'], undefined,
       "main: kit: info: security: { scheme: 'bearerAuth', type: 'http', prefix: 'Bearer' }",
-      undefined, undefined, API_AUTH)), {
-      'auth.scheme': false, secret: false, 'system.now': false, 'system.nonce': false,
+      undefined, undefined, API_AUTH), ['token', 'password']), {
+      'auth.scheme': false, token: true, password: null, 'system.now': false, 'system.nonce': false,
     })
-    // The secret a Basic alternative takes is listed whether or not construction needs it.
+    // The password a Basic alternative takes is listed whether or not construction needs it.
     deepStrictEqual(listed(makeModel(['ts'], undefined,
       "main: kit: info: security: { scheme: 'bearerAuth', type: 'http', prefix: 'Bearer', alternatives: " +
       "[[ { scheme: 'basicAuth', type: 'http', in: 'header', name: 'Authorization', prefix: 'Basic' } ]] }",
-      undefined, undefined, API_AUTH)), {
-      'auth.scheme': true, secret: true, 'system.now': false, 'system.nonce': false,
+      undefined, undefined, API_AUTH), ['token', 'password']), {
+      'auth.scheme': true, token: true, password: true, 'system.now': false, 'system.nonce': false,
     })
   })
 
@@ -559,20 +649,87 @@ describe('security scheme facts', () => {
     }
   })
 
-  test('a server naming a set of declared schemes takes none of its own, and is warned about', () => {
+  test('a server naming a set sends it, and is warned about for a client that sends one scheme', () => {
     const model = payconex9()
+    model.main[KIT].info.requirement.push(['basicAuth', 'hmac'])
     model.main[KIT].info.servers[0].scheme = 'hmac+basicAuth'
     applyFacts(model)
-    deepStrictEqual(fact(model.main[KIT], 'servers').map((s: any) => [s.name, s.scheme]),
-      [['prod', ''], ['cert', 'basicAuth']])
+    deepStrictEqual(fact(model.main[KIT], 'servers').map((s: any) => [s.name, s.scheme, s.set]),
+      [['prod', '', 'basicAuth+hmac'], ['cert', 'basicAuth', 'basicAuth']])
+    deepStrictEqual(configDefinition(model, 'ts').def.servers.map((s: any) => [s.scheme, s.set]),
+      [[undefined, 'basicAuth+hmac'], ['basicAuth', 'basicAuth']])
     const warns: any[] = []
     deepStrictEqual(warnServerSets(model, { warn: (e: any) => warns.push(e) }),
-      ['server "prod" names the set "hmac+basicAuth"'])
+      ['server "prod" defaults to the set "basicAuth+hmac"'])
     strictEqual(warns.length, 1)
     strictEqual(warns[0].point, 'server-scheme-set')
     ok(warns[0].note.includes('one scheme per server'), warns[0].note)
     deepStrictEqual(warnServerSets(payconex9(), { warn: (e: any) => warns.push(e) }), [])
     strictEqual(warns.length, 1)
+  })
+
+  // 5.1.0 took each of these: a join of declared schemes, the primary where
+  // it opens a set of several, and a scheme a dropped set holds alone.
+  test('a server naming what 5.1.0 took and no set holds chooses none, and is warned of', () => {
+    const warned = (edit: (info: any) => void, servers: string[][], unchosen: any[]) => {
+      const model = payconex9()
+      edit(model.main[KIT].info)
+      applyFacts(model)
+      deepStrictEqual(fact(model.main[KIT], 'servers').map((s: any) => [s.name, s.scheme, s.set]), servers)
+      deepStrictEqual(fact(model.main[KIT], 'auth').unchosen, unchosen)
+      const warns: any[] = []
+      warnServerSets(model, { warn: (e: any) => warns.push(e) })
+      deepStrictEqual(warns.map((w) => w.point), ['server-scheme-unchosen'])
+      ok(warns[0].note.includes('server "' + unchosen[0].server + '" defaults to "' +
+        unchosen[0].scheme + '"'), warns[0].note)
+    }
+    warned((info) => { info.servers[0].scheme = 'hmac+basicAuth' },
+      [['prod', '', ''], ['cert', 'basicAuth', 'basicAuth']], [{ server: 'prod', scheme: 'hmac+basicAuth' }])
+    warned((info) => {
+      info.requirement = [['hmac', 'basicAuth']]
+      info.servers[1].scheme = ''
+    }, [['prod', 'hmac', ''], ['cert', '', '']], [{ server: 'prod', scheme: 'hmac' }])
+    // `x+y` is also the pair's name, so its own set is dropped, and the
+    // server that names the scheme does not choose the pair.
+    warned((info) => {
+      const key = (name: string) => ({ type: 'apiKey', in: 'header', name, prefix: '' })
+      Object.assign(info.scheme, { 'x+y': key('X-XY'), x: key('X-X'), y: key('X-Y') })
+      info.requirement.push(['x+y'], ['x', 'y'])
+      info.servers[1].scheme = 'x+y'
+    }, [['prod', 'hmac', 'hmac'], ['cert', '', '']], [{ server: 'cert', scheme: 'x+y' }])
+  })
+
+  test('a server naming the scheme 5.1.0 took as primary, in a set now dropped, chooses none', () => {
+    const model = payconex9()
+    const kit = model.main[KIT]
+    const oauth = { type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer',
+      exchange: { grant: 'client_credentials', url: 'https://vault.example.com/oauth/token' } }
+    Object.assign(kit.info.scheme, { o1: oauth, o2: oauth })
+    kit.info.requirement.unshift(['o1', 'o2'])
+    kit.info.servers[1].scheme = 'o1'
+    applyFacts(model)
+    deepStrictEqual(fact(kit, 'servers').map((s: any) => [s.name, s.scheme, s.set]),
+      [['prod', 'hmac', 'hmac'], ['cert', '', '']])
+    deepStrictEqual(fact(kit, 'auth').unchosen, [{ server: 'cert', scheme: 'o1' }])
+  })
+
+  test('a server naming a scheme whose name holds + chooses the set that holds it alone', () => {
+    const model = payconex9()
+    model.main[KIT].info.scheme['x+y'] = { type: 'apiKey', in: 'header', name: 'X-XY', prefix: '' }
+    model.main[KIT].info.requirement.push(['x+y'])
+    model.main[KIT].info.servers[1].scheme = 'x+y'
+    applyFacts(model)
+    deepStrictEqual(fact(model.main[KIT], 'servers').map((s: any) => [s.name, s.scheme, s.set]),
+      [['prod', 'hmac', 'hmac'], ['cert', 'x+y', 'x+y']])
+    deepStrictEqual(fact(model.main[KIT], 'auth').unchosen, [])
+  })
+
+  test('a server naming a scheme no set holds alone fails, naming the sets', () => {
+    const model = payconex9()
+    model.main[KIT].info.requirement = [['hmac'], ['basicAuth', 'hmac']]
+    model.main[KIT].info.servers[1].scheme = 'basicAuth'
+    throws(() => applyFacts(model),
+      /Server "cert" uses the security scheme "basicAuth", which no set of the API holds alone: its sets are hmac, basicAuth\+hmac\./)
   })
 
   test('a server naming a set that holds an undeclared scheme fails', () => {
@@ -624,8 +781,10 @@ describe('target, entity and project facts', () => {
       'main: kit: target: go: output: root: true',
     ].join('\n')).main[KIT]
     deepStrictEqual(fact(kit, 'external'), [
-      { name: 'go-cli', title: 'Go CLI', surface: 'cli', dir: '../acme-cli', url: 'https://github.com/acme/demo-cli' },
-      { name: 'py', title: 'Python', surface: 'sdk', dir: '../acme-py', url: '' },
+      { name: 'go-cli', title: 'Go CLI', surface: 'cli', term: { word: 'CLI', noun: 'CLI' },
+        dir: '../acme-cli', url: 'https://github.com/acme/demo-cli' },
+      { name: 'py', title: 'Python', surface: 'sdk', term: { word: 'SDK', noun: 'SDK' },
+        dir: '../acme-py', url: '' },
     ])
 
     const hosted = makeModel(['ts'], undefined, [
@@ -680,13 +839,13 @@ describe('target, entity and project facts', () => {
   })
 
   test('option: a resolved record per option, keyed by id, and the spec they assemble', () => {
-    const model = makeModel(['ts'])
+    const model = makeModel(['ts'], undefined, BASIC_TEMPLATED)
     const records = fact(model.main[KIT], 'option')
     const paths = Object.fromEntries(Object.values(records)
       .filter((r: any) => r.active && null == r.feature).map((r: any) => [r.name, r.path]))
     deepStrictEqual(
       [paths.password, paths['path.prefix'], paths['limit.buffer'], paths['server.name']],
-      ['secret', 'prefix', 'maxBuffer', 'server'])
+      ['password', 'path.prefix', 'limit.buffer', 'server.name'])
     deepStrictEqual(Object.keys(fact(model.main[KIT], 'optspec')),
       [...new Set(Object.values(paths).map((p: any) => p.split('.')[0]))]
         .filter((p) => 'feature' !== p).sort().concat('feature'))

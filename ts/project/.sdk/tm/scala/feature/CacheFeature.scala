@@ -15,11 +15,13 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
 
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
-  private var store: JMap[String, CacheEntry] = null
-  private var order: JList[String] = null
   private var secret: SecretKeySpec = null
 
-  // Activity tracking (mirrors the ts client._cache record).
+  // The store and the activity tracking (mirrors the ts client._cache
+  // record) change under the lock.
+  private val lock = new Object()
+  private var store: JMap[String, CacheEntry] = null
+  private var order: JList[String] = null
   var hit: Int = 0
   var miss: Int = 0
   var bypass: Int = 0
@@ -64,7 +66,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     var method = "GET"
     val m = fetchdef.get("method")
     m match {
-      case s: String if s != "" => method = s.toUpperCase()
+      case s: String if s != "" => method = s.toUpperCase(java.util.Locale.ROOT)
       case _ =>
     }
 
@@ -76,7 +78,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     val mit = methods.iterator()
     while (!cacheable && mit.hasNext) {
       val cm = mit.next()
-      if (cm.toUpperCase().equals(method)) {
+      if (cm.toUpperCase(java.util.Locale.ROOT).equals(method)) {
         cacheable = true
       }
     }
@@ -94,9 +96,15 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     val key = method + " " + url + " " + digest(fetchdef.get("headers"))
     val now = FeatureOptions.foptNow(this.options).getAsLong()
 
-    val hitEntry = this.store.get(key)
-    if (hitEntry != null && hitEntry.expiry > now) {
-      this.hit += 1
+    val hitEntry = lock.synchronized {
+      val entry = this.store.get(key)
+      if (entry != null && entry.expiry > now) {
+        this.hit += 1
+        entry
+      }
+      else null
+    }
+    if (hitEntry != null) {
       return replay(hitEntry.snapshot)
     }
 
@@ -105,37 +113,44 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
       res = inner(ctx, url, fetchdef)
     } catch {
       case err: RuntimeException =>
-        this.bypass += 1
+        bypassed()
         throw err
     }
 
     // A body that declares another type than JSON passes by, unread.
     if (storable(res) && !json(res)) {
-      this.bypass += 1
+      bypassed()
       return res
     }
 
     if (storable(res)) {
       val snapshot = this.snapshot(res)
       val ttl = CacheFeature.lifetime(snapshot.headers, FeatureOptions.foptInt(this.options, "ttl", 5000).toLong)
-      if (ttl <= 0) {
-        this.bypass += 1
-        return replay(snapshot)
+      lock.synchronized {
+        if (ttl <= 0) {
+          this.bypass += 1
+        }
+        else {
+          drop(key)
+          evict()
+          val entry = new CacheEntry()
+          entry.expiry = now + ttl
+          entry.scope = CacheFeature.scope(url)
+          entry.snapshot = snapshot
+          this.store.put(key, entry)
+          this.order.add(key)
+          this.miss += 1
+        }
       }
-      drop(key)
-      evict()
-      val entry = new CacheEntry()
-      entry.expiry = now + ttl
-      entry.scope = CacheFeature.scope(url)
-      entry.snapshot = snapshot
-      this.store.put(key, entry)
-      this.order.add(key)
-      this.miss += 1
       return replay(snapshot)
     }
 
-    this.bypass += 1
+    bypassed()
     res
+  }
+
+  private def bypassed(): Unit = lock.synchronized {
+    this.bypass += 1
   }
 
   private def digest(headers: Object): String = {
@@ -146,7 +161,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
         while (it.hasNext) {
           val h = it.next()
           if (h.getValue != null) {
-            pairs.add((String.valueOf(h.getKey).toLowerCase(), String.valueOf(h.getValue)))
+            pairs.add((String.valueOf(h.getKey).toLowerCase(java.util.Locale.ROOT), String.valueOf(h.getValue)))
           }
         }
       case _ =>
@@ -163,17 +178,20 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
   private def invalidate(url: String): Unit = {
     val path = CacheFeature.scope(url)
     val collection = CacheFeature.parent(path)
-    val dropped = new ArrayList[String]()
-    val it = this.store.entrySet().iterator()
-    while (it.hasNext) {
-      val e = it.next()
-      if (CacheFeature.under(e.getValue.scope, path) || e.getValue.scope == collection) {
-        dropped.add(e.getKey)
+    lock.synchronized {
+      val dropped = new ArrayList[String]()
+      val it = this.store.entrySet().iterator()
+      while (it.hasNext) {
+        val e = it.next()
+        if (CacheFeature.under(e.getValue.scope, path) || e.getValue.scope == collection) {
+          dropped.add(e.getKey)
+        }
       }
+      dropped.forEach(k => drop(k))
     }
-    dropped.forEach(k => drop(k))
   }
 
+  // drop and evict run under the lock.
   private def drop(key: String): Unit = {
     if (this.store.remove(key) != null) {
       this.order.remove(key)
@@ -223,7 +241,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
           val it = hm.entrySet().iterator()
           while (it.hasNext) {
             val h = it.next()
-            snap.headers.put(h.getKey.toLowerCase(), h.getValue)
+            snap.headers.put(h.getKey.toLowerCase(java.util.Locale.ROOT), h.getValue)
           }
         case _ =>
       }
@@ -271,8 +289,8 @@ object CacheFeature {
     val it = headers.entrySet().iterator()
     while (it.hasNext) {
       val h = it.next()
-      if (h.getKey.toLowerCase() == "cache-control") {
-        control = String.valueOf(h.getValue).toLowerCase()
+      if (h.getKey.toLowerCase(java.util.Locale.ROOT) == "cache-control") {
+        control = String.valueOf(h.getValue).toLowerCase(java.util.Locale.ROOT)
       }
     }
     val directives = control.split(",").map(_.trim)

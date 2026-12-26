@@ -26,7 +26,7 @@ public:
 
   const std::string& name() const { return slot_; }
 
-  // The whole body, or one range of it, within maxBuffer. With the binary
+  // The whole body, or one range of it, within limit.buffer. With the binary
   // feature active every call is the feature's.
   std::vector<uint8_t> bytes(const Value& opts = Value::undef(),
                              const Value& ctrl = Value::undef()) {

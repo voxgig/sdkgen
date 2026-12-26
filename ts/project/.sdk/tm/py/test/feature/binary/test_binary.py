@@ -34,11 +34,11 @@ from test.runner import at_path
 ETAG = '"v1"'
 SIZE = 70000
 
-PROBE = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": None}))
+PROBE = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": {"active": False}}))
 CONFIG = PROBE.get_root_ctx().config
 # The plugins this SDK was generated with, as the active feature holds them.
 PLUGINS = sorted(p for p in ProjectNameSDK(at_path({
-    "base": "http://127.0.0.1:1", "auth": None, "feature": {"binary": {"active": True}},
+    "base": "http://127.0.0.1:1", "auth": {"active": False}, "feature": {"binary": {"active": True}},
 }))._binary._plugins if p is not None)
 
 RAN = {"ran": 0, "failed": 0}
@@ -156,7 +156,7 @@ def _slots():
 
 
 def _client(base, opts=None, sdkopts=None):
-    return ProjectNameSDK(at_path(dict({"auth": None, **(sdkopts or {})}, base=base,
+    return ProjectNameSDK(at_path(dict({"auth": {"active": False}, **(sdkopts or {})}, base=base,
                                        feature={"binary": dict(opts or {}, active=True)})))
 
 
@@ -309,15 +309,15 @@ def _read_cases(slot):
         _ent, h = _handle(_client(net.base, None, {"system": {"fetch": _short_fetch}}), slot)
         _refused(lambda: h.bytes(), "binary_truncated")
 
-    @add("past maxBuffer is refused in memory")
+    @add("past limit.buffer is refused in memory")
     def _(net):
-        _ent, h = _handle(_client(net.base, None, {"maxBuffer": 100}), slot)
+        _ent, h = _handle(_client(net.base, None, {"limit": {"buffer": 100}}), slot)
         _refused(lambda: h.bytes(), "binary_too_large")
 
-    @add("past maxBuffer with no declared length is refused as it arrives")
+    @add("past limit.buffer with no declared length is refused as it arrives")
     def _(net):
         net.set_fault("chunked")
-        _ent, h = _handle(_client(net.base, None, {"maxBuffer": 100}), slot)
+        _ent, h = _handle(_client(net.base, None, {"limit": {"buffer": 100}}), slot)
         _refused(lambda: h.bytes(), "binary_too_large")
 
     @add("a digest that does not match fails closed")
@@ -337,10 +337,10 @@ def _read_cases(slot):
         h.bytes()
         assert {"algorithm": "sha-512", "verified": has("digest")} == h.info()["digest"]
 
-    @add("requireDigest refuses a file with no digest")
+    @add("digest.required refuses a file with no digest")
     def _(net):
         net.set_fault("nodigest")
-        _ent, h = _handle(_client(net.base, {"requireDigest": True}), slot)
+        _ent, h = _handle(_client(net.base, {"digest": {"required": True}}), slot)
         _refused(lambda: h.bytes(), "binary_digest_required")
 
     @add("read: false refuses before any request")
@@ -477,11 +477,11 @@ def _read_cases(slot):
             _refused(lambda: h.save(os.path.join(d, "x.bin")), "binary_truncated")
             assert [] == os.listdir(d)
 
-        @add("an undeclared length past maxBytes fails, and leaves no partial file")
+        @add("an undeclared length past size.max fails, and leaves no partial file")
         def _(net):
             net.set_fault("chunked")
             d = _tmpdir()
-            _ent, h = _handle(_client(net.base, {"maxBytes": 100}), slot)
+            _ent, h = _handle(_client(net.base, {"size": {"max": 100}}), slot)
             _refused(lambda: h.save(os.path.join(d, "x.bin")), "binary_too_large")
             assert [] == os.listdir(d)
 
@@ -672,9 +672,9 @@ def _write_cases(slot):
             assert "write" == sent["transfer"]["direction"] and slot["slot"] == sent["transfer"]["slot"]
             assert "reopen" not in sent
 
-        @add("a stream source past maxBuffer still moves, unbuffered")
+        @add("a stream source past limit.buffer still moves, unbuffered")
         def _(net):
-            sdk = _client(net.base, None, {"maxBuffer": 1024})
+            sdk = _client(net.base, None, {"limit": {"buffer": 1024}})
             _ent, h = _handle(sdk, slot)
             h.put(sdk.binary.stream(bytes([i & 255]) * 512 for i in range(64)))
             body = net.arrivals[0]["body"]
@@ -1714,7 +1714,7 @@ def _resume_hardening_cases():
             assert "binary_digest_mismatch" == getattr(err, "code", None), "a wrong digest of the part passed"
             assert not os.path.exists(k["file"])
 
-            k, h, err, before = resumed({"content-digest": part("sha-256")}, {"requireDigest": True})
+            k, h, err, before = resumed({"content-digest": part("sha-256")}, {"digest": {"required": True}})
             assert "binary_digest_required" == getattr(err, "code", None), \
                 "a digest of the part stood for the file"
             assert not os.path.exists(k["file"])
@@ -1726,7 +1726,7 @@ def _resume_hardening_cases():
                 "a digest of the part verified the file"
 
             for alg in ("sha-256", "sha-512"):
-                k, h, err, before = resumed({"repr-digest": _sha(alg, full)}, {"requireDigest": True})
+                k, h, err, before = resumed({"repr-digest": _sha(alg, full)}, {"digest": {"required": True}})
                 assert err is None, (alg, err)
                 assert full == content(k["file"]), alg
                 assert {"algorithm": alg, "verified": True} == h.info()["digest"], alg
@@ -2179,7 +2179,7 @@ def _hardening_cases(stall_base):
             if has("stream"):
                 for bad in (-1, float("nan"), float("inf"), 1.5):
                     s = scripted(lambda u, d, n: _answer(200, typed(), file))
-                    assert file == b"".join(_handle(_via(s, {"maxBytes": bad}), read)[1].stream()), bad
+                    assert file == b"".join(_handle(_via(s, {"size": {"max": bad}}), read)[1].stream()), bad
             for bad in (-1, 1.5, float("nan")):
                 s = scripted(lambda u, d, n: _answer(200, typed(), file))
                 assert file == _handle(_via(s, {"idle": bad, "connect": bad}), read)[1].bytes(), bad
@@ -2330,7 +2330,7 @@ def _hardening_cases(stall_base):
             assert file == h.bytes()
             assert {"algorithm": "sha-256", "verified": False, "reason": "coded"} == h.info()["digest"]
             s = scripted(lambda u, d, n: _answer(200, typed(digests), file))
-            _refused(lambda: _handle(_via(s, {"identity": False, "requireDigest": True}), read)[1].bytes(),
+            _refused(lambda: _handle(_via(s, {"identity": False, "digest": {"required": True}}), read)[1].bytes(),
                      "binary_digest_required")
             for listed in ("identity, identity", " IDENTITY ,identity"):
                 s = scripted(lambda u, d, n: _answer(200, typed({"content-encoding": listed,

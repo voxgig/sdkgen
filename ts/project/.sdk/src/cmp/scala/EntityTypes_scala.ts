@@ -15,7 +15,7 @@ import {
 
 import { scalaPackage } from './utility_scala'
 
-import { LANG } from './Language_scala'
+import { LANG, scalaName, scalaParam } from './Language_scala'
 
 
 // A case class's constructor takes the instance and each field, and the JVM
@@ -23,26 +23,9 @@ import { LANG } from './Language_scala'
 const CASE_CLASS_MAX_FIELDS = 254
 
 
-// Scala reserved words, which a case-class parameter takes backquoted.
-const SCALA_KEYWORDS = new Set<string>([
-  'abstract', 'case', 'catch', 'class', 'def', 'do', 'else', 'enum', 'export',
-  'extends', 'false', 'final', 'finally', 'for', 'forSome', 'given', 'if',
-  'implicit', 'import', 'lazy', 'match', 'new', 'null', 'object', 'override',
-  'package', 'private', 'protected', 'return', 'sealed', 'super', 'then',
-  'this', 'throw', 'trait', 'true', 'try', 'type', 'val', 'var', 'while',
-  'with', 'yield',
-])
-
-
 // A bare `_` is the wildcard, backquoted or not.
 function scalaIdent(name: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && '_' !== name
-}
-
-
-// A name ending in `_` lexes with the colon after it as one identifier.
-function scalaParam(name: string): string {
-  return SCALA_KEYWORDS.has(name) || name.endsWith('_') ? '`' + name + '`' : name
 }
 
 
@@ -63,10 +46,10 @@ function usableItems(typeName: string, items: any[], log?: any): any[] {
       }
       return false
     }
-    if (seen.has(it.name)) {
+    if (seen.has(scalaName(it.name))) {
       return false
     }
-    seen.add(it.name)
+    seen.add(scalaName(it.name))
     return true
   })
 }
@@ -77,8 +60,18 @@ function pastParameterLimit(usable: any[]): boolean {
 }
 
 
+// The names left out below, which the wire still carries as they are written.
+function otherNames(items: any[]): string {
+  const names = items.filter((it: any) => null != it?.name && !scalaIdent(it.name))
+    .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
+  return 0 === names.length ? '' :
+    `  // Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`
+}
+
+
 function emitCaseClass(typeName: string, items: any[], log?: any): void {
   const usable = usableItems(typeName, items, log)
+  Content(otherNames(items))
 
   if (0 === usable.length) {
     Content(`  final case class ${typeName}()

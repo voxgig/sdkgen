@@ -10,9 +10,9 @@ definition suite reads the API definition instead.
 `test/definition.test.ts` (`test/definition.test.js` in the js target) holds
 one test per HTTP operation that the SDK has a method for: a `load`, `list`,
 `create`, `update`, `patch` or `remove`. An operation under any other name
-has no method, so it has no test. Each test builds the client with an
-`apikey` alone, answers the one request it sends from a mock transport, and
-checks these against the definition:
+has no method, so it has no test. Each test builds the client with the
+credential its scheme reads alone, answers the one request it sends from a
+mock transport, and checks these against the definition:
 
 | Check | Fails when |
 | --- | --- |
@@ -20,8 +20,8 @@ checks these against the definition:
 | Query | a query parameter is not one the definition declares, such as a path parameter sent twice, a header parameter sent as a query parameter, or a model name sent in place of the definition's (`resource_id` for Lob's `resource_ids`), or a declared query parameter that the test passes to a list, load or remove does not arrive. A create, update or patch sends its input as the body, so it is not checked for one. The query parameter the SDK's own key goes in passes on every operation, as the SDK sends the key whether or not the definition applies its scheme there |
 | Headers | a header parameter the test passes does not arrive as a header under the definition's name. The credential check owns the header the security scheme names and the header the SDK's own credential goes in, and the SDK sets the content type from the body it sends |
 | Cookies | a cookie parameter the test passes does not arrive in the `Cookie` header as `name=value`, percent-encoded, beside the cookies the client's own headers send |
-| Body | a header, cookie or query parameter the test passes to a create or update, whose name the JSON request body declares too, does not also arrive in the body with the value the test passed. The call has one value for the name, and the SDK sends it in both places only when the JSON request body declares it and it is not read-only, so a property the body marks read-only is not checked. The [model reference](../reference/model.md#api-model-attributes) gives the rule |
-| Credential | the request lacks the credential the security scheme names: an HTTP Basic pair with the key as the user, a bearer token, or an API key in its header, query or cookie. A generated SDK sends one credential, under the scheme its placement meets: the scheme apidef chose, unless `main.kit.config.auth` moves the credential to where one of the operation's other schemes puts it, as for a definition that lists a cookie first and a bearer token beside it. An operation secured only by another scheme is not checked for one |
+| Body | a header, cookie or query parameter the test passes to a create or update, whose name the JSON request body declares too, does not also arrive in the body with the value the test passed. The call has one value for the name, and the SDK sends it in both places only when the JSON request body declares it and it is not read-only, so a property the body marks read-only is not checked. The [model reference](../reference/model.md#api-model-attributes) gives the rule. An operation that declares no request body sends one, or a `Content-Type`, when the test passes only what the operation declares |
+| Credential | the request lacks the credential the security scheme names: an HTTP Basic pair with the key as the user, a bearer token, or an API key in its header, query, or cookie. A scheme that only your guide declares is checked as the model describes it. A generated SDK sends one credential, under the scheme its placement meets: the scheme apidef chose, unless `main.kit.config.auth` moves the credential to where one of the operation's other schemes puts it, as for a definition that lists a cookie first and a bearer token beside it. An operation secured only by another scheme is not checked for one. A definition can also declare the key as a parameter of the operation. The test leaves that one out, so that the client's own key must arrive there, but where the SDK needs it to choose the route: there the test passes it, and checks no credential |
 | Response | the SDK reads a different number of records, or a different record, than the definition's response example holds |
 
 An operation that answers a file is refused by its plain method, so its
@@ -31,7 +31,8 @@ The route, the query and the credential are checked as for any other
 operation. In place of the response check, the bytes must arrive as the
 mock answered them, or leave as the test gave them. The handle's calls take
 no argument of the endpoint, so the test gives each query parameter as a
-default in the client's `params` option.
+default in the client's `params` option, and each header and cookie in the
+call's own `headers`.
 
 The response check compares only what the example proves. A list compares
 the body when it is an array, or the one list of objects in a page, whose
@@ -82,7 +83,9 @@ The reason prints with the skip, so the exception stays visible.
 ## Where the checks come from
 
 The generator reads the resolved API definition that apidef publishes during
-the model build, never the model (`definitionPlan`, pinned by
-`ts/test/definition.test.ts`). Only the ts and js targets generate the suite,
+the model build, not the model (`definitionPlan`, pinned by
+`ts/test/definition.test.ts`). The one exception is a security scheme that
+only your guide declares, which the definition does not hold. Only the ts and
+js targets generate the suite,
 the same two that carry the live suite described in
 [Run a generated SDK's live suite](./run-a-live-suite.md).

@@ -38,6 +38,12 @@ static voxgig_value* rep_boom(void* ud, int64_t n, voxgig_value* fd, Context* ct
   *e = context_make_error(ctx, "boom", "boom");
   return NULL;
 }
+#define RETRY_SECRET "sk-retry-secret-0123456789"
+static voxgig_value* rep_quotes_secret(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)n; (void)fd;
+  *e = context_make_error(ctx, "boom", "no answer from http://h.test/item?key=" RETRY_SECRET);
+  return NULL;
+}
 static voxgig_value* rep_nil_then_ok(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
   (void)ud; (void)fd; (void)ctx; *e = NULL;
   if (n < 2) return v_undef();
@@ -418,6 +424,19 @@ static void test_retry_retries_transport_error_then_returns_it(void) {
   FhOpResult res = fh_op(&h, op_load());
   CHECK(!res.ok, "retry transport error: expected failure");
   CHECK_INT_EQ(rec_count(calls), 3, "retry transport error: 3 attempts");
+}
+
+static void test_retry_record_masks_a_secret_its_error_quotes(void) {
+  if (!fh_present("retry")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(rep_quotes_secret, NULL, &calls);
+  Feature* rf = feature_retry_new();
+  FhFeat feats[] = {{rf, cmap(2, "retries", v_num(1), "minDelay", v_num(0))}};
+  FhHarness h = fh_make_opts(cmap(1, "clean", cmap(1, "values", clist(1, v_str(RETRY_SECRET)))),
+                             srv, feats, 1);
+  fh_op(&h, op_load());
+  CHECK_STR_EQ(get_str(getp(feature_track(rf), "oldest"), "error"),
+               "no answer from http://h.test/item?key=[redacted]", "retry record: the secret is masked");
 }
 
 static void test_retry_retries_nil_transport_result(void) {
@@ -1104,6 +1123,27 @@ static void test_sensitive_names_cost_sink_gets_each_such_actor_and_operation(vo
   CHECK_INT_EQ(to_int(getp(actor, "amount")), 1, "sensitive names cost: actor amount 1");
 }
 
+static voxgig_value* rep_priced(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)n; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, cmap(1, "ok", v_bool(true)), cmap(1, "x-cost", v_str("1.25")));
+}
+
+// Many locales write 1.25 as 1,25, and read 1.25 as 1.
+static void test_cost_fractions_have_a_point(void) {
+  if (!fh_present("cost")) return;
+  Feature* f = feature_cost_new();
+  FhFeat feats[] = {{f, cmap(4, "header", v_str("x-cost"), "perUnit", v_num(1), "budget", v_num(2.5),
+                            "onBudget", v_str("deny"))}};
+  FhHarness h = fh_make(fh_recorder(rep_priced, NULL, NULL), feats, 1);
+  fh_op(&h, op_load());
+  fh_op(&h, op_load());
+  FhOpResult res = fh_op(&h, op_load());
+  CHECK_STR_EQ(fh_err_code(res.err), "cost_budget", "cost fractions: the third call is refused");
+  CHECK(NULL != res.err &&
+          NULL != strstr(res.err->msg, "Cost budget of 2.5 USD is spent (2.5 USD used)"),
+        "cost fractions: the refusal names both amounts");
+}
+
 // =============================================================================
 // telemetry
 // =============================================================================
@@ -1488,11 +1528,13 @@ static void test_action_keys_cost_priced_apart(void) {
   CHECK_STR_EQ(get_str(getp(t, "last"), "action"), "audio", "action-keys cost: last.action");
 }
 
-// An action that holds a registered secret (the client's apikey) is cleaned
+// An action that holds a registered secret (a value the client cleans) is cleaned
 // wherever a consumer reads it, and still matched raw by a rule or a rate.
 #define AK_SECRET "ak-secret-action-canary-5d1e"
 
-static voxgig_value* ak_secret_opts(void) { return cmap(1, "apikey", v_str(AK_SECRET)); }
+static voxgig_value* ak_secret_opts(void) {
+  return cmap(1, "clean", cmap(1, "values", clist(1, v_str(AK_SECRET))));
+}
 static voxgig_value* ak_secret(void) { return cmap(2, "$action", v_str(AK_SECRET), "id", v_str("e1")); }
 
 static bool ak_keys_hold_secret(voxgig_value* ops) {
@@ -1554,7 +1596,7 @@ static void test_action_keys_cost_bucket_cleans_the_action(void) {
 // consumer reads it, and the raw rule still decides.
 static void test_action_keys_sensitive_key_masks_the_action(void) {
   if (!fh_present("rbac,metrics,cost")) return;
-  voxgig_value* opts = cmap(1, "clean", cmap(1, "keys", v_str("action")));
+  voxgig_value* opts = cmap(1, "clean", cmap(1, "keys", clist(1, v_str("action"))));
   const char* masked = "episode.load:[redacted]";
 
   Feature* rf = feature_rbac_new();
@@ -2021,6 +2063,42 @@ static void test_proxy_fromenv_reads_https_proxy(void) {
                "proxy: env proxy");
 }
 
+static void test_proxy_fromenv_fills_an_empty_option(void) {
+  if (!fh_present("proxy")) return;
+  fh_setenv("HTTPS_PROXY", "http://env-proxy:8080");
+  fh_setenv("NO_PROXY", "api.test");
+  for (int listed = 0; listed < 2; listed++) {
+    voxgig_value* calls;
+    Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+    Feature* f = feature_proxy_new();
+    voxgig_value* no_proxy = listed ? clist(1, v_str("other.test")) : clist(0);
+    FhFeat feats[] = {{f, cmap(3, "fromEnv", v_bool(true), "url", v_str(""),
+                              "noProxy", no_proxy)}};
+    FhHarness h = fh_make(srv, feats, 1);
+    fh_op(&h, op_load());
+    if (listed) {
+      CHECK_STR_EQ(get_str(rec_fetchdef(calls, 0), "proxy"), "http://env-proxy:8080",
+                   "proxy: an empty url reads HTTPS_PROXY");
+    } else {
+      CHECK(v_is_noval(getp(rec_fetchdef(calls, 0), "proxy")),
+            "proxy: an empty noProxy reads NO_PROXY");
+    }
+  }
+  fh_unsetenv("HTTPS_PROXY");
+  fh_unsetenv("NO_PROXY");
+}
+
+static void test_proxy_an_empty_url_is_no_url(void) {
+  if (!fh_present("proxy")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+  Feature* f = feature_proxy_new();
+  FhFeat feats[] = {{f, cmap(2, "url", v_str(""), "noProxy", clist(0))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  fh_op(&h, op_load());
+  CHECK(v_is_noval(getp(rec_fetchdef(calls, 0), "proxy")), "proxy: an empty url");
+}
+
 static void test_proxy_no_url_is_noop(void) {
   if (!fh_present("proxy")) return;
   voxgig_value* calls;
@@ -2290,25 +2368,30 @@ static void ft_report(voxgig_value* report, void* ud) {
   voxgig_list_push(voxgig_as_list(FT_REPORTS), voxgig_retain(report));
 }
 
-static FhOpResult ft_validated(bool strict, const BinaryField* given, size_t ngiven,
-                               voxgig_value* lifted, voxgig_value* title) {
+static FhOpResult ft_validated_as(const char* mode, bool strict, const BinaryField* given, size_t ngiven,
+                                  voxgig_value* lifted, voxgig_value* reqdata) {
   char open[8];
   snprintf(open, sizeof(open), "%c$OPEN%c", (char)96, (char)96);
   voxgig_value* spec = cmap(1, "episode", cmap(1, "op", cmap(1, "create",
     cmap(3, open, v_bool(true), "title", v_str("`$STRING`"), "audio", v_str("`$STRING`")))));
   Feature* f = feature_validate_new();
-  FhFeat feats[] = {{f, cmap(1, "strict", v_bool(strict))}};
+  FhFeat feats[] = {{f, cmap(2, "strict", v_bool(strict), "mode", v_str(mode))}};
   FhHarness h = fh_make(NULL, feats, 1);
   feature_validate_spec(f, spec);
   FT_REPORTS = v_list();
   feature_validate_on_invalid(f, ft_report, NULL);
   FhOpSpec o; memset(&o, 0, sizeof(o));
   o.entity = "episode"; o.op = "create";
-  o.reqdata = cmap(1, "title", title);
+  o.reqdata = reqdata;
   o.given = given;
   o.ngiven = ngiven;
   o.lifted = lifted;
   return fh_op(&h, o);
+}
+
+static FhOpResult ft_validated(bool strict, const BinaryField* given, size_t ngiven,
+                               voxgig_value* lifted, voxgig_value* title) {
+  return ft_validated_as("throw", strict, given, ngiven, lifted, cmap(1, "title", title));
 }
 #endif
 
@@ -2335,6 +2418,23 @@ static void test_validate_binary_content(void) {
   CHECK(0 < voxgig_list_len(voxgig_as_list(FT_REPORTS)) && NULL == strstr(reported, "SECRET-CONTENT"),
     "validate: onInvalid never receives the content");
   free(reported);
+
+  const char* modes[] = {"throw", "report"};
+  for (int m = 0; m < 2; m++) {
+    for (int64_t count = 1; count <= 2; count++) {
+      ft_validated_as(modes[m], false, NULL, 0, cmap(1, "audio", v_num(7)),
+        cmap(2, "title", 1 == count ? v_str("t") : v_num(5), "password", v_str("hunter22")));
+      CHECK(1 == voxgig_list_len(voxgig_as_list(FT_REPORTS)), "validate: a wrong file reaches onInvalid once");
+      voxgig_value* report = voxgig_getelem(FT_REPORTS, v_int(0), v_undef());
+      voxgig_value* errs = getp(report, "errs");
+      CHECK(voxgig_is_list(errs) && (size_t)count == voxgig_list_len(voxgig_as_list(errs)),
+        "validate: with every error of the call");
+      char* first = voxgig_stringify(voxgig_getelem(errs, v_int(0), v_undef()), -1);
+      CHECK(NULL != strstr(first, "audio to be file content"), "validate: the file's first");
+      free(first);
+      CHECK(v_str_eq(getp(getp(report, "data"), "password"), "[redacted]"), "validate: and a masked record");
+    }
+  }
 #endif
 }
 
@@ -2360,6 +2460,7 @@ int main(void) {
   RUN(test_retry_gives_up_after_budget);
   RUN(test_retry_does_not_retry_non_retryable_status);
   RUN(test_retry_retries_transport_error_then_returns_it);
+  RUN(test_retry_record_masks_a_secret_its_error_quotes);
   RUN(test_retry_retries_nil_transport_result);
   RUN(test_retry_honours_server_retry_after);
   RUN(test_retry_inactive_does_not_wrap);
@@ -2411,6 +2512,7 @@ int main(void) {
   RUN(test_metrics_inactive_records_nothing);
   RUN(test_sensitive_names_metrics_sink_gets_each_such_operation);
   RUN(test_sensitive_names_cost_sink_gets_each_such_actor_and_operation);
+  RUN(test_cost_fractions_have_a_point);
   // telemetry
   RUN(test_telemetry_opens_spans_and_propagates_headers);
   RUN(test_telemetry_records_failed_span);
@@ -2471,6 +2573,8 @@ int main(void) {
   RUN(test_proxy_routes_through_proxy);
   RUN(test_proxy_bypasses_noproxy_hosts);
   RUN(test_proxy_fromenv_reads_https_proxy);
+  RUN(test_proxy_fromenv_fills_an_empty_option);
+  RUN(test_proxy_an_empty_url_is_no_url);
   RUN(test_proxy_no_url_is_noop);
   RUN(test_proxy_inactive_does_not_wrap);
   // composition

@@ -5,11 +5,11 @@
 ;; of tm/ts/src/feature/secrets/SecretsFeature.ts and tm/go's
 ;; secrets_feature.go - same contract, clojure idiom.
 ;;
-;; The SDK's `apikey` option keeps exactly its old meaning: an explicit
-;; credential given in code. This feature makes it ONE SOURCE among several
-;; rather than the only one: when active, the apikey is resolved through a
-;; sekreto chain in which the explicit option (when set) is the FIRST
-;; provider - a `memory` store named `options` - so an explicit value always
+;; The credential option of the client's scheme keeps exactly its meaning:
+;; an explicit credential given in code. This feature makes it ONE SOURCE
+;; among several rather than the only one: when active, the credential is
+;; resolved through a sekreto chain in which the explicit option (when set)
+;; is the FIRST provider - one named `options` - so an explicit value always
 ;; wins, by sekreto's own first-hit rule rather than by special-case logic.
 ;;
 ;; WHERE THIS NAMESPACE LIVES. `feature/secrets/sdk/feature/secrets.clj`,
@@ -31,11 +31,11 @@
 ;;
 ;; THE CREDENTIAL LIVES IN FEATURE STATE, never in the options. Every
 ;; operation reads the table the client built at construction, and
-;; `client-options-map` hands out copies; a feature that wrote into either
+;; `client-options` hands out copies; a feature that wrote into either
 ;; would race concurrent operations and reach nothing the pipeline reads.
-;; The credential the wire sees is identical because the wrapper places it
-;; where and as `u-prepare-auth` does, from the same `auth.prefix`, with the
-;; same `auth: nil` suppression.
+;; The credential the wire sees is identical because the wrapper places each
+;; scheme's where and as `u-prepare-auth` does, under the same `auth.active`
+;; switch.
 ;;
 ;; MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
 ;; op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -69,6 +69,24 @@
 ;; An env store holds these as CLIENT_ID and CLIENT_SECRET.
 (def ^:private CLIENT-ID "client.id")
 (def ^:private CLIENT-SECRET "client.secret")
+
+
+(defn- text [v] (when (and (string? v) (not= "" v)) v))
+
+;; A scheme's slots as the config lists them, each [slot id].
+;; Each kind's slots in the order the model lists them, which the config's
+;; sorted keys do not keep.
+(def ^:private SLOT-ORDER ["key" "token" "user" "pass" "id" "secret" "scope" "refresh"])
+
+(defn- slots-of [scheme]
+  (let [slot (vs/getprop scheme "slot")
+        rank (fn [[k]] (let [i (.indexOf ^java.util.List SLOT-ORDER k)] (if (neg? i) (count SLOT-ORDER) i)))]
+    (if (instance? java.util.Map slot)
+      (vec (sort-by rank (map (fn [^java.util.Map$Entry e] [(str (.getKey e)) (.getValue e)])
+                              (.entrySet ^java.util.Map slot))))
+      [])))
+
+(defn- slot-of [scheme name] (some (fn [[k id]] (when (= name k) (text id))) (slots-of scheme)))
 
 
 ;; ---------------------------------------------------------------------------
@@ -179,30 +197,28 @@
 (defn- opt [fa id] (core/option (st fa :rootctx) (core/OPTION id)))
 
 
-;; `auth`, exactly as u-prepare-auth reads it: nil means SUPPRESSED (or
-;; never set), and either way no credential goes out.
-(defn- auth-of [fa] (opt fa "auth"))
-
-
-;; u-prepare-auth's decision: auth the config declares, not suppressed by
-;; `auth: nil`.
+;; u-prepare-auth's decision: auth the config declares, not switched off by the caller.
 (defn- authon? [fa]
-  (and (st fa :declared) (some? (auth-of fa))))
+  (and (st fa :declared) (not (false? (opt fa "auth.active")))))
 
 
-;; Under Basic the token is the key half, as apikey is: u-prepare-auth's pair.
-(defn- pair! [fa token]
-  (let [secret (opt fa "password")
+;; Under Basic the token is the user half: u-prepare-auth's pair.
+(defn- pair! [fa token scheme]
+  (let [pass (core/held-option (st fa :rootctx) (core/slot-id scheme "pass"))
         joined (.encodeToString (java.util.Base64/getEncoder)
-                                (.getBytes (str token ":" (if (string? secret) secret ""))
+                                (.getBytes (str token ":" (if (string? pass) pass ""))
                                            "UTF-8"))]
     (register! fa joined)
     joined))
 
 
-;; The resolved credential ("" when none). Callers and tests read it here
-;; rather than from the options map, which this feature never mutates.
-(defn credential [fa] (or (st fa :cred) ""))
+;; What the chain resolved for a record, or the token the exchange holds (""
+;; when none): the state the transport places. Callers and tests read it
+;; here, as the options never carry it.
+(defn credential
+  ([fa] (credential fa nil))
+  ([fa id]
+   (or (if (or (nil? id) (= id (st fa :tokenid))) (st fa :cred) (get (st fa :held) id)) "")))
 
 
 ;; The LIVE Sekreto instance, for callers who want arbitrary secrets or
@@ -230,9 +246,9 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- origin [^java.net.URI u]
-  (let [scheme (str/lower-case (str (.getScheme u)))
+  (let [scheme (core/lower (str (.getScheme u)))
         port (.getPort u)]
-    [scheme (str/lower-case (str (.getHost u)))
+    [scheme (core/lower (str (.getHost u)))
      (if (neg? port) (get {"http" 80 "https" 443} scheme -1) (long port))]))
 
 ;; Where a redirect keeping method and body (307 or 308) points, on the
@@ -283,19 +299,27 @@
   (let [x (st fa :exchange)
         refresh (st fa :refresh)]
 
-    (if (:client x)
-      (doseq [[held secret-name option] [[(st fa :clientid) CLIENT-ID "clientid"]
-                                         [(st fa :clientsecret) CLIENT-SECRET "clientsecret"]]]
-        (when (or (nil? held) (= "" held))
-          (throw (sekreto/sekretoerror
-                  (str "secrets: no client credentials: the provider chain has no '"
-                       secret-name "', and " (core/feature-path "secrets" "exchange") "." option
-                       " is unset")))))
-      (when (or (nil? refresh) (= "" refresh))
-        (throw (sekreto/sekretoerror
-                (str "secrets: no refresh token: the provider chain has no '"
-                     (st fa :secretname)
-                     "', and " (core/feature-path "secrets" "exchange") ".refresh is unset")))))
+    ;; Each named by the option the caller sets it with.
+    (let [target (st fa :target)
+          own (when (= "secrets" (vs/getprop target "feature")) target)
+          path (fn [slot key]
+                 (let [id (when own (slot-of own slot))]
+                   (or (when id (:path (core/OPTION id))) (core/feature-path "secrets" key))))
+          [idname secretname] (st fa :clientnames)]
+      (if (:client x)
+        (doseq [[held secret-name at] [[(st fa :clientid) idname (path "id" "exchange.clientid")]
+                                       [(st fa :clientsecret) secretname (path "secret" "exchange.clientsecret")]]]
+          (when (or (nil? held) (= "" held))
+            (throw (sekreto/sekretoerror
+                    (str "secrets: no client credentials: the provider chain has no '"
+                         secret-name "', and " at " is unset")))))
+        (when (or (nil? refresh) (= "" refresh))
+          (let [named (st fa :secretname)
+                asked (st fa :refreshname)]
+            (throw (sekreto/sekretoerror
+                    (str "secrets: no refresh token: the provider chain has no '" asked
+                         (when (and (not= "" named) (not= named asked)) (str "' or '" named))
+                         "', and " (path "refresh" "exchange.refresh") " is unset")))))))
 
     (let [;; Without exchange.url the token endpoint is RELATIVE to the
           ;; base, which already carries whatever account or tenant
@@ -385,24 +409,24 @@
 ;; Resolution.
 ;; ---------------------------------------------------------------------------
 
-;; Resolve once, answering whether a credential came out of it. That
-;; boolean is the whole of what resolve! needs to tell a cacheable HIT from
-;; a miss it must not keep.
+;; One secret of the chain: nil for a MISS; tryget THROWS for a provider ERROR.
 (defn- secret! [fa s secret-name]
   (let [found (sekreto/tryget s secret-name)]
     (register! fa found)
-    (if (string? found) found "")))
+    (when (some? found) (str found))))
 
 
 (defn- hold! [fa]
   (let [held (credential fa)
-        apikey (if (seq held)
-                 held
-                 (let [k (opt fa "apikey")]
-                   (if (string? k) k "")))]
-    (swap! fa assoc :cred apikey)
+        ;; A starting access token supplied as the scheme's credential option.
+        cred (if (seq held)
+               held
+               (let [id (st fa :tokenid)
+                     k (when id (core/option (st fa :rootctx) (core/OPTION id)))]
+                 (if (string? k) k "")))]
+    (swap! fa assoc :cred cred)
     (cond
-      (seq apikey) true
+      (seq cred) true
 
       :else
       ;; No starting access token: buy one now. A failure here is a
@@ -410,34 +434,46 @@
       (do (buy fa) true))))
 
 
+;; Resolve once, answering whether a credential came out of it. That
+;; boolean is the whole of what resolve! needs to tell a cacheable HIT from
+;; a miss it must not keep.
 (defn- resolve-once [fa]
   (if-let [s (and (authon? fa) (st fa :sek))]
-    (if (:client (st fa :exchange))
-      (do
-        (swap! fa assoc
-               :clientid (secret! fa s CLIENT-ID)
-               :clientsecret (secret! fa s CLIENT-SECRET))
-        (hold! fa))
-      ;; tryget: nil for a MISS, THROWS for a provider ERROR.
-      (let [found (sekreto/tryget s (st fa :secretname))]
-        (register! fa found)
-        (if (nil? (st fa :exchange))
-          ;; An UNCACHED miss after an earlier hit is a revocation: the chain
-          ;; now says no provider has the secret, so the value must not keep
-          ;; going out on the wire. (An explicit apikey OPTION is never lost
-          ;; here - it seats FIRST in the chain as a memory store, so the
-          ;; chain HITS while one is set and this branch is unreachable.)
-          (do
-            (swap! fa assoc :cred (if (string? found) found ""))
-            (string? found))
+    ;; Each record is asked of the chain by its id. An UNCACHED miss after an
+    ;; earlier hit is a revocation: the chain now says no provider has the
+    ;; secret, so the value must not keep going out on the wire. (An explicit
+    ;; credential OPTION is never lost here - it seats FIRST in the chain, so
+    ;; the chain HITS while one is set.) A credential each scheme sends
+    ;; decides the hit.
+    (let [held (into {} (map (fn [[id secret-name]] [id (secret! fa s secret-name)])) (st fa :names))
+          hit (every? #(some? (get held %)) (st fa :sends))
+          x (st fa :exchange)]
+      (swap! fa assoc :held held)
+      (cond
+        (:client x)
+        (let [[idname secretname] (st fa :clientnames)]
+          (swap! fa assoc
+                 :clientid (or (secret! fa s idname) "")
+                 :clientsecret (or (secret! fa s secretname) ""))
+          (and (hold! fa) hit))
 
-          ;; Exchanging: what the chain resolved is the REFRESH token, kept
-          ;; for every later purchase. A miss is not fatal - an explicit
-          ;; `apikey` may already hold a usable access token, and the API is
-          ;; what gets to say whether it does.
-          (do
-            (swap! fa assoc :refresh (if (string? found) found ""))
-            (hold! fa)))))
+        (nil? x)
+        (do
+          (swap! fa assoc :cred (or (when-let [id (st fa :tokenid)] (get held id)) ""))
+          hit)
+
+        ;; Exchanging: what the chain resolved is the REFRESH token, kept
+        ;; for every later purchase, asked by its record's id and else by the
+        ;; credential's name. A miss is not fatal - the credential the caller
+        ;; set may already be a usable access token, and the API is what gets
+        ;; to say whether it does.
+        :else
+        (let [named (st fa :secretname)
+              asked (st fa :refreshname)
+              found (or (secret! fa s asked)
+                        (when (and (not= "" named) (not= named asked)) (secret! fa s named)))]
+          (swap! fa assoc :refresh (or found ""))
+          (and (hold! fa) hit))))
     false))
 
 
@@ -480,61 +516,45 @@
 ;; the URL with no such pair.
 (defn- requery [url name token]
   (let [key (vs/escurl name)
-        at (str/index-of url "?")
-        pairs (if (nil? at) [] (str/split (subs url (inc at)) #"&" -1))
+        [bare query fragment] (core/part-url url)
+        pairs (if (< (count query) 2) [] (str/split (subs query 1) #"&" -1))
         named? (fn [pair] (= key (first (str/split pair #"=" 2))))
         kept (vec (remove named? pairs))
         place (or (first (keep-indexed (fn [i pair] (when (named? pair) i)) pairs)) (count kept))
         kept (if (nil? token)
                kept
-               (vec (concat (subvec kept 0 place) [(str key "=" (vs/escurl token))] (subvec kept place))))
-        bare (if (nil? at) url (subs url 0 at))]
-    (if (empty? kept) bare (str bare "?" (str/join "&" kept)))))
+               (vec (concat (subvec kept 0 place) [(str key "=" (vs/escurl token))] (subvec kept place))))]
+    (str bare (when (seq kept) (str "?" (str/join "&" kept))) fragment)))
 
 
-;; The cookie header as u-prepare-auth's apply-cookie! writes it: the other
-;; cookies kept in order, the credential's replaced, and no header when none
-;; is left. cookie-keep is private to core, so it is reached through its var.
-(defn- recookie! [headers name token]
-  (let [existing (vs/getprop headers "cookie")
-        kept (cond-> (if (string? existing) (#'core/cookie-keep existing #{name}) [])
-               (some? token) (conj (str name "=" token)))]
-    (if (empty? kept)
-      (vs/delprop headers "cookie")
-      (.put ^java.util.Map headers "cookie" (str/join "; " kept)))))
-
-
-;; Write the credential into THIS request where u-prepare-auth placed it -
-;; same prefix, same suppression - so the two cannot drift: a header or the
-;; cookie in place on the fetchdef's "headers", the spec's headers map
-;; u-prepare-auth wrote, or the query of the URL this returns to send.
-(defn- reauth! [fa url fetchdef token]
-  (let [headers (vs/getprop fetchdef "headers")
-        given (opt fa "auth.name")
-        credname (if (and (string? given) (not= "" given)) given (st fa :credname))]
-    (cond
-      (= "query" (st fa :credin)) (requery url credname (when (authon? fa) token))
-      (not (vs/ismap headers)) url
-      (= "cookie" (st fa :credin)) (do (recookie! headers credname (when (authon? fa) token)) url)
-      :else
-      ;; The header u-prepare-auth writes: auth.name, lower-cased, else the
-      ;; name the API declares.
-      (let [name (if (and (string? given) (not= "" given))
-                   (.toLowerCase ^String given java.util.Locale/ROOT)
-                   core/HEADER-AUTH)]
-        (if (not (authon? fa))
-          ;; Suppressed auth means NO header, the same answer u-prepare-auth
-          ;; gives.
-          (vs/delprop headers name)
-          (let [value (if (and (st fa :basic)
-                               (= true (opt fa "auth.basic")))
-                        (pair! fa token)
-                        token)
-                prefix (let [p (opt fa "auth.prefix")]
-                         (if (string? p) p ""))]
-            (.put ^java.util.Map headers name
-                  (if (= "" prefix) value (str prefix " " value)))))
-        url))))
+;; Write a scheme's credential, the target's by default, into THIS request
+;; where u-prepare-auth placed it - same name, same prefix - so the two cannot
+;; drift: a header or the cookie in place on the fetchdef's "headers", the
+;; spec's headers map u-prepare-auth wrote, or the query of the URL this
+;; returns to send. A set of one scheme takes the client's auth.name and
+;; auth.prefix options.
+(defn- reauth!
+  ([fa url fetchdef token] (reauth! fa url fetchdef token (st fa :target)))
+  ([fa url fetchdef token scheme]
+   (let [headers (vs/getprop fetchdef "headers")
+         lone (st fa :lone)
+         auth (let [a (vs/getprop scheme "auth")] (if (vs/ismap a) a (vs/jm)))
+         where (let [w (vs/getprop auth "in")] (if (contains? #{"query" "cookie"} w) w "header"))
+         declared (or (text (vs/getprop auth "name")) "Authorization")
+         name (or (when lone (text (opt fa "auth.name"))) declared)
+         header (core/lower name)]
+     (cond
+       (= "query" where) (requery url name token)
+       (not (vs/ismap headers)) url
+       (= "cookie" where)
+       (do (core/set-cookies! headers (conj (core/sent-cookies headers [name]) (str name "=" token))) url)
+       :else
+       (let [value (if (= "basic" (vs/getprop scheme "kind")) (pair! fa token scheme) token)
+             prefix (let [p (if lone (opt fa "auth.prefix") (vs/getprop auth "prefix"))]
+                      (if (string? p) p ""))]
+         (core/drop-headers! headers [header])
+         (.put ^java.util.Map headers header (if (= "" prefix) value (str prefix " " value)))
+         url)))))
 
 
 (defn- spent? [fa res]
@@ -590,6 +610,35 @@
       (try (buy fa) (catch Throwable _ nil)))))
 
 
+;; Whether a call passes a scheme's credential itself.
+(defn- owns? [fa scheme own]
+  (and (some? scheme) (core/carries? (st fa :rootctx) scheme (st fa :lone) own)))
+
+
+;; Each credential of the set the chain or the exchange holds goes where
+;; u-prepare-auth placed the scheme's option, over what the caller set under a
+;; scheme's name and beside what the call passes: that step runs before this
+;; seam and reads the options, and what is held here never lands in them. A
+;; signing scheme's keys are the signer's.
+(defn- place! [fa own url fetchdef]
+  (let [root (st fa :rootctx)
+        signing (true? (core/feature-option root "hmac" "active"))
+        [tokens lacking]
+        (reduce (fn [[tokens lacking] scheme]
+                  (let [signs (= "hmac" (vs/getprop scheme "kind"))
+                        held (cond signs nil
+                                   (identical? scheme (st fa :target)) (credential fa)
+                                   :else (credential fa (core/slot-id scheme)))]
+                    (cond
+                      (or (and signs signing) (owns? fa scheme own)) [tokens lacking]
+                      (seq held) [(conj tokens [scheme held]) lacking]
+                      :else [tokens (conj lacking scheme)])))
+                [[] []] (st fa :schemes))
+        gone (when (seq tokens) (core/drop-caller! root (vs/getprop fetchdef "headers") own lacking))
+        url (reduce (fn [url name] (requery url name nil)) url gone)]
+    (reduce (fn [url [scheme token]] (reauth! fa url fetchdef token scheme)) url tokens)))
+
+
 (defn- transport [fa ctx url fetchdef inner]
   ;; FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
   ;; direct, graphql and the exchange retries all come through here, so
@@ -597,17 +646,25 @@
   ;; hooks at all - the same credential the entity pipeline gets. A
   ;; provider ERROR refuses the request with the provider's own message,
   ;; and never an unauthenticated send.
-  (let [failed (resolve! fa)]
+  (let [own (core/own-names ctx)
+        owned (owns? fa (st fa :target) own)
+        ;; A call that passes the client's one credential itself needs nothing
+        ;; resolved or bought for it.
+        alone (and owned (st fa :lone) (nil? (st fa :initerr)))
+        failed (when-not alone (resolve! fa))]
     (cond
+      alone (do (core/register-query! (st fa :rootctx) url)
+                (inner ctx url fetchdef))
       (core/sdk-error? (core/ex->sdk failed)) [nil (core/ex->sdk failed)]
       (some? failed)
       [nil (core/ctx-error ctx ERROR-CODE (str "secrets: " (core/err-msg failed)))]
       :else
       (do
         (renew! fa)
-        (let [token (credential fa)
-              url (if (seq token) (reauth! fa url fetchdef token) url)]
-          (if (nil? (st fa :exchange))
+        (let [url (if (authon? fa) (place! fa own url fetchdef) url)]
+          (core/register-query! (st fa :rootctx) url)
+          ;; A refusal of the call's own credential is not one of an expired token.
+          (if (or owned (nil? (st fa :exchange)))
             (inner ctx url fetchdef)
             (with-refresh fa ctx url fetchdef inner)))))))
 
@@ -642,54 +699,94 @@
            :options options
            :active (= true (vs/getprop options "active")))
 
-    ;; What u-prepare-auth was generated from: the config declares auth only
-    ;; where it places a credential, and composes Basic where the primary or
-    ;; a scheme the caller may choose is Basic.
-    (let [declared (core/config-option ctx (core/OPTION "auth"))
-          schemes (vs/getpath (core/oget ctx :config) "schemes")
-          authin (core/config-option ctx (core/OPTION "auth.in"))
-          authname (core/config-option ctx (core/OPTION "auth.name"))]
+    ;; What u-prepare-auth places: the config declares auth only where it
+    ;; places a credential, and the client's set gives each scheme's kind and
+    ;; placement, with auth on or off. A bought token goes to the scheme that
+    ;; buys one, else to the set's first that sends a credential.
+    (let [schemes (core/set-schemes (core/declared-set ctx))
+          target (or (first (filter #(= "secrets" (vs/getprop % "feature")) schemes))
+                     (first (remove #(= "hmac" (vs/getprop % "kind")) schemes)))
+          declared (core/config-option ctx (core/OPTION "auth"))]
       (swap! fa assoc
              :declared (vs/ismap declared)
-             :basic (or (= true (core/config-option ctx (core/OPTION "auth.basic")))
-                        (and (vs/islist schemes)
-                             (boolean (some #(= "basic" (vs/getprop % "kind")) (vec schemes)))))
-             :credin (if (contains? #{"query" "cookie"} authin) authin "header")
-             :credname (if (and (string? authname) (not= "" authname)) authname "Authorization")))
+             :target target
+             :schemes schemes
+             :lone (= 1 (count schemes))
+             :tokenid (core/slot-id target)))
 
     (when (st fa :active)
-      (let [secretname (sopt options "name" "apikey")
+      (let [{:keys [target schemes lone tokenid]} @fa
+            ;; The provider chain is asked for each credential by its option's
+            ;; id, or for the one of a set of one scheme by the name the
+            ;; caller gives.
+            named (sopt options "name" nil)
+            name-of (fn [scheme id] (if (and lone (some? named) (= id (core/slot-id scheme))) named id))
+            secretname (if (or (nil? target) (nil? tokenid)) (or named "") (name-of target tokenid))
+            ;; A refresh token is asked for by its record's id, else the credential's name.
+            own (when (= "secrets" (vs/getprop target "feature")) target)
+            refreshid (when own (slot-of own "refresh"))
+            refreshname (cond (nil? refreshid) secretname
+                              (and lone (some? named)) named
+                              :else refreshid)
             cache (not= false (vs/getprop options "cache"))
-            exchange (read-exchange options)
+            ;; A set with no scheme to place a bought token buys none.
+            exchange (when (some? target) (read-exchange options))
             xopts (core/to-map (vs/getprop options "exchange"))
+            value (fn [id] (when id (text (core/option ctx (core/OPTION id)))))
 
-            ;; The explicit credential, when set, is the first store in the
-            ;; chain.
+            ;; The explicit credentials, where set, are the first store in
+            ;; the chain, each under the name it is asked by.
             ;;
-            ;; WHICH option that is depends on the exchange. Without one,
+            ;; WHICH options those are depends on the exchange. Without one,
             ;; the secret being resolved IS the credential the transport
-            ;; sends, so `apikey` is it. With one, the secret is a REFRESH
-            ;; token, or the client's own id and secret, and `apikey` means
-            ;; the opposite thing - an access token the caller already
-            ;; holds - so the explicit seats belong to the exchange's
-            ;; options, and apikey is left alone to serve as the starting
-            ;; access token (see hold!).
-            seated (filterv (fn [[_ v]] (seq v))
-                            (cond
-                              (nil? exchange)
-                              [[secretname (let [k (core/option ctx (core/OPTION "apikey"))]
-                                             (if (string? k) k ""))]]
-
-                              (:client exchange)
-                              [[CLIENT-ID (sopt xopts "clientid" "")]
-                               [CLIENT-SECRET (sopt xopts "clientsecret" "")]]
-
-                              :else
-                              [[secretname (sopt xopts "refresh" "")]]))
+            ;; sends, so the scheme's own options are it. With one, the
+            ;; secret is a REFRESH token, or the client's own id and secret,
+            ;; and the token option means the opposite thing - an access token
+            ;; the caller already holds - so the explicit seats belong to the
+            ;; records that buy it, and the token is left alone to serve as
+            ;; the starting access token (see hold!). A scheme that buys its
+            ;; token is asked for that token alone.
+            asked (reduce (fn [acc scheme]
+                            (if (and (some? exchange) (identical? scheme target))
+                              acc
+                              (let [mine (core/slot-id scheme)
+                                    ids (if (= "secrets" (vs/getprop scheme "feature"))
+                                          [mine]
+                                          (map second (slots-of scheme)))]
+                                (reduce (fn [acc id]
+                                          (if (or (not (string? id)) (contains? (:seen acc) id))
+                                            acc
+                                            (-> acc
+                                                (update :seen conj id)
+                                                (update :names conj [id (name-of scheme id)])
+                                                (update :seats conj [(name-of scheme id) (value id)])
+                                                (cond-> (= id mine) (update :sends conj id)))))
+                                        acc ids))))
+                          {:seen #{} :names [] :seats [] :sends #{}}
+                          schemes)
+            ;; The exchange reads the records of the scheme it buys for,
+            ;; where the set has one, else the feature's own options.
+            seat (fn [slot key] (let [id (when own (slot-of own slot))]
+                                  (if id (value id) (sopt xopts key nil))))
+            clientnames [(or (when own (slot-of own "id")) CLIENT-ID)
+                         (or (when own (slot-of own "secret")) CLIENT-SECRET)]
+            exchange (if-let [scopeid (when (and own (:client exchange)) (slot-of own "scope"))]
+                       (assoc exchange :scope (or (value scopeid) ""))
+                       exchange)
+            seated (into (:seats asked)
+                         (cond
+                           (nil? exchange) []
+                           (:client exchange) [[(first clientnames) (seat "id" "clientid")]
+                                               [(second clientnames) (seat "secret" "clientsecret")]]
+                           :else [[refreshname (seat "refresh" "refresh")]]))
+            ;; A value is registered whatever its name; one with no name takes no seat.
+            seated (filterv (fn [[_ v]] (seq v)) seated)
 
             given (vec (or (vs/getprop options "providers") []))]
 
-        (swap! fa assoc :secretname secretname :cache cache :exchange exchange)
+        (swap! fa assoc :secretname secretname :refreshname refreshname :clientnames clientnames
+               :names (:names asked) :sends (:sends asked)
+               :cache cache :exchange exchange)
         (doseq [[_ v] seated] (register! fa v))
 
         ;; The plugin DEFINITIONS the model selected, handed in by the
@@ -698,9 +795,14 @@
         ;; Sekreto, so the model's choice of plugin groups IS the SDK's
         ;; provider vocabulary.
         (try
-          (let [specs (into (if (seq seated)
-                              [{:kind "memory" :name "options"
-                                :values (into {} (map (fn [[k v]] [(sekreto/envkey k) v]) seated))}]
+          (let [named (filterv (fn [[k _]] (seq k)) seated)
+                ;; Each value under its record's own name: keyed as
+                ;; environment variables, two records could meet under one key.
+                values (into {} named)
+                specs (into (if (seq named)
+                              [(reify provider/Provider
+                                 (lookup [_ n] (get values n))
+                                 (describe [_] "options"))]
                               [])
                             (map (fn [p] (checkspec (spec-of p))) given))]
             (swap! fa assoc :sek (sekreto/sekreto specs {:plugins (st fa :plugins)
@@ -723,18 +825,29 @@
                       (fn [fctx furl ffd] (transport fa fctx furl ffd inner))))))))
 
 
+;; A client's slots print this atom, which holds what the chain resolved.
+(defmethod print-method ::secrets [_ ^java.io.Writer w]
+  (.write w "#sdk/secrets {\"name\":\"secrets\"}"))
+
+
 ;; The feature atom. `plugins` is the vector of voxgig/plugin definitions
 ;; the generated sdk.config selected for this feature.
 (defn secrets-feature
   ([] (secrets-feature nil))
   ([plugins]
    (let [fa (atom {:name "secrets" :active false :version "0.1.0" :_options nil
-                   :client nil :rootctx nil :options (vs/jm) :declared false :basic false
-                   :credin "header" :credname "Authorization"
+                   :client nil :rootctx nil :options (vs/jm) :declared false
+                   :target nil :schemes [] :lone true :tokenid nil
+                   :names [] :sends #{} :held {}
                    :plugins (vec (or plugins []))
-                   :secretname "apikey" :cache true :sek nil
+                   :secretname "" :refreshname "" :clientnames [CLIENT-ID CLIENT-SECRET]
+                   :cache true :sek nil
                    :exchange nil :refresh "" :clientid "" :clientsecret "" :renewat nil
                    :cred "" :initerr nil :resolved false
-                   :lock (Object.) :buylock (Object.)})]
-     (swap! fa assoc "init" (fn [ctx options] (init! fa ctx options)))
+                   :lock (Object.) :buylock (Object.)}
+                  :meta {:type ::secrets})]
+     (swap! fa assoc
+            "init" (fn [ctx options] (init! fa ctx options))
+            ;; What core/held-option reads for a record's id.
+            :credential (fn [id] (credential fa id)))
      fa)))

@@ -14,18 +14,20 @@ fun makeUrl(ctx: Context): String {
     throw ctx.makeError("url_no_result", "Expected context result property to be defined.")
   }
 
-  val joinParts = mutableListOf<Any?>()
-  joinParts.add(spec.base)
-  joinParts.add(spec.prefix)
-  joinParts.add(spec.path)
-  joinParts.add(spec.suffix)
-  var url = Struct.join(joinParts, "/", true)
+  // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+  val route = partUrl(spec.path)[0]
+  var tail = spec.path.substring(route.length)
+  var url = Struct.join(mutableListOf<Any?>(spec.base, spec.prefix, route, spec.suffix), "/", true)
+  if (spec.followed) {
+    url = spec.base + "/" + (if (spec.base.isEmpty()) route.trimStart('/') else route.removePrefix("/"))
+  }
 
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
+  // A followed link keeps its own ending, whatever the route's.
   val point = ctx.point
-  val orig = if (point == null) null else Struct.getprop(point, "orig", null)
-  val slashed = (orig is String && orig.endsWith("/")) || spec.path.endsWith("/")
+  val orig = if (spec.followed || point == null) null else Struct.getprop(point, "orig", null)
+  val slashed = (orig is String && partUrl(orig)[0].endsWith("/")) || route.endsWith("/")
   if (slashed && spec.suffix.isEmpty() && !url.endsWith("/")) {
     url += "/"
   }
@@ -50,21 +52,25 @@ fun makeUrl(ctx: Context): String {
         throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
       }
       val replacement = Struct.escurl(text)
-      url = Regex("\\{" + Struct.escre(key) + "\\}").replace(url) { replacement }
+      val placeholder = Regex("\\{" + Struct.escre(key) + "\\}")
+      url = placeholder.replace(url) { replacement }
+      tail = placeholder.replace(tail) { replacement }
       resmatch[key] = v
     }
   }
 
   // A placeholder left in the route would send the request to the wrong route.
   // The base's own placeholders are server variables, resolved with the options.
-  val route = url.removePrefix(spec.base.trimEnd('/'))
-  val unfilled = Regex("\\{[^{}/]+\\}").findAll(route).map { it.value }.toList()
+  val filled = url.removePrefix(spec.base.trimEnd('/')) + tail
+  val unfilled = Regex("\\{[^{}/]+\\}").findAll(filled).map { it.value }.toList()
   if (unfilled.isNotEmpty()) {
     throw ctx.makeError("url_param_missing", "URL path has no value for " + unfilled.joinToString(", ") + ".")
   }
 
   // Append query string from spec.query.
-  var qsep = "?"
+  val (_, own, fragment) = partUrl(tail)
+  url += own
+  var qsep = if (own.isEmpty()) "?" else if (own.last() in "?&") "" else "&"
   for (item in Struct.items(spec.query)) {
     val key = if (item[0] is String) item[0] as String else ""
     val v = item[1]
@@ -81,7 +87,14 @@ fun makeUrl(ctx: Context): String {
 
   result.resmatch = resmatch
 
-  return url
+  return url + fragment
+}
+
+// A URL's or a path's route, its query with the ?, and its fragment with the #.
+internal fun partUrl(url: String): List<String> {
+  val bare = url.substringBefore('#')
+  val route = bare.substringBefore('?')
+  return listOf(route, bare.substring(route.length), url.substring(bare.length))
 }
 
 private val QUERY_DELIMITER = mapOf(

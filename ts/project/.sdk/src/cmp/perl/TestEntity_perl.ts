@@ -144,21 +144,21 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ? `\n    '${ENVVAR.apikey}' => '',${authSecret ? `\n    '${ENVVAR.secret}' => '',` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n        'apikey' => $env->{'${ENVVAR.apikey}'},${authSecret ? `\n        'secret' => $env->{'${ENVVAR.secret}'},` : ''}`
+    ? `\n        %{ ${N}TestRunner::credential($env->{'${ENVVAR.apikey}'}${authSecret ? `, $env->{'${ENVVAR.secret}'}` : ''}) },`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
   // impossible to construct without values: makeOptions raises rather than
   // request a URL with a literal `{account_id}` in it. So the live suite
-  // takes them from the environment the same way it takes the apikey.
+  // takes them from the environment the same way it takes the credential.
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
     .map((v: any) => `\n    '${ENVVAR.server[v.name]}' => ${perlStringLiteral(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-        'server' => {${svars
+        'server' => { 'variable' => {${svars
       .map((v: any) => `
           '${v.name}' => $env->{'${ENVVAR.server[v.name]}'},`).join('')}
-        },`
+        } },`
 
   const idnames = [...new Set([...buildIdNames(entity, setupflow),
     ...(dofile ? buildIdNames(entity, fileflow) : [])])]
@@ -212,7 +212,7 @@ use constant LIVE_STRICT => ${strict ? 1 : 0};
 ${freedTest(N, entity)}`)
 
     if (dobasic) {
-      Content(`${hasList ? failureTests(N, entity) + validateListTest(N, entity) : ''}${validateTest(N, entity)}${routeTest(N, entity)}${directRouteTest(model, entity)}
+      Content(`${hasList ? failureTests(N, entity) + validateListTest(N, entity) : ''}${validateTest(N, props.entity)}${routeTest(N, entity)}${directRouteTest(model, entity)}
 BASIC_FLOW: {
   my $setup = ${entity.name}_basic_setup(undef);
   my $_live = $setup->{live} ? 1 : 0;

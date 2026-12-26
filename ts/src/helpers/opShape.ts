@@ -4,6 +4,8 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { pointSegments, pointPlaceholders, pointTerminalParam, pointPathKey } from './pointPath'
 import { canonKey, canonScalarKey } from './canonType'
+import { RAW_BODY, declaresNoBody, opRawBody } from './media'
+import { isCallerArg, isCredentialArg } from './sentArg'
 
 import type { TargetOrigins } from '../action/resolve'
 import type { Language } from './language'
@@ -61,6 +63,10 @@ type OpShapeItem = {
   type: any     // canonical type sentinel (e.g. `$STRING`); render via canonToType
   optional: boolean
   requiredBy?: string[]
+  assumed?: boolean     // a record field the definition does not say the request takes
+  in?: 'body' | 'header' | 'cookie'
+  wire?: string         // a header's or cookie's own name
+  credential?: true     // the client's own, which no example asks a caller for
 }
 
 
@@ -322,7 +328,7 @@ function routePoint(op: any): any {
   const pt = selectablePoints(op).find((p: any) => null == p?.q?.['$action'] && !answersBytes(p))
   const params: any[] = pt?.g?.params ? each(pt.g.params) : []
   const query: any[] = pt?.g?.query ? each(pt.g.query) : []
-  return null == pt || query.some((q: any) => false !== q?.r) ||
+  return null == pt || query.some((q: any) => mustGive(pt, q)) ||
     pointPlaceholders(pt).some((n: string) => !params.some((p: any) => n === p?.n)) ? null : pt
 }
 
@@ -435,12 +441,21 @@ function activeArgs(g: any): Record<string, any[]> {
 }
 
 
-// The route and query parameters a point requires.
+function mustGive(pt: any, p: any): boolean {
+  return false !== p?.r && isCallerArg(pt, p)
+}
+
+
 function pointRequires(pt: any): string[] {
   const g = activeArgs(pt?.g)
   const params = [...(g.params || []), ...(g.query || [])]
-  return params.filter((p: any) => p && null != p.n && false !== p.r).map((p: any) => p.n)
+  return params.filter((p: any) => p && null != p.n && mustGive(pt, p)).map((p: any) => p.n)
 }
+
+
+const ANY = '`$ANY`'
+const STRING = '`$STRING`'
+const BINARY = '`$BINARY`'
 
 
 function unionType(have: any, type: any): any {
@@ -456,8 +471,8 @@ function unionType(have: any, type: any): any {
 }
 
 
-// Each required only where every point requires it. Typed adds `requiredBy`
-// and a union of differing types.
+// Each required only where every point requires it, and never the client's own
+// credential. Typed adds `requiredBy` and a union of differing types.
 function mergeParams(points: any[], typed: boolean): any[] {
   // Keyed by parameter name, which may be `__proto__`.
   const seen: Record<string, any> = Object.create(null)
@@ -477,15 +492,16 @@ function mergeParams(points: any[], typed: boolean): any[] {
       if (p && null != p.n) {
         // A route parameter stays required beside an optional query
         // parameter of the same name: the URL cannot be built without it.
-        requiredHere[p.n] = true === requiredHere[p.n] || false !== p.r
+        requiredHere[p.n] = true === requiredHere[p.n] || mustGive(pt, p)
         if (!seen[p.n]) {
           seen[p.n] = { ...p }
           requiredOnAll[p.n] = 0 === pointIndex
           requiredAt[p.n] = []
           out.push(seen[p.n])
         }
-        else if (typed) {
-          seen[p.n].t = unionType(seen[p.n].t, p.t)
+        else {
+          seen[p.n].t = typed ? unionType(seen[p.n].t, p.t) : seen[p.n].t
+          seen[p.n].fact = isCredentialArg(p) ? seen[p.n].fact : undefined
         }
       }
     })
@@ -500,10 +516,49 @@ function mergeParams(points: any[], typed: boolean): any[] {
   })
 
   return out.map((p: any) => {
-    const r = true === requiredOnAll[p.n]
+    const r = true === requiredOnAll[p.n] && !isCredentialArg(p)
     const by = r || !typed ? [] : requiredAt[p.n]
     return 0 < by.length ? { ...p, r, requiredBy: by.map(pointRoute) } : { ...p, r }
   })
+}
+
+
+const CARRIED = ['header', 'cookie']
+
+// The header and cookie arguments of some points, but for one that carries the client's
+// own credential. One the client sends by default is optional.
+function carriedItems(points: any[]): OpShapeItem[] {
+  const carriers = points.map((pt: any) => {
+    const g = activeArgs(pt?.g)
+    return { ...pt, g: { params: CARRIED.flatMap((kind) => (g[kind] || [])
+      .filter((arg: any) => !isCredentialArg(arg))
+      .map((arg: any) => ({ ...arg, k: kind, r: true === arg.r && 'default' !== arg.fact?.sent }))) } }
+  })
+  return mergeParams(carriers, true)
+    .map((arg: any) => ({ ...paramItem(arg), in: arg.k, wire: String(arg.or ?? arg.n) }))
+}
+
+
+type CarriedUse = OpShapeItem & { uses: { op: string, action?: string }[] }
+
+
+// One for each need, with the operations and actions that have it. A read of
+// bytes has none, for the handle it goes through takes no argument.
+function carriedUses(ent: any): CarriedUse[] {
+  const found = new Map<string, CarriedUse>()
+  for (const op of CANON_OP_ORDER) {
+    const points = false === ent?.op?.[op]?.active ? [] :
+      each(ent?.op?.[op]?.points || []).filter((pt: any) => false !== pt?.a && !answersBytes(pt))
+    for (const action of new Set<string | undefined>(points.map((pt: any) => pt?.q?.['$action']))) {
+      for (const it of carriedItems(points.filter((pt: any) => action === pt?.q?.['$action']))) {
+        const key = JSON.stringify([it.name, it.in, it.wire, it.optional, it.requiredBy])
+        const use = found.get(key) ?? { ...it, uses: [] }
+        use.uses.push(null == action ? { op } : { op, action })
+        found.set(key, use)
+      }
+    }
+  }
+  return [...found.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
 }
 
 
@@ -561,7 +616,7 @@ function fieldOptional(field: any, opname: string, op: any): boolean {
 // The names a point's request body sends: what it declares (`bf`), every
 // active field where no `bf` is recorded, and never a read-only field.
 function bodyFieldNames(pt: any, fields: any[]): string[] {
-  if (false === pt.bf) {
+  if (false === pt.bf || declaresNoBody(pt)) {
     return []
   }
   const readOnly = fields.filter((f: any) => true === f.ro).map((f: any) => f.n)
@@ -571,17 +626,160 @@ function bodyFieldNames(pt: any, fields: any[]): string[] {
 }
 
 
-// A body member is required only where every endpoint sends and requires it.
-function fieldItem(f: any, opname: string, op: any, points: any[], bodies: string[][] | null):
-  OpShapeItem {
-  const item: OpShapeItem = { name: f.n, type: f.t, optional: fieldOptional(f, opname, op) }
-  if (item.optional || null == bodies || bodies.every((names) => names.includes(f.n))) {
-    return item
+// The record's field for each name a body declares: `bf`, or a form's wire names.
+function declaredFields(pt: any, fields: any[]): Map<string, any> | null {
+  if (declaresNoBody(pt)) {
+    return new Map()
   }
-  item.optional = true
-  item.requiredBy = points.filter((_pt: any, i: number) => bodies[i].includes(f.n))
-    .map((pt: any) => pointRoute(pt))
-  return item
+  const own = new Map(fields.map((f: any) => [f.n, f]))
+  if (null != pt?.bf) {
+    return new Map((pt.bf || []).map((name: string) => [name, own.get(name)]))
+  }
+
+  const reqform = pt?.t?.req
+  const wrapsData = null != reqform && 'object' === typeof reqform &&
+    Object.values(reqform).includes('`reqdata`')
+  if (wrapsData || !Array.isArray(pt?.rb?.fields)) {
+    return null
+  }
+
+  // apidef names a field from the wire name less its punctuation.
+  const plain = (name: string) => name.replace(/[^A-Za-z0-9]/g, '')
+  const names: string[] = pt.rb.fields.map((f: any) => f.name)
+  const near = (name: string) => {
+    const same = fields.filter((f: any) => plain(name) === plain(f.n) && !names.includes(f.n))
+    return 1 === same.length && 1 === names.filter((n) => plain(name) === plain(n)).length ?
+      same[0] : undefined
+  }
+  return new Map(names.map((name) => [name, own.get(name) ?? near(name)]))
+}
+
+
+// The names a list, load or remove sends as its body.
+const BODY_METHODS = ['POST', 'PUT', 'PATCH']
+
+function matchBodyFields(opname: string, pt: any): string[] | undefined {
+  return 'Match' === OP_SUFFIX[opname] && BODY_METHODS.includes(String(pt?.m).toUpperCase()) &&
+    Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined
+}
+
+
+// None is required, for the model does not say. A record field types a list's answer,
+// not its body, unless it records a type for the list.
+function matchBodyItems(ent: any, opname: string): OpShapeItem[] {
+  const fields = new Map((ent?.fields ? each(ent.fields) : []).map((f: any) => [f.n, f]))
+  const sent = new Set(selectablePoints(ent?.op?.[opname])
+    .flatMap((pt: any) => matchBodyFields(opname, pt) ?? []))
+  return [...sent].map((name) => ({ name, field: fields.get(name) as any }))
+    .filter(({ field }) => null == field || (false !== field.a && fieldInOp(field, opname)))
+    .map(({ name, field }) => ({
+      name,
+      type: field?.op?.[opname]?.type ?? ('list' === opname ? null : field?.t) ?? ANY,
+      optional: true,
+      in: 'body',
+    }))
+}
+
+
+// What a call of one action takes; `raw` where its body is the caller's own bytes.
+type ActionShape = { action: string, items: OpShapeItem[], raw: boolean }
+
+// The shape of each action of an op with a plain route beside them. The model names an
+// action's body and says neither its types nor what it requires: a record field of the
+// same name types the record alone.
+function actionShapes(ent: any, opname: string): ActionShape[] {
+  const op = ent?.op?.[opname]
+  if (opNeedsAction(op)) {
+    return []
+  }
+  const fields = ent?.fields ? each(ent.fields) : []
+  const own = new Map(fields.map((f: any) => [f.n, f]))
+
+  return [...new Set(opActions(op).map((a) => a.action))].map((action) => {
+    const points = each(op.points).filter((pt: any) => action === String(pt?.q?.['$action']))
+    const body = new Map(points.flatMap((pt: any) => 'Data' === OP_SUFFIX[opname] ?
+      [...declaredFields(pt, fields) ?? []] :
+      (matchBodyFields(opname, pt) ?? []).map((name) => [name, own.get(name)] as [string, any])))
+    const sent = [...body]
+      .filter(([_name, field]) => null == field || (false !== field.a && fieldInOp(field, opname)))
+      .map(([name]) => ({ name, type: ANY, optional: true, in: 'body' as const }))
+    return {
+      action,
+      items: [sent, carriedItems(points)].reduce(withMore, mergeParams(points, true).map(paramItem)),
+      raw: 'Data' === OP_SUFFIX[opname] && points.some((pt: any) => 'raw' === pt?.rb?.kind),
+    }
+  })
+}
+
+
+type BodyMember = { field?: any, required: boolean, assumed: boolean }
+
+
+// A body the definition does not name assumes the record's fields, none of them
+// required. Nor does the model say what an action's body requires.
+function bodyMembers(pt: any, opname: string, fields: any[]): Map<string, BodyMember> {
+  const named = declaredFields(pt, fields)
+  const described = null != pt?.co || null != pt?.rb
+  const says = null == named ? !described : null == pt.q?.['$action']
+  const out = new Map<string, BodyMember>()
+  ;(named ?? new Map(fields.map((f: any) => [f.n, f]))).forEach((field: any, name: string) => {
+    if (null == field || (false !== field.a && true !== field.ro && fieldInOp(field, opname))) {
+      out.set(name, {
+        field,
+        required: says && null != field && !fieldOptional(field, opname, null),
+        assumed: null == named && described,
+      })
+    }
+  })
+  return out
+}
+
+
+function isFilePart(pt: any, name: string): boolean {
+  return 'multipart' === pt?.rb?.kind && (pt.rb.fields || [])
+    .some((part: any) => name === part.name && true === part.binary && true !== part.list)
+}
+
+
+// What a type gives a name of the body: file content where every endpoint sends it as a
+// file, and either that or its field's text where one of them sends a text.
+function bodyType(name: string, field: any, points: any[]): any {
+  const files = points.filter((pt: any) => isFilePart(pt, name)).length
+  return 0 === files || 'STRING' !== canonScalarKey(field.t) ? field.t :
+    files === points.length && !Array.isArray(field.t) ? BINARY : unionType(field.t, BINARY)
+}
+
+
+// In the record's order, each required only where every endpoint sends and requires it.
+function bodyItems(op: any, opname: string, fields: any[], typed: boolean): OpShapeItem[] {
+  const selectable = selectablePoints(op)
+  const points = 0 < selectable.length ? selectable : [{}]
+  const bodies = points.map((pt: any) => bodyMembers(pt, opname, fields))
+
+  const found = new Map<string, any>()
+  bodies.forEach((body) => body.forEach((member, name) =>
+    found.set(name, found.get(name) ?? member.field)))
+
+  const place = new Map(fields.map((f: any, i: number) => [f, i]))
+  const at = (field: any) => place.get(field) ?? fields.length
+
+  return [...found]
+    .sort(([aname, a], [bname, b]) => at(a) - at(b) || (aname < bname ? -1 : 1))
+    .map(([name, field]) => {
+      const by = points.filter((_pt: any, i: number) => true === bodies[i].get(name)?.required)
+      const item: OpShapeItem = {
+        name, optional: by.length < points.length,
+        type: null == field ? ANY : !typed ? field.t :
+          bodyType(name, field, points.filter((_pt: any, i: number) => bodies[i].has(name))),
+      }
+      if (item.optional && 0 < by.length) {
+        item.requiredBy = by.map(pointRoute)
+      }
+      if (bodies.every((body) => false !== body.get(name)?.assumed)) {
+        item.assumed = true
+      }
+      return item
+    })
 }
 
 
@@ -597,25 +795,72 @@ function pointRoute(pt: any): string {
 // declared params were used (true) or the entity-field fallback (false).
 function opRequestShape(ent: any, opname: string):
   { items: OpShapeItem[], fromParams: boolean } {
-  return requestShape(ent, opname, opParams)
+  return requestShape(ent, opname, false)
+}
+
+
+// The content of a raw body, under the name the runtime reads it by.
+function rawItems(ent: any, opname: string): OpShapeItem[] {
+  const rb = 'Data' === OP_SUFFIX[opname] ? opRawBody(ent?.op?.[opname]) : undefined
+  return null == rb ? [] :
+    [{ name: RAW_BODY, type: true === rb.binary ? BINARY : STRING, optional: true }]
+}
+
+
+// The names a call of the operation sends, less those the model only assumes.
+function opTakes(ent: any, opname: string): string[] {
+  const op = ent?.op?.[opname]
+  const body = 'Data' === OP_SUFFIX[opname] ?
+    bodyItems(op, opname, ent.fields ? each(ent.fields) : [], true)
+      .filter((it: OpShapeItem) => !it.assumed) : matchBodyItems(ent, opname)
+  return [...opTypeParams(op).map(paramItem), ...body, ...carriedItems(selectablePoints(op))]
+    .map((it: OpShapeItem) => it.name)
 }
 
 
 // The type of an operation's request: opRequestShape's members in its order,
-// each as every route decides it, then the parameters only other routes
-// declare, so an added member never moves one a positional initializer sets.
+// each as every route decides it, then what else a route takes, so an added
+// member never moves one a positional initializer sets.
 function opTypeShape(ent: any, opname: string):
-  { items: OpShapeItem[], fromParams: boolean } {
-  const typed = requestShape(ent, opname, opTypeParams)
-  const shape = opRequestShape(ent, opname)
+  { items: OpShapeItem[], fromParams: boolean, actions: ActionShape[] } {
+  const typed = requestShape(ent, opname, true)
+  const shape = declaresCredential(ent?.op?.[opname]) ? typed : opRequestShape(ent, opname)
   const param: Record<string, OpShapeItem> = Object.create(null)
   typed.items.forEach((it: OpShapeItem) => { param[it.name] = it })
+  const body = matchBodyItems(ent, opname)
   const items = shape.items.map((it: OpShapeItem) => param[it.name] ?? it)
-  const have = new Set(items.map((it: OpShapeItem) => it.name))
   return {
-    items: items.concat(typed.items.filter((it: OpShapeItem) => !have.has(it.name))),
+    items: [
+      typed.items,
+      body,
+      carriedItems(selectablePoints(ent?.op?.[opname])),
+      rawItems(ent, opname),
+    ].reduce(withMore, shape.fromParams ? items : items.map((it: OpShapeItem) => eitherType(it, body))),
     fromParams: shape.fromParams,
+    actions: actionShapes(ent, opname),
   }
+}
+
+
+// Where every route requires the client's own credential in the query, the type keeps
+// the order it had when a call had to give that.
+function declaresCredential(op: any): boolean {
+  const points = selectablePoints(op)
+  return 0 < points.length && points.every((pt: any) =>
+    (activeArgs(pt?.g).query || []).some((q: any) => false !== q.r && isCredentialArg(q)))
+}
+
+
+function withMore(items: OpShapeItem[], more: OpShapeItem[]): OpShapeItem[] {
+  const have = new Set(items.map((it: OpShapeItem) => it.name))
+  return items.concat(more.filter((it: OpShapeItem) => !have.has(it.name)))
+}
+
+
+function eitherType(it: OpShapeItem, body: OpShapeItem[]): OpShapeItem {
+  const sent = body.find((b: OpShapeItem) => it.name === b.name)
+  return null == sent ? it :
+    { ...it, type: [it.type, sent.type].includes(ANY) ? ANY : unionType(it.type, sent.type) }
 }
 
 
@@ -624,11 +869,14 @@ function paramItem(p: any): OpShapeItem {
   if (null != p.requiredBy) {
     item.requiredBy = p.requiredBy
   }
+  if (isCredentialArg(p)) {
+    item.credential = true
+  }
   return item
 }
 
 
-function requestShape(ent: any, opname: string, paramsOf: (op: any) => any[]):
+function requestShape(ent: any, opname: string, typed: boolean):
   { items: OpShapeItem[], fromParams: boolean } {
 
   const op = ent && ent.op ? ent.op[opname] : null
@@ -638,38 +886,28 @@ function requestShape(ent: any, opname: string, paramsOf: (op: any) => any[]):
 
   const isbodyop = 'create' === opname || 'update' === opname || 'patch' === opname
 
-  const params = paramsOf(op)
-  if (0 < params.length && !isbodyop) {
-    return { items: params.map(paramItem), fromParams: true }
+  const paramItems = (typed ? opTypeParams(op) : opParams(op)).map(paramItem)
+  const fields = ent.fields ? each(ent.fields) : []
+
+  if (isbodyop) {
+    const paramNames = new Set(paramItems.map((p: OpShapeItem) => p.name))
+    return {
+      items: paramItems.concat(bodyItems(op, opname, fields, typed)
+        .filter((it: OpShapeItem) => !paramNames.has(it.name))),
+      fromParams: false,
+    }
   }
 
-  const paramItems = isbodyop ? params.map(paramItem) : []
-  const paramNames = new Set(paramItems.map((p: any) => p.name))
+  if (0 < paramItems.length) {
+    return { items: paramItems, fromParams: true }
+  }
 
-  const allFields = ent.fields ? each(ent.fields) : []
-
-  const points = selectablePoints(op)
-  const bodies = isbodyop ? (0 < points.length ? points : [{}])
-    .map((pt: any) => bodyFieldNames(pt ?? {}, allFields)) : null
-  const sent = null == bodies ? null : new Set(bodies.flat())
-
-  const fields = allFields
-    .filter((f: any) => f.a !== false)
-    .filter((f: any) => fieldInOp(f, opname))
-    .filter((f: any) => null == sent || sent.has(f.n))
-
-  const known = new Set(allFields.map((f: any) => f.n))
-  const undeclared = null == sent ? [] : [...sent]
-    .filter((name) => !known.has(name) && !paramNames.has(name)).sort()
-    .map((name) => ({ name, type: '`$ANY`', optional: true }))
-
-  const items = paramItems.concat(
-    fields
-      .filter((f: any) => !paramNames.has(f.n))
-      .map((f: any) => fieldItem(f, opname, op, points, bodies)),
-    undeclared)
-
-  return { items, fromParams: false }
+  return {
+    items: fields
+      .filter((f: any) => false !== f.a && fieldInOp(f, opname))
+      .map((f: any) => ({ name: f.n, type: f.t, optional: fieldOptional(f, opname, op) })),
+    fromParams: false,
+  }
 }
 
 
@@ -680,26 +918,38 @@ function pointRequestShape(ent: any, opname: string, pt: any):
 }
 
 
-// What an example must send to the endpoint it reaches, picked as selectPoint
-// picks it; where none is reached, the endpoint that needs fewest.
 function exampleRequired(ent: any, opname: string): OpShapeItem[] {
+  const { items, pt } = exampleReach(ent, opname)
+  return withMore(items, carriedItems([pt]).filter((it: OpShapeItem) => !it.optional))
+}
+
+
+// The endpoint an example reaches, picked as selectPoint picks it; where none
+// is reached, the endpoint that needs fewest.
+function exampleReach(ent: any, opname: string): { items: OpShapeItem[], pt: any } {
   const items = opRequestShape(ent, opname).items.filter((it: OpShapeItem) => !it.optional)
   const points = selectablePoints(ent?.op?.[opname])
   if (points.length < 2) {
-    return items
+    return { items, pt: points[0] }
   }
   const given = items.map((it: OpShapeItem) => it.name)
   const reached = points.filter((pt: any) => pointRequires(pt).every((n) => given.includes(n)))
   if (0 === reached.length) {
     const fewest = points.reduce((a: any, b: any) =>
       pointRequires(b).length < pointRequires(a).length ? b : a)
-    return pointRequestShape(ent, opname, fewest).items.filter((it: OpShapeItem) => !it.optional)
+    return {
+      items: pointRequestShape(ent, opname, fewest).items.filter((it: OpShapeItem) => !it.optional),
+      pt: fewest,
+    }
   }
   const named = (pt: any) => (activeArgs(pt?.g).params || [])
     .filter((p: any) => given.includes(p?.n)).length
   const pt = reached.reduce((a: any, b: any) => named(a) < named(b) ? b : a)
-  return items.concat(pointRequestShape(ent, opname, pt).items
-    .filter((it: OpShapeItem) => !it.optional && !given.includes(it.name)))
+  return {
+    items: withMore(items, pointRequestShape(ent, opname, pt).items
+      .filter((it: OpShapeItem) => !it.optional)),
+    pt,
+  }
 }
 
 
@@ -764,6 +1014,7 @@ function entityMatchItems(ent: any): { name: string, types: any[] }[] {
 // A value of another type for each scalar item type, which validate rejects.
 const MISTYPED: Record<string, any> = {
   STRING: 1,
+  BINARY: 1,
   NUMBER: 'x',
   INTEGER: 'x',
   BOOLEAN: 'x',
@@ -782,6 +1033,7 @@ const WELLTYPED: Record<string, any> = {
 // one filled, so the call still resolves its route.
 const ADMITS: Record<string, (v: any) => boolean> = {
   STRING: (v) => 'string' === typeof v,
+  BINARY: (v) => 'number' !== typeof v,
   NUMBER: (v) => 'number' === typeof v,
   INTEGER: (v) => Number.isInteger(v),
   BOOLEAN: (v) => 'boolean' === typeof v,
@@ -810,7 +1062,7 @@ function invalidRequest(ent: any):
     const checked: Record<string, any> = Object.create(null)
     opTypeShape(ent, opname).items.forEach((it: OpShapeItem) => { checked[it.name] = it.type })
     const mistyped = (it: OpShapeItem) => mistypedValue(checked[it.name] ?? it.type)
-    const bad = items.find((it: OpShapeItem) => null != mistyped(it))
+    const bad = items.find((it: OpShapeItem) => true !== it.credential && null != mistyped(it))
     if (null == bad) {
       continue
     }
@@ -1184,6 +1436,9 @@ export {
   OP_SUFFIX,
   answersBytes,
   bodyFieldNames,
+  matchBodyFields,
+  withMore,
+  carriedUses,
   deriveEntityNames,
   entityCollection,
   opTypeName,
@@ -1209,8 +1464,10 @@ export {
   entityPath,
   directRoute,
   opRequestShape,
+  opTakes,
   opTypeShape,
   pointRequestShape,
+  exampleReach,
   exampleRequired,
   entityIdField,
   entityDataIdField,

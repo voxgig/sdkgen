@@ -1,33 +1,17 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
-  nom,
 } from '@voxgig/apidef'
 
-import { goObject, goVarName } from './utility_go'
+import { goObject, testCall, testExample } from './utility_go'
 
-import { LANG, goModule } from './Language_go'
+import { LANG } from './Language_go'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
-
-
-function goLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'nil'
-  if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return '[]any{}'
-  if ('OBJECT' === k) return 'map[string]any{}'
-  return '"example"'
-}
-
-function cap(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1)
-}
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -38,64 +22,26 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The options a required credential needs, read as the quick start reads them.
   const records = fact(model.main[KIT], 'option')
   const credential = fact(model.main[KIT], 'auth').credential
-  const fetchPairs = optionPairs(model, [
-    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-      .filter(([id]) => credential.includes(records[id]?.path))
+  const [credId, secretId] = credentialIds(model)
+  const fetchPairs = clientPairs(model, target, LANG, [
+    ...[[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+      .filter(([id]) => null != id && credential.includes(records[id]?.path))
       .map(([id, env]) => [id, `os.Getenv("${env}")`] as [string, any]),
     ['base', '"http://localhost:8080"'],
     ['system.fetch', '(func(string, map[string]any) (map[string]any, error))(mockFetch)'],
   ])
-
-  const gomodule = goModule(model, target.name)
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op) — never fabricate a
   // `Load` on an op-less entity like Cloudsmith's `Abort`. primaryOp is null
   // only when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
-  const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
-  // camelCase Go identifier (never snake_case or flattened lowercase,
-  // never a Go keyword).
-  const eLower = exampleEntity ? goVarName(exampleEntity.name) : 'entity'
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'nil'
-  if (exampleEntity && (isMatchOp || ('list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length))) {
-    const items = (isMatchOp ? matchExampleItems(exampleEntity, primaryOp, idF) : requiredItems(exampleEntity, 'list'))
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? `map[string]any{${items.map((it: any) => litPair(LANG, it.name, isMatchOp && it.name === idF ? '"test01"' : goLit(it.type))).join(', ')}}`
-      : 'nil'
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `map[string]any{${chosen.map((it: any) => litPair(LANG, it.name, goLit(it.type))).join(', ')}}`
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
-  // The op-driven test-mode block, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a Direct() call instead — never
-  // a fabricated method (`cap(primaryOp)` would also fail on a null op).
-  const testModeExample = 'list' === primaryOp
-    ? `${entityListVar(eLower, LANG)}, err := client.${eName}(nil).List(
-    ${testArg}, nil,
-)
-if err != nil {
-    panic(err)
-}
-// A []any of entities, one per mock record.
-for _, item := range ${entityListVar(eLower, LANG)}.([]any) {
-    fmt.Println(item.(sdk.Entity).Data())
-}`
-    : primaryOp
-    ? `${eLower}, err := client.${eName}(nil).${cap(primaryOp)}(
-    ${testArg}, nil,
-)
-if err != nil {
-    panic(err)
-}
-fmt.Println(${eLower}.(sdk.Entity).Data()) // the entity's mock record`
+  // a fabricated method.
+  const testModeExample = exampleEntity && primaryOp
+    ? testCall(exampleEntity, primaryOp, test.arg)
     : `result, err := client.Direct(map[string]any{"path": "/api/resource", "method": "GET"})
 if err != nil {
     panic(err)
@@ -155,10 +101,11 @@ fmt.Println(fetchdef["headers"])
 
 ### Use test mode
 
-Create a mock client for unit testing \u2014 no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`go
-client := sdk.Test()
+client := ${test.client}
 
 ${testModeExample}
 \`\`\`
@@ -196,8 +143,11 @@ ${ENVVAR.live}=TRUE${apikeyEnvLine}${serverEnvLine}
 ${liveEnvNote}Then run:
 
 \`\`\`bash
-${cdTarget(target)}go test ./test/...
+${cdTarget(target)}go test -count=1 ./test/...
 \`\`\`
+
+Go caches test results and does not track \`.env.local\`, so \`-count=1\` makes
+it run the tests again rather than report the last run.
 
 `)
 

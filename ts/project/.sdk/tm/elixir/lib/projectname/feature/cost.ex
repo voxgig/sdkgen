@@ -30,6 +30,11 @@ defmodule ProjectName.Feature.Cost do
   alias ProjectName.Helpers, as: H
   alias ProjectName.{Feature, Context}
 
+  # The per-operation accumulator; `open` counts the attempts sent and not yet
+  # charged. It is one value on the ctx, replaced whole: an attempt the
+  # deadline kills part way through a change leaves it as it was.
+  @pending %{attempts: 0, amount: 0, reported: 0, estimated: 0, source: "none", open: 0}
+
   def new do
     f = Feature.base("cost")
     Feature.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
@@ -78,24 +83,28 @@ defmodule ProjectName.Feature.Cost do
     else
       # Mark the context as running through the pipeline, so charge knows a
       # PreDone is coming and does not commit the spend itself.
-      pending = pending_for(ctx)
-      S.setprop(pending, "piped", true)
+      if pending_of(ctx) == nil, do: put_pending(ctx, @pending)
 
       opts = Feature.opts(f)
       lim = limit(opts)
       cost = S.getprop(S.getprop(f, "client"), "_cost")
       total = S.getprop(cost, "total")
 
+      spent =
+        Feature.locked(f, fn ->
+          spent = S.getprop(total, "amount")
+          if lim > 0 and spent >= lim, do: S.setprop(S.getprop(cost, "budget"), "exceeded", true)
+          spent
+        end)
+
       cond do
         lim <= 0 ->
           nil
 
-        S.getprop(total, "amount") < lim ->
+        spent < lim ->
           nil
 
         true ->
-          S.setprop(S.getprop(cost, "budget"), "exceeded", true)
-
           if S.getprop(opts, "onBudget") != "deny" do
             nil
           else
@@ -110,7 +119,7 @@ defmodule ProjectName.Feature.Cost do
                   " " <>
                   to_string(currency) <>
                   " is spent (" <>
-                  to_string(S.getprop(total, "amount")) <>
+                  to_string(spent) <>
                   " " <> to_string(currency) <> " used)"
               )
 
@@ -127,6 +136,13 @@ defmodule ProjectName.Feature.Cost do
   # be charged nothing at all, and an onBudget = "deny" ceiling could never
   # stop it.
   defp charge(f, ctx, url, fetchdef, inner) do
+    # PrePoint's record. direct() and graphql() reach the transport without
+    # dispatching any pipeline hook, so none will file theirs: such an attempt
+    # is committed below, or it would never be counted and could run past an
+    # onBudget = "deny" ceiling indefinitely.
+    pending = pending_of(ctx)
+    if pending != nil, do: put_pending(ctx, %{pending | open: pending.open + 1})
+
     {res, err, raised} =
       try do
         {r, e} = inner.(ctx, url, fetchdef)
@@ -135,13 +151,22 @@ defmodule ProjectName.Feature.Cost do
         e -> {nil, nil, e}
       end
 
-    opts = Feature.opts(f)
-    {amount, source} = price(f, ctx, if(raised != nil, do: nil, else: res))
+    if pending != nil do
+      put_pending(ctx, tally(f, ctx, pending, res))
+    else
+      call = %{key: "_.direct", entity: "_", op: "direct", action: nil}
+      commit(f, ctx, tally(f, ctx, @pending, res), call, Feature.opts(f))
+    end
+
+    if raised != nil, do: raise(raised), else: {res, err}
+  end
+
+  # The record with one attempt more, priced by its answer where one was read.
+  defp tally(f, ctx, pending, res) do
+    {amount, source} = price(f, ctx, res)
 
     cost = S.getprop(S.getprop(f, "client"), "_cost")
     total = S.getprop(cost, "total")
-
-    pending = pending_for(ctx)
 
     # Accumulated here, committed once at PreDone. Adding each attempt to the
     # running total and then subtracting it again when a body figure
@@ -152,48 +177,17 @@ defmodule ProjectName.Feature.Cost do
     # 503 priced from the rate table followed by a 200 carrying the cost
     # header is part estimate, part reported, and collapsing both into the
     # final attempt's category would corrupt the split.
-    S.setprop(pending, "attempts", S.getprop(pending, "attempts") + 1)
-    S.setprop(pending, "amount", S.getprop(pending, "amount") + amount)
+    Feature.locked(f, fn -> S.setprop(total, "attempts", S.getprop(total, "attempts") + 1) end)
 
-    bucket = if source == "header" or source == "body", do: "reported", else: "estimated"
-    S.setprop(pending, bucket, S.getprop(pending, bucket) + amount)
-    S.setprop(pending, "source", source)
+    bucket = if source == "header" or source == "body", do: :reported, else: :estimated
 
-    S.setprop(total, "attempts", S.getprop(total, "attempts") + 1)
-
-    # direct() and graphql() reach the transport without dispatching any
-    # pipeline hooks - no PrePoint to gate on, and no PreDone to commit. Their
-    # spend is committed here instead, or it would never be counted and could
-    # run past an onBudget = "deny" ceiling indefinitely. `piped` is set by
-    # PrePoint, so its absence is the signal.
-    if S.getprop(pending, "piped") != true do
-      commit(f, ctx, pending, %{key: "_.direct", entity: "_", op: "direct", action: nil}, opts)
-      S.delprop(ctx, "_cost_pending")
-    end
-
-    if raised != nil, do: raise(raised), else: {res, err}
+    %{pending | attempts: pending.attempts + 1, amount: pending.amount + amount, source: source}
+    |> Map.update!(bucket, &(&1 + amount))
   end
 
-  defp pending_for(ctx) do
-    pending = S.getprop(ctx, "_cost_pending")
+  defp pending_of(ctx), do: S.getprop(ctx, "_cost_pending")
 
-    if pending == nil do
-      p =
-        S.jm([
-          "attempts", 0,
-          "amount", 0,
-          "reported", 0,
-          "estimated", 0,
-          "source", "none",
-          "piped", false
-        ])
-
-      S.setprop(ctx, "_cost_pending", p)
-      p
-    else
-      pending
-    end
-  end
+  defp put_pending(ctx, pending), do: S.setprop(ctx, "_cost_pending", pending)
 
   # PreDone attributes the operation's spend; PreUnexpected commits a FAILED
   # operation's, since PreDone never runs when the pipeline raises. Whichever
@@ -202,7 +196,7 @@ defmodule ProjectName.Feature.Cost do
     if not Feature.active?(f) do
       nil
     else
-      pending = S.getprop(ctx, "_cost_pending")
+      pending = uncharged(f, ctx, pending_of(ctx))
 
       cond do
         pending == nil ->
@@ -217,7 +211,7 @@ defmodule ProjectName.Feature.Cost do
         # A SUCCEEDED operation that made no attempt is the opposite case: it
         # was served from the cache. That is a real call, and the fact that it
         # cost nothing is the whole point of ordering cost inside the cache.
-        not done and S.getprop(pending, "attempts") == 0 ->
+        not done and pending.attempts == 0 ->
           S.delprop(ctx, "_cost_pending")
           nil
 
@@ -235,6 +229,17 @@ defmodule ProjectName.Feature.Cost do
     end
   end
 
+  # An attempt the deadline killed was sent all the same: charged at the end of
+  # its operation, as one that got no answer. It names the source only where no
+  # other did.
+  defp uncharged(f, ctx, %{open: open} = pending) when open > 0 do
+    charged = tally(f, ctx, pending, nil)
+    source = if pending.source == "none", do: charged.source, else: pending.source
+    uncharged(f, ctx, %{charged | open: open - 1, source: source})
+  end
+
+  defp uncharged(_f, _ctx, pending), do: pending
+
   # Commit one operation's spend: totals, budget, per-op and per-actor
   # attribution, and the record. Shared by finish and the raw-request path in
   # charge, which has no PreDone to reach.
@@ -250,39 +255,42 @@ defmodule ProjectName.Feature.Cost do
 
     {amount, reported, estimated, source} =
       if body == nil do
-        {S.getprop(pending, "amount"), S.getprop(pending, "reported"),
-         S.getprop(pending, "estimated"), S.getprop(pending, "source")}
+        {pending.amount, pending.reported, pending.estimated, pending.source}
       else
         {body, body, 0, "body"}
       end
-
-    spend(cost, amount, reported, estimated)
 
     ctrl = S.getprop(ctx, "ctrl")
     actor = if ctrl != nil, do: S.getprop(ctrl, "actor"), else: nil
     actor = if actor == nil, do: S.getprop(opts, "actor"), else: actor
     actor = if actor == nil, do: "anonymous", else: actor
 
-    S.setprop(total, "calls", S.getprop(total, "calls") + 1)
-    bump(S.getprop(cost, "ops"), call.key, amount)
-    bump(S.getprop(cost, "actors"), to_string(actor), amount)
-
-    seq = H.or_(S.getprop(f, "seq"), 0) + 1
-    S.setprop(f, "seq", seq)
-
+    # The spend, its sequence number and the last record change together.
     record =
-      Feature.clean(ctx, S.jm([
-        "seq", seq,
-        "entity", call.entity,
-        "op", call.op,
-        "actor", actor,
-        "amount", amount,
-        "currency", S.getprop(cost, "currency"),
-        "source", source,
-        "attempts", S.getprop(pending, "attempts")
-      ] ++ if(call.action == nil, do: [], else: ["action", call.action])))
+      Feature.locked(f, fn ->
+        spend(cost, amount, reported, estimated)
+        S.setprop(total, "calls", S.getprop(total, "calls") + 1)
+        bump(S.getprop(cost, "ops"), call.key, amount)
+        bump(S.getprop(cost, "actors"), to_string(actor), amount)
 
-    S.setprop(cost, "last", record)
+        seq = H.or_(S.getprop(f, "seq"), 0) + 1
+        S.setprop(f, "seq", seq)
+
+        record =
+          Feature.clean(ctx, S.jm([
+            "seq", seq,
+            "entity", call.entity,
+            "op", call.op,
+            "actor", actor,
+            "amount", amount,
+            "currency", S.getprop(cost, "currency"),
+            "source", source,
+            "attempts", pending.attempts
+          ] ++ if(call.action == nil, do: [], else: ["action", call.action])))
+
+        S.setprop(cost, "last", record)
+        record
+      end)
 
     sink = S.getprop(opts, "sink")
 

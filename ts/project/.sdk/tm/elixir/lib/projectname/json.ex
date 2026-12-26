@@ -83,14 +83,28 @@ defmodule ProjectName.Json do
       ?b -> parse_string_raw(rest, [<<8>> | acc])
       ?f -> parse_string_raw(rest, [<<12>> | acc])
       ?u ->
-        <<hex::binary-size(4), rest2::binary>> = rest
-        code = String.to_integer(hex, 16)
+        {code, rest2} = parse_unicode(rest)
         parse_string_raw(rest2, [<<code::utf8>> | acc])
     end
   end
 
   defp parse_string_raw(<<c::utf8, rest::binary>>, acc),
     do: parse_string_raw(rest, [<<c::utf8>> | acc])
+
+  # A high surrogate joins the low one escaped after it; a lone half is U+FFFD.
+  defp parse_unicode(s) do
+    {hi, rest} = parse_hex(s)
+
+    with true <- hi in 0xD800..0xDBFF,
+         "\\u" <> next <- rest,
+         {lo, rest2} when lo in 0xDC00..0xDFFF <- parse_hex(next) do
+      {0x10000 + (hi - 0xD800) * 0x400 + (lo - 0xDC00), rest2}
+    else
+      _ -> {if(hi in 0xD800..0xDFFF, do: 0xFFFD, else: hi), rest}
+    end
+  end
+
+  defp parse_hex(<<hex::binary-size(4), rest::binary>>), do: {String.to_integer(hex, 16), rest}
 
   defp parse_number(s) do
     {numstr, rest} = take_number(s, [])

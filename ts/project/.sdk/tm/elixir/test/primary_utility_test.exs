@@ -38,7 +38,8 @@ defmodule ProjectName.PrimaryUtilityTest do
     testfile = Path.join(File.cwd!(), "SDKREL/.sdk/test/test.json")
     sdk = ProjectName.test()
     runner = O.make_runner(testfile, sdk)
-    {:ok, run: runner.("primary"), sdk: sdk}
+    run = runner.("primary")
+    {:ok, run: %{run | spec: O.translated_corpus(run.spec)}, sdk: sdk}
   end
 
   # --- corpus plumbing -----------------------------------------------------
@@ -106,8 +107,6 @@ defmodule ProjectName.PrimaryUtilityTest do
     ctx = ProjectName.Context.new(ctxmap, nil)
     S.setprop(ctx, "utility", util)
 
-    # The corpus writes options at the generator's paths.
-    if S.getprop(ctx, "options") != nil, do: S.setprop(ctx, "options", O.at_path(S.getprop(ctx, "options")))
     S.setprop(ctx, "config", S.getprop(rootctx, "config"))
 
     if Keyword.get(opts, :client, false), do: S.setprop(ctx, "client", sdk)
@@ -235,14 +234,11 @@ defmodule ProjectName.PrimaryUtilityTest do
     out
   end
 
-  # Where this SDK's prepare_auth puts the credential, probed once over empty
-  # headers and query. `pair` is the `<scheme>=` lead-in of a cookie
-  # credential, which rides the header bag under "cookie". A `scheme` given
-  # is the one the section's own client was pinned to.
-  defp auth_credential(scheme) do
-    auth = S.jm(["prefix", "", "basic", false])
-    if scheme != nil, do: S.setprop(auth, "scheme", scheme)
-    probe = ProjectName.test(nil, O.at_path(S.jm(["apikey", "PROBE", "auth", auth])))
+  # Where prepare_auth puts the credential of a client of these options,
+  # probed once over empty headers and query. `pair` is the `<scheme>=`
+  # lead-in of a cookie credential, which rides the header bag under "cookie".
+  defp auth_credential(authopts) do
+    probe = ProjectName.test(nil, O.at_path(O.bound(authopts, key: "PROBE")))
     specmap = S.jm(["headers", S.jm([]), "query", S.jm([]), "step", "s"])
     ctx = livectx(S.jm(["spec", specmap]), sdk: probe, client: true)
     U.prepare_auth(ctx)
@@ -348,18 +344,12 @@ defmodule ProjectName.PrimaryUtilityTest do
     runsection.("makeOptions", fn args ->
       vin = argnode(args, 0)
       ctx = livectx(S.jm([]), base)
-      config = S.getprop(vin, "config")
-
-      if S.ismap(config) and S.getprop(config, "options") != nil do
-        config = S.clone(config)
-        S.setprop(config, "options", O.at_path(S.getprop(config, "options")))
-        S.setprop(ctx, "config", config)
-      else
-        S.setprop(ctx, "config", config)
-      end
-
-      S.setprop(ctx, "options", O.at_path(S.getprop(vin, "options")))
-      O.at_home(unwrap(U.make_options(ctx)))
+      S.setprop(ctx, "config", S.getprop(vin, "config"))
+      # Test mode, so a case may leave out an option this SDK requires.
+      options = S.clone(S.getprop(vin, "options") || S.jm([]))
+      S.setpath(options, O.path_of("test.active"), true)
+      S.setprop(ctx, "options", options)
+      unwrap(U.make_options(ctx))
     end)
 
     runsection.("makeRequest", fn args -> ctxrun.(args, base, &U.make_request/1) end)
@@ -369,7 +359,7 @@ defmodule ProjectName.PrimaryUtilityTest do
     # default options - the corpus supplies the base URL the cases assert on -
     # so the section gets a client built from that block. prepareAuth has a
     # test of its own below, on the same terms.
-    specsdk = ProjectName.test(nil, O.at_path(setup_opts(spec, "makeSpec")))
+    specsdk = ProjectName.test(nil, setup_opts(spec, "makeSpec"))
     specopts = [sdk: specsdk, client: true]
 
     runsection.("makeSpec", fn args -> ctxrun.(args, specopts, &U.make_spec/1) end)
@@ -472,12 +462,16 @@ defmodule ProjectName.PrimaryUtilityTest do
   defp prepare_auth_section(run) do
     O.reset_cases()
 
-    authopts = O.keyed(setup_opts(run.spec, "prepareAuth"))
+    # The case sends its key as given: a scheme that encodes or signs it cannot.
+    # Omni keys options where the generator sets them, so the setup goes there and back.
+    setup = O.at_home(setup_opts(run.spec, "prepareAuth"))
+    authopts = O.keyed(setup, O.raw())
 
     if authopts == nil do
-      IO.puts("SKIP the prepareAuth corpus section, on this SDK's own credential: " <> O.unkeyed())
+      IO.puts("SKIP the prepareAuth corpus section, on this SDK's own credential: " <>
+        if(nil == O.keyed(setup), do: O.unkeyed(), else: O.unraw()))
     else
-      cred = auth_credential(S.getpath(authopts, "auth.scheme"))
+      cred = auth_credential(authopts)
       assert cred != nil, "prepare_auth placed no credential in headers or query"
 
       authsdk = ProjectName.test(nil, O.at_path(authopts))

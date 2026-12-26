@@ -398,6 +398,24 @@ public class FeatureRetryTest
     }
 
     [Fact]
+    public void TheRecordMasksASecretItsErrorQuotes()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        const string secret = "sk-retry-secret-0123456789";
+        FetcherFunc server = (_, url, _) =>
+            throw new InvalidOperationException("no answer from " + url + "?key=" + secret);
+        var rf = new RetryFeature();
+        var h = Fh.Make(server, (rf, new Dictionary<string, object?>
+        {
+            ["retries"] = 1,
+            ["minDelay"] = 0,
+        }));
+        h.Utility.CleanAdd(h.Rootctx, secret);
+        h.Op(new FhOpSpec { Op = "load" });
+        Assert.EndsWith("?key=[redacted]", rf.Retries[0]["error"] as string);
+    }
+
+    [Fact]
     public void RetriesNullTransportResult()
     {
         if (Fh.SkipWithout("retry")) return;
@@ -533,6 +551,70 @@ public class FeatureTimeoutTest
             (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 0 }));
         var res = h.Op(new FhOpSpec { Op = "load" });
         Assert.True(res.Ok, $"expected success: {res.Err}");
+    }
+
+    // Many cultures write 1.25 as 1,25, and read 1.25 as 125.
+    [Fact]
+    public void CostFractionsHaveAPoint()
+    {
+        if (Fh.SkipWithout("cost")) return;
+        FetcherFunc server = (_, _, _) => Fh.Response(200, new Dictionary<string, object?> { ["ok"] = true },
+            new Dictionary<string, object?> { ["x-cost"] = "1.25" });
+        var h = Fh.Make(server, (new CostFeature(), new Dictionary<string, object?>
+        {
+            ["header"] = "x-cost", ["perUnit"] = 1, ["budget"] = 2.5, ["onBudget"] = "deny",
+        }));
+        var was = System.Globalization.CultureInfo.CurrentCulture;
+        // Made by hand, since a machine without ICU knows no culture by name.
+        var comma = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+        comma.NumberFormat.NumberDecimalSeparator = ",";
+        comma.NumberFormat.NumberGroupSeparator = ".";
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = comma;
+            h.Op(new FhOpSpec { Op = "load" });
+            h.Op(new FhOpSpec { Op = "load" });
+            var res = h.Op(new FhOpSpec { Op = "load" });
+            Assert.Equal("cost_budget", Fh.ErrCode(res.Err));
+            Assert.Contains("Cost budget of 2.5 USD is spent (2.5 USD used)", res.Err!.Message);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = was;
+        }
+    }
+
+    // The attempt the deadline gave up on is priced with no answer to read.
+    [Fact]
+    public void CostNamesTheSourceOfAnAnsweredAttempt()
+    {
+        if (Fh.SkipWithout("timeout", "cost", "retry")) return;
+        var release = new ManualResetEventSlim();
+        var sent = 0;
+        FetcherFunc server = (_, _, _) =>
+        {
+            if (1 == Interlocked.Increment(ref sent))
+            {
+                release.Wait();
+            }
+            return Fh.Response(200, new Dictionary<string, object?> { ["ok"] = true },
+                new Dictionary<string, object?> { ["x-cost"] = "2" });
+        };
+        var f = new CostFeature();
+        var h = Fh.Make(server,
+            (f, new Dictionary<string, object?> { ["header"] = "x-cost", ["perUnit"] = 1, ["unit"] = 5 }),
+            (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 250 }),
+            (new RetryFeature(), new Dictionary<string, object?> { ["retries"] = 1, ["minDelay"] = 0 }));
+        try
+        {
+            var res = h.Op(new FhOpSpec { Op = "load" });
+            Assert.True(res.Ok, $"expected the second attempt to answer: {res.Err}");
+            Assert.Equal(("header", 7.0, 2), (f.Last!.Source, f.Last.Amount, f.Last.Attempts));
+        }
+        finally
+        {
+            release.Set();
+        }
     }
 
     [Fact]
@@ -1566,7 +1648,11 @@ public class FeatureActionKeysTest
     private const string Secret = "ACTION-SECRET-q7w8e9r0";
     private const string Mask = "[redacted]";
 
-    private static Dictionary<string, object?> SecretOpts() => new() { ["apikey"] = Secret };
+    private static FhHarness WithSecret(FhHarness h)
+    {
+        h.Utility.CleanAdd(h.Rootctx, Secret);
+        return h;
+    }
 
     private static Dictionary<string, object?> SecretArg() =>
         new() { ["$action"] = Secret, ["id"] = "e1" };
@@ -1576,7 +1662,7 @@ public class FeatureActionKeysTest
     {
         if (Fh.SkipWithout("rbac")) return;
         var f = new RbacFeature();
-        var h = Fh.MakeWith(SecretOpts(), null, (f, new Dictionary<string, object?>
+        var h = WithSecret(Fh.MakeWith(null, null, (f, new Dictionary<string, object?>
         {
             ["rules"] = new Dictionary<string, object?>
             {
@@ -1584,7 +1670,7 @@ public class FeatureActionKeysTest
                 ["episode.load:" + Secret] = "secret",
             },
             ["permissions"] = new List<object?> { "read" },
-        }));
+        })));
         Assert.Equal("rbac_denied", Fh.ErrCode(Load(h, SecretArg()).Err));
         Assert.Equal(Mask, f.Last!["action"]);
         Assert.Equal("secret", f.Last!["required"]);
@@ -1596,7 +1682,7 @@ public class FeatureActionKeysTest
     {
         if (Fh.SkipWithout("metrics")) return;
         var f = new MetricsFeature();
-        var h = Fh.MakeWith(SecretOpts(), null, (f, null));
+        var h = WithSecret(Fh.MakeWith(null, null, (f, null)));
         Load(h, SecretArg());
         Load(h, Audio());
         Assert.DoesNotContain(f.Ops.Keys, k => k.Contains(Secret));
@@ -1609,9 +1695,10 @@ public class FeatureActionKeysTest
     {
         if (Fh.SkipWithout("metrics")) return;
         var f = new MetricsFeature();
-        var opts = SecretOpts();
-        opts["clean"] = new Dictionary<string, object?> { ["active"] = false };
-        var h = Fh.MakeWith(opts, null, (f, null));
+        var h = WithSecret(Fh.MakeWith(new Dictionary<string, object?>
+        {
+            ["clean"] = new Dictionary<string, object?> { ["active"] = false },
+        }, null, (f, null)));
         Load(h, SecretArg());
         Assert.Equal(1, f.Ops["episode.load:" + Secret].Count);
     }
@@ -1621,14 +1708,14 @@ public class FeatureActionKeysTest
     {
         if (Fh.SkipWithout("cost")) return;
         var f = new CostFeature();
-        var h = Fh.MakeWith(SecretOpts(), null, (f, new Dictionary<string, object?>
+        var h = WithSecret(Fh.MakeWith(null, null, (f, new Dictionary<string, object?>
         {
             ["rates"] = new Dictionary<string, object?>
             {
                 ["episode.load"] = 1,
                 ["episode.load:" + Secret] = 7,
             },
-        }));
+        })));
         Load(h, SecretArg());
         Load(h, Audio());
         Assert.DoesNotContain(f.Ops.Keys, k => k.Contains(Secret));
@@ -1646,7 +1733,7 @@ public class FeatureActionKeysTest
         var cost = new CostFeature();
         var h = Fh.MakeWith(new Dictionary<string, object?>
         {
-            ["clean"] = new Dictionary<string, object?> { ["keys"] = "action" },
+            ["clean"] = new Dictionary<string, object?> { ["keys"] = new List<object?> { "action" } },
         }, null,
             (rbac, new Dictionary<string, object?>
             {
@@ -1664,6 +1751,21 @@ public class FeatureActionKeysTest
         Assert.Equal(5.0, cost.Ops["episode.load:" + Mask].Amount);
         Assert.Single(metrics.Ops);
         Assert.Single(cost.Ops);
+    }
+
+    // The sequence number is cleaned with the record it numbers.
+    [Fact]
+    public void AuditSequenceNumberUnderASensitiveKeyIsMasked()
+    {
+        if (Fh.SkipWithout("audit")) return;
+        var f = new AuditFeature();
+        var h = Fh.MakeWith(new Dictionary<string, object?>
+        {
+            ["clean"] = new Dictionary<string, object?> { ["keys"] = new List<object?> { "seq" } },
+        }, null, (f, null));
+        Load(h, Audio());
+        Assert.Single(f.Records);
+        Assert.Equal(Mask, f.Records[0]["seq"]);
     }
 
     [Fact]
@@ -2144,6 +2246,50 @@ public class FeatureProxyTest
     }
 
     [Fact]
+    public void FromenvFillsAnEmptyOption()
+    {
+        if (Fh.SkipWithout("proxy")) return;
+        var vars = new[] { ("HTTPS_PROXY", "http://env-proxy:8080"), ("NO_PROXY", "api.test") };
+        var prev = vars.Select(v => (v.Item1, Environment.GetEnvironmentVariable(v.Item1))).ToList();
+        foreach (var (key, value) in vars) Environment.SetEnvironmentVariable(key, value);
+        try
+        {
+            foreach (var (noProxy, expected) in new (List<object?>, string?)[]
+                { (new(), null), (new() { "other.test" }, "http://env-proxy:8080") })
+            {
+                var rec = new FhRecorder();
+                var h = Fh.Make(rec.Fetch, (new ProxyFeature(), new Dictionary<string, object?>
+                {
+                    ["fromEnv"] = true,
+                    ["url"] = "",
+                    ["noProxy"] = noProxy,
+                }));
+                h.Op(new FhOpSpec { Op = "load" });
+                rec.Fetchdef(0).TryGetValue("proxy", out var proxy);
+                Assert.Equal(expected, proxy);
+            }
+        }
+        finally
+        {
+            foreach (var (key, value) in prev) Environment.SetEnvironmentVariable(key, value);
+        }
+    }
+
+    [Fact]
+    public void AnEmptyUrlIsNoUrl()
+    {
+        if (Fh.SkipWithout("proxy")) return;
+        var rec = new FhRecorder();
+        var h = Fh.Make(rec.Fetch, (new ProxyFeature(), new Dictionary<string, object?>
+        {
+            ["url"] = "",
+            ["noProxy"] = new List<object?>(),
+        }));
+        h.Op(new FhOpSpec { Op = "load" });
+        Assert.False(rec.Fetchdef(0).ContainsKey("proxy"), "an empty url must not route");
+    }
+
+    [Fact]
     public void NoUrlIsNoop()
     {
         if (Fh.SkipWithout("proxy")) return;
@@ -2438,13 +2584,14 @@ public class FeatureFileTransferTest
 
     // validate's verdict on a create whose `audio` field was lifted.
     private static (ProjectNameError? Err, List<Dictionary<string, object?>> Invalid) Validate(
-        object? audio, bool lifted = true, bool strict = false)
+        object? audio, bool lifted = true, bool strict = false, string mode = "throw", object? title = null)
     {
         var invalid = new List<Dictionary<string, object?>>();
         var f = new ValidateFeature();
         var h = Fh.Make(null, (f, new Dictionary<string, object?>
         {
             ["strict"] = strict,
+            ["mode"] = mode,
             ["onInvalid"] = (Action<Dictionary<string, object?>>)(r => invalid.Add(r)),
         }));
         var spec = new Dictionary<string, object?>
@@ -2462,7 +2609,11 @@ public class FeatureFileTransferTest
         typeof(ValidateFeature).GetField("_spec", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(f, spec);
         var ctx = h.Utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "create" }, h.Rootctx);
         ctx.Op = new Operation(new Dictionary<string, object?> { ["entity"] = "doc", ["name"] = "create" });
-        ctx.Reqdata = new Dictionary<string, object?> { ["title"] = "t" };
+        ctx.Reqdata = new Dictionary<string, object?> { ["title"] = title ?? "t" };
+        if (!strict)
+        {
+            ctx.Reqdata["password"] = "hunter22";
+        }
         ctx.Sources = lifted ? new Dictionary<string, object?> { ["audio"] = audio } : new Dictionary<string, object?>();
         f.PreSpec(ctx);
         return (ctx.Out.GetValueOrDefault("spec") as ProjectNameError, invalid);
@@ -2482,5 +2633,19 @@ public class FeatureFileTransferTest
         Assert.Contains("audio", missing?.Message ?? "");
         var (_, invalid) = Validate(BinarySource.Bytes("SECRET-CONTENT-x1y2"), strict: true);
         Assert.DoesNotContain(invalid, r => StructUtils.Jsonify(r, 0).Contains("SECRET-CONTENT"));
+
+        foreach (var mode in new[] { "throw", "report" })
+        {
+            foreach (var title in new object[] { "t", 5L })
+            {
+                var (err, reports) = Validate(7L, mode: mode, title: title);
+                Assert.Equal("report" == mode, err == null);
+                var report = Assert.Single(reports);
+                var errs = Assert.IsType<List<string>>(report["errs"]);
+                Assert.Equal(title is string ? 1 : 2, errs.Count);
+                Assert.Contains("audio to be file content", errs[0]);
+                Assert.Equal("[redacted]", ((Dictionary<string, object?>)report["data"]!)["password"]);
+            }
+        }
     }
 }

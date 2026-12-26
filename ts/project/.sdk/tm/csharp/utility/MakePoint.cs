@@ -26,7 +26,7 @@ public static partial class SdkUtility
         {
             return false;
         }
-        return parts[parts.Count - 1] is string last && last.StartsWith("{");
+        return parts[parts.Count - 1] is string last && last.StartsWith('{');
     }
 
     private static readonly Regex PathParamRe = new Regex("^\\{([^{}/]+)\\}\\z");
@@ -141,7 +141,7 @@ public static partial class SdkUtility
         if (!OpKeys(ctx).Any(key => SdkOption.Allows(allowOps, key)))
         {
             var action = OpAction(ctx);
-            var allowOp = SdkOption.Option(ctx, SdkOption.OPTION["allow.op"]) as string ?? "";
+            var allowOp = SdkOption.ListText(SdkOption.Option(ctx, SdkOption.OPTION["allow.op"]));
             throw ctx.MakeError("point_op_allow",
                 "Operation \"" + op.Name + (action == null ? "" : ":" + action) +
                 "\" not allowed by SDK option " + SdkOption.Path("allow.op") + " value: \"" + allowOp + "\"");

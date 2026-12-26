@@ -19,11 +19,20 @@ open Voxgig_struct
 
 module OpMap = Map.Make (String)
 
+(* A form an option took before: a value of JSON kind `oee_from` at
+ * `oee_at` is refused with `oee_code`, as "the <at> option <text>". *)
+type option_earlier = {
+  oee_at : string;
+  oee_from : string;
+  oee_code : string;
+  oee_text : string;
+}
+
 (* An option as the generated table holds it (Sdk_schema.option_table): its
  * slot, the path a caller sets it at, split once so a read parses nothing,
  * the generator's path where the model moved it, the earlier paths a caller
- * is refused at, its flags, and for an option that is off, its default and
- * whether it is retired. *)
+ * is refused at, its flags, its default, what a test gives it where the model
+ * requires it, the form it took before, and whether it is retired. *)
 type option_entry = {
   oe_id : string;
   oe_slot : int;
@@ -35,15 +44,18 @@ type option_entry = {
   oe_required : bool;
   oe_secret : bool;
   oe_retired : string option;
+  oe_unused : string option;
   oe_default : value;
+  oe_example : value;
+  oe_earlier : option_earlier option;
   oe_feature : string option;
   oe_key : string option;
 }
 
 let blank_option = {
   oe_id = ""; oe_slot = -1; oe_path = ""; oe_keys = []; oe_home = None; oe_was = [];
-  oe_active = false; oe_required = false; oe_secret = false; oe_retired = None;
-  oe_default = Noval; oe_feature = None; oe_key = None;
+  oe_active = false; oe_required = false; oe_secret = false; oe_retired = None; oe_unused = None;
+  oe_default = Noval; oe_example = Noval; oe_earlier = None; oe_feature = None; oe_key = None;
 }
 
 (* The token of a kept partial download: plain data, never bytes or a path.
@@ -214,6 +226,8 @@ and spec = {
   (* The query parameters prepare_auth placed: the credential, which the
    * request sends and the entity's match leaves out. *)
   mutable sp_authquery : string list;
+  (* Whether the path is a followed link's, not the route's. *)
+  mutable sp_followed : bool;
   (* A body streamed from its sources, in place of sp_body. *)
   mutable sp_plan : body_plan option;
 }
@@ -343,11 +357,10 @@ and feature = {
 and sdk_client = {
   mutable cl_mode : string;
   mutable cl_features : feature list;
-  (* A copy of the options construction validated: a write into it changes
-   * no request, since the pipeline reads the table on the root context. *)
-  mutable cl_options : value;
-  (* The options the table holds, which client_options_map copies. *)
-  mutable cl_held : value;
+  (* The validated options, the client's own, which the table on the root
+   * context was read from: client_options hands out a copy. ocaml stops
+   * an assignment here, not a write inside the map. *)
+  cl_held : value;
   mutable cl_utility : utility;
   mutable cl_rootctx : ctx option;
   (* Feature tracking sink (py's dynamic client._retry / _cache / ...): a
@@ -619,7 +632,10 @@ and ctx = {
   mutable c_point : value;        (* Map or Noval *)
   mutable c_config : value;
   mutable c_entopts : value;
-  mutable c_options : value;
+  (* The validated options, as a hook sees them: the root context's is a copy,
+   * so a write inside it reaches no request. ocaml stops an assignment here,
+   * not a write inside the map. *)
+  c_options : value;
   (* Each option read once at construction, by slot: what the pipeline reads,
    * shared by every context of one client. *)
   mutable c_optable : value array option;

@@ -1,13 +1,15 @@
 import Fs from 'node:fs'
-import Path from 'node:path'
 
 import { Aontu } from 'aontu'
 import { each } from 'jostraca'
 import { KIT } from '@voxgig/apidef'
 
 import { SdkGenError } from '../utility'
-import { anyOf, byExampleSpec, oneUnionPaths, optionalSpec, sentinel } from './canonSpec'
-import { scaffoldFolder, schemaFile } from './shipped'
+import {
+  anyOf, byExampleSpec, oneUnionPaths, optionalSpec, plainValue, sentinel,
+} from './canonSpec'
+import { schemaFile } from './shipped'
+import { validate } from '../vendor/StructUtility'
 
 
 // An option, resolved: `path` is never empty, and a record derived from a
@@ -19,6 +21,9 @@ type OptionRecord = {
   was: string[]
   type?: any
   default?: any
+  // What a document's example and a generated test give the option where the
+  // model requires it and no client starts it; null for a value no JSON can write.
+  example?: any
   required: boolean
   secret: boolean
   group: string
@@ -29,12 +34,36 @@ type OptionRecord = {
   feature?: string
   key?: string
   keys?: string[]
+  // A credential no scheme, binding or feature of the SDK reads, and what a
+  // caller who sets a scheme's is told; '' for a feature's.
+  unused?: string
+  // A value of the option's former type: `at` is where a caller gave it, where
+  // that is not the path, as a number where the path now holds a map.
+  retyped?: Retyped
+  // The key a feature reads this client option's value under.
+  serves?: { feature: string, key: string }
+}
+
+type Retyped = {
+  at?: string
+  from: string
+  was: string
+  form: string
+}
+
+// A value a caller gave in a former form, refused before validation where
+// the value at `at` is of the JSON kind `from`.
+type Earlier = {
+  at: string
+  from: string
+  code: 'option_moved' | 'option_retyped'
+  text: string
 }
 
 // A record as a target's generated table holds it. `home` is the generator's
 // path where the model sets the option elsewhere. `was` lists only the
-// earlier paths a caller is refused at, and `retired` is set where the
-// record's own path is refused.
+// earlier paths a caller is refused at, and `retired` or `unused` is set
+// where the record's own path is refused, with the reason.
 type OptionEntry = {
   id: string
   slot: number
@@ -45,7 +74,10 @@ type OptionEntry = {
   required: boolean
   secret: boolean
   retired?: string
+  unused?: string
+  earlier?: Earlier
   default?: any
+  example?: any
   feature?: string
   key?: string
 }
@@ -55,23 +87,6 @@ type OptionEntry = {
 type AdoptedOption = {
   from: string
   write: string
-}
-
-// A rule of option records that an option declared outside `main.kit.option`
-// does not keep. The option is generated as before; the next major release
-// refuses it.
-type DeferredOption = {
-  from: string
-  path: string
-  rule: string
-}
-
-// Where each record the model does not write under `main.kit.option` is
-// declared, and the rules those records do not keep.
-type Leniency = {
-  from: Map<OptionRecord, string>
-  deferred: DeferredOption[]
-  broken: Set<OptionRecord>
 }
 
 type Adoption = AdoptedOption & { rec?: OptionRecord }
@@ -140,14 +155,21 @@ function sameKeys(a: string[], b: string[]): boolean {
 const DECLARED = Symbol('declared optspec')
 
 // What the project wrote under `main.kit.optspec`, kept aside before the fact
-// pass puts the assembled client spec there (`placeClientOptspec`).
+// pass puts the assembled client spec there (`placeClientOptspec`). A copy of
+// a model the pass ran over holds that spec, which no project wrote.
 function declaredOptspec(kit: any): Record<string, any> {
   if (!isMap(kit)) {
     return {}
   }
   if (!Object.prototype.hasOwnProperty.call(kit, DECLARED)) {
+    const own = isMap(kit.optspec) ? kit.optspec : {}
+    const placed = isMap(kit.fact?.optspec) ? clone(kit.fact.optspec) : undefined
+    if (undefined !== placed) {
+      delete placed.feature
+    }
+    const value = undefined !== placed && JSON.stringify(own) === JSON.stringify(placed) ? {} : own
     // Configurable, or a proxy over the model may not wrap the value it returns.
-    Object.defineProperty(kit, DECLARED, { value: isMap(kit.optspec) ? kit.optspec : {}, configurable: true })
+    Object.defineProperty(kit, DECLARED, { value, configurable: true })
   }
   return kit[DECLARED]
 }
@@ -178,13 +200,8 @@ function refusal(msg: string): SdkGenError {
 }
 
 
-function broken(rec: OptionRecord, lenient: Leniency, msg: string): void {
-  const from = lenient.from.get(rec)
-  if (undefined === from) {
-    throw refusal(msg)
-  }
-  lenient.deferred.push({ from, path: rec.path, rule: msg })
-  lenient.broken.add(rec)
+function broken(msg: string): never {
+  throw refusal(msg)
 }
 
 
@@ -233,11 +250,28 @@ function declaredRecord(id: string, rec: any): OptionRecord {
   if (undefined !== rec.default) {
     out.default = clone(rec.default)
   }
+  if (undefined !== rec.example) {
+    out.example = clone(rec.example)
+  }
   const required = rec.when?.required?.desc
   if ('string' === typeof required && '' !== required) {
     out.when = { required: { desc: required } }
   }
+  const retyped = retypedOf(rec.retyped)
+  if (undefined !== retyped) {
+    out.retyped = retyped
+  }
   return out
+}
+
+
+function retypedOf(val: any): Retyped | undefined {
+  if (!isMap(val) || 'string' !== typeof val.from || '' === val.from) {
+    return undefined
+  }
+  const text = (v: any) => 'string' === typeof v ? v : ''
+  return { ...('' === text(val.at) ? {} : { at: val.at }), from: val.from, was: text(val.was),
+    form: text(val.form) }
 }
 
 
@@ -272,28 +306,44 @@ function overridden(base: OptionRecord, rec: any): OptionRecord {
   if (undefined !== own.default) {
     out.default = own.default
   }
+  if (undefined !== own.example) {
+    out.example = own.example
+  }
   if (undefined !== own.when) {
     out.when = own.when
+  }
+  if (undefined !== own.retyped) {
+    out.retyped = own.retyped
   }
   return out
 }
 
 
-// One record per option the feature declares: `active` first, then
-// `config.options`, then what only `config.optspec` declares. The path is the
-// key the feature's source reads, and the id its canonical name.
+// One record per option the feature declares: `active`, `config.options`,
+// then what only `config.optspec` declares. The id and path are its canonical
+// name, `key` where its source reads it, and `was` the key's path. A map whose
+// members the option block names is a record per member; a key the block gives
+// a client option's value has none (`featureLinks`).
 function featureRecords(feat: any): OptionRecord[] {
   const fname = String(feat?.name)
   const config = isMap(feat?.config) ? feat.config : {}
   const options = isMap(config.options) ? config.options : {}
   const optspec = isMap(config.optspec) ? config.optspec : {}
   const block = isMap(feat?.option) ? feat.option : {}
+  const linked = new Set(featureLinks(feat).map((link) => link.key))
 
-  const keys = [
+  const tops = [
     'active',
     ...Object.keys(options).filter((k) => 'active' !== k),
     ...Object.keys(optspec).filter((k) => 'active' !== k && !hasOwn(options, k)),
   ]
+  const members = (top: string) => Object.keys(block)
+    .filter((k) => k.startsWith(top + '.') && !hasOwn(options, k) && !hasOwn(optspec, k) &&
+      !linked.has(k))
+  const keys = tops.flatMap((top) => {
+    const own = members(top)
+    return 0 < own.length && (isMap(options[top]) || isMap(optspec[top])) ? own : [top]
+  }).filter((key) => !linked.has(key))
 
   const taken = new Map<string, string>()
   return keys.map((key: string) => {
@@ -306,11 +356,12 @@ function featureRecords(feat: any): OptionRecord[] {
     }
     taken.set(id, key)
 
+    const member = !hasOwn(options, key) && !hasOwn(optspec, key) && key.includes('.')
     const rec: OptionRecord = {
       name: id,
       active: true,
-      path: 'feature.' + fname + '.' + key,
-      was: [],
+      path: id,
+      was: canon === key ? [] : ['feature.' + fname + '.' + key],
       required: false,
       secret: false,
       group: 'feature',
@@ -320,20 +371,46 @@ function featureRecords(feat: any): OptionRecord[] {
       feature: fname,
       key,
     }
-    if (key.includes('.')) {
+    if (canon.includes('.') && canon === key && !member) {
       rec.keys = ['feature', fname, key]
     }
-    if (hasOwn(optspec, key)) {
-      rec.type = clone(optspec[key])
+    const type = member ? memberAt(optspec, key) : optspec[key]
+    const dflt = member ? memberAt(options, key) : options[key]
+    if (undefined !== type && (member || hasOwn(optspec, key))) {
+      rec.type = clone(type)
     }
-    if (hasOwn(options, key)) {
-      rec.default = clone(options[key])
+    if (undefined !== dflt && (member || hasOwn(options, key))) {
+      rec.default = clone(dflt)
     }
     else if ('active' === key) {
       rec.default = false
     }
+    if (undefined !== own.example) {
+      rec.example = clone(own.example)
+    }
+    const retyped = retypedOf(own.retyped)
+    if (undefined !== retyped) {
+      rec.retyped = undefined === retyped.at ? retyped :
+        { ...retyped, at: 'feature.' + fname + '.' + retyped.at }
+    }
     return rec
   })
+}
+
+
+// The keys of a feature's options a client option holds the value of.
+function featureLinks(feat: any): { key: string, option: string }[] {
+  const block = isMap(feat?.option) ? feat.option : {}
+  return Object.keys(block).filter((key) => isMap(block[key]) &&
+    'string' === typeof block[key].option && '' !== block[key].option)
+    .map((key) => ({ key, option: block[key].option }))
+}
+
+
+// A member of a map option by its dotted key.
+function memberAt(map: any, key: string): any {
+  return key.split('.').reduce((at: any, part: string) => isMap(at) && hasOwn(at, part) ?
+    at[part] : undefined, map)
 }
 
 
@@ -356,10 +433,16 @@ function legacyLeaves(spec: any, path: string[] = []): [string[], any][] {
 }
 
 
+// The keys down to a value of the model, as a project writes them.
+function modelText(keys: string[]): string {
+  return keys.map((key) => (WORD_RE.test(key) ? key : "'" + key + "'") + ': ').join('')
+}
+
+
 // `<id>` stands for an id the project chooses.
 function recordText(id: string | null, fields: Record<string, any>): string {
-  const key = null == id ? '<id>' : WORD_RE.test(id) ? id : "'" + id + "'"
-  return 'main: kit: option: ' + key + ': { ' + Object.entries(fields)
+  return modelText(['main', KIT, 'option']) + (null == id ? '<id>: ' : modelText([id])) +
+    '{ ' + Object.entries(fields)
     .map(([field, val]: [string, any]) => field + ': ' + JSON.stringify(val)).join(', ') + ' }'
 }
 
@@ -377,7 +460,7 @@ function newRecord(id: string, path: string): OptionRecord {
 // path. Where a record set elsewhere already has that id, the key still names
 // an option of its own, as it did before records, so its record takes the
 // declaration as its id and the record to write takes an id the project chooses.
-function adoptLegacy(records: OptionRecord[], kit: any, lenient: Leniency): Adoption[] {
+function adoptLegacy(records: OptionRecord[], kit: any): Adoption[] {
   const found: { from: string, rec?: OptionRecord }[] = []
   const added = new Set<OptionRecord>()
   const ownId = new Set<OptionRecord>()
@@ -398,7 +481,6 @@ function adoptLegacy(records: OptionRecord[], kit: any, lenient: Leniency): Adop
     }
     added.add(rec)
     records.push(rec)
-    lenient.from.set(rec, from)
     return rec
   }
 
@@ -471,53 +553,70 @@ function adoptLegacy(records: OptionRecord[], kit: any, lenient: Leniency): Adop
 }
 
 
-let vendoredStruct: any = null
-
-
-// The struct port the js target vendors: what a client validates with.
-function structValidate(data: any, spec: any): string[] {
-  if (null == vendoredStruct) {
-    vendoredStruct =
-      require(Path.join(scaffoldFolder(), 'tm', 'js', 'src', 'utility', 'StructUtility.js'))
-  }
+// The struct port vendored at the targets' tag: a client's verdict, whatever
+// struct package the project installed, and the options it leaves the client.
+function structValidate(data: any, spec: any): { out: any, errs: string[] } {
   const errs: any[] = []
+  let out: any
   try {
-    vendoredStruct.validate(clone(data), clone(spec), { errs })
+    out = validate(clone(data), clone(spec), { errs })
   }
   catch (err: any) {
     errs.push(err?.message ?? String(err))
   }
-  return errs.map(String)
+  return { out, errs: errs.map(String) }
 }
 
 
-function checkRecord(rec: OptionRecord, lenient: Leniency): void {
+// The spec carries a record's type, and the table its default.
+function checkRecord(rec: OptionRecord): void {
   if (undefined === rec.type && undefined === rec.default) {
     throw refusal('option `' + rec.name + '` has neither a type nor a default; give it one.')
   }
   checkedSpec('sdkgen options: option `' + rec.name + '`', recordSpec(rec), rec.path)
-  if (undefined === rec.type || undefined === rec.default) {
-    return
+  const checked = {
+    default: undefined === rec.type ? undefined : rec.default,
+    example: rec.example ?? undefined,
   }
-  // The spec carries the type, and the default would reach no client.
-  if (!isFeaturePath(rec.path)) {
-    broken(rec, lenient, 'option `' + rec.name + '` has both a type and a default. A client option ' +
-      'has one: a default is its type as well, by example, and no target starts a client from the ' +
-      'default of an option with a type.')
-    return
+  for (const [field, value] of Object.entries(checked)) {
+    if (undefined === value) {
+      continue
+    }
+    const { errs } = structValidate({ value }, { value: recordSpec(rec) })
+    if (0 < errs.length) {
+      throw refusal('option `' + rec.name + '`: the ' + field + ' ' + JSON.stringify(value) +
+        ' does not validate against the type: ' + errs.join(' '))
+    }
   }
-  const errs = structValidate({ value: rec.default }, { value: rec.type })
-  if (0 < errs.length) {
-    broken(rec, lenient, 'option `' + rec.name + '`: the default ' + JSON.stringify(rec.default) +
-      ' does not validate against the type: ' + errs.join(' '))
+}
+
+
+// What an example gives an option a client starts without: what the record or
+// the API names for it, its default, or the plainest value its type takes.
+function exampleOf(rec: OptionRecord, named?: any): any {
+  if (null === rec.example) {
+    return undefined
   }
+  const own = [rec.example, named, rec.default].find((val) => !unset(val))
+  if (undefined !== own) {
+    return clone(own)
+  }
+  const value = plainValue(recordSpec(rec), rec.path)
+  return unset(value) || 0 < structValidate({ value }, { value: recordSpec(rec) }).errs.length ?
+    undefined : value
+}
+
+
+// The values the required check takes for an option nobody set.
+function unset(val: any): boolean {
+  return [undefined, null, ''].includes(val)
 }
 
 
 // Where a caller sets an active option must be a place of its own, reached
 // through maps, outside any map whose keys a caller chooses, in words.
 function checkOptionPaths(
-  records: OptionRecord[], features: Record<string, any>, lenient: Leniency,
+  records: OptionRecord[], features: Record<string, any>,
 ): void {
   const active = records.filter((rec) => rec.active)
   const byKeys = new Map<string, OptionRecord>()
@@ -527,7 +626,7 @@ function checkOptionPaths(
     const keys = pathKeys(rec)
     const bad = keys.find((seg: string) => !WORD_RE.test(seg))
     if (undefined !== bad) {
-      broken(rec, lenient, 'option `' + rec.name + '` is set at `' + rec.path + '`, and `' + bad +
+      broken('option `' + rec.name + '` is set at `' + rec.path + '`, and `' + bad +
         '` is not a word: each segment of a path is letters and digits, starting with a letter.')
     }
     const other = at(keys)
@@ -553,7 +652,7 @@ function checkOptionPaths(
             ', which is not a map.')
         }
         if (isCallerKeyed(node)) {
-          broken(rec, lenient, 'option `' + rec.name + '` is set at `' + rec.path + '`, under ' + what +
+          broken('option `' + rec.name + '` is set at `' + rec.path + '`, under ' + what +
             ', whose keys a caller chooses.')
           break
         }
@@ -580,32 +679,21 @@ function activeFeatures(kit: any): Record<string, any> {
 }
 
 
-function featureFrom(name: string, feat: any, key: string): string {
-  const options = isMap(feat?.config?.options) ? feat.config.options : {}
-  const optspec = isMap(feat?.config?.optspec) ? feat.config.optspec : {}
-  const at = !hasOwn(options, key) && hasOwn(optspec, key) ? 'optspec' : 'options'
-  return 'main.kit.feature.' + name + '.config.' + at + '.' + key
-}
-
-
-// Every option of the model: its records, the legacy declarations read as
-// records, and a record per option of each active feature. A record that
-// could not validate or be placed is refused where the model writes it under
-// `main.kit.option`, and deferred where it is declared anywhere else.
-function resolveOptions(model: any): {
-  records: OptionRecord[], adopted: AdoptedOption[], deferred: DeferredOption[]
-} {
+// Every option of the model: its records, and a record per option of each
+// active feature. A record that cannot validate or be placed is refused, and
+// so is a declaration under `main.kit.optspec` or `main.kit.optdoc`, naming the
+// record to write in its place.
+function resolveOptions(model: any): { records: OptionRecord[] } {
   const kit = isMap(model?.main?.[KIT]) ? model.main[KIT] : {}
   const declared = isMap(kit.option) ? kit.option : {}
   const features = activeFeatures(kit)
-  const lenient: Leniency = { from: new Map(), deferred: [], broken: new Set() }
 
   const derived = new Map<string, OptionRecord>()
-  const declaredIn = new Map<string, string>()
+  const configured = new Map<string, any>()
   for (const [name, feat] of Object.entries(features)) {
     for (const rec of featureRecords({ ...feat, name: feat.name ?? name })) {
       derived.set(rec.name, rec)
-      declaredIn.set(rec.name, featureFrom(name, feat, rec.key as string))
+      configured.set(rec.name, rec.default)
     }
   }
 
@@ -622,36 +710,104 @@ function resolveOptions(model: any): {
       derived.set(id, overridden(base, declared[id]))
     }
   }
-  for (const [id, rec] of derived) {
-    if (!isMap(declared[id])) {
-      lenient.from.set(rec, declaredIn.get(id) as string)
-    }
-  }
 
-  // Such a record names no option, as before records, and a declaration at its
-  // path adds one of its own.
   for (const rec of records.filter((r) => undefined === r.type && undefined === r.default)) {
-    lenient.deferred.push({ from: 'main.kit.option.' + rec.name, path: rec.path,
-      rule: 'option `' + rec.name + '` has neither a type nor a default, so it is not an option.' })
-    records.splice(records.indexOf(rec), 1)
+    throw refusal('option `' + rec.name + '` has neither a type nor a default; give it one.')
   }
-  const adopted = adoptLegacy(records, kit, lenient)
-  for (const key of Object.keys(legacyRoot(kit))) {
-    lenient.deferred.push({ from: 'main.kit.optspec.' + key, path: '', rule: key +
-      ' applies to the client options as a whole, and no record can declare it.' })
+  const adopted = adoptLegacy(records, kit)
+  const root = Object.keys(legacyRoot(kit))
+  if (0 < adopted.length || 0 < root.length) {
+    throw refusal(legacyText(adopted, root))
   }
   records.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  linkFeatureKeys(records, features)
   records.push(...derived.values())
 
-  records.forEach((rec) => checkRecord(rec, lenient))
-  checkOptionPaths(records, features, lenient)
+  records.forEach((rec) => checkRecord(rec))
+  checkOptionPaths(records, features)
+  configured.forEach((dflt, id) => startFromConfig(derived.get(id) as OptionRecord, dflt))
 
-  return {
-    records,
-    adopted: adopted.filter((a) => undefined === a.rec || !lenient.broken.has(a.rec))
-      .map(({ from, write }) => ({ from, write })),
-    deferred: lenient.deferred,
+  return { records }
+}
+
+
+// A client starts a feature's option from the feature's own config, so there a
+// record's default only types the option. An option that is off, and that the
+// config gives no default, holds the record's.
+function startFromConfig(rec: OptionRecord, configured: any): void {
+  if (undefined === configured && !rec.active) {
+    return
   }
+  const spec = recordSpec(rec)
+  if (undefined === configured) {
+    delete rec.default
+  }
+  else {
+    rec.default = configured
+  }
+  if (JSON.stringify(spec) !== JSON.stringify(recordSpec(rec))) {
+    rec.type = spec
+  }
+}
+
+
+// What a client given no option holds: the defaults its config places, then
+// each typed option's own, then what validation fills.
+function startingOptions(
+  records: OptionRecord[], options: any, feature: Record<string, any>, spec: any,
+): any {
+  const start = clone(options)
+  placeDefaults(records, start, clone(feature))
+  for (const rec of records) {
+    if (rec.active && null == rec.feature && undefined !== rec.type && undefined !== rec.default &&
+      undefined === memberAt(start, rec.path)) {
+      place(start, pathKeys(rec), clone(rec.default))
+    }
+  }
+  return structValidate(start, spec).out ?? start
+}
+
+
+function linkFeatureKeys(records: OptionRecord[], features: Record<string, any>): void {
+  for (const [name, feat] of Object.entries(features)) {
+    const fname = String(feat?.name ?? name)
+    for (const { key, option } of featureLinks(feat)) {
+      const rec = records.find((r) => option === r.name)
+      if (undefined === rec) {
+        throw refusal('feature `' + fname + '` reads its `' + key + '` from option `' + option +
+          '`, which the model does not declare.')
+      }
+      if (undefined !== rec.serves) {
+        throw refusal('option `' + option + '` is read by both `' + rec.serves.feature + '.' +
+          rec.serves.key + '` and `' + fname + '.' + key + '`; a feature key needs an option of its own.')
+      }
+      rec.serves = { feature: fname, key }
+    }
+  }
+}
+
+
+// What a project wrote under `main.kit.optspec` or `main.kit.optdoc`, and the
+// record to write in its place.
+function legacyText(adopted: Adoption[], root: string[]): string {
+  const writes = new Map<string, string[]>()
+  for (const { from, write } of adopted.filter((a) => '' !== a.write)) {
+    writes.set(write, [...(writes.get(write) ?? []), from])
+  }
+  const idle = adopted.filter((a) => '' === a.write).map((a) => a.from)
+  const own = [...writes.keys()].filter((write) => write.startsWith('main: kit: option: <id>:')).length
+  return 'the model declares client options under main.kit.optspec or main.kit.optdoc, ' +
+    'which 5.0.0 no longer reads.' +
+    (0 < writes.size ? ' Write each as a record in its place: ' +
+      [...writes].map(([write, from]) => write + ' (for ' + from.join(', ') + ')').join('; ') + '.' : '') +
+    (1 === own ? ' <id> is an id of your own' : 1 < own ? ' Each <id> is a different id of your own' : '') +
+    (0 < own ? ', for a key that is the id of an option the generator defines.' : '') +
+    (0 < idle.length ? ' Remove ' + idle.join(', ') +
+      (1 === idle.length ? ', which changes nothing.' : ', which change nothing.') : '') +
+    (0 < root.length ? ' ' + root.map((key) => 'main.kit.optspec.' + key).join(', ') +
+      (1 === root.length ? ' applies' : ' apply') +
+      ' to the client options as a whole, which no record can declare: remove ' +
+      (1 === root.length ? 'it.' : 'them.') : '')
 }
 
 
@@ -702,8 +858,22 @@ function carried(rec: OptionRecord, target?: string): boolean {
 }
 
 
-// A feature's own options: each record placed at its key, every one optional,
-// since a caller names only those to change.
+// The options of its own a feature takes from a caller, each by the name it is
+// set under: its path in the feature's entry, else the whole path, where the
+// model sets it outside.
+function featureOptions(feat: any, records: OptionRecord[], target?: string): [string, OptionRecord][] {
+  const entry = 'feature.' + feat.name + '.'
+  const declared = isMap(feat.config?.options) && hasOwn(feat.config.options, 'active')
+  return records
+    .filter((rec) => feat.name === rec.feature && carried(rec, target) &&
+      ('active' !== rec.key || declared))
+    .map((rec) => [rec.path.startsWith(entry) ? rec.path.slice(entry.length) : rec.path, rec])
+}
+
+
+// A feature's own options: each record placed at its path in the feature,
+// every one optional, since a caller names only those to change, and so is
+// each map above one, so `{ delay: {} }` is a caller naming none.
 function featureSpec(feat: any, records: OptionRecord[], target?: string): Record<string, any> {
   const spec: Record<string, any> = {}
   if (false === feat?.config?.strict) {
@@ -712,16 +882,43 @@ function featureSpec(feat: any, records: OptionRecord[], target?: string): Recor
 
   const prefix = 'feature.' + feat.name + '.'
   const own: Record<string, any> = {}
+  const above = new Set<any>()
   for (const rec of records) {
     if (carried(rec, target) && rec.path.startsWith(prefix)) {
-      place(own, pathKeys(rec).slice(2), clone(recordSpec(rec)))
+      placeMember(own, pathKeys(rec).slice(2), optionalSpec(clone(recordSpec(rec))), above)
     }
   }
-  for (const [key, val] of Object.entries(own)) {
-    spec[key] = optionalSpec(val)
-  }
+  Object.assign(spec, optionalMaps(own, above))
 
   return spec
+}
+
+
+// Places a spec at its keys, each map made on the way kept in `above`.
+function placeMember(at: any, keys: string[], value: any, above: Set<any>): void {
+  let node = at
+  for (const key of keys.slice(0, -1)) {
+    if (!above.has(node[key])) {
+      node[key] = {}
+      above.add(node[key])
+    }
+    node = node[key]
+  }
+  node[keys[keys.length - 1]] = value
+}
+
+
+function optionalMaps(node: any, above: Set<any>): Record<string, any> {
+  return Object.fromEntries(Object.entries(node).map(([key, val]) =>
+    [key, above.has(val) ? optionalSpec(optionalMaps(val, above)) : val]))
+}
+
+
+// A required option left out is the required check's to refuse, which test mode
+// is exempt from, so validation takes its absence whatever its type.
+function refusesAbsence(rec: OptionRecord): boolean {
+  return rec.required && undefined === rec.default &&
+    0 < structValidate({}, { value: recordSpec(rec) }).errs.length
 }
 
 
@@ -736,17 +933,17 @@ function assembleOptionSpec(
   const order = records.filter((rec) => carried(rec, target) &&
     'feature' !== rec.path && !isFeaturePath(rec.path))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
-  const moved: string[][] = []
+  const optional: string[][] = []
   for (const rec of order) {
     place(client, pathKeys(rec), clone(recordSpec(rec)))
-    if (null != rec.feature) {
-      moved.push(pathKeys(rec))
+    if (null != rec.feature || refusesAbsence(rec)) {
+      optional.push(pathKeys(rec))
     }
   }
   // A feature's option the model moves stays optional, as in `featureSpec`.
   // Wrapped once all are placed, deepest first, so an option placed beneath
   // one merges into its map rather than replacing the union.
-  for (const keys of moved.sort((a, b) => b.length - a.length)) {
+  for (const keys of optional.sort((a, b) => b.length - a.length)) {
     optionalAt(client, keys)
   }
 
@@ -770,11 +967,11 @@ function assembleOptionSpec(
 }
 
 
-// One entry per record the target carries, active or not, in id order. An
-// option that is off reads its default, the config's where it held one. A
-// `was` path is refused only where no active option is set at, under or over
-// it, so the refusal replaces one validation makes; and a retired option only
-// where the generator has it on.
+// One entry per record the target carries, in id order. An option that is off
+// reads its default, the config's where it held one; an active one typed apart
+// from its default carries it. A `was` path is refused only where no active
+// option sits at, under or over it, and a retired option only where the
+// generator has it on or retires it itself.
 function tableEntries(
   records: OptionRecord[], features: string[], target: string, off: Map<string, any> = new Map(),
   bound: Set<string> = new Set(),
@@ -782,27 +979,37 @@ function tableEntries(
   const shipped = generatorRecords()
   const held = records
     .filter((rec) => (null == rec.feature || features.includes(rec.feature)) &&
+      (null == rec.serves || features.includes(rec.serves.feature)) &&
       (0 === rec.target.length || rec.target.includes(target)))
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
 
-  const live = held.filter((rec) => rec.active).map((rec) => rec.path)
-  const free = (path: string) => !live.some((at) =>
-    at === path || at.startsWith(path + '.') || path.startsWith(at + '.'))
+  // A map holding records of its own is no option set over a path beneath it.
+  const live = held.filter((rec) => rec.active)
+  const free = (path: string) => !live.some((rec) => rec.path === path ||
+    rec.path.startsWith(path + '.') || (path.startsWith(rec.path + '.') && !holds(rec)))
+  const under = (path: string) => live.some((rec) => rec.path.startsWith(path + '.'))
 
   return held.map((rec, slot) => {
-    const home = !rec.active ? undefined : null != rec.feature ?
-      'feature.' + rec.feature + '.' + rec.key :
+    const home = !rec.active ? undefined : null != rec.feature ? rec.name :
       shipped.get(rec.name)?.active ? shipped.get(rec.name)?.path : undefined
+    const unused = !rec.active && '' !== (rec.unused ?? '') && free(rec.path) ?
+      rec.unused : undefined
     const entry: OptionEntry = {
       id: rec.name, slot, path: rec.path,
       ...(null == home || home === rec.path ? {} : { home }),
-      was: rec.active ? rec.was.filter((path) => path !== rec.path && free(path)) : [],
+      was: rec.active || undefined !== unused ?
+        rec.was.filter((path) => path !== rec.path && free(path)) : [],
       // A credential a scheme takes is the auth switch's to demand, not its record's.
       active: rec.active, required: rec.active && rec.required && !bound.has(rec.path),
       secret: rec.secret,
     }
     if (!rec.active) {
-      if (false !== shipped.get(rec.name)?.active && free(rec.path)) {
+      const own = shipped.get(rec.name)
+      if (undefined !== unused) {
+        entry.unused = unused
+      }
+      else if (undefined === rec.unused && (false !== own?.active || '' !== own?.reason) &&
+        free(rec.path)) {
         entry.retired = rec.reason
       }
       const dflt = off.has(rec.name) ? off.get(rec.name) : rec.default
@@ -810,12 +1017,106 @@ function tableEntries(
         entry.default = clone(dflt)
       }
     }
-    if (null != rec.feature) {
-      entry.feature = rec.feature
-      entry.key = rec.key
+    // The spec holds a type, so the default a caller's absent value takes is here.
+    else if (null == rec.feature && undefined !== rec.type && undefined !== rec.default) {
+      entry.default = clone(rec.default)
+    }
+    if (entry.required && undefined !== rec.example) {
+      entry.example = clone(rec.example)
+    }
+    const earlier = rec.active ? earlierForm(rec, free, under) : undefined
+    if (undefined !== earlier) {
+      entry.earlier = earlier
+    }
+    const of = readBy(rec) ?? (shipped.has(rec.name) ? undefined : placedIn(rec, held))
+    if (undefined !== of) {
+      entry.feature = of.feature
+      entry.key = of.key
     }
     return entry
   })
+}
+
+
+// The feature that reads an option, and the key it reads it under.
+function readBy(rec: OptionRecord): { feature: string, key: string } | undefined {
+  return null != rec.feature ? { feature: rec.feature, key: rec.key as string } : rec.serves
+}
+
+
+// An option a project adds to a feature's entry is that feature's, whether the
+// SDK generates the feature or a caller supplies it.
+function placedIn(rec: OptionRecord, records: OptionRecord[]):
+  { feature: string, key: string } | undefined {
+  const [top, feature, ...rest] = pathKeys(rec)
+  if ('feature' !== top || 0 === rest.length) {
+    return undefined
+  }
+  const key = rest.join('.')
+  const taken = records.map(readBy).some((of) => feature === of?.feature && key === of.key)
+  return taken ? undefined : { feature, key }
+}
+
+
+// A plain map type: the records under its path are its keys.
+function holds(rec: OptionRecord): boolean {
+  return isMap(rec.type) && !isCallerKeyed(rec.type)
+}
+
+
+// A former path the record now sits under is told apart by the value's kind,
+// as `server` is; else a value of the type the record had.
+function earlierForm(rec: OptionRecord, free: (path: string) => boolean,
+  under: (path: string) => boolean): Earlier | undefined {
+  const at = rec.was.find((path) => path !== rec.path && !free(path) && under(path))
+  if (undefined !== at) {
+    return { at, from: specKind(recordSpec(rec)), code: 'option_moved',
+      text: 'has moved: set ' + rec.path + ' instead' }
+  }
+  if (undefined === rec.retyped) {
+    return undefined
+  }
+  const { from, was, form } = rec.retyped
+  const kind = undefined !== rec.retyped.at ? 'map' : specKind(recordSpec(rec))
+  return { at: rec.retyped.at ?? rec.path, from, code: 'option_retyped',
+    text: 'is ' + KIND_WORDS[kind] + ' now: pass ' + form + ' in place of ' + was }
+}
+
+
+const KIND_WORDS: Record<string, string> = {
+  list: 'a list', map: 'a map', integer: 'an integer', number: 'a number', string: 'a string',
+  boolean: 'a boolean', any: 'any value',
+}
+
+
+// The JSON kind a spec takes, as a refusal names it.
+function specKind(spec: any): string {
+  const alts = Array.isArray(spec) && sentinel('NOF') === spec[0] ? spec.slice(2) : [spec]
+  const kinds = new Set(alts.map(altKind).filter((kind: string) => 'nil' !== kind))
+  return 1 === kinds.size ? [...kinds][0] as string : 'any'
+}
+
+
+function altKind(alt: any): string {
+  if (S_NIL === alt || null === alt) {
+    return 'nil'
+  }
+  if (Array.isArray(alt)) {
+    return sentinel('EXACT') === alt[0] ? (1 < alt.length ? altKind(alt[1]) : 'any') :
+      sentinel('NOF') === alt[0] ? specKind(alt) : 'list'
+  }
+  if (isMap(alt)) {
+    return 'map'
+  }
+  if (isSentinel(alt)) {
+    const named: Record<string, string> = {
+      STRING: 'string', INTEGER: 'integer', NUMBER: 'number', DECIMAL: 'number',
+      BOOLEAN: 'boolean', LIST: 'list', MAP: 'map',
+    }
+    return named[alt.slice(2, -1)] ?? 'any'
+  }
+  return 'string' === typeof alt ? 'string' : 'number' === typeof alt ? 'number' :
+    'boolean' === typeof alt ? 'boolean' : 'any'
 }
 
 
@@ -829,10 +1130,20 @@ function schemeBound(kit: any): Set<string> {
 }
 
 
-let shipped: Map<string, { path: string, active: boolean }> | null = null
+// The ids every scheme's binding names, the primary's among them.
+function schemeSlots(kit: any): Set<string> {
+  const schemes = Array.isArray(kit?.fact?.schemes) ? kit.fact.schemes : []
+  return new Set([kit?.fact?.auth?.slot, ...schemes.map((s: any) => s?.slot)]
+    .flatMap((slot: any) => isMap(slot) ? Object.values(slot) : [])
+    .filter((id: any) => 'string' === typeof id))
+}
 
-// Each option the base model defines: where it puts it, and whether it is on.
-function generatorRecords(): Map<string, { path: string, active: boolean }> {
+
+let shipped: Map<string, { path: string, active: boolean, reason: string }> | null = null
+
+// Each option the base model defines: where it puts it, whether it is on, and
+// why the generator retires it.
+function generatorRecords(): Map<string, { path: string, active: boolean, reason: string }> {
   if (null == shipped) {
     const path = schemaFile()
     const errs: any[] = []
@@ -841,29 +1152,26 @@ function generatorRecords(): Map<string, { path: string, active: boolean }> {
     shipped = new Map(Object.keys(option).filter((id) => isMap(option[id])).map((id) => [id, {
       path: 'string' === typeof option[id].path && '' !== option[id].path ? option[id].path : id,
       active: false !== option[id].active,
+      reason: 'string' === typeof option[id].reason ? option[id].reason : '',
     }]))
   }
   return shipped
 }
 
 
-// The active records a project sets somewhere other than where the generator
-// does, each with the generator's path.
-function renamedRecords(records: OptionRecord[]): { rec: OptionRecord, from: string }[] {
-  const base = generatorRecords()
-  return records.filter((rec) => rec.active).map((rec) => ({
-    rec, from: null != rec.feature ? 'feature.' + rec.feature + '.' + rec.key : base.get(rec.name)?.path,
-  })).filter((moved): moved is { rec: OptionRecord, from: string } =>
-    null != moved.from && moved.rec.path !== moved.from)
+// Where the base model puts an option; its id for one the base does not define.
+function shippedPath(id: string): string {
+  return generatorRecords().get(id)?.path ?? id
 }
 
 
-// The defaults a generated config holds, each moved to where the project sets
-// its option, for a target that reads options through the table. A default
-// whose option is off leaves the config, as the spec does not hold it;
-// what left is returned by id, as the value the target reads in its place.
+// The defaults a generated config holds, each at its option's path. A default
+// whose option is off leaves the config and is returned by id, as the value
+// the target reads in its place. A feature's defaults sit at the keys its
+// source reads, a map's member by its dotted key, and a key a client option
+// serves leaves the feature for it.
 function placeDefaults(
-  records: OptionRecord[], options: any, feature: Record<string, any>, target: string,
+  records: OptionRecord[], options: any, feature: Record<string, any>, target?: string,
 ): Map<string, any> {
   const byId = new Map(records.map((rec) => [rec.name, rec]))
   const at = new Map<string, string>()
@@ -876,15 +1184,14 @@ function placeDefaults(
   const off = new Map<string, any>()
   const moves: [any, string[], any][] = []
 
-  const take = (rec: OptionRecord, from: string, node: any, key: string, into: any) => {
+  const take = (rec: OptionRecord, from: string, node: any, keys: string[], into: any) => {
     if (carried(rec, target) && rec.path === from) {
       return
     }
     if (!carried(rec, target) && held(from)) {
       return
     }
-    const val = node[key]
-    delete node[key]
+    const val = removeAt(node, keys)
     if (carried(rec, target)) {
       moves.push([into, rec.path.split('.'), val])
     }
@@ -906,7 +1213,7 @@ function placeDefaults(
         }
       }
       else if (null != rec) {
-        take(rec, from, node, key, options)
+        take(rec, from, node, [key], options)
       }
     }
   }
@@ -917,10 +1224,12 @@ function placeDefaults(
     if (!isMap(fopts)) {
       continue
     }
-    for (const key of Object.keys(fopts)) {
-      const rec = records.find((r) => fname === r.feature && key === r.key)
-      if (null != rec) {
-        take(rec, 'feature.' + fname + '.' + key, fopts, key, fopts)
+    for (const rec of records) {
+      const key = fname === rec.feature ? rec.key : fname === rec.serves?.feature ?
+        rec.serves.key : undefined
+      if (null != key && undefined !== memberAt(fopts, key)) {
+        take(rec, null == rec.serves ? 'feature.' + fname + '.' + key : '', fopts,
+          key.split('.'), fopts)
       }
     }
   }
@@ -939,54 +1248,24 @@ function placeDefaults(
 }
 
 
-function warnAdoptedOptions(model: any, log: any): AdoptedOption[] {
-  const { adopted, deferred } = resolveOptions(model)
-  if (null == log?.warn) {
-    return adopted
+// Takes the value at a member's keys out of its map, and each map it leaves empty.
+function removeAt(map: any, keys: string[]): any {
+  const [key, ...rest] = keys
+  if (0 === rest.length) {
+    const val = map[key]
+    delete map[key]
+    return val
   }
-
-  if (0 < adopted.length) {
-    const writes = new Map<string, string[]>()
-    for (const { from, write } of adopted.filter((a) => '' !== a.write)) {
-      writes.set(write, [...(writes.get(write) ?? []), from])
-    }
-    const idle = adopted.filter((a) => '' === a.write).map((a) => a.from)
-    const own = [...writes.keys()].filter((write) => write.startsWith('main: kit: option: <id>:')).length
-    log.warn({
-      point: 'option-adopted', adopted,
-      note: 'the model declares client options under main.kit.optspec or ' +
-        'main.kit.optdoc, which are read as option records until the next major ' +
-        'release refuses them.' +
-        (0 < writes.size ? ' Write each as a record in its place: ' +
-          [...writes].map(([write, from]) => write + ' (for ' + from.join(', ') + ')')
-            .join('; ') + '.' : '') +
-        (1 === own ? ' <id> is an id of your own' : 1 < own ? ' Each <id> is a different id of your own' : '') +
-        (0 < own ? ', for a key that is the id of an option the generator defines.' : '') +
-        (0 < idle.length ? ' Remove ' + idle.join(', ') +
-          (1 === idle.length ? ', which changes nothing.' : ', which change nothing.') : ''),
-    })
+  const val = removeAt(map[key], rest)
+  if (isMap(map[key]) && 0 === Object.keys(map[key]).length) {
+    delete map[key]
   }
-
-  if (0 < deferred.length) {
-    const rules = new Map<string, string[]>()
-    for (const { from, rule } of deferred) {
-      rules.set(from, [...(rules.get(from) ?? []), rule])
-    }
-    log.warn({
-      point: 'option-deferred', deferred,
-      note: 'these options break a rule of option records and are generated as ' +
-        'before; the next major release refuses them. ' +
-        [...rules].map(([from, rule]) => from + ': ' + rule.join(' ')).join(' '),
-    })
-  }
-
-  return adopted
+  return val
 }
 
 
 export type {
   AdoptedOption,
-  DeferredOption,
   OptionEntry,
   OptionRecord,
 }
@@ -996,18 +1275,24 @@ export {
   activeFeatures,
   assembleOptionSpec,
   checkedSpec,
+  exampleOf,
+  featureOptions,
   featureRecords,
   featureSpec,
   isOptionKey,
   legacyRoot,
+  memberAt,
+  modelText,
   optionRecords,
   pathKeys,
   placeClientOptspec,
   placeDefaults,
   recordSpec,
-  renamedRecords,
   resolveOptions,
   schemeBound,
+  schemeSlots,
+  shippedPath,
+  startingOptions,
+  unset,
   tableEntries,
-  warnAdoptedOptions,
 }

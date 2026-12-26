@@ -169,9 +169,9 @@ pub fn op_file_key(ctx: anytype) []const u8 {
     return std.fmt.allocPrint(A(), "{s}:{s}", .{ keys[1], cleaned }) catch keys[0];
 }
 
-// Whether a comma-separated allow option names the item: whole names, any
-// case. The SDK no longer calls this or secrets_active: they are kept for a
-// project's own code, and answer by the rules of utility/option.zig.
+// Whether an allow option's list names the item: whole names, any case. The
+// SDK no longer calls this or secrets_active: they are kept for a project's
+// own code, and answer by the rules of utility/option.zig.
 pub fn allow_list_has(names: Value, item: []const u8) bool {
     const accessor = @import("../utility/option.zig");
     return accessor.allows(accessor.allow_set(names), item);
@@ -184,8 +184,8 @@ pub fn getpath(path: []const []const u8, store: Value) Value {
     return vs.getpath(A(), pl, store) catch vnull();
 }
 
-// Whether the secrets feature is on in an options map, wherever the model
-// places its switch.
+// Whether the secrets or station feature is on in an options map, wherever
+// the model places its switch.
 pub fn secrets_active(options: Value) bool {
     return @import("../utility/make_options.zig").secrets_active(options);
 }

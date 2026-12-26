@@ -48,15 +48,11 @@ sub init {
 
   return unless $self->{active};
 
-  $self->{url} = $self->{options}{url};
-  my $no_proxy = $self->{options}{noProxy};
-
-  if (ProjectNameHelpers::is_true($self->{options}{fromEnv})) {
-    $self->{url} = $self->{url}
-      // $ENV{HTTPS_PROXY} // $ENV{https_proxy}
-      // $ENV{HTTP_PROXY} // $ENV{http_proxy};
-    $no_proxy = $no_proxy // $ENV{NO_PROXY} // $ENV{no_proxy};
-  }
+  my $env = ProjectNameHelpers::is_true($self->{options}{fromEnv}) ? \%ENV : {};
+  $self->{url} = _filled($self->{options}{url},
+    map { $env->{$_} } qw(HTTPS_PROXY https_proxy HTTP_PROXY http_proxy));
+  my $no_proxy = _filled($self->{options}{noProxy},
+    map { $env->{$_} } qw(NO_PROXY no_proxy));
 
   my @np;
   if (defined $no_proxy && !ref $no_proxy) {
@@ -110,6 +106,11 @@ sub route {
 
   $self->_track($url);
   return $out;
+}
+
+sub _filled {
+  my @filled = grep { !Voxgig::Struct::isempty($_) } @_;
+  return $filled[0];
 }
 
 sub _bypass {

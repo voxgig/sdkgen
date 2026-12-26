@@ -90,7 +90,7 @@
   ([base] (sdk base [] []))
   ([base opts] (sdk base opts []))
   ([base opts sdkopts]
-   (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" nil]] sdkopts
+   (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" (jmap [["active" false]])]] sdkopts
                                              [["feature" (jmap [["binary" (jmap (cons ["active" true] opts))]])]]))))))
 
 (defn- handle-of [c slot]
@@ -141,12 +141,12 @@
   (fn [url fetchdef]
     (let [b (java.net.http.HttpRequest/newBuilder (java.net.URI/create url))]
       (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
-        (let [k (str/lower-case (str (vs/getprop item 0)))]
+        (let [k (core/lower (str (vs/getprop item 0)))]
           (when-not (#{"content-length" "host" "connection"} k) (.setHeader b k (str (vs/getprop item 1))))))
       (let [resp (.send (java.net.http.HttpClient/newHttpClient) (.build b) (java.net.http.HttpResponse$BodyHandlers/ofByteArray))
             ^bytes all (.body resp)
             headers (vs/jm)]
-        (doseq [[k v] (.map (.headers resp))] (.put ^java.util.Map headers (str/lower-case k) (str/join "," v)))
+        (doseq [[k v] (.map (.headers resp))] (.put ^java.util.Map headers (core/lower k) (str/join "," v)))
         [(vs/jm "status" (.statusCode resp) "statusText" "" "headers" headers "json" (fn [] nil)
                 "stream" [(java.util.Arrays/copyOf all (dec (alength all)))]) nil]))))
 
@@ -209,14 +209,14 @@
            (fn [_ base]
              (let [[_ h] (handle-of (sdk base [] [["system" (jmap [["fetch" (short-fetch)]])]]) slot)]
                (t/is-eq (:code (refused #(handle-bytes h))) "binary_truncated" "code"))))
-      (add "past maxBuffer is refused in memory"
+      (add "past limit.buffer is refused in memory"
            (fn [_ base]
-             (let [[_ h] (handle-of (sdk base [] [["maxBuffer" 100]]) slot)]
+             (let [[_ h] (handle-of (sdk base [] [["limit" (jmap [["buffer" 100]])]]) slot)]
                (t/is-eq (:code (refused #(handle-bytes h))) "binary_too_large" "code"))))
-      (add "past maxBuffer with no declared length is refused as it arrives"
+      (add "past limit.buffer with no declared length is refused as it arrives"
            (fn [net base]
              (fault! net "chunked")
-             (let [[_ h] (handle-of (sdk base [] [["maxBuffer" 100]]) slot)]
+             (let [[_ h] (handle-of (sdk base [] [["limit" (jmap [["buffer" 100]])]]) slot)]
                (t/is-eq (:code (refused #(handle-bytes h))) "binary_too_large" "code"))))
       (add "a digest that does not match fails closed"
            (fn [net base]
@@ -231,11 +231,14 @@
              (let [[_ h] (handle-of (sdk base) slot)]
                (handle-bytes h)
                (t/is-eq (get (handle-info h) "digest") {"algorithm" "sha-512" "verified" (has "digest")} "digest"))))
-      (add "requireDigest refuses a file with no digest"
+      (add "digest.required refuses a file with no digest"
            (fn [net base]
              (fault! net "nodigest")
-             (let [[_ h] (handle-of (sdk base [["requireDigest" true]]) slot)]
-               (t/is-eq (:code (refused #(handle-bytes h))) "binary_digest_required" "code"))))
+             (let [[_ h] (handle-of (sdk base [["digest" (jmap [["required" true]])]]) slot)
+                   e (refused #(handle-bytes h))]
+               (t/is-eq (:code e) "binary_digest_required" "code")
+               (t/is-true (str/includes? (str (:msg e)) (str "(option " (t/path-of "feature.binary.digest.required") ")"))
+                          (:msg e)))))
       (add "read false refuses before any request"
            (fn [net base]
              (let [[_ h] (handle-of (sdk base [["read" false]]) slot)]
@@ -300,7 +303,7 @@
                 (let [dir (tmpdir) f (str dir "/out.bin") [ent h] (handle-of (sdk base) slot)]
                   (t/is-true (identical? ent (handle-save h f)) "resolves to the entity")
                   (t/is-true (same? (java.nio.file.Files/readAllBytes (.toPath (io/file f))) file) "content")
-                  (when-not (str/includes? (str/lower-case (System/getProperty "os.name")) "win")
+                  (when-not (str/includes? (core/lower (System/getProperty "os.name")) "win")
                     (t/is-eq (java.nio.file.attribute.PosixFilePermissions/toString
                               (java.nio.file.Files/getPosixFilePermissions (.toPath (io/file f)) (make-array java.nio.file.LinkOption 0)))
                              "rw-------" "mode"))
@@ -343,11 +346,14 @@
                 (let [dir (tmpdir) [_ h] (handle-of (sdk base [] [["system" (jmap [["fetch" (short-fetch)]])]]) slot)]
                   (t/is-eq (:code (refused #(handle-save h (str dir "/x.bin")))) "binary_truncated" "code")
                   (t/is-eq (ls dir) [] "empty"))))
-         (add "an undeclared length past maxBytes fails, and leaves no partial file"
+         (add "an undeclared length past size.max fails, and leaves no partial file"
               (fn [net base]
                 (fault! net "chunked")
-                (let [dir (tmpdir) [_ h] (handle-of (sdk base [["maxBytes" 100]]) slot)]
-                  (t/is-eq (:code (refused #(handle-save h (str dir "/x.bin")))) "binary_too_large" "code")
+                (let [dir (tmpdir) [_ h] (handle-of (sdk base [["size" (jmap [["max" 100]])]]) slot)
+                      e (refused #(handle-save h (str dir "/x.bin")))]
+                  (t/is-eq (:code e) "binary_too_large" "code")
+                  (t/is-true (str/includes? (str (:msg e)) (str (t/path-of "feature.binary.size.max") " (100 bytes)"))
+                             (:msg e))
                   (t/is-eq (ls dir) [] "empty"))))
          (add "a cancelled save leaves no partial file"
               (fn [net base]
@@ -479,9 +485,9 @@
                  (t/is-eq (:code e) "binary_source_refused" (:msg e))
                  (t/is-true (str/includes? (str (:msg e)) "(RuntimeException)") (:msg e))
                  (t/is-false (str/includes? (str (:msg e)) "the source broke mid-send") (:msg e)))))
-        (add "a stream moves past maxBuffer"
+        (add "a stream source past limit.buffer still moves, unbuffered"
              (fn [net base]
-               (let [c (sdk base [] [["maxBuffer" 1024]])
+               (let [c (sdk base [] [["limit" (jmap [["buffer" 1024]])]])
                      [_ h] (handle-of c slot)]
                  (handle-put h (client/binary-stream c (repeatedly 64 #(byte-array 512 (byte 7)))))
                  (t/is-eq (alength ^bytes (body net 0)) 32768 "every byte arrives"))))
@@ -574,7 +580,7 @@
                       (handle [_ ex]
                         (let [^HttpExchange ex ex
                               sent (.readAllBytes (.getRequestBody ex))
-                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(str/lower-case k) (first hv)]))
+                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(core/lower k) (first hv)]))
                               url (first (str/split (.getPath (.getRequestURI ex)) #"\?"))]
                           (swap! (:arrivals net) conj {:method (.getRequestMethod ex) :url url :headers headers :body sent})
                           (try
@@ -617,7 +623,7 @@
       (run-cases rec found))))
 
 (defn- run-cases [rec found]
-  (let [probe (client/make-sdk (t/at-path (jmap [["base" "http://127.0.0.1:1"] ["auth" nil]
+  (let [probe (client/make-sdk (t/at-path (jmap [["base" "http://127.0.0.1:1"] ["auth" (jmap [["active" false]])]
                                                 ["feature" (jmap [["binary" (jmap [["active" true]])]])]])))
         plugins (set (keys (:plugins @(core/client-track probe :_binary))))
         has (fn [p] (contains? plugins p))
@@ -1257,15 +1263,17 @@
               (let [x (resumed {"content-digest" wrong})]
                 (t/is-eq (:code (:err x)) "binary_digest_mismatch" "a wrong digest of the part passed")
                 (t/is-false (exists? (:file (:k x))) "destination"))
-              (let [x (resumed {"content-digest" (part "sha-256")} [["requireDigest" true]])]
+              (let [x (resumed {"content-digest" (part "sha-256")} [["digest" (jmap [["required" true]])]])]
                 (t/is-eq (:code (:err x)) "binary_digest_required" "a digest of the part stood for the file")
+                (t/is-true (str/includes? (str (:msg (:err x))) (str "(option " (t/path-of "feature.binary.digest.required") ")"))
+                           (:msg (:err x)))
                 (t/is-false (exists? (:file (:k x))) "destination")
                 (t/is-true (same? ((:bytes (:k x))) (:before x)) "the partial"))
               (let [x (resumed {"content-digest" (part "sha-256")})]
                 (t/is-nil (:err x) "error")
                 (t/is-false (true? (get-in (handle-info (:h x)) ["digest" "verified"])) "a digest of the part verified the file"))
               (doseq [alg ["sha-256" "sha-512"]]
-                (let [x (resumed {"repr-digest" (sha alg RFULL)} [["requireDigest" true]])]
+                (let [x (resumed {"repr-digest" (sha alg RFULL)} [["digest" (jmap [["required" true]])]])]
                   (t/is-nil (:err x) alg)
                   (t/is-true (same? (read-bytes (:file (:k x))) RFULL) alg)
                   (t/is-eq (get (handle-info (:h x)) "digest") {"algorithm" alg "verified" true} alg)))
@@ -1343,11 +1351,18 @@
               (t/is-false (str/includes? (pr-str e) "/local/x") (pr-str e))))]
          ["H5: a numeric option out of range takes its default; a range past 2^53 is invalid"
           (fn []
+            ;; The options' own validation may refuse a value before any call.
             (doseq [bad [-1 1.5 9007199254740992]]
-              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
-                (t/is-true (same? (handle-bytes (h (via f [["maxBytes" bad] ["idle" bad] ["connect" bad]]))) HFILE) (str bad)))
-              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
-                (t/is-true (same? (handle-bytes (h (via f [] [["maxBuffer" bad]]))) HFILE) (str "maxBuffer " bad))))
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))
+                    built (fn [label opts sdkopts]
+                            (try (via f opts sdkopts)
+                                 (catch Throwable _
+                                   (println (str "binary: H5: " label " " bad " is refused by the options validation"))
+                                   nil)))]
+                (when-let [c (built "size.max" [["size" (jmap [["max" bad]])] ["idle" bad] ["connect" bad]] [])]
+                  (t/is-true (same? (handle-bytes (h c)) HFILE) (str bad)))
+                (when-let [c (built "limit.buffer" [] [["limit" (jmap [["buffer" bad]])]])]
+                  (t/is-true (same? (handle-bytes (h c)) HFILE) (str "limit.buffer " bad)))))
             (let [[f calls] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
               (t/is-eq (:code (refused #(handle-bytes (h (via f)) {:range {:start 9007199254740991 :length 2}}))) "binary_range_invalid" "range")
               (t/is-eq (count @calls) 0 "no request")))]
@@ -1413,8 +1428,11 @@
                   hh (h (via f [["identity" false]]))]
               (t/is-true (same? (handle-bytes hh) HFILE) "bytes")
               (t/is-eq (get (handle-info hh) "digest") {"algorithm" "sha-256" "verified" false "reason" "coded"} "info")
-              (let [[g _] (scripted (fn [_ _ _] (answer 200 (apply typed ["content-encoding" "gzip"] digests) HFILE)))]
-                (t/is-eq (:code (refused #(handle-bytes (h (via g [["identity" false] ["requireDigest" true]]))))) "binary_digest_required" "required")))
+              (let [[g _] (scripted (fn [_ _ _] (answer 200 (apply typed ["content-encoding" "gzip"] digests) HFILE)))
+                    e (refused #(handle-bytes (h (via g [["identity" false] ["digest" (jmap [["required" true]])]]))))]
+                (t/is-eq (:code e) "binary_digest_required" "required")
+                (t/is-true (str/includes? (str (:msg e)) (str "(option " (t/path-of "feature.binary.digest.required") ")"))
+                           (:msg e))))
             (doseq [listed ["identity, identity" " IDENTITY ,identity"]]
               (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-encoding" listed] ["repr-digest" (sha "sha-256" HFILE)]) HFILE)))
                     hh (h (via f))]
@@ -1464,7 +1482,7 @@
             (when (let [fcfg (vs/getprop (config/shared-config) "feature")]
                     (and (some? (vs/getprop fcfg "metrics")) (some? (vs/getprop fcfg "audit"))))
               (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE)))
-                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
+                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" (jmap [["active" false]])] ["system" (jmap [["fetch" f]])]
                                                          ["feature" (jmap [["binary" (jmap [["active" true]])] ["metrics" (jmap [["active" true]])]
                                                                            ["audit" (jmap [["active" true]])]])]])))
                     hh (h c)
@@ -1665,6 +1683,36 @@
                   c (via f)]
               (refused #(handle-put (h c w) (client/binary-stream c in)))
               (t/is-true @closed "the caller's stream was not let go")))]
+         ["a read that lands after its call has ended is not reported"
+          (fn []
+            (let [asked (promise)
+                  land (promise)
+                  reads (atom 0)
+                  held (proxy [java.io.InputStream] []
+                         (read ([] (throw (UnsupportedOperationException.)))
+                           ([b] (.read ^java.io.InputStream this b 0 (alength ^bytes b)))
+                           ([b off len]
+                            (when (= 2 (swap! reads inc))
+                              (deliver asked true)
+                              (deref land 30000 nil))
+                            (min (long len) 1024))))
+                  reading (atom nil)
+                  [f _] (quiet (fn [_ def _]
+                                 (let [^java.io.InputStream b (vs/getprop def "body")]
+                                   (reset! reading (future (try (.readNBytes b 2048) (catch Throwable _ nil)))))
+                                 (deref asked 30000 nil)
+                                 (json-answer 413 "{}")))
+                  c (via f)
+                  reports (atom 0)
+                  e (refused #(handle-put (h c w) (client/binary-stream c held) nil
+                                          {"progress" (fn [_] (swap! reports inc))}))
+                  during @reports]
+              (t/is-eq (:status e) 413 "status")
+              ;; Reports come at most ten a second.
+              (Thread/sleep 150)
+              (deliver land true)
+              (deref @reading 30000 nil)
+              (t/is-eq [during @reports] [1 1] "reports")))]
          ["H19: a slow transport holds the upload back"
           (fn []
             (let [made (atom 0)
@@ -1816,7 +1864,7 @@
             (fn []
               (let [[f _] (scripted (fn [url _ _] (if (str/ends-with? url "/ping") (json-answer 200 "{\"x\":\"whole\"}")
                                                       (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE))))
-                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
+                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" (jmap [["active" false]])] ["system" (jmap [["fetch" f]])]
                                                          ["feature" (jmap [["binary" (jmap [["active" true]])]
                                                                            ["netsim" (jmap [["active" true]
                                                                                             ["body" (jmap [["cut" (jmap [["after" 10]])]
@@ -1884,7 +1932,7 @@
           (if (or (nil? l) (= "" l))
             headers
             (let [i (.indexOf ^String l ":")]
-              (recur (if (pos? i) (assoc headers (str/lower-case (subs l 0 i)) (str/trim (subs l (inc i)))) headers)))))))))
+              (recur (if (pos? i) (assoc headers (core/lower (subs l 0 i)) (str/trim (subs l (inc i)))) headers)))))))))
 
 ;; A ServerSocket answering each connection on a thread of its own. A
 ;; request takes everything its case planned for it (its cut, the version)
@@ -2232,7 +2280,7 @@
             (if (or (nil? l) (= "" l))
               {:method method :url (first (str/split (str target) #"\?")) :headers headers}
               (let [i (.indexOf ^String l ":")]
-                (recur (if (pos? i) (assoc headers (str/lower-case (subs l 0 i)) (str/trim (subs l (inc i)))) headers))))))))))
+                (recur (if (pos? i) (assoc headers (core/lower (subs l 0 i)) (str/trim (subs l (inc i)))) headers))))))))))
 
 ;; A ServerSocket answering each connection on a thread of its own. A
 ;; request takes its case's fault in one step under one lock when it
@@ -2344,7 +2392,7 @@
                               "json" (fn [] parsed))]
                  (when text (.put ^java.util.Map m "body" text))
                  m))
-         header (fn [fd nm] (or (some (fn [item] (when (= nm (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
+         header (fn [fd nm] (or (some (fn [item] (when (= nm (core/lower (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
                                       (or (vs/items (vs/getprop fd "headers")) []))
                                 ""))
          body-of (fn [fd] (let [b (vs/getprop fd "body")]
@@ -2355,7 +2403,7 @@
                                   :else (byte-array 0))))
          done (fn [c] (if tus [] [["upload-complete" (if c "?1" "?0")]]))
          fetch (fn [url fd]
-                 (let [method (str/upper-case (str (or (vs/getprop fd "method") "GET")))
+                 (let [method (core/upper (str (or (vs/getprop fd "method") "GET")))
                        body (body-of fd)]
                    [(cond
                       (= "POST" method)

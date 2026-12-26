@@ -78,13 +78,20 @@ features it asked for.
 
 **2. Construction time.** A feature is on when its options say
 `active: true`. Those options start from the feature's `config.options` in
-the model, and the caller's options for the feature replace them key by
-key, so a key the caller sets replaces the default whole (a list is never
-merged into the default list). Every bundled feature is **off until you
+the model, and the caller's options for the feature are laid over them key
+by key at every depth: a map the caller sets is merged with the default map,
+and any other value, a list among them, replaces the default whole. Every bundled feature is **off until you
 switch it on**, in the constructor options or in the project's own model
 with `main: kit: feature: <name>: config: options: active: true`, which the
 bundled default `*false | boolean` gives way to. An added but inactive
 feature is not even instantiated: it costs nothing.
+
+The project's own model changes any other default the same way, and a list
+it sets replaces the bundled list whole:
+
+```aontu
+main: kit: feature: retry: config: options: { retries: 5, statuses: [503] }
+```
 
 Every key is checked against the feature's declared options when the
 client is constructed. A key the feature does not declare, such as a
@@ -101,7 +108,8 @@ undeclared keys declares them in `config.options` or `config.optspec`, or
 sets `config.strict: false`. The targets whose constructor collected option
 errors without acting on them (`go`, `java`, `kotlin`, `scala`, `swift`,
 `rust`, `c` and `zig`) now refuse a mistyped option of any kind, as the
-others already did; `swift`'s constructor cannot throw, so it traps.
+others already did. `swift`'s constructor trapped on the refusal until
+5.0.0, when it began to throw it.
 
 **Migration.** Before this release a feature's `config.options` in the
 model were documentation only: every feature stayed off until the caller
@@ -116,7 +124,7 @@ no SDK starts logging.
 const client = new MyapiSDK({
   apikey: process.env.MYAPI_APIKEY,
   feature: {
-    retry:   { active: true, retries: 4, maxDelay: 5000 },
+    retry:   { active: true, count: 4, delay: { max: 5000 } },
     timeout: { active: true, ms: 10000 },
     cache:   { active: true, ttl: 30000 },
   },
@@ -156,7 +164,7 @@ this:
 const client = new MyapiSDK({
   feature: [
     { name: 'timeout', active: true, ms: 2000 },   // innermost: per attempt
-    { name: 'retry',   active: true, retries: 3 }, // outermost: owns the loop
+    { name: 'retry',   active: true, count: 3 },   // outermost: owns the loop
   ],
 })
 ```
@@ -519,8 +527,8 @@ of the way of your API's own surface.
 | `cost` | `client._cost` | `{ currency, total, ops, actors, budget, last }` |
 | `hmac` | `client._hmac` | `{ signed, refused }` |
 
-`audit`, `debug`, `telemetry` and `metrics` also take a callback (`sink`,
-`onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
+`audit`, `debug` and `metrics` also take a callback, `sink`, and
+`telemetry` takes `exporter`, so records can be forwarded as they happen
 instead of polled.
 
 A record belongs to the client rather than to one call, so every request the
@@ -541,7 +549,7 @@ rather than sleeping. The conventional names:
 | `now()` | the clock | `cache`, `metrics`, `audit`, `debug`, `telemetry`, `ratelimit`, `timeout` |
 | `sleep(ms)` | the wait | `retry`, `ratelimit`, `netsim`, `streaming` |
 | `idgen(kind)` / `keygen()` | id generation | `clienttrack`, `telemetry`, `idempotency` |
-| `setTimer` / `clearTimer` | timer scheduling | `timeout` |
+| `timer.set` / `timer.clear` | timer scheduling | `timeout` |
 
 The `hmac` signer reads its clock and nonce from client options instead,
 as plain data: `system.now` in seconds since the epoch and `system.nonce`
@@ -555,8 +563,8 @@ const sleeps: number[] = []
 const client = new MyapiSDK({
   feature: [
     { name: 'test', active: true, entity: seed },
-    { name: 'netsim', active: true, failTimes: 2, failStatus: 503 },
-    { name: 'retry', active: true, retries: 3, minDelay: 10, jitter: false,
+    { name: 'netsim', active: true, fail: { times: 2, status: 503 } },
+    { name: 'retry', active: true, count: 3, delay: { min: 10 }, jitter: false,
       sleep: (ms: number) => { sleeps.push(ms) } },
   ],
 })
@@ -580,9 +588,9 @@ Anything else, including a `404` or a `422`, is returned to the caller
 immediately: retrying a request the server understood and rejected only
 wastes time.
 
-Backoff is `minDelay * factor ^ attempt`, plus a random jitter of up to
-`minDelay`, capped at `maxDelay`. A `Retry-After` header on the response
-overrides the computed delay (still capped at `maxDelay`), so a server that
+Backoff is `delay.min * factor ^ attempt`, plus a random jitter of up to
+`delay.min`, capped at `delay.max`. A `Retry-After` header on the response
+overrides the computed delay (still capped at `delay.max`), so a server that
 states its own recovery time is believed rather than guessed at. The header
 is read as RFC 9110 defines it: a whole number of seconds (`1*DIGIT`), or an
 HTTP date in the IMF-fixdate form (`Sun, 06 Nov 1994 08:49:37 GMT`), which
@@ -595,16 +603,16 @@ backoff applies.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `retries` | `2` | Maximum retries *after* the first attempt. |
-| `minDelay` | `50` | Base delay in ms, and the jitter ceiling. |
-| `maxDelay` | `2000` | Upper bound on any single wait, in ms. |
+| `count` | `2` | Maximum retries *after* the first attempt. |
+| `delay.min` | `50` | Base delay in ms, and the jitter ceiling. |
+| `delay.max` | `2000` | Upper bound on any single wait, in ms. |
 | `factor` | `2` | Backoff multiplier. |
 | `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. An empty list retries no status; only an absent or null value takes the default. |
 | `jitter` | on | Set `false` for exact, testable delays. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 
 ```ts
-feature: { retry: { active: true, retries: 4, minDelay: 100, maxDelay: 5000 } }
+feature: { retry: { active: true, count: 4, delay: { min: 100, max: 5000 } } }
 ```
 
 **Notes.** When the budget is exhausted, a *thrown* error is rethrown and a
@@ -639,13 +647,19 @@ a request in flight (`ts`, `js`, `go`, `csharp`, `java`, `kotlin`, `scala`
 and `swift`) the deadline also follows the caller's own signal, so either
 one ends the request: see [Cancelling a request](#cancelling-a-request).
 
+An attempt that is still running after its deadline has its answer dropped. In
+`go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `cpp` and `clojure`, where
+each attempt runs on a thread of its own, it works on a copy of the call: what
+it writes there, such as the `netsim` entry of `explain`, reaches the call only
+where its answer arrived in time.
+
 **Seam:** transport wrapper. No pipeline hooks.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `ms` | `30000` | Deadline in ms. `0` or less disables the race. |
-| `setTimer` / `clearTimer` | `setTimeout` / `clearTimeout` | Injectable scheduling, where the target races a timer. |
+| `timer.set` / `timer.clear` | `setTimeout` / `clearTimeout` | Injectable scheduling, where the target races a timer. |
 | `now()` | the clock | Injectable clock, where the target measures the deadline and the arrival itself. |
 
 ```ts
@@ -733,7 +747,7 @@ repeatedly.
 | `active` | `false` | Enable the feature. |
 | `ttl` | `5000` | Freshness window in ms; a response's `max-age` can shorten it. |
 | `max` | `256` | Maximum entries in this client's store before eviction. |
-| `methods` | `['GET']` | Methods eligible for caching. |
+| `methods` | `['GET']` | Methods eligible for caching. An empty list caches nothing. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
@@ -816,8 +830,8 @@ relied on a shared entry across credentials gets one entry per credential.
 > Outbound HTTP(S) proxy routing
 
 Attaches proxy routing to each request. The proxy comes from `url`, or
-from the standard environment variables when `fromEnv` is set. Hosts
-matching `noProxy` bypass it, including subdomain matches and `*` for
+from the standard environment variables when `env` is set. Hosts
+matching `bypass` bypass it, including subdomain matches and `*` for
 everything.
 
 Constructing a concrete agent is dependency-specific, so the feature does
@@ -831,9 +845,9 @@ the transport to honour.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `url` | `''` | Proxy URL, e.g. `http://proxy.internal:8080`. |
-| `fromEnv` | `false` | Read `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` (either case). |
-| `noProxy` | `[]` | Bypass list, as an array or a comma-separated string. |
+| `url` | `''` | Proxy URL, e.g. `http://proxy.internal:8080`. Where it is empty, the environment names the proxy with `env` on, and there is none with it off. |
+| `env` | `false` | Read `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` (either case). |
+| `bypass` | `[]` | List of the hosts reached without the proxy. Where it is empty, `NO_PROXY` names them with `env` on. |
 | `agent(proxyUrl, url)` | none | Factory returning a transport-specific agent or dispatcher. |
 
 ```ts
@@ -842,7 +856,7 @@ import { ProxyAgent } from 'undici'
 feature: {
   proxy: {
     active: true,
-    fromEnv: true,
+    env: true,
     agent: (proxyUrl: string) => new ProxyAgent(proxyUrl),
   },
 }
@@ -857,12 +871,12 @@ it, live or mocked, so a test suite can exercise slowness, transient
 failure, rate limiting, and total outage without a network.
 
 Every mode is **counter-driven per client instance**, so simulations are
-reproducible without mocking timers. `failRate` adds probabilistic
+reproducible without mocking timers. `fail.rate` adds probabilistic
 failures through a seeded generator when you want coverage-style testing
 instead of a scripted sequence.
 
-Conditions are evaluated in priority order: `offline`, then `errorTimes`,
-then `rateLimitTimes`, then the failure modes, then latency plus a real
+Conditions are evaluated in priority order: `offline`, then `error.times`,
+then `ratelimit.times`, then the failure modes, then latency plus a real
 call.
 
 **Seam:** transport wrapper. No pipeline hooks.
@@ -870,15 +884,15 @@ call.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `latency` | `0` | Fixed ms, or `{ min, max }` for a uniform sample. |
-| `failTimes` | `0` | First N calls return `failStatus`. |
-| `failStatus` | `503` | The status those failures carry. |
-| `failEvery` | `0` | Every Nth call fails. `0` never. |
-| `failRate` | `0` | Probability 0..1 of a random failure. |
-| `seed` | `1` | Seed for `failRate` and latency sampling. |
-| `errorTimes` | `0` | First N calls fail at the connection level (`netsim_conn`). |
-| `rateLimitTimes` | `0` | First N calls return HTTP 429 with `Retry-After`. |
-| `retryAfter` | `0` | Seconds advertised in that header. |
+| `latency.min`, `latency.max` | `0` | Latency in ms, sampled uniformly between the two; the same for both is a fixed latency. |
+| `fail.times` | `0` | First N calls return `fail.status`. |
+| `fail.status` | `503` | The status those failures carry. |
+| `fail.every` | `0` | Every Nth call fails. `0` never. |
+| `fail.rate` | `0` | Probability 0..1 of a random failure. |
+| `seed` | `1` | Seed for `fail.rate` and latency sampling. |
+| `error.times` | `0` | First N calls fail at the connection level (`netsim_conn`). |
+| `ratelimit.times` | `0` | First N calls return HTTP 429 with `Retry-After`. |
+| `ratelimit.after` | `0` | Seconds advertised in that header. |
 | `offline` | `false` | Hard outage: every call fails (`netsim_offline`). |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 | `body` | none | Faults inside a body: `{ cut: { after, times }, stall: { after, ms, times }, corrupt: { at, times } }`. |
@@ -897,7 +911,7 @@ takes the same `body`, so a resume can be tested offline.
 
 ```ts
 feature: {
-  netsim: { active: true, latency: { min: 20, max: 80 }, failTimes: 2 },
+  netsim: { active: true, latency: { min: 20, max: 80 }, fail: { times: 2 } },
 }
 ```
 
@@ -935,14 +949,17 @@ identifier as the API names it, not a hardcoded `id`, so an API keyed on
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
 path or its query. A seed for a list that requires `q` must carry the `q`
-the call sends; a parameter the route does not require is not compared. An
+the call sends; a parameter the route does not require is not compared, and
+neither is one that carries the client's own credential. An
 `update` or `patch` finds its record by the same rule, read from the request
 data: `id` or its alias, and each parameter its route requires, so an update
 under another parent answers 404 rather than moving the record. Where the
 entity declares a composite id (`id.parts`), a call whose data has no `id`
 also matches each part the entity's stored match holds, and a part that
 `id.from` locates in a nested field matches a record that keeps it there as
-well as one that keeps it flat. Every target applies the same rule.
+well as one that keeps it flat. A seed's keys are text, so a number in the
+call is also compared as text: `load({ id: 8 })` finds the record seeded
+under `8`. Every target applies the same rule.
 
 While `test` is active, the live transport refuses to send anything
 (`fetch_test_block`), so a mis-seeded test fails loudly instead of silently
@@ -954,7 +971,7 @@ calling production.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `entity` | `{}` | Seed data: `{ <entity>: { <id>: { ...fields } } }`. |
-| `net` | none | Inline network simulation: `{ latency, failTimes, failStatus, errorTimes, offline, sleep, body }`, `body` as in [`netsim`](#netsim). |
+| `net` | none | Inline network simulation: `{ latency: { min, max }, fail: { times, status }, error: { times }, offline, sleep, body }`, each as in [`netsim`](#netsim). |
 | `binary` | none | Seed bytes for binary slots: `{ <entity>: { <id>: { <slot>: content } } }`. |
 
 Every generated SDK also exposes a static `test()` shortcut that switches
@@ -1027,8 +1044,8 @@ a following `load` in the same test finds it.
 **Notes.** `feature add test` runs automatically as part of `target add`,
 because every target's generated test suite depends on it. The inline
 `net` block covers the common simulation cases; reach for
-[`netsim`](#netsim) when you need `failEvery`, `failRate`,
-`rateLimitTimes` or per-call inspection.
+[`netsim`](#netsim) when you need `fail.every`, `fail.rate`,
+`ratelimit.times` or per-call inspection.
 
 ## `cost`
 
@@ -1046,7 +1063,7 @@ attributes the running total to the operation's
 
 The price of an attempt comes from the first source that answers:
 
-1. **A response header** — `header` names it, `perUnit` converts the
+1. **A response header** — `header` names it, `price` converts the
    reported figure to money. Read per attempt.
 2. **The rate table** — `rates`, looked up by the
    [operation keys](#operation-keys), most specific first, as
@@ -1058,7 +1075,7 @@ result rather than at the transport seam: response bodies are one-shot
 streams, and consuming one in the wrapper would leave the pipeline with
 nothing. `path` is a dot path into the body (`usage.total_tokens` for an
 LLM API, `extensions.cost.actualQueryCost` for Shopify GraphQL), priced by
-`perUnit`. Because such a figure describes the whole call, it **replaces**
+`price`. Because such a figure describes the whole call, it **replaces**
 the per-attempt estimate rather than adding to it.
 
 Every record carries its `source`, and the totals keep `reported` and
@@ -1075,9 +1092,9 @@ are different claims and should not be silently summed.
 | `rates` | `{}` | Cost per attempt, keyed by [operation key](#operation-keys). |
 | `header` | `''` | Response header carrying a reported usage figure. |
 | `path` | `''` | Dot path into the response body carrying a usage figure. |
-| `perUnit` | `0` | Price per reported unit. Multiplies a header or body figure. |
+| `price` | `0` | Price per reported unit. Multiplies a header or body figure. |
 | `budget` | `0` | Spend limit, checked against spend SO FAR. `0` means no limit. |
-| `onBudget` | `'warn'` | `'warn'` records the overrun, `'deny'` refuses the call. |
+| `overrun` | `'warn'` | `'warn'` records the overrun, `'deny'` refuses the call. |
 | `actor` | `'anonymous'` | Default actor for attribution. |
 | `sink(record)` | none | Called with each finished record. |
 
@@ -1087,7 +1104,7 @@ feature: {
     active: true,
     rates: { 'report.generate': 0.05, '*': 0.001 },
     budget: 25,
-    onBudget: 'deny',
+    overrun: 'deny',
   },
 }
 ```
@@ -1112,7 +1129,7 @@ entry of its own and nothing outside `client._cost` changes. In ts and js the
 
 `budget` is checked at `PrePoint`, before an endpoint is even resolved, so
 a refused call costs nothing and never touches the network. With
-`onBudget: 'deny'` it raises `cost_budget`; with the default `'warn'` it
+`overrun: 'deny'` it raises `cost_budget`; with the default `'warn'` it
 sets `budget.exceeded` and lets the call through.
 
 **It is a cutoff, not a hard cap, and the difference matters.** The check
@@ -1124,7 +1141,7 @@ spend well past the limit:
 
 ```ts
 // budget 2, but one call prices at 5
-feature: [{ name: 'cost', active: true, unit: 5, budget: 2, onBudget: 'deny' }]
+feature: [{ name: 'cost', active: true, unit: 5, budget: 2, overrun: 'deny' }]
 
 await client.Report().generate({ id: 'r1' })   // admitted: nothing spent yet
 client._cost.total.amount                      // 5 — the limit is already passed
@@ -1170,6 +1187,11 @@ loop that would otherwise run until the invoice arrives.
   `PreUnexpected` rather than being lost. Otherwise a run of
   connection-level failures under `retry` would spend real money and record
   nothing, and no budget could stop it.
+- **A call that timed out still costs.** An attempt the [`timeout`](#timeout)
+  feature gave up on is charged as its operation ends, at the price in `rates`
+  or at `unit`, because no answer has priced it. An answer that arrives later
+  changes nothing. An attempt sent after that end, by a `retry` inside the
+  deadline, adds its spend to the same operation and counts no second call.
 - **`direct()` and `graphql()` are counted too.** Those call the transport
   without dispatching pipeline hooks, so their spend is committed at the
   transport seam and attributed to `_.direct`. They are counted, but they
@@ -1200,8 +1222,8 @@ operation name is in `ops`.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `header` | `'Idempotency-Key'` | Header name. |
-| `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` | Methods treated as mutating. |
-| `ops` | `['create', 'update', 'remove']` | Operation names treated as mutating. |
+| `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` | Methods treated as mutating. An empty list names none. |
+| `ops` | `['create', 'update', 'remove']` | Operation names treated as mutating. An empty list names none. |
 | `keygen()` | random 24-char | Injectable key generation. |
 
 ```ts
@@ -1250,6 +1272,11 @@ A link to another origin than the SDK's `base` is never followed: the
 record holds it as `foreign`, with `hasMore` false, so the walk ends there
 and the caller can see where the server pointed.
 
+The request keeps the link's path as the server wrote it, with any double
+slash in it. Where `base` names no host, as `/api` does in a web page, the URL
+starts with one slash however many the path starts with, because a browser
+reads `//other.example/items` as a URL on another host.
+
 After every list operation the record is written back into the call's
 control argument as `ctrl.paging`, so the object the caller passed in
 carries it once the call returns. Passing the same control object to the
@@ -1267,15 +1294,15 @@ the record holds:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `pageParam` | `'page'` | Query parameter for the page number. |
-| `limitParam` | `'limit'` | Query parameter for the page size. |
-| `cursorParam` | `'cursor'` | Query parameter for a cursor. |
-| `startPage` | `1` | First page number. |
+| `param.page` | `'page'` | Query parameter for the page number. |
+| `param.limit` | `'limit'` | Query parameter for the page size. |
+| `param.cursor` | `'cursor'` | Query parameter for a cursor. |
+| `start` | `1` | First page number. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
-| `ops` | `['list']` | Operation names treated as list operations. |
-| `afterVar` | `'after'` | GraphQL variable carrying the cursor. |
-| `firstVar` | `'first'` | GraphQL variable carrying the page size. |
+| `ops` | `['list']` | Operation names treated as list operations. An empty list names none, so nothing is paged. |
+| `variable.after` | `'after'` | GraphQL variable carrying the cursor. |
+| `variable.first` | `'first'` | GraphQL variable carrying the page size. |
 
 ```ts
 feature: { paging: { active: true, limit: 100 } }
@@ -1342,9 +1369,9 @@ streaming is enabled.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `chunkSize` | `0` | Yield batches of this size. `0` yields single items. |
-| `chunkDelay` | `0` | Ms between chunks, for simulating paced delivery in tests. |
-| `ops` | `['list']` | Operation names that get a stream. |
+| `chunk.size` | `0` | Yield batches of this size. `0` yields single items. |
+| `chunk.delay` | `0` | Ms between chunks, for simulating paced delivery in tests. |
+| `ops` | `['list']` | Operation names that get a stream. An empty list names none. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 
 ```ts
@@ -1564,11 +1591,11 @@ a bug report without leaking a token.
 | `max` | `100` | Maximum retained entries. |
 | `redact` | `authorization`, `cookie`, `set-cookie`, `api-key`, `apikey`, `x-api-key`, `idempotency-key` | Header names to mask, added to `clean.keys`. |
 | `trace` | `false` | Add the context, the spec and the fetch definition to each entry. `active: true` alone leaves it off. |
-| `onEntry(entry)` | none | Called with each finished entry, e.g. to stream to a console. |
+| `sink(entry)` | none | Called with each finished entry, e.g. to stream to a console. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
-feature: { debug: { active: true, trace: true, onEntry: (e) => console.error(e) } }
+feature: { debug: { active: true, trace: true, sink: (e) => console.error(e) } }
 ```
 
 An entry is
@@ -1605,11 +1632,11 @@ bytes. It is absent for a stream, a form-data object or a call with no
 body. A trace copies each call's `spec.body`, so `max` bounds what the
 buffer holds.
 
-**Notes.** The feature prints nothing: `onEntry` is how an entry reaches a
+**Notes.** The feature prints nothing: `sink` is how an entry reaches a
 console. `trace` is an option like any other, read when the client is
 constructed, with no build flag. Replacing `redact` replaces only the
 feature's own additions; the SDK's `clean` rules still apply to every
-entry. A throwing `onEntry` is swallowed.
+entry. A throwing `sink` is swallowed.
 
 ## `clienttrack`
 
@@ -1626,14 +1653,14 @@ individual call.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `clientName` | `'<ProjectName>-SDK'` | Product token in the `User-Agent`. |
-| `clientVersion` | `'0.0.1'` | Version in the `User-Agent`. |
-| `sessionId` | generated | Fixed session id, e.g. for tests. |
+| `name` | `'<ProjectName>-SDK'` | Product token in the `User-Agent`. |
+| `version` | `'0.0.1'` | Version in the `User-Agent`. |
+| `session` | generated | Fixed session id, e.g. for tests. |
 | `headers` | `{ agent: 'User-Agent', client: 'X-Client-Id', request: 'X-Request-Id' }` | Header names. |
 | `idgen(kind)` | random | Injectable id generation. |
 
 ```ts
-feature: { clienttrack: { active: true, clientName: 'acme-portal', clientVersion: '2.4.0' } }
+feature: { clienttrack: { active: true, name: 'acme-portal', version: '2.4.0' } }
 ```
 
 **Notes.** `User-Agent` and `X-Client-Id` do not overwrite a value the
@@ -1647,26 +1674,49 @@ always refreshed: it identifies this call, so a stale one would be wrong.
 Logs at every pipeline stage, with the operation, spec, and context
 attached, after [secret redaction](../explanation/secret-redaction.md): the
 credential in the spec's headers is masked before the record reaches the
-logger. The logger is the `logger` option if given, else a built-in logger
-that writes one JSON line per record to standard output, with the level
-numbers 10 (`trace`) to 60 (`fatal`). A supplied logger needs an `info`
-method, which the feature calls with each cleaned record; to log through
-pino, pass `logger: pino()`. The feature builds a record only for a line the
-logger writes. It asks a supplied logger's `isLevelEnabled` method, as pino's,
-or else reads the `level` the logger exposes, and calls a logger that has
-neither for every record. In Go it asks the `*slog.Logger`'s handler.
+logger. The logger is the `logger` option if given, else a built-in logger.
+Both are what the language offers:
+
+| Target | The built-in logger writes | `logger` takes |
+| --- | --- | --- |
+| `ts`, `js` | one JSON line per record on standard output, with the level numbers 10 (`trace`) to 60 (`fatal`) | an object whose `info` method is called with the record; to log through pino, pass `logger: pino()` |
+| `go` | a line of `slog` text on standard error | a `*slog.Logger` |
+| `java`, `kotlin`, `scala` | a line through the `java.util.logging` logger named after the SDK's class, as `AcmeSDK.log` | a `java.util.logging.Logger` |
+| `py`, `lua` | `[INFO] hook=PrePoint op=list` on standard error | a dict or table whose `info` function is called with the line |
+| `rb` | the same line | an object with `puts`, such as an `IO` |
+| `php` | the same line | an open stream, or a callable given the line |
+| `perl` | the same line | a file handle, or a code reference given the line |
+| `csharp`, `swift` | `level=INFO name=log msg=hook hook=PrePoint …` on standard error | a function given the level, the message and the record's fields |
+| `rust`, `c`, `zig` | `name=log hook=PrePoint op=list spec=…` on standard error | a function value given the record |
+| `cpp` | `AcmeSDK.log INFO: hook=PrePoint op=list …` on standard error | a function value given the level and the record |
+| `elixir` | `[INFO]` and the record as JSON on standard error | a function of the record, or a map whose `info` is one |
+| `clojure`, `ocaml` | `[INFO] hook=PrePoint op=list` and the record as JSON on standard error | a function of the record; in `clojure` also a map whose `info` is one |
+
+The feature builds a record only for a line the built-in logger writes. It
+asks a supplied logger too, where the logger can answer: in `ts` and `js`
+through its `isLevelEnabled` method, as pino's, or else the `level` it
+exposes, in `go` through its handler, and in `java`, `kotlin` and `scala`
+through `isLoggable`. Every other supplied logger is called for every record.
 
 **Seam:** every lifecycle, entity-state and pipeline hook.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `level` | `'info'` | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. |
+| `level` | `'info'` | The lowest level the built-in logger writes: `trace`, `debug`, `info`, `warn`, `error` or `fatal`. `silent` writes nothing. |
 | `logger` | the built-in logger | Supply your own logger instead. |
 
 ```ts
 feature: { log: { active: true, level: 'debug' } }
 ```
+
+Every hook logs at `info`, so `trace`, `debug` and `info` write one line per
+hook, and `warn`, `error`, `fatal` and `silent` write none. Each client keeps
+its own level, and a logger you supply filters for itself.
+`ts/test/generatedcompile.test.ts` counts the lines each value writes in a
+generated SDK of every target.
+
+A name outside those seven is refused at construction in `ts` and `js`, and read as `info` in every other target.
 
 **Notes.** It needs no package: every target writes its log lines with its
 standard library alone, so an SDK installed alone can load, log, and pass
@@ -1684,13 +1734,16 @@ at a rate you control.
 
 Two jobs, one concern — *obtain the credential the transport sends*.
 
-**Resolution.** The SDK's `apikey` option keeps exactly its old meaning, but
-becomes ONE SOURCE among several: when the feature is active the credential
-is resolved through a [sekreto](https://github.com/voxgig/sekreto) provider
-chain in which an explicit `apikey` is the FIRST provider, so it still wins —
-by sekreto's own first-hit rule rather than by special-case logic. With the
-option unset, the remaining providers (env, a `.env` file, a vault) are asked
-in order, and moving a credential out of code becomes a configuration change.
+**Resolution.** The option the API's scheme reads its credential from
+(`apikey`, `token`, `username` or `key.id`) keeps its meaning, but becomes
+ONE SOURCE among several: when the feature is active the credential is
+resolved through a [sekreto](https://github.com/voxgig/sekreto) provider
+chain in which that option, when set, is the FIRST provider, so it still
+wins — by sekreto's own first-hit rule rather than by special-case logic.
+With the option unset, the remaining providers (env, a `.env` file, a vault)
+are asked in order for the option's id, which an `env` store reads as
+`APIKEY`, `TOKEN`, `USERNAME` or `KEY_ID` under its prefix, and moving a
+credential out of code becomes a configuration change.
 
 **Exchange.** Some APIs will not take a long-lived credential at all: what
 the chain resolves is a REFRESH token, which buys a short-lived ACCESS token
@@ -1757,18 +1810,30 @@ sent, and that refusal is the operation's error as well.
 Set `name` to the refresh secret when exchanging — `name` is what the chain
 is asked for.
 
+**A set of several schemes.** The chain is asked for each option the
+client's set reads, by the option's id, and each scheme sends what the chain
+resolved for its own option. `name` takes the place of the id only where the
+set holds one scheme: a client whose set holds several, and that sets
+`name`, is refused at construction with `secrets_name`, naming the set.
+
 **Client credentials.** With `exchange.grant: 'client_credentials'` the
 exchange makes the client-credentials grant that RFC 6749 defines in section
 4.4, in place of the refresh token. The chain is asked for `client.id` and
 `client.secret`, which an `env` store reads as `CLIENT_ID` and
-`CLIENT_SECRET` under its prefix, and `exchange.clientid` and
-`exchange.clientsecret` given in code are seated first, as
-`exchange.refresh` is. The purchase sends the pair as HTTP Basic client
-authentication: each half form-encoded, the two joined by a colon, and the
-result base64-encoded, as section 2.3.1 says. Its body is form-encoded:
-`grant_type=client_credentials`, and `scope` when `exchange.scope` is set.
+`CLIENT_SECRET` under its prefix, and the `client.id` and `client.secret`
+options given in code are seated first, as the `refresh` option is. The
+purchase sends the pair as HTTP Basic client authentication: each half
+form-encoded, the two joined by a colon, and the result base64-encoded, as
+section 2.3.1 says. Its body is form-encoded: `grant_type=client_credentials`,
+and `scope` when the `client.scope` option is set or the generated config
+gives one.
 The access token comes back in `exchange.response`, as for the refresh
-grant, and `name` is not asked for. The renewal on `expires_in`, the
+grant, and `name` is not asked for. Where the client's set holds a scheme
+that buys its token, the scheme's own options are the ones read: the id,
+secret and scope its records name, and its `token` option as the starting
+access token, spent before anything is bought. The exchange the definition
+declares for that scheme is the default beneath the caller's own
+`exchange` options. The renewal on `expires_in`, the
 redirect rule, the GET-only guard, the `test` feature's block and test mode
 apply to this grant as they do to the refresh grant. The client id, the
 client secret and the Basic value join the clean registry, so none of them
@@ -1785,36 +1850,70 @@ credential field. Either way the exchange stays off: the project switches
 it on with `exchange.active: true` under
 `main: kit: feature: secrets: config: options:` in its own model, so a
 regeneration never starts an exchange the project did not choose. A caller
-then supplies the client id and secret alone. An `exchange` passed in code
-replaces the configured one whole, so a caller who passes one names every
-field it needs, the endpoint among them.
+then supplies the client id and secret alone, as the `client.id` and
+`client.secret` options. An `exchange` passed in code is merged with the
+configured one key by key, so a caller names only the fields it changes.
 
 **Auth off.** The feature places a credential only where `prepareAuth`
-places one: the generated config declares auth, and the caller has not
-passed `auth: null`. The config declares none for an API whose spec declares
+places one: the generated config declares auth, and the caller has not set
+`auth.active` to `false`. The config declares none for an API whose spec declares
 no authentication, unless the project switches auth on. Where auth is off,
 the feature asks the chain for nothing, buys no access token, and retries no
-refusal; `sdk.secrets()` still answers arbitrary lookups.
+refusal; `sdk.secrets()` still answers arbitrary lookups. The secret keeps its
+name: with `name` empty it is the id of the option the declared scheme reads,
+with auth on or off, so a `refresh` given in code is seated in the chain under
+it as usual. Where the config declares no auth, it declares no scheme either,
+and an empty `name` names no secret: construction goes ahead, and a `refresh`
+given in code stays out of the chain unless `name` is set.
 
 **The message of a refusal.** Where the feature is active, a `401` or `403`
 reads as the server sent it, with no ending added to the message. The
 feature places the credential after the auth step, at the transport in most
-targets, so the auth step leaves no mark of whether one went out, and a
-mark written later could be wrong, since an attempt the `timeout` feature
-abandons can keep running with the caller's context on another thread.
+targets, so the auth step, which decides the ending, leaves no mark of whether
+one went out.
 
 **HTTP Basic.** The value the chain resolves, or the access token the
-exchange buys, is the key half of the pair, as `apikey` is. The feature
-writes the header `prepareAuth` writes for it: `Basic` and the base64 of
-the value joined to the `secret` option by a colon, so the secret survives
-a token bought on a refusal.
+exchange buys, is the user half of the pair, as the `username` option is.
+The feature writes the header `prepareAuth` writes for it: `Basic` and the
+base64 of the value joined to the `password` option by a colon, so the
+password survives a token bought on a refusal.
 
 **Where the credential goes.** The value the chain resolves, and a token the
 exchange buys on a refusal, go where `prepareAuth` places a credential for
 the scheme the API declares: the header the scheme names, a parameter of the
 query, or a pair in the `cookie` header beside the request's other cookies.
 The request sent again after a refusal carries the new token there, and no
-longer the one refused.
+longer the one refused. A set whose every scheme signs has no place for a
+token, so with the exchange on, its client buys none, and the `hmac` feature
+signs each request.
+
+**A credential the caller sets.** A call can pass the scheme's credential
+itself, in the header, the cookie or the query parameter that the scheme
+names: as a header or cookie argument its operation declares, in the `headers`
+of its control argument or of `direct()`, or in the `query` or the path of
+`direct()`. It goes out as passed. The feature neither replaces it nor removes
+it, and buys no token when the API refuses it. Where that scheme is the
+client's whole set, the feature asks the chain for nothing on such a call. A
+value of that name in the client's `headers` or `params` option, or in a query
+argument that the operation declares, goes out while the feature holds no
+credential for the scheme, and with auth off, and gives way to a credential
+the feature holds.
+
+**A signing scheme.** The signature the [`hmac`](#hmac) feature writes is
+the credential of a scheme that signs, so this feature writes no credential
+header for such a scheme, whatever its chain resolves.
+
+**What `prepare()` shows.** `prepare()` builds the request a call would send
+and runs no transport, so the request it returns carries what the feature
+places only where the auth step already has it. In `ts`, `js` and `py` it
+asks the chain first, as a call does, so the request carries the credential
+the chain resolves, or the token the feature holds; where the exchange is
+on, that can buy a token. In `rb` and `php` the auth step reads what the
+feature holds, so the request carries a value resolved, or a token bought,
+for an earlier call, and the credential option before any call. In the
+other fifteen targets it carries the credential option alone. Where the
+caller sets that option, every target shows it, since a value given in code
+is the chain's first provider.
 
 **Seam:** `PreSpec` (awaited), plus a transport wrapper installed only when
 `exchange.active`. Resolution is async and the auth header is built
@@ -1893,7 +1992,7 @@ rather than hidden.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `providers` | `[]` | The chain, in first-hit order. Each entry is a sekreto `ProviderSpec` (`{ kind, name, ... }`) or a provider object. A kind outside the built-in four needs its plugin group activated too — see [Provider kinds](#provider-kinds-the-built-ins-and-the-plugin-groups). |
-| `name` | `'apikey'` | The secret to resolve. Set to the refresh secret when exchanging with the refresh grant. |
+| `name` | `''` | The secret to resolve. Empty asks for the credential by its option's id, such as `apikey` or `token`, the name it keeps with auth off, and names none where the config declares no auth. Set to the refresh secret when exchanging with the refresh grant. Refused where the client's set holds several schemes, each of which is asked by its own option's id. |
 | `cache` | `true` | Off means every `resolve()` asks the chain again. |
 | `exchange.active` | `false` | Turn the access-token exchange on. Inert when off: the feature then behaves exactly as it always did. |
 | `exchange.grant` | `'refresh_token'` | The grant the exchange makes. `'refresh_token'`: the resolved refresh token, sent as JSON. `'client_credentials'`: the client's own id and secret, sent as HTTP Basic with a form-encoded body. |
@@ -1902,13 +2001,19 @@ rather than hidden.
 | `exchange.method` | `'POST'` | |
 | `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in, under the refresh grant. |
 | `exchange.response` | `'access_token'` | JSON field the access token comes back in. |
-| `exchange.refresh` | `''` | An explicit refresh token, given in code. First in the chain, so it wins. `apikey` cannot serve here: with an exchange configured it means "an access token already held". |
-| `exchange.clientid` | `''` | The client id of the client-credentials grant, given in code. First in the chain, so it wins over `client.id`. |
-| `exchange.clientsecret` | `''` | The client secret of the client-credentials grant, given in code. First in the chain, so it wins over `client.secret`. |
-| `exchange.scope` | `''` | The `scope` the client-credentials grant asks for, sent only when set. |
 | `exchange.statuses` | `[401]` | Statuses meaning "your access token is spent". |
 | `exchange.retries` | `1` | Purchases-and-retries per request. One: a second refusal on a token bought moments ago is a real failure. |
 | `exchange.redirect` | `'refuse'` | What the exchange does with a redirect. `'refuse'`: a redirect is a failed exchange. `'same-origin'`: a `307` or `308` is followed while it stays on the exchange's own origin. |
+
+Four client options serve the exchange. A caller sets them at the top level
+of the options, beside the credential, and not under `feature.secrets`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `refresh` | `''` | An explicit refresh token, given in code. First in the chain, so it wins. The credential option cannot serve here: with an exchange configured it means "an access token already held". |
+| `client.id` | `''` | The client id of the client-credentials grant, given in code. First in the chain, so it wins over a `client.id` a provider holds. |
+| `client.secret` | `''` | The client secret of the client-credentials grant, given in code. First in the chain, so it wins over a `client.secret` a provider holds. |
+| `client.scope` | `''` | The `scope` the client-credentials grant asks for, sent only when set. |
 
 ```ts
 feature: {
@@ -1925,13 +2030,16 @@ The client-credentials grant, with `ACME_CLIENT_ID` and `ACME_CLIENT_SECRET`
 in the environment:
 
 ```ts
-feature: {
-  secrets: {
-    active: true,
-    providers: [{ kind: 'env', prefix: 'ACME_' }],
-    exchange: { active: true, grant: 'client_credentials', path: 'oauth/token', scope: 'read' },
+const client = new MyapiSDK({
+  client: { scope: 'read' },
+  feature: {
+    secrets: {
+      active: true,
+      providers: [{ kind: 'env', prefix: 'ACME_' }],
+      exchange: { active: true, grant: 'client_credentials', path: 'oauth/token' },
+    },
   },
-}
+})
 ```
 
 **Notes.** A provider ERROR (an unreachable vault, bad credentials) fails the
@@ -1974,7 +2082,7 @@ types.
 
 | Option | Type |
 | --- | --- |
-| `onInvalid` | function |
+| `sink` | function |
 
 ```ts
 feature: {
@@ -1982,7 +2090,7 @@ feature: {
     active: true,
     response: true,
     mode: 'report',
-    onInvalid: (r) => console.warn(r.entity, r.op, r.direction, r.errs),
+    sink: (r) => console.warn(r.entity, r.op, r.direction, r.errs),
   },
 }
 ```
@@ -2012,15 +2120,22 @@ check reads a copy, so neither the caller's data nor the request it sends
 changes. A point whose transform has another shape is checked by the
 canonical names alone.
 
-**A binary field is file content.** In `ts` and `js` the value of a field
-the operation declares binary has left the data before this check, so it is
-checked as file content: a binary source, bytes or a string, or a list of
-them for a list field. Anything else fails as `validate_failed`. The field's
-declared type is not applied to it, and a required binary field left out
-still fails. What `onInvalid` receives describes the content by its kind,
-size and type, never its bytes. A binary source in a field that is not
-binary never reaches this check: the call is refused with
-`binary_source_refused` first.
+**A binary field is file content.** The value of a field the operation
+declares binary has left the data before this check, so it is checked as
+file content: a binary source, bytes or a string, or a list of them for a
+list field. Anything else fails as `validate_failed`. The field's declared
+type is not applied to it, and a required binary field left out still
+fails. A binary source in a field that is not binary never reaches this
+check: the call is refused with `binary_source_refused` first.
+
+**What `sink` receives.** One call for each request, or for each returned
+record, that fails, in either `mode`. The record holds the `entity`, the
+`op`, the `direction` (`request` or `response`), every error in `errs`, a
+wrong file among them, and the checked `data`. The data is a copy: file
+content is described by its kind, size and type, never by its bytes, and
+[a sensitive value is masked](../explanation/secret-redaction.md). `zig` and
+`ocaml` take no `sink` here. Their errors reach the caller through the
+operation's error alone.
 
 One more gap worth naming: a field that is both required and nullable
 (`string | null`) also passes when the key is absent. A stored null and a
@@ -2044,7 +2159,7 @@ feature: [
 The entity itself is safe either way: a rejected response is cleared before
 it can be absorbed into the entity's state.
 
-An `onInvalid` that throws is ignored: the operation goes on as `mode`
+A `sink` that throws is ignored: the operation goes on as `mode`
 says, as if the callback had returned.
 
 **Availability.** Every bundled language target. The generated schema module
@@ -2102,8 +2217,8 @@ completes.
 | `active` | `false` | Enable the feature. |
 | `read` | `true` | `false` refuses every download of bytes with `binary_denied`, before any request. |
 | `write` | `true` | `false` refuses every upload of bytes with `binary_denied`, before any request. |
-| `maxBytes` | `1073741824` | The cap on a download whose length the server does not declare. |
-| `requireDigest` | `false` | Refuse a download that offers no SHA-256 or SHA-512 digest. |
+| `size.max` | `1073741824` | The cap on a download whose length the server does not declare. |
+| `digest.required` | `false` | Refuse a download that offers no SHA-256 or SHA-512 digest. |
 | `identity` | `true` | Ask for `accept-encoding: identity`, and refuse a compressed answer. |
 | `hosts` | `[]` | Hosts a file transfer may reach by a redirect to another origin: when it names any, a download goes only to those, and an upload may go to them. See [A file transfer and other origins](#a-file-transfer-and-other-origins). |
 | `connect` | `10000` | Milliseconds from the start of a file transfer to its first byte moved, in either direction. `0` is no limit. |
@@ -2128,7 +2243,7 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 
 | Method | Resolves to | Options |
 | --- | --- | --- |
-| `bytes(opts, ctrl)` | the bytes, within `maxBuffer` | `range`, `acceptWhole`, `ifMatch` |
+| `bytes(opts, ctrl)` | the bytes, within `limit.buffer` | `range`, `acceptWhole`, `ifMatch` |
 | `stream(opts, ctrl)` | a stream of chunks for `for await`, with `info` and `cancel()` | as `bytes` |
 | `open(opts, ctrl)` | the same stream as `stream()` | as `bytes` |
 | `pipe(sink, opts, ctrl)` | the entity; `sink` is a `WritableStream` or a function | as `bytes` |
@@ -2147,8 +2262,10 @@ on the transfer and never changes it: one that throws, or returns a promise
 that rejects, is ignored, and the transfer goes on and ends as it would
 have. The SDK never awaits it, and a transfer is cancelled only through the
 `signal`. The last report comes after `info()` holds the transfer's answer.
-`send()` on an upload session takes the same callback by the same rule. A
-cancelled or failed `save` removes its partial file.
+An upload reports nothing once its call has ended, even where the transport
+still had a read of the source under way. `send()` on an upload session takes
+the same callback by the same rule. A cancelled or failed `save` removes its
+partial file.
 
 `stream()` and `open()` complete the operation when the headers arrive and
 hand the body to the caller: `audit`, `metrics` and the explain record see
@@ -2249,7 +2366,7 @@ A download is refused when its media type is not the one the operation
 declares (`binary_type_unexpected`), when it arrives compressed with
 `identity` on (`binary_type_unexpected`), when a partial answer is not the
 range asked for or the body is not the length declared
-(`binary_truncated`), when it passes `maxBuffer` in memory or `maxBytes`
+(`binary_truncated`), when it passes `limit.buffer` in memory or `size.max`
 undeclared (`binary_too_large`), and when an offered SHA-256 or SHA-512
 digest does not match (`binary_digest_mismatch`). MD5 and an `ETag` are
 never treated as digests.
@@ -2277,11 +2394,11 @@ With `identity: false`, an answer whose `Content-Encoding` names a coding
 other than `identity` is taken decoded, and no digest is compared: both
 digest fields cover the coded bytes, and the SDK receives them decoded.
 `info().digest` then says `{ algorithm, verified: false, reason: 'coded' }`,
-and under `requireDigest: true` the transfer fails with
+and under `digest.required: true` the transfer fails with
 `binary_digest_required` before anything is placed. A `Content-Encoding`
 listing only `identity`, in any case and any number of times, is no coding.
 
-Two bounds are as follows today, and are open questions. `maxBytes` bounds a
+Two bounds are as follows today, and are open questions. `size.max` bounds a
 download of undeclared length only: a declared length, however large, is
 taken at its word and checked byte for byte. A transfer that keeps moving,
 even one byte inside each `idle` window, runs as long as the server sends:
@@ -2350,7 +2467,7 @@ it never marks the file verified. `info().digest.verified` is `true` only
 when a digest of the whole file was verified over the whole file: within
 one `save()`, the first answer's digest, its state carried across
 attempts; from a token, the partial answer's `Repr-Digest`, over the
-partial's bytes and the rest. Under `requireDigest`, a resume from a token
+partial's bytes and the rest. Under `digest.required`, a resume from a token
 whose answer offers no digest of the whole file fails with
 `binary_digest_required` before anything is placed, and the partial is left
 as it was.
@@ -2408,15 +2525,15 @@ the feature; the HTTP status of an answer the server refused stays on
 
 | `err.code` | Raised when |
 | --- | --- |
-| `binary_feature_inactive` | A method or source constructor needs the feature, inactive, or a plugin the SDK lacks; the message names the plugin. Also an offered digest under `requireDigest` without the `digest` plugin. |
+| `binary_feature_inactive` | A method or source constructor needs the feature, inactive, or a plugin the SDK lacks; the message names the plugin. Also an offered digest under `digest.required` without the `digest` plugin. |
 | `binary_denied` | `read: false` or `write: false` refuses a download or an upload of bytes, by the handle or by a plain operation, before any request. |
 | `binary_range_invalid` | A `range` that is neither `{ start, length }` nor `{ last }` in whole bytes, before any request. |
 | `binary_range_ignored` | The server answered the whole file to a range, without `acceptWhole`. |
 | `binary_truncated` | The body is not the length declared, or a partial answer is not the range asked for, or answers a request for the whole file. |
 | `binary_type_unexpected` | A media type the operation does not declare, or a compressed answer with `identity` on. |
 | `binary_digest_mismatch` | An offered SHA-256 or SHA-512 digest does not match. |
-| `binary_digest_required` | `requireDigest` is set and no SHA-256 or SHA-512 digest is offered. |
-| `binary_too_large` | Past `maxBuffer` in memory, or past `maxBytes` with no declared length. |
+| `binary_digest_required` | `digest.required` is set and no SHA-256 or SHA-512 digest is offered. |
+| `binary_too_large` | Past `limit.buffer` in memory, or past `size.max` with no declared length. |
 | `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`, or `saveInto` under a name the server gave. |
 | `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
 | `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
@@ -2461,7 +2578,7 @@ from `main.kit.info.scheme` where apidef 9 built the model; see
 | `value` | a template | The header's value. It must name `{signature}`. |
 | `sign` | a template | The text that is signed. It must not name `{signature}`. |
 | `digest` | `sha256`, `sha512` | The hash the HMAC uses. |
-| `key` | `utf8`, `hex`, `base64` | How the `secret` option is read as the key. |
+| `key` | `utf8`, `hex`, `base64` | How the `key.secret` option is read as the key. |
 | `output` | `hex`, `base64`, `base64url` | How the signature is written. |
 | `body` | `{ digest, output }` | The hash of the body, and how it is written. |
 | `nonce` | `{ bytes, output }` | How many random bytes a nonce has, and how they are written. |
@@ -2473,26 +2590,33 @@ A template's tokens are `{method}`, `{path}`, `{query}`, `{host}`,
 `{signature}`. Generation fails, naming the scheme, on a token outside that
 set, on braces that do not pair, and on a value the table does not list.
 
-**Credentials.** The `apikey` option is the key id, which `{id}` sends, and
-the `secret` option is the key. A live request without both fails with
-`hmac_credential`. Where the project sets `main.kit.config.auth.required`,
+**Credentials.** The `key.id` option is the key id, which `{id}` sends, and
+the `key.secret` option is the key, or the options named for the scheme
+where several schemes sign. A live request without both fails with
+`hmac_credential`, naming the option that is not set. Where the project sets `main.kit.config.auth.required`,
 a client built outside test mode without both is refused at construction
 instead, as any client of a credential scheme is there. With
-[`secrets`](#secrets) active, the credential it resolves is the key id; the
-key is still the `secret` option.
+[`secrets`](#secrets) active, the signer takes each of the two as the chain
+resolves it, asked by the option's id, and the option where the chain has
+none.
 
-**Choosing the scheme.** The `auth.scheme` client option names one of the
-API's schemes, as the API declares it, or a kind that only one of them has:
-`basic`, `key` or `hmac`. Without it, the scheme of the server the client
-chose decides, the first server's when the client gives neither a `server`
-nor a `base`, and else the API's primary scheme. A name the API does not
-declare is refused at construction, listing the names it does, and so is a
-kind that several schemes share, naming them. A client whose scheme signs is
-refused at construction unless the feature is active, outside test mode.
+**Choosing the scheme.** The `auth.scheme` client option names the set of
+schemes the client sends, as [the model reference](model.md#mainkitinfo-from-apidef)
+describes: a scheme the API sends alone by its declared name, schemes sent
+together by their names joined by `+`, or a kind that only one scheme has.
+Without it, the set of the server the client chose decides, the first
+server's when the client gives neither a `server.name` nor a `base`, else the
+first set whose every option holds a value, and else the API's first set. A
+client whose set signs is refused at construction unless the feature is
+active, outside test mode, only where the project requires its credential.
+Elsewhere such a client is built, and sends its requests unsigned.
 
 **The message of a refusal.** A `401` or `403` to a signed request reads as
 the server sent it: the feature writes the signature on each attempt, after
-the auth step, so that step places nothing and decides nothing.
+the auth step, so that step places nothing and decides nothing. A request
+that went unsigned because the feature is off ends by naming it, unless the
+client's `secrets` or `station` feature is active:
+`request: 401: Unauthorized: the hmac feature is not active`.
 
 **Seam:** transport, in the `sign` role (see
 [The signer](#the-signer-transport-sign)). Each attempt that reaches the
@@ -2517,8 +2641,8 @@ type its signature covers. In `ts` and `js` that is a `Blob`'s own type,
 `csharp`, `application/json; charset=utf-8` for a string; in `rb` and `php`,
 `application/x-www-form-urlencoded` for a string; in `perl`,
 `application/octet-stream` for a body that is not empty; in `elixir`,
-`application/json` for a body sent with `POST`, `PUT`, `PATCH`, or `DELETE`;
-in `swift`, `application/json` for a string and
+`application/json` for a body that is not empty, sent with `POST`, `PUT`,
+`PATCH`, or `DELETE`; in `swift`, `application/json` for a string and
 `application/x-www-form-urlencoded` for bytes sent with `POST`. The clients
 of the other targets add no type, so there a body without one is signed
 with none.
@@ -2535,8 +2659,8 @@ requests unsigned.
 
 | Error | When |
 | --- | --- |
-| `hmac_credential` | A live request has no key id or no key, as with `secrets` active and no `secret` option. |
-| `hmac_secret` | The `secret` option does not decode as the scheme's `key` says. |
+| `hmac_credential` | A live request has no key id or no key, as with `secrets` active and no `key.secret` option. |
+| `hmac_secret` | The `key.secret` option does not decode as the scheme's `key` says. |
 | `hmac_body` | The request's body is a stream or multipart. |
 
 Each is the operation's error, counted under `refused` in `client._hmac`.

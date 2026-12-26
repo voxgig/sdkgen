@@ -5,12 +5,14 @@ const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const types_1 = require("../types");
 const utility_1 = require("../utility");
+const facts_1 = require("../helpers/facts");
 const optional_1 = require("../helpers/optional");
 const opShape_1 = require("../helpers/opShape");
 const text_1 = require("../helpers/text");
 const ReadmeQuick = (0, component_1.cmp)(function ReadmeQuick(props) {
     const { target, ctx$ } = props;
-    const said = (0, utility_1.quickCredential)(ctx$.model, 'readme');
+    const said = [(0, utility_1.quickCredential)(ctx$.model, 'readme'), (0, facts_1.fact)(ctx$.model.main[types_1.KIT], 'quick').readme.before.text]
+        .filter((text) => '' !== text).join(' ');
     // The entity each language's quick start takes: the first active one.
     const entity = Object.values((0, types_1.getModelPath)(ctx$.model, `main.${types_1.KIT}.entity`, { required: false }) || {})
         .find((e) => e && e.active !== false);

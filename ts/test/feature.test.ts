@@ -918,8 +918,7 @@ describe('feature:hmac', () => {
       server: over.server || rec.server,
       features: over.features || [{ name: 'hmac' }],
       options: {
-        apikey: PAYCONEX_GET.apikey,
-        secret: PAYCONEX_GET.secret,
+        key: { id: PAYCONEX_GET.apikey, secret: PAYCONEX_GET.secret },
         auth: { scheme: 'hmac' },
         system: { now: PAYCONEX_GET.now, nonce: PAYCONEX_GET.nonce },
         ...(over.options || {}),
@@ -1052,14 +1051,14 @@ describe('feature:hmac', () => {
 
   test('a live client without its secret is refused; a test client is sent unsigned', async () => {
     const live = signer({
-      options: { secret: undefined }, derived: { testmode: false, scheme: PAYCONEX_SCHEME },
+      options: { key: { id: PAYCONEX_GET.apikey } }, derived: { testmode: false, scheme: PAYCONEX_SCHEME },
     })
     const refused = await live.h.op({ op: 'load', path: PAYCONEX_GET.path })
     strictEqual(refused.error.code, 'hmac_credential')
-    ok(/secret is not set/.test(refused.error.message), refused.error.message)
+    ok(/key\.secret is not set/.test(refused.error.message), refused.error.message)
     strictEqual(live.rec.calls.length, 0)
 
-    const mock = signer({ options: { apikey: undefined, secret: undefined } })
+    const mock = signer({ options: { key: undefined } })
     strictEqual((await mock.h.op({ op: 'load', path: PAYCONEX_GET.path })).ok, true)
     strictEqual(mock.rec.calls[0].fetchdef.headers.authorization, undefined)
     deepStrictEqual(mock.h.client._hmac, { signed: 0, refused: 0 })
@@ -1067,14 +1066,15 @@ describe('feature:hmac', () => {
 
   test('a secret that is not in the declared encoding is refused', async () => {
     const scheme = { ...PAYCONEX_SCHEME, hmac: { ...PAYCONEX_FORMAT, decode: 'hex' } }
-    const { h, rec } = signer({ options: { secret: 'not-hex' }, derived: { testmode: true, scheme } })
+    const { h, rec } = signer({
+      options: { key: { id: PAYCONEX_GET.apikey, secret: 'not-hex' } }, derived: { testmode: true, scheme } })
     strictEqual((await h.op({ op: 'load', path: PAYCONEX_GET.path })).error.code, 'hmac_secret')
     strictEqual(rec.calls.length, 0)
   })
 
   test('another scheme, or auth off, leaves the request as it is', async () => {
     const basic = { testmode: true, scheme: { name: 'basicAuth', kind: 'basic' } }
-    for (const over of [{ options: { auth: null } }, { derived: basic }]) {
+    for (const over of [{ options: { auth: { active: false } } }, { derived: basic }]) {
       const { h, rec } = signer(over)
       strictEqual((await h.op({ op: 'load', path: PAYCONEX_GET.path })).ok, true)
       strictEqual(rec.calls[0].fetchdef.headers.authorization, undefined)
@@ -2321,24 +2321,34 @@ describe('feature:file-transfer', () => {
         }
       }
       const seen: any[] = []
-      const run = (sources: any, strict = false) => {
+      const run = (sources: any, options: any = {}, reqdata: any = { title: 't' }) => {
         const v: any = new Validate()
-        v.init({ client: {} }, { active: true, strict, onInvalid: (x: any) => seen.push(x) })
+        v.init({ client: {} }, { active: true, onInvalid: (x: any) => seen.push(x), ...options })
         const ctx: any = bareCtx({
           op: { name: 'create', entity: 'episode' }, entity: { name: 'episode' }, out: {},
-          data: {}, reqdata: { title: 't' }, sources,
+          data: {}, reqdata, sources,
         })
         return v.PreSpec(ctx)
       }
       const src = B.binary.bytes('RIFF-CONTENT', { type: 'audio/wav' })
       strictEqual(run({ audio: src }), undefined)
-      strictEqual(run({ audio: src }, true), undefined)
+      strictEqual(run({ audio: src }, { strict: true }), undefined)
       strictEqual(run({ audio: [src, new Uint8Array(2), 'text'] }), undefined)
       const bad = run({ audio: 7 })
       strictEqual(bad.code, 'validate_failed')
       ok(/audio to be file content/.test(bad.message), bad.message)
       ok(/audio/.test(run({}).message), 'a required binary field may be left out')
       ok(!JSON.stringify(seen).includes('RIFF-CONTENT'))
+
+      for (const mode of ['throw', 'report']) {
+        for (const [title, count] of [['t', 1], [5, 2]]) {
+          seen.length = 0
+          const out = run({ audio: 7 }, { mode }, { title })
+          strictEqual(out?.code, 'throw' === mode ? 'validate_failed' : undefined)
+          deepStrictEqual(seen.map((r) => r.errs.length), [count], mode)
+          ok(/audio to be file content/.test(seen[0].errs[0]), seen[0].errs[0])
+        }
+      }
 
       // A source anywhere else never reaches validate: the lift refuses it.
       const refused = B.liftSources({
@@ -2367,9 +2377,9 @@ describe('feature:file-transfer-joins', () => {
       const mod = 'ts' === lang ?
         sandboxLoad(Path.join(UTILITY_DIR, 'TransferUtility.ts'), {}) :
         require(Path.join(TM, 'js', 'src', 'utility', 'TransferUtility.js'))
-      ok(new RegExp('\\n\\s*connect: ' + mod.TRANSFER_CONNECT + '\\n').test(options),
+      ok(new RegExp('\\n\\s*connect: \\*' + mod.TRANSFER_CONNECT + ' \\| number\\n').test(options),
         lang + ': connect is not declared at ' + mod.TRANSFER_CONNECT)
-      ok(new RegExp('\\n\\s*idle: ' + mod.TRANSFER_IDLE + '\\n').test(options),
+      ok(new RegExp('\\n\\s*idle: \\*' + mod.TRANSFER_IDLE + ' \\| number\\n').test(options),
         lang + ': idle is not declared at ' + mod.TRANSFER_IDLE)
     }
     ok(/\n\s*hosts: \[\]\n/.test(options), 'hosts is not declared empty')
@@ -2388,7 +2398,10 @@ describe('feature:file-transfer-joins', () => {
       else names.push([...open.map((o) => o.name), m[2]].join('.'))
     }
     ok(names.includes('session.chunk') && names.includes('connect'), 'the option names were not read: ' + names)
-    for (const name of names) {
+    // The table names an option by the canonical name its option record gives.
+    const records = model.slice(model.indexOf('main: kit: feature: binary: option:'))
+    for (const source of names) {
+      const name = new RegExp('\\n\\s*' + source + ": \\{ name: '([^']+)'").exec(records)?.[1] ?? source
       ok(table.includes('| `' + name + '` |'), 'the binary option table lacks ' + name)
     }
   })
@@ -2817,6 +2830,22 @@ describe('feature:validate', () => {
     strictEqual(seen[0].op, 'create')
     strictEqual(seen[0].direction, 'request')
     ok(0 < seen[0].errs.length)
+  })
+
+  test('the record a sink gets is masked, and the request is not', async () => {
+    const seen: any[] = []
+    const rec = recordingServer()
+    const h = withSpec(makeClient({
+      features: [{
+        name: 'validate',
+        options: { mode: 'report', onInvalid: (r: any) => seen.push(r) },
+      }],
+      server: rec.server,
+    }))
+    const data = { id: 'w1', size: 'two', password: 'hunter22' }
+    strictEqual((await h.op({ op: 'create', data })).ok, true)
+    deepStrictEqual(seen.map((r) => r.data), [{ id: 'w1', size: 'two', password: '[redacted]' }])
+    strictEqual(data.password, 'hunter22')
   })
 
   test('onInvalid fires in throw mode too', async () => {
@@ -3251,7 +3280,7 @@ describe('feature:action-keys', () => {
     const ctx: any = {
       op: { name: 'load', entity: 'episode', input: 'match', points: [plain, audio] },
       entity: { name: 'episode' },
-      options: { allow: { op: allow } },
+      options: { allow: { op: [allow] } },
       utility: { struct: vstruct },
       out: {}, data: {}, reqdata: {}, match: {}, reqmatch,
       error: (code: string, msg: string) => Object.assign(new Error(msg), { code }),
@@ -3313,7 +3342,7 @@ describe('feature:action-keys', () => {
 
   test('an action under a sensitive key name is filed and recorded under the mask', async () => {
     const h = makeClient({
-      options: { clean: { keys: 'action' } },
+      options: { clean: { keys: ['action'] } },
       features: [
         { name: 'metrics' },
         { name: 'cost', options: { rates: { 'episode.load:audio': 5, 'episode.load': 1 } } },

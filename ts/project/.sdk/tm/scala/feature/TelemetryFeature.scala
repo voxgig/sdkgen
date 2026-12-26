@@ -17,6 +17,7 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
   private var options: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._telemetry record).
+  private val lock = new Object()
   var spans: JList[JMap[String, Object]] = new ArrayList[JMap[String, Object]]()
   var activeSpans: Int = 0
 
@@ -47,7 +48,9 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
     span.put("name", entity + "." + opname)
     span.put("start", java.lang.Long.valueOf(FeatureOptions.foptNow(this.options).getAsLong()))
     ctx.out.put(TELEMETRY_SPAN_KEY, span)
-    this.activeSpans += 1
+    lock.synchronized {
+      this.activeSpans += 1
+    }
   }
 
   override def preRequest(ctx: Context): Unit = {
@@ -107,8 +110,10 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
         if (c == null) span else c
       }
 
-    this.activeSpans -= 1
-    this.spans.add(out)
+    lock.synchronized {
+      this.activeSpans -= 1
+      this.spans.add(out)
+    }
 
     this.options.get("exporter") match {
       case c: java.util.function.Consumer[_] =>

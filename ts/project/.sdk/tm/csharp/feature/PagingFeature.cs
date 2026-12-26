@@ -20,12 +20,13 @@ public class PagingFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._paging record).
     public Dictionary<string, object?>? Last;
 
     private static readonly Regex LinkNextRe =
-        new(@"<([^>]+)>\s*;\s*rel=""?next""?", RegexOptions.IgnoreCase);
+        new(@"<([^>]+)>\s*;\s*rel=""?next""?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public PagingFeature()
     {
@@ -328,7 +329,10 @@ public class PagingFeature : BaseFeature
         }
 
         result.Paging = paging;
-        Last = paging;
+        lock (_lock)
+        {
+            Last = paging;
+        }
 
         if (ctx.Ctrl != null)
         {
@@ -350,13 +354,13 @@ public class PagingFeature : BaseFeature
     }
 
     private static readonly Regex Origin =
-        new(@"^[a-z][a-z0-9+.-]*://[^/?#]*", RegexOptions.IgnoreCase);
+        new(@"^[a-z][a-z0-9+.-]*://[^/?#]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // Under the `next` option's default, a URL or an absolute path is a link
     // and anything else a cursor; `cursor` and `url` pin the reading.
     internal static bool IsLink(object? next, string mode) =>
         next is string s && (mode == "url" ||
-            (mode != "cursor" && (Origin.IsMatch(s) || s.StartsWith("/"))));
+            (mode != "cursor" && (Origin.IsMatch(s) || s.StartsWith('/'))));
 
     private static string OriginOf(string? text)
     {
@@ -370,7 +374,7 @@ public class PagingFeature : BaseFeature
         return origin != "" && origin != OriginOf(baseUrl);
     }
 
-    private static readonly Regex Scheme = new Regex("^[a-z][a-z0-9+.-]*:", RegexOptions.IgnoreCase);
+    private static readonly Regex Scheme = new Regex("^[a-z][a-z0-9+.-]*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // RFC 3986 reference resolution against the URL of the request that
     // returned the link. A link on that URL's origin comes back as its path and
@@ -382,7 +386,7 @@ public class PagingFeature : BaseFeature
             return link;
         }
         var bare = !Origin.IsMatch(url);
-        var holder = "http://placeholder.invalid" + (url.StartsWith("/") ? "" : "/");
+        var holder = "http://placeholder.invalid" + (url.StartsWith('/') ? "" : "/");
         if (!System.Uri.TryCreate(bare ? holder + url : url, System.UriKind.Absolute, out var from) ||
             !System.Uri.TryCreate(from, link, out var to))
         {
@@ -430,6 +434,7 @@ public class PagingFeature : BaseFeature
         spec.Prefix = "";
         spec.Path = path;
         spec.Suffix = "";
+        spec.Followed = true;
         spec.Query = query;
     }
 

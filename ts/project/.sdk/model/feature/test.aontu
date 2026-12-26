@@ -34,8 +34,16 @@ main: kit: feature: test: {
 main: kit: feature: test: config: optspec: {
   # seeded records, keyed by entity name
   entity: '`$MAP`'
-  # netsim-shaped conditions for the mock transport
-  net: '`$MAP`'
+  # netsim's conditions for the mock transport, by the keys the feature reads
+  net: {
+    failTimes: '`$NUMBER`'
+    failStatus: '`$NUMBER`'
+    errorTimes: '`$NUMBER`'
+    latency: { min: '`$NUMBER`', max: '`$NUMBER`' }
+    offline: '`$BOOLEAN`'
+    sleep: '`$FUNCTION`'
+    body: '`$MAP`'
+  }
   # seeded slot bytes, keyed by entity name, record id and slot name
   binary: '`$MAP`'
 }
@@ -43,6 +51,16 @@ main: kit: feature: test: config: optspec: {
 
 main: kit: feature: test: option: {
   entity: desc: 'Seed data, keyed by entity name and then by id.'
-  net: desc: 'A network simulation, with the options of `netsim`.'
+  'net.failTimes': { name: 'net.fail.times', desc: 'How many first calls fail with the failure status.' }
+  'net.failStatus': { name: 'net.fail.status', desc: 'The status a failed call carries.' }
+  'net.errorTimes': { name: 'net.error.times', desc: 'How many first calls fail at the connection.' }
+  'net.latency.min': {
+    desc: 'The least latency of a call, in milliseconds; set `max` to the same for a fixed latency.'
+    retyped: { at: 'net.latency', from: 'number', was: '20', form: '{ min: 20, max: 20 }' }
+  }
+  'net.latency.max': desc: 'The most latency of a call, in milliseconds, sampled uniformly from `min`.'
+  'net.offline': desc: 'Whether every call fails, as in an outage.'
+  'net.sleep': desc: 'A wait to use in place of a real one.'
+  'net.body': desc: 'Faults inside a body, after its headers: `cut`, `stall` and `corrupt`.'
   binary: desc: 'Seed bytes for binary slots, keyed by entity name, then id, then slot name.'
 }

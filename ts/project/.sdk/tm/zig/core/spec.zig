@@ -21,6 +21,8 @@ pub const Spec = struct {
     // The query parameters prepare_auth placed: the credential, which the
     // request sends and the entity's match leaves out.
     authquery: []const []const u8 = &.{},
+    // Whether the path is a followed link's, not the route's.
+    followed: bool = false,
 
     pub fn make(specmap: Value) *Spec {
         const s = h.A().create(Spec) catch unreachable;
@@ -53,18 +55,15 @@ pub const Spec = struct {
         return s;
     }
 
-    // Whatever prepare_auth set in the query, under whichever name, is the
-    // credential; a key it left as it was is the caller's.
-    pub fn note_authquery(self: *Spec, before: Value) void {
+    // Whatever prepare_auth set in the query, under whichever name, is a
+    // credential, and so is what the caller sends under a scheme's name.
+    pub fn note_authquery(self: *Spec, before: Value, names: []const []const u8) void {
         var out: std.ArrayList([]const u8) = .empty;
-        if (self.query == .object) {
-            var it = self.query.object.iterator();
-            while (it.next()) |kv| {
-                const was = h.getp(before, kv.key_ptr.*);
-                if (h.is_noval(was) or !h.veq(was, kv.value_ptr.*)) {
-                    out.append(h.A(), kv.key_ptr.*) catch {};
-                }
-            }
+        for (h.items_vec(self.query)) |kv| {
+            const was = h.getp(before, kv.k);
+            var secret = h.is_noval(was) or !h.veq(was, kv.v);
+            for (names) |name| secret = secret or std.mem.eql(u8, name, kv.k);
+            if (secret) out.append(h.A(), kv.k) catch {};
         }
         self.authquery = out.toOwnedSlice(h.A()) catch &.{};
     }

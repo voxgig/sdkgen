@@ -574,7 +574,12 @@ module ProjectNameUtilities
               else Net::HTTP::Get
               end
 
-      request = klass.new(uri)
+      # Net::HTTP would declare the empty body of a write without one as a form.
+      bare = klass::REQUEST_HAS_BODY && body_str.nil? &&
+        headers.none? { |k, v| v.is_a?(String) && k.to_s.downcase == "content-type" }
+      request = bare ?
+        Net::HTTPGenericRequest.new(klass::METHOD, false, true, uri, "Content-Length" => "0") :
+        klass.new(uri)
       has_ua = false
       headers.each do |k, v|
         next unless v.is_a?(String)

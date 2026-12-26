@@ -3,8 +3,8 @@ import * as Path from 'node:path'
 
 import {
   cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
-  entityIdField, matchArg, listMatchArg, dataArg, idLiteral,
-  File, Content, Fragment, Slot, packageVersion, optionPath, serverVariableOption, JSON_LANG,
+  entityIdField, matchArg, listMatchArg, dataArg, idLiteral, requiredItems,
+  File, Content, Fragment, Slot, packageVersion, credentialIds, optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
 import type {
@@ -84,17 +84,27 @@ function phrase(items: string[]): string {
 
 type Need = { kind: string, name: string, value: string, note: string, row: string, help: string }
 
+// Whether the primary scheme signs each request: its secret is never sent.
+function signs(kit: any): boolean {
+  return (fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)
+}
+
+
 // What a run reads from the environment beyond the base URL: the credential
 // and each server variable the API requires, with an example value each.
 function environment(model: any): Need[] {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
+  const signed = signs(kit)
   return [
     ...(auth.apikey ? [{ kind: 'apikey', name: env.apikey, value: 'apikey_xxx', note: 'API key',
-      row: 'API key sent with every request.', help: 'api key' }] : []),
+      row: signed ? 'Id of the key each request is signed with.' : 'API key sent with every request.',
+      help: 'api key' }] : []),
     ...(auth.secret ? [{ kind: 'secret', name: env.secret, value: 'secret_xxx', note: 'API secret',
-      row: 'Secret sent with the API key, as HTTP Basic credentials.', help: 'api secret' }] : []),
+      row: signed ? 'Secret each request is signed with. It is never sent.' :
+        'Secret sent with the API key, as HTTP Basic credentials.',
+      help: 'api secret' }] : []),
     ...(fact(kit, 'server') as any[]).filter((v: any) => v.required).map((v: any) => ({
       kind: 'server', name: env.server[v.name],
       value: 'your-' + v.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
@@ -107,16 +117,18 @@ function environment(model: any): Need[] {
 
 
 // The variables that set the options the scheme takes. None where the primary
-// scheme signs: the hmac feature refuses before sending while one is unset.
+// scheme signs, unless construction refuses a client without them: the hmac
+// feature refuses before sending while one is unset.
 function credentialNames(model: any): string[] {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
-  if ((fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
+  if (!fact(kit, 'auth').refuses && signs(kit)) {
     return []
   }
   const byPath: Record<string, string> = {}
-  for (const [id, name] of [['apikey', env.apikey], ['password', env.secret]]) {
-    const path = optionPath(model, id)
+  const ids = credentialIds(model)
+  for (const [id, name] of [[ids[0], env.apikey], [ids[1], env.secret]]) {
+    const path = null == id ? null : optionPath(model, id)
     if (null != path) {
       byPath[path] = name
     }
@@ -137,13 +149,6 @@ When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) 
 }
 
 
-// Whether the project requires its credential, so a client without it is
-// refused before any request.
-function requiresCredential(model: any): boolean {
-  return 0 < (fact(model.main[KIT], 'auth').credential as any[]).length
-}
-
-
 // The README's sentence on the line a refused client adds.
 function refusedText(names: string[], says: string, where: string): string {
   const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
@@ -155,8 +160,8 @@ refused before any request is sent, and ${says} \`${line}\`${1 < names.length ?
 }
 
 
-// The variables the credential is read from, as a Go slice; empty for an API
-// with no scheme that takes an option, or whose primary scheme signs.
+// The variables the credential is read from, as a Go slice; empty where no
+// refusal names one.
 function credentialVars(model: any): string {
   const names = credentialNames(model)
   return `var credentialVars = []string{${names.map((name) => JSON.stringify(name)).join(', ')}}\n`
@@ -168,9 +173,10 @@ function readPaths(model: any): { [read in 'apikey' | 'secret' | 'server' | 'bas
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const servers = (fact(kit, 'server') as any[]).filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   return {
-    apikey: auth.apikey ? optionPath(model, 'apikey') : null,
-    secret: auth.secret ? optionPath(model, 'password') : null,
+    apikey: auth.apikey && null != credId ? optionPath(model, credId) : null,
+    secret: auth.secret && null != secretId ? optionPath(model, secretId) : null,
     server: 0 < servers.length ? optionPath(model, serverVariableOption(model)) : null,
     base: optionPath(model, 'base'),
   }
@@ -406,7 +412,7 @@ ${'' === load.query ?
 ./${bin} ${update.shell}
 \`\`\`
 
-The match map carries both the selector and the new field values; the updated
+The match map names the record and carries any new field values; the updated
 record is printed back.`)
 
   const fileItem: any = files.slotted[0]
@@ -416,7 +422,10 @@ record is printed back.`)
     const readSlot = fileItem.slots.find((one: any) => null != one.read)
     const writeSlot = fileItem.slots.find((one: any) => null != one.write)
     const idF = entityIdField(ent)
-    const record = boruMap(matchArg(JSON_LANG, ent, 'load', idF, idLiteral(ent, 'load', idF))).slice(1, -1)
+    const match = JSON.parse(matchArg(JSON_LANG, ent, 'load', idF, idLiteral(ent, 'load', idF)))
+    // A file word sends no header and no cookie from the map.
+    requiredItems(ent, 'load').filter((it: any) => null != it.wire).forEach((it: any) => { delete match[it.name] })
+    const record = boruMap(JSON.stringify(match)).slice(1, -1)
     const keyed = (slot: any, keys: string) => "'{" + [record, ...('' === slot.name ? [] :
       ['"$action":' + JSON.stringify(slot.name)]), keys].filter((part) => '' !== part).join(',') + "}'"
     const lines = [
@@ -619,7 +628,7 @@ ${needs.map((need) => `| \`${need.name}\` | ${need.row} |\n`).join('')}| \`${bas
     'Optional override of the API base URL.'} |
 
 Unset variables fall back to the SDK's built-in defaults${servered ? ', and a server variable has none' : ''}.
-${requiresCredential(model)
+${fact(model.main[KIT], 'auth').refuses
   ? refusedText(credentialNames(model), 'the CLI prints', 'on its own line after the SDK\'s error')
   : unsetText(credentialNames(model), 'a command', 'the CLI prints', 'on its own line after the error', '')}
 ### CLI flags

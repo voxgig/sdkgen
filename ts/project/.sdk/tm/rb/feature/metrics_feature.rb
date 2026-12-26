@@ -21,6 +21,7 @@ class ProjectNameMetricsFeature < ProjectNameBaseFeature
     @client = nil
     @options = {}
     @starts = {}
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -68,30 +69,35 @@ class ProjectNameMetricsFeature < ProjectNameBaseFeature
     m = @client.instance_variable_get(:@_metrics)
     return if m.nil?
     key = ProjectNameUtilities.op_file_key(ctx)
-
-    op = m["ops"][key]
-    if op.nil?
-      op = { "count" => 0, "ok" => 0, "err" => 0, "totalMs" => 0, "maxMs" => 0 }
-      m["ops"][key] = op
-    end
-
-    _bump(m["total"], ok, dur)
-    _bump(op, ok, dur)
-
     # Bytes a file transfer moved, beside the counts; never the bytes.
     moved = ProjectNameUtilities.transfer_moved(ctx)
-    if !moved.nil? && moved["bytes"].is_a?(Numeric)
-      way = moved["direction"] == "read" ? "read" : "written"
-      [m["total"], op].each do |bucket|
-        bucket["bytes"] ||= { "read" => 0, "written" => 0 }
-        bucket["bytes"][way] += moved["bytes"]
+    sink = @options["sink"]
+
+    counted = @lock.synchronize do
+      op = m["ops"][key]
+      if op.nil?
+        op = { "count" => 0, "ok" => 0, "err" => 0, "totalMs" => 0, "maxMs" => 0 }
+        m["ops"][key] = op
       end
+
+      _bump(m["total"], ok, dur)
+      _bump(op, ok, dur)
+
+      if !moved.nil? && moved["bytes"].is_a?(Numeric)
+        way = moved["direction"] == "read" ? "read" : "written"
+        [m["total"], op].each do |bucket|
+          bucket["bytes"] ||= { "read" => 0, "written" => 0 }
+          bucket["bytes"][way] += moved["bytes"]
+        end
+      end
+
+      # The sink reads copies taken under the lock.
+      sink.is_a?(Proc) ? ProjectNameStruct.clone(m) : nil
     end
 
-    sink = @options["sink"]
-    if sink.is_a?(Proc)
+    unless counted.nil?
       begin
-        sink.call(_counters(ctx, m))
+        sink.call(_counters(ctx, counted))
       rescue StandardError
       end
     end

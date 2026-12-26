@@ -7,19 +7,24 @@ import {
   canonKey,
   canonScalarKey,
   each,
+  entityListVar,
   envName,
   fact,
+  litFor,
   litString,
+  mockExample,
   opParams,
+  opTypeShape,
   exampleVarName,
   names,
-  optionPairs,
+  credentialIds,
+  clientPairs,
   serverVariableOption,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
-import { KIT } from '@voxgig/apidef'
+import { KIT, nom } from '@voxgig/apidef'
 
 import {
   clone,
@@ -48,7 +53,9 @@ function paramCanonType(entity: any, op: any, paramName: string): unknown {
   }
   const field = (entity && entity.fields ? each(entity.fields) : [])
     .find((f: any) => f && f.n === paramName) as any
-  return field && field.t
+  const opname = Object.keys(entity?.op ?? {}).find((name) => op === entity.op[name]) ?? ''
+  return field ? field.t :
+    opTypeShape(entity, opname).items.find((it: any) => paramName === it.name)?.type
 }
 
 
@@ -213,18 +220,53 @@ function goOptionRef(path: string): string {
 
 
 // The client a quick start creates: its credential read from the environment
-// where the start shows one, and each server variable the URL has no default
-// for, every option at its path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean, indent: string): string {
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, every option at its path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean, indent: string): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `os.Getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ? [['password', `os.Getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+  const [credId, secretId] = credentialIds(model)
+  const pairs = clientPairs(model, target, LANG, [
+    ...(showKey && null != credId ?
+      [[credId, `os.Getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `os.Getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])
   return 0 === pairs.length ? 'sdk.New()' :
     `sdk.New${model.const.Name}SDK(${goObject(pairs, indent)})`
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' : goObject([['entity', [[ent.name, [[key, record]]]]]], '', '    ', 1)
+  return {
+    client: null == record ? 'sdk.Test()' : `sdk.TestSDK(${seed}, nil)`,
+    arg: null == call ? 'nil' : goObject(call),
+    seeded: null != record,
+  }
+}
+
+
+// The call of a test-mode example, and what it prints: a list answers an entity per record.
+function testCall(ent: any, op: string, arg: string): string {
+  const one = goVarName(ent.name)
+  const isList = 'list' === op
+  const name = isList ? entityListVar(one, LANG) : one
+  return `${name}, err := client.${nom(ent, 'Name')}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(
+    ${arg}, nil,
+)
+if err != nil {
+    panic(err)
+}
+` + (isList ? `// A []any of entities, one per mock record.
+for _, item := range ${name}.([]any) {
+    fmt.Println(item.(sdk.Entity).Data())
+}` : `fmt.Println(${name}.(sdk.Entity).Data()) // the entity's mock record`)
 }
 
 
@@ -240,4 +282,6 @@ export {
   goVarName,
   projectPath,
   quickClient,
+  testCall,
+  testExample,
 }

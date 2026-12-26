@@ -9,11 +9,14 @@ import { providedBy, targetFeatures } from './helpers/applicability'
 
 import { serverVariables } from './helpers/serverVars'
 import { pointParts } from './helpers/pointPath'
-import { bodyFieldNames, entityRecordIdField } from './helpers/opShape'
+import { bodyFieldNames, matchBodyFields, entityRecordIdField } from './helpers/opShape'
+import { declaresNoBody } from './helpers/media'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { pointCredential } from './helpers/quickstart'
+import { isCredentialArg, pointSelect } from './helpers/sentArg'
 import { packageVersion } from './helpers/packageMeta'
 import { fact } from './helpers/facts'
+import { EXCHANGE_KINDS, kindFeature } from './helpers/credential'
 import { placeDefaults } from './helpers/option'
 
 
@@ -223,6 +226,7 @@ export {
   configRepr,
   configReprSetting,
   configDefinition,
+  configFeatures,
   configOff,
   configOptions,
   configPlaced,
@@ -327,14 +331,20 @@ const SPEC_FACTS: Record<string, (model: any) => any> = {
 const ROUTED_KINDS = ['header', 'cookie', 'query']
 
 
-// A list, load or remove takes a match, not data. Routed to a method that
-// carries a body, it sends the fields that body declares there.
 const MATCH_OPS = ['list', 'load', 'remove']
-const BODY_METHODS = ['POST', 'PUT', 'PATCH']
 
-function matchBodyFields(opname: string, pt: any): string[] | undefined {
-  return MATCH_OPS.includes(opname) && BODY_METHODS.includes(String(pt.m).toUpperCase()) &&
-    Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined
+
+// The data fields that fill the path, less those the body declares or transforms.
+function pathFields(opname: string, pt: any, kept: string[], alias?: Record<string, string>): { name: string }[] {
+  if (MATCH_OPS.includes(opname) || 'graphql' === pt.k) {
+    return []
+  }
+  const reqform = JSON.stringify(pt.t?.req) ?? ''
+  const names = each(pt.g?.params).filter((arg: any) => false !== arg.a)
+    .flatMap((arg: any) => [arg.n, alias?.[arg.n]])
+  return [...new Set(names)]
+    .filter((name) => null != name && !kept.includes(name) && !reqform.includes('`reqdata.' + name + '`'))
+    .map((name) => ({ name }))
 }
 
 
@@ -366,20 +376,25 @@ function withPointParts(
         entityName, opname).map((pt: any) => {
         if (null == pt) return pt
         const kept = bodyFieldNames(pt, fields)
-        const args = Object.fromEntries(Object.entries(pt.g || {}).map(([kind, values]) =>
+        const args: any = Object.fromEntries(Object.entries(pt.g || {}).map(([kind, values]) =>
           [kind, each(values as any).filter((arg: any) => false !== arg.a).map((arg: any) => ({
             name: arg.n, orig: arg.or, type: arg.t, kind: arg.k,
-            reqd: arg.r, example: arg.ex,
+            reqd: arg.r && !isCredentialArg(arg), example: arg.ex,
             ...(ROUTED_KINDS.includes(kind) && kept.includes(arg.n) ? { field: true } : {}),
             ...('query' === kind ? querySerialization(arg) : {}),
           }))]))
+        const path = pathFields(opname, pt, kept, alias)
+        if (0 < path.length) {
+          args.path = path
+        }
         // Runtime hooks expose descriptive names independently of the model schema.
         return {
           active: pt.a, kind: pt.k, method: pt.m, orig: pt.o,
           segments: pt.s, parts: pointParts(pt), rename: pt.r,
-          transform: pt.t, args, select: pt.q, live: pt.li, credential: pointCredential(pt),
+          transform: pt.t, args, select: pointSelect(pt), live: pt.li, credential: pointCredential(pt),
           graphql: pointGraphql(pt),
-          body: pt.rb, response: pt.rs, alias, fields: matchBodyFields(opname, pt),
+          body: declaresNoBody(pt) ? { kind: 'none' } : pt.rb, response: pt.rs, alias,
+          fields: matchBodyFields(opname, pt),
         }
       }),
     }
@@ -392,14 +407,9 @@ function withPointParts(
 // The options a generated config holds, which every client starts from beneath
 // the caller's own.
 function configOptions(model: any): any {
-  const entity = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}
-
   const headers = getModelPath(model, `main.${KIT}.config.headers`, { required: false }) || {}
 
-  const authIn = resolveAuthIn(model)
   const authName = resolveAuthName(model)
-  // PrepareAuth composes Basic only in the header; elsewhere nothing reads the flag.
-  const authBasic = isHttpBasicAuth(model) && 'header' === authIn
 
   let baseUrl = ''
   try { baseUrl = getModelPath(model, `main.${KIT}.info.servers.0.url`) } catch (_e) { }
@@ -408,43 +418,72 @@ function configOptions(model: any): any {
 
   const options: any = { base: baseUrl }
   if (0 < svars.length) {
-    options.server = svars.reduce((a: any, v: any) => (a[v.name] = v.dflt, a), {})
+    options.server = { variable: svars.reduce((a: any, v: any) => (a[v.name] = v.dflt, a), {}) }
   }
-  // The placement only where it is not the default, as every Config literal writes it.
+  // The name only where it is not the default, as every Config literal writes it.
   if (isAuthActive(model)) {
     options.auth = {
       prefix: resolveAuthPrefix(model),
-      ...(authBasic ? { basic: true } : {}),
-      ...('header' === authIn ? {} : { in: authIn }),
       ...('Authorization' === authName ? {} : { name: authName }),
     }
   }
   options.headers = headers
-  options.entity = Object.fromEntries(each(entity).map((e: any) => [e.name, {}]))
 
   return options
 }
 
 
-// A scheme the client can choose: the credentials it is refused without, the
-// options that set one, and the auth options it sets beneath the caller's. The
-// primary's are the config's own.
+// A scheme a client that reads no sets can choose: its kind, the record each of
+// its slots reads, the credentials it is refused without, the options that set
+// one, and its placement. The primary's prefix and name are the config's own
+// options. An exchange kind is the bearer scheme such a client sends.
 function configScheme(scheme: any, primary: any): any {
+  const legacy = EXCHANGE_KINDS.includes(scheme.kind)
   const out: any = {
-    name: scheme.scheme, kind: scheme.kind, credential: [...scheme.credential], needs: [...scheme.needs],
+    name: scheme.scheme, kind: legacy ? 'bearer' : scheme.kind,
+    slot: legacy ? { token: scheme.slot.token } : { ...scheme.slot },
+    credential: [...scheme.credential], needs: [...scheme.needs],
   }
   if ('hmac' === scheme.kind) {
     out.hmac = scheme.hmac
   }
   else {
-    out.auth = scheme.primary && null != primary ? { ...primary } : {
-      prefix: scheme.prefix,
-      ...('basic' === scheme.kind && 'header' === scheme.in ? { basic: true } : {}),
-      in: scheme.in,
-      name: scheme.name,
-    }
+    out.auth = scheme.primary && null != primary ?
+      { ...primary, ...('header' === scheme.in ? {} : { in: scheme.in }) } :
+      { prefix: scheme.prefix, in: scheme.in, name: scheme.name }
   }
   return out
+}
+
+
+// A set a client can choose, with each of its schemes: its kind, the record
+// each slot reads, its placement or signing format, its exchange, and the
+// feature it needs where the caller holds no token.
+function configSet(set: any, schemes: any[]): any {
+  return {
+    name: set.name,
+    scheme: set.scheme.map((name: string) => {
+      const s = schemes.find((each: any) => name === each.scheme)
+      return {
+        name, kind: s.kind, slot: { ...s.slot },
+        ...('hmac' === s.kind ? { hmac: s.hmac } :
+          { auth: { prefix: s.prefix, in: s.in, name: s.name } }),
+        ...(null == s.exchange ? {} : { exchange: s.exchange }),
+        ...('' === kindFeature(s.kind) ? {} : { feature: kindFeature(s.kind) }),
+      }
+    }),
+    option: [...set.option],
+    credential: [...set.credential],
+  }
+}
+
+
+// The schemes a client that reads no sets chooses among: the primary, and each
+// scheme a set holds alone.
+function aloneSchemes(schemes: any[], sets: any[]): any[] {
+  const alone = new Set(sets.filter((set: any) => 1 === set.scheme.length)
+    .map((set: any) => set.scheme[0]))
+  return schemes.filter((s: any) => s.primary || alone.has(s.scheme))
 }
 
 
@@ -494,6 +533,7 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
         name: s.name, url: s.url,
         ...(0 < Object.keys(s.variables).length ? { variables: s.variables } : {}),
         ...('' === s.scheme ? {} : { scheme: s.scheme }),
+        ...('' === s.set ? {} : { set: s.set }),
       }))
     }
     const auth = fact(kit, 'auth')
@@ -504,8 +544,21 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
       def.needs = [...auth.needs]
     }
     const schemes = fact(kit, 'schemes')
-    if (!auth.suppressed && schemes.some((s: any) => '' !== s.scheme)) {
-      def.schemes = schemes.map((s: any) => configScheme(s, options.auth))
+    const sets = fact(kit, 'sets')
+    if (!auth.suppressed) {
+      def.schemes = (0 < schemes.length ? aloneSchemes(schemes, sets) : [{
+        scheme: '', primary: true, kind: auth.kind, slot: auth.slot, in: auth.in,
+        credential: auth.credential, needs: auth.needs,
+      }]).map((s: any) => configScheme(s, options.auth))
+      def.sets = 0 < sets.length ? sets.map((set: any) => configSet(set, schemes)) : [{
+        name: '',
+        scheme: [{ name: '', kind: auth.kind, slot: { ...auth.slot },
+          auth: { prefix: auth.prefix, in: auth.in, name: auth.name } }],
+        option: Object.values(auth.slot).filter((id: any) =>
+          auth.needs.includes(kit.fact.option?.[id]?.path ?? id)),
+        credential: Object.values(auth.slot).filter((id: any) =>
+          auth.credential.includes(kit.fact.option?.[id]?.path ?? id)),
+      }]
     }
     placedDefaults(model, targetname, options, featureDefs)
   }

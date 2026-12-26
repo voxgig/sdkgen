@@ -3,6 +3,7 @@ import { each } from 'jostraca'
 
 import { canonKey } from './canonType'
 import { opTypeShape } from './opShape'
+import { RAW_BODY } from './media'
 
 
 // Backtick-wrapped, as the model and struct write an injection. Built per
@@ -74,6 +75,43 @@ function optionalSpec(spec: any): any {
 }
 
 
+// The plainest value of each kind a sentinel names. One it lists no value for
+// takes none that JSON can write, as a function does.
+const PLAIN: Record<string, (name: string) => any> = {
+  [S_STRING]: (name) => '<' + name + '>',
+  [S_ANY]: (name) => '<' + name + '>',
+  [sentinel('INTEGER')]: () => 1,
+  [sentinel('NUMBER')]: () => 1,
+  [sentinel('DECIMAL')]: () => 1,
+  [sentinel('BOOLEAN')]: () => false,
+  [sentinel('LIST')]: () => [],
+  [sentinel('MAP')]: () => ({}),
+}
+
+
+// The plainest value a spec takes, text as `<name>`; undefined for none.
+function plainValue(spec: any, name: string): any {
+  if ('string' === typeof spec) {
+    return '' === spec ? '<' + name + '>' : /^`\$/.test(spec) ? PLAIN[spec]?.(name) : spec
+  }
+  if (Array.isArray(spec)) {
+    const [op, ...rest] = spec
+    if (S_NOF === op || S_EXACT === op) {
+      return (S_NOF === op ? rest.slice(1).map((alt: any) => plainValue(alt, name)) : rest)
+        .find((val: any) => null != val && '' !== val)
+    }
+    return sentinel('CHILD') === op ? [] :
+      spec.map((item: any, i: number) => plainValue(item, specPath(name, i)))
+  }
+  if (null != spec && 'object' === typeof spec) {
+    return Object.fromEntries(Object.entries(spec).filter(([key]) => !key.startsWith('`$'))
+      .map(([key, val]) => [key, plainValue(val, specPath(name, key))])
+      .filter(([, val]) => null != val))
+  }
+  return spec
+}
+
+
 function specPath(path: string, step: string | number): string {
   return '' === path ? String(step) : path + '.' + step
 }
@@ -104,11 +142,10 @@ function canonToSpec(type: unknown, optional?: boolean): any {
 
   if (Array.isArray(type)) {
     // The model's union, apidef's `['`$ONE`', [members]]` rather than struct's.
-    // Members are mapped individually and spliced in flat; a member may itself
-    // be a union.
+    // Its members are spliced in flat, since one may itself be a union.
     if ('ONE' === canonKey(type[0]) && Array.isArray(type[1])) {
       const members: any[] = []
-      for (const member of type[1]) {
+      for (const member of type[1].filter((m: any) => 'BINARY' !== canonKey(m))) {
         for (const alt of alternatives(canonToSpec(member))) {
           if (members.indexOf(alt) < 0 || 'string' !== typeof alt) {
             members.push(alt)
@@ -130,7 +167,7 @@ function canonToSpec(type: unknown, optional?: boolean): any {
   }
   else {
     const key = canonKey(type)
-    spec = 'STRING' === key ? SPEC_STRING : (CANON_STRUCT[key] ?? S_ANY)
+    spec = ['STRING', 'BINARY'].includes(key) ? SPEC_STRING : (CANON_STRUCT[key] ?? S_ANY)
   }
 
   return optional ? optionalSpec(spec) : spec
@@ -153,14 +190,15 @@ function entityDataSpec(ent: any): Record<string, any> {
 
 
 function entityOpSpec(ent: any, opname: string): Record<string, any> | null {
-  const { items } = opTypeShape(ent, opname)
+  // The content of a raw body never reaches validation.
+  const items = opTypeShape(ent, opname).items.filter((it) => RAW_BODY !== it.name)
   if (0 === items.length) {
     return null
   }
 
   const spec: Record<string, any> = { [S_OPEN]: true }
   for (const it of items) {
-    spec[it.name] = canonToSpec(it.type, it.optional)
+    spec[it.name] = null == it.in ? canonToSpec(it.type, it.optional) : S_ANY
   }
 
   return spec
@@ -283,6 +321,7 @@ export {
   isAnyOf,
   oneUnionPaths,
   optionalSpec,
+  plainValue,
   entityDataSpec,
   entityOpSpec,
   entitySpecs,

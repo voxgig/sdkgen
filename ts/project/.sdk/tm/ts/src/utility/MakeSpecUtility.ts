@@ -3,6 +3,7 @@ import { Context, Spec } from '../types'
 
 import { chosenMedia, declaredMedia } from './MediaUtility'
 import { DERIVED, OPTION, allows, option } from './OptionUtility'
+import { credentialNames, placed } from './PrepareHeadersUtility'
 
 
 function makeSpec(ctx: Context): Spec | Error {
@@ -77,15 +78,16 @@ function makeSpec(ctx: Context): Spec | Error {
     ctx.ctrl.explain.spec = ctx.spec
   }
 
-  // Whatever prepareAuth sets in the query, under whichever name, is the
-  // credential; a key it leaves as it was is the caller's.
+  // Whatever prepareAuth sets in the query, under whichever name, is a
+  // credential, and so is what the caller sends under a scheme's name.
   const query: Record<string, any> = { ...ctx.spec.query }
 
   const spec = prepareAuth(ctx)
 
   if (!(spec instanceof Error)) {
+    const names = credentialNames(ctx, ctx.config?.sets)
     spec.authquery = Object.keys(spec.query || {})
-      .filter((key) => spec.query[key] !== query[key])
+      .filter((key) => spec.query[key] !== query[key] || names.includes(placed('query', key)))
     ctx.spec = spec
   }
 

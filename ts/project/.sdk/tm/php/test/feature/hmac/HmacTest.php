@@ -14,7 +14,7 @@ class ProjectNameHmacTest extends TestCase
 {
     // The vendor's published example request, and the same request as a POST.
     private const VENDOR = [
-        'apikey' => 'api_0c169931aa624727a6d7202ab1e9d320',
+        'id' => 'api_0c169931aa624727a6d7202ab1e9d320',
         'secret' => '6bf6b48e1794489598bbef89aab69948',
         'nonce' => '42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67',
         'now' => 1664932648,
@@ -64,6 +64,18 @@ class ProjectNameHmacTest extends TestCase
         return null;
     }
 
+    // Whether the project requires the credential of the set the scheme is sent alone in.
+    private static function required(): bool
+    {
+        foreach (ProjectNameConfig::shared_config()['sets'] ?? [] as $set) {
+            if (1 === count($set['scheme'] ?? [])
+                && (self::scheme()['name'] ?? null) === ($set['scheme'][0]['name'] ?? null)) {
+                return [] !== ($set['credential'] ?? []);
+            }
+        }
+        return false;
+    }
+
     private static function noScheme(): ?string
     {
         return null === self::scheme() ? "this SDK's API declares no hmac scheme" : null;
@@ -105,7 +117,7 @@ class ProjectNameHmacTest extends TestCase
      * transport records what it is sent and answers with the statuses given.
      */
     private static function client(?array $feature = null, ?array $statuses = null, ?array $seam = null,
-        bool $test = true, ?string $apikey = null, ?string $secret = null): array
+        bool $test = true, ?string $id = null, ?string $secret = null): array
     {
         $sent = new \ArrayObject();
         $statuses = $statuses ?? [200];
@@ -122,14 +134,25 @@ class ProjectNameHmacTest extends TestCase
             $seam ?? ['now' => self::VENDOR['now'], 'nonce' => self::VENDOR['nonce']]);
         $sdk = new ProjectNameSDK(Runner::atPath([
             'test' => ['active' => $test],
-            'apikey' => $apikey ?? self::VENDOR['apikey'],
-            'secret' => $secret ?? self::VENDOR['secret'],
-            'base' => self::VENDOR['base'], 'prefix' => '', 'suffix' => '',
+            'base' => self::VENDOR['base'], 'path' => ['prefix' => '', 'suffix' => ''],
             'auth' => ['scheme' => self::scheme()['name'] ?? null],
             'system' => $system,
-            'feature' => $feature ?? ['hmac' => ['active' => true]],
-        ]));
+            'feature' => self::unmocked($feature ?? ['hmac' => ['active' => true]]),
+        ] + Runner::credential($id ?? self::VENDOR['id'], $secret ?? self::VENDOR['secret'], self::scheme())));
         return [$sdk, $sent];
+    }
+
+    // Test mode answers from the mock unless the test feature is switched
+    // off, as these clients' own transport must answer.
+    private static function unmocked(array $feature): array
+    {
+        if (!array_key_exists('test', ProjectNameConfig::shared_config()['feature'] ?? [])) {
+            return $feature;
+        }
+        if ([] !== $feature && array_is_list($feature)) {
+            return array_merge($feature, [['name' => 'test', 'active' => false]]);
+        }
+        return ['test' => ['active' => false]] + $feature;
     }
 
     // The client signing with the format given in place of its API's.
@@ -234,19 +257,23 @@ class ProjectNameHmacTest extends TestCase
     {
         return new ProjectNameSDK(Runner::atPath([
             'test' => ['active' => false],
-            'apikey' => self::VENDOR['apikey'], 'secret' => self::VENDOR['secret'],
-            'base' => $base, 'prefix' => '', 'suffix' => '',
+            'base' => $base, 'path' => ['prefix' => '', 'suffix' => ''],
             'auth' => ['scheme' => self::scheme()['name']],
             'feature' => ['hmac' => ['active' => true]],
-        ]));
+        ] + Runner::credential(self::VENDOR['id'], self::VENDOR['secret'], self::scheme())));
     }
+
+    private const OPS = ['create', 'list', 'load', 'patch', 'remove', 'update'];
 
     /**
      * The first operation, of those named, that completes against a plain
      * 200: with no arguments, else with every path parameter its points declare.
+     * Where none does, an error not the SDK's own, or nothing tried, fails the
+     * search.
      */
-    private static function usableOp(?array $only = null): ?\Closure
+    private static function usableOp(array $only = self::OPS): ?\Closure
     {
+        $failures = [];
         [$probe] = self::client([]);
         $entities = ProjectNameConfig::shared_config()['entity'] ?? [];
         $methods = get_class_methods($probe);
@@ -262,10 +289,8 @@ class ProjectNameHmacTest extends TestCase
             }
             $name = is_object($inst) && method_exists($inst, 'get_name') ? $inst->get_name() : null;
             $opdefs = $entities[$name]['op'] ?? [];
-            $ops = array_keys($opdefs);
-            sort($ops);
-            foreach ($ops as $op) {
-                if (null !== $only && !in_array($op, $only, true)) {
+            foreach ($only as $op) {
+                if (!isset($opdefs[$op])) {
                     continue;
                 }
                 $filled = [];
@@ -281,11 +306,21 @@ class ProjectNameHmacTest extends TestCase
                         [$fresh] = self::client([]);
                         $fresh->$attr()->$op($match, []);
                     } catch (\Throwable $e) {
+                        $failures[] = $e;
                         continue;
                     }
                     return fn ($sdk) => $sdk->$attr()->$op($match, []);
                 }
             }
+        }
+        foreach ($failures as $e) {
+            if (!$e instanceof ProjectNameError) {
+                throw $e;
+            }
+        }
+        foreach ([] === $failures ? $entities : [] as $entity) {
+            self::assertSame([], array_intersect($only, array_keys($entity['op'] ?? [])),
+                'the search tried none of the operations this SDK declares');
         }
         return null;
     }
@@ -362,7 +397,7 @@ class ProjectNameHmacTest extends TestCase
     public function testARetryIsSignedAfreshWhereverHmacIsActivated(): void
     {
         $this->skipUnless(self::noScheme() ?? self::without('retry'));
-        $retry = ['name' => 'retry', 'active' => true, 'minDelay' => 1, 'jitter' => false];
+        $retry = ['name' => 'retry', 'active' => true, 'delay' => ['min' => 1], 'jitter' => false];
         $signer = ['name' => 'hmac', 'active' => true];
         foreach ([[$signer, $retry], [$retry, $signer]] as $feature) {
             [$sdk, $sent] = self::client($feature, [503, 200], ['now' => self::VENDOR['now']]);
@@ -428,7 +463,7 @@ class ProjectNameHmacTest extends TestCase
         }
         [$sdk, $sent] = self::client([
             ['name' => 'idempotency', 'active' => true],
-            ['name' => 'retry', 'active' => true, 'minDelay' => 1, 'jitter' => false],
+            ['name' => 'retry', 'active' => true, 'delay' => ['min' => 1], 'jitter' => false],
             ['name' => 'hmac', 'active' => true],
         ], [503, 200], ['now' => self::VENDOR['now']]);
         $write($sdk);
@@ -505,25 +540,46 @@ class ProjectNameHmacTest extends TestCase
     }
 
     // Switched off by name: an empty map keeps a model default that turns it on.
-    public function testALiveClientOfTheSchemeWithoutTheFeatureIsRefused(): void
+    // Where the project requires the credential the client is refused; else it
+    // sends the request unsigned, and the refusal names the feature.
+    public function testALiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired(): void
     {
         $this->skipUnless(self::noScheme());
-        try {
-            self::client(['hmac' => ['active' => false]], null, null, false);
-        } catch (\Throwable $e) {
-            // preg_match rather than assertMatchesRegularExpression, which
-            // PHPUnit 8 does not have.
-            $this->assertSame(1, preg_match('/hmac_inactive|signs every request/', $e->getMessage()),
-                $e->getMessage());
-            return;
+        if (self::required()) {
+            try {
+                self::client(['hmac' => ['active' => false]], null, null, false);
+            } catch (\Throwable $e) {
+                // preg_match rather than assertMatchesRegularExpression, which
+                // PHPUnit 8 does not have.
+                $this->assertSame(1, preg_match('/hmac_inactive|signs every request/', $e->getMessage()),
+                    $e->getMessage());
+                return;
+            }
+            $this->fail('the client was built');
         }
-        $this->fail('the client was built');
+        [$sdk, $sent] = self::client(['hmac' => ['active' => false]], [401], null, false);
+        $utility = $sdk->get_utility();
+        $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
+        $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point], $sdk->get_root_ctx());
+        foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
+            [, $err] = $step($ctx);
+            if (null !== $err) {
+                throw $err;
+            }
+        }
+        $this->assertCount(1, $sent);
+        $this->assertNotContains(strtolower(self::scheme()['hmac']['header']),
+            array_map(fn ($k) => strtolower((string)$k), array_keys((array)$sent[0]['headers'])));
+        $this->assertSame(401, $ctx->result?->status);
+        $this->assertSame(1, preg_match('/: the hmac feature is not active$/', (string)($ctx->result?->err?->msg ?? '')),
+            (string)($ctx->result?->err?->msg ?? ''));
+        fwrite(STDERR, "hmac: a client without the feature constructed and its 401 named the feature\n");
     }
 
     public function testNeitherACredentialNorASignatureReachesADiagnostic(): void
     {
         $this->skipUnless(self::noScheme());
-        $canary = ['apikey' => 'CANARY-ID-r4t7y1u3i9', 'secret' => 'CANARY-SECRET-o2p5a8s1d4'];
+        $canary = ['id' => 'CANARY-ID-r4t7y1u3i9', 'secret' => 'CANARY-SECRET-o2p5a8s1d4'];
         $forms = [];
         foreach ($canary as $v) {
             array_push($forms, $v, base64_encode($v), rawurlencode($v));
@@ -538,7 +594,7 @@ class ProjectNameHmacTest extends TestCase
             $feature['log'] = ['active' => true, 'logger' => $sink];
         }
         if (null === self::without('debug')) {
-            $feature['debug'] = ['active' => true, 'trace' => true, 'onEntry' => $sink];
+            $feature['debug'] = ['active' => true, 'trace' => true, 'sink' => $sink];
         }
         if (null === self::without('audit')) {
             $feature['audit'] = ['active' => true, 'sink' => $sink];
@@ -550,7 +606,7 @@ class ProjectNameHmacTest extends TestCase
         // Each call is answered once with success and once with a failure.
         $op = self::usableOp();
         [$sdk, $sent] = self::client($feature, [200, 401, 200, 401], null, true,
-            $canary['apikey'], $canary['secret']);
+            $canary['id'], $canary['secret']);
         $results = [];
         foreach (null === $op ? [] : [$op, $op] as $call) {
             try {
@@ -564,6 +620,7 @@ class ProjectNameHmacTest extends TestCase
                 'path' => self::VENDOR['path'], 'body' => $body]);
             array_push($results, $res, $res['err'] ?? null);
         }
+        print("\nhmac: swept " . (null === $op ? 0 : 2) . " operation call(s), 2 direct call(s)\n");
 
         $header = self::scheme()['hmac']['header'];
         $this->assertGreaterThan(0, count($sent));

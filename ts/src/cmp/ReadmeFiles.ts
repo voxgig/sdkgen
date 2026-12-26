@@ -3,7 +3,7 @@ import { cmp } from '../helpers/component'
 
 import { KIT, getModelPath } from '../types'
 import { atTier } from '../helpers/codec'
-import { entitySession, entitySlots, slotMedia } from '../helpers/opShape'
+import { carriedUses, entitySession, entitySlots, slotMedia } from '../helpers/opShape'
 import { featureDocs, codeList } from './FeatureDocs'
 import { optionPath } from '../helpers/optionkey'
 
@@ -116,8 +116,41 @@ function coreSentence(lang: FileLang, feature: boolean, token: boolean,
 // The sections of an entity's REFERENCE entry on its files: its slots, or
 // the upload session it is. Called from inside a target's own reference.
 const ReadmeRefFiles = cmp(function ReadmeRefFiles(props: any) {
+  ReadmeRefCarried(props)
   ReadmeRefSlots(props)
   ReadmeRefSession(props)
+})
+
+
+// The arguments of an entity's operations that go out as a header or a cookie.
+const ReadmeRefCarried = cmp(function ReadmeRefCarried(props: any) {
+  const carried = carriedUses(props.entity)
+  if (0 === carried.length) {
+    return
+  }
+
+  const code = (text: string) => '`' + text.replace(/\|/g, '\\|') + '`'
+
+  Content(`### Headers and cookies
+
+Pass each of these beside the operation's other arguments, under the name in
+the first column. The request sends it as the header or cookie named.
+
+| Argument | Sent as | Operations | Required |
+| --- | --- | --- | --- |
+`)
+
+  for (const it of carried) {
+    const uses = it.uses.map((use) => code(use.op) +
+      (null == use.action ? '' : ' (action ' + code(use.action) + ')')).join(', ')
+    const required = !it.optional ? 'Yes' :
+      null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(code).join(', ')
+    Content(`| ${code(it.name)} | ${it.in} ${code(it.wire!)} | ${uses} | ${required} |
+`)
+  }
+
+  Content(`
+`)
 })
 
 

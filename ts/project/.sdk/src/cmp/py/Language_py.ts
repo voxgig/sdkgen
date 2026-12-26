@@ -30,6 +30,7 @@ const LANG: Language = {
       ARRAY: 'list',
       OBJECT: 'dict',
       ANY: 'Any',
+      BINARY: 'bytes | bytearray | memoryview | BinarySourceBase | str',
     },
     any: 'Any',
     union: ' | ',
@@ -40,6 +41,12 @@ const LANG: Language = {
     literal: JSON.stringify,
   },
 
+  value: {
+    truth: (b) => b ? 'True' : 'False',
+    nul: 'None',
+    map: (pairs) => `{${pairs.map(([k, v]) => `${JSON.stringify(k)}: ${v}`).join(', ')}}`,
+  },
+
   reserved: RESERVED,
   globals: ['print'],
   words: 'snake',
@@ -48,6 +55,7 @@ const LANG: Language = {
     nul: 'None',
     truth: 'True',
     match: ['{', '}'],
+    bind: (call) => (call.isVoid ? '' : `${call.resultVar} = `) + call.expr,
   },
 
   fence: 'python',

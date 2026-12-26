@@ -471,7 +471,7 @@ class ProjectNameTransfer
             return true;
         }
         $header = ProjectNameOption::featureOption($ctx, 'idempotency', 'header');
-        $name = strtolower((string)($header ?? 'idempotency-key'));
+        $name = strtolower(is_string($header) && '' !== $header ? $header : 'idempotency-key');
         foreach (array_keys($fetchdef['headers'] ?? []) as $key) {
             if (strtolower((string)$key) === $name) {
                 return true;

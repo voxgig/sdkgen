@@ -4,6 +4,7 @@ from __future__ import annotations
 import calendar
 import random
 import re
+import threading
 import time
 
 from projectname_sdk.core.control import signal_set
@@ -50,6 +51,7 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -165,26 +167,26 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
         return self._wait(ms, self.options.get("sleep"), signal)
 
     def _track(self, ctx, attempt, res, err, raised, wait):
-        client = self.client
-        track = getattr(client, "_retry", None)
-        if track is None:
-            track = {"attempts": 0, "retries": []}
-            client._retry = track
-        track["attempts"] += 1
-
         status = res.get("status") if isinstance(res, dict) else None
         error = None
         if raised is not None:
-            error = str(raised)
+            error = ctx.utility.clean(ctx, str(raised))
         elif err is not None:
-            error = str(err)
+            error = ctx.utility.clean(ctx, str(err))
 
-        track["retries"].append({
-            "attempt": attempt,
-            "status": status,
-            "error": error,
-            "wait": wait,
-        })
+        client = self.client
+        with self._lock:
+            track = getattr(client, "_retry", None)
+            if track is None:
+                track = {"attempts": 0, "retries": []}
+                client._retry = track
+            track["attempts"] += 1
+            track["retries"].append({
+                "attempt": attempt,
+                "status": status,
+                "error": error,
+                "wait": wait,
+            })
 
 
 _REPEATABLE = ("GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE")

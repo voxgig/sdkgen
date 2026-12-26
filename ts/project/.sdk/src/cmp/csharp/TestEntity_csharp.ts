@@ -1,5 +1,5 @@
 import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact } from '@voxgig/sdkgen'
-import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked, optionPath } from '@voxgig/sdkgen'
 import { fileContentDigest, entitySlots, entityClassName, entityCollection } from '@voxgig/sdkgen'
 
 import {
@@ -155,8 +155,8 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ? `\n            ["${ENVVAR.apikey}"] = "",${authSecret ? `\n            ["${ENVVAR.secret}"] = "",` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n                    ["apikey"] = env["${ENVVAR.apikey}"],${authSecret ? `\n                    ["secret"] = env["${ENVVAR.secret}"],` : ''}`
-    : ''
+    ? `TestRunner.Credential(env["${ENVVAR.apikey}"]${authSecret ? `, env["${ENVVAR.secret}"]` : ''})`
+    : 'new Dictionary<string, object?>()'
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
   // impossible to construct without values: makeOptions raises rather than
@@ -166,11 +166,11 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const serverEnvEntry = svars
     .map((v: any) => `\n            ["${ENVVAR.server[v.name]}"] = ${JSON.stringify(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-                    ["server"] = new Dictionary<string, object?>
-                    {${svars
+            TestRunner.Place(liveOpts, "${optionPath(model, 'server.variable') ?? 'server.variable'}", new Dictionary<string, object?>
+            {${svars
       .map((v: any) => `
-                        ["${v.name}"] = env["${ENVVAR.server[v.name]}"],`).join('')}
-                    },`
+                ["${v.name}"] = env["${ENVVAR.server[v.name]}"],`).join('')}
+            });`
 
   const idnames = [...new Set([...buildIdNames(entity, setupflow),
     ...(dofile ? buildIdNames(entity, fileflow) : [])])]
@@ -372,7 +372,7 @@ ${liveExcludedLines(plan).map((line) => '            Console.WriteLine(' + forma
 `)
     }
 
-    Content(failureTests(Name, entity, opReachable((entity.op as any)?.list, [])))
+    Content(failureTests(Name, props.entity, opReachable((entity.op as any)?.list, [])))
     }
 
     // Generate setup function
@@ -420,7 +420,7 @@ ${fixtureIdentity(entity)}
         var entidEnvRaw = Environment.GetEnvironmentVariable(
             "${ENVVAR.entid[entity.name]}") ?? "";
         var idmapOverridden = entidEnvRaw != "" &&
-            entidEnvRaw.Trim().StartsWith("{");
+            entidEnvRaw.Trim().StartsWith('{');
 
         var env = TestRunner.EnvOverride(new Dictionary<string, object?>
         {
@@ -453,14 +453,13 @@ ${fixtureIdentity(entity)}
             // argument at all - so a bare 'extra' silently discarded the apikey
             // and server values above and handed the SDK null.
             var extraOpts = extra ?? new Dictionary<string, object?>();
+            var liveOpts = ${apikeyLiveField};${serverLiveField}
             var mergedOpts = StructUtils.Merge(new List<object?>
             {
                 // FIRST, so the generated fields below win: sdk-test-control.json's
                 // test.client.options adds to the live client, it does not redirect it.
                 TestRunner.LiveClientOptions(),
-                new Dictionary<string, object?>
-                {${apikeyLiveField}${serverLiveField}
-                },
+                liveOpts,
                 extraOpts,
             });
             client = new ${Name}SDK(TestRunner.AtPath(Helpers.ToMapAny(mergedOpts)));
@@ -654,7 +653,7 @@ ${writes ? `        if (setup.Live && Environment.GetEnvironmentVariable(${lit(L
             {
                 [${lit(entity.name)}] = new Dictionary<string, object?>
                 {
-                    [match.GetValueOrDefault("id") is { } id ? Convert.ToString(id) ?? "" :
+                    [match.GetValueOrDefault("id") is { } id ? Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? "" :
                         StructUtils.KeysOf(StructUtils.GetPath(setup.Data, "existing.${entity.name}"))
                             .FirstOrDefault() ?? ""] = new Dictionary<string, object?>
                     {

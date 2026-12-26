@@ -3,7 +3,8 @@ import {
   codecSuite, entityCollection, entitySlots, entitySession, targetFeatures, Folder,
 } from '@voxgig/sdkgen'
 
-import { zigElems, zigVarName } from './utility_zig'
+import { zigElems } from './utility_zig'
+import { zigAccessor } from './Language_zig'
 
 
 const CODEC_OPS = ['load', 'create', 'update', 'patch']
@@ -31,7 +32,7 @@ const TestCodec = cmp(function TestCodec(props: any) {
   const entities = each(entityCollection(model)).filter((e: any) => false !== e.active && codecPoints(e))
 
   const decls = entities.map((e: any) => {
-    const m = zigVarName(e.name)
+    const m = zigAccessor(e.name)
     const slots = entitySlots(e)
     const rows = slots.map((s: any) =>
       `.{ .name = ${JSON.stringify(s.name)}, .read = ${null != s.read}, .write = ${null != s.write}, ` +
@@ -267,7 +268,7 @@ pub const CodecEntity = struct {
 
 ${decls.join('\n')}
 pub fn entity(client: *sdk.SDK, name: []const u8) ?CodecEntity {
-${entities.map((e: any) => `    if (std.mem.eql(u8, name, "${e.name}")) return ent_${zigVarName(e.name)}.make(client);`).join('\n')}
+${entities.map((e: any) => `    if (std.mem.eql(u8, name, "${e.name}")) return ent_${zigAccessor(e.name)}.make(client);`).join('\n')}
 ${0 === entities.length ? '    _ = client;\n    _ = name;\n' : ''}    return null;
 }
 `)

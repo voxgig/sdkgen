@@ -6,7 +6,8 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, setp};
 use crate::core::spec::Spec;
 use crate::core::types::OutVal;
-use crate::utility::option::{allows, entry, option, path, DERIVED};
+use crate::utility::option::{allow_text, allows, entry, option, path, DERIVED};
+use crate::utility::prepare_headers::{config_sets, credential_names, placed};
 use crate::utility::voxgigstruct::Value;
 
 pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNameError> {
@@ -38,10 +39,7 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
     spec.borrow_mut().method = method.clone();
 
     if !allows(&option(ctx, &DERIVED.allowmethod), &method) {
-        let allow_method = match option(ctx, entry("allow.method")) {
-            Value::Str(s) => s,
-            _ => String::new(),
-        };
+        let allow_method = allow_text(&option(ctx, entry("allow.method")));
         return Err(ctx.make_error(
             "spec_method_allow",
             &format!(
@@ -121,8 +119,8 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
         }
     }
 
-    // Whatever prepare_auth sets in the query, under whichever name, is the
-    // credential; a key it leaves as it was is the caller's.
+    // Whatever prepare_auth sets in the query, under whichever name, is a
+    // credential, and so is what the caller sends under a scheme's name.
     let query: Vec<(String, Value)> = match &spec.borrow().query {
         Value::Map(qm) => qm.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         _ => Vec::new(),
@@ -130,11 +128,14 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
 
     let spec = crate::utility::prepare_auth::prepare_auth_util(ctx)?;
 
+    let names = credential_names(ctx, &config_sets(ctx));
     let authquery: Vec<String> = match &spec.borrow().query {
         Value::Map(qm) => qm
             .borrow()
             .iter()
-            .filter(|(k, v)| !query.iter().any(|(qk, qv)| qk == *k && qv == *v))
+            .filter(|(k, v)| {
+                !query.iter().any(|(qk, qv)| qk == *k && qv == *v) || names.contains(&placed("query", k))
+            })
             .map(|(k, _)| k.clone())
             .collect(),
         _ => Vec::new(),

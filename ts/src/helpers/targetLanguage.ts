@@ -2,7 +2,7 @@
 
 import { KIT } from '../types'
 import { loadOptional } from '../utility'
-import { legacyConsumer } from '../legacy/consumer'
+import { legacyConsumer, legacyTerm } from '../legacy/consumer'
 import { legacyLanguage } from '../legacy/language'
 import { legacyProjectPackages } from '../legacy/package'
 import { legacyTitle } from '../legacy/title'
@@ -83,5 +83,6 @@ export {
   targetWording,
   legacyConsumer,
   legacyProjectPackages,
+  legacyTerm,
   legacyTitle,
 }

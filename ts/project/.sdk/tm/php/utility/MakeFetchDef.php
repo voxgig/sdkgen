@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../core/Result.php';
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Binary.php';
+require_once __DIR__ . '/PrepareHeaders.php';
 
 class ProjectNameMakeFetchDef
 {
@@ -31,6 +32,7 @@ class ProjectNameMakeFetchDef
         }
 
         $spec->url = $url;
+        self::dropUnusedType($ctx, $spec);
 
         $fetchdef = ['url' => $url, 'method' => $spec->method, 'headers' => $spec->headers];
         if (null !== $ctx->transfer) {
@@ -66,6 +68,18 @@ class ProjectNameMakeFetchDef
         }
 
         return [$fetchdef, null];
+    }
+
+    // A server may refuse a content type without a body. A GET, where none does,
+    // keeps the client's, and a call that passes a type itself keeps its own.
+    private static function dropUnusedType(ProjectNameContext $ctx, ProjectNameSpec $spec): void
+    {
+        $bare = null === $spec->body && ('DELETE' === $spec->method ||
+            'none' === \Voxgig\Struct\Struct::getpath($ctx->point, 'body.kind'));
+        $type = ProjectNamePrepareHeaders::placed('header', 'content-type');
+        if ($bare && !in_array($type, ProjectNamePrepareHeaders::ownNames($ctx), true)) {
+            ProjectNamePrepareHeaders::dropHeaders($spec->headers, ['content-type']);
+        }
     }
 
     // A body streamed from its sources: sized where every part is, and opened

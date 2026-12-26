@@ -1,10 +1,11 @@
 // make_spec utility (mirrors utility/make_spec.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 Spec* make_spec_util(Context* ctx, PNError** err) {
   *err = NULL;
@@ -38,12 +39,12 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
   spec_set_method(spec, method);
 
   if (!allows(option_value(ctx, DERIVED.allowmethod), method)) {
-    voxgig_value* allow_method_v = option_value(ctx, option_entry("allow.method"));
-    const char* allow_method = voxgig_is_string(allow_method_v) ? voxgig_as_string(allow_method_v) : "";
+    char* allow_method = allow_text(option_value(ctx, option_entry("allow.method")));
     char buf[512];
     snprintf(buf, sizeof(buf),
              "Method \"%s\" not allowed by SDK option %s value: \"%s\"",
              method, option_path("allow.method"), allow_method);
+    free(allow_method);
     *err = context_make_error(ctx, "spec_method_allow", buf);
     return NULL;
   }
@@ -73,7 +74,7 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
     }
     voxgig_strvec keys = voxgig_keysof(spec->headers);
     for (size_t i = 0; i < keys.len; i++) {
-      if (0 == strcasecmp(keys.data[i], "accept")) {
+      if (0 == ascii_casecmp(keys.data[i], "accept")) {
         voxgig_value* key = voxgig_new_string(keys.data[i]);
         voxgig_delprop(spec->headers, key);
         voxgig_release(key);
@@ -112,24 +113,27 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
     setp(c->explain, "spec", spec_to_value(spec));
   }
 
-  // Whatever prepare_auth sets in the query, under whichever name, is the
-  // credential; a key it leaves as it was is the caller's.
+  // Whatever prepare_auth sets in the query, under whichever name, is a
+  // credential, and so is what the caller sends under a scheme's name.
   voxgig_value* query = v_clone(spec->query);
 
   Spec* spec2 = prepare_auth_util(ctx, err);
   if (*err) return NULL;
 
   spec2->authquery = voxgig_new_list();
+  voxgig_strvec names = credential_names(ctx, SIZE_MAX);
   if (voxgig_is_map(spec2->query)) {
     voxgig_map* qm = voxgig_as_map(spec2->query);
     for (size_t i = 0; i < qm->len; i++) {
       voxgig_value* was = getp(query, qm->entries[i].key);
-      if (v_is_noval(was) || !v_eq(was, qm->entries[i].value)) {
+      if (v_is_noval(was) || !v_eq(was, qm->entries[i].value) ||
+          names_hold(&names, "query", qm->entries[i].key)) {
         voxgig_list_push(voxgig_as_list(spec2->authquery),
           voxgig_new_string(qm->entries[i].key));
       }
     }
   }
+  voxgig_strvec_free(&names);
 
   ctx->spec = spec2;
   return spec2;

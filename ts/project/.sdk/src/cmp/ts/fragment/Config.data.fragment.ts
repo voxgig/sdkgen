@@ -18,6 +18,12 @@ const CONFIG_DATA = 'CONFIGJSON'
 
 class Config {
 
+  // The data goes onto each instance, so `new Config()` builds the whole
+  // config, as the literal form's field initialisers do.
+  constructor() {
+    Object.assign(this, JSON.parse(CONFIG_DATA))
+  }
+
   makeFeature(this: any, fn: string) {
     const fc = FEATURE_CLASS[fn]
     const fi = new fc()
@@ -34,7 +40,7 @@ class Config {
 }
 
 
-const config: any = Object.assign(new Config(), JSON.parse(CONFIG_DATA))
+const config: any = new Config()
 
 export {
   config,

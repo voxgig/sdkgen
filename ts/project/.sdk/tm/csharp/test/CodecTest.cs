@@ -405,7 +405,7 @@ public class CodecTest
     private static List<CodecCase> Cases()
     {
         var cases = new List<CodecCase>();
-        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null }));
+        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = new Dictionary<string, object?> { ["active"] = false } }));
         var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -495,13 +495,13 @@ public class CodecTest
 
                     if ("raw" == rbkind && writes)
                     {
-                        cases.Add(new CodecCase(label + " refuses a bare stream past maxBuffer, read no further", net =>
+                        cases.Add(new CodecCase(label + " refuses a bare stream past limit.buffer, read no further", net =>
                         {
                             var small = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
                             {
                                 ["base"] = net.Base,
-                                ["auth"] = null,
-                                ["maxBuffer"] = 1024,
+                                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+                                ["limit"] = new Dictionary<string, object?> { ["buffer"] = 1024 },
                             }));
                             var stream = new Pulled(64, 512);
                             var ent = Entity(small);
@@ -764,9 +764,8 @@ public class CodecTest
                     var sum = System.Security.Cryptography.SHA256.HashData(seed);
                     var etag = "\"" + Convert.ToHexString(sum, 0, 16).ToLowerInvariant() + "\"";
                     var media = (point["response"] as Dictionary<string, object?>)!["media"];
-                    ProjectNameEntityBase Seeded(Dictionary<string, object?> headers)
-                    {
-                        var client = ProjectNameSDK.TestSDK(new Dictionary<string, object?>
+                    ProjectNameSDK Store(Dictionary<string, object?> headers) =>
+                        ProjectNameSDK.TestSDK(new Dictionary<string, object?>
                         {
                             ["entity"] = new Dictionary<string, object?>
                             {
@@ -787,7 +786,9 @@ public class CodecTest
                                 },
                             },
                         }, new Dictionary<string, object?> { ["headers"] = headers });
-                        var ent = Entity(client);
+                    ProjectNameEntityBase Seeded(Dictionary<string, object?> headers)
+                    {
+                        var ent = Entity(Store(headers));
                         ent.Data(Params(point));
                         ent.Match(Params(point));
                         return ent;
@@ -851,6 +852,30 @@ public class CodecTest
                     Assert.Equal("0123456789", Read(H(("range", "bytes=0-0"), ("if-range", "\"other\""))));
                     Assert.Equal(206, Read(H(("range", "bytes=0-0"), ("if-range", etag))));
 
+                    // A route with no parameter keeps the explain record it finds, whose
+                    // map the caller may be reading.
+                    var store = Store(H());
+                    var earlier = H(("query", "q"));
+                    var explained = new Dictionary<string, object?> { ["test"] = earlier };
+                    var ctx = store.GetUtility().MakeContext(new Dictionary<string, object?>
+                    {
+                        ["opname"] = "load",
+                        ["ctrl"] = new Dictionary<string, object?> { ["explain"] = explained },
+                    }, store.GetRootCtx());
+                    ctx.Op = new Operation(new Dictionary<string, object?>
+                    {
+                        ["entity"] = ename,
+                        ["name"] = "load",
+                        ["input"] = "match",
+                    });
+                    ctx.Point = new Dictionary<string, object?>(point) { ["parts"] = new List<object?> { "one" } };
+                    var answered = store.GetUtility().Fetcher(ctx, "http://mock.test/",
+                        new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = H() });
+                    Assert.Equal(200, ((Dictionary<string, object?>)answered!)["status"]);
+                    Assert.Equal(new[] { "query" }, earlier.Keys);
+                    Assert.Equal(new[] { "query", "slot" },
+                        ((Dictionary<string, object?>)explained["test"]!).Keys.OrderBy(key => key, StringComparer.Ordinal));
+
                     if (writePoint == null)
                     {
                         return;
@@ -888,7 +913,7 @@ public class CodecTest
                             var store = client.Features.OfType<ProjectNameSdk.Feature.TestFeature>().Single().Slots();
                             var described = (((store[ename] as Dictionary<string, object?>)!["p1"]
                                 as Dictionary<string, object?>)![slot] as Dictionary<string, object?>)!;
-                            Assert.Equal(new[] { "etag", "size", "type" }, described.Keys.OrderBy(k => k).ToArray());
+                            Assert.Equal(new[] { "etag", "size", "type" }, described.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
                             Assert.Equal((long)bytes.Length, described["size"]);
                         }));
                     }
@@ -930,7 +955,7 @@ public class CodecTest
     }
 
     private static ProjectNameSDK Client(Listener net) =>
-        new(new Dictionary<string, object?> { ["base"] = net.Base, ["auth"] = null });
+        new(new Dictionary<string, object?> { ["base"] = net.Base, ["auth"] = new Dictionary<string, object?> { ["active"] = false } });
 
     [Fact]
     public void EveryBodyPointRoundTripsThroughAListener()
@@ -975,7 +1000,7 @@ public class CodecTest
     private static bool Carries(Arrived arrived)
     {
         var basic = Regex.Match(arrived.Headers.GetValueOrDefault("authorization") ?? "", @"^basic\s+(\S+)",
-            RegexOptions.IgnoreCase);
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var pair = "";
         if (basic.Success)
         {
@@ -1117,7 +1142,7 @@ public class CodecTest
     {
         var reads = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
         var writes = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
-        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null }));
+        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = new Dictionary<string, object?> { ["active"] = false } }));
         var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -1246,17 +1271,13 @@ public class CodecTest
         ProjectNameEntityBase Entity(MethodInfo accessor, Dictionary<string, object?> point, string want,
             List<object?>? hosts = null)
         {
-            var options = new Dictionary<string, object?>
+            var options = TestRunner.Credential(OriginSecret, OriginSecret);
+            options["base"] = api.Base;
+            options["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { OriginSecret } };
+            options["headers"] = new Dictionary<string, object?>
             {
-                ["base"] = api.Base,
-                ["apikey"] = OriginSecret,
-                ["secret"] = OriginSecret,
-                ["clean"] = new Dictionary<string, object?> { ["values"] = OriginSecret },
-                ["headers"] = new Dictionary<string, object?>
-                {
-                    ["authorization"] = "Bearer " + OriginSecret,
-                    ["x-want"] = want,
-                },
+                ["authorization"] = "Bearer " + OriginSecret,
+                ["x-want"] = want,
             };
             if (hosts != null)
             {
@@ -1404,7 +1425,7 @@ public class CodecTest
             var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["base"] = wire.Base,
-                ["auth"] = null,
+                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
                 ["feature"] = new Dictionary<string, object?> { ["binary"] = limits },
             }));
             var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;
@@ -1499,7 +1520,7 @@ public class CodecTest
             var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["base"] = "http://api.test",
-                ["auth"] = null,
+                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
             }));
             var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;

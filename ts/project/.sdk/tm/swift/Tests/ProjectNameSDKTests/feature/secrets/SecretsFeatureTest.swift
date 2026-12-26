@@ -4,7 +4,7 @@
 //
 // The contract under test: the `apikey` OPTION keeps its exact old meaning
 // and always wins, because SecretsFeature places it FIRST in the provider
-// chain (a `memory` store named `options`) - explicit-beats-lookup falls
+// chain (a provider named `options`) - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic.
 // With the feature inactive nothing changes at all. With it active and the
 // option unset, the chain (a memory store, a custom provider, a vault)
@@ -44,12 +44,11 @@ import XCTest
 import Sekreto
 import struct VoxgigPlugin.Definition
 
-// Where the credential travels, as the config says prepareAuth places it,
-// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
-// a default client because a test's `auth: nil` leaves no name to read.
+// Where the credential travels, as the scheme places it, and under the
+// DEFAULT client's auth.name, a header's lower-cased. Read from a default
+// client because a test's auth switched off leaves no name to read.
 let secretsCredIn: String = {
-  let options = SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap)
-  let place = gp(gp(options, "auth"), "in").asString ?? ""
+  let place = secretsScheme.flatMap { gp(gp($0, "auth"), "in").asString } ?? ""
   return "" == place ? "header" : place
 }()
 
@@ -96,14 +95,41 @@ func secretsCredentialOf(_ fetchdef: VMap) -> String? {
 // The query and the cookie take the key as it is.
 let secretsCredForm: (prefix: String, basic: Bool) = {
   let auth = "header" == secretsCredIn ? gp(defaultOptions(), "auth") : Value.noval
-  return (gp(auth, "prefix").asString ?? "", true == gp(auth, "basic").asBool)
+  return (gp(auth, "prefix").asString ?? "", "basic" == secretsScheme.flatMap { gp($0, "kind").asString })
 }()
 
 // Where the API's scheme signs, each client is pinned to one placing a key.
 private func keyed(_ opts: VMap = VMap()) -> VMap { SdkRunner.keyed(opts) ?? opts }
 
+// The scheme a default client places its credential with. Its credential slot
+// names the option, and the secret the chain is asked for.
+private let secretsScheme: Value? = SdkRunner.schemeOf(keyed())
+private let secretsKey: String = SdkRunner.slotIds(secretsScheme).first ?? "apikey"
+// That secret as a memory or env provider names it.
+private let secretsKeyEnv: String = secretsKey.split(separator: ".").joined(separator: "_").uppercased()
+
+// The options giving the scheme its credential, and Basic its password.
+private func cred(_ value: Value, _ pass: Value = .noval) -> VMap {
+  SdkRunner.credential(value, pass, secretsScheme)
+}
+
+// Options with the feature off, whatever the project's model says.
+private func inactive(_ opts: VMap = VMap()) -> VMap {
+  opts.entries["feature"] = .map(vm(("secrets", .map(vm(("active", .bool(false)))))))
+  return opts
+}
+
+// Every operation these tests call, named so that a project narrowing the
+// default set still reaches the raw-path cases.
+private var everyOp: Value {
+  .map(vm(("op", .list(["create", "update", "load", "list", "remove", "command", "direct", "graphql"]
+    .map { Value.string($0) }))))
+}
+
+private var authOff: Value { .map(vm(("active", .bool(false)))) }
+
 private func defaultOptions() -> VMap {
-  SdkRunner.atHome(ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed())).optionsMap())
+  SdkRunner.atHome(try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed())).options())
 }
 
 // -------------------------------------------------------------------
@@ -121,6 +147,8 @@ final class SecretsWire {
     var values: String = ""
     var ctype: String = ""
     var authz: String = ""
+    // The headers as sent: a retry rewrites the request's own map.
+    var headers: VMap = VMap()
   }
 
   private let lock = NSLock()
@@ -170,7 +198,8 @@ final class SecretsWire {
     recorded.append(Call(url: url, auth: auth, hasAuth: hasAuth, body: body, redirect: redirect,
                          values: values.joined(separator: "\n"),
                          ctype: gp(headers, "content-type").asString ?? "",
-                         authz: gp(headers, "authorization").asString ?? ""))
+                         authz: gp(headers, "authorization").asString ?? "",
+                         headers: VMap(headers.asMap?.entries ?? [:])))
 
     if url.hasSuffix("/" + tokenpath) {
       if issued >= tokenok {
@@ -301,20 +330,23 @@ final class SecretsFeatureTest: XCTestCase {
   // `allow.op` is named explicitly: a project that narrows the default set
   // would otherwise turn the raw-path cases into a false RED (the control
   // leg refused before it reached the transport).
-  private func secretsClient(_ w: SecretsWire, _ extra: [(String, Value)]) -> ProjectNameSDK {
+  private func secretsClient(_ w: SecretsWire, _ extra: [(String, Value)],
+                             creds: VMap = VMap(), keyed pin: Bool = true) -> ProjectNameSDK {
     return withSecrets { extend in
       let opts = VMap()
       opts.entries["base"] = .string(SecretsFeatureTest.BASE)
-      opts.entries["allow"] = .map(vm(
-        ("op", .string("create,update,load,list,remove,command,direct,graphql"))))
+      opts.entries["allow"] = everyOp
       opts.entries["system"] = .map(vm(("fetch", .nat(w.fetch))))
+      for (k, v) in creds.entries {
+        SdkRunner.place(opts, k, v)
+      }
       for (k, v) in extra {
         opts.entries[k] = v
       }
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return SdkRunner.extendedClient(keyed(opts))
+      return try! SdkRunner.extendedClient(pin ? keyed(opts) : opts)
     }
   }
 
@@ -332,7 +364,7 @@ final class SecretsFeatureTest: XCTestCase {
 
   private func working(_ value: String) -> Value {
     return .nat(SecretsProbeProvider("working:test") { name in
-      "apikey" == name ? value : nil
+      secretsKey == name ? value : nil
     })
   }
 
@@ -423,18 +455,17 @@ final class SecretsFeatureTest: XCTestCase {
   // The feature-inactive baseline: bit-identical behaviour.
 
   func testInactiveApikeyOptionBehavesExactlyAsBefore() throws {
-    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(vm(("apikey", .string("OPTKEY01"))))))
+    let client = try ProjectNameSDK.testSDK(nil,
+      SdkRunner.atPath(keyed(inactive(cred(.string("OPTKEY01"))))))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     credentialIs(secretsCredentialOf(fetchdef) ?? "", "OPTKEY01")
 
-    // No runtime activation, no extend: the feature must not be installed,
-    // whatever this project's model says.
     XCTAssertNil(secretsOf(client),
-      "the feature must not install itself without feature.secrets.active")
+      "the feature is switched off: it must not be installed")
   }
 
   func testInactiveNoApikeyMeansNoCredentialHeader() throws {
-    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed()))
+    let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(inactive())))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     let found = secretsCredentialOf(fetchdef)
     XCTAssertNil(found, "unexpected \(secretsCredIn) \(secretsCredName): \(found ?? "")")
@@ -446,9 +477,8 @@ final class SecretsFeatureTest: XCTestCase {
   func testApikeyOptionStillWinsOverTheChain() throws {
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("apikey", .string("OPTKEY01")),
       ("feature", chainOpts(working("CHAINKEY01"))),
-    ])
+    ], creds: cred(.string("OPTKEY01")))
 
     driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "OPTKEY01")
@@ -458,7 +488,7 @@ final class SecretsFeatureTest: XCTestCase {
     guard let sf = secretsOf(client) else {
       return XCTFail("the extend seam did not install the feature")
     }
-    XCTAssertEqual("OPTKEY01", try sf.sekreto()!.getfrom("options", "apikey"))
+    XCTAssertEqual("OPTKEY01", try sf.sekreto()!.getfrom("options", secretsKey))
   }
 
   func testAnOmittedApikeyDefersToTheChainAtTheTransportSeam() {
@@ -481,16 +511,15 @@ final class SecretsFeatureTest: XCTestCase {
     // And the shared options map stays FROZEN: prepareAuth clones it on
     // every request, so a feature writing to it would race every concurrent
     // operation.
-    XCTAssertEqual("", gp(SdkRunner.atHome(client.optionsMap()), "apikey").asString ?? "",
+    XCTAssertEqual("", optionWalk(.map(client.options()), SdkRunner.pathOf(secretsKey)).asString ?? "",
       "the options map must stay unwritten after construction")
   }
 
   func testAnExplicitlyEmptyApikeyAlsoDefersToTheChain() {
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("apikey", .string("")),
       ("feature", chainOpts(working("CHAINKEY03"))),
-    ])
+    ], creds: cred(.string("")))
 
     driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "CHAINKEY03")
@@ -499,9 +528,8 @@ final class SecretsFeatureTest: XCTestCase {
   func testAResolvedKeyIsPlacedAsPrepareAuthPlacesItTheSecretKept() {
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("secret", .string("PASS01")),
       ("feature", chainOpts(working("CHAINKEY05"))),
-    ])
+    ], creds: cred(.noval, .string("PASS01")))
 
     driveEntityOp(client, w)
     XCTAssertFalse(w.api().isEmpty, "no request reached the wire")
@@ -519,14 +547,14 @@ final class SecretsFeatureTest: XCTestCase {
         asklock.lock()
         asked.append(name)
         asklock.unlock()
-        return "CUSTOM01"
+        return secretsKey == name ? "CUSTOM01" : nil
       }))),
     ])
 
     driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "CUSTOM01")
-    XCTAssertTrue(asked.contains("apikey"),
-      "the custom provider was asked \(asked), want it to include apikey")
+    XCTAssertEqual(SdkRunner.slotIds(secretsScheme), asked,
+      "the custom provider was asked for each record of the set, by its id")
   }
 
   func testTypedProviderSpecsAreAcceptedVerbatim() {
@@ -536,7 +564,7 @@ final class SecretsFeatureTest: XCTestCase {
     let client = secretsClient(w, [
       ("feature", chainOpts(.nat(ProviderSpec(
         kind: "memory",
-        values: Ordered<String>([("APIKEY", "SPECKEY01")]))))),
+        values: Ordered<String>([(secretsKeyEnv, "SPECKEY01")]))))),
     ])
 
     driveEntityOp(client, w)
@@ -548,7 +576,7 @@ final class SecretsFeatureTest: XCTestCase {
     // turned into ProviderSpecs by sekreto's own `specof`.
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("feature", chainOpts(memorySpec("APIKEY", "MAPKEY01"))),
+      ("feature", chainOpts(memorySpec(secretsKeyEnv, "MAPKEY01"))),
     ])
 
     driveEntityOp(client, w)
@@ -569,26 +597,23 @@ final class SecretsFeatureTest: XCTestCase {
       "a chain MISS must leave the header off, got \"\(w.api()[0].auth)\"")
   }
 
-  func testAuthNullSuppressesTheCredentialChainOrNoChain() {
+  func testSwitchingAuthOffSuppressesTheCredentialChainOrNoChain() {
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("auth", .null),
-      ("apikey", .string("OPTKEY01")),
+      ("auth", authOff),
       ("feature", chainOpts(working("CHAINKEY04"))),
-    ])
+    ], creds: cred(.string("OPTKEY01")))
 
     driveEntityOp(client, w)
 
     // Nothing on the wire, even though the chain would have resolved AND an
-    // explicit apikey was given.
+    // explicit credential was given.
     XCTAssertFalse(w.api()[0].hasAuth,
-      "auth null must suppress the credential, got \"\(w.api()[0].auth)\"")
+      "auth switched off must suppress the credential, got \"\(w.api()[0].auth)\"")
 
-    // The suppression survives option validation rather than being replaced
-    // by the optspec's default auth map.
-    let opts = SdkRunner.atHome(client.optionsMap())
-    XCTAssertNotNil(opts.entries["auth"], "options.auth must stay present")
-    XCTAssertTrue(opts.entries["auth"]?.isNull ?? false, "options.auth must stay a null")
+    // The switch survives option validation.
+    XCTAssertEqual(Value.bool(false), optionWalk(.map(client.options()), SdkRunner.pathOf("auth.active")),
+      "auth.active must stay false")
   }
 
   func testSecretNameIsConfigurable() {
@@ -630,9 +655,16 @@ final class SecretsFeatureTest: XCTestCase {
       return
     }
 
+    // The memory store holds every record the set asks for, so the chain
+    // answers from it and the vault is never asked.
+    let ids: [String] = [secretsKey] + Array(SdkRunner.slotIds(secretsScheme).dropFirst())
+    let held = VMap()
+    for (i, id) in ids.enumerated() {
+      held.entries[id.split(separator: ".").joined(separator: "_").uppercased()] = .string("VOCAB0\(i + 1)")
+    }
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("feature", chainOpts(memorySpec("APIKEY", "VOCAB01"))),
+      ("feature", chainOpts(.map(vm(("kind", .string("memory")), ("values", .map(held)))))),
     ])
 
     let catalog = secretsOf(client)!.sekreto()!.catalog
@@ -646,7 +678,7 @@ final class SecretsFeatureTest: XCTestCase {
     }
 
     driveEntityOp(client, w)
-    credentialIs(w.api()[0].auth, "VOCAB01")
+    credentialIs(w.api()[0].auth, "VOCAB01", 1 < ids.count ? "VOCAB02" : "")
   }
 
   // ===================================================================
@@ -877,7 +909,7 @@ final class SecretsFeatureTest: XCTestCase {
     var calls = 0
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("feature", chainOpts(.nat(SecretsProbeProvider("flaky:test") { _ in
+      ("feature", chainOpts(.nat(SecretsProbeProvider("flaky:test") { name in
         countlock.lock()
         calls += 1
         let n = calls
@@ -885,7 +917,7 @@ final class SecretsFeatureTest: XCTestCase {
         if 1 == n {
           throw SecretsProbeError("vault unreachable")
         }
-        return "RECOVERED01"
+        return secretsKey == name ? "RECOVERED01" : nil
       }))),
     ])
 
@@ -904,10 +936,10 @@ final class SecretsFeatureTest: XCTestCase {
     var have = true
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("feature", chainOpts(.nat(SecretsProbeProvider("revocable:test") { _ in
+      ("feature", chainOpts(.nat(SecretsProbeProvider("revocable:test") { name in
         havelock.lock()
         defer { havelock.unlock() }
-        return have ? "REVOCABLE01" : nil
+        return have && secretsKey == name ? "REVOCABLE01" : nil
       }), [("cache", .bool(false))])),
     ])
 
@@ -934,7 +966,10 @@ final class SecretsFeatureTest: XCTestCase {
     var lookups = 0
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("feature", chainOpts(.nat(SecretsProbeProvider("slow:test") { _ in
+      ("feature", chainOpts(.nat(SecretsProbeProvider("slow:test") { name in
+        guard secretsKey == name else {
+          return nil
+        }
         countlock.lock()
         lookups += 1
         countlock.unlock()
@@ -1016,9 +1051,8 @@ final class SecretsFeatureTest: XCTestCase {
     let w = SecretsWire()
     w.apistatus = [401, 200]
     let client = secretsClient(w, [
-      ("secret", .string("PASS01")),
       ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
-    ])
+    ], creds: cred(.noval, .string("PASS01")))
 
     _ = client.direct(vm(("path", .string("/thing"))))
 
@@ -1029,35 +1063,44 @@ final class SecretsFeatureTest: XCTestCase {
     }
   }
 
-  // Whichever scheme the client chose, and whatever it says of Basic, the
-  // re-placed token is what prepareAuth places with it as the credential.
+  // Whichever scheme the client chose, the re-placed token is what
+  // prepareAuth places with it as the credential.
   func testATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() throws {
-    var replaced = 0
-    for basic in [false, true] {
-      let auth = { basic ? Value.map(vm(("basic", .bool(true)))) : Value.map(VMap()) }
+    let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
+    let placement = { (scheme: Value?) -> String in
+      let at = scheme.flatMap { gp(gp($0, "auth"), "in").asString } ?? ""
+      return at.isEmpty ? "header" : at
+    }
+    var auths: [VMap] = [VMap()]
+    for scheme in schemes where "" != (gp(scheme, "name").asString ?? "") && scheme != secretsScheme &&
+      SdkRunner.PLACING.contains(gp(scheme, "kind").asString ?? "") && placement(scheme) == placement(schemes.first) {
+      auths.append(vm(("scheme", gp(scheme, "name"))))
+    }
+    for auth in auths {
+      let chosen = SdkRunner.schemeNamed(auth.entries["scheme"]) ?? secretsScheme
       let w = SecretsWire()
       w.apistatus = [401, 200]
+      // A set of one scheme asks the chain for its refresh token by the
+      // feature's name, whichever scheme it is.
       _ = secretsClient(w, [
-        ("secret", .string("PASS01")),
-        ("auth", auth()),
-        ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
-      ]).direct(vm(("path", .string("/thing"))))
+        ("auth", .map(auth)),
+        ("feature", chainOpts(memorySpec("REFRESH_TOKEN", "REFRESH01"),
+          [("name", .string("refresh_token")), exchangeOn()])),
+      ], creds: SdkRunner.credential(.noval, .string("PASS01"), chosen)).direct(vm(("path", .string("/thing"))))
 
-      let fetchdef = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(vm(
-        ("secret", .string("PASS01")), ("auth", auth()), ("apikey", .string("ACCESS02"))))))
+      let opts = SdkRunner.credential(.string("ACCESS02"), .string("PASS01"), chosen)
+      SdkRunner.place(opts, "auth", .map(auth))
+      let fetchdef = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(opts)))
         .prepare(vm(("path", .string("/"))))
       let want = secretsCredentialOf(fetchdef) ?? ""
 
       XCTAssertEqual(2, w.api().count, "expected the refused request to be retried once: " + w.wire())
       if 2 == w.api().count {
         XCTAssertEqual(want, w.api()[1].auth,
-          "auth \(stringify(auth())): the re-placed token differs from prepareAuth's")
-        if "" != want && want == w.api()[1].auth {
-          replaced += 1
-        }
+          "auth \(stringify(.map(auth))): the re-placed token differs from prepareAuth's")
       }
     }
-    print("secrets: re-placed \(replaced) bought token(s) in the \(secretsCredIn) as prepareAuth places one")
+    print("secrets: re-placed \(auths.count) bought token(s) in the \(secretsCredIn) as prepareAuth places one")
   }
 
   // The refresh grant renews a token past its expires_in before it is sent,
@@ -1113,20 +1156,18 @@ final class SecretsFeatureTest: XCTestCase {
       credentialIs(w.api()[0].auth, "ACCESS01")
     }
 
-    // The initializer traps on what the spec refuses, and XCTest cannot catch
-    // a trap, so this validates as makeOptions does.
-    let cfgopts = gp(.map(SdkConfig.sharedConfig()), "options")
     var refused = 0
     for bad in ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
       "auth.example.com/token", "http://?x"] {
-      let opts = vm(("feature", chainOpts(working("REFRESH01"), [exchangeOn([("url", .string(bad))])])))
-      let vinj = Injection(val: .noval, parent: .noval)
-      vinj.errs = VList()
-      _ = try? validate(merge(.list([.map(VMap()), clone(cfgopts), .map(SdkRunner.atPath(opts))])),
-        SdkSchema.optspec, vinj)
-      let message = vinj.errs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
+      var message = ""
+      do {
+        _ = try SdkRunner.extendedClient(keyed(vm(("base", .string(SecretsFeatureTest.BASE)),
+          ("feature", chainOpts(working("REFRESH01"), [exchangeOn([("url", .string(bad))])])))))
+      } catch {
+        message = messageOf(error)
+      }
       XCTAssertTrue(message.contains("feature.secrets") && message.contains("url:" + bad),
-        "exchange.url \(bad) was not refused: " + message)
+        "exchange.url \(bad) was not refused at construction: " + message)
       refused += 1
     }
     print("secrets: exchange.url bought \(w.token().count) token(s) at its endpoint, " +
@@ -1139,9 +1180,8 @@ final class SecretsFeatureTest: XCTestCase {
     let w = SecretsWire()
     w.apistatus = [401, 200]
     let client = secretsClient(w, [
-      ("apikey", .string("STARTACCESS01")),
       ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
-    ])
+    ], creds: cred(.string("STARTACCESS01")))
 
     let res = client.direct(vm(("path", .string("/thing"))))
     XCTAssertEqual(.bool(true), res.entries["ok"], "direct refused: " + messageOf(errOf(res)))
@@ -1177,7 +1217,7 @@ final class SecretsFeatureTest: XCTestCase {
     XCTAssertEqual(.bool(true), ok.entries["ok"], "the control request failed: " + messageOf(errOf(ok)))
     XCTAssertEqual(1, control.api().count, "the control request did not reach the wire: " + control.wire())
 
-    // THE RULE: no refresh token from the chain, no `exchange.refresh`, no
+    // THE RULE: no refresh token from the chain, no `refresh` option, no
     // starting `apikey` - there is nothing to buy with, so the request is
     // refused with the feature's own message rather than sent bare.
     let w = SecretsWire()
@@ -1192,20 +1232,20 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   func testExchangeDoesNotRetryADeliberatelyUnauthenticatedRefusal() {
-    // `auth: null` sends NO credential; a 401 on such a request is not an
+    // Auth switched off sends NO credential; a 401 on such a request is not an
     // expired token and buying one would transmit exactly what the caller
     // suppressed.
     let w = SecretsWire()
     w.apistatus = [401]
     let client = secretsClient(w, [
-      ("auth", .null),
+      ("auth", authOff),
       ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
     ])
 
     let res = client.direct(vm(("path", .string("/thing"))))
     XCTAssertEqual(.bool(false), res.entries["ok"])
     XCTAssertEqual(1, w.api().count, "a suppressed-auth 401 must not be retried: " + w.wire())
-    XCTAssertFalse(w.api()[0].hasAuth, "auth null must keep the header off, got: " + w.api()[0].auth)
+    XCTAssertFalse(w.api()[0].hasAuth, "auth off must keep the header off, got: " + w.api()[0].auth)
     XCTAssertEqual(0, w.token().count,
       "a suppressed-auth request must buy no token: " + w.wire())
   }
@@ -1219,7 +1259,7 @@ final class SecretsFeatureTest: XCTestCase {
     fopts.entries["exchange"] = exchangeOn().1
     let opts = VMap()
     opts.entries["base"] = .string(SecretsFeatureTest.BASE)
-    opts.entries["allow"] = .map(vm(("op", .string("direct,graphql"))))
+    opts.entries["allow"] = everyOp
     opts.entries["feature"] = .map(vm(("secrets", .map(fopts))))
 
     let client = withSecrets { extend in
@@ -1227,7 +1267,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         use.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return SdkRunner.extendedClient(keyed(use)) { ProjectNameSDK.testSDK(nil, $0) }
+      return try! SdkRunner.extendedClient(keyed(use)) { try ProjectNameSDK.testSDK(nil, $0) }
     }
     XCTAssertEqual("test", client.mode)
 
@@ -1374,7 +1414,8 @@ final class SecretsFeatureTest: XCTestCase {
 
   private func redirectClient(_ o: RedirectOrigins, _ redirect: String? = nil) -> ProjectNameSDK {
     return withSecrets { extend in
-      let xopts = vm(("active", .bool(true)), ("refresh", .string("REFRESH01")))
+      // Pinned, since a scheme holding refresh buys where its definition says.
+      let xopts = vm(("active", .bool(true)), ("url", .string(o.base + "/auth/token")))
       if let redirect = redirect {
         xopts.entries["redirect"] = .string(redirect)
       }
@@ -1384,13 +1425,13 @@ final class SecretsFeatureTest: XCTestCase {
       fopts.entries["exchange"] = .map(xopts)
       let opts = VMap()
       opts.entries["base"] = .string(o.base)
-      opts.entries["allow"] = .map(vm(
-        ("op", .string("create,update,load,list,remove,command,direct,graphql"))))
+      opts.entries["allow"] = everyOp
+      opts.entries["refresh"] = .string("REFRESH01")
       opts.entries["feature"] = .map(vm(("secrets", .map(fopts))))
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return SdkRunner.extendedClient(keyed(opts))
+      return try! SdkRunner.extendedClient(keyed(opts))
     }
   }
 
@@ -1526,22 +1567,28 @@ final class SecretsFeatureTest: XCTestCase {
       "client.id" == name ? clientid : "client.secret" == name ? clientsecret : nil
     })
 
-    func grant(_ w: SecretsWire?, _ extra: [(String, Value)] = [], _ provider: Value? = nil,
+    // `client` holds the client's own options: its id, secret and scope.
+    func grant(_ w: SecretsWire?, _ client: [(String, Value)] = [], _ provider: Value? = nil,
                _ base: String? = nil) -> ProjectNameSDK {
-      let x = [("grant", Value.string("client_credentials"))] + extra
-      let feature = chainOpts(provider ?? store, [exchangeOn(x)])
+      let feature = chainOpts(provider ?? store, [exchangeOn([("grant", .string("client_credentials"))])])
+      var top: [(String, Value)] = [("feature", feature)]
+      if !client.isEmpty {
+        let copts = VMap()
+        for (k, v) in client { copts.entries[k] = v }
+        top.append(("client", .map(copts)))
+      }
       guard let w = w else {
         let opts = VMap()
         opts.entries["base"] = .string(base ?? SecretsFeatureTest.BASE)
-        opts.entries["feature"] = feature
+        for (k, v) in top { opts.entries[k] = v }
         return withSecrets { extend in
           if extend {
             opts.entries["extend"] = .list([.nat(SecretsFeature())])
           }
-          return SdkRunner.extendedClient(keyed(opts))
+          return try! SdkRunner.extendedClient(keyed(opts))
         }
       }
-      return secretsClient(w, [("feature", feature)])
+      return secretsClient(w, top)
     }
 
     // Every purchase was the grant: this form body, and the client's own
@@ -1573,10 +1620,29 @@ final class SecretsFeatureTest: XCTestCase {
     granted(w, grantform, clientpair, "without a scope")
     credentialIs(w.api()[1].auth, "ACCESS01")
 
+    let explicit: [(String, Value)] = [("id", .string("EXPLICITID01")), ("secret", .string("EXPLICITSECRET01"))]
+    let explicitPair = VMap()
+    for (k, v) in explicit { explicitPair.entries[k] = v }
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    let exchange = setSchemes(SdkRunner.setOf(SdkRunner.atPath(vm(("client", .map(explicitPair)),
+      ("base", .string(SecretsFeatureTest.BASE)))))?.asMap).compactMap { gp($0, "exchange").asMap }.first
     w = SecretsWire()
-    client = grant(w, [("clientid", .string("EXPLICITID01")), ("clientsecret", .string("EXPLICITSECRET01"))])
-    _ = client.direct(probe)
-    granted(w, grantform, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+    if let exchange = exchange {
+      w.tokenpath = tokenPathOf(exchange)
+    }
+    client = grant(w, explicit)
+    res = client.direct(probe)
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    XCTAssertEqual(1, w.token().count, "explicit options: one purchase")
+    if let url = exchange.flatMap({ gp($0, "url").asString }), let first = w.token().first {
+      XCTAssertEqual(url, first.url, "explicit options: the declared url")
+    }
+    // Form-encoded as a browser encodes a form field: a space becomes a plus.
+    let form = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789*-._ ")
+    let scope = exchange.flatMap { gp($0, "scope").asString }.map {
+      "&scope=" + ($0.addingPercentEncoding(withAllowedCharacters: form) ?? $0).replacingOccurrences(of: " ", with: "+")
+    } ?? ""
+    granted(w, grantform + scope, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
     XCTAssertEqual("EXPLICITID01", try secretsOf(client)?.sekreto()?.getfrom("options", "client.id"))
 
     w = SecretsWire()
@@ -1605,7 +1671,7 @@ final class SecretsFeatureTest: XCTestCase {
     res = grant(w, [], .nat(SecretsProbeProvider("empty:test") { _ in nil })).direct(probe)
     XCTAssertEqual(.bool(false), res.entries["ok"])
     XCTAssertTrue(messageOf(errOf(res)).contains("no client credentials: the provider chain has no " +
-      "'client.id', and feature.secrets.exchange.clientid is unset"), messageOf(errOf(res)))
+      "'client.id', and " + SdkRunner.pathOf("client.id") + " is unset"), messageOf(errOf(res)))
     XCTAssertEqual(0, w.calls().count)
 
     // No system.fetch: a supplied one is the caller's, and is not guarded.
@@ -1639,7 +1705,7 @@ final class SecretsFeatureTest: XCTestCase {
     let cleaned = rootctx.utility!.clean(rootctx,
       .string("id " + clientid + ", secret " + clientsecret + ", basic " + basic))
     let surfaces = [
-      stringify(.map(client.optionsMap())),
+      stringify(.map(client.options())),
       stringify(.map(failed)),
       messageOf(errOf(failed)),
       messageOf(errOf(broken)),
@@ -1652,6 +1718,8 @@ final class SecretsFeatureTest: XCTestCase {
       "and \(expiry) on expiry, refused \(getonly) under GET-only, \(leaks.count) leak(s)")
   }
 
+  // An unnamed exchange names its secret as with auth on, by the scheme's
+  // credential option, or not at all where the API declares no scheme.
   func testAuthOffPlacesNoCredentialAndBuysNoToken() {
     let declared = nil != SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap).entries["auth"]
     let secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
@@ -1660,20 +1728,30 @@ final class SecretsFeatureTest: XCTestCase {
     }
     var sent: [SecretsWire.Call] = []
     var bought = 0
+    var unnamed = 0
 
     let scenarios: [(String, [(String, Value)], Int)] = [
       ("a key the chain resolves", [("feature", chainOpts(working("OFFKEY01")))], 200),
-      ("an explicit apikey", [("apikey", .string("OFFKEY02")),
-        ("feature", .map(vm(("secrets", .map(vm(("active", .bool(true))))))))], 200),
+      ("an explicit credential", [("feature", .map(vm(("secrets", .map(vm(("active", .bool(true))))))))], 200),
       ("a refusal", [("feature", chainOpts(working("OFFREFRESH01"), [exchangeOn()]))], 401),
+      ("an unnamed refresh exchange", [
+        ("refresh", .string("OFFREFRESH01")),
+        ("feature", .map(vm(("secrets", .map(vm(("active", .bool(true)), exchangeOn())))))),
+      ], 401),
+      ("an unnamed client credentials exchange", [
+        ("client", .map(vm(("id", .string("OFFKEY01")), ("secret", .string("OFFKEY02"))))),
+        ("feature", .map(vm(("secrets", .map(vm(("active", .bool(true)),
+          exchangeOn([("grant", .string("client_credentials"))]))))))),
+      ], 401),
     ]
 
-    let off: [(String, Value)] = declared ? [("auth", .null)] : []
+    let off: [(String, Value)] = declared ? [("auth", authOff)] : []
 
     for (what, opts, status) in scenarios {
       let w = SecretsWire()
       w.apistatus = [status]
-      let client = secretsClient(w, opts + off)
+      let explicit = what.hasPrefix("an explicit") ? cred(.string("OFFKEY02")) : VMap()
+      let client = secretsClient(w, opts + off, creds: explicit)
 
       _ = client.direct(vm(("path", .string("/thing"))))
 
@@ -1686,10 +1764,14 @@ final class SecretsFeatureTest: XCTestCase {
 
       sent += w.api()
       bought += w.token().count
+      if what.hasPrefix("an unnamed") {
+        unnamed += 1
+      }
     }
 
     print("secrets: auth off by \(declared ? "option" : "config"): \(sent.count) request(s), " +
       "\(sent.filter(carries).count) credential(s), \(bought) token(s)")
+    print("secrets: auth off with an unnamed exchange: \(unnamed) client(s) built")
   }
 
   // With the feature active the auth step leaves no mark, since the
@@ -1733,5 +1815,785 @@ final class SecretsFeatureTest: XCTestCase {
 
     print("secrets: 401 bare with a resolved credential: \(seen[0]), after a purchase: " +
       "\(seen[1]), with none: \(seen[2])")
+  }
+
+  // -------------------------------------------------------------------
+  // Beside a credential the caller set.
+
+  // A header name in lower case, and with its first letter upper case.
+  private func spellings(_ name: String) -> [String] {
+    let lower = name.lowercased()
+    return [lower, lower.prefix(1).uppercased() + lower.dropFirst()]
+  }
+
+  // The values a request carries under a header name, however it is spelled.
+  private func valuesOf(_ call: SecretsWire.Call?, _ name: String) -> [String] {
+    var found: [String] = []
+    for (key, value) in call?.headers.entries ?? [:] where key.lowercased() == name.lowercased() {
+      found.append(value.asString ?? stringify(value))
+    }
+    return found
+  }
+
+  private var states: [String] { ["option", "empty", "key", "token"] }
+
+  private func whereOf(_ scheme: VMap) -> String {
+    let at = gpath(scheme, "auth", "in").asString ?? ""
+    return at.isEmpty ? "header" : at
+  }
+
+  // The name a scheme sends under, which the config omits where it is the default.
+  private func sentAs(_ scheme: VMap) -> String {
+    let name = gpath(scheme, "auth", "name").asString ?? ""
+    return name.isEmpty ? "Authorization" : name
+  }
+
+  // The options that set a value under a scheme's name for every call: a header
+  // or a cookie, in each spelling of the header, or a parameter's default.
+  private func ways(_ scheme: VMap, _ value: String) -> [(String, Value)] {
+    let name = sentAs(scheme)
+    if "query" == whereOf(scheme) {
+      return [("params", .map(vm((name, .string(value)))))]
+    }
+    let cookie = "cookie" == whereOf(scheme)
+    let text = cookie ? "theme=dark; " + name + "=" + value : value
+    return spellings(cookie ? "cookie" : name).map { (header: String) -> (String, Value) in
+      ("headers", .map(vm((header, .string(text)))))
+    }
+  }
+
+  // A value that went out as a credential is one the cleaned copies mask.
+  private func registered(_ client: ProjectNameSDK, _ value: String) -> Bool {
+    let cleaned = client.getUtility().clean(client.getRootCtx(), .string("sent " + value))
+    return !(cleaned.asString ?? value).contains(value)
+  }
+
+  // The placement of the credential this SDK sends first.
+  private var owned: VMap {
+    vm(("auth", .map(vm(("in", .string(secretsCredIn)), ("name", .string(secretsCredName))))))
+  }
+
+  // A client: the key as its option with the feature off, or the feature on
+  // with a chain that resolves nothing, the key, or a refresh token that buys
+  // one.
+  private func clientIn(_ w: SecretsWire, _ state: String, _ extra: [(String, Value)] = []) -> ProjectNameSDK {
+    let creds = "option" == state ? cred(.string("HELDKEY01"), .string("PASS01")) : VMap()
+    return secretsClient(w, extra + [("feature", chained(state))], creds: creds)
+  }
+
+  private func chained(_ state: String) -> Value {
+    switch state {
+    case "option":
+      return .map(vm(("secrets", .map(vm(("active", .bool(false)))))))
+    case "key":
+      return chainOpts(working("HELDKEY01"))
+    case "token":
+      let refresh = SecretsProbeProvider("refresh:test") { name in
+        "refresh_token" == name ? "REFRESH01" : nil
+      }
+      return chainOpts(.nat(refresh), [("name", .string("refresh_token")), exchangeOn()])
+    default:
+      return chainOpts(.nat(SecretsProbeProvider("empty:test") { _ in nil }))
+    }
+  }
+
+  private func refusing() -> SecretsWire {
+    let w = SecretsWire()
+    w.apistatus = [401]
+    return w
+  }
+
+  // An operation that declares the scheme's name as an argument, which its match
+  // gives or not, through the steps it takes to its response.
+  private func operate(_ client: ProjectNameSDK, _ scheme: VMap, _ match: VMap = VMap()) {
+    let utility = client.getUtility()
+    let arg = vm(("name", .string(sentAs(scheme))), ("orig", .string(sentAs(scheme))),
+      ("kind", .string(whereOf(scheme))))
+    let args = vm(("params", .list([])), (whereOf(scheme), .list([.map(arg)])))
+    let point = vm(("parts", .list([.string("thing")])), ("args", .map(args)), ("params", .list([])),
+      ("alias", .map(VMap())), ("transform", .map(VMap())))
+    let ctx = utility.makeContext(["opname": "load", "point": point, "reqmatch": match], client.getRootCtx())
+    do {
+      _ = try utility.makeSpec(ctx)
+      _ = try utility.makeRequest(ctx)
+    } catch {
+      XCTFail("the operation failed: " + messageOf(error))
+    }
+  }
+
+  func testWhatACallPassesItselfGoesOutAsPassedAndItsRefusalBuysNothing() {
+    var own = 0
+    var kept = 0
+    for state in states {
+      for way in ways(owned, "OWN01") {
+        let w = refusing()
+        let client = clientIn(w, state)
+        var calls: [(String, Value)] = [("ctrl", .map(vm(way))), way]
+        if "query" == secretsCredIn {
+          calls = [("query", .map(vm((secretsCredName, .string("OWN01"))))),
+            ("path", .string("/thing?" + secretsCredName + "=OWN01"))]
+        }
+        for call in calls {
+          _ = client.direct(vm(("path", .string("/thing")), call))
+        }
+        // A query argument is not the call's own.
+        let argued = "query" != secretsCredIn
+        if argued {
+          operate(client, owned, vm((secretsCredName, .string("OWN01"))))
+        }
+
+        let which = state + ": " + stringify(way.1) + ": " + w.wire()
+        XCTAssertEqual(0, w.token().count, which + ": a token was bought")
+        XCTAssertEqual(argued ? 3 : 2, w.api().count, which + ": a refusal was retried")
+        own += w.api().count
+        for call in w.api() {
+          let value = carried(call, owned)
+          XCTAssertEqual("OWN01", value, which)
+          if "OWN01" == value { kept += 1 }
+        }
+      }
+    }
+    print("secrets: the call's own \(secretsCredIn) kept on \(kept) of \(own) request(s)")
+  }
+
+  func testWhatTheClientSetsGivesWayToACredentialTheClientHoldsAndToNothingElse() {
+    var sent = 0
+    var replaced = 0
+    var cases: [(given: [(String, Value)], match: VMap)] = []
+    for way in ways(owned, "OWN01") {
+      cases.append((given: [way], match: VMap()))
+    }
+    // A query argument does as the client's own parameter.
+    if "query" == secretsCredIn {
+      cases.append((given: [], match: vm((secretsCredName, .string("OWN01")))))
+    }
+    for on in [true, false] {
+      for state in states {
+        for (given, match) in cases {
+          let w = refusing()
+          let client = clientIn(w, state, on ? given : given + [("auth", authOff)])
+          operate(client, owned, match)
+
+          let bought = on && "token" == state
+          let held = on && "empty" != state
+          let shown = given.map { stringify($0.1) }.joined()
+          let which = (on ? "" : "auth off, ") + state + ": " + shown + ": " + w.wire()
+          XCTAssertEqual(bought ? 2 : 0, w.token().count, which)
+          XCTAssertEqual(bought ? 2 : 1, w.api().count, which)
+          for (i, call) in w.api().enumerated() {
+            let value = carried(call, owned) ?? ""
+            if held {
+              credentialIs(value, bought ? "ACCESS0\(1 + i)" : "HELDKEY01", "option" == state ? "PASS01" : "")
+              replaced += 1
+            } else {
+              XCTAssertEqual("OWN01", value, which)
+              sent += 1
+            }
+          }
+          XCTAssertTrue(match.entries.isEmpty || held != registered(client, "OWN01"), which + ": registered")
+        }
+      }
+    }
+    print("secrets: the client's \(secretsCredIn) sent on \(sent) request(s), replaced on \(replaced)")
+  }
+
+  // ===================================================================
+  // Sets of schemes.
+
+  private final class SetsSeen {
+    var records = 0
+    var several = 0
+    var basic = 0
+    var signing = 0
+    var first = 0
+    var refresh = 0
+    var credname = 0
+    var given = 0
+    var scope = 0
+    var again = 0
+    var beside = 0
+    var gave = 0
+    var alone = 0
+  }
+
+  // The kinds of scheme that send a key as given, and those that buy a token.
+  private var rawKinds: [String] { ["apikey", "bearer"] }
+  private var buying: [String] { ["client", "refresh"] }
+
+  // A set of several schemes that each send a key as given.
+  private func keysOf(_ set: VMap) -> Bool {
+    let schemes = schemesOf(set)
+    return 1 < schemes.count && schemes.allSatisfy { rawKinds.contains(kindOf($0)) }
+  }
+
+  // How many environment names a set's records take.
+  private func envNames(_ set: VMap) -> Int {
+    Set(SdkRunner.setIds(.map(set)).map { (try? envkey($0)) ?? $0 }).count
+  }
+
+  // A field of a form-encoded body.
+  private func formField(_ body: String, _ field: String) -> String? {
+    for pair in body.split(separator: "&") {
+      let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      let name = String(kv[0]).replacingOccurrences(of: "+", with: " ")
+      if field == (name.removingPercentEncoding ?? name) {
+        let raw = (1 < kv.count ? String(kv[1]) : "").replacingOccurrences(of: "+", with: " ")
+        return raw.removingPercentEncoding ?? raw
+      }
+    }
+    return nil
+  }
+
+  // The sets of schemes this SDK chooses between.
+  private var sets: [VMap] {
+    SdkRunner.sets().compactMap { $0.asMap }
+  }
+
+  private func schemesOf(_ set: VMap?) -> [VMap] {
+    setSchemes(set)
+  }
+
+  private func kindOf(_ node: VMap?) -> String {
+    gp(node, "kind").asString ?? ""
+  }
+
+  private func nameOf(_ node: VMap?) -> String {
+    gp(node, "name").asString ?? ""
+  }
+
+  private func slotOf(_ scheme: VMap, _ slot: String) -> String? {
+    gpath(scheme, "slot", slot).asString
+  }
+
+  // The one scheme of a set, where it holds one of that kind.
+  private func aloneOf(_ set: VMap, _ kind: String) -> VMap? {
+    let schemes = schemesOf(set)
+    return 1 == schemes.count && kind == kindOf(schemes[0]) ? schemes[0] : nil
+  }
+
+  // The scheme of a set that buys its token with an exchange it declares.
+  private func exchangeOf(_ set: VMap, _ kind: String) -> VMap? {
+    guard let scheme = aloneOf(set, kind), nil != scheme.entries["exchange"]?.asMap else {
+      return nil
+    }
+    return scheme
+  }
+
+  // What a request carries under one scheme of a set, where that scheme places it.
+  private func carried(_ call: SecretsWire.Call?, _ scheme: VMap) -> String? {
+    guard let call = call else {
+      return nil
+    }
+    let at = whereOf(scheme)
+    let name = sentAs(scheme)
+    var found: [String] = []
+    if "query" == at {
+      let query = call.url.firstIndex(of: "?").map { String(call.url[call.url.index(after: $0)...]) } ?? ""
+      for pair in query.split(separator: "&") {
+        let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        if name == String(kv[0]).removingPercentEncoding {
+          let raw = 1 < kv.count ? String(kv[1]) : ""
+          found.append(raw.removingPercentEncoding ?? raw)
+        }
+      }
+    } else if "cookie" == at {
+      for piece in valuesOf(call, "cookie").joined(separator: ", ").split(separator: ";") {
+        let kv = piece.trimmingCharacters(in: .whitespaces)
+          .split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        if name == String(kv[0]) {
+          found.append(1 < kv.count ? String(kv[1]) : "")
+        }
+      }
+    } else {
+      found = valuesOf(call, name)
+    }
+    return found.isEmpty ? nil : found.joined(separator: ", ")
+  }
+
+  private func formed(_ scheme: VMap, _ value: String) -> String {
+    let prefix: String = "header" == whereOf(scheme) ? (gpath(scheme, "auth", "prefix").asString ?? "") : ""
+    return "" == prefix ? value : prefix + " " + value
+  }
+
+  // A chain answering from memory for each record, by its id.
+  private func holdingChain(_ held: [(String, String)], _ extra: [(String, Value)] = []) -> Value {
+    let values = VMap()
+    for (id, value) in held {
+      values.entries[(try? envkey(id)) ?? id] = .string(value)
+    }
+    return chainOpts(.map(vm(("kind", .string("memory")), ("values", .map(values)))), extra)
+  }
+
+  // Options holding each value at the option of its record.
+  private func holdingIds(_ entries: [(String?, String)]) -> VMap {
+    let opts = VMap()
+    for (id, value) in entries {
+      if let id = id {
+        SdkRunner.place(opts, optionPath(id), .string(value))
+      }
+    }
+    return opts
+  }
+
+  // The path of the token endpoint a scheme's exchange declares, as the wire matches it.
+  private func tokenPathOf(_ exchange: VMap) -> String {
+    guard let url = exchange.entries["url"]?.asString, let path = URL(string: url)?.path else {
+      return "auth/token"
+    }
+    return String(path.drop(while: { "/" == $0 }))
+  }
+
+  private func setSkip(_ why: String, _ step: String = #function) {
+    print("SKIP " + String(step.prefix(while: { "(" != $0 })) + ": " + why)
+  }
+
+  // The secrets lane reads XCTest's tally in the form it takes where no test
+  // skipped, so the set cases run as steps of one test, each printing why it
+  // skips, and the counts print once every case has run.
+  func testTheSetsOfThisSdk() {
+    let seen = SetsSeen()
+    eachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId(seen)
+    featureSecretsNameIsRefusedWhereTheChosenSetAsksForSeveralRecords()
+    aBasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds(seen)
+    theSignerAsksTheChainForItsKeyByEachRecordsId(seen)
+    whatTheCallerSetsGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(seen)
+    aClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(seen)
+    aRefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(seen)
+    eachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(seen)
+    eachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares(seen)
+    aSetTheChainResolvesInPartIsAskedAgainOnTheNextRequest(seen)
+    print("secrets: sets asked the chain for \(seen.records) record(s) of \(seen.several) set(s) of several "
+      + "schemes, \(seen.basic) Basic set(s) and \(seen.signing) signing set(s), and spent the caller's "
+      + "token first in \(seen.first) client set(s)")
+    print("secrets: refresh sets asked the chain for the refresh token by its own id in \(seen.refresh) "
+      + "set(s), and by the credential's name where that held none in \(seen.credname)")
+    print("secrets: \(seen.given) value(s) given in code reached their own scheme, \(seen.scope) token "
+      + "request(s) carried their scheme's scope, and \(seen.again) set(s) resolved in part were asked again")
+    print("secrets: the caller's credential went out beside \(seen.beside) set(s) resolved in part, gave way to "
+      + "\(seen.gave) other set(s), and went out for \(seen.alone) that resolved none")
+  }
+
+  private func eachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId(_ seen: SetsSeen) {
+    // Records that meet as environment names are one variable there.
+    let keys = { (set: VMap) -> Bool in
+      self.keysOf(set) && self.envNames(set) == SdkRunner.setIds(.map(set)).count
+    }
+    guard let set = sets.first(where: keys) else {
+      return setSkip("no set of this SDK sends several schemes that each place a key")
+    }
+    let ids = SdkRunner.setIds(.map(set))
+    let held: [(String, String)] = ids.enumerated().map { ($0.element, "CHAINED0\($0.offset)") }
+    let w = SecretsWire()
+    let client = secretsClient(w, [
+      ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+      ("feature", holdingChain(held)),
+    ], keyed: false)
+    let res = client.direct(vm(("path", .string("/probe"))))
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    var placed = 0
+    for scheme in schemesOf(set) {
+      let at = ids.firstIndex(of: SdkRunner.slotIds(.map(scheme)).first ?? "") ?? -1
+      let want = formed(scheme, "CHAINED0\(at)")
+      let got = carried(w.api().first, scheme)
+      XCTAssertEqual(want, got, nameOf(scheme))
+      if want == got {
+        placed += 1
+      }
+    }
+    if schemesOf(set).count == placed {
+      seen.records += ids.count
+      seen.several += 1
+    }
+  }
+
+  private func featureSecretsNameIsRefusedWhereTheChosenSetAsksForSeveralRecords() {
+    guard let set = sets.first(where: { 1 < schemesOf($0).count }) else {
+      return setSkip("every set of this SDK holds one scheme")
+    }
+    do {
+      _ = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(vm(
+        ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+        ("feature", holdingChain([], [("name", .string("zzname"))])))))
+      XCTFail("a client of the set '\(nameOf(set))' took the secrets feature's name option")
+    } catch {
+      XCTAssertEqual("secrets_name", SdkRunner.errCode(error), messageOf(error))
+      XCTAssertTrue(messageOf(error).contains("'\(nameOf(set))'"), messageOf(error))
+    }
+  }
+
+  private func aBasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds(_ seen: SetsSeen) {
+    guard let set = sets.first(where: { nil != aloneOf($0, "basic") }) else {
+      return setSkip("no set of this SDK sends HTTP Basic alone")
+    }
+    let scheme = schemesOf(set)[0]
+    let slots = SdkRunner.slotIds(.map(scheme))
+    guard 2 <= slots.count else {
+      return XCTFail("the Basic scheme '\(nameOf(scheme))' binds no password")
+    }
+    let w = SecretsWire()
+    let client = secretsClient(w, [
+      ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+      ("feature", holdingChain([(slots[0], "CHAINUSER01"), (slots[1], "CHAINPASS01")])),
+    ], keyed: false)
+    let res = client.direct(vm(("path", .string("/probe"))))
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    let want = formed(scheme, Data("CHAINUSER01:CHAINPASS01".utf8).base64EncodedString())
+    let got = carried(w.api().first, scheme)
+    XCTAssertEqual(want, got)
+    if want == got {
+      seen.records += 2
+      seen.basic += 1
+    }
+  }
+
+  private func theSignerAsksTheChainForItsKeyByEachRecordsId(_ seen: SetsSeen) {
+    let features = gp(SdkConfig.sharedConfig(), "feature").asMap
+    guard let set = sets.first(where: { nil != aloneOf($0, "hmac") }), nil != features?.entries["hmac"] else {
+      return setSkip("no set of this SDK signs alone with the hmac feature generated")
+    }
+    let scheme = schemesOf(set)[0]
+    let slots = SdkRunner.slotIds(.map(scheme))
+    guard 2 <= slots.count else {
+      return XCTFail("the signing scheme '\(nameOf(scheme))' binds no secret")
+    }
+    let header = (gpath(scheme, "hmac", "header").asString ?? "authorization").lowercased()
+    let setname = nameOf(set)
+    var signed: [VMap] = []
+
+    func signedBy(_ opts: VMap) -> String? {
+      let w = SecretsWire()
+      let client = self.withSecrets { (extend: Bool) -> ProjectNameSDK in
+        let feature = VMap(opts.entries["feature"]?.asMap?.entries ?? [:])
+        feature.entries["hmac"] = .map(vm(("active", .bool(true))))
+        if nil != features?.entries["test"] {
+          feature.entries["test"] = .map(vm(("active", .bool(false))))
+        }
+        let all = VMap(opts.entries)
+        all.entries["test"] = .map(vm(("active", .bool(true))))
+        all.entries["base"] = .string("http://sign.test")
+        all.entries["path"] = .map(vm(("prefix", .string("")), ("suffix", .string(""))))
+        all.entries["auth"] = .map(vm(("scheme", .string(setname))))
+        all.entries["system"] = .map(vm(("fetch", .nat(w.fetch)), ("now", .double(1664932648)),
+          ("nonce", .string("n0"))))
+        all.entries["feature"] = .map(feature)
+        if extend {
+          all.entries["extend"] = .list([.nat(SecretsFeature())])
+        }
+        return try! SdkRunner.extendedClient(all)
+      }
+      _ = client.direct(vm(("method", .string("GET")), ("path", .string("/thing"))))
+      signed += w.api().map { $0.headers }
+      guard let call = w.api().first else {
+        return nil
+      }
+      return call.headers.entries.first(where: { $0.key.lowercased() == header })?.value.asString
+    }
+
+    let given = signedBy(holdingIds([(slots[0], "SIGNID01"), (slots[1], "SIGNSECRET01")]))
+    let chained = signedBy(vm(("feature", holdingChain([(slots[0], "SIGNID01"), (slots[1], "SIGNSECRET01")]))))
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
+    let exchanging = holdingIds([(slots[0], "SIGNID01"), (slots[1], "SIGNSECRET01")])
+    exchanging.entries["refresh"] = .string("REFRESH01")
+    exchanging.entries["feature"] = .map(vm(("secrets", .map(vm(("active", .bool(true)),
+      ("exchange", .map(vm(("active", .bool(true))))))))))
+    let exchanged = signedBy(exchanging)
+    XCTAssertFalse((given ?? "").isEmpty, "the signer signed nothing with its key given")
+    XCTAssertEqual(given, chained)
+    XCTAssertEqual(given, exchanged, "with the exchange on, the signing set did not sign as without it")
+    var beside: [String] = []
+    for headers in signed {
+      for (name, value) in headers.entries where header != name.lowercased() {
+        let text = value.asString ?? stringify(value)
+        let holds = ["SIGNID01", "SIGNSECRET01", "ACCESS"].contains { text.contains($0) }
+        if holds || "authorization" == name.lowercased() { beside.append(name) }
+      }
+    }
+    XCTAssertEqual(3, signed.count, "expected one request of each client")
+    XCTAssertEqual([], beside, "a header beside the signature carried a credential")
+    print("secrets: signed \(signed.count) request(s) in \(header), \(beside.count) credential header(s) beside it")
+    if !(given ?? "").isEmpty && given == chained && given == exchanged {
+      seen.records += 2
+      seen.signing += 1
+    }
+  }
+
+  // Where a scheme sends, and under what name, whatever a header's case.
+  private func sentAt(_ scheme: VMap) -> String {
+    let name = sentAs(scheme)
+    return whereOf(scheme) + " " + ("header" == whereOf(scheme) ? name.lowercased() : name)
+  }
+
+  // The one request of a client of a set, with what the caller set and a chain
+  // that holds these options.
+  private func calledWith(_ set: VMap, _ scheme: VMap, _ way: (String, Value), _ ids: [String]) -> SecretsWire.Call? {
+    let w = SecretsWire()
+    operate(secretsClient(w, [
+      ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+      way,
+      ("feature", holdingChain(ids.map { ($0, "CHAINED01") })),
+    ], keyed: false), scheme)
+    XCTAssertEqual(1, w.api().count, nameOf(set) + ": " + w.wire())
+    return w.api().first
+  }
+
+  // As the auth step has it for the options' own credentials: what the caller
+  // sets stands in for the scheme it names, and under the first set's name
+  // gives way to another set the chain resolves.
+  private func whatTheCallerSetsGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(_ seen: SetsSeen) {
+    let firsts = schemesOf(sets.first).filter { "hmac" != kindOf($0) }
+    let names = firsts.map { sentAt($0) }
+    let raw = sets.filter { (set: VMap) -> Bool in
+      schemesOf(set).allSatisfy { rawKinds.contains(kindOf($0)) }
+        && envNames(set) == SdkRunner.setIds(.map(set)).count
+    }
+    let several = raw.filter { 1 < schemesOf($0).count }
+    let others = raw.filter { (set: VMap) -> Bool in
+      nameOf(set) != nameOf(sets.first) && !names.isEmpty
+        && !schemesOf(set).contains { names.contains(sentAt($0)) }
+    }
+    guard !several.isEmpty || !others.isEmpty else {
+      return setSkip("no set of this SDK leaves a name for the caller to set")
+    }
+    for set in several {
+      let schemes = schemesOf(set)
+      for scheme in schemes {
+        let rest = schemes.filter { nameOf($0) != nameOf(scheme) }
+        for way in ways(scheme, "CALLER01") {
+          let call = calledWith(set, scheme, way, rest.flatMap { SdkRunner.slotIds(.map($0)) })
+          XCTAssertEqual("CALLER01", carried(call, scheme), nameOf(set))
+          for other in rest {
+            XCTAssertEqual(formed(other, "CHAINED01"), carried(call, other), nameOf(set) + ": " + nameOf(other))
+          }
+          seen.beside += 1
+        }
+      }
+    }
+    for set in others {
+      for scheme in firsts {
+        for way in ways(scheme, "CALLER01") {
+          let gave = calledWith(set, scheme, way, SdkRunner.setIds(.map(set)))
+          XCTAssertNil(carried(gave, scheme), nameOf(set) + ": beside the set")
+          seen.gave += 1
+          let alone = calledWith(set, scheme, way, [])
+          XCTAssertEqual("CALLER01", carried(alone, scheme), nameOf(set))
+          seen.alone += 1
+        }
+      }
+    }
+  }
+
+  private func aClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(_ seen: SetsSeen) {
+    guard let set = sets.first(where: { nil != exchangeOf($0, "client") }) else {
+      return setSkip("no set of this SDK sends a client credentials scheme with a declared exchange")
+    }
+    let scheme = schemesOf(set)[0]
+    let exchange = scheme.entries["exchange"]?.asMap ?? VMap()
+    let w = SecretsWire()
+    w.apistatus = [401, 200]
+    w.tokenpath = tokenPathOf(exchange)
+    let secrets = vm(("active", .bool(true)), ("providers", .list([])),
+      ("exchange", .map(vm(("active", .bool(true))))))
+    let res = secretsClient(w, [
+      ("base", .string("http://grant.test/api")),
+      ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+      ("feature", .map(vm(("secrets", .map(secrets))))),
+    ], creds: holdingIds([(slotOf(scheme, "token"), "CALLER01"), (slotOf(scheme, "id"), "CLIENT01"),
+      (slotOf(scheme, "secret"), "SECRET01")]), keyed: false).direct(vm(("path", .string("/thing"))))
+
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    let api = w.api()
+    XCTAssertEqual(2, api.count, "expected the refused request and its retry: " + w.wire())
+    let bought = w.token()
+    XCTAssertEqual(1, bought.count, "expected one purchase, on the refusal: " + w.wire())
+    guard 2 == api.count, let purchase = bought.first, 1 == bought.count else {
+      return
+    }
+    XCTAssertEqual(formed(scheme, "CALLER01"), carried(api[0], scheme))
+    XCTAssertEqual(formed(scheme, "ACCESS01"), carried(api[1], scheme))
+    if let url = exchange.entries["url"]?.asString {
+      XCTAssertEqual(url, purchase.url)
+    }
+    XCTAssertTrue(purchase.body.hasPrefix("grant_type=client_credentials"), purchase.body)
+    let basic = "Basic " + Data("CLIENT01:SECRET01".utf8).base64EncodedString()
+    XCTAssertEqual(basic, purchase.authz)
+    if formed(scheme, "ACCESS01") == carried(api[1], scheme) && basic == purchase.authz {
+      seen.first += 1
+    }
+  }
+
+  private func aRefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(_ seen: SetsSeen) {
+    let holds = { (set: VMap) -> Bool in
+      nil != self.exchangeOf(set, "refresh").flatMap { self.slotOf($0, "refresh") }
+    }
+    guard let set = sets.first(where: holds), let scheme = schemesOf(set).first,
+      let refreshid = slotOf(scheme, "refresh"), let tokenid = slotOf(scheme, "token") else {
+      return setSkip("no set of this SDK sends a refresh scheme with a declared exchange")
+    }
+    let exchange = scheme.entries["exchange"]?.asMap ?? VMap()
+    let field = exchange.entries["request"]?.asString ?? "refresh_token"
+    let setname = nameOf(set)
+
+    // What the purchase on the refusal sent as the refresh token.
+    func bought(_ w: SecretsWire, _ held: [(String, String)]) -> String? {
+      w.apistatus = [401, 200]
+      w.tokenpath = self.tokenPathOf(exchange)
+      let res = self.secretsClient(w, [
+        ("base", .string("http://grant.test/api")),
+        ("auth", .map(vm(("scheme", .string(setname))))),
+        ("feature", self.holdingChain(held, [("exchange", .map(vm(("active", .bool(true)))))])),
+      ], creds: self.holdingIds([(tokenid, "CALLER01")]), keyed: false).direct(vm(("path", .string("/thing"))))
+      XCTAssertEqual(.bool(true), res.entries["ok"], self.messageOf(self.errOf(res)))
+      XCTAssertEqual(1, w.token().count, "expected one purchase, on the refusal: " + w.wire())
+      guard let purchase = w.token().first else {
+        return nil
+      }
+      return gp((try? JSON.parse(purchase.body)) ?? .noval, field).asString
+    }
+
+    let w = SecretsWire()
+    let chained = bought(w, [(refreshid, "CHAINREFRESH01"), (tokenid, "WRONGREFRESH01")])
+    XCTAssertEqual("CHAINREFRESH01", chained)
+    let api = w.api()
+    XCTAssertEqual(2, api.count, "expected the refused request and its retry: " + w.wire())
+    if 2 == api.count {
+      XCTAssertEqual(formed(scheme, "CALLER01"), carried(api[0], scheme))
+      XCTAssertEqual(formed(scheme, "ACCESS01"), carried(api[1], scheme))
+      if "CHAINREFRESH01" == chained && formed(scheme, "ACCESS01") == carried(api[1], scheme) {
+        seen.refresh += 1
+      }
+    }
+
+    // Where the chain holds it under the credential's name alone, as 5.1.0
+    // asked for it, the exchange still finds it.
+    let named = bought(SecretsWire(), [(tokenid, "OLDREFRESH01")])
+    XCTAssertEqual("OLDREFRESH01", named)
+    if "OLDREFRESH01" == named {
+      seen.credname += 1
+    }
+  }
+
+  // The values reach the wire through what the chain resolved, which the
+  // transport places; prepare shows the options as given.
+  private func eachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(_ seen: SetsSeen) {
+    guard let set = sets.first(where: { keysOf($0) && envNames($0) < SdkRunner.setIds(.map($0)).count }) else {
+      return setSkip("no set of this SDK sends two keys whose records meet as environment names")
+    }
+    let ids = SdkRunner.setIds(.map(set))
+    var given: [(String?, String)] = []
+    for (i, id) in ids.enumerated() {
+      given.append((id, "GIVEN0\(i)"))
+    }
+    let secrets = vm(("active", .bool(true)), ("providers", .list([])))
+    let w = SecretsWire()
+    let client = secretsClient(w, [
+      ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+      ("feature", .map(vm(("secrets", .map(secrets))))),
+    ], creds: holdingIds(given), keyed: false)
+    let res = client.direct(vm(("path", .string("/probe"))))
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    var placed = 0
+    for scheme in schemesOf(set) {
+      let at = ids.firstIndex(of: SdkRunner.slotIds(.map(scheme)).first ?? "") ?? -1
+      let want = formed(scheme, "GIVEN0\(at)")
+      let got = carried(w.api().first, scheme)
+      XCTAssertEqual(want, got, nameOf(scheme))
+      if want == got {
+        placed += 1
+      }
+    }
+    if schemesOf(set).count == placed {
+      seen.given += ids.count
+    }
+  }
+
+  private func eachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares(_ seen: SetsSeen) {
+    let scoped = sets.filter { !(gpath(aloneOf($0, "client"), "exchange", "scope").asString ?? "").isEmpty }
+    guard !scoped.isEmpty else {
+      return setSkip("no set of this SDK sends a client scheme whose exchange declares a scope")
+    }
+    for set in scoped {
+      let scheme = schemesOf(set)[0]
+      let exchange = scheme.entries["exchange"]?.asMap ?? VMap()
+      let w = SecretsWire()
+      w.tokenpath = tokenPathOf(exchange)
+      let secrets = vm(("active", .bool(true)), ("providers", .list([])),
+        ("exchange", .map(vm(("active", .bool(true))))))
+      let res = secretsClient(w, [
+        ("base", .string("http://grant.test/api")),
+        ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+        ("feature", .map(vm(("secrets", .map(secrets))))),
+      ], creds: holdingIds([(slotOf(scheme, "id"), "CLIENT01"), (slotOf(scheme, "secret"), "SECRET01")]),
+        keyed: false).direct(vm(("path", .string("/thing"))))
+
+      XCTAssertEqual(.bool(true), res.entries["ok"], nameOf(set) + ": " + messageOf(errOf(res)))
+      let bought = w.token()
+      XCTAssertEqual(1, bought.count, nameOf(set) + ": expected one purchase: " + w.wire())
+      guard let purchase = bought.first, 1 == bought.count else {
+        continue
+      }
+      let want = gp(exchange, "scope").asString
+      let got = formField(purchase.body, "scope")
+      XCTAssertEqual(want, got, nameOf(set) + ": " + purchase.body)
+      if want == got {
+        seen.scope += 1
+      }
+    }
+  }
+
+  private func aSetTheChainResolvesInPartIsAskedAgainOnTheNextRequest(_ seen: SetsSeen) {
+    let parted = sets.filter { set in
+      let schemes = schemesOf(set)
+      return 2 == schemes.count
+        && schemes.contains { buying.contains(kindOf($0)) && nil != $0.entries["exchange"]?.asMap }
+        && schemes.contains { rawKinds.contains(kindOf($0)) }
+    }
+    guard !parted.isEmpty else {
+      return setSkip("no set of this SDK sends a key beside a scheme that buys its token")
+    }
+    for set in parted {
+      let schemes = schemesOf(set)
+      guard let buyer = schemes.first(where: { buying.contains(kindOf($0)) }),
+        let key = schemes.first(where: { rawKinds.contains(kindOf($0)) }),
+        let keyid = SdkRunner.slotIds(.map(key)).first else {
+        continue
+      }
+      var given: [(String?, String)] = [(slotOf(buyer, "refresh"), "REFRESH01")]
+      if "client" == kindOf(buyer) {
+        given = [(slotOf(buyer, "id"), "CLIENT01"), (slotOf(buyer, "secret"), "SECRET01")]
+      }
+      // This suite's chains are memory stores, not the process environment,
+      // so the chain's later answer comes from a provider of the test's own.
+      var late: String? = nil
+      let chain = SecretsProbeProvider("late:test") { name in keyid == name ? late : nil }
+      let w = SecretsWire()
+      w.tokenpath = tokenPathOf(buyer.entries["exchange"]?.asMap ?? VMap())
+      let client = secretsClient(w, [
+        ("base", .string("http://grant.test/api")),
+        ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+        ("feature", chainOpts(.nat(chain), [("exchange", .map(vm(("active", .bool(true)))))])),
+      ], creds: holdingIds(given), keyed: false)
+
+      let first = client.direct(vm(("path", .string("/one"))))
+      late = "LATEKEY01"
+      let second = client.direct(vm(("path", .string("/two"))))
+
+      XCTAssertEqual(.bool(true), first.entries["ok"], nameOf(set) + ": " + messageOf(errOf(first)))
+      XCTAssertEqual(.bool(true), second.entries["ok"], nameOf(set) + ": " + messageOf(errOf(second)))
+      let api = w.api()
+      XCTAssertEqual(2, api.count, nameOf(set) + ": expected two requests: " + w.wire())
+      guard 2 == api.count else {
+        continue
+      }
+      XCTAssertNil(carried(api[0], key), nameOf(set) + ": " + w.wire())
+      XCTAssertEqual(formed(key, "LATEKEY01"), carried(api[1], key), nameOf(set) + ": the second request")
+      XCTAssertEqual(formed(buyer, "ACCESS01"), carried(api[1], buyer), nameOf(set))
+      let unkeyed = nil == carried(api[0], key)
+      let sentkey = formed(key, "LATEKEY01") == carried(api[1], key)
+      let renewed = formed(buyer, "ACCESS01") == carried(api[1], buyer)
+      if unkeyed && sentkey && renewed {
+        seen.again += 1
+      }
+    }
   }
 }

@@ -33,7 +33,6 @@ object Clean {
   private val MAXDEPTH = 32
   private val CIRCULAR = "[circular]"
   private val DROP = new Object()
-  private val SPLIT_RE = "\\s*,\\s*"
 
   // The key of what stands in for a body of bytes; its value is the kind.
   private val BINARY = "binary$"
@@ -47,27 +46,33 @@ object Clean {
   }
 
   private def normkey(key: Object): String =
-    String.valueOf(key).toLowerCase.replace("-", "").replace("_", "")
+    String.valueOf(key).toLowerCase(java.util.Locale.ROOT).replace("-", "").replace("_", "")
 
-  private def splitkeys(keys: Object): List[String] =
-    (if (keys == null) "" else String.valueOf(keys)).split(SPLIT_RE).toList
-      .map(k => normkey(k)).filter(k => "" != k)
+  // The names a list of keys gives, each as a key is compared.
+  private def cleanKeys(keys: Object): List[String] =
+    cleanValues(keys).map(k => normkey(k)).filter(k => "" != k)
 
-  def splitvalues(values: Object): List[String] = values match {
-    case null => Nil
+  def cleanValues(values: Object): List[String] = values match {
     case l: JList[_] => l.asInstanceOf[JList[Object]].toArray.toList.collect { case s: String => s }
-    case v => String.valueOf(v).split(SPLIT_RE).toList.filter(s => "" != s)
+    case _ => Nil
   }
 
-  private def count(v: Object, dflt: Int): Int = {
-    val n: Double = v match {
-      case n: java.lang.Number => n.doubleValue()
-      case s: String =>
-        try s.trim.toDouble
-        catch { case _: NumberFormatException => return dflt }
-      case _ => return dflt
+  private def count(v: Object, dflt: Int): Int = v match {
+    case n: java.lang.Number =>
+      val d = n.doubleValue()
+      if (d == Math.floor(d) && 0 <= d && d <= Int.MaxValue) d.toInt else dflt
+    case _ => dflt
+  }
+
+  // Each clean setting's default: the table's where the spec holds a type, else the spec's.
+  def cleanDefaults(): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    for (key <- List("active", "keys", "values", "mask", "hint", "min")) {
+      val entry = OptionUtility.OPTION.get("clean." + key)
+      out.put(key, if (entry != null && entry.default != null) entry.default
+        else OptionUtility.walk(Schema.optspec, if (entry == null) "clean." + key else entry.path))
     }
-    if (n.isNaN || n.isInfinite || n < 0) dflt else Math.floor(n).toInt
+    out
   }
 
   def makeCleanConfig(cleanopts: Object): CleanConfig = {
@@ -75,7 +80,7 @@ object Clean {
     def get(k: String): Object = if (opts == null) null else opts.get(k)
     new CleanConfig(
       java.lang.Boolean.FALSE != get("active"),
-      splitkeys(get("keys")),
+      cleanKeys(get("keys")),
       new ArrayList[String](),
       get("mask") match { case s: String => s; case _ => "[redacted]" },
       count(get("hint"), 0),
@@ -84,17 +89,13 @@ object Clean {
   }
 
   // A context without a registry (makeError accepts a bare one) still masks
-  // by the schema defaults, read where the option records put them.
+  // by the defaults.
   private def cleanConfig(ctx: Context): CleanConfig = {
     if (ctx != null) ctx.cleancfg match {
       case c: CleanConfig => return c
       case _ =>
     }
-    val dflts = new LinkedHashMap[String, Object]()
-    for (key <- List("active", "keys", "mask", "hint", "min")) {
-      dflts.put(key, OptionUtility.walk(Schema.optspec, OptionUtility.path("clean." + key)))
-    }
-    makeCleanConfig(dflts)
+    makeCleanConfig(cleanDefaults())
   }
 
   // encodeURIComponent, byte for byte: URLEncoder differs on space and `~!'()*`.

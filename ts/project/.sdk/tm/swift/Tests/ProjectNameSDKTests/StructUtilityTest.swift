@@ -350,11 +350,28 @@ final class StructUtilityTest: XCTestCase {
     ("exact", true), ("invalid", false), ("special", true),
     ("directive", false), ("all", false), ("len", false),
     ("range", false), ("rest", false), ("like", false),
+    ("keys", false), ("match", false), ("contains", false),
+    ("unique", false), ("if", false), ("defs", false),
     ("unknown", false),
   ]
 
-  func testValidate() {
-    for (name, nullFlag) in StructUtilityTest.validateGroups {
+  // A project corpus older than these groups lacks them: testValidate passes
+  // over them there, and testValidateNewer names them in a skip.
+  private static let newerGroups: Set<String> = [
+    "keys", "match", "contains", "unique", "if", "defs",
+  ]
+
+  private func absentNewerGroups() throws -> [String] {
+    let category = try StructUtilityTest.structRun().spec.get("validate")
+    guard category.isMap else { return [] }
+    return StructUtilityTest.validateGroups.map { $0.0 }.filter {
+      StructUtilityTest.newerGroups.contains($0) && !category.get($0).isMap
+    }
+  }
+
+  func testValidate() throws {
+    let absent = try absentNewerGroups()
+    for (name, nullFlag) in StructUtilityTest.validateGroups where !absent.contains(name) {
       runStruct("validate", name, nullFlag) {
         let (inj, errs) = self.errCollector()
         if case .map(let im) = gp($0, "inj"), let meta = im.entries["meta"]?.asMap {
@@ -364,6 +381,15 @@ final class StructUtilityTest: XCTestCase {
         try self.raiseErrs(errs)
         return out
       }
+    }
+  }
+
+  func testValidateNewer() throws {
+    let absent = try absentNewerGroups()
+    if !absent.isEmpty {
+      throw XCTSkip(
+        "corpus predates " + absent.map { "struct.validate." + $0 }.joined(separator: ", ")
+          + " - refresh .sdk/test/struct from create-sdkgen")
     }
   }
 

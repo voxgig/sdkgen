@@ -41,6 +41,7 @@ const Package = cmp(async function Package(props: any) {
     Content(`use strict;
 use warnings;
 use ExtUtils::MakeMaker;
+use File::Find ();
 
 # CPAN distribution metadata for the ${Name} SDK.
 #
@@ -50,9 +51,26 @@ use ExtUtils::MakeMaker;
 # hand-written Makefile copies the dist sources into a throwaway
 # \`.release/\` directory and builds there instead.
 
+# The SDK's files find each other by their place in this folder, so every one but
+# the main module installs in that same place in a folder of the SDK's own.
+my %PM = ('lib/${Name}SDK.pm' => '$(INST_LIB)/${Name}SDK.pm');
+File::Find::find({
+    no_chdir => 1,
+    wanted   => sub {
+        (my $path = $_) =~ s{^\\./}{};
+        if (-d $_ && $path =~ m{^(?:t|blib|local|\\..+)$}) {
+            $File::Find::prune = 1;
+        }
+        elsif (-f $_ && $path =~ /\\.pm$/) {
+            $PM{$path} ||= '$(INST_LIB)/${Name}SDK/' . $path;
+        }
+    },
+}, '.');
+
 WriteMakefile(
     NAME             => '${Name}SDK',
     VERSION_FROM     => 'lib/${Name}SDK.pm',
+    PM               => \\%PM,
     ABSTRACT         => ${perlStringLiteral(pkgDescription(model, target.name))},
     AUTHOR           => ${perlStringLiteral(authorInfo(model, target.name).name)},
     LICENSE          => 'mit',

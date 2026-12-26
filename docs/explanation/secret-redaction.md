@@ -9,14 +9,18 @@ where its edges are.
 ## Two layers
 
 **The value registry.** The SDK registers every secret it handles at the
-moment it receives it: the `apikey` and `secret` options, at whatever path the
-project's model gives them, any option whose key name is sensitive (a custom
-auth header, a feature credential), every value
-in `clean.values`, the Basic credential it composes, the value a call passes
-for an argument that carries the credential header, every value the
-`secrets` feature resolves or exchanges, and the credentials embedded in a
-proxy URL. A redirect to another origin reads the same registry, so none of
-these values follows it.
+moment it receives it. That is each option its record marks as a secret,
+at whatever path the project's model gives it: the credentials (`apikey`,
+`token`, `username`, `password`, `key.id`, `key.secret` and those named for
+a scheme) and the exchange's `refresh`, `client.id` and `client.secret`. It
+is also any option whose key name is sensitive (a custom auth header, a
+feature credential), every value in `clean.values`, the Basic credential it
+composes, the value a request sends under a scheme's name in a header, a
+cookie or the query, whether a call passes it or an option holds it, every
+value the `secrets` feature resolves or exchanges, and the credentials
+embedded in a proxy URL.
+A redirect to another origin reads the same registry, so none of these
+values follows it.
 Only field names count. The keys under `feature` name features, so the
 `secrets` feature does not make its own settings secret. An `entity` block
 holds per-entity settings and the records `SDK.test()` seeds, keyed by
@@ -48,7 +52,9 @@ The `clean` utility applies both layers, and every egress calls it:
   the [`debug` trace](../reference/features.md#debug) counts it. The
   payload stays readable in `spec.body`, masked field by field.
 - The default serialisation of the context, the error and the client.
-- The record each diagnostic feature hands to its sink, buffer, or logger.
+- The record each diagnostic feature hands to its sink, buffer, or logger,
+  and the one `validate` hands to its sink.
+- The error of each failed attempt that `retry` keeps in its record.
 
 Inside the pipeline data stays raw. A hook must see the real header to add
 its own beside it, and a transport wrapper must send the real credential.
@@ -109,21 +115,22 @@ carried into every target by the generated `Schema` module:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `true` | The one opt-out, for secrets and for bodies of bytes alike. Off means raw diagnostics, for local debugging only. |
-| `keys` | `key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature` | Field names whose values are masked, by normalised containment. |
-| `values` | `''` | Extra literal values to register, comma-separated. |
+| `keys` | `['key', 'secret', 'token', 'refresh', 'password', 'passwd', 'authorization', 'cookie', 'credential', 'signature']` | Field names whose values are masked, by normalised containment. |
+| `values` | `[]` | Extra literal values to register. |
 | `mask` | `[redacted]` | The replacement text. |
-| `hint` | `'0'` | Trailing characters of a masked value left visible. |
-| `min` | `'4'` | The shortest value the registry accepts. |
+| `hint` | `0` | Trailing characters of a masked value left visible. |
+| `min` | `4` | The shortest value the registry accepts. |
 
-The numbers are written as strings, like every value in the option spec,
-so each target reads the same schema. A project that extends the generated
+`keys` and `values` are lists, and `hint` and `min` integers, in every
+target. A constructor refuses the comma-separated string or the number in a
+string that releases before 5.0.0 took, naming the form to pass now. A project that extends the generated
 config can give it a `clean` block too: the client's block is merged over
 it, and the values both blocks list are registered.
 
 ```ts
 const sdk = new ProjectSDK({
   apikey: process.env.PROJECT_APIKEY,
-  clean: { values: process.env.WEBHOOK_SECRET, hint: '4' },
+  clean: { values: [process.env.WEBHOOK_SECRET], hint: 4 },
 })
 ```
 
@@ -178,8 +185,9 @@ through success, a 404, a 500, a transport failure and a body that is not
 JSON, and searches every string that leaves for the canaries and their
 encoded forms. It reads each entity's match back raw, as a caller does, and
 searches that too. It also passes a credential of the wrong type to the
-constructor, renames the credential at run time through `auth.name`, adds
-feature hooks that fail while quoting the request, and fails a raw
+constructor, renames the credential at run time through `auth.name` unless
+the client's set sends more than one scheme, adds feature hooks that fail
+while quoting the request, and fails a raw
 `direct()` call. Where the SDK allows it, one hook fails in `PreUnexpected`,
 and streams fail part-way or succeed. Each explain record is read through
 the object the sweep passed. It then switches `clean` off and confirms the

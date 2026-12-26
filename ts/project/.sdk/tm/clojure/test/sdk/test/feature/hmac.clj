@@ -66,6 +66,16 @@
 
 (def ^:private VENDOR (and (some? SCHEME) (= (plain FORMAT) (plain VENDOR-FORMAT))))
 
+;; Whether the project requires the credential of the set the scheme is sent alone in.
+(def ^:private REQUIRED
+  (let [sets (vs/getprop (config/shared-config) "sets")
+        alone (first (filter #(let [l (when (vs/ismap %) (vs/getprop % "scheme"))]
+                                (and (some? SCHEME) (vs/islist l) (= 1 (count l))
+                                     (= (vs/getprop SCHEME "name") (vs/getprop (first l) "name"))))
+                             (if (vs/islist sets) (vec sets) [])))
+        cred (when alone (vs/getprop alone "credential"))]
+    (boolean (and (vs/islist cred) (pos? (count cred))))))
+
 (def ^:private HASHES
   (boolean (some #(= "bodyhash" %) (concat (vec (or (vs/getprop FORMAT "sign") []))
                                            (vec (or (vs/getprop FORMAT "value") []))))))
@@ -83,6 +93,15 @@
 
 (defn- hmac-on [] (vs/jm "hmac" (vs/jm "active" true)))
 (defn- named [name & kvs] (apply vs/jm "name" name "active" true kvs))
+
+;; Test mode answers from the mock unless the test feature is switched off,
+;; as these clients' own transport must answer.
+(defn- unmocked [feature]
+  (cond
+    (not (feature/feature-present? "test")) feature
+    (vs/islist feature) (doto (java.util.ArrayList. ^java.util.List feature)
+                          (.add (vs/jm "name" "test" "active" false)))
+    :else (doto (vs/jm "test" (vs/jm "active" false)) (.putAll ^java.util.Map feature))))
 
 ;; A client of the hmac scheme, in test mode unless told otherwise, whose
 ;; transport records what it is sent and answers with the statuses given.
@@ -105,12 +124,13 @@
                    nil]))
         sdk (client/make-sdk
              (t/at-path
-              (vs/jm "test" (vs/jm "active" test)
-                     "apikey" apikey "secret" secret
-                     "base" BASE "prefix" "" "suffix" ""
-                     "auth" (vs/jm "scheme" (when SCHEME (vs/getprop SCHEME "name")))
-                     "system" (apply vs/jm "fetch" fetch seam)
-                     "feature" (or feature (hmac-on)))))]
+              (doto (t/credential apikey secret SCHEME)
+                (.putAll ^java.util.Map
+                         (vs/jm "test" (vs/jm "active" test)
+                                "base" BASE "path" (vs/jm "prefix" "" "suffix" "")
+                                "auth" (vs/jm "scheme" (when SCHEME (vs/getprop SCHEME "name")))
+                                "system" (apply vs/jm "fetch" fetch seam)
+                                "feature" (unmocked (or feature (hmac-on))))))))]
     [sdk sent]))
 
 (defn- hmac-of [sdk]
@@ -145,7 +165,7 @@
                         (let [hs (.getRequestHeaders ex)]
                           (swap! seen conj {:url (str base (.getRequestURI ex))
                                             :method (.getRequestMethod ex)
-                                            :headers (into {} (map (fn [k] [(str/lower-case k) (.getFirst hs k)])
+                                            :headers (into {} (map (fn [k] [(core/lower k) (.getFirst hs k)])
                                                                    (.keySet hs)))
                                             :body (String. (.readAllBytes (.getRequestBody ex)) "UTF-8")}))
                         (answer ex)
@@ -157,11 +177,12 @@
 (defn- live-client [base]
   (signing-as (client/make-sdk
                (t/at-path
-                (vs/jm "test" (vs/jm "active" false)
-                       "apikey" APIKEY "secret" SECRET
-                       "base" base "prefix" "" "suffix" ""
-                       "auth" (vs/jm "scheme" (vs/getprop SCHEME "name"))
-                       "feature" (hmac-on))))
+                (doto (t/credential APIKEY SECRET SCHEME)
+                  (.putAll ^java.util.Map
+                           (vs/jm "test" (vs/jm "active" false)
+                                  "base" base "path" (vs/jm "prefix" "" "suffix" "")
+                                  "auth" (vs/jm "scheme" (vs/getprop SCHEME "name"))
+                                  "feature" (hmac-on))))))
               VENDOR-FORMAT))
 
 ;; A local server recording each request, and a live client of it signing in
@@ -197,16 +218,21 @@
     nonce))
 
 ;; The first operation, of those named, that completes against a plain 200:
-;; with no arguments, else with every path parameter its points declare.
+;; with no arguments, else with every path parameter its points declare. Where
+;; none does, an error not the SDK's own fails the search.
 (defn- usable-op [& [only]]
-  (some (fn [c]
-          (when (or (nil? only) (some #(str/ends-with? (:name c) (str "." %)) only))
-            (some (fn [match]
-                    (try ((:op c) ((:accessor c) (first (make-client :feature (vs/jm)))) match (vs/jm))
-                         (assoc c :match match)
-                         (catch Throwable _ nil)))
-                  [{} (into {} (map (fn [p] [p "p1"]) (:params c)))])))
-        clean/CANDIDATES))
+  (let [failures (atom [])
+        found (some (fn [c]
+                      (when (or (nil? only) (some #(str/ends-with? (:name c) (str "." %)) only))
+                        (some (fn [match]
+                                (try ((:op c) ((:accessor c) (first (make-client :feature (vs/jm)))) match (vs/jm))
+                                     (assoc c :match match)
+                                     (catch Throwable e (swap! failures conj e) nil)))
+                              [{} (into {} (map (fn [p] [p "p1"]) (:params c)))])))
+                    clean/CANDIDATES)]
+    (when-let [broken (when-not found (first (remove core/ex->sdk @failures)))]
+      (throw broken))
+    found))
 
 (defn- call [sdk target] ((:op target) ((:accessor target) sdk) (:match target) (vs/jm)))
 
@@ -292,7 +318,7 @@
                                  (let [headers (vs/jm)
                                        out (java.util.LinkedHashMap. ^java.util.Map fd)]
                                    (doseq [[k v] (vs/getprop fd "headers")]
-                                     (when-not (= "content-type" (str/lower-case (str k)))
+                                     (when-not (= "content-type" (core/lower (str k)))
                                        (.put ^java.util.Map headers k v)))
                                    (.put out "headers" headers)
                                    (signing ctx url out)))))
@@ -325,7 +351,7 @@
     (fn []
       (scheme!)
       (need! "retry")
-      (let [retry (named "retry" "minDelay" 1 "jitter" false)
+      (let [retry (named "retry" "delay" (vs/jm "min" 1) "jitter" false)
             hmac (named "hmac")]
         (doseq [feature [(vs/jt hmac retry) (vs/jt retry hmac)]]
           (let [[sdk sent] (make-client :feature feature :statuses [503 200] :seam ["now" NOW])]
@@ -344,7 +370,7 @@
         (when-not write (skip! "no write of this SDK completes against a plain 200"))
         (let [[sdk sent] (make-client :statuses [503 200] :seam ["now" NOW]
                                       :feature (vs/jt (named "idempotency")
-                                                      (named "retry" "minDelay" 1 "jitter" false)
+                                                      (named "retry" "delay" (vs/jm "min" 1) "jitter" false)
                                                       (named "hmac")))]
           (call sdk write)
           (t/is-eq (count @sent) 2 "two attempts")
@@ -397,15 +423,34 @@
         (t/is-eq (counts sdk) [0 0] "neither signed nor refused")))]
 
    ;; Switched off by name: an empty map keeps a model default that turns it on.
-   ["a live client of the scheme without the feature is refused"
+   ;; Where the project requires the credential the client is refused; else it
+   ;; sends the request unsigned, and the refusal names the feature.
+   ["a live client of the scheme without the feature is refused only where its credential is required"
     (fn []
       (scheme!)
-      (let [off (vs/jm "hmac" (vs/jm "active" false))
-            thrown (try (make-client :test false :feature off) nil (catch Throwable e e))
-            err (when thrown (core/ex->sdk thrown))]
-        (t/is-some err "the client was refused")
-        (t/is-true (re-find #"hmac_inactive|signs every request" (str (core/err-code err) " " (core/err-msg err)))
-                   (str (core/err-msg err)))))]
+      (let [off (vs/jm "hmac" (vs/jm "active" false))]
+        (if REQUIRED
+          (let [thrown (try (make-client :test false :feature off) nil (catch Throwable e e))
+                err (when thrown (core/ex->sdk thrown))]
+            (t/is-some err "the client was refused")
+            (t/is-true (re-find #"hmac_inactive|signs every request" (str (core/err-code err) " " (core/err-msg err)))
+                       (str (core/err-msg err))))
+          (let [[sdk sent] (make-client :test false :feature off :statuses [401])
+                point (vs/jm "parts" (java.util.ArrayList.) "args" (vs/jm "params" (java.util.ArrayList.))
+                             "params" (java.util.ArrayList.) "alias" (vs/jm) "transform" (vs/jm))
+                utility (client/get-utility sdk)
+                ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point)
+                                                         (client/get-root-ctx sdk))]
+            (doseq [step [:make-spec :make-request :make-response]]
+              (let [[_ err] ((get (deref utility) step) ctx)]
+                (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {})))))
+            (let [result (core/oget ctx :result)
+                  said (str (core/err-msg (core/oget result :err)))]
+              (t/is-eq (count @sent) 1 "one request")
+              (t/is-nil (sig (first @sent)) "unsigned")
+              (t/is-eq (core/oget result :status) 401 said)
+              (t/is-true (str/ends-with? said ": the hmac feature is not active") said))
+            (println "hmac: a client without the feature constructed and its 401 named the feature")))))]
 
    ["neither a credential nor a signature reaches a diagnostic"
     (fn []
@@ -420,7 +465,7 @@
             on (fn [name & kvs] (when (feature/feature-present? name)
                                   (.put ^java.util.Map feature name (apply vs/jm "active" true kvs))))]
         (on "log" "logger" sink)
-        (on "debug" "trace" true "onEntry" sink)
+        (on "debug" "trace" true "sink" sink)
         (on "audit" "sink" sink)
         (on "telemetry" "exporter" sink)
         ;; Each call is answered once with success and once with a failure.
@@ -433,6 +478,7 @@
           (doseq [body [nil POSTED-BODY]]
             (let [res (direct sdk (if body "POST" "GET") body)]
               (swap! results conj res (vs/getprop res "err"))))
+          (println (str "hmac: swept " (if op 2 0) " operation call(s), 2 direct call(s)"))
           (t/is-true (and (seq @sent) (every? #(string? (sig %)) @sent)) "every request is signed")
           (when (and op (< 1 (count feature)))
             (t/is-true (seq @records) "the diagnostics recorded the calls they are swept for"))

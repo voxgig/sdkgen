@@ -242,7 +242,7 @@ class BinaryTest extends TestCase
 
     private static function plugins(): array
     {
-        $sdk = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => null, 'feature' => ['binary' => ['active' => true]]]));
+        $sdk = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false], 'feature' => ['binary' => ['active' => true]]]));
         $names = array_keys($sdk->_binary->plugins);
         sort($names);
         return $names;
@@ -303,7 +303,7 @@ class BinaryTest extends TestCase
     private static function found(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => null]));
+        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
         $acc = self::accessors();
         $out = ['read' => [], 'write' => [], 'multipart' => []];
         $entities = array_keys($config['entity'] ?? []);
@@ -347,7 +347,7 @@ class BinaryTest extends TestCase
     private static function accessors(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => null]));
+        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
         $acc = [];
         foreach (get_class_methods($probe) as $m) {
             if (1 !== preg_match('/^[A-Z]/', $m)) {
@@ -458,7 +458,7 @@ class BinaryTest extends TestCase
 
     private static function client(array $opts = [], array $sdkopts = []): ProjectNameSDK
     {
-        return new ProjectNameSDK(ProjectNameTestRunner::atPath(array_merge(['base' => self::$base, 'auth' => null], $sdkopts,
+        return new ProjectNameSDK(ProjectNameTestRunner::atPath(array_merge(['base' => self::$base, 'auth' => ['active' => false]], $sdkopts,
             ['feature' => ['binary' => array_merge(['active' => true], $opts)]])));
     }
 
@@ -615,7 +615,7 @@ class BinaryTest extends TestCase
                 return;
             case 'maxbuffer':
             case 'maxbuffer-chunked':
-                [, $h] = self::handle(self::client([], ['maxBuffer' => 100]), $slot);
+                [, $h] = self::handle(self::client([], ['limit' => ['buffer' => 100]]), $slot);
                 $this->assertSame('binary_too_large', self::refused(fn () => $h->bytes())->sdk_code);
                 return;
             case 'corrupt':
@@ -633,7 +633,7 @@ class BinaryTest extends TestCase
                 $this->assertSame(['algorithm' => 'sha-512', 'verified' => self::has('digest')], $h->info()['digest']);
                 return;
             case 'nodigest':
-                [, $h] = self::handle(self::client(['requireDigest' => true]), $slot);
+                [, $h] = self::handle(self::client(['digest' => ['required' => true]]), $slot);
                 $this->assertSame('binary_digest_required', self::refused(fn () => $h->bytes())->sdk_code);
                 return;
             case 'read-false':
@@ -744,7 +744,7 @@ class BinaryTest extends TestCase
                 return;
             case 'save-maxbytes':
                 $dir = self::tmpdir();
-                [, $h] = self::handle(self::client(['maxBytes' => 100]), $slot);
+                [, $h] = self::handle(self::client(['size' => ['max' => 100]]), $slot);
                 $this->assertSame('binary_too_large', self::refused(fn () => $h->save($dir . '/x.bin'))->sdk_code);
                 $this->assertSame([], self::entries($dir));
                 return;
@@ -892,7 +892,7 @@ class BinaryTest extends TestCase
                 $this->assertArrayNotHasKey('reopen', $defs[0]);
                 return;
             case 'stream-maxbuffer':
-                $sdk = self::client([], ['maxBuffer' => 1024]);
+                $sdk = self::client([], ['limit' => ['buffer' => 1024]]);
                 [, $h] = self::handle($sdk, $slot);
                 $h->put($sdk->binary()->stream((function () {
                     for ($i = 0; $i < 64; $i++) {
@@ -1285,7 +1285,7 @@ class BinaryTest extends TestCase
 
     private static function rclient(array $opts = []): ProjectNameSDK
     {
-        return new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => self::resumeListener(), 'auth' => null,
+        return new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => self::resumeListener(), 'auth' => ['active' => false],
             'feature' => ['binary' => array_merge(['active' => true], $opts)]]));
     }
 
@@ -1667,7 +1667,7 @@ class BinaryTest extends TestCase
 
     private static function via(callable $fetch, array $opts = [], array $sdkopts = []): ProjectNameSDK
     {
-        return new ProjectNameSDK(ProjectNameTestRunner::atPath(array_merge(['base' => 'http://api.test', 'auth' => null], $sdkopts, ['system' => ['fetch' => $fetch],
+        return new ProjectNameSDK(ProjectNameTestRunner::atPath(array_merge(['base' => 'http://api.test', 'auth' => ['active' => false]], $sdkopts, ['system' => ['fetch' => $fetch],
             'feature' => ['binary' => array_merge(['active' => true], $opts)]])));
     }
 
@@ -2162,7 +2162,7 @@ class BinaryTest extends TestCase
                 $k = self::kept();
                 $before = ($k['bytes'])();
                 $r = self::resumed($k, fn () => self::krest(5000, ['content-digest' => $part('sha-256')]),
-                    ['requireDigest' => true]);
+                    ['digest' => ['required' => true]]);
                 $this->assertSame('binary_digest_required', $r['err']?->sdk_code, 'a digest of the part stood for the file');
                 $this->assertFalse(file_exists($k['file']));
                 $this->assertSame($before, ($k['bytes'])());
@@ -2175,7 +2175,7 @@ class BinaryTest extends TestCase
                 foreach (['sha-256', 'sha-512'] as $alg) {
                     $k = self::kept();
                     $r = self::resumed($k, fn () => self::krest(5000, ['repr-digest' => self::sha($alg, $full)]),
-                        ['requireDigest' => true]);
+                        ['digest' => ['required' => true]]);
                     $this->assertNull($r['err'], $alg);
                     $this->assertSame($full, file_get_contents($k['file']), $alg);
                     $this->assertSame(['algorithm' => $alg, 'verified' => true], $r['h']->info()['digest'], $alg);
@@ -2432,10 +2432,10 @@ class BinaryTest extends TestCase
                     foreach ([-1, 1.5, 2 ** 60] as $bad) {
                         $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
                         $n = 0;
-                        foreach (self::h(self::via($fetch, ['maxBytes' => $bad]), $read)->stream() as $chunk) {
+                        foreach (self::h(self::via($fetch, ['size' => ['max' => $bad]]), $read)->stream() as $chunk) {
                             $n += strlen($chunk);
                         }
-                        $this->assertSame(strlen($file), $n, 'maxBytes ' . var_export($bad, true));
+                        $this->assertSame(strlen($file), $n, 'size.max ' . var_export($bad, true));
                     }
                 }
                 $calls = [];
@@ -2672,7 +2672,7 @@ class BinaryTest extends TestCase
                 $this->assertSame($file, $h->bytes());
                 $this->assertSame(['algorithm' => 'sha-256', 'verified' => false, 'reason' => 'coded'], $h->info()['digest']);
                 $this->assertSame('binary_digest_required', self::refused(fn () => self::h(self::via($fetch,
-                    ['identity' => false, 'requireDigest' => true]), $read)->bytes())->sdk_code);
+                    ['identity' => false, 'digest' => ['required' => true]]), $read)->bytes())->sdk_code);
                 foreach (['identity, identity', ' IDENTITY ,identity'] as $listed) {
                     $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-encoding' => $listed,
                         'repr-digest' => self::sha('sha-256', $file)]), $file), $calls);
@@ -2769,7 +2769,7 @@ class BinaryTest extends TestCase
                 return;
             case 'A6 stream record':
                 $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-length' => (string)strlen($file)]), $file), $calls);
-                $sdk = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://api.test', 'auth' => null, 'system' => ['fetch' => $fetch],
+                $sdk = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://api.test', 'auth' => ['active' => false], 'system' => ['fetch' => $fetch],
                     'feature' => ['binary' => ['active' => true], 'metrics' => ['active' => true], 'audit' => ['active' => true]]]));
                 $h = self::h($sdk, $read);
                 $size = 0;
@@ -3068,7 +3068,7 @@ class BinaryTest extends TestCase
         $read = self::readSlot();
         $file = self::hfile();
         $calls = [];
-        $client = fn (string $base, array $opts = []) => new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => $base, 'auth' => null,
+        $client = fn (string $base, array $opts = []) => new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => $base, 'auth' => ['active' => false],
             'feature' => ['binary' => array_merge(['active' => true], $opts)]]));
         switch ($name) {
             case 'H23 slow reader':
@@ -3108,7 +3108,7 @@ class BinaryTest extends TestCase
                 $calls = [];
                 $fetch = self::scripted(fn ($url) => str_contains($url, '/plain') ?
                     self::json('{"id":"p1","pad":"' . str_repeat('z', 40) . '"}') : self::answer(200, self::typed(), $file), $calls);
-                $sdk = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://api.test', 'auth' => null, 'system' => ['fetch' => $fetch],
+                $sdk = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://api.test', 'auth' => ['active' => false], 'system' => ['fetch' => $fetch],
                     'feature' => ['binary' => ['active' => true],
                         'netsim' => ['active' => true, 'body' => ['cut' => ['after' => 10], 'corrupt' => ['at' => 2]]]]]));
                 $plain = $sdk->direct(['path' => '/plain']);
@@ -3425,7 +3425,7 @@ class BinaryTest extends TestCase
     private static function sessions(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => null]));
+        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
         $acc = [];
         foreach (get_class_methods($probe) as $m) {
             if (1 !== preg_match('/^[A-Z]/', $m)) {
@@ -3466,7 +3466,7 @@ class BinaryTest extends TestCase
 
     private static function sclient(string $base, array $opts = [], array $sdkopts = []): ProjectNameSDK
     {
-        return new ProjectNameSDK(ProjectNameTestRunner::atPath(array_merge(['base' => $base, 'auth' => null], $sdkopts,
+        return new ProjectNameSDK(ProjectNameTestRunner::atPath(array_merge(['base' => $base, 'auth' => ['active' => false]], $sdkopts,
             ['feature' => ['binary' => array_merge(['active' => true], $opts)]])));
     }
 

@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -269,7 +268,7 @@ bool slotted(const std::vector<BinarySlotDef>& defs, const std::string& op, cons
 
 void findSlots() {
   Value entities = getp(sharedConfig(), "entity");
-  ProjectNameSDK probe(sdktest::atPath(vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) } })));
+  ProjectNameSDK probe(sdktest::atPath(vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", vmap({ { "active", Value(false) } }) } })));
   for (const auto& ename : sortedKeys(entities)) {
     SdkEntityPtr e = probe.entityByName(ename);
     if (!e) continue;
@@ -329,7 +328,7 @@ std::string mediaFor(const std::string& url) {
 }
 
 std::string lower(std::string s) {
-  for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (auto& c : s) c = ascii::lower(c);
   return s;
 }
 
@@ -411,7 +410,7 @@ Value answer(const std::string& fullurl, const Value& def) {
     disp = "attachment; filename*=UTF-8''";
     for (unsigned char c : NAME) {
       char enc[4];
-      if (std::isalnum(c) || std::strchr("-._~", c)) disp += static_cast<char>(c);
+      if (ascii::alnum(c) || std::strchr("-._~", c)) disp += static_cast<char>(c);
       else {
         std::snprintf(enc, sizeof(enc), "%%%02X", c);
         disp += enc;
@@ -485,7 +484,7 @@ std::shared_ptr<ProjectNameSDK> client(const Value& opts = Value::undef(),
   if (opts.is_map()) {
     for (const auto& kv : *opts.as_map()) map_put(binary, kv.first, kv.second);
   }
-  Value all = vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) },
+  Value all = vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", vmap({ { "active", Value(false) } }) },
     { "system", vmap({ { "fetch", fetchValue() } }) },
     { "feature", vmap({ { "binary", binary } }) } });
   if (sdkopts.is_map()) {
@@ -687,13 +686,13 @@ void readCases(const Slot& s) {
     expectCode(refused([&]() { h.bytes(); }), "binary_truncated");
   }, "", "take.bin", true);
 
-  run(label, "past maxBuffer is refused in memory", [&]() {
-    auto h = handle(client(Value::undef(), vmap({ { "maxBuffer", Value(100) } })), s);
+  run(label, "past limit.buffer is refused in memory", [&]() {
+    auto h = handle(client(Value::undef(), vmap({ { "limit", vmap({ { "buffer", Value(100) } }) } })), s);
     expectCode(refused([&]() { h.bytes(); }), "binary_too_large");
   });
 
-  run(label, "past maxBuffer with no declared length is refused as it arrives", [&]() {
-    auto h = handle(client(Value::undef(), vmap({ { "maxBuffer", Value(100) } })), s);
+  run(label, "past limit.buffer with no declared length is refused as it arrives", [&]() {
+    auto h = handle(client(Value::undef(), vmap({ { "limit", vmap({ { "buffer", Value(100) } }) } })), s);
     expectCode(refused([&]() { h.bytes(); }), "binary_too_large");
   }, "chunked");
 
@@ -715,8 +714,8 @@ void readCases(const Slot& s) {
       "the sha-512 digest");
   }, "sha512");
 
-  run(label, "requireDigest refuses a file with no digest", [&]() {
-    auto h = handle(client(vmap({ { "requireDigest", Value(true) } })), s);
+  run(label, "digest.required refuses a file with no digest", [&]() {
+    auto h = handle(client(vmap({ { "digest", vmap({ { "required", Value(true) } }) } })), s);
     expectCode(refused([&]() { h.bytes(); }), "binary_digest_required");
   }, "nodigest");
 
@@ -886,8 +885,8 @@ void readCases(const Slot& s) {
     };
     saveFails("a failed save leaves no partial file", Value::undef(), Value::undef(), Value::undef(),
       "binary_truncated", "", true);
-    saveFails("an undeclared length past maxBytes fails, and leaves no partial file",
-      vmap({ { "maxBytes", Value(100) } }), Value::undef(), Value::undef(), "binary_too_large",
+    saveFails("an undeclared length past size.max fails, and leaves no partial file",
+      vmap({ { "size", vmap({ { "max", Value(100) } }) } }), Value::undef(), Value::undef(), "binary_too_large",
       "chunked", false);
     auto flag = std::make_shared<std::atomic<bool>>(false);
     Value cancel = Value(vs::Injector([flag](vs::Injection&, const Value&, const std::string&,
@@ -1149,7 +1148,7 @@ std::shared_ptr<ProjectNameSDK> recordingClient(const Value& binary = Value::und
   if (binary.is_map()) {
     for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
   }
-  Value all = vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) },
+  Value all = vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", vmap({ { "active", Value(false) } }) },
     { "system", vmap({ { "fetch", recordingFetch() } }) },
     { "feature", vmap({ { "binary", opts } }) } });
   if (sdkopts.is_map()) {
@@ -1192,8 +1191,8 @@ void joinCases(const Slot& s) {
         err ? err->code + ": " + err->msg : std::string("it did not fail"));
     });
 
-    run(label, "a binary::stream source moves past maxBuffer", [&]() {
-      auto sdk = recordingClient(Value::undef(), vmap({ { "maxBuffer", Value(1024) } }));
+    run(label, "a binary::stream source moves past limit.buffer", [&]() {
+      auto sdk = recordingClient(Value::undef(), vmap({ { "limit", vmap({ { "buffer", Value(1024) } }) } }));
       auto n = std::make_shared<int>(0);
       handle(sdk, s).put(binary::stream(*sdk, [n]() -> std::optional<std::string> {
         if (64 <= *n) return std::nullopt;
@@ -1276,14 +1275,14 @@ struct Mocked {
 };
 
 Mocked mock(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& s, const std::string& opname,
-            const Value& headers, const Value& body = Value::undef()) {
+            const Value& headers, const Value& body = Value::undef(), const Value& explain = vmap()) {
   CtxSpec cs;
   cs.setOpname(opname);
   bool write = "load" != opname;
   if (write) cs.reqdata = params(s.point);
   else cs.reqmatch = params(s.point);
   cs.ctrl = std::make_shared<Control>();
-  cs.ctrl->explain = vmap();
+  cs.ctrl->explain = explain;
   CtxPtr ctx = sdk->getUtility()->makeContext(cs, sdk->getRootCtx());
   ctx->op = std::make_shared<Operation>(vmap({ { "entity", Value(s.entity) }, { "name", Value(opname) },
     { "input", Value(write ? "data" : "match") } }));
@@ -1332,6 +1331,16 @@ void mockTable(const Slot& s) {
   expect(slot.is_map() && 3 == slot.as_map()->size() && 10 == getp(slot, "size").as_int(),
     "test.slot describes the slot");
   expect(std::string::npos == vs::jsonify(desc.explained, 0).find("0123456789"), "the explain holds the bytes");
+
+  // A route with no parameter keeps the explain record it finds, whose map the
+  // caller may be reading.
+  Slot routed = s;
+  routed.point = Value(std::make_shared<vs::Map>(*s.point.as_map()));
+  map_put(routed.point, "parts", vlist({ Value("one") }));
+  Value earlier = vmap({ { "query", Value("q") } });
+  Mocked next = mock(sdk, routed, "load", vmap(), Value::undef(), vmap({ { "test", earlier } }));
+  expect(200 == next.status && 1 == earlier.as_map()->size() && 2 == next.explained.as_map()->size(),
+    "the earlier explain record");
   Value slots = testFeature(sdk)->slots();
   expect(std::string::npos == vs::jsonify(slots, 0).find("0123456789") &&
     3 == getp(getp(getp(slots, s.entity), "p1"), keyOf(s)).as_map()->size(), "slots()");
@@ -1611,7 +1620,7 @@ std::shared_ptr<ProjectNameSDK> scripted(Script fn, const Value& binary = Value:
   if (binary.is_map()) {
     for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
   }
-  Value all = vmap({ { "base", Value("http://api.test") }, { "auth", Value(nullptr) },
+  Value all = vmap({ { "base", Value("http://api.test") }, { "auth", vmap({ { "active", Value(false) } }) },
     { "system", vmap({ { "fetch", scriptFetch() } }) },
     { "feature", vmap({ { "binary", opts } }) } });
   if (sdkopts.is_map()) {
@@ -1786,12 +1795,12 @@ Value undeclaredFile(int, const std::string&, const Value&) {
   return answerOf(200, fileHeaders(-1), CONTENT);
 }
 
-// maxBytes bounds a body of undeclared length that goes to a sink.
+// size.max bounds a body of undeclared length that goes to a sink.
 void h5Numeric() {
   for (double v : { -1.0, 1.5, std::nan(""), HUGE_VAL }) {
     std::string dir = files() ? tmpdir() : std::string();
     SdkErrorPtr err = refused([&]() {
-      auto sdk = scripted(undeclaredFile, vmap({ { "maxBytes", Value(v) } }));
+      auto sdk = scripted(undeclaredFile, vmap({ { "size", vmap({ { "max", Value(v) } }) } }));
       if (files()) readHandle(sdk).save(dir + "/out.bin");
       else if (has("stream")) readHandle(sdk).pipe([](const std::string&) {});
       else readHandle(sdk).bytes();
@@ -1800,7 +1809,7 @@ void h5Numeric() {
     // The options' own check refuses a value that is not finite: a refusal,
     // never "no limit".
     bool nan = !std::isfinite(v) && err && "options_invalid" == err->code;
-    expect(!err || nan, "a maxBytes out of range was taken: " + said(err));
+    expect(!err || nan, "a size.max out of range was taken: " + said(err));
   }
   auto sdk = scripted(plainFile);
   failsWith(sdk, vmap({ { "range", span(9007199254740991LL, 2) } }), "binary_range_invalid", "");
@@ -2060,7 +2069,7 @@ void h29Coded() {
   auto info = h.info();
   expect(info && info->digest && "sha-256" == *info->digest && !info->verified &&
     info->digestReason && "coded" == *info->digestReason, "a coded answer's digest");
-  failsWith(scripted(codedFile, vmap({ { "identity", Value(false) }, { "requireDigest", Value(true) } })),
+  failsWith(scripted(codedFile, vmap({ { "identity", Value(false) }, { "digest", vmap({ { "required", Value(true) } }) } })),
     Value::undef(), "binary_digest_required", "coded file");
   for (const char* identity : { "identity, identity", " IDENTITY ,identity" }) {
     CODING = identity;
@@ -2723,7 +2732,7 @@ void h41Digest() {
     r.err = refused([&]() { r.h->saveResume(r.k.file, r.k.token); });
     return r;
   };
-  Value require = vmap({ { "requireDigest", Value(true) } });
+  Value require = vmap({ { "digest", vmap({ { "required", Value(true) } }) } });
 
   Resumed r = resumed({ { "content-digest", wrong } });
   expectCode(r.err, "binary_digest_mismatch");
@@ -3560,7 +3569,7 @@ std::shared_ptr<ProjectNameSDK> sessionClient(const std::string& base, Value fet
   }
   static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
   keep.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value(base) },
-    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", fetch } }) }, { "feature", vmap({ { "binary", opts } }) } }))));
+    { "auth", vmap({ { "active", Value(false) } }) }, { "system", vmap({ { "fetch", fetch } }) }, { "feature", vmap({ { "binary", opts } }) } }))));
   return keep.back();
 }
 

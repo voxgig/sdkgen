@@ -312,4 +312,33 @@ function Context.__tojson(self)
 end
 
 
+-- A built client's root context holds its options aside, so an assignment
+-- meets __newindex, which refuses it.
+local FIXED = setmetatable({}, { __mode = "k" })
+
+local Fixed = {
+  __index = function(self, key)
+    if key == "options" then
+      return FIXED[self]
+    end
+    return Context.__index(self, key)
+  end,
+  __newindex = function(self, key, val)
+    if key == "options" then
+      error("the client's options are fixed at construction: build another client for other options", 2)
+    end
+    rawset(self, key, val)
+  end,
+  __tostring = Context.__tostring,
+  __tojson = Context.__tojson,
+}
+
+
+function Context:fix_options()
+  FIXED[self] = rawget(self, "options")
+  rawset(self, "options", nil)
+  setmetatable(self, Fixed)
+end
+
+
 return Context

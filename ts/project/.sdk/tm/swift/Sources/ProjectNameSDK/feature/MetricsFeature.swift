@@ -47,7 +47,9 @@ public final class MetricsFeature: BaseFeature {
   private weak var client: ProjectNameSDK?
   private var options: VMap?
 
-  // Aggregates (mirrors the ts client._metrics record).
+  // Aggregates (mirrors the ts client._metrics record), changed under the
+  // lock.
+  private let lock = NSLock()
   public var total = MetricsBucket()
   public var ops: [String: MetricsBucket] = [:]
 
@@ -100,7 +102,10 @@ public final class MetricsFeature: BaseFeature {
     }
 
     let key = opFileKey(ctx)
+    let moved = transferMoved(ctx)
+    let sink = gp(options, "sink").asNative as? (VMap) throws -> Void
 
+    lock.lock()
     let op: MetricsBucket
     if let existing = ops[key] {
       op = existing
@@ -113,7 +118,7 @@ public final class MetricsFeature: BaseFeature {
     bump(op, ok, dur)
 
     // Bytes a file transfer moved, beside the counts; never the bytes.
-    if let moved = transferMoved(ctx), let count = moved.bytes {
+    if let moved = moved, let count = moved.bytes {
       for bucket in [total, op] {
         let bytes = bucket.bytes ?? MetricsBucket.Bytes()
         if moved.direction == "read" {
@@ -125,19 +130,23 @@ public final class MetricsFeature: BaseFeature {
       }
     }
 
+    // The sink reads copies taken under the lock.
+    let copies = sink == nil ? nil : (total: total.record(), ops: ops.mapValues { $0.record() })
+    lock.unlock()
+
     // A sink may throw; its failure never changes the operation's outcome.
-    if let sink = gp(options, "sink").asNative as? (VMap) throws -> Void {
-      try? sink(counters(ctx))
+    if let sink = sink, let copies = copies {
+      try? sink(counters(ctx, copies.total, copies.ops))
     }
   }
 
   // Each bucket is cleaned on its own, so a sensitive word in an operation
   // name cannot mask the counters filed under it.
-  private func counters(_ ctx: Context) -> VMap {
+  private func counters(_ ctx: Context, _ totalRecord: VMap, _ opRecords: [String: VMap]) -> VMap {
     let opsOut = VMap()
-    for (k, b) in ops { opsOut.entries[k] = .map(fclean(ctx, b.record())) }
+    for (k, record) in opRecords { opsOut.entries[k] = .map(fclean(ctx, record)) }
     let out = VMap()
-    out.entries["total"] = .map(fclean(ctx, total.record()))
+    out.entries["total"] = .map(fclean(ctx, totalRecord))
     out.entries["ops"] = .map(opsOut)
     return out
   }

@@ -9,10 +9,11 @@ import KOTLINPACKAGE.utility.struct.Struct
 private fun stripAction(reqdata: Any?): Any? = omitKeys(reqdata, listOf("\$action"))
 
 // A header, cookie or query argument travels where prepareHeaders or
-// prepareQuery sends it, so the body is built from the request data without
-// it, unless the point marks it as a field the body keeps.
+// prepareQuery sends it, and a `path` one in the URL, so the body is built
+// from the request data without it, unless the point marks it as a field the
+// body keeps.
 private fun routedArgNames(ctx: Context): List<String> =
-  (callArgs(ctx, "header") + callArgs(ctx, "cookie") + callArgs(ctx, "query")).map { it.name }
+  listOf("header", "cookie", "query", "path").flatMap { callArgs(ctx, it) }.map { it.name }
     .filter { !fieldArg(ctx, it) }
 
 private fun fieldArg(ctx: Context, name: String): Boolean {

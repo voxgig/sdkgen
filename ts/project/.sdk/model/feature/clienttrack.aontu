@@ -12,7 +12,7 @@ main: kit: feature: clienttrack: {
   config: {
     options: {
       active: *false | boolean
-      clientVersion: '0.0.1'
+      clientVersion: *'0.0.1' | string
     }
   }
 

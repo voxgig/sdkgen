@@ -1,30 +1,17 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, credentialIds, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { kotlinVarName, kotlinString, kotlinOptions } from './utility_kotlin'
+import { kotlinVarName, kotlinOptions, testExample } from './utility_kotlin'
 
 import { LANG } from './Language_kotlin'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
-
-
-// A type-correct Kotlin literal for a field's canonical type.
-function kotlinLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'null'
-  if ('INTEGER' === k) return '1L'
-  if ('NUMBER' === k) return '1.0'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return 'listOf<Any?>()'
-  if ('OBJECT' === k) return 'mapOf<String, Any?>()'
-  return '"example"'
-}
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -34,8 +21,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const ENVVAR = fact(model.main[KIT], 'env')
   // A required credential, read as the quick start reads it.
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const fetchOptions = kotlinOptions(optionPairs(model, [
-    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+  const fetchOptions = kotlinOptions(clientPairs(model, target, LANG, [
+    ...credentialIds(model).slice(0, 2).map((id, at) => [id, [ENVVAR.apikey, ENVVAR.secret][at]])
       .filter(([id]) => required.includes(optionPath(model, id) as string))
       .map(([id, env]) => [id, `System.getenv("${env}")`] as [string, any]),
     ['base', '"http://localhost:8080"'],
@@ -50,42 +37,19 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eVar = exampleEntity ? kotlinVarName(exampleEntity.name) : 'entity'
   const accessor = exampleEntity ? kotlinVarName(exampleEntity.name) : 'entity'
-  // Model-driven id key: null when the entity has no id-like field, so a
-  // match op takes an empty match.
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'null'
-  if (exampleEntity && isMatchOp) {
-    const items = matchExampleItems(exampleEntity, primaryOp, idF)
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? `mutableMapOf<String, Any?>(${items.map((it: any) =>
-        `${kotlinString(it.name)} to ${it.name === idF ? '"test01"' : kotlinLit(it.type)}`).join(', ')})`
-      : 'null'
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = requiredItems(exampleEntity, 'list')
-    testArg = `mutableMapOf<String, Any?>(${chosen.map((it: any) =>
-      `${kotlinString(it.name)} to ${kotlinLit(it.type)}`).join(', ')})`
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `mutableMapOf<String, Any?>(${chosen.map((it: any) =>
-      `${kotlinString(it.name)} to ${kotlinLit(it.type)}`).join(', ')})`
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = 'list' === primaryOp
     ? `// list returns a list of entities, one per mock record; it raises on error.
-val ${eVar}List = client.${accessor}(null).list(${testArg}, null) as List<*>
+val ${eVar}List = client.${accessor}(null).list(${test.arg}, null) as List<*>
 for (${eVar}Item in ${eVar}List) {
     println((${eVar}Item as SdkEntity).data())
 }`
     : primaryOp
     ? `// Entity ops return the entity; they raise on error.
-val ${eVar} = client.${accessor}(null).${primaryOp}(${testArg}, null) as SdkEntity
+val ${eVar} = client.${accessor}(null).${primaryOp}(${test.arg}, null) as SdkEntity
 // data() reads the entity's mock record
 println(${eVar}.data())`
     : `val result = client.direct(mutableMapOf<String, Any?>(
@@ -145,10 +109,11 @@ println(fetchdef["headers"])
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`kotlin
-val client = ${SDK}.testSDK(null, null)
+val client = ${test.client}
 
 ${testModeExample}
 \`\`\`

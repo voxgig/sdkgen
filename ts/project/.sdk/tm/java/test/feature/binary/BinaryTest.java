@@ -37,6 +37,7 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
@@ -115,7 +116,7 @@ public class BinaryTest {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);
     Map<String, Object> options = new LinkedHashMap<>();
-    options.put("auth", null);
+    options.put("auth", new LinkedHashMap<>(Map.of("active", false)));
     options.putAll(sdkopts);
     options.put("base", "".equals(base) ? "http://127.0.0.1:1" : base);
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));
@@ -324,7 +325,7 @@ public class BinaryTest {
 
   static String sha(String alg, byte[] body) throws Exception {
     return alg + "=:" + Base64.getEncoder().encodeToString(
-        MessageDigest.getInstance(alg.toUpperCase()).digest(body)) + ":";
+        MessageDigest.getInstance(alg.toUpperCase(Locale.ROOT)).digest(body)) + ":";
   }
 
   private static byte[] file(String url) {
@@ -393,7 +394,7 @@ public class BinaryTest {
             HttpRequest.newBuilder(URI.create(url)).GET().build(),
             HttpResponse.BodyHandlers.ofByteArray());
         Map<String, Object> headers = new LinkedHashMap<>();
-        res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(), v.get(0)));
+        res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), v.get(0)));
         byte[] all = res.body();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", res.statusCode());
@@ -424,14 +425,14 @@ public class BinaryTest {
         Map<String, Object> sent = mapOf(def, "headers");
         for (Map.Entry<String, Object> e : sent.entrySet()) {
           if (e.getValue() instanceof String && !List.of("content-length", "host", "connection")
-              .contains(e.getKey().toLowerCase())) {
+              .contains(e.getKey().toLowerCase(Locale.ROOT))) {
             req.setHeader(e.getKey(), (String) e.getValue());
           }
         }
         HttpResponse<byte[]> res = HttpClient.newHttpClient().send(req.build(),
             HttpResponse.BodyHandlers.ofByteArray());
         Map<String, Object> headers = new LinkedHashMap<>();
-        res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(), v.get(0)));
+        res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), v.get(0)));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", res.statusCode());
         out.put("statusText", "OK");
@@ -519,14 +520,14 @@ public class BinaryTest {
       assertEquals("binary_truncated", refused(() -> h.bytes(null, null)).code);
     }));
 
-    out.add(add.apply("past maxBuffer is refused in memory", () -> {
-      H h = new H(client(Map.of(), ctrl("maxBuffer", 100)), slot);
+    out.add(add.apply("past limit.buffer is refused in memory", () -> {
+      H h = new H(client(Map.of(), ctrl("limit", ctrl("buffer", 100))), slot);
       assertEquals("binary_too_large", refused(() -> h.bytes(null, null)).code);
     }));
 
-    out.add(add.apply("past maxBuffer with no declared length is refused as it arrives", () -> {
+    out.add(add.apply("past limit.buffer with no declared length is refused as it arrives", () -> {
       fault = "chunked";
-      H h = new H(client(Map.of(), ctrl("maxBuffer", 100)), slot);
+      H h = new H(client(Map.of(), ctrl("limit", ctrl("buffer", 100))), slot);
       assertEquals("binary_too_large", refused(() -> h.bytes(null, null)).code);
     }));
 
@@ -550,9 +551,9 @@ public class BinaryTest {
           mapOf(h.info(), "digest"));
     }));
 
-    out.add(add.apply("requireDigest refuses a file with no digest", () -> {
+    out.add(add.apply("digest.required refuses a file with no digest", () -> {
       fault = "nodigest";
-      H h = new H(client(ctrl("requireDigest", true), Map.of()), slot);
+      H h = new H(client(ctrl("digest", ctrl("required", true)), Map.of()), slot);
       assertEquals("binary_digest_required", refused(() -> h.bytes(null, null)).code);
     }));
 
@@ -628,7 +629,7 @@ public class BinaryTest {
       }));
     }
 
-    boolean posix = !System.getProperty("os.name").toLowerCase().contains("win");
+    boolean posix = !System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
 
     if (has("fs")) {
       for (String[] unit : new String[][] {{"ASCII", "a"}, {"multi-byte", "\u20ac"}}) {
@@ -697,11 +698,11 @@ public class BinaryTest {
         assertEquals(List.of(), listing(dir));
       }));
 
-      out.add(add.apply("an undeclared length past maxBytes fails, and leaves no partial file",
+      out.add(add.apply("an undeclared length past size.max fails, and leaves no partial file",
           () -> {
             fault = "chunked";
             Path dir = tmpdir();
-            H h = new H(client(ctrl("maxBytes", 100), Map.of()), slot);
+            H h = new H(client(ctrl("size", ctrl("max", 100)), Map.of()), slot);
             assertEquals("binary_too_large",
                 refused(() -> h.save(dir.resolve("x.bin"), null, null)).code);
             assertEquals(List.of(), listing(dir));
@@ -901,8 +902,8 @@ public class BinaryTest {
         assertFalse(defs.get(0).containsKey("reopen"), "a stream was given a reopen");
       }));
 
-      out.add(add.apply("a stream source past maxBuffer still moves, unbuffered", () -> {
-        ProjectNameSDK sdk = client(Map.of(), ctrl("maxBuffer", 1024));
+      out.add(add.apply("a stream source past limit.buffer still moves, unbuffered", () -> {
+        ProjectNameSDK sdk = client(Map.of(), ctrl("limit", ctrl("buffer", 1024)));
         H h = new H(sdk, slot);
         List<byte[]> chunks = new ArrayList<>();
         for (int i = 0; i < 64; i++) {
@@ -1027,7 +1028,7 @@ public class BinaryTest {
     STARTED.incrementAndGet();
     byte[] got = ex.getRequestBody().readAllBytes();
     Map<String, String> headers = new LinkedHashMap<>();
-    ex.getRequestHeaders().forEach((k, v) -> headers.put(k.toLowerCase(), v.get(0)));
+    ex.getRequestHeaders().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), v.get(0)));
     synchronized (ARRIVALS) {
       ARRIVALS.add(new Arrived(ex.getRequestMethod(), url, headers, got));
     }

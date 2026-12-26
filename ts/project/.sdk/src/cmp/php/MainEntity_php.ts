@@ -11,6 +11,7 @@ import {
 } from '@voxgig/apidef'
 
 import { phpEntityAccessor } from './Language_php'
+import { phpNamespace } from './utility_php'
 
 
 const MainEntity = cmp(async function MainEntity(props: any) {
@@ -19,7 +20,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
 
   // Collision-free entity CLASS name (entityClassName); the accessor METHOD name
   // (below) is unchanged so callers still write $client->${entity.Name}().
-  const cls = entityClassName(entity, entityCollection(model), true)
+  const cls = '\\' + phpNamespace(model) + '\\' + entityClassName(entity, entityCollection(model), true)
 
   const accessor = phpEntityAccessor(entity.Name)
 

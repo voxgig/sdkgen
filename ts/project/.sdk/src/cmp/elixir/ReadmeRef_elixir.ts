@@ -1,6 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -56,7 +58,7 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
 
   File({ name: 'REFERENCE.md' }, () => {
 
-    const optionKeys = 0 === optionDocs(model).length ? '' :
+    const optionKeys = 0 === optionDocs(model, [], target).length ? '' :
       'The keys `options` takes are listed under [Client options](#client-options).\n'
 
     Content(`# ${model.Name} ${target.title} SDK Reference
@@ -108,7 +110,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map(client) :: map()\`
+    Content(`#### \`options(client) :: map()\`
 
 Return a deep copy of the current SDK options.
 
@@ -126,10 +128,10 @@ hatch never raises — branch on \`Voxgig.Struct.getprop(result, "ok")\`.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| \`path\` | \`String.t()\` | URL path with optional \`{param}\` placeholders. |
+| \`path\` | \`String.t()\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`method\` | \`String.t()\` | HTTP method (default: \`"GET"\`). |
 | \`params\` | \`map()\` | Path parameter values. |
-| \`query\` | \`map()\` | Query string parameters. |
+| \`query\` | \`map()\` | Query string parameters, added after a query in the path. |
 | \`headers\` | \`map()\` | Request headers (merged with defaults). |
 | \`body\` | \`any()\` | Request body (maps are JSON-serialized). |
 
@@ -186,6 +188,8 @@ ${eVar} = ${Name}.${eCall}(sdk)
 
         Content(`
 `)
+
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -253,12 +257,12 @@ ${eVar} = ${Name}.Entity.${EName}.create(${eVar}, ${Name}.Helpers.deep(%{
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `  ${elixirString(it.name)} => ${elixirLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '  # ')
 
             Content(`\`\`\`elixir
 ${eVar} = ${Name}.Entity.${EName}.${opname}(${eVar}, ${Name}.Helpers.deep(%{
-${updateLines}  # ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-}))
+${updateLines}}))
 \`\`\`
 
 `)
@@ -331,25 +335,28 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`elixir
+        Content(`\`\`\`elixir
 sdk = ${Name}.new(${Name}.Helpers.deep(%{
   "feature" => %{
 `)
-      activeFeatures.map((f: any) => {
-        Content(`    "${f.name}" => %{"active" => true},
+        off.map((f: any) => {
+          Content(`    "${f.name}" => %{"active" => true},
 `)
-      })
-      Content(`  }
+        })
+        Content(`  }
 }))
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

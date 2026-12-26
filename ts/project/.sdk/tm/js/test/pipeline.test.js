@@ -9,9 +9,9 @@
 const { test, describe } = require('node:test')
 const { strictEqual, ok, deepStrictEqual } = require('node:assert')
 
-const { ProjectNameSDK, stdutil } = require('..')
-const { DERIVED, option } = require('../src/utility/OptionUtility')
-const { atPath } = require('./utility/index')
+const { ProjectNameSDK, config, stdutil } = require('..')
+const { DERIVED, featureOption, option } = require('../src/utility/OptionUtility')
+const { atHome, atPath, credential, pathOf, place, walk } = require('./utility/index')
 
 
 const struct = stdutil.struct
@@ -69,10 +69,11 @@ function held(status) {
 
 describe('pipeline:makePoint + makeSpec', () => {
 
-  const allow = { op: 'load,list,create,update,remove', method: 'GET,PUT,POST,PATCH,DELETE' }
+  const allow = { op: ['load', 'list', 'create', 'update', 'remove'],
+    method: ['GET', 'PUT', 'POST', 'PATCH', 'DELETE'] }
 
   test('makePoint rejects a disallowed operation', () => {
-    const ctx = base({ op: { name: 'nope', points: [] }, options: { allow: { op: 'load' } } })
+    const ctx = base({ op: { name: 'nope', points: [] }, options: { allow: { op: ['load'] } } })
     strictEqual(stdutil.makePoint(ctx).code, 'point_op_allow')
   })
 
@@ -95,9 +96,9 @@ describe('pipeline:makePoint + makeSpec', () => {
   test('an allow list names whole operations, in any case', () => {
     const point = { method: 'GET', parts: ['a'] }
     const op = { name: 'load', points: [point] }
-    strictEqual(stdutil.makePoint(base({ op, options: { allow: { op: 'reload,unload' } } })).code,
+    strictEqual(stdutil.makePoint(base({ op, options: { allow: { op: ['reload', 'unload'] } } })).code,
       'point_op_allow')
-    strictEqual(stdutil.makePoint(base({ op, options: { allow: { op: 'list, LOAD' } } })), point)
+    strictEqual(stdutil.makePoint(base({ op, options: { allow: { op: ['list', ' LOAD'] } } })), point)
   })
 
   test('an allow list entry may name an action: <entity>.<op>:<action>', () => {
@@ -106,7 +107,7 @@ describe('pipeline:makePoint + makeSpec', () => {
       select: { exist: ['id'], $action: 'audio' } }
     const point = (allow, reqmatch) => stdutil.makePoint(base({
       op: { name: 'load', entity: 'episode', input: 'match', points: [plain, audio] },
-      options: { allow: { op: allow } },
+      options: { allow: { op: [allow] } },
       reqmatch, match: {},
     }))
     const AUDIO = { $action: 'audio', id: 'e1' }
@@ -121,7 +122,7 @@ describe('pipeline:makePoint + makeSpec', () => {
     const ctx = base({
       op: { name: 'update', points: [] },
       point: { method: 'pu', parts: ['a'] },
-      options: { allow: { method: 'GET,PUT' }, base: 'http://x' },
+      options: { allow: { method: ['GET', 'PUT'] }, base: 'http://x' },
     })
     strictEqual(stdutil.makeSpec(ctx).code, 'spec_method_allow')
   })
@@ -136,7 +137,7 @@ describe('pipeline:makePoint + makeSpec', () => {
 describe('pipeline:direct', () => {
 
   test('direct and graphql answer a method allow.method refuses with a result map', async () => {
-    const sdk = ProjectNameSDK.test({}, atPath({ allow: { method: 'GET' } }))
+    const sdk = ProjectNameSDK.test({}, atPath({ allow: { method: ['GET'] } }))
     const direct = await sdk.direct({ path: '/a', method: 'POST' })
     strictEqual(direct.ok, false)
     strictEqual(direct.err.code, 'spec_method_allow')
@@ -455,6 +456,62 @@ describe('pipeline:makeFetchDef', () => {
     ok(fd.url.includes('http://h'))
     ok(null != ctx.result) // result was lazily created
   })
+
+  // The headers a request goes out with: the call's own, or else the client's.
+  const sent = (method, body, call) => {
+    const ctx = base({
+      ctrl: { headers: call },
+      spec: { base: 'http://h', path: 'a', method, body, headers: { ...(call || { 'content-type': 'application/json' }) } },
+    })
+    return stdutil.makeFetchDef(ctx).headers
+  }
+
+  test('a DELETE without a body states no content type', () => {
+    deepStrictEqual(sent('DELETE'), {})
+  })
+
+  test('a DELETE without a body keeps the content type its call passes', () => {
+    deepStrictEqual(sent('DELETE', undefined, { 'Content-Type': 'text/plain' }), { 'Content-Type': 'text/plain' })
+  })
+
+  test('a DELETE with a body keeps the content type of the client, as a GET does without one', () => {
+    deepStrictEqual(sent('DELETE', { x: 1 }), { 'content-type': 'application/json' })
+    deepStrictEqual(sent('GET'), { 'content-type': 'application/json' })
+  })
+})
+
+
+describe('pipeline:makeUrl', () => {
+
+  // With no origin in the base, a path that starts with // names a host.
+  test('a followed link is sent as written, and names no host', () => {
+    for (const [at, path, url] of [
+      ['http://h', '/v1//a', 'http://h/v1//a'],
+      ['http://h', '//other.test/a', 'http://h//other.test/a'],
+      ['', '//other.test/a', '/other.test/a'],
+    ]) {
+      const spec = { base: at, path, params: {}, query: {}, followed: true }
+      strictEqual(stdutil.makeUrl(base({ result: {}, spec })), url)
+    }
+  })
+
+  test('the parameters follow the query a path holds, and its fragment ends the URL', () => {
+    const asked = (path, query) => {
+      const result = {}
+      const spec = { base: 'http://h', path, params: { id: 'u1' }, query: query || {}, authquery: ['api_key'] }
+      const url = stdutil.makeUrl(base({ result, spec }))
+      ok(!('api_key' in (result.resmatch || {})))
+      return url
+    }
+    strictEqual(asked('/x?page=2'), 'http://h/x?page=2')
+    strictEqual(asked('/x?page=2', { size: 5 }), 'http://h/x?page=2&size=5')
+    strictEqual(asked('/x?page=2', { api_key: 'KEY01' }), 'http://h/x?page=2&api_key=KEY01')
+    strictEqual(asked('/x?page=2#top', { size: 5 }), 'http://h/x?page=2&size=5#top')
+    strictEqual(asked('/x?', { size: 5 }), 'http://h/x?size=5')
+    strictEqual(asked('/x/?next=https://a/b'), 'http://h/x/?next=https://a/b')
+    strictEqual(asked('/x/{id}?user={id}'), 'http://h/x/u1?user=u1')
+    strictEqual(asked('/x?user={name}').code, 'url_param_missing')
+  })
 })
 
 
@@ -521,12 +578,18 @@ describe('pipeline:featureAdd ordering', () => {
 
 describe('pipeline:feature order', () => {
 
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other. The order is of the active ones, as
+  // the constructor reads it: an option filled in names its feature too.
   function resolve(feature) {
-    const config = { options: {}, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
-    const ctx = { utility: stdutil, options: { feature }, config }
-    const o = stdutil.makeOptions(ctx)
-    return { o, order: option(ctx, DERIVED.featureorder).join(',') }
+    const options = atPath({ feature })
+    const servers = [{ name: walk(options, pathOf('server.name')), url: 'https://order.example.test' }]
+    const config = { options: {}, servers, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
+    const ctx = { utility: stdutil, options, config }
+    const o = atHome(stdutil.makeOptions(ctx))
+    const order = option(ctx, DERIVED.featureorder)
+      .filter((name) => true === featureOption(ctx, name, 'active'))
+    return { o, order: order.join(',') }
   }
 
   test('map form is ordered test-first (test is the base transport)', () => {
@@ -553,26 +616,30 @@ describe('pipeline:makeOptions', () => {
 
   test('clients built from one options object keep its maps and see its edits', () => {
     const probe = { x: 1 }
-    const testopts = { active: true }
-    const options = { entity: { probe }, feature: { test: testopts } }
+    const testopts = { active: true, entity: { probe } }
+    const at = pathOf('feature.test')
+    const options = {}
+    place(options, at, testopts)
 
     const first = new ProjectNameSDK(options)
-    strictEqual(options.entity.probe, probe)
-    strictEqual(options.feature.test, testopts)
+    strictEqual(walk(options, at), testopts)
+    strictEqual(testopts.entity.probe, probe)
 
     probe.x = 2
     const second = new ProjectNameSDK(options)
-    strictEqual(second.options().entity.probe.x, 2)
-    strictEqual(first.options().entity.probe.x, 1)
+    strictEqual(walk(second.options(), at).entity.probe.x, 2)
+    strictEqual(walk(first.options(), at).entity.probe.x, 1)
   })
 
   test('a config option does not reach the caller\'s maps', () => {
-    const options = { entity: { probe: { x: 1 } } }
-    const ctx = { utility: stdutil, options, config: { options: { entity: { probe: { y: 5 } } } } }
-    const o = stdutil.makeOptions(ctx)
-    strictEqual(o.entity.probe.x, 1)
-    strictEqual(o.entity.probe.y, 5)
-    deepStrictEqual(options, { entity: { probe: { x: 1 } } })
+    const given = { headers: { a: '1' }, test: { active: true } }
+    const options = atPath(given)
+    const ctx = { utility: stdutil, options,
+      config: { options: atPath({ headers: { b: '5' } }) } }
+    const o = atHome(stdutil.makeOptions(ctx))
+    strictEqual(o.headers.a, '1')
+    strictEqual(o.headers.b, '5')
+    deepStrictEqual(options, atPath(given))
   })
 })
 
@@ -582,23 +649,27 @@ describe('pipeline:makeOptions', () => {
 const COOKIE_PAIR = /^[^=;]+=K$/
 
 
-describe('pipeline:prepareAuth', () => {
+// A first set of several schemes places each where the API declares it, and
+// takes no auth.prefix.
+const SEVERAL = 1 < ((config.sets || [])[0]?.scheme?.length ?? 1) ?
+  'the first set of this SDK sends several schemes, each placed where the API declares it' : false
+
+
+describe('pipeline:prepareAuth', { skip: SEVERAL }, () => {
 
   // Fake client so the exact options.auth / apikey shape is controlled.
+  // The first scheme decides what goes out: a key or a token as it is, HTTP
+  // Basic the user and password joined and base64-encoded (RFC 7617).
+  const BASIC = 'basic' === (config.schemes || [])[0]?.kind
+  const b64 = (s) => Buffer.from(s).toString('base64')
+  const sent = (key, pass) => BASIC ? b64(key + ':' + (pass ?? '')) : key
+
   function authCtx(options, spec) {
-    return base({ client: { options: () => atPath(options) }, spec })
+    return base({ client: { options: () => atPath(options) }, spec, config })
   }
 
   function bags() {
     return { headers: {}, query: {} }
-  }
-
-  // `basic: false` is explicit: an HTTP Basic API's generated config carries
-  // `auth.basic: true`, and a client that merges it in takes the Basic
-  // branch, which base64-joins the key with a password rather than placing
-  // the key as it is.
-  function auth(prefix) {
-    return { prefix, basic: false }
   }
 
   // Run prepareAuth with both containers present and see which one the
@@ -624,12 +695,11 @@ describe('pipeline:prepareAuth', () => {
     return null
   }
 
-  const CRED = probe({ apikey: 'K', auth: auth('Bearer') })
+  const CRED = probe({ ...credential('K'), auth: { prefix: 'Bearer' } })
 
-  // Every credential this SDK could possibly place: both credentials and
-  // Basic switched on, so whichever branch the API has, something lands
-  // unless the API is public.
-  const ANY = probe({ apikey: 'K', secret: 'S', auth: { prefix: 'Bearer', basic: true } })
+  // Every credential this SDK could place: each slot its scheme binds set, so
+  // something lands unless the API is public.
+  const ANY = probe({ ...credential('K', 'S'), auth: { prefix: 'Bearer' } })
 
   function placed(options, seed) {
     const spec = bags()
@@ -648,19 +718,25 @@ describe('pipeline:prepareAuth', () => {
   }
 
   test('guards a missing spec', () => {
-    strictEqual(stdutil.prepareAuth(authCtx({ auth: auth(''), apikey: 'K' }, null)).code, 'auth_no_spec')
+    strictEqual(stdutil.prepareAuth(authCtx({ auth: { prefix: '' }, ...credential('K') }, null)).code,
+      'auth_no_spec')
   })
 
   // Without this the cases below cannot fail for an SDK whose credential the
   // probe misses: every one of them takes the public-API path instead.
   test('the probe finds the credential this SDK places', () => {
     strictEqual(null != CRED, null != ANY)
+    // A primary scheme that takes options and does not sign places a credential.
+    const first = (config.schemes || [])[0]
+    if (null != first && 'hmac' !== first.kind && 0 < (first.needs || []).length) {
+      ok(null != CRED, 'the probe found no credential the ' + first.kind + ' scheme places')
+    }
   })
 
-  test('the apikey is placed where this API puts it', () => {
+  test('the credential is placed where this API puts it', () => {
     if (null == CRED) {
       // A public API places nothing, and that is the whole assertion.
-      strictEqual(placed({ apikey: 'K', auth: auth('Bearer') }), undefined)
+      strictEqual(placed({ ...credential('K'), auth: { prefix: 'Bearer' } }), undefined)
       return
     }
     ok('headers' === CRED.where || 'query' === CRED.where)
@@ -672,38 +748,67 @@ describe('pipeline:prepareAuth', () => {
     }
     // A header credential is prefix-joined; a query credential is the raw
     // key, because a query parameter has nowhere to put a scheme name.
-    strictEqual(CRED.value, 'headers' === CRED.where ? 'Bearer K' : 'K')
+    strictEqual(CRED.value, 'headers' === CRED.where ? 'Bearer ' + sent('K') : 'K')
   })
 
-  test('a raw apikey (empty prefix) goes in as-is', () => {
-    const raw = null == CRED ? undefined : CRED.pair + 'K'
-    strictEqual(placed({ apikey: 'K', auth: auth('') }), raw)
+  test('a raw credential (empty prefix) goes in as-is', () => {
+    const raw = null == CRED ? undefined : CRED.pair + sent('K')
+    strictEqual(placed({ ...credential('K'), auth: { prefix: '' } }), raw)
   })
 
-  test('an empty apikey drops the credential', () => {
-    strictEqual(placed({ apikey: '', auth: auth('Bearer') }, 'stale'), undefined)
+  // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+  const left = null == CRED ? undefined : CRED.pair + 'stale'
+
+  test('an empty credential places none', () => {
+    strictEqual(placed({ ...credential(''), auth: { prefix: 'Bearer' } }, 'stale'), left)
   })
 
-  test('a public API (no auth block) drops the credential', () => {
-    strictEqual(placed({ apikey: 'K' }, 'stale'), undefined)
+  test('auth switched off places no credential', () => {
+    strictEqual(placed({ ...credential('K'), auth: { active: false } }, 'stale'), left)
   })
 
-  test('a missing apikey option drops the credential', () => {
-    strictEqual(placed({ auth: auth('Bearer') }, 'stale'), undefined)
+  test('a missing credential option places no credential', () => {
+    strictEqual(placed({ auth: { prefix: 'Bearer' } }, 'stale'), left)
   })
 
-  // HTTP Basic joins the key with a password, which may be empty (RFC 7617):
-  // Lob documents its key as the user with a blank password. An SDK for an
-  // API that is not HTTP Basic has no such branch, and the first placement
-  // below tells the two apart.
-  test('HTTP Basic sends the key with a blank password', () => {
-    if (null == CRED || 'headers' !== CRED.where || '' !== CRED.pair) return
-    const basic = { prefix: 'Basic', basic: true }
-    const b64 = (s) => Buffer.from(s).toString('base64')
-    if (placed({ apikey: 'K', secret: 'S', auth: basic }) !== 'Basic ' + b64('K:S')) return
-    strictEqual(placed({ apikey: 'K', auth: basic }), 'Basic ' + b64('K:'))
-    strictEqual(placed({ apikey: 'K', secret: '', auth: basic }), 'Basic ' + b64('K:'))
-    strictEqual(placed({ apikey: '', secret: 'S', auth: basic }, 'stale'), undefined)
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one. A query argument gives way.
+  test('a credential replaces the caller\'s under its name, and what a call passes stays', () => {
+    if (null == CRED) return
+    const cookie = '' !== CRED.pair
+    const name = cookie ? CRED.pair.slice(0, -1) : CRED.name
+    const upper = name.toUpperCase() === name ? name.toLowerCase() : name.toUpperCase()
+    const kind = cookie ? 'cookie' : 'query' === CRED.where ? 'query' : 'header'
+    const raw = { ...credential('K'), auth: { prefix: '' } }
+    const seeded = {
+      header: { 'x-other': '1', [upper]: 'stale' },
+      cookie: { Cookie: 'other=1; ' + upper + '=2; ' + name + '=stale' },
+      query: { other: '1', [upper]: '2', [name]: 'stale' },
+    }[kind]
+    const wanted = {
+      header: { 'x-other': '1', [name]: sent('K') },
+      cookie: { cookie: 'other=1; ' + upper + '=2; ' + name + '=K' },
+      query: { other: '1', [upper]: '2', [name]: 'K' },
+    }[kind]
+    const point = { args: { [kind]: [{ name: 'own', orig: name }] } }
+    for (const [given, want] of [[{}, wanted], [{ own: 'stale' }, 'query' === kind ? wanted : seeded]]) {
+      const ctx = authCtx(raw, { ...bags(), [CRED.where]: { ...seeded } })
+      stdutil.prepareAuth(Object.assign(ctx, { point, reqmatch: given }))
+      deepStrictEqual(ctx.spec[CRED.where], want)
+    }
+  })
+
+  // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+  // Lob documents its key as the user with a blank password.
+  test('HTTP Basic sends the user with a blank password', () => {
+    if (!BASIC) return
+    ok(null != CRED, 'the probe found no credential this SDK\'s HTTP Basic scheme places')
+    if ('headers' !== CRED.where || '' !== CRED.pair) return
+    const basic = { prefix: 'Basic' }
+    strictEqual(placed({ ...credential('K', 'S'), auth: basic }), 'Basic ' + b64('K:S'))
+    strictEqual(placed({ ...credential('K'), auth: basic }), 'Basic ' + b64('K:'))
+    strictEqual(placed({ ...credential('K', ''), auth: basic }), 'Basic ' + b64('K:'))
+    strictEqual(placed({ ...credential('', 'S'), auth: basic }, 'stale'), 'stale')
   })
 })
 
@@ -730,6 +835,49 @@ describe('pipeline:prepareQuery', () => {
     const point = { args: { query: [{ name: 'item_id', orig: 'itemIds', kind: 'query' }] } }
     const ctx = base({ point, reqmatch: { item_id: ['i1'], q: 'x' } })
     deepStrictEqual(stdutil.prepareQuery(ctx), { itemIds: ['i1'], q: 'x' })
+  })
+})
+
+
+describe('pipeline:prepareBody', () => {
+
+  // What the generated config holds for an update whose definition declares no body.
+  const POINT = {
+    method: 'PUT', parts: ['thing', '{id}', 'seen'], params: ['id'],
+    args: {
+      params: [{ name: 'id', orig: 'id', kind: 'param' }],
+      header: [{ name: 'trace', orig: 'X-Trace', kind: 'header' }],
+      query: [{ name: 'full', orig: 'full', kind: 'query' }],
+      path: [{ name: 'id' }],
+    },
+    transform: { req: '`reqdata`', res: '`body`' },
+    body: { kind: 'none' },
+  }
+
+  const spec = (data, call) => {
+    const ctx = base({
+      op: { name: 'update', entity: 'x', input: 'data' }, point: POINT, reqdata: data,
+      ctrl: { headers: call },
+      spec: { base: 'http://h', path: 'a', headers: { ...(call || { 'content-type': 'application/json' }) } },
+    })
+    const params = stdutil.prepareParams(ctx)
+    const body = ctx.spec.body = stdutil.prepareBody(ctx)
+    return { params, body, headers: stdutil.makeFetchDef(ctx).headers }
+  }
+
+  test('an operation that declares no body sends its arguments without one', () => {
+    deepStrictEqual(spec({ id: 't1', trace: 'a1', full: true }),
+      { params: { id: 't1' }, body: undefined, headers: {} })
+  })
+
+  test('without a body, the content type a call passes itself stays', () => {
+    deepStrictEqual(spec({ id: 't1' }, { 'Content-Type': 'text/plain' }),
+      { params: { id: 't1' }, body: undefined, headers: { 'Content-Type': 'text/plain' } })
+  })
+
+  test('a name beyond the arguments is sent as the body', () => {
+    deepStrictEqual(spec({ id: 't1', trace: 'a1', note: 'n' }),
+      { params: { id: 't1' }, body: { note: 'n' }, headers: { 'content-type': 'application/json' } })
   })
 })
 

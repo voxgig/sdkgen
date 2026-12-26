@@ -36,7 +36,7 @@ std::string headerOf(const Value& headers, const std::string& name) {
   if (!headers.is_map()) return "";
   for (const auto& kv : *headers.as_map()) {
     std::string key = kv.first;
-    std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+    std::transform(key.begin(), key.end(), key.begin(), ascii::lower);
     if (key == name && kv.second.is_string()) return kv.second.as_string();
   }
   return "";
@@ -385,12 +385,13 @@ void rawReadCase(const std::string& ename, const Value& point, const std::string
   report(ok, label);
 }
 
-// A raw point's bare stream past maxBuffer is refused before any request,
+// A raw point's bare stream past limit.buffer is refused before any request,
 // read no further; one within it is sent whole.
 void bareStreamCase(const std::string& ename, const std::string& op, const Value& point,
                     const std::string& label) {
   auto small = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value("http://127.0.0.1:1") },
-    { "auth", Value(nullptr) }, { "maxBuffer", Value(1024) }, { "system", vmap({ { "fetch", fetchValue() } }) } })));
+    { "auth", vmap({ { "active", Value(false) } }) }, { "limit", vmap({ { "buffer", Value(1024) } }) },
+    { "system", vmap({ { "fetch", fetchValue() } }) } })));
   auto bare = [](int count, std::size_t size, std::shared_ptr<int> pulled) {
     return Value(vs::Injector([count, size, pulled](vs::Injection&, const Value& arg,
                                                     const std::string&, const Value&) -> Value {
@@ -416,7 +417,7 @@ void bareStreamCase(const std::string& ename, const std::string& op, const Value
   data = callData(point);
   map_put(data, "$body", bare(1, 1024, fits));
   sendWith(small->entityByName(ename), op, data, BinarySources());
-  report(ok && 1024 == ARRIVED.body.size(), label + " refuses a bare stream past maxBuffer, read no further",
+  report(ok && 1024 == ARRIVED.body.size(), label + " refuses a bare stream past limit.buffer, read no further",
     err ? err->code + ": " + err->msg : "it was not refused");
 }
 
@@ -523,7 +524,8 @@ std::shared_ptr<ProjectNameSDK> limitClient(const Value& binary, const Value& ti
     map_put(feature, "timeout", t);
   }
   LIMIT_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value("http://limits.test") },
-    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", limitFetch() } }) }, { "feature", feature } }))));
+    { "auth", vmap({ { "active", Value(false) } }) }, { "system", vmap({ { "fetch", limitFetch() } }) },
+    { "feature", feature } }))));
   return LIMIT_CLIENTS.back();
 }
 
@@ -640,7 +642,7 @@ void coreCase(const std::string& ename, const Value& point, const std::string& l
               const std::string& code, const std::string& says) {
 #if CODEC_HAS_HANDLE
   CORE_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value("http://api.test") },
-    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", coreFetch() } }) } }))));
+    { "auth", vmap({ { "active", Value(false) } }) }, { "system", vmap({ { "fetch", coreFetch() } }) } }))));
   SdkEntityPtr e = CORE_CLIENTS.back()->entityByName(ename);
   e->data(params(point));
   e->match(params(point));
@@ -731,7 +733,7 @@ std::string unbase64(const std::string& in) {
 // set, which is all an API declaring no auth carries.
 bool carries(const Seen& s) {
   std::string basic = s.authorization.substr(0, 6);
-  std::transform(basic.begin(), basic.end(), basic.begin(), ::tolower);
+  std::transform(basic.begin(), basic.end(), basic.begin(), ascii::lower);
   return std::string::npos != vs::jsonify(s.headers, 0).find(ORIGIN_SECRET) ||
     std::string::npos != s.url.find(ORIGIN_SECRET) ||
     ("basic " == basic && std::string::npos != unbase64(s.authorization.substr(6)).find(ORIGIN_SECRET));
@@ -777,12 +779,12 @@ std::vector<std::shared_ptr<ProjectNameSDK>> ORIGIN_CLIENTS;
 
 SdkEntityPtr originEntity(const std::string& ename, const Value& point, const std::string& want,
                           bool self = false) {
-  ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(fh::fhSigned(vmap({ { "base", Value(API) },
-    { "apikey", Value(ORIGIN_SECRET) }, { "secret", Value(ORIGIN_SECRET) },
+  ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(fh::fhSigned(sdktest::withCredential(
+    vmap({ { "base", Value(API) },
     { "system", vmap({ { "fetch", originFetch(self) } }) },
-    { "clean", vmap({ { "values", Value(ORIGIN_SECRET) } }) },
+    { "clean", vmap({ { "values", vlist({ Value(ORIGIN_SECRET) }) } }) },
     { "headers", vmap({ { "authorization", Value("Bearer " + ORIGIN_SECRET) },
-                        { "x-want", Value(want) } }) } })))));
+                        { "x-want", Value(want) } }) } }), ORIGIN_SECRET.c_str(), ORIGIN_SECRET.c_str())))));
   SdkEntityPtr e = ORIGIN_CLIENTS.back()->entityByName(ename);
   e->data(params(point));
   e->match(params(point));
@@ -866,7 +868,7 @@ std::vector<std::string> sortedKeys(const Value& m) {
 
 int main() {
   CLIENT = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value("http://127.0.0.1:1") },
-    { "auth", Value(nullptr) },
+    { "auth", vmap({ { "active", Value(false) } }) },
     { "system", vmap({ { "fetch", fetchValue() } }) } })));
 
   Value entities = getp(sharedConfig(), "entity");

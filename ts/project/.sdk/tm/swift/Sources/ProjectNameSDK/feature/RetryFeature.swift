@@ -12,6 +12,7 @@ public final class RetryFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._retry record).
+  private let lock = NSLock()
   public var attempts = 0
   public var retries: [VMap] = []
 
@@ -80,7 +81,7 @@ public final class RetryFeature: BaseFeature {
       }
 
       let wait = backoff(res, attempt, minDelay, maxDelay, factor)
-      track(attempt + 1, res, err, wait)
+      track(ctx, attempt + 1, res, err, wait)
       try sleepMs(ctx, fetchdef, wait)
       attempt += 1
 
@@ -194,9 +195,7 @@ public final class RetryFeature: BaseFeature {
     }
   }
 
-  private func track(_ attempt: Int, _ res: Value, _ err: Error?, _ wait: Int) {
-    attempts += 1
-
+  private func track(_ ctx: Context, _ attempt: Int, _ res: Value, _ err: Error?, _ wait: Int) {
     let entry = VMap()
     entry.entries["attempt"] = .int(Int64(attempt))
     entry.entries["wait"] = .int(Int64(wait))
@@ -205,8 +204,12 @@ public final class RetryFeature: BaseFeature {
       entry.entries["status"] = .int(Int64(status))
     }
     if let err = err {
-      entry.entries["error"] = .string(errMessage(err))
+      entry.entries["error"] = .string(fcleanStr(ctx, errMessage(err)))
     }
+
+    lock.lock()
+    attempts += 1
     retries.append(entry)
+    lock.unlock()
   }
 }

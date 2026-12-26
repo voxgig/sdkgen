@@ -16,20 +16,21 @@ local crypto = require("feature.hmac.crypto")
 local sign_digest = require("utility.sign_digest")
 local base64 = require("utility.clean").base64
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 
 -- The vendor's published example request, and the same request as a POST.
-local APIKEY = "api_0c169931aa624727a6d7202ab1e9d320"
+local ID = "api_0c169931aa624727a6d7202ab1e9d320"
 local SECRET = "6bf6b48e1794489598bbef89aab69948"
 local NONCE = "42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67"
 local NOW = 1664932648
 local BASE = "https://api.payconex.net"
 local PATH = "/api/v4/accounts/220614966801/webhooks/wbh_5249941f13564471b3be9f96a6d532c1"
-local GET_HEADER = 'Hmac id="' .. APIKEY .. '", nonce="' .. NONCE ..
+local GET_HEADER = 'Hmac id="' .. ID .. '", nonce="' .. NONCE ..
   '", timestamp="1664932648", ' ..
   'response="9c478d98a80468e42c7acdcd070b7a531042725b28752e631d25118099f9460a"'
 local POSTED_BODY = '{"url":"https://example.test/hook","events":["payment.created"]}'
-local POSTED_HEADER = 'Hmac id="' .. APIKEY .. '", nonce="' .. NONCE ..
+local POSTED_HEADER = 'Hmac id="' .. ID .. '", nonce="' .. NONCE ..
   '", timestamp="1664932648", ' ..
   'response="71defdfbb5d3835c147534dd8f8d35cf17980f63d51984e73254b7641d227882"'
 
@@ -57,6 +58,17 @@ local function scheme()
 end
 
 local CASES = 0
+
+-- Whether the project requires the credential of the set the scheme is sent alone in.
+local function required()
+  local s = scheme()
+  for _, set in ipairs(type(CONFIG.sets) == "table" and CONFIG.sets or {}) do
+    if s ~= nil and type(set.scheme) == "table" and #set.scheme == 1 and set.scheme[1].name == s.name then
+      return type(set.credential) == "table" and #set.credential > 0
+    end
+  end
+  return false
+end
 
 local function no_scheme()
   return scheme() == nil and "this SDK's API declares no hmac scheme" or nil
@@ -108,7 +120,7 @@ local function make_wire(statuses)
   w.fetch = function(_url, fetchdef)
     local headers = {}
     for k, v in pairs(type(fetchdef.headers) == "table" and fetchdef.headers or {}) do
-      headers[string.lower(k)] = v
+      headers[ascii.lower(k)] = v
     end
     w.sent[#w.sent + 1] = { headers = headers, body = fetchdef.body }
     local status = w.statuses[math.min(#w.sent, #w.statuses)]
@@ -126,6 +138,23 @@ local function make_wire(statuses)
   return w
 end
 
+-- Test mode answers from the mock unless the test feature is switched off,
+-- as these clients' own transport must answer.
+local function unmocked(feature)
+  if type(CONFIG.feature) ~= "table" or CONFIG.feature.test == nil then
+    return feature
+  end
+  local out = {}
+  if vs.islist(feature) then
+    for i, f in ipairs(feature) do out[i] = f end
+    out[#out + 1] = { name = "test", active = false }
+    return out
+  end
+  out.test = { active = false }
+  for k, v in pairs(feature) do out[k] = v end
+  return out
+end
+
 -- A client of the hmac scheme whose transport records what it is sent and
 -- answers with the statuses given.
 local function client(over, w)
@@ -136,18 +165,15 @@ local function client(over, w)
     seam = { now = NOW, nonce = NONCE }
   end
   for k, v in pairs(seam) do system[k] = v end
-  return sdk.new(runner.at_path({
-    test = { active = not over.live },
-    apikey = over.apikey == nil and APIKEY or over.apikey,
-    secret = over.secret == nil and SECRET or over.secret,
-    base = BASE,
-    prefix = "",
-    suffix = "",
-    allow = { op = "direct,graphql" },
-    auth = { scheme = scheme().name },
-    system = system,
-    feature = over.feature or { hmac = { active = true } },
-  }))
+  local opts = runner.credential(over.id == nil and ID or over.id,
+    over.secret == nil and SECRET or over.secret, scheme())
+  opts.test = { active = not over.live }
+  opts.base = BASE
+  opts.path = { prefix = "", suffix = "" }
+  opts.auth = { scheme = scheme().name }
+  opts.system = system
+  opts.feature = unmocked(over.feature or { hmac = { active = true } })
+  return sdk.new(runner.at_path(opts))
 end
 
 local function direct(c, method, body, headers)
@@ -297,18 +323,17 @@ end
 local has_socket = pcall(require, "socket.http")
 
 local function live_client(base)
-  return sdk.new(runner.at_path({
-    test = { active = false },
-    apikey = APIKEY, secret = SECRET,
-    base = base, prefix = "", suffix = "",
-    allow = { op = "direct,graphql" },
-    auth = { scheme = scheme().name },
-    feature = { hmac = { active = true } },
-  }))
+  local opts = runner.credential(ID, SECRET, scheme())
+  opts.test = { active = false }
+  opts.base = base
+  opts.path = { prefix = "", suffix = "" }
+  opts.auth = { scheme = scheme().name }
+  opts.feature = { hmac = { active = true } }
+  return sdk.new(runner.at_path(opts))
 end
 
 local function retry()
-  return { active = true, minDelay = 1, maxDelay = 1, jitter = false }
+  return { active = true, delay = { min = 1, max = 1 }, jitter = false }
 end
 
 local function named(name, opts)
@@ -351,7 +376,7 @@ describe("hmac", function()
       c._utility.fetcher = function(ctx, url, fetchdef)
         local headers = {}
         for k, v in pairs(fetchdef.headers or {}) do
-          if string.lower(k) ~= "content-type" then headers[k] = v end
+          if ascii.lower(k) ~= "content-type" then headers[k] = v end
         end
         return signing(ctx, url, with(fetchdef, { headers = headers }))
       end
@@ -523,7 +548,7 @@ describe("hmac", function()
   it("sends a test client's request unsigned without a credential", function()
     if skipped(no_scheme()) then return end
     local w = make_wire()
-    local c = client({ apikey = "", secret = "" }, w)
+    local c = client({ id = "", secret = "" }, w)
     assert.is_true(direct(c, "GET").ok)
     assert.is_nil(w.header(1, header()))
     local signed, refused = counts(c)
@@ -532,19 +557,40 @@ describe("hmac", function()
   end)
 
   -- Switched off by name: an empty table keeps a model default that turns it on.
-  it("refuses a live client without the feature at construction", function()
+  -- Where the project requires the credential the client is refused; else it
+  -- sends the request unsigned, and the refusal names the feature.
+  it("a live client of the scheme without the feature is refused only where its credential is required", function()
     if skipped(no_scheme()) then return end
-    local ok, err = pcall(client, { live = true, feature = { hmac = { active = false } } }, make_wire())
-    assert.is_false(ok)
+    local w = make_wire({ 401 })
+    if required() then
+      local ok, err = pcall(client, { live = true, feature = { hmac = { active = false } } }, w)
+      assert.is_false(ok)
+      local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
+      assert.is_truthy(string.find(msg, "signs every request", 1, true), msg)
+      return
+    end
+    local c = client({ live = true, feature = { hmac = { active = false } } }, w)
+    local utility = c:get_utility()
+    local point = { parts = {}, args = { params = {} }, params = {}, alias = {}, transform = {} }
+    local ctx = utility.make_context({ opname = "list", point = point }, c:get_root_ctx())
+    for _, step in ipairs({ utility.make_spec, utility.make_request, utility.make_response }) do
+      local _, err = step(ctx)
+      if err ~= nil then error(err) end
+    end
+    assert.are.equal(1, #w.sent)
+    assert.is_nil(w.header(1, header()))
+    assert.are.equal(401, ctx.result.status)
+    local err = ctx.result.err
     local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
-    assert.is_truthy(string.find(msg, "signs every request", 1, true), msg)
+    assert.is_truthy(string.find(msg, ": the hmac feature is not active$"), msg)
+    print("hmac: a client without the feature constructed and its 401 named the feature")
   end)
 
   it("lets nothing reach a diagnostic", function()
     if skipped(no_scheme()) then return end
     local canary = { "CANARY-ID-r4t7y1u3i9", "CANARY-SECRET-o2p5a8s1d4" }
     local w = make_wire({ 200, 401, 200, 401 })
-    local c = client({ apikey = canary[1], secret = canary[2] }, w)
+    local c = client({ id = canary[1], secret = canary[2] }, w)
     local results = {}
     for _, body in ipairs({ "", POSTED_BODY, "", POSTED_BODY }) do
       results[#results + 1] = direct(c, body == "" and "GET" or "POST", body ~= "" and body or nil)

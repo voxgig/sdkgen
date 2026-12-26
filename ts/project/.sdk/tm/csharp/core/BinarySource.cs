@@ -226,20 +226,24 @@ public sealed class BodyPlan
 
     private readonly List<System.IO.Stream> _opened = new();
 
+    // The attempt whose reads count: one that lands after its request is over
+    // changes nothing.
+    private int _attempt;
+
     public System.IO.Stream Open(Context ctx)
     {
-        var transfer = ctx.Transfer;
-        if (transfer != null)
-        {
-            transfer["attempt"] = Convert.ToInt64(transfer.GetValueOrDefault("attempt") ?? 0L) + 1;
-            transfer["count"] = 0L;
-        }
-        var stream = new PlanStream(this, ctx, transfer);
         lock (_opened)
         {
+            var transfer = ctx.Transfer;
+            if (transfer != null)
+            {
+                transfer["attempt"] = Convert.ToInt64(transfer.GetValueOrDefault("attempt") ?? 0L) + 1;
+                transfer["count"] = 0L;
+            }
+            var stream = new PlanStream(this, ++_attempt, ctx, transfer);
             _opened.Add(stream);
+            return stream;
         }
-        return stream;
     }
 
     // Every reader the plan opened, then every source it holds.
@@ -248,6 +252,7 @@ public sealed class BodyPlan
         List<System.IO.Stream> opened;
         lock (_opened)
         {
+            _attempt++;
             opened = _opened.ToList();
             _opened.Clear();
         }
@@ -297,6 +302,7 @@ public sealed class BodyPlan
     private sealed class PlanStream : System.IO.Stream
     {
         private readonly BodyPlan _plan;
+        private readonly int _mine;
         private readonly Context _ctx;
         private readonly Dictionary<string, object?>? _transfer;
         private readonly IEnumerator<object> _parts;
@@ -304,9 +310,10 @@ public sealed class BodyPlan
         private byte[] _chunk = Array.Empty<byte>();
         private int _at;
 
-        public PlanStream(BodyPlan plan, Context ctx, Dictionary<string, object?>? transfer)
+        public PlanStream(BodyPlan plan, int mine, Context ctx, Dictionary<string, object?>? transfer)
         {
             _plan = plan;
+            _mine = mine;
             _ctx = ctx;
             _transfer = transfer;
             _parts = plan.Parts.ToList().GetEnumerator();
@@ -339,12 +346,7 @@ public sealed class BodyPlan
                     }
                     _chunk = next;
                     _at = 0;
-                    if (_transfer != null)
-                    {
-                        _transfer["count"] = Convert.ToInt64(_transfer.GetValueOrDefault("count") ?? 0L) +
-                            next.LongLength;
-                        (_transfer.GetValueOrDefault("tick") as Action<bool>)?.Invoke(false);
-                    }
+                    Counted(next.LongLength);
                 }
                 var n = Math.Min(count, _chunk.Length - _at);
                 Array.Copy(_chunk, _at, buffer, offset, n);
@@ -353,26 +355,51 @@ public sealed class BodyPlan
             }
             catch (Exception err)
             {
-                _plan.Failure = err;
+                lock (_plan._opened)
+                {
+                    if (_mine == _plan._attempt)
+                    {
+                        _plan.Failure = err;
+                    }
+                }
                 throw;
             }
+        }
+
+        private void Counted(long size)
+        {
+            Action? report = null;
+            lock (_plan._opened)
+            {
+                if (_transfer != null && _mine == _plan._attempt)
+                {
+                    _transfer["count"] = Convert.ToInt64(_transfer.GetValueOrDefault("count") ?? 0L) + size;
+                    report = (_transfer.GetValueOrDefault("due") as Func<bool, Action>)?.Invoke(false);
+                }
+            }
+            // The caller's callback runs outside the lock: one that waits
+            // never holds up the call.
+            report?.Invoke();
         }
 
         private byte[]? Next()
         {
             while (true)
             {
-                if (_reader != null)
+                // Held here, as the end of the request clears the field under a
+                // read in progress.
+                var reader = _reader;
+                if (reader != null)
                 {
-                    if (_reader.MoveNext())
+                    if (reader.MoveNext())
                     {
-                        if (0 < _reader.Current.Length)
+                        if (0 < reader.Current.Length)
                         {
-                            return _reader.Current;
+                            return reader.Current;
                         }
                         continue;
                     }
-                    _reader.Dispose();
+                    reader.Dispose();
                     _reader = null;
                 }
                 if (!_parts.MoveNext())

@@ -482,6 +482,14 @@ class TestCacheFeature:
         h.op(op="create", path="/w")
         assert len(calls) == 2
 
+    def test_an_empty_methods_list_caches_nothing(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"methods": []}}],
+                        server=server)
+        h.op(op="load", path="/w")
+        h.op(op="load", path="/w")
+        assert len(calls) == 2
+
     def test_does_not_cache_a_non_2xx(self):
         server, calls = recording_server(lambda _n, _fd: make_response(500))
         h = make_client([{"name": "cache"}], server=server)
@@ -620,6 +628,15 @@ class TestIdempotencyFeature:
         h = make_client([{"name": "idempotency"}], server=server)
         h.op(op="load", path="/w/1")
         assert calls[0]["fetchdef"]["headers"].get("Idempotency-Key") is None
+
+    def test_an_empty_methods_or_ops_list_names_none(self):
+        for options, keyed in [({"methods": [], "ops": []}, False),
+                               ({"methods": []}, True), ({"ops": []}, True)]:
+            server, calls = recording_server()
+            h = make_client([{"name": "idempotency", "options": options}],
+                            server=server)
+            h.op(op="create", path="/w")
+            assert keyed is ("Idempotency-Key" in calls[0]["fetchdef"]["headers"])
 
     def test_preserves_a_caller_key_and_honours_a_custom_header(self):
         server, calls = recording_server()
@@ -1060,7 +1077,7 @@ class TestActionKeys:
     def test_rbac_an_action_under_a_sensitive_key_is_masked_in_the_record(self):
         h = make_client([{"name": "rbac", "options": {
             "rules": {"episode.load:audio": "held"}, "permissions": []}}],
-            cleancfg=clean_config(keys="action"))
+            cleancfg=clean_config(keys=["action"]))
         res = h.op(entity="episode", op="load", reqmatch=self.AUDIO)
         assert res["error"].code == "rbac_denied"
         assert h.client._rbac["last"]["action"] == "[redacted]"
@@ -1068,7 +1085,7 @@ class TestActionKeys:
     @pytest.mark.skipif(not has_feature("metrics"), reason="metrics not in this SDK")
     def test_metrics_an_action_under_a_sensitive_key_is_masked_in_the_bucket_name(self):
         h = make_client([{"name": "metrics", "options": {}}],
-                        cleancfg=clean_config(keys="action"))
+                        cleancfg=clean_config(keys=["action"]))
         h.op(entity="episode", op="load", reqmatch=self.AUDIO)
         assert list(h.client._metrics["ops"].keys()) == ["episode.load:[redacted]"]
 
@@ -1076,7 +1093,7 @@ class TestActionKeys:
     def test_cost_an_action_under_a_sensitive_key_is_masked_in_the_bucket_name(self):
         h = make_client([{"name": "cost", "options": {
             "rates": {"episode.load:audio": 5, "*": 1}}}],
-            cleancfg=clean_config(keys="action"))
+            cleancfg=clean_config(keys=["action"]))
         h.op(entity="episode", op="load", reqmatch=self.AUDIO)
         assert h.client._cost["ops"] == {
             "episode.load:[redacted]": {"calls": 1, "amount": 5}}
@@ -1249,6 +1266,13 @@ class TestPagingFeature:
         h.op(op="load", path="/w/1")
         assert not re.search(r"[?&]page=", calls[0]["url"])
 
+    def test_an_empty_ops_list_pages_nothing(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "paging", "options": {"ops": []}}],
+                        server=server)
+        h.op(op="list", path="/w")
+        assert not re.search(r"[?&]page=", calls[0]["url"])
+
     def test_inactive_paging_stamps_nothing(self):
         server, calls = recording_server()
         h = make_client([{"name": "paging", "options": {"active": False}}],
@@ -1287,6 +1311,14 @@ class TestStreamingFeature:
     def test_non_list_op_is_not_streamed(self):
         h = make_client([{"name": "streaming"}])
         res = h.op(op="load")
+        assert getattr(res["result"], "streaming", None) is None
+
+    def test_an_empty_ops_list_streams_nothing(self):
+        server, _calls = recording_server(
+            lambda _n, _fd: make_response(200, ["a"]))
+        h = make_client([{"name": "streaming", "options": {"ops": []}}],
+                        server=server)
+        res = h.op(op="list", path="/w")
         assert getattr(res["result"], "streaming", None) is None
 
     def test_inactive_streaming_attaches_nothing(self):
@@ -1342,6 +1374,26 @@ class TestProxyFeature:
                         server=server)
         h.op(op="load")
         assert calls[0]["fetchdef"]["proxy"] == "http://env-proxy:8080"
+
+    @pytest.mark.parametrize("no_proxy, expected", [
+        ([], None), (["other.test"], "http://env-proxy:8080")])
+    def test_from_env_fills_an_empty_option(self, monkeypatch, no_proxy, expected):
+        monkeypatch.setenv("HTTPS_PROXY", "http://env-proxy:8080")
+        monkeypatch.setenv("NO_PROXY", "api.test")
+        server, calls = recording_server()
+        h = make_client([{"name": "proxy",
+                          "options": {"fromEnv": True, "url": "",
+                                      "noProxy": no_proxy}}],
+                        server=server, base="http://api.test")
+        h.op(op="load")
+        assert calls[0]["fetchdef"].get("proxy") == expected
+
+    def test_an_empty_url_is_no_url(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "proxy", "options": {"url": "", "noProxy": []}}],
+                        server=server)
+        h.op(op="load")
+        assert "proxy" not in calls[0]["fetchdef"]
 
     def test_inactive_proxy_does_not_wrap(self):
         server, calls = recording_server()
@@ -1556,6 +1608,16 @@ class TestValidateContent:
         assert {"binary$": "bytes", "size": 14} == seen[0]["data"]["audio"]
         assert "SECRET" not in json.dumps(seen, default=str) and "SECRET" not in repr(seen)
 
+    def test_f6_on_invalid_hears_of_a_wrong_file_once_and_masked(self):
+        for mode in ("throw", "report"):
+            for title, count in (("t", 1), (5, 2)):
+                seen = []
+                self._create({"mode": mode, "onInvalid": seen.append}, {"audio": 7},
+                             {"title": title, "password": "hunter22"})
+                assert [count] == [len(r["errs"]) for r in seen], (mode, seen)
+                assert "audio to be file content" in seen[0]["errs"][0]
+                assert "[redacted]" == seen[0]["data"]["password"]
+
 
 @pytest.mark.skipif(not has_feature("timeout"), reason="timeout not in this SDK")
 def test_l7_a_transfer_is_timed_by_its_limits_not_the_deadline():
@@ -1597,7 +1659,7 @@ def test_l7_a_transfer_is_timed_by_its_limits_not_the_deadline():
     base = "http://127.0.0.1:" + str(server.server_address[1])
     # An idle limit well above the trickle's pace, so a loaded machine cannot
     # read a slow tick as a stall.
-    client = ProjectNameSDK(at_path({"base": base, "auth": None, "feature": {
+    client = ProjectNameSDK(at_path({"base": base, "auth": {"active": False}, "feature": {
         "timeout": {"active": True, "ms": 50}, "binary": {"idle": 400}}}))
 
     def fetch(path, transfer):

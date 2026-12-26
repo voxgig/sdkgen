@@ -63,8 +63,9 @@ import java.util.function.{Consumer, Supplier}
 import javax.net.ssl.{SSLContext, SSLParameters, SSLSession}
 import java.util.logging.{Handler, Level, LogRecord, Logger}
 
-import ${scalapackage}.core.{Config, Context, Helpers, Response, Result, SdkEntity, SdkError, Spec, ${SDK}}
+import ${scalapackage}.core.{Config, Context, Helpers, OptionEntry, Response, Result, SdkEntity, SdkError, Spec, ${SDK}}
 import ${scalapackage}.feature.BaseFeature
+import ${scalapackage}.utility.OptionUtility
 import ${scalapackage}.utility.struct.Struct
 
 object SdkCleanTestMain {
@@ -74,21 +75,42 @@ object SdkCleanTestMain {
   private val AUTH_WHERE = "${scalastr(auth.where)}"
   private val AUTH_NAME = "${scalastr(auth.name)}"
 
-  private val CANARY_APIKEY = "CANARY-APIKEY-k9x2m7q4p1"
+  private val CANARY_CREDENTIAL = "CANARY-APIKEY-k9x2m7q4p1"
   private val CANARY_SECRET = "CANARY-SECRET-w3e8r5t2y6"
   private val CANARY_HEADER = "CANARY-HEADER-z1x4c7v0b3"
   private val CANARY_VALUE = "CANARY-VALUE-n5m8b2v9c4"
+
+  // The options the client's set binds, its credential's first.
+  private lazy val KEYS: List[String] = SdkTestSupport.setIds(SdkTestSupport.setOf())
+
+  // The values a sweep's client registers. Where the client takes no
+  // credential, nothing else registers the credential canary the scenarios quote.
+  private lazy val VALUES: JList[Object] =
+    SdkTestSupport.jl((CANARY_VALUE :: (if (KEYS.isEmpty) List(CANARY_CREDENTIAL) else Nil))*)
 
   private val MASK = "[redacted]"
 
   private def b64(s: String): String =
     Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
 
+  // Every other credential record holds a canary of its own, which the client
+  // registers by the record's secret flag, wherever the model moves it.
+  private lazy val FILLED: List[String] = OptionUtility.OPTION.keySet.toArray.toList.map(String.valueOf)
+    .filter(id => OptionUtility.walk(SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET),
+      SdkTestSupport.settingPath(id)) != null)
+
+  private lazy val RECORDS: List[(String, String)] = OptionUtility.OPTION.entrySet.toArray.toList
+    .map(_.asInstanceOf[java.util.Map.Entry[String, OptionEntry]])
+    .filter(e => e.getValue.active && e.getValue.secret && !FILLED.contains(e.getKey))
+    .zipWithIndex.map { case (e, i) =>
+      (e.getKey, "CANARY-RECORD" + i + "-" + e.getKey.replaceAll("[^A-Za-z0-9]", "") + "-q7w3e1")
+    }
+
   // Every form a canary can travel in.
-  private val FORMS: List[String] =
-    List(CANARY_APIKEY, CANARY_SECRET, CANARY_HEADER, CANARY_VALUE)
+  private lazy val FORMS: List[String] =
+    (List(CANARY_CREDENTIAL, CANARY_SECRET, CANARY_HEADER, CANARY_VALUE) ++ RECORDS.map(_._2))
       .flatMap(v => List(v, b64(v), URLEncoder.encode(v, StandardCharsets.UTF_8))) :+
-      b64(CANARY_APIKEY + ":" + CANARY_SECRET)
+      b64(CANARY_CREDENTIAL + ":" + CANARY_SECRET)
 
   // The marker a body of bytes carries.
   private val CONTENT = "CANARY-CONTENT-b7n3v9x1c5"
@@ -149,7 +171,7 @@ object SdkCleanTestMain {
     val it = m.entrySet().iterator()
     while (it.hasNext) {
       val e = it.next()
-      if (e.getKey.toLowerCase == name.toLowerCase) return e.getValue
+      if (e.getKey.equalsIgnoreCase(name)) return e.getValue
     }
     null
   }
@@ -165,7 +187,7 @@ object SdkCleanTestMain {
     List(
       ("text", text.contains(marker)),
       ("byte values", flat.contains(bytes.mkString(","))),
-      ("hex", flat.toLowerCase.contains(hex)),
+      ("hex", flat.toLowerCase(java.util.Locale.ROOT).contains(hex)),
       ("base64", flat.contains(b64(marker).replace("=", ""))),
     ).filter(f => f._2).map(f => f._1)
   }
@@ -253,7 +275,7 @@ object SdkCleanTestMain {
   final class StreamThrowFeature extends BaseFeature("streamthrow", "0.0.1", true) {
     override def preDone(ctx: Context): Unit = {
       val failing: Supplier[java.util.Iterator[Object]] = () => new java.util.Iterator[Object] {
-        override def hasNext: Boolean = throw new RuntimeException("stream saw " + CANARY_APIKEY)
+        override def hasNext: Boolean = throw new RuntimeException("stream saw " + CANARY_CREDENTIAL)
         override def next(): Object = throw new NoSuchElementException()
       }
       ctx.result.stream = failing
@@ -314,10 +336,22 @@ object SdkCleanTestMain {
         "unreadable" -> B(true))
     })
 
-  // Offline, as every generated suite is: the test OPTION resolves a required
-  // server variable to test-<name>, and installs no transport.
+  // Offline, as every generated suite is: test mode resolves a required
+  // server variable to test-<name>, and with the test feature off the
+  // scenario's own transport answers.
   private def offline(opts: JMap[String, Object]): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object](opts)
+    if (hasFeature("test")) {
+      val feature = new LinkedHashMap[String, Object]()
+      val was = Helpers.toMapAny(opts.get("feature"))
+      if (was != null) feature.putAll(was)
+      val test = new LinkedHashMap[String, Object]()
+      test.put("active", B(false))
+      val had = Helpers.toMapAny(feature.get("test"))
+      if (had != null) test.putAll(had)
+      feature.put("test", test)
+      out.put("feature", feature)
+    }
     out.put("test", om("active" -> B(true)))
     out
   }
@@ -334,17 +368,12 @@ object SdkCleanTestMain {
   // A signing scheme places no credential in the request: its signature is
   // written on the transport's own copy, which no diagnostic reads.
   private lazy val signs: Boolean = {
-    val opts = new LinkedHashMap[String, Object]()
-    opts.put("apikey", CANARY_APIKEY)
-    opts.put("secret", CANARY_SECRET)
-    val sdk = construct(opts)
-    val name = Struct.getpath(SdkTestSupport.atHome(sdk.optionsMap()), java.util.List.of("auth", "scheme"))
-    val schemes = sdk.getRootCtx().config.get("schemes") match {
-      case l: JList[_] => l.toArray.toList
-      case _ => Nil
+    val sdk = construct(SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET))
+    val name = Struct.getpath(SdkTestSupport.atHome(sdk.options()), java.util.List.of("auth", "scheme"))
+    SdkTestSupport.sets().find(s => name != null && name == s.get("name")) match {
+      case Some(set) => OptionUtility.setSchemes(set).forall(s => "hmac" == s.get("kind"))
+      case None => false
     }
-    schemes.exists(s => name != null && name == Struct.getprop(s, "name") &&
-      "hmac" == Struct.getprop(s, "kind"))
   }
 
   // Every diagnostic feature this SDK ships, each with a capturing sink.
@@ -363,7 +392,7 @@ object SdkCleanTestMain {
       })
       feature.put("log", om("active" -> B(true), "logger" -> logger))
     }
-    if (hasFeature("debug")) feature.put("debug", om("active" -> B(true), "trace" -> B(true), "onEntry" -> capture("debug")))
+    if (hasFeature("debug")) feature.put("debug", om("active" -> B(true), "trace" -> B(true), "sink" -> capture("debug")))
     if (hasFeature("audit")) feature.put("audit", om("active" -> B(true), "sink" -> capture("audit")))
     if (hasFeature("telemetry")) feature.put("telemetry", om("active" -> B(true), "exporter" -> capture("telemetry")))
     if (hasFeature("cost")) feature.put("cost", om("active" -> B(true), "sink" -> capture("cost")))
@@ -377,15 +406,14 @@ object SdkCleanTestMain {
     val feature = diagnostics(sinks)
 
     val clean = new LinkedHashMap[String, Object]()
-    clean.put("values", CANARY_VALUE)
+    clean.put("values", VALUES)
     if (cleanopts != null) clean.putAll(cleanopts)
 
     val fetcher: (Context, String, JMap[String, Object]) => Object =
       (_, url, fetchdef) => scenario.respond(url, fetchdef)
 
-    val opts = new LinkedHashMap[String, Object]()
-    opts.put("apikey", CANARY_APIKEY)
-    opts.put("secret", CANARY_SECRET)
+    val opts = SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET)
+    for ((id, value) <- RECORDS) SdkTestSupport.place(opts, SdkTestSupport.settingPath(id), value)
     opts.put("headers", om("X-Custom-Token" -> CANARY_HEADER))
     opts.put("clean", clean)
     opts.put("feature", feature)
@@ -463,7 +491,8 @@ object SdkCleanTestMain {
   private def usableOp(): Target = {
     val plainFetch: (Context, String, JMap[String, Object]) => Object =
       (_, _, _) => response(200, om("id" -> "i1"), null)
-    val plain = construct(om("apikey" -> CANARY_APIKEY, "utility" -> om("fetcher" -> plainFetch)))
+    val plain = construct(SdkTestSupport.merge(SdkTestSupport.credential(CANARY_CREDENTIAL),
+      om("utility" -> om("fetcher" -> plainFetch))))
     val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
     if (entities == null) return null
     val rank = Map("list" -> 0, "load" -> 1)
@@ -500,7 +529,7 @@ object SdkCleanTestMain {
   // The first operation with a point that sends a raw body the model marks
   // binary, with every path parameter of that point filled in.
   private def binaryOp(): Target = {
-    val client = construct(om("apikey" -> CANARY_APIKEY))
+    val client = construct(SdkTestSupport.credential(CANARY_CREDENTIAL))
     val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
     if (entities == null) return null
     var found: Target = null
@@ -598,20 +627,25 @@ object SdkCleanTestMain {
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepareAuth placed.
-    drive(makeSdk(SCENARIOS.head, sinks, null, auth = om("name" -> "zzcred")), target, null, sinks)
+    // out whichever name prepareAuth placed. A set of several schemes takes
+    // no name.
+    if (OptionUtility.setSchemes(SdkTestSupport.setOf()).size < 2) {
+      drive(makeSdk(SCENARIOS.head, sinks, null, auth = om("name" -> "zzcred")), target, null, sinks)
+    }
 
     // A credential mistyped as a map is rejected by validation, whose message
-    // quotes the value it rejected.
-    val rejected =
-      try {
-        new ${SDK}(SdkTestSupport.atPath(offline(om("apikey" -> om("value" -> CANARY_APIKEY),
-          "clean" -> om("values" -> CANARY_VALUE)))))
-        null
-      }
-      catch { case e: RuntimeException => e }
-    rep.check("clean.mistyped", rejected != null, "a credential mistyped as a map should be rejected")
-    if (rejected != null) collect(sinks, "rejected", rejected)
+    // quotes the value it rejected; with and without a clean block.
+    for (cleanblock <- if (KEYS.isEmpty) Nil else List(om("clean" -> om("values" -> SdkTestSupport.jl(CANARY_VALUE))), om())) {
+      val rejected =
+        try {
+          new ${SDK}(SdkTestSupport.atPath(offline(SdkTestSupport.merge(
+            SdkTestSupport.credential(om("value" -> CANARY_CREDENTIAL)), cleanblock))))
+          null
+        }
+        catch { case e: RuntimeException => e }
+      rep.check("clean.mistyped", rejected != null, "a credential mistyped as a map should be rejected")
+      if (rejected != null) collect(sinks, "rejected", rejected)
+    }
 
     // An exception a feature hook throws, quoting the request, skips makeError.
     for (unexpected <- List(false, true)) {
@@ -655,17 +689,20 @@ object SdkCleanTestMain {
     collect(sinks, "coded", coded)
 
     // The clean registry holds every credential in plain form, and is no option.
-    val held = SdkTestSupport.atHome(construct(om("apikey" -> CANARY_APIKEY)).optionsMap())
+    val held = SdkTestSupport.atHome(construct(SdkTestSupport.credential(CANARY_CREDENTIAL)).options())
     val helddump = dump(held)
-    rep.check("clean.options-apikey", CANARY_APIKEY == held.get("apikey"), "optionsMap lost the caller's apikey")
+    if (KEYS.nonEmpty) rep.check("clean.options-credential",
+      CANARY_CREDENTIAL == OptionUtility.walk(held, KEYS.head), "options() lost the caller's credential")
     rep.check("clean.options-registry",
-      leaks(helddump.replaceFirst(java.util.regex.Pattern.quote(CANARY_APIKEY), "")).isEmpty,
-      "optionsMap carries a credential beyond the option the caller set: " + helddump)
+      leaks(helddump.replaceFirst(java.util.regex.Pattern.quote(CANARY_CREDENTIAL), "")).isEmpty,
+      "options() carries a credential beyond the option the caller set: " + helddump)
 
     val all = sinks.toArray(new Array[Sink](0)).toList
     val leaked = all.map(s => (s.name, leaks(s.text))).filter(l => l._2.nonEmpty)
 
     println("clean: swept " + all.size + " surface(s), " + leaked.size + " leak(s)")
+    println("clean: " + RECORDS.size + " other credential record(s) carried a canary" +
+      (if (RECORDS.isEmpty) "" else ": " + RECORDS.map(r => SdkTestSupport.pathOf(r._1)).mkString(", ")))
 
     rep.check("clean.no-leak", leaked.isEmpty, "credential leaked through: " +
       leaked.map(l => l._1 + " [" + l._2.mkString(", ") + "]").mkString("; "))
@@ -737,7 +774,8 @@ object SdkCleanTestMain {
       case e: SdkError =>
         val text = Struct.jsonify(plain(e.spec))
         rep.check("clean.off.raw-spec",
-          text.contains(CANARY_APIKEY) || text.contains(b64(CANARY_APIKEY + ":" + CANARY_SECRET)),
+          text.contains(CANARY_CREDENTIAL) || RECORDS.exists(r => text.contains(r._2)) ||
+            text.contains(b64(CANARY_CREDENTIAL + ":" + CANARY_SECRET)),
           "the raw spec should carry the credential when clean is off")
       case _ =>
     }
@@ -949,7 +987,7 @@ object SdkCleanTestMain {
       val matchArgs: JMap[String, Object], val media: String)
 
   private def binarySlots(): List[Slot] = {
-    val probe = construct(om("apikey" -> CANARY_APIKEY))
+    val probe = construct(SdkTestSupport.credential(CANARY_CREDENTIAL))
     val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
     if (entities == null) return Nil
     val out = new ArrayList[Slot]()
@@ -1101,15 +1139,13 @@ object SdkCleanTestMain {
     // Live, a signing scheme is refused without its feature.
     if (signs) feature.put("hmac", om("active" -> B(true)))
     val clean = new LinkedHashMap[String, Object]()
-    clean.put("values", CANARY_VALUE)
+    clean.put("values", VALUES)
     if (cleanopts != null) clean.putAll(cleanopts)
-    SdkTestSupport.extendedClient(om(
+    SdkTestSupport.extendedClient(SdkTestSupport.merge(SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET), om(
       "base" -> "https://api.example.test",
-      "apikey" -> CANARY_APIKEY,
-      "secret" -> CANARY_SECRET,
       "feature" -> feature,
       "extend" -> SdkTestSupport.jl(new CaptureFeature(sinks)),
-      "clean" -> clean))
+      "clean" -> clean)))
   }
 
   private def transfer(sdk: ${SDK}, slot: Slot, ctrl: JMap[String, Object], sinks: ArrayList[Sink]): Throwable = {
@@ -1222,41 +1258,40 @@ object SdkCleanTestMain {
   }
 
   // A feature's name is not a field name: only the sensitive names inside its
-  // settings register. An entity block, of per-entity settings or seeded
-  // records keyed by entity name and id, is not read at all, and nor are
-  // rbac's rules, keyed by entity and operation names.
+  // settings register. The test feature's entity block, of seeded records
+  // keyed by entity name and id, is not read at all, and nor are rbac's
+  // rules, keyed by entity and operation names.
   private def featureNames(rep: SdkTestReport): Unit = {
-    val sdk = construct(om(
-      "apikey" -> CANARY_APIKEY,
+    val sdk = construct(SdkTestSupport.merge(SdkTestSupport.credential(CANARY_CREDENTIAL), om(
       "feature" -> om(
         "zzsecrets" -> om("active" -> B(false), "kind" -> "PLAINSETTING-q8w2e4r6"),
         "zzfeat" -> om("active" -> B(false), "apitoken" -> "FEATTOKEN-z9y8x7w6"),
         "rbac" -> om("active" -> B(false), "rules" -> om("zztoken.load" -> "PLAINRULE-k7j5h3g1")),
         "test" -> om("active" -> B(false), "entity" -> om(
-          "zztoken" -> om("ZZTOKEN01" -> om("note" -> "PLAINRECORD-t5r3e1w9"))))),
-      "entity" -> om("zztoken" -> om("alias" -> om("zzkey" -> "PLAINALIAS-m2n4b6v8")))))
+          "zztoken" -> om("ZZTOKEN01" -> om("note" -> "PLAINRECORD-t5r3e1w9"))))))))
     def clean(s: String): Object = sdk.getUtility().clean(sdk.getRootCtx(), s)
 
     rep.eq("clean.feature.setting", "kind PLAINSETTING-q8w2e4r6", clean("kind PLAINSETTING-q8w2e4r6"))
     rep.eq("clean.feature.token", "token " + MASK, clean("token FEATTOKEN-z9y8x7w6"))
     rep.eq("clean.entity.record", "record PLAINRECORD-t5r3e1w9", clean("record PLAINRECORD-t5r3e1w9"))
-    rep.eq("clean.entity.alias", "alias PLAINALIAS-m2n4b6v8", clean("alias PLAINALIAS-m2n4b6v8"))
     rep.eq("clean.rbac.rule", "rule PLAINRULE-k7j5h3g1", clean("rule PLAINRULE-k7j5h3g1"))
   }
 
+  // In test mode, where a required option is not asked for.
   private def configBlock(rep: SdkTestReport): Unit = {
     val utility = construct(om()).getUtility()
-    val config = om("options" ->
-      SdkTestSupport.atPath(om("clean" -> om("keys" -> "zzsens", "values" -> "CONFIG-SEEDED-1"))))
+    val config = om("options" -> SdkTestSupport.atPath(om("clean" -> om(
+      "keys" -> SdkTestSupport.jl("zzsens"), "values" -> SdkTestSupport.jl("CONFIG-SEEDED-1")))))
     val ctx = utility.makeContext(om("utility" -> utility, "config" -> config,
-      "options" -> SdkTestSupport.atPath(om("clean" -> om("values" -> "CALLER-SEEDED-2")))), null)
+      "options" -> SdkTestSupport.atPath(om("clean" -> om("values" -> SdkTestSupport.jl("CALLER-SEEDED-2")),
+        "test" -> om("active" -> B(true))))), null)
     ctx.options = utility.makeOptions(ctx)
 
     rep.eq("clean.config.values", "a " + MASK + " b " + MASK,
       utility.clean(ctx, "a CONFIG-SEEDED-1 b CALLER-SEEDED-2"))
     val masked = Helpers.toMapAny(utility.clean(ctx, om("my_zzsens" -> "x", "other" -> "y")))
     rep.eq("clean.config.keys", om("my_zzsens" -> MASK, "other" -> "y"), masked)
-    rep.eq("clean.config.unchanged", "CONFIG-SEEDED-1",
+    rep.eq("clean.config.unchanged", SdkTestSupport.jl("CONFIG-SEEDED-1"),
       Struct.getpath(config, "options." + SdkTestSupport.pathOf("clean.values")))
   }
 
@@ -1264,20 +1299,20 @@ object SdkCleanTestMain {
   private def cleanSetting(rep: SdkTestReport): Unit = {
     val utility = construct(om()).getUtility()
     val ctx = utility.makeContext(om("utility" -> utility, "config" -> om("options" -> om()),
-      "options" -> SdkTestSupport.atPath(om("clean" -> om("keys" -> "key,pass")))), null)
+      "options" -> SdkTestSupport.atPath(om("clean" -> om("keys" -> SdkTestSupport.jl("key", "pass"))))), null)
     ctx.options = utility.makeOptions(ctx)
 
-    rep.eq("clean.setting.values", "a key,pass b", utility.clean(ctx, "a key,pass b"))
+    rep.eq("clean.setting.values", "a key pass b", utility.clean(ctx, "a key pass b"))
     rep.eq("clean.setting.keys", om("pass" -> MASK), Helpers.toMapAny(utility.clean(ctx, om("pass" -> "v"))))
   }
 
   private def noBlock(rep: SdkTestReport): Unit = {
     val utility = construct(om()).getUtility()
     val ctx = utility.makeContext(om("utility" -> utility,
-      "options" -> SdkTestSupport.atPath(om("apikey" -> "NOBLOCK-APIKEY-k3j5h7"))), null)
+      "options" -> SdkTestSupport.atPath(SdkTestSupport.credential("NOBLOCK-APIKEY-k3j5h7"))), null)
     ctx.options = utility.makeOptions(ctx)
 
-    rep.eq("clean.no-block.values", "failed with " + MASK,
+    if (KEYS.nonEmpty) rep.eq("clean.no-block.values", "failed with " + MASK,
       utility.clean(ctx, "failed with NOBLOCK-APIKEY-k3j5h7"))
     val masked = Helpers.toMapAny(utility.clean(ctx, om("x-session-token" -> "RESP-TOKEN-a1b2c3d4e5")))
     rep.eq("clean.no-block.keys", om("x-session-token" -> MASK), masked)

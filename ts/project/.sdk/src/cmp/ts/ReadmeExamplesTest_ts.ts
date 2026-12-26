@@ -56,9 +56,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   // The examples of an SDK with the binary feature turn it on.
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     jsObject(optionPairs(model, [['feature.binary.active', 'true']])) : 'undefined'
-  const auth = optionPath(model, 'auth')
-  const credhint = null == auth ? '\'Pass the credential it names.\'' :
-    '\'Pass the credential it names, or ' + auth + ': null for a client that calls only \' +\n' +
+  const authActive = optionPath(model, 'auth.active')
+  const credhint = null == authActive ? '\'Pass the credential it names.\'' :
+    '\'Pass the credential it names, or set ' + authActive + ' to false for a client that calls only \' +\n' +
     '      \'operations needing none.\''
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
@@ -76,18 +76,22 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 //      SDK types (e.g. \`.data\` on a \`list()\` array, or a string id where a
 //      number is required) is a compile error.
 //  (2) EXECUTE — every RUNNABLE block (one that constructs the SDK or
-//      drives \`client.\`) is rewritten to seeded test mode, transpiled to
-//      JS, and run offline. A programming error (undefined method,
-//      wrong-arg-count, bad symbol) fails the test; only an expected domain
-//      error (a 404 / "Not found" for an unseeded id) is tolerated. A block
+//      drives \`client.\`) is transpiled to JS and run offline. A block that
+//      makes its own mock client, \`${Name}SDK.test(...)\`, runs as printed;
+//      any other is rewritten to seeded test mode. A programming error
+//      (undefined method, wrong-arg-count, bad symbol) fails the test; only
+//      an expected domain error (a 404 / "Not found" for an unseeded id) is
+//      tolerated, and none in a block that makes its own mock client, which
+//      must seed what it loads, or in a file example, whose record and
+//      content are seeded. A block
 //      that drives an upload session is type-checked only: the mock answers
 //      no session. Each \`new ${Name}SDK(...)\` the block runs is also built
 //      as written, outside test mode, and a client the SDK refuses with its
 //      own error fails the block: a reader running it would get that error.
 //      An environment variable the block reads, unset here, and a credential
 //      option it passes empty, hold a placeholder for that build. A
-//      construction whose one argument is a name the block never assigns is a
-//      signature, and runs seeded only; one whose arguments cannot be
+//      construction whose arguments are all names the block never assigns is
+//      a signature, and runs seeded only; one whose arguments cannot be
 //      evaluated here, or that fails with any other error, is not judged.
 //  (3) COMPLETENESS — every block is partitioned into exactly one of
 //      { executed, typechecked-only, illustration } and the counts must sum
@@ -116,7 +120,8 @@ const SDK_NAME = '${Name}SDK'
 const SDK_ROOT = Path.join(__dirname, '..').split(Path.sep).join('/')
 
 // A fixture for every entity, so list()/load() resolve offline with no
-// network. Snippet client construction is rewritten to seed this.
+// network. Snippet client construction is rewritten to seed this, but for a
+// mock client a snippet makes itself.
 const TEST_SEED = ${seedLiteral}
 const SEED_ARG = JSON.stringify(TEST_SEED)
 const SDK_OPTS: any = ${sdkopts}
@@ -396,34 +401,38 @@ function replaceCalls(code: string, head: RegExp, to: string | ((args: string) =
 
 
 // Turn a documented snippet into an offline-runnable one: strip imports,
-// rewrite \`<Sdk>SDK.test(...)\` and each signature to a seeded test-mode
-// client and any other \`new <Sdk>SDK(...)\` to a build as written that
-// answers one, and give snippets that reference \`client\` without
-// constructing one a shared seeded client.
-function rewriteForRun(code: string): { src: string, signatures: number } {
+// keep each mock client it makes, \`<Sdk>SDK.test(...)\`, as printed, rewrite
+// each signature to a seeded test-mode client and any other
+// \`new <Sdk>SDK(...)\` to a build as written that answers one, and give
+// snippets that reference \`client\` without constructing one a shared seeded
+// client.
+function rewriteForRun(code: string): { src: string, signatures: number, mocks: number } {
   let signatures = 0
+  let mocks = 0
   let out = stripImports(code)
-  out = replaceCalls(out, /${Name}SDK\\.test\\s*\\(/g, SEEDED_CTOR)
+  out = replaceCalls(out, /${Name}SDK\\.test\\s*\\(/g, (args: string) =>
+    isSignature(args, code) ? SEEDED_CTOR : (mocks++, SDK_NAME + '.test(' + args + ')'))
   out = replaceCalls(out, /\\bnew\\s+${Name}SDK\\s*\\(/g, (args: string) =>
     isSignature(args, code) ? (signatures++, SEEDED_CTOR) : AS_WRITTEN + '(() => [' + args + '])')
   if (CLIENT.test(out) && !/\\b(?:const|let|var)\\s+client\\b/.test(out)) {
     out = 'const client = ' + SEEDED_CTOR + '\\n' + out
   }
-  return { src: out, signatures }
+  return { src: out, signatures, mocks }
 }
 
 
-// A construction whose whole argument list is one name the block never
-// assigns is a signature, the parameter named under its heading.
+// A construction whose arguments are all names the block never assigns is a
+// signature, the parameters named under its heading.
 function isSignature(args: string, code: string): boolean {
-  const name = args.trim()
-  if (!/^[A-Za-z_$][\\w$]*$/.test(name) || VALUES.includes(name)) {
-    return false
-  }
-  const at = name.replace(/\\$/g, '\\\\$')
-  return !new RegExp('\\\\b(?:const|let|var|function|class)\\\\s+' + at + '(?![\\\\w$])|' +
-    '\\\\b(?:const|let|var)\\\\s*[{[][^=]*(?<![\\\\w$])' + at + '(?![\\\\w$])|' +
-    '(?<![\\\\w$.])' + at + '\\\\s*=(?!=)').test(code)
+  return args.split(',').map((arg) => arg.trim()).every((name) => {
+    if (!/^[A-Za-z_$][\\w$]*$/.test(name) || VALUES.includes(name)) {
+      return false
+    }
+    const at = name.replace(/\\$/g, '\\\\$')
+    return !new RegExp('\\\\b(?:const|let|var|function|class)\\\\s+' + at + '(?![\\\\w$])|' +
+      '\\\\b(?:const|let|var)\\\\s*[{[][^=]*(?<![\\\\w$])' + at + '(?![\\\\w$])|' +
+      '(?<![\\\\w$.])' + at + '\\\\s*=(?!=)').test(code)
+  })
 }
 
 
@@ -509,7 +518,7 @@ async function executeBlocks(blocks: string[]): Promise<string[]> {
       continue
     }
 
-    const { src, signatures } = rewriteForRun(blocks[i])
+    const { src, signatures, mocks } = rewriteForRun(blocks[i])
     if ('' === src.trim()) {
       continue
     }
@@ -550,11 +559,12 @@ async function executeBlocks(blocks: string[]): Promise<string[]> {
       // Tolerate the one expected domain error: no fixture seeded for the
       // requested id (a 404 / "Not found" from test mode). A programming
       // error (undefined method/symbol, wrong arg count) is a real doc bug
-      // and is NOT tolerated.
-      if (/\\b(?:404|not found)\\b/i.test(msg)) {
+      // and is NOT tolerated. Nor is a 404 from a mock client the block makes
+      // itself, or from a file example, whose record is seeded.
+      if (/\\b(?:404|not found)\\b/i.test(msg) && 0 === mocks && !/\\.binary\\(/.test(blocks[i])) {
         continue
       }
-      failures.push('snippet ' + i + ' threw at runtime: ' + msg)
+      failures.push('snippet ' + i + ' threw at runtime: ' + msg + '\\n\\n' + indentBlock(blocks[i]))
     } finally {
       process.chdir(cwd)
       Fs.rmSync(dir, { recursive: true, force: true })

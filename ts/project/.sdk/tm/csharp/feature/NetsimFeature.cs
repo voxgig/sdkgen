@@ -17,10 +17,12 @@ public class NetsimFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
-    private long _seed;
     private Func<Context, object?, Dictionary<string, object?>?, object?> _faults = (_, res, _) => res;
 
-    // Activity tracking (mirrors the ts client._netsim record).
+    // The generator's seed and the activity tracking (mirrors the ts
+    // client._netsim record) change under _lock.
+    private readonly object _lock = new();
+    private long _seed;
     public int Calls;
     public List<Dictionary<string, object?>> Applied = new();
 
@@ -59,8 +61,12 @@ public class NetsimFeature : BaseFeature
         FetcherFunc inner)
     {
         var opts = _options;
-        Calls++;
-        var call = Calls;
+        int call;
+        lock (_lock)
+        {
+            Calls++;
+            call = Calls;
+        }
 
         // Record the simulated conditions for test/debug inspection.
         var applied = new Dictionary<string, object?>();
@@ -162,20 +168,27 @@ public class NetsimFeature : BaseFeature
     // congruential generator.
     private double Rand()
     {
-        _seed = (_seed * 1103515245 + 12345) & 0x7fffffff;
-        return _seed / (double)0x7fffffff;
+        lock (_lock)
+        {
+            _seed = (_seed * 1103515245 + 12345) & 0x7fffffff;
+            return _seed / (double)0x7fffffff;
+        }
     }
 
     private void Track(Context ctx, Dictionary<string, object?> applied)
     {
-        Applied.Add(applied);
-        if (ctx.Ctrl?.Explain != null)
+        var explain = ctx.Ctrl?.Explain;
+        lock (_lock)
         {
-            ctx.Ctrl.Explain["netsim"] = new Dictionary<string, object?>
+            Applied.Add(applied);
+            if (explain != null)
             {
-                ["calls"] = Calls,
-                ["applied"] = Applied.Cast<object?>().ToList(),
-            };
+                explain["netsim"] = new Dictionary<string, object?>
+                {
+                    ["calls"] = Calls,
+                    ["applied"] = Applied.Cast<object?>().ToList(),
+                };
+            }
         }
     }
 

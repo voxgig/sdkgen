@@ -11,7 +11,7 @@ final class PipelineTest: XCTestCase {
   // --- helpers ------------------------------------------------------------
 
   private func plClient(_ sdkopts: VMap?) -> (ProjectNameSDK, Utility) {
-    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
+    let client = try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
     return (client, client.getUtility())
   }
 
@@ -62,7 +62,7 @@ final class PipelineTest: XCTestCase {
         ("points", .list([.map(plain), .map(audio)]))))
       // Options of its own, read as given: a context with no table.
       ctx.optable = nil
-      ctx.options = SdkRunner.atPath(vm(("allow", .map(vm(("op", .string(allow)))))))
+      ctx.options = SdkRunner.atPath(vm(("allow", .map(vm(("op", .list([.string(allow)])))))))
       ctx.reqmatch = reqmatch
       ctx.match = VMap()
       do {
@@ -91,40 +91,47 @@ final class PipelineTest: XCTestCase {
 
   // resolveOpts runs makeOptions over an options.feature value (map or list),
   // returning the options and the context whose table holds the order it
-  // derives. The config declares each feature named here: makeOptions
-  // refuses any other.
-  private func resolveOpts(_ feature: Value) -> (opts: VMap, ctx: Context) {
+  // derives. The config declares each feature named here, and the server the
+  // options name: makeOptions refuses any other.
+  private func resolveOpts(_ feature: Value) throws -> (opts: VMap, ctx: Context) {
     let (client, utility) = plClient(nil)
-    let options = VMap()
-    options.entries["feature"] = feature
+    let options = SdkRunner.atPath(vm(("feature", feature)))
+    let server = vm(
+      ("name", optionWalk(.map(options), SdkRunner.pathOf("server.name"))),
+      ("url", .string("https://order.example.test")))
     let cfg = VMap()
     cfg.entries["options"] = .map(VMap())
+    cfg.entries["servers"] = .list(VList([.map(server)]))
     let generated = VMap()
     for name in ["cache", "metrics", "retry", "test"] { generated.entries[name] = .map(VMap()) }
     cfg.entries["feature"] = .map(generated)
     let ctxmap: [String: Any?] = [
-      "client": client, "utility": utility, "options": SdkRunner.atPath(options), "config": cfg,
+      "client": client, "utility": utility, "options": options, "config": cfg,
     ]
     let ctx = utility.makeContext(ctxmap, client.getRootCtx())
-    return (SdkRunner.atHome(utility.makeOptions(ctx)), ctx)
+    let made = try utility.makeOptions(ctx)
+    return (SdkRunner.atHome(made), ctx)
   }
 
+  // Of the active ones, as the constructor reads it: an option filled in names
+  // its feature too.
   private func featureOrder(_ resolved: (opts: VMap, ctx: Context)) -> String {
     guard let list = option(resolved.ctx, DERIVED.featureorder).asList else { return "" }
-    return list.items.map { $0.asString ?? "" }.joined(separator: ",")
+    return list.items.compactMap { $0.asString }
+      .filter { featureOption(resolved.ctx, $0, "active") == .bool(true) }.joined(separator: ",")
   }
 
   func testFeatureOrderMapIsTestFirst() {
     let feature = vm(
       ("metrics", .map(vm(("active", .bool(true))))),
       ("test", .map(vm(("active", .bool(true))))))
-    XCTAssertEqual(featureOrder(resolveOpts(.map(feature))), "test,metrics")
+    XCTAssertEqual(try featureOrder(resolveOpts(.map(feature))), "test,metrics")
   }
 
-  func testFeatureOrderArrayPreservesExplicitOrder() {
+  func testFeatureOrderArrayPreservesExplicitOrder() throws {
     let e1 = vm(("name", .string("metrics")), ("active", .bool(true)))
     let e2 = vm(("name", .string("test")), ("active", .bool(true)))
-    let o = resolveOpts(.list(VList([.map(e1), .map(e2)])))
+    let o = try resolveOpts(.list(VList([.map(e1), .map(e2)])))
     XCTAssertEqual(featureOrder(o), "metrics,test")
     // The list is normalized to a map for merge/init; opts are preserved.
     XCTAssertEqual(gpath(o.opts, "feature", "metrics", "active"), .bool(true))
@@ -135,7 +142,7 @@ final class PipelineTest: XCTestCase {
     let feature = vm(
       ("retry", .map(vm(("active", .bool(true))))),
       ("cache", .map(vm(("active", .bool(true))))))
-    XCTAssertEqual(featureOrder(resolveOpts(.map(feature))), "cache,retry")
+    XCTAssertEqual(try featureOrder(resolveOpts(.map(feature))), "cache,retry")
   }
 
   // PlEntity is a minimal fake entity for the list-wrap test.
@@ -295,7 +302,7 @@ final class PipelineTest: XCTestCase {
   }
 
   func testListedRecordIsOneEntityOnTheClientUtilityWithEachHookOnce() throws {
-    let client = ProjectNameSDK.testSDK(nil, nil)
+    let client = try ProjectNameSDK.testSDK(nil, nil)
     let ent = try plAnEntity(client)
     let utility = client.getRootCtx().utility!
     let fired = plRecording(utility)
@@ -313,7 +320,7 @@ final class PipelineTest: XCTestCase {
   }
 
   func testEntitySeesAUtilityMemberTheClientSetsAfterTheEntityWasMade() throws {
-    let client = ProjectNameSDK.testSDK(nil, nil)
+    let client = try ProjectNameSDK.testSDK(nil, nil)
     let ent = try plAnEntity(client)
     let fired = plRecording(client.getRootCtx().utility!)
     ent.data(.map(vm(("id", .string("item0")))))
@@ -377,6 +384,146 @@ final class PipelineTest: XCTestCase {
     ctx.spec = reqSpec()
     _ = try! utility.makeRequest(ctx)
     XCTAssertNotNil(ctx.ctrl.explain?.entries["fetchdef"])
+  }
+
+  // --- prepareBody --------------------------------------------------------
+
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  private func undeclaredBodySpec(_ data: VMap, _ call: VMap? = nil) throws -> Spec {
+    let (client, utility) = plClient(nil)
+    let ctx = plCtx(client, utility, nil)
+    func arg(_ kind: String, _ name: String, _ orig: String) -> Value {
+      return .list([.map(vm(("name", .string(name)), ("orig", .string(orig)), ("kind", .string(kind))))])
+    }
+    let args = vm(
+      ("params", arg("param", "id", "id")),
+      ("header", arg("header", "trace", "X-Trace")),
+      ("query", arg("query", "full", "full")),
+      ("path", .list([.map(vm(("name", .string("id"))))])))
+    ctx.op = Operation(vm(("name", .string("update")), ("input", .string("data"))))
+    ctx.point = vm(
+      ("method", .string("PUT")),
+      ("parts", .list([.string("thing"), .string("{id}"), .string("seen")])),
+      ("params", .list([.string("id")])),
+      ("args", .map(args)),
+      ("transform", .map(vm(("req", .string("`reqdata`")), ("res", .string("`body`"))))),
+      ("body", .map(vm(("kind", .string("none"))))))
+    ctx.reqdata = data
+    ctx.ctrl.headers = call
+    let spec = reqSpec()
+    spec.headers = ownHeaders(call)
+    ctx.spec = spec
+    spec.params = utility.prepareParams(ctx)
+    spec.body = try utility.prepareBody(ctx)
+    _ = try utility.makeFetchDef(ctx)
+    return spec
+  }
+
+  // The call's own headers, or else the client's.
+  private func ownHeaders(_ call: VMap? = nil) -> VMap {
+    let headers = VMap()
+    for (key, val) in (call ?? vm(("content-type", .string("application/json")))).entries {
+      headers.entries[key] = val
+    }
+    return headers
+  }
+
+  func testPrepareBodyUndeclaredSendsTheArgumentsWithoutOne() throws {
+    let spec = try undeclaredBodySpec(
+      vm(("id", .string("t1")), ("trace", .string("a1")), ("full", .bool(true))))
+    XCTAssertTrue(spec.body.isNoval)
+    XCTAssertTrue(SdkRunner.deepEqual(.map(spec.headers), .map(VMap())))
+    XCTAssertTrue(SdkRunner.deepEqual(.map(spec.params), .map(vm(("id", .string("t1"))))))
+  }
+
+  func testPrepareBodyWithoutOneTheContentTypeACallPassesItselfStays() throws {
+    let own = vm(("Content-Type", .string("text/plain")))
+    let spec = try undeclaredBodySpec(vm(("id", .string("t1"))), own)
+    XCTAssertTrue(spec.body.isNoval)
+    XCTAssertTrue(SdkRunner.deepEqual(.map(spec.headers), .map(own)))
+  }
+
+  func testPrepareBodyUndeclaredIsSentForANameBeyondTheArguments() throws {
+    let spec = try undeclaredBodySpec(
+      vm(("id", .string("t1")), ("trace", .string("a1")), ("note", .string("n"))))
+    XCTAssertTrue(SdkRunner.deepEqual(spec.body, .map(vm(("note", .string("n"))))))
+    XCTAssertTrue(SdkRunner.deepEqual(
+      .map(spec.headers), .map(vm(("content-type", .string("application/json"))))))
+  }
+
+  // --- makeFetchDef -------------------------------------------------------
+
+  private func sentHeaders(_ method: String, _ body: Value = .noval, _ call: VMap? = nil) throws -> Value {
+    let (client, utility) = plClient(nil)
+    let ctx = plCtx(client, utility, nil)
+    ctx.ctrl.headers = call
+    let spec = reqSpec()
+    spec.method = method
+    spec.body = body
+    spec.headers = ownHeaders(call)
+    ctx.spec = spec
+    return try utility.makeFetchDef(ctx).entries["headers"] ?? .noval
+  }
+
+  func testMakeFetchDefDeleteWithoutABodyStatesNoContentType() throws {
+    let sent = try sentHeaders("DELETE")
+    XCTAssertTrue(SdkRunner.deepEqual(sent, .map(VMap())))
+  }
+
+  func testMakeFetchDefDeleteWithoutABodyKeepsTheContentTypeItsCallPasses() throws {
+    let own = vm(("Content-Type", .string("text/plain")))
+    let sent = try sentHeaders("DELETE", .noval, own)
+    XCTAssertTrue(SdkRunner.deepEqual(sent, .map(own)))
+  }
+
+  func testMakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() throws {
+    let removed = try sentHeaders("DELETE", .map(vm(("x", .string("1")))))
+    let read = try sentHeaders("GET")
+    XCTAssertTrue(SdkRunner.deepEqual(removed, .map(ownHeaders())))
+    XCTAssertTrue(SdkRunner.deepEqual(read, .map(ownHeaders())))
+  }
+
+  // With no origin in the base, a path that starts with // names a host.
+  func testMakeUrlFollowedLinkIsSentAsWrittenAndNamesNoHost() throws {
+    let (client, utility) = plClient(nil)
+    for (base, path, url) in [
+      ("http://h", "/v1//a", "http://h/v1//a"),
+      ("http://h", "//other.test/a", "http://h//other.test/a"),
+      ("", "//other.test/a", "/other.test/a"),
+    ] {
+      let ctx = plCtx(client, utility, nil)
+      let spec = Spec(vm(("base", .string(base)), ("path", .string(path))))
+      spec.followed = true
+      ctx.spec = spec
+      ctx.result = Result(nil)
+      XCTAssertEqual(try utility.makeUrl(ctx), url)
+    }
+  }
+
+  func testMakeUrlTheParametersFollowTheQueryAPathHolds() {
+    let (client, utility) = plClient(nil)
+    func asked(_ path: String, _ query: VMap) -> String {
+      let ctx = plCtx(client, utility, nil)
+      let spec = Spec(vm(("base", .string("http://h")), ("path", .string(path)),
+        ("params", .map(vm(("id", .string("u1"))))), ("query", .map(query))))
+      spec.authquery = ["api_key"]
+      ctx.spec = spec
+      let result = Result(nil)
+      ctx.result = result
+      var url = ""
+      let code = errCode { url = try utility.makeUrl(ctx) }
+      XCTAssertNil(result.resmatch?.entries["api_key"])
+      return "" == code ? url : code
+    }
+    XCTAssertEqual(asked("/x?page=2", VMap()), "http://h/x?page=2")
+    XCTAssertEqual(asked("/x?page=2", vm(("size", .string("5")))), "http://h/x?page=2&size=5")
+    XCTAssertEqual(asked("/x?page=2", vm(("api_key", .string("KEY01")))), "http://h/x?page=2&api_key=KEY01")
+    XCTAssertEqual(asked("/x?page=2#top", vm(("size", .string("5")))), "http://h/x?page=2&size=5#top")
+    XCTAssertEqual(asked("/x?", vm(("size", .string("5")))), "http://h/x?size=5")
+    XCTAssertEqual(asked("/x/?next=https://a/b", VMap()), "http://h/x/?next=https://a/b")
+    XCTAssertEqual(asked("/x/{id}?user={id}", VMap()), "http://h/x/u1?user=u1")
+    XCTAssertEqual(asked("/x?user={name}", VMap()), "url_param_missing")
   }
 
   func testDoneCleanedExplainKeepsTheBodySizeNeverASensitiveField() {
@@ -494,12 +641,23 @@ final class PipelineTest: XCTestCase {
   // under "cookie"; it is empty for a header or query credential.
   private typealias AuthCred = (query: Bool, name: String, value: Value, pair: String)
 
-  // The options auth block every case passes. `basic: false` is explicit: an
-  // HTTP Basic API's config carries `auth.basic: true`, whose branch needs a
-  // secret as well and writes nothing without one, which the probe would
-  // read as a public API.
-  private func authOpts(_ prefix: String) -> Value {
-    .map(vm(("prefix", .string(prefix)), ("basic", .bool(false))))
+  // The credential the first scheme binds, with auth options of the test's own.
+  private func authOpts(_ key: String, _ auth: VMap, _ pass: String? = nil) -> VMap {
+    let opts = SdkRunner.credential(.string(key), pass.map { Value.string($0) } ?? .noval)
+    opts.entries["auth"] = .map(auth)
+    return opts
+  }
+
+  private func prefixed(_ prefix: String) -> VMap { vm(("prefix", .string(prefix))) }
+
+  // A client that would sign is pinned to the scheme keyed names.
+  private func pinned(_ sdkopts: VMap) -> VMap { SdkRunner.keyed(sdkopts) ?? sdkopts }
+
+  // The scheme decides what goes out: a key or a token as it is, HTTP Basic
+  // the user and password joined and base64-encoded (RFC 7617).
+  private func sent(_ sdkopts: VMap, _ key: String, _ pass: String = "") -> String {
+    let kind = SdkRunner.schemeOf(SdkRunner.atPath(pinned(sdkopts))).flatMap { gp($0, "kind").asString }
+    return "basic" == kind ? Data((key + ":" + pass).utf8).base64EncodedString() : key
   }
 
   private func authBags() -> Spec {
@@ -508,14 +666,23 @@ final class PipelineTest: XCTestCase {
 
   private func authBag(_ spec: Spec, _ query: Bool) -> VMap { query ? spec.query : spec.headers }
 
+  // A first set of several schemes places each where the API declares it, and
+  // takes no auth.prefix.
+  private func authSeveral() throws {
+    if 1 < setSchemes(SdkRunner.sets().first?.asMap).count {
+      throw XCTSkip("the first set of this SDK sends several schemes, each placed where the API declares it")
+    }
+  }
+
   // A client that signs leaves the credential to the hmac feature, so these
   // cases run on the scheme keyed pins, and skip where the API declares none.
   private func authKeyed() throws {
+    try authSeveral()
     if nil == SdkRunner.keyed(nil) { throw XCTSkip(SdkRunner.UNKEYED) }
   }
 
   private func authRun(_ sdkopts: VMap, _ spec: Spec) {
-    let (client, utility) = plClient(SdkRunner.keyed(sdkopts) ?? sdkopts)
+    let (client, utility) = plClient(pinned(sdkopts))
     let ctx = plCtx(client, utility, nil)
     ctx.spec = spec
     _ = try? utility.prepareAuth(ctx)
@@ -543,7 +710,7 @@ final class PipelineTest: XCTestCase {
   }
 
   private func authCredential() -> AuthCred? {
-    authProbe(vm(("apikey", .string("K")), ("auth", authOpts("Bearer"))))
+    authProbe(authOpts("K", prefixed("Bearer")))
   }
 
   // Runs prepareAuth over fresh bags, seeding the credential's slot first
@@ -556,58 +723,134 @@ final class PipelineTest: XCTestCase {
     return authBag(spec, cred.query).entries[cred.name]
   }
 
-  func testPrepareAuthGuardsMissingSpec() {
-    let (client, utility) = plClient(vm(("apikey", .string("K"))))
+  // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+  private func authLeft() -> Value? {
+    authCredential().map { Value.string($0.pair + "stale") }
+  }
+
+  func testPrepareAuthGuardsMissingSpec() throws {
+    try authSeveral()
+    let (client, utility) = plClient(SdkRunner.credential(.string("K")))
     let ctx = plCtx(client, utility, nil)
     ctx.spec = nil
     XCTAssertEqual(errCode { _ = try utility.prepareAuth(ctx) }, "auth_no_spec")
   }
 
-  // Without this every case below could pass on the public-API path.
+  // Without this every case below could pass on the public-API path. The
+  // second probe sets every slot the scheme binds, so something lands unless
+  // the API is public, and always where the scheme takes a credential it
+  // does not sign with.
   func testPrepareAuthProbeFindsTheCredentialThisSdkPlaces() throws {
     try authKeyed()
-    let any = authProbe(vm(("apikey", .string("K")), ("secret", .string("S")),
-      ("auth", .map(vm(("prefix", .string("Bearer")), ("basic", .bool(true)))))))
+    let any = authProbe(authOpts("K", prefixed("Bearer"), "S"))
     XCTAssertEqual(authCredential() == nil, any == nil, "the probe missed a credential this SDK places")
+    if let chosen = SdkRunner.schemeOf(SdkRunner.atPath(pinned(authOpts("K", prefixed("Bearer"))))),
+       "hmac" != gp(chosen, "kind").asString, false == gp(chosen, "needs").asList?.items.isEmpty {
+      XCTAssertNotNil(authCredential(), "the probe found no credential, where this SDK's scheme takes one")
+    }
   }
 
-  func testPrepareAuthApikeyPlacedWhereThisApiPutsIt() throws {
+  func testPrepareAuthCredentialPlacedWhereThisApiPutsIt() throws {
     try authKeyed()
+    let sdkopts = authOpts("K", prefixed("Bearer"))
     guard let cred = authCredential() else {
-      return XCTAssertNil(authPlaced(vm(("apikey", .string("K")), ("auth", authOpts("Bearer"))), nil))
+      return XCTAssertNil(authPlaced(sdkopts, nil))
     }
     if "" != cred.pair {
       return XCTAssertTrue(cookiePair(cred.value), "expected a cookie pair, got \(cred.value)")
     }
     // A header credential is prefix-joined; a query credential is the raw key.
-    XCTAssertEqual(cred.value, .string(cred.query ? "K" : "Bearer K"))
+    let key = sent(sdkopts, "K")
+    XCTAssertEqual(cred.value, .string(cred.query ? key : "Bearer " + key))
   }
 
-  func testPrepareAuthRawApikeyEmptyPrefixAsIs() throws {
+  func testPrepareAuthRawCredentialEmptyPrefixAsIs() throws {
     try authKeyed()
-    let placed = authPlaced(vm(("apikey", .string("K")), ("auth", authOpts(""))), nil)
+    let sdkopts = authOpts("K", prefixed(""))
+    let placed = authPlaced(sdkopts, nil)
     guard let cred = authCredential() else { return XCTAssertNil(placed) }
-    XCTAssertEqual(placed, .string(cred.pair + "K"))
+    if "" != cred.pair { return XCTAssertEqual(placed, cred.value) }
+    XCTAssertEqual(placed, .string(sent(sdkopts, "K")))
   }
 
-  func testPrepareAuthEmptyApikeyDropsCredential() throws {
+  func testPrepareAuthEmptyCredentialPlacesNone() throws {
     try authKeyed()
-    XCTAssertNil(authPlaced(vm(("apikey", .string("")), ("auth", authOpts("Bearer"))), "stale"))
+    XCTAssertEqual(authPlaced(authOpts("", prefixed("Bearer")), "stale"), authLeft())
   }
 
-  func testPrepareAuthMissingApikeyDropsCredential() throws {
+  func testPrepareAuthMissingCredentialPlacesNone() throws {
     try authKeyed()
-    let sdkopts = vm(("auth", authOpts("Bearer")))
-    let (client, _) = plClient(sdkopts)
-    if let apikey = SdkRunner.atHome(client.optionsMap()).entries["apikey"]?.asString, apikey != "" { return }
-    XCTAssertNil(authPlaced(sdkopts, "stale"))
+    let sdkopts = vm(("auth", .map(prefixed("Bearer"))))
+    let (client, _) = plClient(pinned(sdkopts))
+    // Options this SDK's own model sets carry a credential: not reproducible here.
+    let held = SdkRunner.slotIds(SdkRunner.schemeOf(SdkRunner.atPath(pinned(sdkopts)))).contains {
+      guard let entry = OPTION[$0] else { return false }
+      return "" != (optionWalk(.map(client.options()), entry.path).asString ?? "")
+    }
+    if held { return }
+    XCTAssertEqual(authPlaced(sdkopts, "stale"), authLeft())
   }
 
-  func testPrepareAuthPublicApiNoAuthBlockDropsCredential() throws {
+  func testPrepareAuthAuthOffPlacesNoCredential() throws {
     try authKeyed()
-    let sdkopts = vm(("apikey", .string("K")))
-    let (client, _) = plClient(sdkopts)
-    if let auth = SdkRunner.atHome(client.optionsMap()).entries["auth"], !isNil(auth) { return }
-    XCTAssertNil(authPlaced(sdkopts, "stale"))
+    XCTAssertEqual(authPlaced(authOpts("K", vm(("active", .bool(false)))), "stale"), authLeft())
+  }
+
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one. A query argument gives way.
+  func testPrepareAuthReplacesTheCallersCredentialAndWhatACallPassesStays() throws {
+    try authKeyed()
+    let sdkopts = authOpts("K", prefixed(""))
+    guard let cred = authCredential() else { return }
+    let at = cred.query ? "query" : "" == cred.pair ? "header" : "cookie"
+    let name = "" == cred.pair ? cred.name : String(cred.pair.dropLast())
+    let other = name.uppercased() == name ? name.lowercased() : name.uppercased()
+    let key = sent(sdkopts, "K")
+    let seeded: VMap
+    let wanted: VMap
+    switch at {
+    case "header":
+      seeded = vm(("x-other", .string("1")), (other, .string("stale")))
+      wanted = vm(("x-other", .string("1")), (name, .string(key)))
+    case "cookie":
+      seeded = vm(("Cookie", .string("other=1; \(other)=2; \(name)=stale")))
+      wanted = vm(("cookie", .string("other=1; \(other)=2; \(name)=\(key)")))
+    default:
+      seeded = vm(("other", .string("1")), (other, .string("2")), (name, .string("stale")))
+      wanted = vm(("other", .string("1")), (other, .string("2")), (name, .string(key)))
+    }
+    let arg = vm(("name", .string("own")), ("orig", .string(name)))
+    let passed = cred.query ? wanted : seeded
+    for (match, want) in [(VMap(), wanted), (vm(("own", .string("stale"))), passed)] {
+      let (client, utility) = plClient(pinned(sdkopts))
+      let ctx = plCtx(client, utility, nil)
+      ctx.point = vm(("args", .map(vm((at, .list([.map(arg)]))))))
+      ctx.reqmatch = match
+      let spec = authBags()
+      for (slot, value) in seeded.entries { authBag(spec, cred.query).entries[slot] = value }
+      ctx.spec = spec
+      _ = try utility.prepareAuth(ctx)
+      XCTAssertEqual(Value.map(want), Value.map(authBag(spec, cred.query)))
+    }
+  }
+
+  // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+  // Lob documents its key as the user with a blank password.
+  func testPrepareAuthBasicSendsTheUserWithABlankPassword() throws {
+    try authSeveral()
+    let probe = authOpts("K", prefixed("Basic"))
+    guard "basic" == SdkRunner.schemeOf(SdkRunner.atPath(probe)).flatMap({ gp($0, "kind").asString }) else {
+      throw XCTSkip("this SDK's first scheme is not HTTP Basic")
+    }
+    guard let cred = authCredential(), !cred.query, "" == cred.pair else {
+      return XCTFail("the probe found no HTTP Basic credential in a header, where this SDK's first scheme is HTTP Basic")
+    }
+    let placed = { (key: String, pass: String?, seed: String?) -> Value? in
+      self.authPlaced(self.authOpts(key, self.prefixed("Basic"), pass), seed)
+    }
+    XCTAssertEqual(placed("K", "S", nil), .string("Basic " + sent(probe, "K", "S")))
+    XCTAssertEqual(placed("K", nil, nil), .string("Basic " + sent(probe, "K")))
+    XCTAssertEqual(placed("K", "", nil), .string("Basic " + sent(probe, "K")))
+    XCTAssertEqual(placed("", "S", "stale"), authLeft())
   }
 }

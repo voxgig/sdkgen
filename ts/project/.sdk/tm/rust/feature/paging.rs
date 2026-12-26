@@ -258,6 +258,7 @@ fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
     sp.prefix = String::new();
     sp.path = path.to_string();
     sp.suffix = String::new();
+    sp.followed = true;
     sp.query = query;
 }
 

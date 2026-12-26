@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { zigVarName } from './utility_zig'
+import { zigAccessor } from './Language_zig'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -32,7 +32,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const listResult = opUnion.has('list') ? ', or for `list` a slice of entities, one per record\n(`EntListResult`)' : ''
 
   // A closed value union holds no feature instance or function: no `extend` or `utility`.
-  const optionRows = optionDocs(model, ['extend', 'utility'])
+  const optionRows = optionDocs(model, ['extend', 'utility'], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
@@ -76,7 +76,7 @@ Creates a test-mode client with mock transport. Both arguments may be
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`() Value\` | Deep copy of the current SDK options. |
+| \`options\` | \`() Value\` | Deep copy of the current SDK options. |
 | \`get_utility\` | \`() *Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs: Value) E!Value\` | Build an HTTP request definition without sending. |
 | \`direct\` | \`(fetchargs: Value) Value\` | Build and send an HTTP request. Returns a result map (branch on \`ok\`). |
@@ -84,7 +84,7 @@ Creates a test-mode client with mock transport. Both arguments may be
 
   each(entityList, (ent: any) => {
     const article = /^[aeiou]/i.test(ent.Name) ? 'an' : 'a'
-    Content(`| \`${zigVarName(ent.name)}\` | \`(entopts: Value) *${entityClassName(ent, entityCollection(model))}\` | Create ${article} ${ent.Name} entity instance. |
+    Content(`| \`${zigAccessor(ent.name)}\` | \`(entopts: Value) *${entityClassName(ent, entityCollection(model))}\` | Create ${article} ${ent.Name} entity instance. |
 `)
   })
 

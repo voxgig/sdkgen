@@ -16,7 +16,7 @@ public final class Utility {
   public var fetcher: FetcherFunc!
   public var makeFetchDef: ((Context) throws -> VMap)!
   public var makeContext: (([String: Any?]?, Context?) -> Context)!
-  public var makeOptions: ((Context) -> VMap)!
+  public var makeOptions: ((Context) throws -> VMap)!
   public var makeRequest: ((Context) throws -> Response)!
   public var makeResponse: ((Context) throws -> Response)!
   public var makeResult: ((Context) throws -> Result)!

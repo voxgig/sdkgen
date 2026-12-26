@@ -5,7 +5,6 @@ import {
   Folder,
   cmp,
   fact,
-  targetFeatures,
 } from '@voxgig/sdkgen'
 
 
@@ -18,7 +17,13 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
-  const schemes = fact(model.main[KIT], 'schemes')
+
+  // Every scheme a set names is placed as its entry says, so each placement
+  // one of them uses needs its code. A project's auth alone is the primary's.
+  const placed = fact(model.main[KIT], 'schemes').filter((s: any) => 'hmac' !== s.kind)
+  const wheres = [...new Set([authFact.in, ...placed.map((s: any) => s.in)])]
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
@@ -26,12 +31,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         pkg: model.const.Name.toLowerCase() + '_sdk',
         Name: model.const.Name,
         active: !authFact.suppressed,
-        where: authFact.in,
-        name: authFact.name,
-        basic: authFact.basic || schemes.some((s: any) => 'basic' === s.kind),
-        signed: schemes.some((s: any) => 'hmac' === s.kind),
-        prefix: authFact.prefix,
-        secrets: null != targetFeatures(model, target).secrets,
+        wheres,
+        basic,
       }))
     })
   })
@@ -42,12 +43,8 @@ type AuthSpec = {
   pkg: string
   Name: string
   active: boolean
-  where: string
-  name: string
+  wheres: string[]
   basic: boolean
-  signed: boolean
-  prefix: string
-  secrets: boolean
 }
 
 
@@ -77,218 +74,112 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 `
   }
 
-  if ('query' === spec.where) return renderQuery(spec, head)
-  if ('cookie' === spec.where) return renderCookie(spec, head)
+  const query = spec.wheres.includes('query')
+  const cookie = spec.wheres.includes('cookie')
 
-  return renderHeader(spec, head)
-}
-
-
-function renderHeader(spec: AuthSpec, head: string): string {
   return head + (spec.basic ? `import base64
 ` : '') + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
-from ${spec.pkg}.utility.option import DERIVED, OPTION, option, option_at, secrets_active
-from ${spec.pkg}.utility.param import call_args
+from ${spec.pkg}.utility.option import (
+    OPTION, declared_set, feature_option, held_option, option, option_at, secrets_active, slot_id)
+from ${spec.pkg}.utility.prepare_headers import (
+    drop_caller, drop_headers, own_names, register_caller, scheme_names, sent_names` + (cookie ? `,
+    sent_cookies, set_cookies` : '') + `)
 ` + typed(spec) + `
 
-HEADER_AUTH = ${pystr(headerName(spec.name))}
+def _placement(ctx: ${spec.Name}Context, scheme: Any, lone: bool) -> dict[str, str]:
+    """Where a scheme sends its credential, and under what name. A set of one
+    scheme takes the client's auth.name and auth.prefix options, beneath which
+    make_options sets the scheme's own."""
+    auth = scheme.get("auth") if isinstance(scheme, dict) else None
+    auth = auth if isinstance(auth, dict) else {}
+    where = str(auth.get("in")) if auth.get("in") is not None else "header"
 
-` + authName(spec, 'HEADER_AUTH', true) + credentialFn(spec) + markFn(spec) + `
-def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
-    spec = ctx.spec
-    if spec is None:
-        return None, ctx.make_error("auth_no_spec",
-            "Expected context spec property to be defined.")
+    def fold(name: str) -> str:
+        return name.lower() if "header" == where else name
 
-    headers = spec.headers
-
-    # A call passing the credential header as an argument its operation
-    # declares sends that value, under the declared or the run-time name.
-    named = (HEADER_AUTH, _auth_name(ctx))
-    own = [val for _name, orig, val in call_args(ctx, "header")
-           if val is not None and orig.lower() in named]
-    # A call's own header of that name is the caller's credential too.
-    call = getattr(getattr(ctx, "ctrl", None), "headers", None)
-    if isinstance(call, dict):
-        own += [val for key, val in call.items() if val is not None and str(key).lower() in named]
-    if own:
-        # A redirect to another origin drops what the registry knows.
-        for val in own:
-            ctx.utility.clean_add(ctx, vs.stringify(val))
-        _credential_mark(ctx, True)
-        return spec, None
-
-    # Public APIs that need no auth omit the options.auth block entirely.
-    if option(ctx, OPTION["auth"]) is None:
-        headers.pop(HEADER_AUTH, None)
-        _credential_mark(ctx, False)
-        return spec, None
-` + signedBlock(spec, 'headers.pop(HEADER_AUTH, None)') + `
-    name = _auth_name(ctx)
-
-    # A credential left under the declared name would travel beside the renamed one.
-    if name != HEADER_AUTH:
-        headers.pop(HEADER_AUTH, None)
-
-    apikey = ${credentialRead(spec)}
-` + basicBlock(spec) + `
-    sent = not (apikey is None or apikey == "")
-    if sent:
-        auth_prefix = ""
-        ap = option(ctx, OPTION["auth.prefix"])
-        if isinstance(ap, str):
-            auth_prefix = ap
-        apikey_val = ""
-        if isinstance(apikey, str):
-            apikey_val = apikey
-        # Empty prefix (raw apiKey credential) must not add a leading space.
-        headers[name] = (
-            auth_prefix + " " + apikey_val if auth_prefix else apikey_val
-        )
-    else:
-        headers.pop(name, None)
-
-    _credential_mark(ctx, sent)
-    return spec, None
-`
-}
+    declared = str(auth.get("name") if auth.get("name") is not None else "")
+    asked = option(ctx, OPTION["auth.name"]) if lone else None
+    prefix = option(ctx, OPTION["auth.prefix"]) if lone else auth.get("prefix")
+    return {
+        "where": where,
+        "name": fold(asked if isinstance(asked, str) and "" != asked else declared),
+        "prefix": prefix if isinstance(prefix, str) else "",
+    }
 
 
-// HTTP Basic is header-only by definition: the scheme is
-// `Authorization: Basic base64(user:pass)`. It cannot be expressed as a
-// query parameter or a cookie, so the branch is emitted only where it can
-// mean something — and only when the model says the scheme IS basic, so an
-// ordinary bearer SDK carries no dead code.
-function basicBlock(spec: AuthSpec): string {
-  if (!spec.basic) return ''
-
-  return `
-    # True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-    # token in the header (the branch below) can never authenticate against
-    # an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-    # The password may be empty (RFC 7617): Lob, for one, documents the key as
-    # the user with a blank password (\`curl -u key:\`).
-    if option(ctx, OPTION["auth.basic"]) is True:
-        secret = option(ctx, OPTION["password"])
-        no_apikey = apikey is None or apikey == ""
-        no_secret = secret is None or secret == ""
-
-        if no_apikey:
-            headers.pop(name, None)
-        else:
-            auth_prefix = ""
-            ap = option(ctx, OPTION["auth.prefix"])
-            if isinstance(ap, str):
-                auth_prefix = ap
-            b64 = base64.b64encode(
-                (str(apikey) + ":" + ("" if no_secret else str(secret))).encode("utf-8")
-            ).decode("ascii")
-            # The joined, encoded pair is a wire form neither credential's
-            # own registration covers.
-            ctx.utility.clean_add(ctx, b64)
-            headers[name] = (
-                auth_prefix + " " + b64 if auth_prefix else b64
-            )
-
-        _credential_mark(ctx, not no_apikey)
-        return spec, None
-`
-}
+def _place(ctx: ${spec.Name}Context, where: str, name: str, value: Any) -> None:
+    """Sets the credential under a name."""
+    spec: Any = ctx.spec
+` + (query ? `
+    if "query" == where:
+        spec.query[name] = value
+        return
+` : '') + (cookie ? `
+    # A cookie has no header of its own: its pair sits in the cookie header.
+    if "cookie" == where:
+        set_cookies(spec.headers, sent_cookies(spec.headers, [name]) + [name + "=" + str(value)])
+        return
+` : '') + `
+    drop_headers(spec.headers, [name.lower()])
+    spec.headers[name] = value
 
 
-// The hmac feature writes a signing scheme's credential on each attempt.
-function signedBlock(spec: AuthSpec, clear: string): string {
-  return !spec.signed ? '' : `
-    if "hmac" == vs.getprop(option(ctx, DERIVED["scheme"]), "kind"):
-        ${clear}
-        return spec, None
-`
-}
+def _credential(ctx: ${spec.Name}Context, scheme: Any) -> Any:
+    """What a scheme sends: the secrets feature's value for its record, else the option's."""
+` + (spec.basic ? `    # HTTP Basic joins the user and the password, base64-encoded. The password
+    # may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    # a blank password (\`curl -u key:\`).
+    if "basic" == vs.getprop(scheme, "kind"):
+        slot = vs.getprop(scheme, "slot")
+        user = held_option(ctx, vs.getprop(slot, "user"))
+        if user is None or "" == user:
+            return None
+        secret = held_option(ctx, vs.getprop(slot, "pass"))
+        b64 = base64.b64encode(
+            (str(user) + ":" + ("" if secret is None else str(secret))).encode("utf-8")
+        ).decode("ascii")
+        # The joined, encoded pair is a wire form neither credential's own
+        # registration covers.
+        ctx.utility.clean_add(ctx, b64)
+        return b64
+` : '') + `    return held_option(ctx, slot_id(scheme))
 
 
-function renderQuery(spec: AuthSpec, head: string): string {
-  return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
-from ${spec.pkg}.utility.option import DERIVED, OPTION, option, option_at, secrets_active
-` + typed(spec) + `
-QUERY_AUTH = ${pystr(spec.name)}
-
-` + authName(spec, 'QUERY_AUTH', false) + credentialFn(spec) + markFn(spec) + `
-def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
-    spec = ctx.spec
-    if spec is None:
-        return None, ctx.make_error("auth_no_spec",
-            "Expected context spec property to be defined.")
-
-    query = spec.query
-
-    # Public APIs that need no auth omit the options.auth block entirely.
-    if option(ctx, OPTION["auth"]) is None:
-        query.pop(QUERY_AUTH, None)
-        _credential_mark(ctx, False)
-        return spec, None
-` + signedBlock(spec, 'query.pop(QUERY_AUTH, None)') + `
-    name = _auth_name(ctx)
-
-    # A credential left under the declared name would travel beside the renamed one.
-    if name != QUERY_AUTH:
-        query.pop(QUERY_AUTH, None)
-
-    apikey = ${credentialRead(spec)}
-
-    sent = not (apikey is None or apikey == "")
-    if sent:
-        apikey_val = ""
-        if isinstance(apikey, str):
-            apikey_val = apikey
-        # NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
-        # thing any API reads: the prefix is a header convention, so it is
-        # dropped here deliberately rather than silently concatenated.
-        query[name] = apikey_val
-    else:
-        query.pop(name, None)
-
-    _credential_mark(ctx, sent)
-    return spec, None
-`
-}
-
-
-function renderCookie(spec: AuthSpec, head: string): string {
-  return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
-from ${spec.pkg}.utility.option import DERIVED, OPTION, option, option_at, secrets_active
-from ${spec.pkg}.utility.prepare_headers import cookie_keep
-` + typed(spec) + `
-
-COOKIE_HEADER = "cookie"
-COOKIE_AUTH = ${pystr(spec.name)}
-
-` + authName(spec, 'COOKIE_AUTH', false) + credentialFn(spec) + markFn(spec) + `
-def _cookies_without_cred(headers: dict[str, Any], name: str) -> str:
-    """The cookie header minus the named pair, every other cookie untouched."""
-    existing = headers.get(COOKIE_HEADER)
-    if not isinstance(existing, str) or existing == "":
-        return ""
-
-    return "; ".join(cookie_keep(existing, [name]))
-
-
-def _apply_cookie(headers: dict[str, Any], name: str, value: str | None) -> None:
-    """Set (value) or remove (None) the named pair, leaving the rest in place.
-
-    Splicing rather than assigning also makes this idempotent: a retried
-    request cannot end up with the credential in the header twice.
-    """
-    rest = _cookies_without_cred(headers, name)
-
-    if value is None:
-        if rest == "":
-            headers.pop(COOKIE_HEADER, None)
-        else:
-            headers[COOKIE_HEADER] = rest
+def _credential_mark(ctx: ${spec.Name}Context, authset: Any, lacking: list[Any], carried: list[str],
+                     feature: str | None = None) -> None:
+    """Whether the set's credential went onto this request, kept on the call's
+    context for the error a 401 or 403 becomes, with the feature it needed and
+    lacked. A scheme this step did not place counts as sent where what the
+    caller set carries it, and with every one so carried there is no mark. None
+    where the secrets or station feature places the credential, later and
+    perhaps on another thread."""
+    if not isinstance(getattr(ctx, "out", None), dict) or secrets_active(ctx):
+        return
+    schemes = vs.getprop(authset, "scheme")
+    lone = 1 == (len(schemes) if isinstance(schemes, list) else 0)
+    missing = [scheme for scheme in lacking if not any(
+        name in carried for name in scheme_names(ctx, [scheme], lone))]
+    if 0 == len(missing):
+        if 0 == len(lacking):
+            ctx.out["credential"] = {"sent": True}
         return
 
-    pair = name + "=" + value
-    headers[COOKIE_HEADER] = rest + "; " + pair if rest else pair
+    def path(id: Any) -> Any:
+        entry = OPTION.get(id) if isinstance(id, str) else None
+        return entry["path"] if entry is not None else id
+
+    ids = vs.getprop(authset, "option")
+    needs = [path(id) for id in ids] if isinstance(ids, list) else []
+    theirs = [path(id) for scheme in missing
+              for id in (vs.getprop(scheme, "slot") or {}).values()]
+    mark: dict[str, Any] = {
+        "sent": False, "off": option(ctx, OPTION["auth.active"]) is False, "needs": needs,
+        "unset": [need for need in needs if need in theirs and
+                  (not isinstance(option_at(ctx, need), str) or "" == option_at(ctx, need))],
+    }
+    if feature is not None:
+        mark["feature"] = feature
+    ctx.out["credential"] = mark
 
 
 def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
@@ -297,34 +188,63 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         return None, ctx.make_error("auth_no_spec",
             "Expected context spec property to be defined.")
 
-    headers = spec.headers
+    authset = declared_set(ctx)
+    schemes = vs.getprop(authset, "scheme")
+    schemes = schemes if isinstance(schemes, list) else []
+    lone = 1 == len(schemes)
+    off = option(ctx, OPTION["auth.active"]) is False
+    own = own_names(ctx)
 
-    # Public APIs that need no auth omit the options.auth block entirely.
-    if option(ctx, OPTION["auth"]) is None:
-        _apply_cookie(headers, COOKIE_AUTH, None)
-        _credential_mark(ctx, False)
-        return spec, None
-` + signedBlock(spec, '_apply_cookie(headers, COOKIE_AUTH, None)') + `
-    name = _auth_name(ctx)
+    def own_carries(scheme: Any) -> bool:
+        """What a call passes itself under the scheme's name is its credential."""
+        return any(name in own for name in scheme_names(ctx, [scheme], lone))
 
-    # A credential left under the declared name would travel beside the renamed one.
-    if name != COOKIE_AUTH:
-        _apply_cookie(headers, COOKIE_AUTH, None)
+    # A client with auth switched off sends no credential, and is marked
+    # before its set is read.
+    marked = off
+    signed = False
+    sends: list[tuple[dict[str, str], Any]] = []
+    lacking = [scheme for scheme in schemes if not own_carries(scheme)] if off else []
+    feature: str | None = None
+    for scheme in [] if off else schemes:
+        # The hmac feature writes the signature on each attempt, after this step.
+        if "hmac" == vs.getprop(scheme, "kind") and feature_option(ctx, "hmac", "active") is True:
+            signed = True
+            continue
 
-    apikey = ${credentialRead(spec)}
+        marked = True
+        if own_carries(scheme):
+            continue
 
-    sent = not (apikey is None or apikey == "")
-    if sent:
-        apikey_val = ""
-        if isinstance(apikey, str):
-            apikey_val = apikey
-        # NO PREFIX IN A COOKIE either - a cookie carries a bare
-        # \`name=value\` pair, not a header's scheme-prefixed credential.
-        _apply_cookie(headers, name, apikey_val)
-    else:
-        _apply_cookie(headers, name, None)
+        if "hmac" == vs.getprop(scheme, "kind"):
+            lacking.append(scheme)
+            feature = feature or "hmac"
+            continue
 
-    _credential_mark(ctx, sent)
+        at = _placement(ctx, scheme, lone)
+        cred = _credential(ctx, scheme)
+        if cred is None or "" == cred:
+            lacking.append(scheme)
+            # A token is bought by the secrets feature where the caller holds none.
+            if feature is None and "secrets" == vs.getprop(scheme, "feature"):
+                feature = "secrets"
+        else:
+            # A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+            # only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+            sends.append((at, at["prefix"] + " " + str(cred)
+                          if "header" == at["where"] and "" != at["prefix"] else cred))
+
+    if signed or sends:
+        for name in drop_caller(ctx, spec.headers, own, lacking):
+            spec.query.pop(name, None)
+    # What the caller set carries, read before the credentials go in.
+    register_caller(ctx)
+    carried = sent_names(ctx)
+    for at, value in sends:
+        _place(ctx, at["where"], at["name"], value)
+
+    if marked:
+        _credential_mark(ctx, authset, lacking, carried, feature)
     return spec, None
 `
 }
@@ -336,83 +256,6 @@ if TYPE_CHECKING:
     from ${spec.pkg}.core.context import ${spec.Name}Context
     from ${spec.pkg}.core.spec import ${spec.Name}Spec
 `
-}
-
-
-// The client's `auth.name` option, when set, replaces the declared name; a
-// header name travels lower-cased.
-function authName(spec: AuthSpec, declared: string, header: boolean): string {
-  return `
-def _auth_name(ctx: ${spec.Name}Context) -> str:
-    name = option(ctx, OPTION["auth.name"])
-    if isinstance(name, str) and name != "":
-        return ${header ? 'name.lower()' : 'name'}
-    return ${declared}
-
-`
-}
-
-
-function credentialRead(spec: AuthSpec): string {
-  return spec.secrets ? '_credential(ctx)' : 'option(ctx, OPTION["apikey"])'
-}
-
-
-function credentialFn(spec: AuthSpec): string {
-  return !spec.secrets ? '' : `
-def _credential(ctx: ${spec.Name}Context) -> Any:
-    """What the secrets feature resolved or bought, else what the caller set."""
-    secrets = getattr(ctx.client, "_secrets", None)
-    held = None if secrets is None else secrets.credential()
-    if isinstance(held, str) and "" != held:
-        return held
-    return option(ctx, OPTION["apikey"])
-
-`
-}
-
-
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error of a 401 or 403. None where the secrets
-// feature places the credential, later and perhaps on another thread.
-function markFn(spec: AuthSpec): string {
-  const header = 'header' === spec.where
-  return (!header ? '' : `
-# A header the caller set under the scheme's name in another case is not
-# cleared, and goes out.
-def _own_spelled(ctx: ${spec.Name}Context, headers: Any) -> bool:
-    named = (HEADER_AUTH, _auth_name(ctx))
-    return isinstance(headers, dict) and any(str(key).lower() in named for key in headers)
-
-`) + `
-def _credential_mark(ctx: ${spec.Name}Context, sent: bool) -> None:
-    if not isinstance(getattr(ctx, "out", None), dict) or secrets_active(ctx):
-        return
-` + (!header ? '' : `    if not sent and _own_spelled(ctx, getattr(ctx.spec, "headers", None)):
-        return
-`) + `    if sent:
-        ctx.out["credential"] = {"sent": True}
-        return
-    needs = vs.getprop(option(ctx, DERIVED["scheme"]), "needs")
-    if not isinstance(needs, list):
-        needs = vs.getprop(ctx.config, "needs")
-    needs = list(needs) if isinstance(needs, list) else []
-    unset = [need for need in needs
-             if not isinstance(option_at(ctx, need), str) or "" == option_at(ctx, need)]
-    ctx.out["credential"] = {"sent": False, "off": option(ctx, OPTION["auth"]) is None,
-                             "needs": needs, "unset": unset}
-
-`
-}
-
-
-function headerName(name: string): string {
-  return String(name).toLowerCase()
-}
-
-
-function pystr(s: string): string {
-  return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
 }
 
 

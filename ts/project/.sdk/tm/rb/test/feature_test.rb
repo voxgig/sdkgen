@@ -119,7 +119,7 @@ module ProjectNameFeatureHarness
       @options = options
     end
 
-    def options_map
+    def options
       out = ProjectNameStruct.clone(@options)
       out.is_a?(Hash) ? out : {}
     end
@@ -185,7 +185,7 @@ module ProjectNameFeatureHarness
     # The SDK's own clean configuration, installed as make_options does.
     def clean_config
       @rootctx.cleancfg ||=
-        ProjectNameUtilities::CleanSupport.make_config(ProjectNameTestRunner.at_home(ProjectNameSchema::OPTSPEC)["clean"])
+        ProjectNameUtilities::CleanSupport.make_config(ProjectNameUtilities::CleanSupport.defaults)
     end
 
     def feature(name)
@@ -646,6 +646,42 @@ class FeatureTest < Minitest::Test
     assert_equal "timeout", h.op["error"].code
   end
 
+  # The interrupt is no StandardError, and the attempt was sent all the same.
+  def test_timeout_an_interrupted_attempt_is_charged_to_its_operation
+    skip_unless_feature("timeout")
+    skip_unless_feature("cost")
+    server = ->(_fctx, _u, _fd) { sleep(5) }
+    h = harness([fspec("cost", "unit" => 1), fspec("timeout", "ms" => 10)], server: server)
+    assert_equal "timeout", h.op["error"].code
+    cost = h.track(:@_cost)
+    assert_equal({ "widget.load" => { "calls" => 1, "amount" => 1 } }, cost["ops"])
+    assert_equal [1, 1, 1], cost["total"].values_at("calls", "attempts", "amount")
+
+    # No hook ends a direct call: its attempt is charged as it goes.
+    direct = h.utility.make_context.call({ "opname" => "direct", "ctrl" => {} }, h.rootctx)
+    _res, err = h.utility.fetcher.call(direct, "http://api.test/x", { "method" => "GET", "headers" => {} })
+    assert_equal "timeout", err.code
+    assert_equal({ "calls" => 1, "amount" => 1 }, cost["ops"]["_.direct"])
+  end
+
+  # What an answer said of its price stands: the attempt after it, cut off,
+  # adds its estimate and names no source.
+  def test_timeout_an_interrupted_attempt_names_no_source_over_an_answer
+    %w[timeout cost retry].each { |name| skip_unless_feature(name) }
+    sent = 0
+    server = ->(_fctx, _u, _fd) {
+      sleep(5) if 1 < (sent += 1)
+      [H.make_response(503, {}, { "x-cost" => "2" }), nil]
+    }
+    h = harness([
+      fspec("cost", "unit" => 5, "header" => "x-cost", "perUnit" => 1),
+      fspec("timeout", "ms" => 50),
+      fspec("retry", "retries" => 1, "minDelay" => 1),
+    ], server: server)
+    assert_equal "timeout", h.op["error"].code
+    assert_equal [2, 7, "header"], h.track(:@_cost)["last"].values_at("attempts", "amount", "source")
+  end
+
   def test_timeout_inactive_does_not_wrap
     skip_unless_feature("timeout")
     h = harness([fspec("timeout", "active" => false)])
@@ -869,6 +905,18 @@ class FeatureTest < Minitest::Test
     h = harness([fspec("idempotency", "header" => "X-Idem")], server: server)
     h.op(opname: "create", path: "/w", headers: { "X-Idem" => "caller-1" })
     assert_equal "caller-1", calls[0]["fetchdef"]["headers"]["X-Idem"]
+  end
+
+  # An empty header option reads as the default, in the feature and in the
+  # transfer that asks whether a request may be sent again.
+  def test_idempotency_an_empty_header_option_reads_as_the_default
+    skip_unless_feature("idempotency")
+    server, calls = H.recording_server
+    h = harness([fspec("idempotency", "header" => "")], server: server)
+    h.op(opname: "create", path: "/w")
+    refute_nil calls[0]["fetchdef"]["headers"]["Idempotency-Key"]
+    assert_equal true, ProjectNameUtilities.idempotent?(h.rootctx,
+      { "method" => "POST", "headers" => { "Idempotency-Key" => "k1" } })
   end
 
   def test_idempotency_injected_keygen
@@ -1543,6 +1591,25 @@ class FeatureTest < Minitest::Test
     end
   end
 
+  def test_proxy_from_env_fills_an_empty_option
+    skip_unless_feature("proxy")
+    vars = { "HTTPS_PROXY" => "http://env-proxy:8080", "NO_PROXY" => "api.test" }
+    prev = vars.to_h { |k, _| [k, ENV[k]] }
+    ENV.update(vars)
+    begin
+      [[[], nil], [["other.test"], "http://env-proxy:8080"]].each do |no_proxy, expected|
+        server, calls = H.recording_server
+        h = harness([fspec("proxy", "fromEnv" => true, "url" => "", "noProxy" => no_proxy)],
+          server: server, base: "http://api.test")
+        h.op
+        got = calls[0]["fetchdef"]["proxy"]
+        assert expected == got, "noProxy #{no_proxy.inspect}: #{got.inspect}"
+      end
+    ensure
+      prev.each { |k, v| ENV[k] = v }
+    end
+  end
+
   def test_proxy_inactive_or_without_url_is_a_no_op
     skip_unless_feature("proxy")
     server, calls = H.recording_server
@@ -1554,6 +1621,11 @@ class FeatureTest < Minitest::Test
     h2 = harness([fspec("proxy")], server: server2)
     h2.op
     assert_nil calls2[0]["fetchdef"]["proxy"]
+
+    server3, calls3 = H.recording_server
+    h3 = harness([fspec("proxy", "url" => "", "noProxy" => [])], server: server3)
+    h3.op
+    assert_nil calls3[0]["fetchdef"]["proxy"]
   end
 
 
@@ -1675,24 +1747,35 @@ class FeatureTest < Minitest::Test
     skip_unless_feature("validate")
     h = harness([])
     seen = []
-    run = ->(sources, strict = false) {
+    run = ->(sources, options = {}, reqdata = { "title" => "t" }) {
       v = ProjectNameFeatures.make_feature("validate")
-      v.init(h.rootctx, { "active" => true, "strict" => strict, "onInvalid" => ->(x) { seen << x } })
-      v.instance_variable_set(:@spec, strict ? v._close(VALIDATE_SPEC) : VALIDATE_SPEC)
+      v.init(h.rootctx, { "active" => true, "onInvalid" => ->(x) { seen << x } }.merge(options))
+      v.instance_variable_set(:@spec, options["strict"] ? v._close(VALIDATE_SPEC) : VALIDATE_SPEC)
       ctx = h.utility.make_context.call({ "opname" => "create", "entity" => H::FakeEntity.new("episode"),
-        "reqdata" => { "title" => "t" } }, h.rootctx)
+        "reqdata" => reqdata }, h.rootctx)
       ctx.sources = sources
       v.PreSpec(ctx)
     }
     src = ProjectNameBinary.bytes("RIFF-CONTENT", { "type" => "audio/wav" })
     assert_nil run.call({ "audio" => src })
-    assert_nil run.call({ "audio" => src }, true)
+    assert_nil run.call({ "audio" => src }, { "strict" => true })
     assert_nil run.call({ "audio" => [src, "\x00\x01".b, "text"] })
     bad = run.call({ "audio" => 7 })
     assert_equal "validate_failed", bad.code
     assert_match(/audio to be file content/, bad.message)
     assert_match(/audio/, run.call({}).message)
     refute_includes JSON.generate(seen), "RIFF-CONTENT"
+
+    %w[throw report].each do |mode|
+      { "t" => 1, 5 => 2 }.each do |title, count|
+        seen.clear
+        out = run.call({ "audio" => 7 }, { "mode" => mode }, { "title" => title, "password" => "hunter22" })
+        assert_equal mode == "report", out.nil?
+        assert_equal [count], seen.map { |r| r["errs"].length }, mode
+        assert_match(/audio to be file content/, seen[0]["errs"][0])
+        assert_equal "[redacted]", seen[0]["data"]["password"]
+      end
+    end
 
     ctx = h.utility.make_context.call({ "opname" => "create", "entity" => H::FakeEntity.new("episode"),
       "reqdata" => { "title" => src },

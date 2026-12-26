@@ -201,7 +201,7 @@ has to exercise the shapes that have historically broken this target.
   "sdkgen": { "package": 1 },
   "name": "@voxgig/sdkgen-<t>",
   "version": "1.0.0",
-  "engines": { "sdkgen": ">=3.5.0" },
+  "engines": { "sdkgen": ">=5.0.0" },
   "provides": { "target": ["<t>"] },
   "parity": { "<t>": "MIRRORED" }
 }
@@ -217,7 +217,12 @@ other combinations as errors: the corpus tiers grade an SDK, and a CLI, an
 MCP server or a provider runs no corpus.
 
 Declare the sdkgen range from the API the target actually uses, not from the
-oldest release that understands a package. A target calling a helper added in
+oldest release that understands a package. A target reads its options
+through the option table of the release it was written for, and declares it
+as `provides: { option: 5 }` in its model file: sdkgen 5 generates no other
+table, so a bundled target moved from it needs `>=5.0.0`, and `package
+check` reports a target that declares another table as
+`target-option-contract`. A target calling a helper added in
 4.8.0 needs `>=4.8.0` in both `engines.sdkgen` and the peer range, or it
 installs against 4.7 and dies at generation on a missing export — after
 `package add` has reported success.

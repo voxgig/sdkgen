@@ -1,5 +1,6 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
+import { typeNames } from '@voxgig/sdkgen'
 
 
 const hex = (c: string, width: number) => c.codePointAt(0)!.toString(16).padStart(width, '0')
@@ -60,11 +61,26 @@ const factory: LanguageCall['factory'] = (x) => {
 }
 
 
+const jo = (pairs: [string, string][]): string => 0 === pairs.length ? 'Value::empty_map()' :
+  `jo(vec![${pairs.map(([k, v]) => `(${jsonString(k)}, ${v})`).join(', ')}])`
+
+
 const grammar: Grammar = {
   str: (s) => `Value::str(${jsonString(s)})`, int: 'Value::Num(1.0)', float: 'Value::Num(1.0)',
   bool: 'Value::Bool(true)', nul: 'Value::Null', arr: 'Value::empty_list()', obj: 'Value::empty_map()',
-  map: (pairs) => `jo(vec![${pairs.map(([k, v]) => `(${jsonString(k)}, ${v})`).join(', ')}])`,
+  map: jo,
   none: () => 'Value::Noval',
+}
+
+
+// What entity/types.rs imports; an entity type spelled as one would declare it
+// twice.
+const RUST_SDK_TYPES = new Set<string>(['Value'])
+function isRustSdkType(Name: string): boolean { return RUST_SDK_TYPES.has(Name) }
+// The data type entity/types.rs declares for an entity.
+function rustTypeName(ent: any, entityColl: any): string {
+  return typeNames(entityColl, 'rust', isRustSdkType)[ent?.Name] ??
+    (isRustSdkType(ent?.Name) ? ent.Name + 'Type' : ent?.Name)
 }
 
 
@@ -81,6 +97,7 @@ const LANG: Language = {
       ARRAY: 'Vec<Value>',
       OBJECT: 'std::collections::HashMap<String, Value>',
       ANY: 'Value',
+      BINARY: 'Vec<u8>',
     },
     any: 'Value',
   },
@@ -88,6 +105,15 @@ const LANG: Language = {
   string: {
     dollar: '\\u{24}',
     literal,
+  },
+
+  value: {
+    str: (s) => `Value::str(${literal(s)})`,
+    num: (n) => `Value::Num(${Number.isInteger(n) ? n + '.0' : n})`,
+    truth: (b) => `Value::Bool(${b})`,
+    nul: grammar.nul,
+    list: (items) => 0 === items.length ? grammar.arr : `Value::list(vec![${items.join(', ')}])`,
+    map: jo,
   },
 
   words: 'snake',
@@ -108,5 +134,5 @@ const LANG: Language = {
 
 
 export {
-  LANG,
+  LANG, isRustSdkType, rustTypeName,
 }

@@ -3,6 +3,7 @@ declare function safeNames(all: string[], taken: string[], reserved: (name: stri
 declare function entityNames(entityColl: any): string[];
 declare function typeNames(entityColl: any, key: string, reserved: (Name: string) => boolean, fold?: boolean): Record<string, string>;
 declare function constructorNames(entityColl: any, key: string, form: (cls: string) => string): Record<string, string>;
+declare function memberNames(names: string[], form: (name: string) => string): string[];
 type MatchTypeRule = {
     held?: (entityColl: any) => string[];
     typeName?: (ent: any, entityColl: any) => string;
@@ -14,7 +15,8 @@ declare function entityCacheField(name: string): string;
 declare function exampleVarName(name: string, language: Language): string;
 declare function fileExampleVarName(name: string, language: Language, locals: string[]): string;
 declare function entityItemsPhrase(name: string): string;
+declare function entityOpPhrase(op: string, name: string): string;
 declare function entityListVar(name: string, language: Language): string;
 declare function prefixLeadingDigit(s: string): string;
 export type { MatchTypeRule, };
-export { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, entityCacheField, entityNames, constructorNames, matchTypeNames, prefixLeadingDigit, safeNames, typeNames, };
+export { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityOpPhrase, entityListVar, entityCacheField, entityNames, constructorNames, matchTypeNames, memberNames, prefixLeadingDigit, safeNames, typeNames, };

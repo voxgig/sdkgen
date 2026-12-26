@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.chooseOptionDescs = chooseOptionDescs;
+exports.featureOptionTexts = featureOptionTexts;
 exports.optionDocRows = optionDocRows;
 exports.optionDocFacts = optionDocFacts;
 exports.optionDocTexts = optionDocTexts;
@@ -30,6 +31,9 @@ function optionType(spec) {
         return 'map';
     }
     if (Array.isArray(spec)) {
+        if (S_CHILD === spec[0]) {
+            return 'list';
+        }
         const members = (0, canonSpec_1.isAnyOf)(spec) ? (0, canonSpec_1.alternatives)(spec) : isSentinel(spec[0]) ? spec.slice(1) : null;
         return null == members ? 'list' : [...new Set(members.map(optionType))].join(' | ');
     }
@@ -53,6 +57,10 @@ function startValue(spec, configured) {
     const entries = Object.entries({ ...specDefault(spec), ...(isMap(configured) ? configured : {}) })
         .filter(([, v]) => !(isMap(v) && 0 === Object.keys(v).length));
     return 0 === entries.length ? undefined : Object.fromEntries(entries);
+}
+// A record typed apart from its default: the spec holds the type, the table the default.
+function typedDefault(rec) {
+    return undefined === rec?.type ? undefined : rec.default;
 }
 function valueAt(obj, path) {
     return path.reduce((at, key) => isMap(at) ? at[key] : undefined, obj);
@@ -98,8 +106,8 @@ function optionDocRows(model, records) {
                     name,
                     id: rec?.name,
                     group: rec?.group ?? '',
-                    type: optionType(spec[key]),
-                    value: credential ? undefined : shown(startValue(spec[key], valueAt(configured, at)), name),
+                    type: optionType(true === rec?.required ? rec.type ?? spec[key] : spec[key]),
+                    value: credential ? undefined : shown(startValue(spec[key], valueAt(configured, at) ?? typedDefault(rec)), name),
                     desc: rec?.desc ?? '',
                     required: rec?.when?.required.desc ?? '',
                     credential,
@@ -140,6 +148,17 @@ function optionDocTexts(kit, rows) {
         }
     }
     return texts;
+}
+// Each option of a feature by the name a caller sets it under: its default,
+// else its type, beside the feature.
+function featureOptionTexts(kit, records) {
+    return Object.values(kit.feature ?? {}).flatMap((feat) => (0, option_1.featureOptions)(feat, records).map(([name, rec]) => {
+        const typed = undefined === rec.default || rec.secret;
+        return {
+            raw: typed ? optionType(rec.type ?? rec.default) : (0, doctext_1.renderValue)(rec.default),
+            vendor: false, at: feat, path: ['option', name, typed ? 'type' : 'value'],
+        };
+    }));
 }
 // Once the auth facts are known, a row's escaped `required` text replaces its desc.
 function chooseOptionDescs(kit, rows) {

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -22,6 +23,7 @@ public class DebugFeature extends BaseFeature {
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._debug record).
+  private final Object lock = new Object();
   public List<Map<String, Object>> entries = new ArrayList<>();
 
   private static final String DEBUG_ENTRY_KEY = "debug_entry";
@@ -219,10 +221,12 @@ public class DebugFeature extends BaseFeature {
     // above never saw.
     entry = clean(ctx, entry);
 
-    this.entries.add(entry);
-    int max = FeatureOptions.foptInt(this.options, "max", 100);
-    while (this.entries.size() > max) {
-      this.entries.remove(0);
+    synchronized (this.lock) {
+      this.entries.add(entry);
+      int max = FeatureOptions.foptInt(this.options, "max", 100);
+      while (this.entries.size() > max) {
+        this.entries.remove(0);
+      }
     }
 
     if (this.options.get("onEntry") instanceof Consumer) {
@@ -248,7 +252,7 @@ public class DebugFeature extends BaseFeature {
     for (Map.Entry<String, Object> h : headers.entrySet()) {
       boolean masked = false;
       for (String p : patterns) {
-        if (h.getKey().toLowerCase().equals(p.toLowerCase())) {
+        if (h.getKey().toLowerCase(Locale.ROOT).equals(p.toLowerCase(Locale.ROOT))) {
           masked = true;
           break;
         }

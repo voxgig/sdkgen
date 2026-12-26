@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, credentialIds, clientPairs, optionPath, requiredOptions, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_ts'
+import { exampleValue, testExample } from './utility_ts'
 
 import { LANG, jsKey, jsObject, jsProp } from './Language_ts'
 
@@ -55,9 +55,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const pairs = chosen.map((it: any) =>
       `${jsKey(it.name)}: ${exampleValue(exampleEntity, primaryOpDef, it.name,
         isIdField(it) ? idPlaceholder : 'example_' + it.name)}`)
-    return `{ ${pairs.join(', ')} }`
+    return 0 === pairs.length ? '{}' : `{ ${pairs.join(', ')} }`
   }
-  const testCallArg = primaryArg('test01')
+  const test = testExample(model, exampleEntity, primaryOp)
   const stateCallArg = primaryArg('example')
   const stateDataLine = dataIdF
     ? `console.log(${jsProp('data', dataIdF)})`
@@ -66,11 +66,11 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The op-driven example lines, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() test call instead.
   const testModeExample = 'list' === primaryOp
-    ? `const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${testCallArg})
+    ? `const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${test.arg})
 // ${entityListVar(eVar, LANG)} is an array of ${eName} entities, one per mock record
 console.log(${entityListVar(eVar, LANG)}.map((${eVar}) => ${eVar}.data()))`
     : primaryOp
-    ? `const ${eVar} = await client.${eName}().${primaryOp}(${testCallArg})
+    ? `const ${eVar} = await client.${eName}().${primaryOp}(${test.arg})
 // ${eVar} is the ${eName} entity; .data() reads its mock record
 console.log(${eVar}.data())`
     : `const result = await client.direct({ path: '/api/resource', method: 'GET' })
@@ -96,21 +96,26 @@ ${stateDataLine}
 
   const authActive = isAuthActive(model)
   const authBasic = authActive && fact(model.main[KIT], 'auth').secret
-  // A client built over a templated URL needs the variables it has no default for.
+  // A live client needs the variables its templated URL has no default for, and
+  // each option the model requires.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const needs: [string, any][] = [
-    ...(authActive ? [['apikey', `'...'`] as [string, any]] : []),
-    ...(authBasic ? [['password', `'...'`] as [string, any]] : []),
+    ...(authActive && null != credId ? [[credId, `'...'`] as [string, any]] : []),
+    ...(authBasic && null != secretId ? [[secretId, `'...'`] as [string, any]] : []),
     ...(0 === svars.length ? [] :
       [[serverVariableOption(model), svars.map((v: any) => [v.name, `'...'`])] as [string, any]]),
   ]
-  const testerPairs = optionPairs(model, needs)
+  const testerPairs = clientPairs(model, target, LANG, needs)
   const apikeyTesterCtor = `new ${model.const.Name}SDK(${0 === testerPairs.length ? '' : jsObject(testerPairs)})`
   // A feature instance is passed in `extend`, and switched on in the feature map.
   const extendKey = optionPath(model, 'extend')
   const featureKey = optionPath(model, 'feature')
-  const extendClient = `new ${model.const.Name}SDK(${jsObject(optionPairs(model, [...needs,
-    ['feature', '{ logger: { active: true } }'], ['extend', '[logger]']]), '')})`
+  // As pairs where the feature map takes an option the model requires beside it.
+  const logger = !requiredOptions(model, target).some(([id]) => id.startsWith('feature.')) ?
+    '{ logger: { active: true } }' : [['logger', [['active', 'true']]]]
+  const extendClient = `new ${model.const.Name}SDK(${jsObject(clientPairs(model, target, LANG, [...needs,
+    ['feature', logger], ['extend', '[logger]']]), '')})`
   const decides = null == featureKey ? 'the object\'s own `active` flag decides:' :
     `\`${featureKey}.<name>.active\` decides, and where the options do not set it, the
 object's own \`active\` flag does:`
@@ -162,10 +167,11 @@ console.log(fetchdef.headers)
 
 ### Use test mode
 
-Create a mock client for unit testing \u2014 no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`ts
-const client = ${model.const.Name}SDK.test()
+const client = ${test.client}
 
 ${testModeExample}
 \`\`\`

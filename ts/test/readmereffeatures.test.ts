@@ -1,12 +1,14 @@
 
-import { test, describe } from 'node:test'
-import { ok } from 'node:assert'
+import { before, test, describe } from 'node:test'
+import { deepStrictEqual, ok } from 'node:assert'
 
 import { Jostraca, Project, Folder, File } from 'jostraca'
 import { memfs } from 'memfs'
 
 import { ReadmeRefFeatures } from '../dist/cmp/ReadmeRefFeatures'
 import { applyFacts } from '../dist/helpers/facts'
+
+import { bundledTargets, docsRoot, featureOptionRows, generateFiles, makeModel } from './generateharness'
 
 
 // The slice of each feature model the REFERENCE notes read: transport and hooks.
@@ -88,5 +90,73 @@ describe('REFERENCE feature notes', () => {
     const out = await render(['cost', 'retry'])
     ok(section(out, 'cost').includes('- Also attaches to pipeline hooks.'))
     ok(!section(out, 'retry').includes('Also attaches'))
+  })
+})
+
+
+function documentedTargets(): string[] {
+  const all: Record<string, any> = makeModel(bundledTargets(), undefined, '', []).main.kit.target
+  return Object.keys(all).filter((t: string) => '' === all[t].consumes).sort()
+}
+
+
+describe('the feature option tables of each target', () => {
+
+  // The config starts retry.count at 2, and gives jitter no value.
+  test('print the type a project\'s record gives, and the default a client starts from', async () => {
+    const targets = documentedTargets()
+    const cells = async (extra: string) => {
+      const files = await generateFiles(makeModel(targets, undefined, extra, ['test', 'log', 'retry']),
+        docsRoot({ nodes: [] }))
+      return targets.flatMap((target) => ['README.md', 'REFERENCE.md'].map((file) => {
+        const rows = featureOptionRows(files[target + '/' + file], ['retry'])
+        return [target + '/' + file, ...['jitter', 'count'].map((name) => rows.find((r) => name === r.name)?.cell)]
+      }))
+    }
+    const each = (...said: string[]) => targets.flatMap((target) =>
+      ['README.md', 'REFERENCE.md'].map((file) => [target + '/' + file, ...said]))
+    deepStrictEqual(await cells(''), each('boolean', '`2`'))
+    deepStrictEqual(await cells(`main: kit: option: {
+  'feature.retry.jitter': type: '\`$STRING\`'
+  'feature.retry.count': default: 5
+}`), each('string', '`2`'))
+    deepStrictEqual(await cells('main: kit: feature: retry: config: options: retries: 5'), each('boolean', '`5`'))
+  })
+})
+
+
+describe('the activation example of each REFERENCE', () => {
+
+  const FEATURES_IN = ['log', 'retry', 'test']
+  let targets: string[] = []
+
+  before(() => { targets = documentedTargets() })
+
+  // The text between the features table and what each feature does, by target.
+  const examples = async (on: string[]): Promise<[string, string][]> => {
+    const extra = on.map((name) => `main: kit: feature: ${name}: config: options: active: true\n`).join('')
+    const files = await generateFiles(makeModel(targets, undefined, extra, FEATURES_IN), docsRoot({ nodes: [] }))
+    return targets.map((target: string) => {
+      const features = files[target + '/REFERENCE.md'].split('\n## Features\n')[1]
+        .split('\n### Configuring features\n')[0]
+      for (const name of FEATURES_IN) ok(features.includes('| `' + name + '` |'), target + ': no row for ' + name)
+      return [target, features.slice(features.lastIndexOf(' |\n') + 3)]
+    })
+  }
+
+  test('switches on the features that start off, and no other', async () => {
+    for (const [on, off] of [[[], FEATURES_IN], [['log'], ['retry', 'test']], [['retry', 'test'], ['log']]]) {
+      for (const [target, text] of await examples(on)) {
+        const code = /^\n\nFeatures are activated via the `feature` option:\n\n```\w+\n([^]*)\n```\n+$/.exec(text)?.[1]
+        ok(null != code, target + ', ' + on + ' on: no example in: ' + text)
+        deepStrictEqual(FEATURES_IN.filter((name) => new RegExp('\\b' + name + '\\b').test(code)), off, target + ':\n' + code)
+        const counted = /"feature", cmap\((\d+),/.exec(code)?.[1]
+        ok(null == counted ? 'c' !== target : off.length === Number(counted), target + ':\n' + code)
+      }
+    }
+  })
+
+  test('is left out where every feature starts on', async () => {
+    deepStrictEqual((await examples(FEATURES_IN)).filter(([, text]) => '' !== text.trim()), [])
   })
 })

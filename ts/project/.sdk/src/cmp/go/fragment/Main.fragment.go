@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -61,7 +62,9 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 		sdk.Mode = "test"
 	}
 
-	sdk.rootctx.Options = sdk.options
+	// A copy, as the context is the caller's to reach: the client reads its
+	// table, and Options() copies the map the table was read from.
+	sdk.rootctx.Options = vs.Clone(sdk.options).(map[string]any)
 
 	// Add features in the resolved order (MakeOptions puts an explicit array
 	// order first, else defaults to test-first). Ordering matters: the `test`
@@ -160,7 +163,7 @@ func (sdk ProjectNameSDK) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]any{"name": "ProjectName"})
 }
 
-func (sdk *ProjectNameSDK) OptionsMap() map[string]any {
+func (sdk *ProjectNameSDK) Options() map[string]any {
 	out := vs.Clone(sdk.options)
 	if om, ok := out.(map[string]any); ok {
 		return om
@@ -183,20 +186,11 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		fetchargs = map[string]any{}
 	}
 
-	var ctrl map[string]any
-	if c := vs.GetProp(fetchargs, "ctrl"); c != nil {
-		if cm, ok := c.(map[string]any); ok {
-			ctrl = cm
-		}
-	}
-	if ctrl == nil {
-		ctrl = map[string]any{}
-	}
-
 	ctx := utility.MakeContext(map[string]any{
 		"opname": "prepare",
-		"ctrl":   ctrl,
+		"ctrl":   DirectCtrl(fetchargs),
 	}, sdk.rootctx)
+	ctx.Out["direct"] = map[string]any{"query": fetchargs["query"], "path": fetchargs["path"]}
 
 	path, _ := vs.GetProp(fetchargs, "path").(string)
 	method, _ := vs.GetProp(fetchargs, "method").(string)
@@ -206,16 +200,14 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 	method = strings.ToUpper(method)
 
 	if !Allows(Option(ctx, DERIVED.AllowMethod), method) {
-		allowMethod, _ := Option(ctx, OPTION["allow.method"]).(string)
+		allowMethod := AllowText(Option(ctx, OPTION["allow.method"]))
 		return nil, ctx.MakeError("spec_method_allow", "Method \""+method+
 			"\" not allowed by SDK option "+OptionPath("allow.method")+" value: \""+allowMethod+"\"")
 	}
 
 	params := utility.DirectParams(ctx, path, ToMapAny(vs.GetProp(fetchargs, "params")))
-	query := ToMapAny(vs.GetProp(fetchargs, "query"))
-	if query == nil {
-		query = map[string]any{}
-	}
+	query := map[string]any{}
+	maps.Copy(query, ToMapAny(vs.GetProp(fetchargs, "query")))
 
 	headers := utility.PrepareHeaders(ctx)
 
@@ -235,15 +227,6 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		"body":    vs.GetProp(fetchargs, "body"),
 		"step":    "start",
 	})
-
-	// Merge user-provided headers.
-	if uh := vs.GetProp(fetchargs, "headers"); uh != nil {
-		if uhm, ok := uh.(map[string]any); ok {
-			for k, v := range uhm {
-				ctx.Spec.Headers[k] = v
-			}
-		}
-	}
 
 	// A raw request has no point to declare its response type, so it asks
 	// for the JSON it reads: an API that negotiates on Accept otherwise
@@ -284,7 +267,7 @@ func (sdk *ProjectNameSDK) opAllowed(op string) bool {
 }
 
 func (sdk *ProjectNameSDK) opDenied(op string) map[string]any {
-	allowOp, _ := Option(sdk.rootctx, OPTION["allow.op"]).(string)
+	allowOp := AllowText(Option(sdk.rootctx, OPTION["allow.op"]))
 	return map[string]any{
 		"ok": false,
 		"err": fmt.Errorf("ProjectNameSDK: %s: operation not allowed by"+
@@ -304,24 +287,11 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 		return map[string]any{"ok": false, "err": sdk.cleanErr(sdk.rootctx, err)}, nil
 	}
 
-	if fetchargs == nil {
-		fetchargs = map[string]any{}
-	}
-
-	var ctrl map[string]any
-	if c := vs.GetProp(fetchargs, "ctrl"); c != nil {
-		if cm, ok := c.(map[string]any); ok {
-			ctrl = cm
-		}
-	}
-	if ctrl == nil {
-		ctrl = map[string]any{}
-	}
-
 	ctx := utility.MakeContext(map[string]any{
 		"opname": "direct",
-		"ctrl":   ctrl,
+		"ctrl":   DirectCtrl(fetchargs),
 	}, sdk.rootctx)
+	ctx.Out["direct"] = map[string]any{"query": fetchargs["query"], "path": fetchargs["path"]}
 
 	url, _ := fetchdef["url"].(string)
 	fetched, fetchErr := utility.Fetcher(ctx, url, fetchdef)
@@ -435,9 +405,8 @@ func (sdk *ProjectNameSDK) Graphql(
 
 	// Errors are read BEFORE any status check: a GraphQL parse or validation
 	// failure comes back as HTTP 400 carrying the standard { errors: [...] }
-	// body, and the raw path represents a non-2xx as ok:false with no err —
-	// so returning early on status would discard the server's own
-	// diagnostics, which are the only useful part of that response.
+	// body, and returning early on the status would discard the server's own
+	// diagnostics.
 	errors, _ := vs.GetPath(res, []any{"data", "errors"}).([]any)
 
 	if 0 < len(errors) {

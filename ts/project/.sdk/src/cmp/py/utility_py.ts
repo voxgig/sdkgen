@@ -4,7 +4,10 @@ import * as Path from 'node:path'
 import {
   envName,
   fact,
-  optionPairs,
+  credentialIds,
+  litFor,
+  mockExample,
+  clientPairs,
   serverVariableOption,
 } from '@voxgig/sdkgen'
 
@@ -16,6 +19,8 @@ import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG } from './Language_py'
 
 
 function projectPath(suffix?: string): string {
@@ -132,17 +137,35 @@ function pyObject(pairs: OptionPairs, indent?: string, step: string = '    '): s
 
 
 // The client a quick start creates: its credential read from the environment
-// where the start shows one, and each server variable the URL has no default
-// for, every option at its path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, every option at its path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `os.environ.get("${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ? [['password', `os.environ.get("${envName(model)}_SECRET")`] as [string, any]] : []),
+  const [credId, secretId] = credentialIds(model)
+  const pairs = clientPairs(model, target, LANG, [
+    ...(showKey && null != credId ?
+      [[credId, `os.environ.get("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `os.environ.get("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])
   return `${model.const.Name}SDK(${0 === pairs.length ? '' : pyObject(pairs, '')})`
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' :
+    pyObject([['entity', pyObject([[ent.name, [[key, record]]]])]], '')
+  return {
+    client: `${model.const.Name}SDK.test(${seed})`,
+    arg: null == call ? '' : pyObject(call),
+    seeded: null != record,
+  }
 }
 
 
@@ -153,4 +176,5 @@ export {
   projectPath,
   pyObject,
   quickClient,
+  testExample,
 }

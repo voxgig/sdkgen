@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, exampleVarName, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,22 +7,11 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { pyObject } from './utility_py'
+import { pyObject, testExample } from './utility_py'
 
 import { LANG } from './Language_py'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
-
-
-function pyLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'None'
-  if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return 'True'
-  if ('ARRAY' === k) return '[]'
-  if ('OBJECT' === k) return '{}'
-  return '"example"'
-}
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -32,10 +21,11 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const ENVVAR = fact(model.main[KIT], 'env')
   // The options a required credential needs, read as the quick start reads them.
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-    .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `os.environ.get("${env}")`])
-  const fetchClient = `${model.const.Name}SDK(${pyObject(optionPairs(model, [...credential,
+  const fetchClient = `${model.const.Name}SDK(${pyObject(clientPairs(model, target, LANG, [...credential,
     ['base', '"http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '')})`
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -47,28 +37,13 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // Sanitise the local variable name — an entity whose lowercased name is a
   // Python keyword (e.g. `class`) would otherwise emit uncompilable code.
   const eVar = exampleVarName(eName.toLowerCase(), LANG)
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = ''
-  if (exampleEntity && (isMatchOp || ('list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length))) {
-    const items = (isMatchOp ? matchExampleItems(exampleEntity, primaryOp, idF) : requiredItems(exampleEntity, 'list'))
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? `{${items.map((it: any) => litPair(LANG, it.name, isMatchOp && it.name === idF ? '"test01"' : pyLit(it.type))).join(', ')}}`
-      : ''
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `{${chosen.map((it: any) => litPair(LANG, it.name, pyLit(it.type))).join(', ')}}`
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = primaryOp
     ? `# Entity ops return the entity${'list' === primaryOp ? ', and list one per record' : ''}; they raise on error.
-${eVar} = client.${eName}().${primaryOp}(${testArg})
+${eVar} = client.${eName}().${primaryOp}(${test.arg})
 # data_get() on an entity reads its mock response record`
     : `result = client.direct({"path": "/api/resource", "method": "GET"})
 print(result)`
@@ -125,10 +100,11 @@ print(fetchdef["headers"])
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`python
-client = ${model.const.Name}SDK.test()
+client = ${test.client}
 
 ${testModeExample}
 \`\`\`

@@ -3,10 +3,12 @@ package JAVAPACKAGE.core;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
 
 import static JAVAPACKAGE.utility.Option.DERIVED;
@@ -47,7 +49,7 @@ public abstract class SdkClient {
 
   public Signer signer;
 
-  protected Map<String, Object> options;
+  private final Map<String, Object> options;
   protected Utility utility;
   protected Context rootctx;
 
@@ -78,7 +80,7 @@ public abstract class SdkClient {
     }
 
     // A copy, as the context is the caller's to reach: the client reads its
-    // table, and optionsMap copies the map the table was read from.
+    // table, and options() copies the map the table was read from.
     this.rootctx.options = (Map<String, Object>) Struct.clone(this.options);
 
     // Add features in the resolved order (makeOptions puts an explicit list
@@ -160,7 +162,7 @@ public abstract class SdkClient {
     return Struct.getpath(config, List.of("feature", f.getName(), "transport"));
   }
 
-  public Map<String, Object> optionsMap() {
+  public Map<String, Object> options() {
     Object out = Struct.clone(this.options);
     if (out instanceof Map) {
       return (Map<String, Object>) out;
@@ -183,15 +185,11 @@ public abstract class SdkClient {
       fetchargs = new LinkedHashMap<>();
     }
 
-    Map<String, Object> ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"));
-    if (ctrl == null) {
-      ctrl = new LinkedHashMap<>();
-    }
-
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("opname", "prepare");
-    ctxmap.put("ctrl", ctrl);
+    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
     Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
+    ctx.out.put("direct", fetchargs);
 
     Object pathRaw = Struct.getprop(fetchargs, "path");
     String path = pathRaw instanceof String ? (String) pathRaw : "";
@@ -203,18 +201,16 @@ public abstract class SdkClient {
     method = method.toUpperCase(java.util.Locale.ROOT);
 
     if (!Option.allows(option(ctx, DERIVED.allowmethod), method)) {
-      Object allowMethod = option(ctx, OPTION.get("allow.method"));
+      String allowMethod = Option.allowText(option(ctx, OPTION.get("allow.method")));
       throw ctx.makeError("spec_method_allow",
           "Method \"" + method + "\" not allowed by SDK option " + Option.path("allow.method")
-              + " value: \"" + (allowMethod instanceof String ? allowMethod : "") + "\"");
+              + " value: \"" + allowMethod + "\"");
     }
 
     Map<String, Object> params =
         utility.directParams.apply(ctx, path, Helpers.toMapAny(Struct.getprop(fetchargs, "params")));
-    Map<String, Object> query = Helpers.toMapAny(Struct.getprop(fetchargs, "query"));
-    if (query == null) {
-      query = new LinkedHashMap<>();
-    }
+    Map<String, Object> given = Helpers.toMapAny(Struct.getprop(fetchargs, "query"));
+    Map<String, Object> query = given == null ? new LinkedHashMap<>() : new LinkedHashMap<>(given);
 
     Map<String, Object> headers = utility.prepareHeaders.apply(ctx);
 
@@ -234,12 +230,6 @@ public abstract class SdkClient {
     specmap.put("body", Struct.getprop(fetchargs, "body", null));
     specmap.put("step", "start");
     ctx.spec = new Spec(specmap);
-
-    // Merge user-provided headers.
-    Map<String, Object> uheaders = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"));
-    if (uheaders != null) {
-      ctx.spec.headers.putAll(uheaders);
-    }
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -272,13 +262,13 @@ public abstract class SdkClient {
   }
 
   private Map<String, Object> opDenied(String op) {
-    Object allow = option(this.rootctx, OPTION.get("allow.op"));
+    String allow = Option.allowText(option(this.rootctx, OPTION.get("allow.op")));
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("ok", false);
     out.put("err", new SdkError(op + "_allow",
         "ProjectNameSDK: " + op + ": operation not allowed by"
         + " SDK option " + Option.path("allow.op") + " value: \""
-        + (allow instanceof String ? allow : "") + "\"", null));
+        + allow + "\"", null));
     return out;
   }
 
@@ -352,15 +342,11 @@ public abstract class SdkClient {
       fetchargs = new LinkedHashMap<>();
     }
 
-    Map<String, Object> ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"));
-    if (ctrl == null) {
-      ctrl = new LinkedHashMap<>();
-    }
-
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("opname", "direct");
-    ctxmap.put("ctrl", ctrl);
+    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
     Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
+    ctx.out.put("direct", fetchargs);
 
     Map<String, Object> out = new LinkedHashMap<>();
 

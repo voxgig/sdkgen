@@ -111,6 +111,18 @@ function sdkTargets(): string[] {
 }
 
 
+// A feature's own source: clojure and ocaml hold every feature in one file.
+function featureSection(file: string, feature: string): string {
+  const src = Fs.readFileSync(Path.join(TM, file), 'utf8')
+  const start = src.search(new RegExp('^(\\(defn ' + feature + '-feature|let ' + feature + '_feature)\\b', 'm'))
+  if (start < 0) {
+    return src
+  }
+  const end = src.slice(start + 1).search(/^(\(defn |let )\S/m)
+  return src.slice(start, end < 0 ? undefined : start + 1 + end)
+}
+
+
 describe('secret redaction coverage is honest', () => {
 
   test('every SDK target is classified exactly once', () => {
@@ -145,25 +157,18 @@ describe('secret redaction coverage is honest', () => {
 })
 
 
+const DEBUG_CAPTURE = /onEntry.*debug|\bsink\b\W+\w+(?:\.\w+)*\([^)]*debug|\bsink\b\W+\(\w+[^)]*debug/
+
+
 // A debug trace copies the spec and the fetch definition into its entry, so
 // each debug feature records it on the entry it cleans, and the sweep, which
 // is what proves nothing leaks, runs with the trace on. The fetch definition's
 // body is serialised, where clean cannot mask a field by name: only its size goes.
 describe('the debug trace is recorded and swept', () => {
 
-  // clojure and ocaml hold every feature in one file.
-  function debugSection(src: string): string {
-    const start = src.search(/^(\(defn debug-feature|let debug_feature)\b/m)
-    if (start < 0) {
-      return src
-    }
-    const end = src.slice(start + 1).search(/^(\(defn |let )\S/m)
-    return src.slice(start, end < 0 ? undefined : start + 1 + end)
-  }
-
   for (const row of FIXED) {
     test(row.target + ': the debug feature traces from PrePoint and cleans what it records', () => {
-      const section = debugSection(Fs.readFileSync(Path.join(TM, row.debug), 'utf8'))
+      const section = featureSection(row.debug, 'debug')
       ok(/PrePoint|prePoint|pre_point/.test(section), row.target + ': ' + row.debug +
         ' has no PrePoint hook, where the trace takes the context')
       ok(/\btrace\b/.test(section) && /fetchdef/.test(section), row.target + ': ' + row.debug +
@@ -177,10 +182,27 @@ describe('the debug trace is recorded and swept', () => {
     test(row.target + ': the canary sweep turns the debug trace on', () => {
       const lines = Fs.readFileSync(Path.join(CMP, row.target, 'TestClean_' + row.target + '.ts'),
         'utf8').split('\n')
-      const at = lines.findIndex((line: string) => /onEntry.*debug/.test(line))
+      const at = lines.findIndex((line: string) => DEBUG_CAPTURE.test(line))
       ok(0 <= at, row.target + ': the sweep never captures the debug feature\'s entries')
       ok(/\btrace\b/.test(lines.slice(at - 1, at + 3).join('\n')),
         row.target + ': the sweep runs the debug feature without its trace')
+    })
+  }
+})
+
+
+const RECORDED_ERROR = /["']error["']|\berror\s*[:=]/
+
+// The error of a failed attempt can quote the URL it was sent to.
+describe('the retry record is cleaned', () => {
+
+  for (const row of FIXED) {
+    test(row.target + ': the retry feature cleans the error it records', () => {
+      const file = row.debug.replace(/debug/g, 'retry').replace(/Debug/g, 'Retry')
+      const section = featureSection(file, 'retry')
+      ok(/\battempts\b/i.test(section), row.target + ': ' + file + ' counts no attempts')
+      ok(!RECORDED_ERROR.test(section) || row.call.test(section),
+        row.target + ': the retry feature in ' + file + ' records an error it never cleans')
     })
   }
 })

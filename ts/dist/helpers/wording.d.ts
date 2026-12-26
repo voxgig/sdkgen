@@ -8,6 +8,7 @@ type EntityExample = ExampleInput & {
 type ErrorsWording = {
     entity?: (x: EntityExample) => string;
     direct: string | ((route: DirectRoute, model: any) => string);
+    feature?: boolean;
 };
 type StateExample = ExampleInput & {
     eName: string;
@@ -15,6 +16,7 @@ type StateExample = ExampleInput & {
     arg: string;
     matchIdF: string | null;
     idLit: string;
+    matchHeld: string | null;
 };
 type ExplanationWording = {
     featureKind: string | ((model: any) => string);
@@ -34,6 +36,8 @@ type StationWording = {
     checkout?: string;
     loader?: null | ((Name: string) => string);
     bootstrap?: (pkg: string) => string;
+    options?: string;
+    prepare?: string;
 };
 type IntroExample = {
     model: any;

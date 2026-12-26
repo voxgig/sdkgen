@@ -23,6 +23,7 @@ public class ClienttrackFeature extends BaseFeature {
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._clienttrack record).
+  private final Object lock = new Object();
   public String session = "";
   public int requests = 0;
   public String lastRequestId = "";
@@ -45,8 +46,10 @@ public class ClienttrackFeature extends BaseFeature {
     if (!this.active) {
       return;
     }
-    this.session = FeatureOptions.foptStr(this.options, "sessionId", genid("session"));
-    this.clientName = name();
+    synchronized (this.lock) {
+      this.session = FeatureOptions.foptStr(this.options, "sessionId", genid("session"));
+      this.clientName = name();
+    }
   }
 
   @Override
@@ -63,23 +66,28 @@ public class ClienttrackFeature extends BaseFeature {
       spec.headers = new LinkedHashMap<>();
     }
 
-    // Lazily establish the session when PostConstruct never fired.
-    if ("".equals(this.session)) {
-      this.session = FeatureOptions.foptStr(this.options, "sessionId", genid("session"));
+    // Requests at once share the session the first of them sets, and the
+    // last request id is the one generated last.
+    String session;
+    String requestId;
+    synchronized (this.lock) {
+      // Lazily establish the session when PostConstruct never fired.
+      if ("".equals(this.session)) {
+        this.session = FeatureOptions.foptStr(this.options, "sessionId", genid("session"));
+      }
+      session = this.session;
+      this.requests++;
+      requestId = genid("request");
+      this.lastRequestId = requestId;
+      this.clientName = name();
     }
 
     Map<String, Object> h = FeatureOptions.foptMap(this.options, "headers");
-    this.requests++;
-    String requestId = genid("request");
-
     FeatureOptions.fheaderSetDefault(spec.headers,
         FeatureOptions.foptStr(h, "agent", "User-Agent"), name());
     FeatureOptions.fheaderSetDefault(spec.headers,
-        FeatureOptions.foptStr(h, "client", "X-Client-Id"), this.session);
+        FeatureOptions.foptStr(h, "client", "X-Client-Id"), session);
     spec.headers.put(FeatureOptions.foptStr(h, "request", "X-Request-Id"), requestId);
-
-    this.lastRequestId = requestId;
-    this.clientName = name();
   }
 
   private String name() {

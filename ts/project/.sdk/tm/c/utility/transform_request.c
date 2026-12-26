@@ -1,16 +1,16 @@
 // transform_request utility (mirrors utility/transform_request.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
-static const char* ROUTED_KINDS[] = { "header", "cookie", "query" };
+static const char* ROUTED_KINDS[] = { "header", "cookie", "query", "path" };
 
 static bool field_arg(Context* ctx, const char* name) {
   bool found = false;
-  for (size_t k = 0; k < 3 && !found; k++) {
+  for (size_t k = 0; k < 4 && !found; k++) {
     voxgig_value* defs = getpath2(ctx->point, "args", ROUTED_KINDS[k]);
     if (voxgig_is_list(defs)) {
       voxgig_list* dl = voxgig_as_list(defs);
@@ -28,11 +28,12 @@ static bool field_arg(Context* ctx, const char* name) {
 }
 
 /* A header, cookie or query argument travels where prepare_headers_util or
-   prepare_query_util sends it, so the body is built from the request data
-   without it, unless the point marks it as a field the body keeps. */
+   prepare_query_util sends it, and a `path` one in the URL, so the body is
+   built from the request data without it, unless the point marks it as a
+   field the body keeps. */
 static voxgig_value* routed_args(Context* ctx) {
   voxgig_value* routed = voxgig_new_list();
-  for (size_t k = 0; k < 3; k++) {
+  for (size_t k = 0; k < 4; k++) {
     voxgig_value* more = call_args(ctx, ROUTED_KINDS[k]);
     voxgig_list* ml = voxgig_as_list(more);
     for (size_t i = 0; i < ml->len; i++) {
@@ -95,9 +96,9 @@ static char* field_ref(voxgig_value* val) {
   if (len < plen + 2 || strncmp(ref, PREFIX, plen) != 0 || ref[len - 1] != '`') return NULL;
   const char* name = ref + plen;
   size_t nlen = len - plen - 1;
-  if (isdigit((unsigned char)name[0])) return NULL;
+  if (ascii_digit((unsigned char)name[0])) return NULL;
   for (size_t i = 0; i < nlen; i++) {
-    if (!(isalnum((unsigned char)name[i]) || name[i] == '_')) return NULL;
+    if (!(ascii_alnum((unsigned char)name[i]) || name[i] == '_')) return NULL;
   }
   char* out = malloc(nlen + 1);
   memcpy(out, name, nlen);

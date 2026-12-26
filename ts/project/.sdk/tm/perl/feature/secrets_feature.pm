@@ -5,11 +5,11 @@
 # tm/ts/src/feature/secrets/SecretsFeature.ts - same contract, perl idiom,
 # and the GO port's structure (see THE TRANSPORT SEAM below).
 #
-# The SDK's `apikey` option keeps exactly its old meaning: an explicit
-# credential given in code. This feature makes it ONE SOURCE among several
-# rather than the only one: when active, the apikey is resolved through a
-# sekreto chain in which the explicit option (when set) is the FIRST
-# provider - a `memory` store named `options` - so an explicit value always
+# The credential option of the client's scheme keeps exactly its meaning:
+# an explicit credential given in code. This feature makes it ONE SOURCE
+# among several rather than the only one: when active, the credential is
+# resolved through a sekreto chain in which the explicit option (when set)
+# is the FIRST provider - one named `options` - so an explicit value always
 # wins, by sekreto's own first-hit rule rather than by special-case logic.
 # When the option is unset, the remaining providers (env, dotenv, a vault)
 # are asked in order, and moving a credential from code to a vault becomes
@@ -38,7 +38,7 @@
 # So the resolved credential lives in FEATURE STATE (`cred`) and the
 # credential prepare_auth placed is rewritten HERE, at the seam, the same way
 # prepare_auth builds it (utility/prepare_auth.pm) and honouring the same
-# `auth => undef` suppression. The shared options map is never written.
+# `auth.active` switch. The shared options map is never written.
 #
 # EXCHANGE: some APIs will not take a long-lived credential at all. What
 # the chain resolves is then a REFRESH token, which buys a short-lived
@@ -78,6 +78,7 @@ BEGIN {
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/make_url.pm"));
 require(Cwd::abs_path("$__dir/../utility/option.pm"));
 require(Cwd::abs_path("$__dir/../utility/prepare_headers.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
@@ -98,6 +99,9 @@ my $GRANT_CLIENT = 'client_credentials';
 my $CLIENT_ID = 'client.id';
 my $CLIENT_SECRET = 'client.secret';
 
+# Each kind's slots in the order the model lists them.
+my @SLOT_ORDER = qw(key token user pass id secret scope refresh);
+
 sub new {
   my ($class) = @_;
   my $self = ProjectNameBaseFeature::new($class);
@@ -109,11 +113,25 @@ sub new {
   $self->{options} = {};
 
   $self->{declared} = 0;
+  $self->{target} = undef;
+  $self->{schemes} = [];
+  $self->{lone} = 1;
   $self->{basic} = 0;
   $self->{where} = 'header';
   $self->{credname} = 'Authorization';
+  $self->{prefix} = '';
+  $self->{tokenid} = undef;
 
-  $self->{secretname} = 'apikey';
+  # Each record the chain is asked for, by its option's id: the name it is
+  # asked by, whether a scheme sends it, and what the chain gave.
+  $self->{names} = {};
+  $self->{order} = [];
+  $self->{sends} = {};
+  $self->{held} = {};
+
+  $self->{secretname} = '';
+  $self->{refreshname} = '';
+  $self->{clientnames} = [$CLIENT_ID, $CLIENT_SECRET];
   $self->{cache} = 1;
   $self->{sek} = undef;
 
@@ -155,20 +173,27 @@ sub init {
   $self->{options} = Voxgig::Struct::ismap($options) ? $options : {};
   $self->{active} = ProjectNameHelpers::is_true($self->{options}{active});
 
-  # What prepare_auth was generated from: the config declares auth only
-  # where it places a credential, and composes Basic where the primary or a
-  # scheme the caller may choose is Basic.
+  # What prepare_auth places: the config declares auth only where it places
+  # a credential, and the client's set gives each scheme's kind and
+  # placement, with auth on or off. A bought token goes to the scheme that
+  # buys one, else to the set's first that sends a credential.
+  my $set = ProjectNameOption::declared_set($ctx);
+  my @schemes = grep { Voxgig::Struct::ismap($_) }
+    @{ Voxgig::Struct::ismap($set) && Voxgig::Struct::islist($set->{scheme}) ? $set->{scheme} : [] };
+  my ($target) = grep { $self->{name} eq ($_->{feature} // '') } @schemes;
+  ($target) = grep { 'hmac' ne ($_->{kind} // '') } @schemes unless defined $target;
+  $self->{target} = $target;
+  $self->{schemes} = \@schemes;
+  $self->{lone} = 1 == @schemes ? 1 : 0;
   $self->{declared} =
     Voxgig::Struct::ismap(ProjectNameOption::config_option($ctx, $OPTION{auth})) ? 1 : 0;
-  my $schemes = ProjectNameHelpers::gpath($ctx->{config}, 'schemes');
-  $self->{basic} = ($self->{declared}
-    && ProjectNameHelpers::is_true(ProjectNameOption::config_option($ctx, $OPTION{'auth.basic'})))
-    || (Voxgig::Struct::islist($schemes)
-      && grep { Voxgig::Struct::ismap($_) && 'basic' eq ($_->{kind} // '') } @$schemes) ? 1 : 0;
-  my $where = _str(ProjectNameOption::config_option($ctx, $OPTION{'auth.in'}), 'header');
+  $self->{basic} = defined $target && 'basic' eq ($target->{kind} // '') ? 1 : 0;
+  my $where = _str(ProjectNameHelpers::gpath($target, 'auth.in'), 'header');
   $self->{where} = 'query' eq $where || 'cookie' eq $where ? $where : 'header';
-  $self->{credname} =
-    _str(ProjectNameOption::config_option($ctx, $OPTION{'auth.name'}), 'Authorization');
+  $self->{credname} = _str(ProjectNameHelpers::gpath($target, 'auth.name'), 'Authorization');
+  my $prefix = ProjectNameHelpers::gpath($target, 'auth.prefix');
+  $self->{prefix} = defined $prefix && !ref $prefix ? $prefix : '';
+  $self->{tokenid} = ProjectNameOption::slot_id($target);
 
   return unless $self->{active};
 
@@ -211,17 +236,33 @@ sub _build {
   my ($self, $ctx) = @_;
 
   my $o = $self->{options};
+  my $target = $self->{target};
+  my $tokenid = $self->{tokenid};
 
-  my $name = $o->{name};
-  $self->{secretname} =
-    (defined $name && !ref $name && '' ne $name) ? $name : 'apikey';
+  # The provider chain is asked for each credential by its option's id, or
+  # for the one of a set of one scheme by the name the caller gives.
+  my $named = $o->{name};
+  $named = undef unless defined $named && !ref $named && '' ne $named;
+  my $nameof = sub {
+    my ($scheme, $id) = @_;
+    my $own = ProjectNameOption::slot_id($scheme);
+    return $self->{lone} && defined $named && defined $own && $id eq $own ? $named : $id;
+  };
+  $self->{secretname} = !defined $target || !defined $tokenid ? $named // ''
+    : $nameof->($target, $tokenid);
+  # A refresh token is asked for by its record's id, else the credential's name.
+  my $refreshid = defined $target && $self->{name} eq ($target->{feature} // '')
+    ? ProjectNameHelpers::gpath($target, 'slot.refresh') : undef;
+  $self->{refreshname} = !(defined $refreshid && !ref $refreshid) ? $self->{secretname}
+    : $self->{lone} && defined $named ? $named : $refreshid;
 
   $self->{cache} = ProjectNameHelpers::is_false($o->{cache}) ? 0 : 1;
 
   # Exchange config, normalised once. undef when off, so every later
-  # decision is a defined check rather than a repeated `active` test.
+  # decision is a defined check rather than a repeated `active` test. A
+  # set with no scheme to place a bought token buys none.
   my $xopts = ProjectNameHelpers::to_map($o->{exchange});
-  if ($xopts && ProjectNameHelpers::is_true($xopts->{active})) {
+  if (defined $target && $xopts && ProjectNameHelpers::is_true($xopts->{active})) {
     my @statuses;
     if (Voxgig::Struct::islist($xopts->{statuses})) {
       for my $s (@{ $xopts->{statuses} }) {
@@ -250,36 +291,73 @@ sub _build {
   # The explicit credential, when set, is the first store in the chain.
   #
   # WHICH option that is depends on the exchange. Without one, the secret
-  # being resolved IS the credential the transport sends, so `apikey` is
-  # it. With one, the secret is a REFRESH token and `apikey` means the
-  # opposite thing - an access token the caller already holds - so the
-  # explicit seat belongs to `exchange.refresh`, and apikey is left alone
-  # to serve as the starting access token (see _resolve_once). The client
-  # grant seats its client id and secret there instead.
-  my @given = !defined $self->{exchange}
-    ? ([$self->{secretname}, ProjectNameOption::option($ctx, $OPTION{apikey})])
-    : $GRANT_CLIENT eq $self->{exchange}{grant}
-    ? ([$CLIENT_ID, $xopts->{clientid}], [$CLIENT_SECRET, $xopts->{clientsecret}])
-    : ([$self->{secretname}, $xopts->{refresh}]);
-
+  # being resolved IS the credential the transport sends, so the scheme's
+  # credential option is it. With one, the secret is a REFRESH token and
+  # that option means the opposite thing - an access token the caller
+  # already holds - so the explicit seat belongs to `refresh`, and the
+  # credential is left alone to serve as the starting access token (see
+  # _resolve_once). The client grant seats its client id and secret there
+  # instead.
   my @providers;
   my %values;
 
-  for my $given (@given) {
-    my ($name, $explicit) = @$given;
-    next unless defined $explicit && !ref $explicit && '' ne $explicit;
+  my $give = sub {
+    my ($name, $explicit) = @_;
+    return unless defined $explicit && !ref $explicit && '' ne $explicit;
     $self->_register($explicit);
-    my $key = eval { Voxgig::Sekreto::envkey($name, '') };
-    return _trim("$@") if !defined $key;
-    $values{$key} = "$explicit";
+    $values{$name} = "$explicit" if '' ne $name;
+    return;
+  };
+  my $value = sub {
+    my ($id) = @_;
+    return defined $id ? ProjectNameOption::option($ctx, $OPTION{$id}) : undef;
+  };
+
+  # A scheme that buys its token is asked for that token alone, and with
+  # the exchange on, the chain holds what buys it instead.
+  my %rank = map { ($SLOT_ORDER[$_] => $_) } 0 .. $#SLOT_ORDER;
+  for my $scheme (@{ $self->{schemes} }) {
+    next if defined $self->{exchange} && defined $target && $scheme == $target;
+    my $slot = Voxgig::Struct::ismap($scheme->{slot}) ? $scheme->{slot} : {};
+    my $own = ProjectNameOption::slot_id($scheme);
+    my @ids = $self->{name} eq ($scheme->{feature} // '') ? ($own)
+      : map { $slot->{$_} } sort { ($rank{$a} // @SLOT_ORDER) <=> ($rank{$b} // @SLOT_ORDER) } keys %$slot;
+    for my $id (@ids) {
+      next unless defined $id && !ref $id && !exists $self->{names}{$id};
+      $self->{names}{$id} = $nameof->($scheme, $id);
+      push @{ $self->{order} }, $id;
+      $give->($nameof->($scheme, $id), $value->($id));
+      $self->{sends}{$id} = 1 if defined $own && $id eq $own;
+    }
   }
 
+  # The exchange reads the records of the scheme it buys for, where the
+  # set has one, else the feature's own options.
+  my $slot = defined $target && $self->{name} eq ($target->{feature} // '')
+    && Voxgig::Struct::ismap($target->{slot}) ? $target->{slot} : {};
+  if (defined $self->{exchange} && $GRANT_CLIENT eq $self->{exchange}{grant}) {
+    $self->{clientnames} = [$slot->{id} // $CLIENT_ID, $slot->{secret} // $CLIENT_SECRET];
+    for my $pair ([$slot->{id}, 'clientid'], [$slot->{secret}, 'clientsecret']) {
+      $give->($self->{clientnames}[ 'clientid' eq $pair->[1] ? 0 : 1 ],
+        defined $pair->[0] ? $value->($pair->[0]) : $xopts->{ $pair->[1] });
+    }
+    if (defined $slot->{scope}) {
+      my $scope = $value->($slot->{scope});
+      $self->{exchange}{scope} = defined $scope && !ref $scope ? "$scope" : '';
+    }
+  }
+  elsif (defined $self->{exchange}) {
+    $give->($self->{refreshname},
+      defined $slot->{refresh} ? $value->($slot->{refresh}) : $xopts->{refresh});
+  }
+
+  # Each value under its record's own name: keyed as environment variables,
+  # two records could meet under one key.
   if (%values) {
-    push @providers, {
-      'kind' => 'memory',
-      'name' => 'options',
-      'values' => \%values,
-    };
+    push @providers, ProjectNameSecretsProvider->new({
+      'lookup' => sub { $values{ $_[0] } },
+      'describe' => sub { 'options' },
+    });
   }
 
   my $given = $o->{providers};
@@ -345,26 +423,36 @@ sub sekreto {
 }
 
 
-# prepare_auth's decision: auth the config declares, not suppressed by
-# `auth => undef`.
+# prepare_auth's decision: auth the config declares, not switched off by the caller.
 sub _authon {
   my ($self) = @_;
-  return $self->{declared} && defined ProjectNameOption::option($self->{ctx}, $OPTION{auth});
+  return $self->{declared}
+    && !ProjectNameHelpers::is_false(ProjectNameOption::option($self->{ctx}, $OPTION{'auth.active'}));
 }
 
 
-# The resolved credential (empty when none) - the state the transport
-# injects. Tests and callers read it here rather than from the options
-# map, which this feature never mutates.
+# What the chain resolved for a record (undef when none), or the token the
+# exchange holds (empty when none): the state the transport places. Tests
+# and callers read it here, as the options never carry it.
 sub credential {
-  my ($self) = @_;
-  return $self->{cred};
+  my ($self, $id) = @_;
+  return $self->{cred} if !defined $id || (defined $self->{tokenid} && $id eq $self->{tokenid});
+  return $self->{held}{$id};
 }
 
 
 # transport wraps whatever transport was current at init.
 sub transport {
   my ($self, $ctx, $url, $fetchdef, $inner) = @_;
+
+  # A call that passes the client's one credential itself needs nothing
+  # resolved or bought for it.
+  my @own = ProjectNameUtilities::own_names($ctx);
+  my $owned = defined $self->{target} && $self->_owns(\@own, $self->{target});
+  if (!defined $self->{initerr} && $self->{lone} && $owned) {
+    ProjectNameUtilities::register_query($self->{ctx}, $url);
+    return $inner->($ctx, $url, $fetchdef);
+  }
 
   # FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
   # direct(), graphql() and the exchange retries all come through this
@@ -380,15 +468,55 @@ sub transport {
 
   $self->_renew();
 
-  # Inject the resolved credential into THIS request, where prepare_auth
-  # placed the options apikey; the chain-resolved value lives in feature
-  # state instead, so the wrapper writes it here - same construction, same
-  # suppression rules.
-  $url = $self->_reauth($url, $fetchdef, $self->{cred}) if '' ne $self->{cred};
+  $url = $self->_place(\@own, $url, $fetchdef) if $self->_authon();
+  ProjectNameUtilities::register_query($self->{ctx}, $url);
 
-  return $inner->($ctx, $url, $fetchdef) if !defined $self->{exchange};
+  # A refusal of the call's own credential is not one of an expired token.
+  return $inner->($ctx, $url, $fetchdef) if !defined $self->{exchange} || $owned;
 
   return $self->_with_refresh($ctx, $url, $fetchdef, $inner);
+}
+
+
+# Whether a call passes a scheme's credential itself.
+sub _owns {
+  my ($self, $own, $scheme) = @_;
+  my %own = map { ($_ => 1) } @$own;
+  return scalar grep { $own{$_} }
+    ProjectNameUtilities::scheme_names($self->{ctx}, [$scheme], $self->{lone});
+}
+
+
+# Place each credential of the set the chain or the exchange holds, where
+# prepare_auth placed the scheme's option, over what the caller set under a
+# scheme's name and beside what the call passes: prepare_auth runs before
+# this seam and reads the options, and what is held here never lands in them.
+# A signing scheme's keys are the signer's to read.
+sub _place {
+  my ($self, $own, $url, $fetchdef) = @_;
+  my $signing = ProjectNameHelpers::is_true(
+    ProjectNameOption::feature_option($self->{ctx}, 'hmac', 'active'));
+  my (@held, @lacking);
+  for my $scheme (@{ $self->{schemes} }) {
+    my $signs = 'hmac' eq ($scheme->{kind} // '');
+    next if ($signs && $signing) || $self->_owns($own, $scheme);
+    my $id = ProjectNameOption::slot_id($scheme);
+    my $held = $signs ? undef : defined $self->{target} && $scheme == $self->{target} ? $self->{cred}
+      : defined $id ? $self->{held}{$id} : undef;
+    if (defined $held && !ref $held && '' ne $held) {
+      push @held, [$scheme, $held];
+    }
+    else {
+      push @lacking, $scheme;
+    }
+  }
+
+  if (@held) {
+    $url = _requery($url, $_, undef)
+      for ProjectNameUtilities::drop_caller($self->{ctx}, $fetchdef->{headers}, $own, \@lacking);
+  }
+  $url = $self->_reauth($url, $fetchdef, $_->[1], $_->[0]) for @held;
+  return $url;
 }
 
 
@@ -427,38 +555,54 @@ sub _resolve_once {
 
   return (undef, 0) unless defined $self->{sek} && $self->_authon();
 
+  # Each record is asked of the chain by its id. An UNCACHED miss after an
+  # earlier hit is a REVOCATION: the chain now says no provider has the
+  # secret, so the value it gave before must not keep going out on the wire.
+  # (An explicit credential OPTION is never lost this way - it seats FIRST in
+  # the chain, so the chain HITS while one is set.) A credential each scheme
+  # sends decides the hit.
+  my $hit = 1;
+  for my $id (@{ $self->{order} }) {
+    my ($found, $err) = $self->_secret($self->{names}{$id});
+    return ($err, 0) if defined $err;
+    $self->{held}{$id} = defined $found ? "$found" : undef;
+    $hit = 0 if $self->{sends}{$id} && !defined $found;
+  }
+
   # The client-credentials grant asks the chain for the client's pair, not
   # for `name`.
   if (defined $self->{exchange} && $GRANT_CLIENT eq $self->{exchange}{grant}) {
-    my ($id, $iderr) = $self->_secret($CLIENT_ID);
+    my ($id, $iderr) = $self->_secret($self->{clientnames}[0]);
     return ($iderr, 0) if defined $iderr;
-    my ($secret, $secreterr) = $self->_secret($CLIENT_SECRET);
+    my ($secret, $secreterr) = $self->_secret($self->{clientnames}[1]);
     return ($secreterr, 0) if defined $secreterr;
     $self->{clientid} = defined $id ? "$id" : '';
     $self->{clientsecret} = defined $secret ? "$secret" : '';
-    return $self->_hold();
+    my ($holderr, $held) = $self->_hold();
+    return ($holderr, $held && $hit);
   }
 
-  my ($found, $err) = $self->_secret($self->{secretname});
-  return ($err, 0) if defined $err;
-
   if (!defined $self->{exchange}) {
-    # An UNCACHED miss after an earlier hit is a REVOCATION: the chain now
-    # says no provider has the secret, so the resolved value must not keep
-    # going out on the wire. (An explicit apikey OPTION is never lost this
-    # way - it seats FIRST in the chain as a memory provider, so the chain
-    # HITS while one is set and this branch is unreachable.)
-    $self->{cred} = defined $found ? "$found" : '';
-    return (undef, defined($found) ? 1 : 0);
+    my $held = defined $self->{tokenid} ? $self->{held}{ $self->{tokenid} } : undef;
+    $self->{cred} = defined $held ? $held : '';
+    return (undef, $hit);
+  }
+
+  my ($found, $err) = $self->_secret($self->{refreshname});
+  return ($err, 0) if defined $err;
+  if (!defined $found && '' ne $self->{secretname} && $self->{secretname} ne $self->{refreshname}) {
+    ($found, $err) = $self->_secret($self->{secretname});
+    return ($err, 0) if defined $err;
   }
 
   # Exchanging: what the chain resolved is the REFRESH token, kept for
-  # every later purchase. A miss is not fatal here - an explicit `apikey`
-  # may already hold a usable access token, and the API is what gets to
-  # say whether it does.
+  # every later purchase. A miss is not fatal here - the credential the
+  # caller set may already be a usable access token, and the API is what
+  # gets to say whether it does.
   $self->{refresh} = defined $found ? "$found" : '';
 
-  return $self->_hold();
+  my ($holderr, $held) = $self->_hold();
+  return ($holderr, $held && $hit);
 }
 
 
@@ -483,9 +627,10 @@ sub _hold {
   my ($self) = @_;
 
   if ('' eq $self->{cred}) {
-    # A starting access token supplied as the OPTION.
-    my $apikey = ProjectNameOption::option($self->{ctx}, $OPTION{apikey});
-    $self->{cred} = (defined $apikey && !ref $apikey) ? "$apikey" : '';
+    # A starting access token supplied as the scheme's credential option.
+    my $given = defined $self->{tokenid}
+      ? ProjectNameOption::option($self->{ctx}, $OPTION{ $self->{tokenid} }) : undef;
+    $self->{cred} = (defined $given && !ref $given) ? "$given" : '';
   }
 
   # A starting access token was supplied. Spend it: if it is stale the API
@@ -582,55 +727,39 @@ sub _spent {
 }
 
 
-# Where prepare_auth placed the credential the API refused: a header, the
-# query of the URL it returns, or the cookie. With auth off it is taken away.
+# Where prepare_auth placed a scheme's credential, the target's by default:
+# a header, the query of the URL it returns, or the cookie. A set of one
+# scheme takes the client's auth.name and auth.prefix options.
 sub _reauth {
-  my ($self, $url, $fetchdef, $token) = @_;
+  my ($self, $url, $fetchdef, $token, $scheme) = @_;
+  $scheme //= $self->{target};
+  my $target = !defined $self->{target} || $scheme == $self->{target};
+  my $in = _str(ProjectNameHelpers::gpath($scheme, 'auth.in'), 'header');
+  my $where = $target ? $self->{where} : 'query' eq $in || 'cookie' eq $in ? $in : 'header';
+  my $declared = $target ? $self->{credname}
+    : _str(ProjectNameHelpers::gpath($scheme, 'auth.name'), 'Authorization');
+  my $given = $self->{lone} ? ProjectNameOption::option($self->{ctx}, $OPTION{'auth.name'}) : undef;
+  my $name = _str($given, $declared);
+
+  return _requery($url, $name, $token) if 'query' eq $where;
 
   my $headers = Voxgig::Struct::ismap($fetchdef) ? $fetchdef->{headers} : undef;
-
-  if ('header' ne $self->{where}) {
-    my $name = _str(ProjectNameOption::option($self->{ctx}, $OPTION{'auth.name'}),
-      $self->{credname});
-    $token = undef unless $self->_authon();
-    return _requery($url, $name, $token) if 'query' eq $self->{where};
-    if (Voxgig::Struct::ismap($headers)) {
-      # As prepare_auth's set_cookie: another cookie the caller set survives.
-      my $existing = $headers->{cookie};
-      my @kept = defined $existing && !ref $existing
-        ? @{ ProjectNameUtilities::cookie_keep($existing, { $name => 1 }) } : ();
-      push @kept, "$name=$token" if defined $token;
-      if (@kept) {
-        $headers->{cookie} = join('; ', @kept);
-      }
-      else {
-        delete $headers->{cookie};
-      }
-    }
-    return $url;
-  }
-
   return $url unless Voxgig::Struct::ismap($headers);
 
-  # Suppressed auth means NO header, the same answer prepare_auth gives.
-  if (!$self->_authon()) {
-    delete $headers->{'authorization'};
+  if ('cookie' eq $where) {
+    ProjectNameUtilities::set_cookies($headers, ProjectNameUtilities::sent_cookies($headers, $name), "$name=$token");
     return $url;
   }
 
-  # The header prepare_auth wrote: auth.name, lower-cased.
-  my $name = ProjectNameOption::option($self->{ctx}, $OPTION{'auth.name'});
-  $name = (defined $name && !ref $name && '' ne $name) ? lc($name) : 'authorization';
-
-  my $value = ($self->{basic}
-    && ProjectNameHelpers::is_true(ProjectNameOption::option($self->{ctx}, $OPTION{'auth.basic'})))
-    ? $self->_pair($token) : "$token";
-
-  my $prefix = ProjectNameOption::option($self->{ctx}, $OPTION{'auth.prefix'});
+  my $basic = $target ? $self->{basic} : 'basic' eq ($scheme->{kind} // '') ? 1 : 0;
+  my $value = $basic ? $self->_pair($token, $scheme) : "$token";
+  my $prefix = $self->{lone} ? ProjectNameOption::option($self->{ctx}, $OPTION{'auth.prefix'})
+    : ProjectNameHelpers::gpath($scheme, 'auth.prefix');
   $prefix = '' unless defined $prefix && !ref $prefix;
 
   # Empty prefix (raw apiKey credential) must not add a leading space.
-  $headers->{$name} = ('' eq $prefix) ? $value : "$prefix $value";
+  ProjectNameUtilities::drop_headers($headers, $name);
+  $headers->{ lc $name } = ('' eq $prefix) ? $value : "$prefix $value";
 
   return $url;
 }
@@ -642,9 +771,9 @@ sub _reauth {
 sub _requery {
   my ($url, $name, $token) = @_;
   my $key = Voxgig::Struct::escurl("$name");
-  my ($base, $query) = split /\?/, "$url", 2;
+  my ($base, $query, $fragment) = ProjectNameUtilities::part_url("$url");
   my ($first, @kept);
-  for my $pair (defined $query ? split(/&/, $query) : ()) {
+  for my $pair (split /&/, substr($query, '' eq $query ? 0 : 1)) {
     my ($k) = split /=/, $pair, 2;
     if ($key eq ($k // '')) {
       $first //= scalar @kept;
@@ -655,16 +784,18 @@ sub _requery {
   }
   splice @kept, $first // scalar(@kept), 0, "$key=" . Voxgig::Struct::escurl("$token")
     if defined $token;
-  return @kept ? "$base?" . join('&', @kept) : $base;
+  return $base . (@kept ? '?' . join('&', @kept) : '') . $fragment;
 }
 
 
-# Under Basic the token is the key half, as apikey is: prepare_auth's pair.
+# Under Basic the token is the user half: prepare_auth's pair.
 sub _pair {
-  my ($self, $token) = @_;
-  my $secret = ProjectNameOption::option($self->{ctx}, $OPTION{password});
-  $secret = '' unless defined $secret && !ref $secret;
-  my $pair = MIME::Base64::encode_base64("$token:$secret", '');
+  my ($self, $token, $scheme) = @_;
+  $scheme //= $self->{target};
+  my $pass = ProjectNameOption::held_option($self->{ctx},
+    ProjectNameOption::slot_id($scheme, 'pass'));
+  $pass = '' unless defined $pass && !ref $pass;
+  my $pair = MIME::Base64::encode_base64("$token:$pass", '');
   $self->_register($pair);
   return $pair;
 }
@@ -709,20 +840,29 @@ sub _buy_once {
   my $x = $self->{exchange};
   my $client = $GRANT_CLIENT eq $x->{grant};
 
+  # Each named by the option the caller sets it with.
+  my $target = $self->{target};
+  my $slot = defined $target && $self->{name} eq ($target->{feature} // '')
+    && Voxgig::Struct::ismap($target->{slot}) ? $target->{slot} : {};
+  my $named = sub {
+    my ($id, $key) = @_;
+    return defined $id && ref $OPTION{$id} ? $OPTION{$id}{path}
+      : ProjectNameOption::feature_path('secrets', $key);
+  };
   if ($client) {
-    for my $held ([$self->{clientid}, $CLIENT_ID, 'clientid'],
-      [$self->{clientsecret}, $CLIENT_SECRET, 'clientsecret']) {
+    for my $held ([$self->{clientid}, $self->{clientnames}[0], $named->($slot->{id}, 'exchange.clientid')],
+      [$self->{clientsecret}, $self->{clientnames}[1], $named->($slot->{secret}, 'exchange.clientsecret')]) {
       return (undef, "secrets: no client credentials: the provider chain has no '"
-        . $held->[1] . "', and " . ProjectNameOption::feature_path('secrets', 'exchange') . '.'
-        . $held->[2] . ' is unset')
+        . $held->[1] . "', and $held->[2] is unset")
         if '' eq $held->[0];
     }
   }
   elsif ('' eq $self->{refresh}) {
     return (undef,
-      "secrets: no refresh token: the provider chain has no '"
-        . $self->{secretname}
-        . "', and " . ProjectNameOption::feature_path('secrets', 'exchange') . '.refresh is unset');
+      "secrets: no refresh token: the provider chain has no '" . $self->{refreshname}
+        . ('' ne $self->{secretname} && $self->{secretname} ne $self->{refreshname}
+          ? "' or '" . $self->{secretname} : '')
+        . "', and " . $named->($slot->{refresh}, 'exchange.refresh') . ' is unset');
   }
 
   # Without exchange.url the token endpoint is RELATIVE to the base, which

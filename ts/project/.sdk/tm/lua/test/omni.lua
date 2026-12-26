@@ -19,7 +19,7 @@
 --    the runner's provider (omni overwrites it on any ctx/args map entry).
 --    A five-hook provider object HIDES the live SDK from the generated
 --    utilities that reach through it - prepare_auth and prepare_headers via
---    `ctx.client:options_map()`, feature_add appending to client.features.
+--    `ctx.client:options()`, feature_add appending to client.features.
 --    So the provider here is a READ-THROUGH view of the live SDK instance:
 --    a table holding the omni hooks whose metatable delegates reads to the
 --    SDK (`__index`) and routes writes onto it (`__newindex`) - the lua
@@ -58,6 +58,7 @@
 local u = require("test.vendor.omni.util")
 local Runner = require("test.vendor.omni.runner")
 local vs = require("utility.struct.struct")
+local ascii = require("utility.ascii")
 
 local _test_dir = debug.getinfo(1, "S").source:match("^@(.+/)") or "./"
 
@@ -311,7 +312,7 @@ end
 --- the SDK utility is snake_case.
 local function snake(name)
   return (name:gsub("%u", function(c)
-    return "_" .. c:lower()
+    return "_" .. ascii.lower(c)
   end))
 end
 

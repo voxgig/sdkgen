@@ -18,7 +18,7 @@ import Foundation
 
 public final class ProjectNameSDK {
   public var mode = "live"
-  private var options: ProjectNameSdk.VMap = ProjectNameSdk.VMap()
+  private var _options: ProjectNameSdk.VMap = ProjectNameSdk.VMap()
   private let utility: ProjectNameSdk.Utility
   public var features: [BaseFeature] = []
   private var rootctx: ProjectNameSdk.Context!
@@ -27,8 +27,10 @@ public final class ProjectNameSDK {
   // A signing feature's signer, which the base transport asks to sign each
   // redirect hop it follows itself.
   public var signer: ((ProjectNameSdk.Context, String, ProjectNameSdk.VMap) throws -> ProjectNameSdk.VMap)?
+  // The secrets feature, where it is on, answers with what it resolved for a credential.
+  var secrets: ((String) -> String)?
 
-  public init(_ optionsIn: ProjectNameSdk.VMap? = nil) {
+  public init(_ optionsIn: ProjectNameSdk.VMap? = nil) throws {
     utility = ProjectNameSdk.Utility()
 
     // The process-wide config (sdkgen rung L2): read-only on the request path,
@@ -45,7 +47,7 @@ public final class ProjectNameSDK {
 
     rootctx = utility.makeContext(ctxmap, nil)
 
-    options = utility.makeOptions(rootctx)
+    _options = try utility.makeOptions(rootctx)
 
     if featureOption(rootctx, "test", "active") == .bool(true) {
       mode = "test"
@@ -53,7 +55,7 @@ public final class ProjectNameSDK {
 
     // A copy: the client reads its own map, through the table made from it,
     // so a write into the context's changes no request.
-    rootctx.options = clone(.map(options)).asMap ?? ProjectNameSdk.VMap()
+    rootctx.options = clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()
 
     // Add features in the resolved order (makeOptions puts an explicit list
     // order first, else defaults to test-first). Ordering matters: the `test`
@@ -104,8 +106,8 @@ public final class ProjectNameSDK {
     utility.featureHook(rootctx, "PostConstruct")
   }
 
-  public func optionsMap() -> ProjectNameSdk.VMap {
-    return clone(.map(options)).asMap ?? ProjectNameSdk.VMap()
+  public func options() -> ProjectNameSdk.VMap {
+    return clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()
   }
 
   public func getUtility() -> ProjectNameSdk.Utility {
@@ -121,9 +123,8 @@ public final class ProjectNameSDK {
 
     let fetchargs = fetchargsIn ?? ProjectNameSdk.VMap()
 
-    let ctrl = gp(fetchargs, "ctrl").asMap ?? ProjectNameSdk.VMap()
-
-    let ctx = utility.makeContext(["opname": "prepare", "ctrl": ctrl], rootctx)
+    let ctx = utility.makeContext(["opname": "prepare", "ctrl": directCtrl(fetchargs)], rootctx)
+    ctx.out["direct"] = fetchargs
 
     let path = gp(fetchargs, "path").asString ?? ""
     var method = gp(fetchargs, "method").asString ?? ""
@@ -133,11 +134,11 @@ public final class ProjectNameSDK {
     if !allows(option(ctx, DERIVED.allowmethod), method) {
       throw ctx.makeError("spec_method_allow",
         "Method \"\(method)\" not allowed by SDK option " + optionPath("allow.method") + " value: \""
-          + (option(ctx, OPTION["allow.method"]).asString ?? "") + "\"")
+          + listText(option(ctx, OPTION["allow.method"])) + "\"")
     }
 
     let pathParams = directParams(ctx, path, gp(fetchargs, "params").asMap)
-    let query = gp(fetchargs, "query").asMap ?? ProjectNameSdk.VMap()
+    let query = ProjectNameSdk.VMap(gp(fetchargs, "query").asMap?.entries ?? [:])
 
     let headers = utility.prepareHeaders(ctx)
 
@@ -157,13 +158,6 @@ public final class ProjectNameSDK {
     specmap.entries["body"] = gp(fetchargs, "body")
     specmap.entries["step"] = .string("start")
     ctx.spec = ProjectNameSdk.Spec(specmap)
-
-    // Merge user-provided headers.
-    if let uhm = gp(fetchargs, "headers").asMap {
-      for (k, v) in uhm.entries {
-        ctx.spec!.headers.entries[k] = v
-      }
-    }
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -194,7 +188,7 @@ public final class ProjectNameSDK {
   }
 
   private func opDenied(_ op: String) -> ProjectNameSdk.VMap {
-    let allow = option(rootctx, OPTION["allow.op"]).asString ?? ""
+    let allow = listText(option(rootctx, OPTION["allow.op"]))
     let r = ProjectNameSdk.VMap()
     r.entries["ok"] = .bool(false)
     r.entries["err"] = .nat(ProjectNameError(
@@ -223,10 +217,8 @@ public final class ProjectNameSDK {
       return r
     }
 
-    let fetchargs = fetchargsIn ?? ProjectNameSdk.VMap()
-    let ctrl = gp(fetchargs, "ctrl").asMap ?? ProjectNameSdk.VMap()
-
-    let ctx = utility.makeContext(["opname": "direct", "ctrl": ctrl], rootctx)
+    let ctx = utility.makeContext(["opname": "direct", "ctrl": directCtrl(fetchargsIn)], rootctx)
+    ctx.out["direct"] = fetchargsIn ?? ProjectNameSdk.VMap()
 
     let url = gp(fetchdef, "url").asString ?? ""
 
@@ -355,7 +347,7 @@ public final class ProjectNameSDK {
 
   // <[SLOT]>
 
-  public static func testSDK(_ testoptsIn: ProjectNameSdk.VMap?, _ sdkoptsIn: ProjectNameSdk.VMap?) -> ProjectNameSDK {
+  public static func testSDK(_ testoptsIn: ProjectNameSdk.VMap?, _ sdkoptsIn: ProjectNameSdk.VMap?) throws -> ProjectNameSDK {
     let sdkopts = clone(.map(sdkoptsIn ?? ProjectNameSdk.VMap())).asMap ?? ProjectNameSdk.VMap()
 
     let testopts = clone(.map(testoptsIn ?? ProjectNameSdk.VMap())).asMap ?? ProjectNameSdk.VMap()
@@ -367,7 +359,7 @@ public final class ProjectNameSDK {
       _ = try? setpath(.map(sdkopts), .string(featurePath("test", key)), val)
     }
 
-    let sdk = ProjectNameSDK(sdkopts)
+    let sdk = try ProjectNameSDK(sdkopts)
     sdk.mode = "test"
     return sdk
   }

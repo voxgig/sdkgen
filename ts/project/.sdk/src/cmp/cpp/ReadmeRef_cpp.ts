@@ -1,6 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -85,7 +87,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model, ['extend', 'utility']).length ? '' :
+    const listed = 0 === optionDocs(model, ['extend', 'utility'], target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`cpp
@@ -144,7 +146,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`optionsMap() -> Value\`
+    Content(`#### \`options() -> Value\`
 
 Return a deep copy of the current SDK options.
 
@@ -160,10 +162,10 @@ Make a direct HTTP request to any API endpoint. Returns a result \`Value\` with 
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`std::string\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`std::string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`std::string\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`Value\` | Path parameter values. |
-| \`fetchargs["query"]\` | \`Value\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`Value\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`Value\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`Value\` | Request body (maps are JSON-serialized). |
 
@@ -221,31 +223,7 @@ auto ${acc} = client->${acc}();
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -317,12 +295,12 @@ SdkEntityPtr result = client->${acc}()->create(vmap({
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    {"${cppEscape(it.name)}", ${cppLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)}},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)}},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`cpp
 SdkEntityPtr result = client->${acc}()->${opname}(vmap({
-${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-}), Value::undef());
+${updateLines}}), Value::undef());
 \`\`\`
 
 `)
@@ -389,25 +367,28 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`cpp
+        Content(`\`\`\`cpp
 auto client = std::make_shared<${model.const.Name}SDK>(vmap({
     {"feature", vmap({
 `)
-      activeFeatures.map((f: any) => {
-        Content(`        {"${f.name}", vmap({{"active", Value(true)}})},
+        off.map((f: any) => {
+          Content(`        {"${f.name}", vmap({{"active", Value(true)}})},
 `)
-      })
-      Content(`    })},
+        })
+        Content(`    })},
 }));
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

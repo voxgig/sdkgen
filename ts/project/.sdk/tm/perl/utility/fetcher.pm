@@ -356,6 +356,10 @@ sub _send_once {
   elsif (ref $body eq 'CODE') {
     $opts->{content} = $body;
   }
+  # HTTP::Tiny states the length of a POST or a PUT without a body alone.
+  elsif (!defined $body && 'PATCH' eq uc $method) {
+    $hdrs{'Content-Length'} = 0;
+  }
 
   my %new_args = (max_redirect => 0);
   # Both keys: HTTP::Tiny lets the environment override its generic proxy.

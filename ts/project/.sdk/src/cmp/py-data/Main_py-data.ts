@@ -5,7 +5,7 @@ import {
   entityCollection, entityOps, entityIdField, matchArg, dataArg, idLiteral,
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
   packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
-  packageVersion, optionPath,
+  packageVersion, clientPairs, credentialIds, optionPath, requiredOptions,
   TargetLicense,
   LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
@@ -54,10 +54,18 @@ const Main = cmp(function Main(props: any) {
   // With the SDK's paging feature, data() switches it on and an accessor
   // fetches every page; without it there is one page to fetch.
   const paging = null != targetFeatures(model, sdk.name).paging
+  // Station, like secrets, places the credential after the SDK's construction check.
+  const stationed = null != targetFeatures(model, sdk.name).station
   // The options the text names, as a caller sets them where the model puts them.
-  const authPath = optionPath(model, 'auth')
-  const authNone = null == authPath ? null : pyKeyword(authPath, 'None')
+  const authPath = optionPath(model, 'auth.active')
+  const authOff = null == authPath ? null : pyKeyword(authPath, 'False')
   const featureOption = optionPath(model, 'feature') ?? 'feature'
+  // The options the project requires of a live client, as arguments of data(),
+  // which switches paging on only for a caller who sets no option of it.
+  const on = paging ? ['paging'] : []
+  const paged = requiredOptions(model, sdk.name, on).some(([id]) => id.startsWith('feature.paging.'))
+  const asked = clientPairs(model, sdk.name, LANG, paged ? [['feature.paging.active', 'True']] : [], on)
+    .map(([key, value]) => key + '=' + pyValue(value))
 
   const ents = each(entityCollection(model))
     .filter((e: any) => e && null != e.name && false !== e.active)
@@ -87,7 +95,7 @@ const Main = cmp(function Main(props: any) {
       replace: { ...ctx$.stdrep },
     })
     DataClient({ model, name, lower, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write,
-      paging, authNone, featureOption })
+      paging, authOff, featureOption, stationed })
     EntityFrames({ model, frameEnts, seriesEnts, lower, dataModule, paging, files, sdkModule })
   })
 
@@ -97,14 +105,14 @@ const Main = cmp(function Main(props: any) {
   EntityFramesTest({ frameEnts, seriesEnts, lower, sdkModule, sdkClass, dataModule, keyed, secret, needsBase,
     paging })
   if (0 < files.slotted.length) {
-    FilesTest({ files, dataModule, keyed, secret })
+    FilesTest({ files, dataModule, keyed, secret, asked })
   }
   Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk,
-    write, paging, files, quick, authNone, featureOption })
+    write, paging, files, quick, authOff, featureOption, stationed, asked })
   AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, authNone })
+    paging, authOff, stationed, asked })
   Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, quick })
+    paging, quick, asked })
 })
 
 
@@ -238,8 +246,8 @@ include = ["${dataModule}*"]
 // The DataClient module: `data()` plus the wrapper that owns credential
 // discovery and exposes the raw SDK as an escape hatch.
 const DataClient = cmp(function DataClient(props: any) {
-  const { name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write, paging, authNone,
-    featureOption } = props
+  const { model, name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write, paging,
+    authOff, featureOption, stationed } = props
 
   const baseCheck = needsBase
     ? `
@@ -259,8 +267,8 @@ const DataClient = cmp(function DataClient(props: any) {
       3. environment    — ${found.join(' / ')}
 ${!keyed ? '' : 0 < refused.length ? `
     Where the SDK refuses a client without its credential, data() raises
-    ValueError, which says where to set it. ${null == authNone ? 'Test mode' : authNone + ', test mode'} and an
-    active secrets feature build the client without one, as the SDK does.
+    ValueError, which says where to set it. ${null == authOff ? 'Test mode' : authOff + ', test mode'} and an
+    active ${stationed ? 'secrets or station' : 'secrets'} feature build the client without one, as the SDK does.
 ` : `
     A credential found nowhere is left out, and the client sends none.
 `}`
@@ -270,7 +278,9 @@ ${!keyed ? '' : 0 < refused.length ? `
 `
   const resolveSecret = secret ? `    secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
 ` : ''
-  const given = [...(keyed ? [['apikey', 'token']] : []), ...(secret ? [['password', 'secret']] : [])]
+  const [credId, secretId] = credentialIds(model)
+  const given = [...(keyed && null != credId ? [[credId, 'token']] : []),
+    ...(secret && null != secretId ? [[secretId, 'secret']] : [])]
   const whereFound = given.map(([id, arg]) =>
     `    if ${arg}:\n        opts = with_default(opts, OPTION["${id}"]["path"], ${arg})\n`).join('')
   // Whether a client without its credential is refused is the SDK's rule, with
@@ -498,6 +508,18 @@ function pyList(items: string[], close = ''): string {
 function pyKeyword(path: string, value: string): string {
   const keys = path.split('.')
   return keys[0] + '=' + keys.slice(1).reduceRight((shown, key) => '{"' + key + '": ' + shown + '}', value)
+}
+
+
+// Code, or a dict of the pairs nested under a key.
+function pyValue(value: any): string {
+  return Array.isArray(value) ? LANG.value!.map!(value.map(([key, val]) => [key, pyValue(val)])) : value
+}
+
+
+// A call of data(), each argument on a line of its own where there are several.
+function dataCall(args: string[], note = ''): string {
+  return 1 < args.length ? `data(${note}\n${args.map((arg) => `    ${arg},\n`).join('')})` : `data(${args.join('')})${note}`
 }
 
 
@@ -792,14 +814,15 @@ class TestPagingOption:
 // Drives the first slot this package saves against a local server whose
 // file name tries to leave the directory.
 const FilesTest = cmp(function FilesTest(props: any) {
-  const { files, dataModule, keyed, secret } = props
+  const { files, dataModule, keyed, secret, asked } = props
   const item = files.slotted[0]
   const ent = item.ent
   const idField = entityIdField(ent)
   const slot = item.slots[0].name
   const method = saveMethod(ent)
   const media = slotMedia(ent, item.slots[0]).read ?? 'application/octet-stream'
-  const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base'].join(', ')
+  const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base',
+    ...asked].join(', ')
 
   File({ name: 'test/test_files.py' }, () => Content(`# Generated file-saving tests, against a local server: a slot is saved
 # whole, under a safe name, never over a file, and never into a cell.
@@ -903,7 +926,7 @@ def test_the_slots_are_described(base):
 
 const Readme = cmp(function Readme(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, files, quick, authNone, featureOption } = props
+    paging, files, quick, authOff, featureOption, stationed, asked } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -923,7 +946,7 @@ const Readme = cmp(function Readme(props: any) {
   const firstCol = first ? exampleGroupField(entFields(first)) : 'id'
   const said = quickSaid(quick, firstAcc)
 
-  const baseArg = needsBase ? `base_url="https://your-instance.example.com"` : ''
+  const live = dataCall([...(needsBase ? [`base_url="https://your-instance.example.com"`] : []), ...asked])
 
   const accessorTable = frameEnts.map((e: any) => {
     const fs = entFields(e)
@@ -950,8 +973,8 @@ const Readme = cmp(function Readme(props: any) {
 3. **environment variables** — the same names
 
 ${0 < refused.length ? `This project requires the credential, so where \`data()\` finds none it raises
-an error that says where to set it, unless ${null == authNone ? '' : '\`' + authNone + '\`, '}test mode or an active
-\`secrets\` feature lets the SDK build the client without one.` : `Where \`data()\` finds no credential it still builds the client, which then
+an error that says where to set it, unless ${null == authOff ? '' : '\`' + authOff + '\`, '}test mode or an active
+${stationed ? '\`secrets\` or \`station\`' : '\`secrets\`'} feature lets the SDK build the client without one.` : `Where \`data()\` finds no credential it still builds the client, which then
 sends none: set one for the calls that need it.`}${'' === said ? '' : `
 ${said}`} In Colab, open the key panel in
 the left sidebar, add ${named(keys)}, and switch on notebook access for
@@ -973,7 +996,7 @@ secret \`${ENV}_BASE\`, then the environment variable of that name.
 your instance is required:
 
 \`\`\`python
-ad = data(base_url="https://your-instance.example.com")
+ad = ${live}
 \`\`\`
 `
   const found = 0 < keys.length ? ' Credentials are found automatically (see below).' :
@@ -1001,7 +1024,7 @@ ${install}
 
 from ${dataModule} import data
 
-ad = data(${baseArg})${firstAcc ? `
+ad = ${live}${firstAcc ? `
 df = ad.${firstAcc}()          # ${paging ? 'every page' : 'one page'}, flattened, typed -> DataFrame
 df.groupby("${firstCol}").size()` : ''}
 \`\`\`
@@ -1152,14 +1175,15 @@ ${rows.join('\n')}
 
 const AgentGuide = cmp(function AgentGuide(props: any) {
   const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write, paging,
-    authNone } = props
+    authOff, stationed, asked } = props
 
   const credentials = keyed ? `Credentials resolve from, in order: the \`token=\` argument, the Colab secret
 \`${ENV}_APIKEY\`, then the environment variable \`${ENV}_APIKEY\`.${secret ? `
 The secret resolves the same way, from \`secret=\` and \`${ENV}_SECRET\`.` : ''}
 ${0 < refused.length ? 'This project requires the credential: without it, `data()` raises, as the SDK\n' +
-    'refuses, unless ' + (null == authNone ? '' : '`' + authNone + '`, ') +
-    'test mode or an active `secrets` feature exempts the client.' :
+    'refuses, unless ' + (null == authOff ? '' : '`' + authOff + '`, ') +
+    'test mode or an active ' + (stationed ? '`secrets` or `station`' : '`secrets`') +
+    ' feature exempts the client.' :
     'Without a credential, `data()` still builds the client, and it sends none.'}` : ''
   const tenant = needsBase ? `This API is multi-tenant: \`base_url\` (or \`${ENV}_BASE\`) is REQUIRED.` : ''
 
@@ -1183,7 +1207,7 @@ ${pySdk(sdk, false)} instead.
 
 \`\`\`python
 from ${dataModule} import data
-ad = data(${needsBase ? 'base_url="https://<instance>.example.com"' : ''})
+ad = ${dataCall([...(needsBase ? ['base_url="https://<instance>.example.com"'] : []), ...asked])}
 \`\`\`
 
 ${[credentials, tenant].filter((text) => '' !== text).join('\n')}${'' === credentials + tenant ?
@@ -1239,7 +1263,7 @@ are overwritten. Change the model and regenerate.
 // the file is diffable and CI can execute it as a smoke test.
 const Quickstart = cmp(function Quickstart(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, quick } = props
+    paging, quick, asked } = props
 
   const pending = 'active' !== registryState(model, target.name)
   const distName = packageName(model, target.name)
@@ -1308,13 +1332,13 @@ const Quickstart = cmp(function Quickstart(props: any) {
     }
   }
 
+  const live = needsBase ? dataCall(['base_url="https://your-instance.example.com"', ...asked], '  # <- replace') :
+    dataCall(asked)
   cells.push(md([`## ${++step}. Connect`]))
   cells.push(code([
     `from ${dataModule} import data`,
     ``,
-    needsBase
-      ? `ad = data(base_url="https://your-instance.example.com")  # <- replace`
-      : `ad = data()`,
+    ...`ad = ${live}`.split('\n'),
     `ad`,
   ]))
 

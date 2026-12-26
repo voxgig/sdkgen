@@ -14,7 +14,13 @@
            :secret (true? (.get e "secret"))}
     (.containsKey e "home") (assoc :home (.get e "home"))
     (.containsKey e "retired") (assoc :retired (.get e "retired"))
+    (.containsKey e "unused") (assoc :unused (.get e "unused"))
     (.containsKey e "default") (assoc :default (.get e "default"))
+    (.containsKey e "example") (assoc :example (.get e "example"))
+    (.containsKey e "earlier")
+    (assoc :earlier (let [^java.util.Map r (.get e "earlier")]
+                      {:at (.get r "at") :from (.get r "from") :code (.get r "code")
+                       :text (.get r "text")}))
     (.containsKey e "feature") (assoc :feature (.get e "feature") :key (.get e "key"))))
 
 ;; Each option by id: its slot in the table make-options builds, the path a
@@ -22,29 +28,40 @@
 (def OPTION
   (into (sorted-map) (map (fn [[id e]] [id (option-entry e)]) (json-parse schema/option-data))))
 
+;; Each option in slot order, then what make-options derives, in the slots after.
 (def ^:private OPTION-ENTRIES (vec (sort-by :slot (vals OPTION))))
 (def ^:private OPTION-SIZE (count OPTION-ENTRIES))
 
-;; The names a comma-separated allow option lists, upper-cased.
+(declare given)
+
+;; The names an allow option lists, upper-cased.
 (defn allow-set [names]
-  (if (string? names)
-    (into #{} (comp (map #(.toUpperCase (str/trim %) java.util.Locale/ROOT)) (remove empty?))
-          (str/split names #","))
+  (if (instance? java.util.List names)
+    (into #{} (comp (filter string?) (map #(.toUpperCase (str/trim %) java.util.Locale/ROOT))
+                    (remove empty?))
+          names)
     #{}))
+
+;; An allow option as its refusal prints it: the names it lists, comma-joined.
+(defn listed [names]
+  (if (instance? java.util.List names) (str/join "," (map #(if (string? %) % "") names)) ""))
 
 (defn allows [names item]
   (boolean (and (string? item) (set? names)
                 (contains? names (.toUpperCase ^String item java.util.Locale/ROOT)))))
 
-;; What make-options derives, in the slots after the options.
 (def DERIVED
   {"featureorder" {:slot OPTION-SIZE}
    "testmode" {:slot (+ OPTION-SIZE 1)}
-   "scheme" {:slot (+ OPTION-SIZE 2)}
+   "set" {:slot (+ OPTION-SIZE 2)}
    "allowmethod" {:slot (+ OPTION-SIZE 3)
-                  :derive (fn [options] (allow-set (vs/getpath options (:path (OPTION "allow.method")))))}
+                  :derive (fn [options] (allow-set (given options (OPTION "allow.method"))))}
    "allowop" {:slot (+ OPTION-SIZE 4)
-              :derive (fn [options] (allow-set (vs/getpath options (:path (OPTION "allow.op")))))}})
+              :derive (fn [options] (allow-set (given options (OPTION "allow.op"))))}})
+
+;; The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
+(def ^:private CREDENTIAL-SLOT {"apikey" "key" "bearer" "token" "basic" "user" "hmac" "id"
+                                "client" "token" "refresh" "token"})
 
 ;; Each feature's options by the key its source reads, and in slot order.
 (def ^:private OPTION-FEATURE
@@ -69,8 +86,7 @@
     (let [table (when (instance? clojure.lang.IDeref ctx) (oget ctx :optable))]
       (if (some? table) (nth table (:slot entry)) (untabled ctx entry)))))
 
-;; A context built by hand has no table: its options map is read as
-;; make-options would read it, else its client's table, else its client's options.
+;; A hand-built context has no table: read as make-options would, else from its client.
 (defn- untabled [ctx entry]
   (let [c (when (instance? clojure.lang.IDeref ctx) ctx)
         client (when c (oget c :client))
@@ -79,16 +95,26 @@
         table (when (instance? clojure.lang.IDeref root) (oget root :optable))]
     (if (and (nil? options) (some? table))
       (nth table (:slot entry))
-      (let [options (or options (when client (client-options-map client)))]
+      (let [options (or options (when client (client-options client)))]
         (cond
           (:derive entry) ((:derive entry) options)
           (false? (:active entry)) (:default entry)
-          (nil? (:path entry)) nil
-          :else (vs/getpath options (:path entry)))))))
+          :else (given options entry))))))
+
+;; The value at a path, nil included.
+(defn- walk [node path]
+  (reduce (fn [node k] (if (instance? java.util.Map node) (.get ^java.util.Map node k) (reduced nil)))
+          node (str/split path #"\.")))
+
+;; The value at an option's path, else the default make-options fills there.
+(defn- given [options entry]
+  (when (some? (:path entry))
+    (let [v (walk options (:path entry))]
+      (if (and (nil? v) (true? (:active entry))) (vs/clone (:default entry)) v))))
 
 (defn config-option [ctx entry]
   (when (instance? clojure.lang.IDeref ctx)
-    (vs/getpath (vs/getprop (oget ctx :config) "options") (:path entry))))
+    (walk (vs/getprop (oget ctx :config) "options") (:path entry))))
 
 ;; The option a caller sets at a path, as the config's `needs` names it.
 (defn option-at [ctx path]
@@ -108,36 +134,57 @@
 ;; One predicate for the constructor's credential check and the mark a call
 ;; carries. Given an options map, it reads that map as make-options does.
 (defn secrets-active? [ctx]
-  (true? (feature-option (if (instance? clojure.lang.IDeref ctx) ctx (atom {:options ctx}))
-                         "secrets" "active")))
+  (let [ctx (if (instance? clojure.lang.IDeref ctx) ctx (atom {:options ctx}))]
+    (or (true? (feature-option ctx "secrets" "active"))
+        (true? (feature-option ctx "station" "active")))))
+
+;; A copy of a map without the value at a path, and without a map that held only it.
+(defn- without-at [m ks]
+  (let [[k & more] ks]
+    (if-not (and (instance? java.util.Map m) (.containsKey ^java.util.Map m k))
+      m
+      (let [out (java.util.LinkedHashMap. ^java.util.Map m)
+            inner (when (seq more) (without-at (.get ^java.util.Map m k) more))]
+        (if (or (nil? inner) (and (instance? java.util.Map inner) (.isEmpty ^java.util.Map inner)))
+          (.remove out k)
+          (.put out k inner))
+        out))))
+
+;; A copy of a map with a value at a path, making the maps on the way.
+(defn- within-at [m ks v]
+  (let [[k & more] ks
+        out (if (instance? java.util.Map m) (java.util.LinkedHashMap. ^java.util.Map m) (vs/jm))]
+    (.put ^java.util.Map out k (if (seq more) (within-at (.get ^java.util.Map out k) more v) v))
+    out))
 
 (defn feature-options
-  "A feature's options in the shape its own model declares, wherever a
-  project sets them. ctx: the context atom; name: the feature's name.
-  Returns a java.util.Map."
+  "A feature's options by the keys its source reads, a dotted key as a member.
+  ctx: the context atom; name: the feature's name. Returns a java.util.Map."
   [ctx name]
   (let [given (vs/getprop (option ctx (OPTION "feature")) name)
-        out (if (vs/ismap given) (java.util.LinkedHashMap. ^java.util.Map given) (vs/jm))
         own (get OPTION-FEATURE-ENTRIES name)
-        prefix (str (:path (OPTION "feature")) "." name ".")]
-    ;; Every moved key goes before any is restored, since options may swap paths.
-    (doseq [entry own]
-      (let [path (:path entry)]
-        (when (and (str/starts-with? path prefix) (not= path (str prefix (:key entry))))
-          (.remove out (first (str/split (subs path (count prefix)) #"\."))))))
-    (doseq [entry own]
-      (let [val (option ctx entry)]
-        (when (some? val) (.put out (:key entry) val))))
-    out))
+        prefix (str (:path (OPTION "feature")) "." name ".")
+        ;; Every path a key replaces goes before any key is placed: a key may be another's path.
+        out (reduce (fn [out e]
+                      (let [path (:path e)]
+                        (if (and (str/starts-with? path prefix) (not= path (str prefix (:key e))))
+                          (without-at out (str/split (subs path (count prefix)) #"\."))
+                          out)))
+                    (if (instance? java.util.Map given) given (vs/jm)) own)
+        out (reduce (fn [out e]
+                      (let [v (option ctx e)]
+                        (if (some? v) (within-at out (str/split (:key e) #"\.") v) out)))
+                    out own)]
+    (if (identical? out given) (java.util.LinkedHashMap. ^java.util.Map out) out)))
 
 (defn make-option-table
   "Each option read once at its path, or its default where it is off, then
   the derived values. opts: the validated options; derived: a map of the
   DERIVED ids to their values. Returns a vector."
   [opts derived]
-  (into (mapv (fn [e] (if (:active e) (vs/getpath opts (:path e)) (vs/clone (:default e))))
+  (into (mapv (fn [e] (if (:active e) (walk opts (:path e)) (vs/clone (:default e))))
               OPTION-ENTRIES)
-        (map #(get derived %) ["featureorder" "testmode" "scheme" "allowmethod" "allowop"])))
+        (map #(get derived %) ["featureorder" "testmode" "set" "allowmethod" "allowop"])))
 
 ;; Set at a path, even to nil.
 (defn- present? [node path]
@@ -148,10 +195,117 @@
       (recur (.get ^java.util.Map node (first keys)) (rest keys))
       :else false)))
 
-;; Where a caller set a moved or retired option: the first, by id.
-(defn refused-option [opts]
-  (some (fn [e]
-          (or (some (fn [at] (when (present? opts at) {:entry e :at at :moved true})) (:was e))
-              (when (and (some? (:retired e)) (present? opts (:path e)))
-                {:entry e :at (:path e) :moved false})))
-        OPTION-ENTRIES))
+(defn- depth [path]
+  (count (str/split path #"\." -1)))
+
+;; A value's kind as the table's former forms name it.
+(defn kind-of [v]
+  (cond
+    (nil? v) "null"
+    (instance? java.util.List v) "list"
+    (instance? java.util.Map v) "map"
+    (string? v) "string"
+    (number? v) "number"
+    (boolean? v) "boolean"
+    :else "other"))
+
+;; A value of the kind an option's former form took. A map where the options
+;; now sit beneath the same path is the former form only with a key of its own.
+(defn- former? [opts at from]
+  (and (present? opts at)
+       (let [v (walk opts at)]
+         (and (= from (kind-of v))
+              (or (not= "map" from)
+                  (let [under (str at ".")
+                        ks (into #{} (comp (filter #(and (:active %) (str/starts-with? (:path %) under)))
+                                           (map #(first (str/split (subs (:path %) (count under)) #"\."))))
+                                 OPTION-ENTRIES)]
+                    (or (empty? ks)
+                        (boolean (some #(not (contains? ks (str %))) (.keySet ^java.util.Map v))))))))))
+
+;; Where an option set at a former path is set now: each option that names it.
+(defn- moved-to [at]
+  (str/join " or " (sort (keep #(when (and (:active %) (some #{at} (:was %))) (:path %))
+                               OPTION-ENTRIES))))
+
+(defn refused-option
+  "The refusal for the deepest path a caller set in a former form or path, at
+  all where retired, or as a credential no scheme reads, the first by id of
+  paths as deep. A path an active option took over is refused as moved. opts:
+  the options. Returns {:code :at :text}, the words that follow the path, or
+  nil."
+  [opts]
+  (let [refused (volatile! nil)
+        deeper? (fn [at] (or (nil? @refused) (< (depth (:at @refused)) (depth at))))]
+    (doseq [e OPTION-ENTRIES]
+      (let [earlier (:earlier e)]
+        (when (and earlier (deeper? (:at earlier)) (former? opts (:at earlier) (:from earlier)))
+          (vreset! refused (select-keys earlier [:code :at :text]))))
+      (doseq [at (when (:active e) (:was e))]
+        (when (and (deeper? at) (present? opts at))
+          (vreset! refused {:code "option_moved" :at at
+                            :text (str "has moved: set " (moved-to at) " instead")})))
+      (when (and (some? (:retired e)) (deeper? (:path e)) (present? opts (:path e)))
+        (vreset! refused {:code "option_retired" :at (:path e)
+                          :text (str "is retired: " (:retired e))}))
+      (when-let [why (:unused e)]
+        (doseq [at (cons (:path e) (:was e))]
+          (when (and (deeper? at) (present? opts at) (= "" (moved-to at)))
+            (vreset! refused {:code "option_unused" :at at :text (str "is not used: " why)})))))
+    @refused))
+
+;; The schemes a set sends, each a map.
+(defn set-schemes [set]
+  (let [s (vs/getprop set "scheme")] (if (vs/islist s) (filterv vs/ismap (vec s)) [])))
+
+;; The client's set of schemes whether or not auth is off: the first by hand.
+(defn declared-set [ctx]
+  (or (option ctx (DERIVED "set"))
+      (let [sets (when (instance? clojure.lang.IDeref ctx) (vs/getprop (oget ctx :config) "sets"))]
+        (when (instance? java.util.List sets) (first sets)))))
+
+;; The set the client authenticates with: none where auth is off.
+(defn auth-set [ctx]
+  (when-not (false? (option ctx (OPTION "auth.active")))
+    (declared-set ctx)))
+
+;; Unused here, kept for a project's own code: the set's first scheme.
+(defn declared-scheme [ctx]
+  (let [schemes (vs/getprop (declared-set ctx) "scheme")
+        first-scheme (when (instance? java.util.List schemes) (first schemes))
+        declared (when (instance? clojure.lang.IDeref ctx) (vs/getprop (oget ctx :config) "schemes"))]
+    (or (when (instance? java.util.List declared)
+          (some #(when (and (vs/ismap %) (some? first-scheme)
+                            (= (vs/getprop first-scheme "name") (vs/getprop % "name")))
+                   %)
+                declared))
+        first-scheme)))
+
+(defn auth-scheme [ctx]
+  (when-not (false? (option ctx (OPTION "auth.active")))
+    (declared-scheme ctx)))
+
+;; The id of the option a slot of a scheme reads; the credential's slot by default.
+(defn slot-id
+  ([scheme] (slot-id scheme nil))
+  ([scheme slot]
+   (let [slots (when (instance? java.util.Map scheme) (vs/getprop scheme "slot"))
+         slot (or slot (get CREDENTIAL-SLOT (when (instance? java.util.Map scheme)
+                                              (vs/getprop scheme "kind"))))
+         id (when (and (instance? java.util.Map slots) (some? slot)) (vs/getprop slots slot))]
+     (when (string? id) id))))
+
+(defn slot-option
+  ([ctx scheme] (slot-option ctx scheme nil))
+  ([ctx scheme slot]
+   (when-let [id (slot-id scheme slot)] (option ctx (OPTION id)))))
+
+;; A credential's value: what the secrets feature resolved, else the option's.
+(defn held-option [ctx id]
+  (when (some? id)
+    (let [client (when (instance? clojure.lang.IDeref ctx) (oget ctx :client))
+          secrets (some #(when (and (= "secrets" (:name (deref %))) (true? (:active (deref %)))) %)
+                        (some-> client client-features deref))
+          credential (when secrets (:credential (deref secrets)))
+          held (when (fn? credential) (credential id))]
+      (if (and (string? held) (seq held)) held (option ctx (OPTION id))))))

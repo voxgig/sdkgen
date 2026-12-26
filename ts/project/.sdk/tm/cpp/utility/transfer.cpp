@@ -51,8 +51,8 @@ SdkErrorPtr transferTimeout(const CtxPtr& ctx, const std::string& kind, int64_t 
 bool sameText(const std::string& a, const std::string& b) {
   if (a.size() != b.size()) return false;
   for (size_t i = 0; i < a.size(); i++) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) !=
-        std::tolower(static_cast<unsigned char>(b[i]))) return false;
+    if (ascii::lower(a[i]) !=
+        ascii::lower(b[i])) return false;
   }
   return true;
 }
@@ -146,12 +146,12 @@ const char* hopRefusal(const std::string& from, const std::string& to, bool uplo
 std::string percentDecoded(const std::string& s) {
   std::string out;
   auto hex = [](char c) {
-    return std::isdigit(static_cast<unsigned char>(c)) ? c - '0'
-      : std::tolower(static_cast<unsigned char>(c)) - 'a' + 10;
+    return ascii::digit(c) ? c - '0'
+      : ascii::lower(c) - 'a' + 10;
   };
   for (std::size_t i = 0; i < s.size(); i++) {
-    if ('%' == s[i] && i + 2 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1])) &&
-        std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
+    if ('%' == s[i] && i + 2 < s.size() && ascii::xdigit(s[i + 1]) &&
+        ascii::xdigit(s[i + 2])) {
       out += static_cast<char>(hex(s[i + 1]) * 16 + hex(s[i + 2]));
       i += 2;
     } else {
@@ -236,7 +236,7 @@ TransferView transferView(const CtxPtr& ctx, const Value& fetchdef) {
 int64_t digitsOf(const std::string& s) {
   if (s.empty()) return -1;
   for (char c : s) {
-    if (!std::isdigit(static_cast<unsigned char>(c))) return -1;
+    if (!ascii::digit(c)) return -1;
   }
   int64_t v = 0;
   for (char c : s) {
@@ -526,11 +526,11 @@ std::string joinUrl(const std::string& base, const std::string& location) {
   }
   std::string loc = location.substr(0, location.find('#'));
   std::size_t s = 0;
-  while (s < loc.size() && (std::isalnum(static_cast<unsigned char>(loc[s])) ||
+  while (s < loc.size() && (ascii::alnum(loc[s]) ||
          (0 < s && std::string::npos != std::string("+-.").find(loc[s])))) {
     s++;
   }
-  if (0 < s && s < loc.size() && ':' == loc[s] && std::isalpha(static_cast<unsigned char>(loc[0]))) {
+  if (0 < s && s < loc.size() && ':' == loc[s] && ascii::alpha(loc[0])) {
     return loc;
   }
   std::size_t sep = base.find("://");

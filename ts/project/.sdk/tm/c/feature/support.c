@@ -2,8 +2,8 @@
 // feature/support.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -84,7 +84,7 @@ voxgig_value* fheader_get(voxgig_value* headers, const char* name) {
     voxgig_map* m = voxgig_as_map(headers);
     for (size_t i = 0; i < m->len; i++) {
       const char* k = m->entries[i].key;
-      if (strcasecmp(k, name) == 0) {
+      if (ascii_casecmp(k, name) == 0) {
         return voxgig_retain(m->entries[i].value);
       }
     }

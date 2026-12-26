@@ -110,7 +110,7 @@ sub recording_server {
     return bless { features => [], mode => 'test', options => $options }, $class;
   }
 
-  sub options_map {
+  sub options {
     my ($self) = @_;
     my $out = Voxgig::Struct::clone($self->{options});
     return Voxgig::Struct::ismap($out) ? $out : {};
@@ -194,7 +194,7 @@ sub recording_server {
   sub clean_config {
     my ($self) = @_;
     return $self->{rootctx}{cleancfg}
-      ||= ProjectNameCleanSupport::make_config(ProjectNameTestRunner::at_home(ProjectNameSchema::optspec())->{clean});
+      ||= ProjectNameCleanSupport::make_config(ProjectNameCleanSupport::clean_defaults());
   }
 
   sub track {
@@ -912,6 +912,17 @@ if (has_feature('idempotency')) {
     is($calls->[0]{fetchdef}{headers}{'Idempotency-Key'}, 'K1',
       'idempotency injected keygen');
   }
+
+  {
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('idempotency', 'header' => '')], server => $server);
+    $h->op('opname' => 'create', 'path' => '/w');
+    ok(defined $calls->[0]{fetchdef}{headers}{'Idempotency-Key'},
+      'idempotency reads an empty header option as the default');
+    ok(ProjectNameUtilities::idempotent($h->{rootctx},
+      { 'method' => 'POST', 'headers' => { 'Idempotency-Key' => 'k1' } }),
+      'a transfer reads an empty header option as the default');
+  }
 }
 else { note('feature "idempotency" not present in this SDK') }
 
@@ -1322,6 +1333,25 @@ if (has_feature('validate')) {
     my ($checked, $errs) = $lift->({ 'sources' => {} }, $spec, {});
     is($checked->{audio}, '`$STRING`', 'F4: nothing lifted keeps the spec');
   }
+  for my $mode ('throw', 'report') {
+    for my $case (['t', 1], [5, 2]) {
+      my ($title, $count) = @$case;
+      my @seen;
+      my $h = harness([{ name => 'validate',
+        options => { mode => $mode, onInvalid => sub { push @seen, $_[0] } } }]);
+      my $f = $h->feature('validate');
+      $f->{spec} = { 'episode' => { 'op' => { 'create' => $spec } } };
+      my $ctx = $h->{utility}{make_context}->({ 'opname' => 'create',
+        'entity' => HarnessFakeEntity->new('episode'),
+        'reqdata' => { 'title' => $title, 'password' => 'hunter22' } }, $h->{rootctx});
+      $ctx->{sources} = { 'audio' => 7 };
+      $f->PreSpec($ctx);
+      is(defined $ctx->{out}{spec} ? 'throw' : 'report', $mode, "F6: $mode decides the call");
+      is_deeply([map { scalar @{ $_->{errs} } } @seen], [$count], "F6: $mode tells the callback once");
+      like($seen[0]{errs}[0], qr/audio to be file content/, "F6: $mode names the file");
+      is($seen[0]{data}{password}, '[redacted]', "F6: $mode masks the record");
+    }
+  }
 }
 
 
@@ -1698,6 +1728,18 @@ if (has_feature('proxy')) {
       'proxy fromEnv reads HTTPS_PROXY');
   }
 
+  for my $case ([[], undef], [['other.test'], 'http://env-proxy:8080']) {
+    my ($no_proxy, $expected) = @$case;
+    local $ENV{HTTPS_PROXY} = 'http://env-proxy:8080';
+    local $ENV{NO_PROXY} = 'api.test';
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('proxy', 'fromEnv' => 1, 'url' => '', 'noProxy' => $no_proxy)],
+      server => $server, base => 'http://api.test');
+    $h->op;
+    is($calls->[0]{fetchdef}{proxy}, $expected,
+      "proxy fromEnv fills an empty option, noProxy [@$no_proxy]");
+  }
+
   {
     my ($server, $calls) = recording_server();
     my $h = harness([fspec('proxy', 'active' => 0)], server => $server);
@@ -1710,6 +1752,11 @@ if (has_feature('proxy')) {
     my $h2 = harness([fspec('proxy')], server => $server2);
     $h2->op;
     ok(!defined $calls2->[0]{fetchdef}{proxy}, 'proxy without url is a no-op');
+
+    my ($server3, $calls3) = recording_server();
+    my $h3 = harness([fspec('proxy', 'url' => '', 'noProxy' => [])], server => $server3);
+    $h3->op;
+    ok(!defined $calls3->[0]{fetchdef}{proxy}, 'proxy with an empty url is a no-op');
   }
 }
 else { note('feature "proxy" not present in this SDK') }

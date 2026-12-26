@@ -1,5 +1,19 @@
 -- ProjectName SDK
 
+-- The SDK's own modules are named under "project-name-_sdk.". This answers a name of an earlier
+-- SDK, without that prefix, where the program has no module so named itself.
+local searchers = package.searchers
+if searchers["project-name-_sdk"] == nil then
+  searchers["project-name-_sdk"] = function(name)
+    local path, missing = package.searchpath("project-name-_sdk." .. name, package.path)
+    if path == nil then
+      return missing
+    end
+    return function() return require("project-name-_sdk." .. name) end, path
+  end
+  table.insert(searchers, searchers["project-name-_sdk"])
+end
+
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local Utility = require("core.utility_type")
@@ -9,6 +23,7 @@ local unreadable_body = require("utility.unreadable_body")
 local media = require("utility.media")
 local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -26,17 +41,15 @@ local features_factory = require("features")
 
 local ProjectNameSDK = {}
 
--- The options and the root context both hold the credential. They live in
--- a side table rather than in the client, so a dump or an encoder walking
--- the client's fields never reaches them; `sdk.options` still reads and
--- writes through the metamethods, and options_map() is the documented way
--- to read the credential back.
---
--- `sdk.options` is a copy of the options as construction validated them.
--- The client reads each one once, at construction, from a map of its own
--- (`_options`): a change written into the copy, or a new map assigned in its
--- place, changes no request, so build another client for other options.
-local HIDDEN = { options = true, _options = true, _rootctx = true }
+-- Returns the generated config, the one map every client of this SDK reads.
+ProjectNameSDK.config = require("config_shared")
+
+-- The options and the root context both hold the credential, so they live
+-- in a side table that a dump of the client never reaches. options() copies
+-- the options construction validated on each call: the client reads its own
+-- map (`_options`) and takes no new one, so build another client for other
+-- options.
+local HIDDEN = { _options = true, _rootctx = true }
 local SLOTS = setmetatable({}, { __mode = "k" })
 
 ProjectNameSDK.__index = function(self, key)
@@ -52,6 +65,9 @@ ProjectNameSDK.__index = function(self, key)
 end
 
 ProjectNameSDK.__newindex = function(self, key, val)
+  if key == "options" then
+    error("the client's options are fixed at construction: build another client for other options", 2)
+  end
   if HIDDEN[key] then
     local slots = SLOTS[self]
     if slots == nil then
@@ -115,12 +131,11 @@ function ProjectNameSDK.new(options)
   self.binary = require("utility.binary").make_binary(self)
   self.mode = "live"
   self.features = {}
-  self.options = nil
 
   local utility = Utility.new()
   self._utility = utility
 
-  local config = require("config_shared")()
+  local config = ProjectNameSDK.config()
 
   self._rootctx = utility.make_context({
     client = self,
@@ -202,14 +217,17 @@ function ProjectNameSDK.new(options)
   -- feature's init stores `self.client = ctx.client` - so leaving the list
   -- in the options makes them CYCLIC (options.extend[1].client == client),
   -- and vs.clone, which has no cycle guard, blew the stack on the first
-  -- options_map() of any client built with an extend feature. The instances
+  -- options() of any client built with an extend feature. The instances
   -- live on self.features from here on, which is the only place anything
   -- reads them, so the options and their table both lose them.
   drop(self._options, OPTION.extend.path)
   if type(rootctx.optable) == "table" then
     rootctx.optable[OPTION.extend.slot] = nil
   end
-  self.options = vs.clone(self._options)
+  -- The root context holds a copy of its own and takes no other map, so no
+  -- write into its options reaches the maps the option table reads.
+  rootctx.options = vs.clone(self._options)
+  rootctx:fix_options()
 
   -- A signer wraps the base transport wherever it sits in the order: it
   -- inits after the last base feature and before every wrapping one.
@@ -240,8 +258,8 @@ function ProjectNameSDK.new(options)
 end
 
 
--- What the client reads, not the copy a caller may have written into.
-function ProjectNameSDK:options_map()
+-- What the client reads, in a copy of the caller's own.
+function ProjectNameSDK:options()
   local out = vs.clone(self._options)
   if type(out) == "table" then
     return out
@@ -265,19 +283,18 @@ function ProjectNameSDK:prepare(fetchargs)
 
   fetchargs = fetchargs or {}
 
-  local ctrl = helpers.to_map(vs.getprop(fetchargs, "ctrl")) or {}
-
   local ctx = utility.make_context({
     opname = "prepare",
-    ctrl = ctrl,
+    ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
+  ctx.out.direct = { query = vs.getprop(fetchargs, "query"), path = vs.getprop(fetchargs, "path") }
 
   local path = vs.getprop(fetchargs, "path") or ""
   if type(path) ~= "string" then path = "" end
 
   local method = vs.getprop(fetchargs, "method") or "GET"
   if type(method) ~= "string" or method == "" then method = "GET" end
-  method = string.upper(method)
+  method = ascii.upper(method)
 
   if not optionmod.allows(option(ctx, DERIVED.allowmethod), method) then
     return nil, ctx:make_error("spec_method_allow",
@@ -286,7 +303,10 @@ function ProjectNameSDK:prepare(fetchargs)
   end
 
   local params = helpers.direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
-  local query = helpers.to_map(vs.getprop(fetchargs, "query")) or {}
+  local query = {}
+  for name, val in pairs(helpers.to_map(vs.getprop(fetchargs, "query")) or {}) do
+    query[name] = val
+  end
 
   local headers = utility.prepare_headers(ctx)
 
@@ -310,20 +330,12 @@ function ProjectNameSDK:prepare(fetchargs)
     step = "start",
   })
 
-  -- Merge user-provided headers.
-  local uh = vs.getprop(fetchargs, "headers")
-  if type(uh) == "table" then
-    for k, v in pairs(uh) do
-      ctx.spec.headers[k] = v
-    end
-  end
-
   -- A raw request has no point to declare its response type, so it asks
   -- for the JSON it reads: an API that negotiates on Accept otherwise
   -- answers in its own default format. A caller's own accept wins.
   local has_accept = false
   for k, _ in pairs(ctx.spec.headers) do
-    if string.lower(tostring(k)) == "accept" then
+    if ascii.lower(tostring(k)) == "accept" then
       has_accept = true
       break
     end
@@ -382,13 +394,11 @@ function ProjectNameSDK:_raw_request(fetchargs)
     return { ok = false, err = err }, nil
   end
 
-  fetchargs = fetchargs or {}
-  local ctrl = helpers.to_map(vs.getprop(fetchargs, "ctrl")) or {}
-
   local ctx = utility.make_context({
     opname = "direct",
-    ctrl = ctrl,
+    ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
+  ctx.out.direct = { query = vs.getprop(fetchargs, "query"), path = vs.getprop(fetchargs, "path") }
 
   local url = fetchdef["url"] or ""
   local fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
