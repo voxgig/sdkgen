@@ -586,7 +586,7 @@ class PipelineTest < Minitest::Test
     ctx.point = UNDECLARED_BODY
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    ctx.spec = spec_of("base" => "http://h", "path" => "a",
+    ctx.spec = spec_of("base" => "http://h", "path" => "a", "method" => "PUT",
                        "headers" => (call || { "content-type" => "application/json" }).dup)
     ctx.spec.params = @utility.prepare_params.call(ctx)
     ctx.spec.body = @utility.prepare_body.call(ctx)
@@ -635,8 +635,8 @@ class PipelineTest < Minitest::Test
     fetchdef["headers"]
   end
 
-  def test_make_fetch_def_a_delete_without_a_body_states_no_content_type
-    assert_equal({}, sent_headers("DELETE"))
+  def test_make_fetch_def_a_write_or_a_delete_without_a_body_states_no_content_type
+    ["POST", "PUT", "PATCH", "DELETE"].each { |method| assert_equal({}, sent_headers(method), method) }
   end
 
   def test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes
@@ -644,10 +644,11 @@ class PipelineTest < Minitest::Test
     assert_equal own, sent_headers("DELETE", nil, own)
   end
 
-  def test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one
+  def test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does_without_one
     client = { "content-type" => "application/json" }
     assert_equal client, sent_headers("DELETE", { "x" => 1 })
     assert_equal client, sent_headers("GET")
+    assert_equal client, sent_headers("HEAD")
   end
 
   def test_make_fetch_def_serialises_a_hash_body_and_inits_a_missing_result

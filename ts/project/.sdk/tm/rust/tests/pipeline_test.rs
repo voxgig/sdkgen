@@ -409,6 +409,7 @@ fn undeclared_body_spec(data: Vec<(&str, Value)>, call: Option<Value>) -> Rc<Ref
     ]);
     *ctx.reqdata.borrow_mut() = jo(data);
     let spec = req_spec();
+    spec.borrow_mut().method = "PUT".to_string();
     spec.borrow_mut().headers = own_headers(&call);
     *ctx.spec.borrow_mut() = Some(spec.clone());
     let control = ctx.ctrl.borrow().clone();
@@ -444,8 +445,10 @@ fn sent_headers(method: &str, body: Value, plan: Option<BodyPlan>, call: Option<
 }
 
 #[test]
-fn pipeline_make_fetch_def_a_delete_without_a_body_states_no_content_type() {
-    assert_eq!(sent_headers("DELETE", Value::Noval, None, None), jo(vec![]));
+fn pipeline_make_fetch_def_a_write_or_a_delete_without_a_body_states_no_content_type() {
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        assert_eq!(sent_headers(method, Value::Noval, None, None), jo(vec![]), "{method}");
+    }
 }
 
 #[test]
@@ -455,13 +458,14 @@ fn pipeline_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_ca
 }
 
 #[test]
-fn pipeline_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one() {
+fn pipeline_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does() {
     let body = jo(vec![("x", Value::Num(1.0))]);
     assert_eq!(sent_headers("DELETE", body, None, None), own_headers(&None));
     let plan = BodyPlan::new(vec![PlanPart::Bytes(b"x".to_vec())], None);
     let streamed = sent_headers("DELETE", Value::Noval, Some(plan), None);
     assert_eq!(getp(&streamed, "content-type"), Value::str("application/json"));
     assert_eq!(sent_headers("GET", Value::Noval, None, None), own_headers(&None));
+    assert_eq!(sent_headers("HEAD", Value::Noval, None, None), own_headers(&None));
 }
 
 #[test]

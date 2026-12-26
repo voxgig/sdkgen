@@ -1683,8 +1683,8 @@ main: kit: config: auth: required: true
 
 `config.headers` is the project's to set too: a map of header names to the
 values that every generated client sends with each request. The scaffold's
-`config.aontu` sets `content-type`, which a `DELETE` without a body leaves out,
-and a project adds its own:
+`config.aontu` sets `content-type`, which a request without a body leaves out,
+unless it is a `GET` or a `HEAD`, and a project adds its own:
 
 ```aontu
 # .sdk/model/project.aontu

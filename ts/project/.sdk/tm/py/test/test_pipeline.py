@@ -570,6 +570,7 @@ class TestPrepareBody:
         ctx.point = self.POINT
         ctx.reqdata = data
         ctx.spec = _full_spec()
+        ctx.spec.method = "PUT"
         ctx.spec.headers = dict(call or {"content-type": "application/json"})
         ctx.spec.params = client._utility.prepare_params(ctx)
         ctx.spec.body = client._utility.prepare_body(ctx)
@@ -630,16 +631,18 @@ class TestMakeFetchDef:
         assert err is None
         return fetchdef["headers"]
 
-    def test_a_delete_without_a_body_states_no_content_type(self):
-        assert self._sent("DELETE") == {}
+    def test_a_write_or_a_delete_without_a_body_states_no_content_type(self):
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            assert self._sent(method) == {}, method
 
     def test_a_delete_without_a_body_keeps_the_content_type_its_call_passes(self):
         own = {"Content-Type": "text/plain"}
         assert self._sent("DELETE", call=own) == own
 
-    def test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(self):
+    def test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does_without_one(self):
         assert self._sent("DELETE", {"x": 1}) == {"content-type": "application/json"}
         assert self._sent("GET") == {"content-type": "application/json"}
+        assert self._sent("HEAD") == {"content-type": "application/json"}
 
 
 class TestMakeUrl:

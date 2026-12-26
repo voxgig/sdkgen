@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{get_str, getp, jo, setp};
+use crate::core::helpers::{jo, setp};
 use crate::core::result::SdkResult;
 use crate::core::spec::Spec;
 use crate::utility::prepare_headers::{drop_headers, own_names, placed};
@@ -137,14 +137,13 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
     Ok(fetchdef)
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 fn drop_unused_type(ctx: &Rc<Context>, spec: &Rc<RefCell<Spec>>) {
     let spec = spec.borrow();
-    let kind = get_str(&getp(&ctx.point.borrow(), "body"), "kind").unwrap_or_default();
     let bare = ctx.plan.borrow().is_none()
         && spec.body.is_nullish()
-        && ("DELETE" == spec.method || "none" == kind);
+        && !["GET", "HEAD"].contains(&spec.method.as_str());
     if bare && !own_names(ctx).contains(&placed("header", "content-type")) {
         drop_headers(&spec.headers, &["content-type".to_string()]);
     }

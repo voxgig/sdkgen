@@ -2240,11 +2240,10 @@
 
 (declare plan-body)
 
-;; A server may refuse a content type without a body. A GET, where none does,
-;; keeps the client's, and a call that passes a type itself keeps its own.
+;; A server may refuse a content type without a body. None does for a GET or a
+;; HEAD, which keep the client's, and a call that passes a type itself keeps it.
 (defn- drop-unused-type! [ctx spec]
-  (let [kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")
-        bare (and (nil? (oget spec :body)) (or (= "DELETE" (oget spec :method)) (= "none" kind)))]
+  (let [bare (and (nil? (oget spec :body)) (not (contains? #{"GET" "HEAD"} (oget spec :method))))]
     (when (and bare (not (contains? (own-names ctx) (placed "header" "content-type"))))
       (drop-headers! (oget spec :headers) ["content-type"]))))
 

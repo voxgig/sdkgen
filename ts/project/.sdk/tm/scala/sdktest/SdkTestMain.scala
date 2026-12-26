@@ -1799,7 +1799,7 @@ object SdkTestMain {
       "body" -> om("kind" -> "none"))
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "headers" -> ownHeaders(call)))
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "PUT", "headers" -> ownHeaders(call)))
     ctx.spec.params = utility.prepareParams(ctx)
     ctx.spec.body = utility.prepareBody(ctx)
     utility.makeFetchDef(ctx)
@@ -1836,10 +1836,13 @@ object SdkTestMain {
       utility.makeFetchDef(ctx).get("headers")
     }
     val own = om("Content-Type" -> "text/plain")
-    eq("unusedContentType.delete", om(), sentHeaders("DELETE"))
+    Seq("POST", "PUT", "PATCH", "DELETE").foreach { method =>
+      eq("unusedContentType." + method, om(), sentHeaders(method))
+    }
     eq("unusedContentType.deleteOwn", own, sentHeaders("DELETE", null, own))
     eq("unusedContentType.deleteBody", ownHeaders(), sentHeaders("DELETE", om("x" -> I(1))))
     eq("unusedContentType.get", ownHeaders(), sentHeaders("GET"))
+    eq("unusedContentType.head", ownHeaders(), sentHeaders("HEAD"))
   }
 
   // A buffer limit that is not a whole number of bytes is no limit: a stream

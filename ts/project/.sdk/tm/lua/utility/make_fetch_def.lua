@@ -1,6 +1,5 @@
 -- ProjectName SDK utility: make_fetch_def
 
-local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local helpers = require("core.helpers")
@@ -29,11 +28,10 @@ local function plan_body(ctx, plan, fetchdef)
   end
 end
 
--- A server may refuse a content type without a body. A GET, where none does,
--- keeps the client's, and a call that passes a type itself keeps its own.
+-- A server may refuse a content type without a body. None does for a GET or a
+-- HEAD, which keep the client's, and a call that passes a type itself keeps it.
 local function drop_unused_type(ctx, spec)
-  local bare = spec.body == nil
-    and ("DELETE" == spec.method or "none" == vs.getpath(ctx.point, "body.kind"))
+  local bare = spec.body == nil and "GET" ~= spec.method and "HEAD" ~= spec.method
   if bare and not helpers.own_names(ctx)[helpers.placed("header", "content-type")] then
     helpers.drop_headers(spec.headers, { "content-type" })
   end

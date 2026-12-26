@@ -511,11 +511,10 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
   return fetchdef
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 private func dropUnusedType(_ ctx: Context, _ spec: Spec) {
-  let kind = gpath(ctx.point, "body", "kind").asString ?? ""
-  let bare = isNil(spec.body) && ("DELETE" == spec.method || "none" == kind)
+  let bare = isNil(spec.body) && !["GET", "HEAD"].contains(spec.method)
   if bare && !ownNames(ctx).contains(placed("header", "content-type")) {
     dropHeaders(spec.headers, ["content-type"])
   }

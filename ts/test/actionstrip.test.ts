@@ -412,12 +412,16 @@ describe('actionstrip: a point that declares no request body', () => {
     })
 
 
-    test(lang + ': a DELETE states a content type for a body, or where the call passes one', () => {
+    test(lang + ': a request but a GET or a HEAD states a content type for a body, or where the call passes one', () => {
       const headers = { 'Content-Type': 'application/json', 'x-client': 'c1' }
       const remove = (reqmatch: any, over: any = {}) =>
         send(reqmatch, { point: updatePoint(undefined, {}, 'remove'), method: 'DELETE', ...over }, 'match')
-      deepStrictEqual(remove({ id: 't1' }), { body: undefined, headers: { 'x-client': 'c1' } })
-      deepStrictEqual(remove({ id: 't1' }, { method: 'GET' }), { body: undefined, headers })
+      for (const method of ['DELETE', 'POST', 'PUT', 'PATCH', 'OPTIONS']) {
+        deepStrictEqual(remove({ id: 't1' }, { method }), { body: undefined, headers: { 'x-client': 'c1' } }, method)
+      }
+      for (const method of ['GET', 'HEAD']) {
+        deepStrictEqual(remove({ id: 't1' }, { method }), { body: undefined, headers }, method)
+      }
       deepStrictEqual(remove({ id: 't1', title: 'x' }, { point: updatePoint(['title'], {}, 'remove') }),
         { body: { title: 'x' }, headers })
       const own = { 'Content-Type': 'text/plain' }
@@ -646,14 +650,13 @@ describe('actionstrip: every SDK target keeps an undeclared body off the wire', 
         lang + ': ' + BODY_SITES[lang][0] + ' sends an undeclared body')
     })
 
-    test(lang + ': the fetch definition of a DELETE, or of a point that declares no body, ' +
-      'reads the call\'s own headers', () => {
-        const text = siteText(FETCH_SITES[lang])
-        ok(/["']DELETE["']/.test(text) && /["']none["']/.test(text) && /["']content-type["']/.test(text),
-          lang + ': ' + FETCH_SITES[lang][0] + ' states a content type without a body')
-        ok(/own[_-]?names/i.test(text),
-          lang + ': ' + FETCH_SITES[lang][0] + ' drops a content type the call passes itself')
-      })
+    test(lang + ': the fetch definition of a request without a body reads the call\'s own headers', () => {
+      const text = siteText(FETCH_SITES[lang])
+      ok(/["']GET["']/.test(text) && /["']HEAD["']/.test(text) && /["']content-type["']/.test(text),
+        lang + ': ' + FETCH_SITES[lang][0] + ' states a content type without a body')
+      ok(/own[_-]?names/i.test(text),
+        lang + ': ' + FETCH_SITES[lang][0] + ' drops a content type the call passes itself')
+    })
   }
 })
 

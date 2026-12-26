@@ -51,8 +51,6 @@ defmodule ProjectName.MakeFetchDef do
           S.setprop(headers, "accept-encoding", "identity")
           S.setprop(fetchdef, "headers", headers)
         end
-        signal = S.getprop(S.getprop(ctx, "ctrl"), "signal")
-        if is_function(signal, 0), do: S.setprop(fetchdef, "signal", signal)
 
         # A map or a list is JSON, and so is a scalar on a point that declares
         # a JSON body. Anything else goes as given.
@@ -80,11 +78,10 @@ defmodule ProjectName.MakeFetchDef do
     end
   end
 
-  # A server may refuse a content type without a body. A GET, where none does,
-  # keeps the client's, and a call that passes a type itself keeps its own.
+  # A server may refuse a content type without a body. None does for a GET or a
+  # HEAD, which keep the client's, and a call that passes a type itself keeps it.
   defp drop_unused_type(ctx, spec) do
-    kind = S.getprop(S.getprop(S.getprop(ctx, "point"), "body"), "kind")
-    bare = S.getprop(spec, "body") == nil and ("DELETE" == S.getprop(spec, "method") or "none" == kind)
+    bare = S.getprop(spec, "body") == nil and S.getprop(spec, "method") not in ["GET", "HEAD"]
 
     if bare and P.placed("header", "content-type") not in P.own_names(ctx),
       do: P.drop_headers(S.getprop(spec, "headers"), ["content-type"])

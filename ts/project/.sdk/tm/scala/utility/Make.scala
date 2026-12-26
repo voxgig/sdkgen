@@ -360,11 +360,10 @@ object MakeFetchDef {
     fetchdef
   }
 
-  // A server may refuse a content type without a body. A GET, where none does,
-  // keeps the client's, and a call that passes a type itself keeps its own.
+  // A server may refuse a content type without a body. None does for a GET or a
+  // HEAD, which keep the client's, and a call that passes a type itself keeps it.
   private def dropUnusedType(ctx: Context, spec: Spec): Unit = {
-    val kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")
-    val bare = null == spec.body && ("DELETE" == spec.method || "none" == kind)
+    val bare = null == spec.body && "GET" != spec.method && "HEAD" != spec.method
     if (bare && spec.headers != null &&
       !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
       PrepareHeaders.dropHeaders(spec.headers, Seq("content-type"))

@@ -707,6 +707,7 @@ public class PipelineTest
         ctx.Reqdata = data;
         ctx.Ctrl!.Headers = call;
         ctx.Spec = ReqSpec();
+        ctx.Spec.Method = "PUT";
         ctx.Spec.Headers = OwnHeaders(call);
         ctx.Spec.Params = utility.PrepareParams(ctx);
         ctx.Spec.Body = utility.PrepareBody(ctx);
@@ -765,10 +766,14 @@ public class PipelineTest
         return Assert.IsType<Dictionary<string, object?>>(utility.MakeFetchDef(ctx)["headers"]);
     }
 
-    [Fact]
-    public void MakeFetchDefDeleteWithoutABodyStatesNoContentType()
+    [Theory]
+    [InlineData("POST")]
+    [InlineData("PUT")]
+    [InlineData("PATCH")]
+    [InlineData("DELETE")]
+    public void MakeFetchDefWriteOrDeleteWithoutABodyStatesNoContentType(string method)
     {
-        Assert.Empty(SentHeaders("DELETE"));
+        Assert.Empty(SentHeaders(method));
     }
 
     [Fact]
@@ -779,10 +784,11 @@ public class PipelineTest
     }
 
     [Fact]
-    public void MakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne()
+    public void MakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne()
     {
         Assert.Equal(OwnHeaders(), SentHeaders("DELETE", new Dictionary<string, object?> { ["x"] = 1 }));
         Assert.Equal(OwnHeaders(), SentHeaders("GET"));
+        Assert.Equal(OwnHeaders(), SentHeaders("HEAD"));
     }
 
     // --- MakeUrl ---------------------------------------------------------------

@@ -526,15 +526,17 @@
              (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "note" "n") nil)]
                       (t/is-eq (:body spec) (vs/jm "note" "n") "body")
                       (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers"))))
-        (chk "fetchdef-a-delete-without-a-body-states-no-content-type"
-             (fn [] (t/is-eq (sent "DELETE" nil nil) (vs/jm) "headers")))
+        (chk "fetchdef-a-write-or-a-delete-without-a-body-states-no-content-type"
+             (fn [] (doseq [method ["POST" "PUT" "PATCH" "DELETE"]]
+                      (t/is-eq (sent method nil nil) (vs/jm) method))))
         (chk "fetchdef-a-delete-without-a-body-keeps-the-content-type-its-call-passes"
              (fn [] (let [own (vs/jm "Content-Type" "text/plain")]
                       (t/is-eq (sent "DELETE" nil own) own "headers"))))
-        (chk "fetchdef-a-delete-with-a-body-keeps-that-of-the-client-as-a-get-does-without-one"
+        (chk "fetchdef-a-delete-with-a-body-keeps-that-of-the-client-as-a-get-or-a-head-does"
              (fn [] (let [client (vs/jm "content-type" "application/json")]
                       (t/is-eq (sent "DELETE" (vs/jm "x" 1) nil) client "with a body")
-                      (t/is-eq (sent "GET" nil nil) client "a GET")))))
+                      (t/is-eq (sent "GET" nil nil) client "a GET")
+                      (t/is-eq (sent "HEAD" nil nil) client "a HEAD")))))
 
       ;; ---- make-url ----
       ;; With no origin in the base, a path that starts with // names a host.

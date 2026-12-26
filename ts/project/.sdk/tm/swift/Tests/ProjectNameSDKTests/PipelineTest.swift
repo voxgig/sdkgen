@@ -412,6 +412,7 @@ final class PipelineTest: XCTestCase {
     ctx.reqdata = data
     ctx.ctrl.headers = call
     let spec = reqSpec()
+    spec.method = "PUT"
     spec.headers = ownHeaders(call)
     ctx.spec = spec
     spec.params = utility.prepareParams(ctx)
@@ -466,9 +467,11 @@ final class PipelineTest: XCTestCase {
     return try utility.makeFetchDef(ctx).entries["headers"] ?? .noval
   }
 
-  func testMakeFetchDefDeleteWithoutABodyStatesNoContentType() throws {
-    let sent = try sentHeaders("DELETE")
-    XCTAssertTrue(SdkRunner.deepEqual(sent, .map(VMap())))
+  func testMakeFetchDefWriteOrDeleteWithoutABodyStatesNoContentType() throws {
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+      let sent = try sentHeaders(method)
+      XCTAssertTrue(SdkRunner.deepEqual(sent, .map(VMap())), method)
+    }
   }
 
   func testMakeFetchDefDeleteWithoutABodyKeepsTheContentTypeItsCallPasses() throws {
@@ -477,11 +480,13 @@ final class PipelineTest: XCTestCase {
     XCTAssertTrue(SdkRunner.deepEqual(sent, .map(own)))
   }
 
-  func testMakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() throws {
+  func testMakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne() throws {
     let removed = try sentHeaders("DELETE", .map(vm(("x", .string("1")))))
     let read = try sentHeaders("GET")
+    let asked = try sentHeaders("HEAD")
     XCTAssertTrue(SdkRunner.deepEqual(removed, .map(ownHeaders())))
     XCTAssertTrue(SdkRunner.deepEqual(read, .map(ownHeaders())))
+    XCTAssertTrue(SdkRunner.deepEqual(asked, .map(ownHeaders())))
   }
 
   // With no origin in the base, a path that starts with // names a host.

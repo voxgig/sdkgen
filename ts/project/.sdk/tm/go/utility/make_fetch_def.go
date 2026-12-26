@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	vs "github.com/voxgig/struct"
-
 	"GOMODULE/core"
 )
 
@@ -72,11 +70,10 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 	return fetchdef, nil
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 func dropUnusedType(ctx *core.Context, spec *core.Spec) {
-	kind, _ := vs.GetPath(ctx.Point, []any{"body", "kind"}).(string)
-	bare := nil == spec.Body && ("DELETE" == spec.Method || "none" == kind)
+	bare := nil == spec.Body && !slices.Contains([]string{"GET", "HEAD"}, spec.Method)
 	if bare && !slices.Contains(OwnNames(ctx), placed("header", "content-type")) {
 		core.DropHeaders(spec.Headers, "content-type")
 	}
