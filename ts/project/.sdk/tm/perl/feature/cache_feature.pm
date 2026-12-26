@@ -101,7 +101,20 @@ sub through {
   }
 
   if ($ttl > 0) {
-    my ($snapshot, $data) = _snapshot($res);
+    my $given;
+    if (ref $res->{json} eq 'CODE' && ProjectNameUtilities::has_body($res)) {
+      my $failed;
+      {
+        local $@;
+        $failed = $@ unless eval { $given = $res->{json}->(); 1 };
+      }
+      if (defined $failed) {
+        # Not stored: the operation meets the failure.
+        $self->_track('bypass');
+        return ({ %$res, 'json' => sub { die $failed } }, undef);
+      }
+    }
+    my ($snapshot, $data) = _snapshot($res, $given);
     my $size = _cache_size($snapshot);
     if ($size > $self->_size_max) {
       $self->_track('bypass');
@@ -284,18 +297,14 @@ sub _cache_same {
 # the text where reading it gives what the answer's json gave, else a copy of
 # those values.
 sub _snapshot {
-  my ($res) = @_;
-  my $given;
-  my $jf = $res->{json};
-  if (ref $jf eq 'CODE') {
-    $given = eval { $jf->() };
-  }
+  my ($res, $given) = @_;
   my $body = $res->{body};
   my $snapshot = {
     'status' => $res->{status},
     'statusText' => $res->{statusText},
     'headers' => Voxgig::Struct::ismap($res->{headers}) ? { %{ $res->{headers} } } : {},
     'text' => defined $body && !ref $body ? $body : undef,
+    'empty' => !ProjectNameUtilities::has_body($res),
     'valued' => 0,
     'data' => undef,
   };
@@ -331,10 +340,12 @@ sub _cache_size {
 # no text the original did not.
 sub _replay {
   my ($snapshot, $data) = @_;
+  my $body = $snapshot->{text};
+  open($body, '<', \'not-used') unless defined $body || $snapshot->{empty};
   return {
     'status' => $snapshot->{status},
     'statusText' => $snapshot->{statusText},
-    'body' => $snapshot->{text} // do { open(my $fh, '<', \'not-used'); $fh },
+    'body' => $body,
     'json' => sub { $data },
     'headers' => { %{ $snapshot->{headers} } },
   };

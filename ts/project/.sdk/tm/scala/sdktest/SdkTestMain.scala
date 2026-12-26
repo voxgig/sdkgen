@@ -1390,6 +1390,82 @@ object SdkTestMain {
     check("transformResponse.noValue.resdata", ctx.result.resdata == null, "resdata " + ctx.result.resdata)
   }
 
+  // ---- an answer and its body ----------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  // An answer, its json, what an operation and a raw request make of it, and
+  // the calls of json in two of each, without the cache and with it.
+  private final case class Answer(name: String, more: JMap[String, Object], json: () => Object,
+      operation: Seq[Object], direct: Seq[Object], calls: Int, cached: Int)
+
+  private def answers(): Seq[Answer] = {
+    val item: () => Object = () => om("id" -> "mock01")
+    val fails: () => Object = () => throw new IllegalStateException("no json")
+    val read = Seq[Object](B(true), item(), null)
+    val none = Seq[Object](B(true), null, null)
+    val failed = Seq[Object](B(false), null, "no json")
+    Seq(
+      Answer("one that names no body", om(), item, read, read, 4, 2),
+      Answer("a null body", om("body" -> null), item, none, none, 0, 0),
+      Answer("a 204", om("status" -> I(204)), item, none, none, 0, 0),
+      Answer("no length", om("headers" -> om("Content-Length" -> "0")), item, none, none, 0, 0),
+      Answer("a json that fails", om(), fails, failed, failed, 4, 4),
+      Answer("an HTTP failure", om("status" -> I(500)), fails,
+        Seq[Object](B(false), null, "request_status"), failed, 4, 4))
+  }
+
+  private def readAnswer(answer: Answer, feature: JMap[String, Object]): (Seq[Seq[Object]], Int) = {
+    var calls = 0
+    val json: Supplier[Object] = () => { calls += 1; answer.json() }
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => {
+      val res = om("status" -> I(200), "statusText" -> "OK", "headers" -> om(), "json" -> json)
+      res.putAll(answer.more)
+      res
+    }
+    val client = new ProjectNameSDK(SdkTestSupport.atPath(
+      om("feature" -> feature, "system" -> om("fetch" -> fetch))))
+    val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client)))
+    (out, calls)
+  }
+
+  private def operate(client: ProjectNameSDK): Seq[Object] = {
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "load", "client" -> client, "utility" -> utility),
+      client.getRootCtx())
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "GET",
+      "headers" -> om(), "step" -> "s"))
+    try {
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+      val code = if (ctx.result.err == null) null else fhErrCode(ctx.result.err)
+      Seq[Object](B(ctx.result.ok), ctx.result.body, code)
+    } catch { case e: IllegalStateException => Seq[Object](B(false), null, e.getMessage) }
+  }
+
+  private def ask(client: ProjectNameSDK): Seq[Object] =
+    try {
+      val res = client.direct(om("path" -> "b"))
+      Seq[Object](res.get("ok"), res.get("data"), res.get("err"))
+    } catch { case e: IllegalStateException => Seq[Object](B(false), null, e.getMessage) }
+
+  private def testAnswerBody(): Unit =
+    for (answer <- answers()) {
+      val want = Seq(answer.operation, answer.direct, answer.operation, answer.direct)
+      val (seen, calls) = readAnswer(answer, om())
+      check("answer." + answer.name, want == seen && answer.calls == calls,
+        "expected " + want + " in " + answer.calls + " calls of json, got " + seen + " in " + calls)
+    }
+
+  private def testAnswerBodyCached(): Unit =
+    if (Struct.getprop(Config.makeConfig(), "feature").asInstanceOf[JMap[String, Object]].get("cache") == null) {
+      println("answerBodyCached: no cache in this SDK")
+    } else for (answer <- answers()) {
+      val want = Seq(answer.operation, answer.direct, answer.operation, answer.direct)
+      val (seen, calls) = readAnswer(answer, om("cache" -> om("active" -> B(true), "ttl" -> I(10000))))
+      check("answerCached." + answer.name, want == seen && answer.cached == calls,
+        "expected " + want + " in " + answer.cached + " calls of json, got " + seen + " in " + calls)
+    }
+
   // ---- the explain record --------------------------------------------------
 
   private def testExplainBodySize(): Unit = {
@@ -2137,6 +2213,7 @@ object SdkTestMain {
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
+      "answerBody" -> testAnswerBody, "answerBodyCached" -> testAnswerBodyCached,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "makeUrlPathQuery" -> testMakeUrlPathQuery,

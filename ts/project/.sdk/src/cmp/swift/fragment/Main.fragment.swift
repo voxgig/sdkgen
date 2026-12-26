@@ -252,7 +252,9 @@ public final class ProjectNameSDK {
       let noBody = status == 204 || status == 304 || contentLength == "0"
 
       var jsonData: ProjectNameSdk.Value = .noval
-      if !noBody, let jf = gp(fm, "json").asNative as? ProjectNameSdk.NativeCall0 {
+      if !noBody, ProjectNameSdk.Response.hasBody(fm),
+        let jf = gp(fm, "json").asNative as? ProjectNameSdk.NativeCall0
+      {
         jsonData = jf()
       }
 

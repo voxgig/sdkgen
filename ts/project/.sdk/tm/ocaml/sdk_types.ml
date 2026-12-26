@@ -238,6 +238,8 @@ and response = {
   mutable rs_headers : value;
   mutable rs_json : value;        (* Func thunk or Noval *)
   mutable rs_body : value;
+  (* An answer that names no body is read by its json alone. *)
+  rs_json_only : bool;
   mutable rs_err : sdk_error option;
   (* Set by a transport that could not read a non-blank body as JSON. *)
   mutable rs_unreadable : bool;

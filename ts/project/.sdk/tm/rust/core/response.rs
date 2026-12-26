@@ -15,6 +15,8 @@ pub struct Response {
     pub headers: Value,
     pub json: Value,
     pub body: Value,
+    // An answer that names no body is read by its json alone.
+    pub json_only: bool,
     pub err: Option<ProjectNameError>,
     // Set by a transport that could not read a non-blank body as JSON.
     pub unreadable: bool,
@@ -33,6 +35,7 @@ impl Response {
         let headers = getp(resmap, "headers");
         let json = getp(resmap, "json");
         let body = getp(resmap, "body");
+        let json_only = (body.is_noval() || body.is_null()) && has_body(resmap);
         let unreadable = getp(resmap, "unreadable") == Value::Bool(true);
 
         Response {
@@ -41,11 +44,25 @@ impl Response {
             headers,
             json,
             body,
+            json_only,
             err: None,
             unreadable,
             stream: None,
         }
     }
+}
+
+/// Whether an answer has a body to read. A null one is no content; one left
+/// out is read by the answer's json, unless its status or its length says none.
+pub fn has_body(res: &Value) -> bool {
+    let named = match res {
+        Value::Map(m) => m.borrow().get("body").filter(|b| !b.is_noval()).map(|b| !b.is_null()),
+        _ => None,
+    };
+    named.unwrap_or_else(|| {
+        !matches!(to_int(&getp(res, "status")), 204 | 304)
+            && "0" != header_value(&getp(res, "headers"), "content-length")
+    })
 }
 
 /// A body that is not JSON. An HTTP failure keeps its own error, with the

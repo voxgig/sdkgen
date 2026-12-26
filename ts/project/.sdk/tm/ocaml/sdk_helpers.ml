@@ -273,12 +273,32 @@ let new_spec (m : value) : spec =
     sp_url = gs "url" ""; sp_path = gs "path" "";
     sp_authquery = []; sp_followed = false; sp_plan = None }
 
+(* Whether an answer has a body to read. A null one is no content; one left out
+ * is read by the answer's json, unless its status or its length says none. *)
+let has_body (res : value) : bool =
+  match getprop_raw res "body" with
+  | Null -> false
+  | Noval ->
+    let headers = getp res "headers" in
+    not (List.mem (to_int (getp res "status")) [204; 304]
+         || List.exists (fun k -> String.lowercase_ascii k = "content-length" && vstring (getp headers k) = "0")
+           (keysof headers))
+  | _ -> true
+
 let new_response (m : value) : response =
-  { rs_status = (match getp m "status" with Num n -> int_of_float n | _ -> -1);
+  let status = to_int (getp m "status") in
+  let json_only = is_noval (getp m "body") && has_body m in
+  { rs_status = status;
     rs_status_text = (match getp m "statusText" with Str s -> s | _ -> "");
     rs_headers = getp m "headers";
-    rs_json = (match getp m "json" with Func _ as f -> f | _ -> Noval);
+    rs_json = (match getp m "json" with
+        (* An HTTP failure stays the error where its json raises. *)
+        | Func _ as f when json_only && status >= 400 ->
+          vfunc0 (fun () -> try call_json f with _ -> Noval)
+        | Func _ as f -> f
+        | _ -> Noval);
     rs_body = getp m "body";
+    rs_json_only = json_only;
     rs_err = None;
     rs_unreadable = (getp m "unreadable" = Bool true);
     rs_stream = (match getp m "stream", getp m "body" with

@@ -1,6 +1,7 @@
 
 import {
   cmp, File, Content, fact, featureDocs, entitySession, optionPairs, optionPath,
+  ownFetchLoad, primaryOpCall, entityName,
 } from '@voxgig/sdkgen'
 
 import {
@@ -8,6 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
+import { LANG } from './Language_rb'
 import { fileSeed } from './fileexample_rb'
 import { formatRubyHash, rbObject } from './utility_rb'
 
@@ -58,6 +60,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
+  // The call on a client that a block gives a transport of its own.
+  const ownFetch = ownFetchLoad(model)
+  const ownLoad = null == ownFetch ? 'nil' :
+    primaryOpCall(LANG, entityName(ownFetch.ent), '', 'load', ownFetch.idF, ownFetch.ent).expr + '.data_get'
 
   File({ name: 'readme_examples_test.' + target.ext }, () => {
     Content(`# ${model.const.Name} SDK — documentation example COMPLETENESS GATE.
@@ -89,6 +95,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      construction whose arguments are all names the block never assigns is a
 #      signature, and runs seeded only; one whose arguments cannot be
 #      evaluated here, or that fails with any other error, is not judged.
+#      Where the options give the client a transport of the block's own, an
+#      operation on that client must read the record that direct reads, or the
+#      block FAILS.
 #   3. COMPLETENESS — every block is partitioned into exactly one of
 #      {executed, syntaxchecked-nonrunnable, syntaxchecked-session,
 #      illustration}; the counts must sum
@@ -152,6 +161,10 @@ ${idFieldLines}
   BUILT = "@@VOXBUILT"
   REFUSED = "@@VOXREFUSED "
   UNJUDGED = "@@VOXUNJUDGED"
+  READ = "@@VOXREAD"
+  MISREAD = "@@VOXMISREAD "
+  # Where the options hold a transport of the block's own.
+  FETCH_AT = ${JSON.stringify(ownFetch?.at ?? [])}.freeze
   VALUES = %w[nil true false self].freeze
   ENV_READ = /\\bENV(?:\\.fetch\\s*\\(\\s*|\\s*\\[\\s*)["']([^"']+)["']/
 
@@ -372,7 +385,7 @@ ${idFieldLines}
           end
         end
         begin
-          #{SDK_CLASS}.new(*args)
+          client = #{SDK_CLASS}.new(*args)
           puts #{BUILT.dump}
         rescue StandardError => e
           if e.respond_to?(:is_sdk_error) && true == e.is_sdk_error && e.code.is_a?(String) && !e.code.empty?
@@ -380,14 +393,34 @@ ${idFieldLines}
           else
             puts #{UNJUDGED.dump}
           end
+        else
+          $readme_read.call(client, args[0])
         end
         #{seeded}
+      end
+      # A client on a transport of the block's own reads by an operation the
+      # record that direct reads.
+      $readme_read = lambda do |client, options|
+        fetch = #{FETCH_AT.inspect}.inject(options) do |held, name|
+          held.is_a?(Hash) ? (held[name] || held[name.to_sym]) : nil
+        end
+        return if #{FETCH_AT.empty?} || fetch.nil?
+        said = client.direct({ "path" => "/", "method" => "GET" })["data"]
+        return unless said.is_a?(Hash) && !said.empty?
+        begin
+          record = ${ownLoad}
+        rescue StandardError
+          puts #{UNJUDGED.dump}
+          return
+        end
+        whole = record.is_a?(Hash) && said.all? { |name, value| value == record[name] }
+        puts whole ? #{READ.dump} : #{MISREAD.dump} + "answered \\#{said}, read \\#{record}"
       end
     HELPER
   end
 
   # The builds a block's output reports, counted in tally, and a failure for
-  # each client the SDK refused.
+  # each client the SDK refused, or whose operation missed its record.
   def as_written_failures(seg, blk, tally)
     failures = []
     seg.each_line do |line|
@@ -396,6 +429,11 @@ ${idFieldLines}
         tally[:built] += 1
       elsif line == UNJUDGED
         tally[:unjudged] += 1
+      elsif line == READ
+        tally[:read] += 1
+      elsif line.start_with?(MISREAD)
+        failures << "#{blk[:doc]} ##{blk[:n]} gives its client a transport of its own, and an operation on " \\
+          "that client misses the record:\\n    #{line[MISREAD.length..]}\\n\\n#{blk[:code]}"
       elsif line.start_with?(REFUSED)
         tally[:built] += 1
         said = line[REFUSED.length..].undump
@@ -417,7 +455,7 @@ ${idFieldLines}
   # outside a file example and a block's own mock client.
   def test_ruby_examples_run_offline
     failures = []
-    tally = { built: 0, signatures: 0, unjudged: 0 }
+    tally = { built: 0, signatures: 0, unjudged: 0, read: 0 }
     runnable = ruby_blocks.select { |blk| runnable?(blk[:code]) }
     ran = runnable.length
 
@@ -475,6 +513,7 @@ ${idFieldLines}
     end
     warn "\\nreadme: built #{tally[:built]} as written, #{tally[:signatures]} signatures, " \\
       "#{tally[:unjudged]} not evaluable"
+    warn "readme: read #{tally[:read]} records through a transport of a block's own"
     assert_operator ran, :>, 0, "expected at least one runnable example to execute"
     assert_equal [], failures, "docs ruby examples raised a real error when run offline:\\n#{failures.join("\\n\\n")}"
   end

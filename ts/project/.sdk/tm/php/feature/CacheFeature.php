@@ -91,7 +91,17 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         }
 
         if ($ttl > 0) {
-            [$snapshot, $data] = self::snapshot($res);
+            $given = null;
+            if (is_callable($res['json'] ?? null) && ProjectNameMedia::hasBody($res)) {
+                try {
+                    $given = ($res['json'])();
+                } catch (\Throwable $failed) {
+                    // Not stored: the operation meets the failure.
+                    $this->_track('bypass');
+                    return [['json' => static fn () => throw $failed] + $res, null];
+                }
+            }
+            [$snapshot, $data] = self::snapshot($res, $given);
             $size = self::size($snapshot);
             if ($size > $this->_sizeMax()) {
                 $this->_track('bypass');
@@ -230,23 +240,15 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
     // What the store keeps of a response, and the body of this answer. It
     // keeps the text where reading it gives what the answer's json gave, else
     // a copy of those values.
-    private static function snapshot(array $res): array
+    private static function snapshot(array $res, mixed $given): array
     {
-        $given = null;
-        $jf = $res['json'] ?? null;
-        if (is_callable($jf)) {
-            try {
-                $given = $jf();
-            } catch (\Throwable $_e) {
-                $given = null;
-            }
-        }
         $body = $res['body'] ?? null;
         $snapshot = [
             'status' => $res['status'] ?? null,
             'statusText' => $res['statusText'] ?? '',
             'headers' => is_array($res['headers'] ?? null) ? $res['headers'] : [],
             'text' => is_string($body) ? $body : null,
+            'empty' => !ProjectNameMedia::hasBody($res),
             'valued' => false,
             'data' => null,
         ];
@@ -293,7 +295,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         return [
             'status' => $snapshot['status'],
             'statusText' => $snapshot['statusText'],
-            'body' => $snapshot['text'] ?? ['not-used'],
+            'body' => $snapshot['empty'] ? null : $snapshot['text'] ?? ['not-used'],
             'json' => function () use ($data) { return $data; },
             'headers' => $snapshot['headers'],
         ];

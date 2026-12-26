@@ -34,6 +34,15 @@ module ProjectNameUtilities
     (response.is_a?(Hash) && true == response["binary"]) || !text_media?(type)
   end
 
+  # Whether an answer has a body to read. A nil one is no content; one left out
+  # is read by the answer's json, unless its status or its length says none.
+  # @param res [Hash]
+  # @return [Boolean]
+  def self.body?(res)
+    return !res["body"].nil? if res.key?("body")
+    ![204, 304].include?(res["status"]) && header_value(res["headers"], "content-length") != "0"
+  end
+
   # A header's value, from a map in any spelling.
   # @param headers [Hash, nil]
   # @param name [String]

@@ -328,7 +328,7 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 		var jsonData any
 		var bodyErr error
 		if !noBody {
-			if jf := vs.GetProp(fm, "json"); jf != nil {
+			if jf := vs.GetProp(fm, "json"); jf != nil && HasBody(fm) {
 				if f, ok := jf.(func() any); ok {
 					jsonData = f()
 				}

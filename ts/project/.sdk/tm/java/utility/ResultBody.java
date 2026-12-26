@@ -56,7 +56,8 @@ final class ResultBody {
           && Boolean.TRUE.equals(Struct.getprop(Struct.getprop(ctx.point, "response"), "binary"))) {
         boundedError(response);
       }
-      if (response != null && response.jsonFunc != null && response.body != null) {
+      if (response != null && response.jsonFunc != null
+          && (response.body != null || response.jsonOnly)) {
         result.body = response.jsonFunc.get();
       }
       if (response != null && response.body instanceof String) {

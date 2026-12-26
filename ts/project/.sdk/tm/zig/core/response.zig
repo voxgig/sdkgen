@@ -11,6 +11,8 @@ pub const Response = struct {
     headers: Value = .{ .null = {} },
     json: Value = .{ .null = {} },
     body: Value = .{ .null = {} },
+    // An answer that names no body is read by its json alone.
+    json_only: bool = false,
     err: ?*err.ProjectNameError = null,
     // Set by a transport that could not read a non-blank body as JSON.
     unreadable: bool = false,
@@ -32,6 +34,7 @@ pub const Response = struct {
             .headers = h.getp(resmap, "headers"),
             .json = h.getp(resmap, "json"),
             .body = h.getp(resmap, "body"),
+            .json_only = h.is_noval(h.getp(resmap, "body")) and @import("utility.zig").has_body(resmap),
             .err = null,
             .unreadable = h.get_bool(resmap, "unreadable") orelse false,
             .stream = h.getp(resmap, "stream"),

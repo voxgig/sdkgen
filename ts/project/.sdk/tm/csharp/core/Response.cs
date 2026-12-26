@@ -13,6 +13,8 @@ public class Response
     public object? Headers;
     public Func<object?>? JsonFunc;
     public object? Body;
+    // An answer that names no body is read by its json alone.
+    public bool JsonOnly;
     // A reader of the body, its headers readable before the first byte.
     public System.IO.Stream? Stream;
     public Exception? Err;
@@ -45,6 +47,11 @@ public class Response
         }
 
         Body = StructUtils.GetProp(resmap, "body");
+        JsonOnly = Body == null && HasBody(resmap);
+        if (JsonOnly && JsonFunc != null && 400 <= Status)
+        {
+            JsonFunc = Quiet(JsonFunc);
+        }
         Stream = StructUtils.GetProp(resmap, "stream") as System.IO.Stream ?? Body as System.IO.Stream;
 
         if (StructUtils.GetProp(resmap, "err") is Exception er)
@@ -53,6 +60,34 @@ public class Response
         }
 
         Unreadable = StructUtils.GetProp(resmap, "unreadable") is true;
+    }
+
+    // Whether an answer has a body to read. A null one is no content; one left
+    // out is read by the answer's json, unless its status or its length says none.
+    internal static bool HasBody(Dictionary<string, object?> res)
+    {
+        if (res.TryGetValue("body", out var body))
+        {
+            return body != null;
+        }
+        return Helpers.ToInt(StructUtils.GetProp(res, "status")) is not (204 or 304) &&
+            HeaderValue(StructUtils.GetProp(res, "headers"), "content-length") != "0";
+    }
+
+    // An HTTP failure stays the error where its json throws.
+    private static Func<object?> Quiet(Func<object?> json)
+    {
+        return () =>
+        {
+            try
+            {
+                return json();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        };
     }
 
     // A body that is not JSON. An HTTP failure keeps its own error, with the

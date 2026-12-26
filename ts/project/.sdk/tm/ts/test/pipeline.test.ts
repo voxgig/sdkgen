@@ -5,6 +5,7 @@ import { strictEqual, ok, deepStrictEqual } from 'node:assert'
 
 import { ProjectNameSDK, config, stdutil } from '..'
 import { DERIVED, featureOption, option } from '../dist/utility/OptionUtility'
+import { hasFeature } from './feature/harness'
 import { atHome, atPath, credential, pathOf, place, walk } from './utility/index'
 
 
@@ -824,7 +825,7 @@ describe('pipeline:result helpers', () => {
     deepStrictEqual(ctx.result.headers, {})
   })
 
-  test('resultBody skips parsing when the body is absent', async () => {
+  test('resultBody skips parsing when the body is null', async () => {
     const ctx = base({ response: { json: async () => ({ a: 1 }), body: null }, result: {} })
     await (stdutil as any).resultBody(ctx)
     strictEqual(ctx.result.body, undefined)
@@ -849,4 +850,59 @@ describe('pipeline:result helpers', () => {
     ok(message.includes('body: ' + 'x'.repeat(150) + '[redacted]'), message)
     ok(!message.includes(secret.slice(0, 8)), message)
   })
+})
+
+
+// A transport may answer with its `json` alone, as the README's does.
+describe('pipeline:an answer and its body', () => {
+
+  const ITEM = { id: 'mock01' }
+  const NONE = [true, undefined, undefined]
+  const EMPTY = { headers: { get: () => '0', forEach: (each: any) => each('0', 'content-length') } }
+  const bad = () => { throw new SyntaxError('no json') }
+
+  // What two operations and then two raw requests make of an answer, and how
+  // often its json was called.
+  const read = async (more: any, json: () => any, feature?: any): Promise<any[]> => {
+    let calls = 0
+    const fetch = async () => ({
+      status: 200, statusText: 'OK', headers: {}, json: async () => { calls++; return json() }, ...more,
+    })
+    const client: any = new ProjectNameSDK(atPath({ feature: feature ?? {}, system: { fetch } }))
+    const utility = client._utility
+    const seen: any[] = []
+    for (let n = 0; n < 2; n++) {
+      const ctx = utility.makeContext({ opname: 'load' }, client._rootctx)
+      ctx.spec = { step: 's', method: 'GET', headers: {}, base: 'http://h', prefix: '', suffix: '', parts: ['a'] }
+      await utility.makeRequest(ctx)
+      await utility.makeResponse(ctx)
+      seen.push([ctx.result.ok, ctx.result.body, ctx.result.err?.code])
+    }
+    for (let n = 0; n < 2; n++) {
+      const res = await client.direct({ path: 'b' })
+      seen.push([res.ok, res.data, res.err?.code])
+    }
+    return [seen, calls]
+  }
+
+  // Each answer, its json, what a request makes of it, and the calls of json in
+  // the four requests without the cache and with it.
+  const cases: [string, any, () => any, any[], number, number][] = [
+    ['one that names no body is read by its json', {}, () => ITEM, [true, ITEM, undefined], 4, 2],
+    ['a null body is no content', { body: null }, () => ITEM, NONE, 0, 0],
+    ['a 204 that names no body has no content', { status: 204 }, () => ITEM, NONE, 0, 0],
+    ['nor has an answer of no length', EMPTY, () => ITEM, NONE, 0, 0],
+    ['a json that fails is an error', {}, bad, [false, undefined, 'response_json_invalid'], 4, 4],
+    ['an HTTP failure stays the error', { status: 500 }, bad, [false, undefined, 'request_status'], 4, 4],
+  ]
+
+  for (const [name, more, json, want, calls, cached] of cases) {
+    test(name, async () => {
+      deepStrictEqual(await read(more, json), [[want, want, want, want], calls])
+    })
+    test(name + ', with the cache', { skip: !hasFeature('cache') }, async () => {
+      deepStrictEqual(await read(more, json, { cache: { active: true, ttl: 10000 } }),
+        [[want, want, want, want], cached])
+    })
+  }
 })

@@ -1,6 +1,7 @@
 
 import {
   cmp, File, Content, fact, featureDocs, entitySession, optionPairs, optionPath,
+  ownFetchLoad, primaryOpCall, entityName,
 } from '@voxgig/sdkgen'
 
 import {
@@ -11,7 +12,7 @@ import {
 import { fileSeed } from './fileexample_php'
 import { formatPhpArray, phpOptionArray } from './utility_php'
 
-import { phpEntityAccessor } from './Language_php'
+import { LANG, phpEntityAccessor } from './Language_php'
 
 
 // A PHP single-quoted literal: no interpolation, whatever the name holds.
@@ -67,6 +68,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
+  // The call on a client that a block gives a transport of its own.
+  const ownFetch = ownFetchLoad(model)
+  const ownLoad = null == ownFetch ? 'null' :
+    primaryOpCall(LANG, entityName(ownFetch.ent), '', 'load', ownFetch.idF, ownFetch.ent).expr + '->data_get()'
 
   File({ name: 'ReadmeExamplesTest.' + target.ext }, () => {
     Content(`<?php
@@ -103,6 +108,9 @@ declare(strict_types=1);
 //      construction whose arguments are all names the block never assigns is a
 //      signature, and runs seeded only; one whose arguments cannot be
 //      evaluated here, or that fails with any other error, is not judged.
+//      Where the options give the client a transport of the block's own, an
+//      operation on that client must read the record that direct reads, or the
+//      block FAILS.
 //   3. COMPLETENESS — every block is partitioned into exactly one of
 //      {executed, syntaxchecked-nonrunnable, syntaxchecked-session,
 //      illustration}; the counts must sum to the total. A runnable-looking block that was not executed belongs to
@@ -157,6 +165,10 @@ ${idFieldLines}
     private const BUILT = '@@VOXBUILT';
     private const REFUSED = '@@VOXREFUSED ';
     private const UNJUDGED = '@@VOXUNJUDGED';
+    private const READ = '@@VOXREAD';
+    private const MISREAD = '@@VOXMISREAD ';
+    // Where the options hold a transport of the block's own.
+    private const FETCH_AT = [${(ownFetch?.at ?? []).map(phpQuote).join(', ')}];
     private const ENV_READ = '/\\b(?:getenv\\s*\\(\\s*|\\$_(?:ENV|SERVER)\\s*\\[\\s*)[\\x22\\x27]([^\\x22\\x27]+)[\\x22\\x27]/';
 
     // Documented SDK method names — used only to recognise the NARROW
@@ -495,8 +507,9 @@ if (!function_exists('readme_as_written')) {
                 }
             }
         }
+        $client = null;
         try {
-            new __VOX_CLASS__(...$args);
+            $client = new __VOX_CLASS__(...$args);
             echo "\\n" . __VOX_BUILT__ . "\\n";
         } catch (\\Throwable $e) {
             if (isset($e->is_sdk_error, $e->sdk_code) && true === $e->is_sdk_error && is_string($e->sdk_code) && '' !== $e->sdk_code) {
@@ -505,23 +518,50 @@ if (!function_exists('readme_as_written')) {
                 echo "\\n" . __VOX_UNJUDGED__ . "\\n";
             }
         }
+        if (null !== $client) {
+            readme_read($client, $args[$at] ?? null);
+        }
         return $seeded();
+    }
+
+    // A client on a transport of the block's own reads by an operation the
+    // record that direct reads.
+    function readme_read(object $client, mixed $options): void
+    {
+        $fetch = [] === __VOX_FETCH_AT__ ? null : $options;
+        foreach (__VOX_FETCH_AT__ as $name) {
+            $fetch = is_array($fetch) ? ($fetch[$name] ?? null) : null;
+        }
+        $said = null === $fetch ? null : ($client->direct(['path' => '/', 'method' => 'GET'])['data'] ?? null);
+        if (!is_array($said) || [] === $said) {
+            return;
+        }
+        try {
+            $record = ${ownLoad};
+        } catch (\\Throwable $e) {
+            echo "\\n" . __VOX_UNJUDGED__ . "\\n";
+            return;
+        }
+        $read = is_array($record) ? array_intersect_key($record, $said) : [];
+        echo "\\n" . ($said == $read ? __VOX_READ__ :
+            __VOX_MISREAD__ . 'answered ' . json_encode($said) . ', read ' . json_encode($read)) . "\\n";
     }
 }
 
 HELPER;
         return $env . str_replace(
             ['__VOX_CREDENTIALS__', '__VOX_PLACEHOLDER__', '__VOX_CLASS__', '__VOX_BUILT__', '__VOX_REFUSED__',
-                '__VOX_UNJUDGED__'],
+                '__VOX_UNJUDGED__', '__VOX_READ__', '__VOX_MISREAD__', '__VOX_FETCH_AT__'],
             [var_export(self::CREDENTIALS, true), var_export(self::PLACEHOLDER, true), self::SDK_CLASS,
-                var_export(self::BUILT, true), var_export(self::REFUSED, true), var_export(self::UNJUDGED, true)],
+                var_export(self::BUILT, true), var_export(self::REFUSED, true), var_export(self::UNJUDGED, true),
+                var_export(self::READ, true), var_export(self::MISREAD, true), var_export(self::FETCH_AT, true)],
             $tpl
         );
     }
 
     /**
      * The builds a block's output reports, counted in the tally, and a failure
-     * for each client the SDK refused.
+     * for each client the SDK refused, or whose operation missed its record.
      */
     private function asWrittenFailures(string $seg, array $blk, array &$tally): array
     {
@@ -532,6 +572,12 @@ HELPER;
                 $tally['built']++;
             } elseif ($line === self::UNJUDGED) {
                 $tally['unjudged']++;
+            } elseif ($line === self::READ) {
+                $tally['read']++;
+            } elseif (str_starts_with($line, self::MISREAD)) {
+                $failures[] = $blk['doc'] . ' #' . $blk['n'] . ' gives its client a transport of its own, and an ' .
+                    "operation on that client misses the record:\\n    " . substr($line, strlen(self::MISREAD)) .
+                    "\\n\\n" . $blk['code'];
             } elseif (str_starts_with($line, self::REFUSED)) {
                 $tally['built']++;
                 $said = (string) json_decode(substr($line, strlen(self::REFUSED)));
@@ -557,7 +603,7 @@ HELPER;
     public function test_php_examples_run_offline(): void
     {
         $ran = 0;
-        $tally = ['built' => 0, 'signatures' => 0, 'unjudged' => 0];
+        $tally = ['built' => 0, 'signatures' => 0, 'unjudged' => 0, 'read' => 0];
         $failures = [];
         $sdk = __DIR__ . '/../${sdkfile}';
 
@@ -627,7 +673,8 @@ HELPER;
             self::removeTree($dir);
         }
         fwrite(STDERR, "\\nreadme: built " . $tally['built'] . " as written, " . $tally['signatures'] .
-            " signatures, " . $tally['unjudged'] . " not evaluable\\n");
+            " signatures, " . $tally['unjudged'] . " not evaluable\\n" .
+            "readme: read " . $tally['read'] . " records through a transport of a block's own\\n");
         $this->assertGreaterThan(0, $ran, 'expected at least one runnable example to execute');
         $this->assertSame([], $failures, "docs php examples raised a real error when run offline:\\n" . implode("\\n\\n", $failures));
     }
@@ -655,7 +702,8 @@ HELPER;
                 $tail = '';
             }
             if (str_starts_with($chunk, self::BUILT) || str_starts_with($chunk, self::REFUSED) ||
-                str_starts_with($chunk, self::UNJUDGED)) {
+                str_starts_with($chunk, self::UNJUDGED) || str_starts_with($chunk, self::READ) ||
+                str_starts_with($chunk, self::MISREAD)) {
                 $summary .= "\\n" . trim($chunk) . "\\n";
             }
             $window = $tail . $chunk;

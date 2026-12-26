@@ -8,6 +8,7 @@
 -- header sets within one store without holding a header value. It is not a
 -- cryptographic commitment.
 
+local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local BaseFeature = require("feature.base_feature")
 local media = require("utility.media")
@@ -313,7 +314,23 @@ function CacheFeature:_through(ctx, fullurl, fetchdef, inner)
     return res, err
   end
 
-  local snapshot, data = self:_snapshot(res)
+  local given = nil
+  if type(res["json"]) == "function" and media.has_body(res) then
+    local ok, value = pcall(res["json"])
+    if not ok then
+      -- Not stored: the operation meets the failure.
+      self:_track("bypass")
+      local failing = {}
+      for k, v in pairs(res) do
+        failing[k] = v
+      end
+      failing.json = function() error(value, 0) end
+      return failing, nil
+    end
+    given = value
+  end
+
+  local snapshot, data = self:_snapshot(res, given)
   local size = snapshot_size(snapshot)
   if size > self:_size_max() then
     self:_track("bypass")
@@ -430,15 +447,7 @@ end
 -- What the store keeps of a response, and the body of this answer. It keeps the
 -- text where reading it gives what the answer's json gave, else a copy of those
 -- values.
-function CacheFeature:_snapshot(res)
-  local given = nil
-  local jf = res["json"]
-  if type(jf) == "function" then
-    local ok, v = pcall(jf)
-    if ok then
-      given = v
-    end
-  end
+function CacheFeature:_snapshot(res, given)
   local headers = {}
   if type(res["headers"]) == "table" then
     for k, v in pairs(res["headers"]) do
@@ -452,6 +461,7 @@ function CacheFeature:_snapshot(res)
     statusText = res["statusText"],
     headers = headers,
     text = type(res["body"]) == "string" and res["body"] or nil,
+    empty = not media.has_body(res),
     valued = false,
   }
   if snapshot.text ~= nil then
@@ -476,7 +486,7 @@ function CacheFeature:_replay(snapshot, data)
   return {
     status = snapshot.status,
     statusText = snapshot.statusText,
-    body = snapshot.text or no_text_body(),
+    body = snapshot.empty and json.null or snapshot.text or no_text_body(),
     json = function() return data end,
     headers = headers,
   }

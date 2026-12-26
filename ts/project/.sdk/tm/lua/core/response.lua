@@ -1,6 +1,8 @@
 -- ProjectName SDK response
 
+local json = require("dkjson")
 local vs = require("utility.struct.struct")
+local media = require("utility.media")
 
 ---@class ProjectNameResponse
 local Response = {}
@@ -32,6 +34,23 @@ function Response.new(resmap)
   end
 
   self.body = vs.getprop(resmap, "body")
+  if self.body == json.null then
+    self.body = nil
+  end
+
+  -- An answer that names no body is read by its json alone, and stays an HTTP
+  -- failure where that raises.
+  self.json_only = self.body == nil and media.has_body(resmap)
+  if self.json_only and self.json_func ~= nil and 400 <= self.status then
+    local read = self.json_func
+    self.json_func = function()
+      local ok, data = pcall(read)
+      if ok then
+        return data
+      end
+      return nil
+    end
+  end
 
   -- A reader of the body, its headers readable before the first byte: an
   -- ltn12 source answering the next chunk, or a source given as the body.

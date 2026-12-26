@@ -429,7 +429,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
     local body_err = nil
     if not no_body then
       local jf = vs.getprop(fetched, "json")
-      if type(jf) == "function" then
+      if type(jf) == "function" and media.has_body(fetched) then
         local ok, result = pcall(jf)
         if ok then
           json_data = result

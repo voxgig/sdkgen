@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use common::*;
 
-use RUSTCRATE::core::helpers::{getp, ja, jo, setp};
+use RUSTCRATE::core::helpers::{getp, ja, jo, setp, vfn};
 use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
@@ -1270,4 +1270,69 @@ fn pipeline_allow_lists_name_whole_operations_and_methods() {
     );
     *ctx.point.borrow_mut() = jo(vec![("method", Value::str("pu")), ("parts", ja(vec![Value::str("a")]))]);
     assert_eq!(utility.make_spec(&ctx).err().map(|e| e.code), Some("spec_method_allow".to_string()));
+}
+
+// A transport may answer with its json alone, as one that parses by itself does.
+fn pl_answer(more: &Value, feature: Value) -> (Vec<Value>, usize) {
+    let calls = Rc::new(RefCell::new(0));
+    let (seen, more) = (calls.clone(), more.clone());
+    let fetch = vfn(move |_| {
+        let seen = seen.clone();
+        let res = jo(vec![
+            ("status", Value::Num(200.0)),
+            ("statusText", Value::str("OK")),
+            ("headers", Value::empty_map()),
+            ("json", vfn(move |_| {
+                *seen.borrow_mut() += 1;
+                jo(vec![("id", Value::str("mock01"))])
+            })),
+        ]);
+        if let Value::Map(m) = &more {
+            for (k, v) in m.borrow().iter() {
+                setp(&res, k, v.clone());
+            }
+        }
+        res
+    });
+    let opts = jo(vec![("feature", feature), ("system", jo(vec![("fetch", fetch)]))]);
+    let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
+    let utility = client.get_utility();
+    let mut out = vec![];
+    for _ in 0..2 {
+        let ctx = pl_ctx(&client, &utility, None);
+        *ctx.spec.borrow_mut() = Some(req_spec());
+        utility.make_request(&ctx).unwrap_or_else(|err| panic!("no request: {}", err.msg));
+        utility.make_response(&ctx).unwrap_or_else(|err| panic!("no response: {}", err.msg));
+        let result = ctx.result.borrow().clone().expect("a result");
+        let result = result.borrow();
+        out.push(ja(vec![Value::Bool(result.ok), result.body.clone(), Value::str(fh_err_code(&result.err))]));
+        let res = client.direct(jo(vec![("path", Value::str("b"))])).unwrap_or_else(|err| panic!("{}", err.msg));
+        out.push(ja(vec![getp(&res, "ok"), getp(&res, "data"), Value::str("")]));
+    }
+    let calls = *calls.borrow();
+    (out, calls)
+}
+
+#[test]
+fn pipeline_answer_is_read_by_its_json_unless_it_says_it_has_no_body() {
+    let record = || jo(vec![("id", Value::str("mock01"))]);
+    // What an operation and a raw request make of an answer, and the calls of
+    // its json in two of each, without the cache and with it.
+    for (name, more, ok, body, code, calls, cached) in [
+        ("names no body", jo(vec![]), true, record(), "", 4, 2),
+        ("a null body", jo(vec![("body", Value::Null)]), true, Value::Noval, "", 0, 0),
+        ("a 204", jo(vec![("status", Value::Num(204.0))]), true, Value::Noval, "", 0, 0),
+        ("no length", jo(vec![("headers", jo(vec![("Content-Length", Value::str("0"))]))]),
+            true, Value::Noval, "", 0, 0),
+        ("an HTTP failure", jo(vec![("status", Value::Num(500.0))]), false, record(), "request_status", 4, 4),
+    ] {
+        let operation = ja(vec![Value::Bool(ok), body.clone(), Value::str(code)]);
+        let direct = ja(vec![Value::Bool(ok), body.clone(), Value::str("")]);
+        let want = vec![operation.clone(), direct.clone(), operation, direct];
+        assert_eq!(pl_answer(&more, jo(vec![])), (want.clone(), calls), "{}", name);
+        if fh_has_feature("cache") {
+            let cache = jo(vec![("active", Value::Bool(true)), ("ttl", Value::Num(10000.0))]);
+            assert_eq!(pl_answer(&more, jo(vec![("cache", cache)])), (want, cached), "{}, through the cache", name);
+        }
+    }
 }

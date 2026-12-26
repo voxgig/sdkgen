@@ -86,7 +86,14 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     end
 
     if ttl > 0
-      snapshot, data = _snapshot(res)
+      begin
+        given = res["json"].call if res["json"].is_a?(Proc) && ProjectNameUtilities.body?(res)
+      rescue StandardError => failed
+        # Not stored: the operation meets the failure.
+        _track("bypass")
+        return res.merge("json" => -> { raise failed }), nil
+      end
+      snapshot, data = _snapshot(res, given)
       size = self.class.size(snapshot)
       if size > _size_max
         _track("bypass")
@@ -196,21 +203,13 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
   # What the store keeps of a response, and the body of this answer. It keeps
   # the text where reading it gives what the answer's json gave, else a copy of
   # those values.
-  def _snapshot(res)
-    given = nil
-    jf = res["json"]
-    if jf.is_a?(Proc)
-      begin
-        given = jf.call
-      rescue StandardError
-        given = nil
-      end
-    end
+  def _snapshot(res, given)
     snapshot = {
       "status" => res["status"],
       "statusText" => res["statusText"],
       "headers" => res["headers"].is_a?(Hash) ? res["headers"].dup : {},
       "text" => res["body"].is_a?(String) ? res["body"].dup : nil,
+      "empty" => !ProjectNameUtilities.body?(res),
       "valued" => false,
       "data" => nil,
     }
@@ -237,7 +236,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     {
       "status" => snapshot["status"],
       "statusText" => snapshot["statusText"],
-      "body" => snapshot["text"].nil? ? ["not-used"] : snapshot["text"].dup,
+      "body" => snapshot["empty"] ? nil : snapshot["text"]&.dup || ["not-used"],
       "json" => -> { data },
       "headers" => snapshot["headers"].dup,
     }

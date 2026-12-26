@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
+import static JAVAPACKAGE.sdktest.FeatureHarness.fhHasFeature;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
 
@@ -31,6 +32,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 
@@ -1197,5 +1200,98 @@ public class PipelineTest {
     assertTrue(audio == plPoint("load", action, points));
     assertTrue(plain == plPoint("load", record, points));
     assertEquals("point_op_allow", plPoint("list", record, points));
+  }
+
+  // --- an answer and its body --------------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  // An answer, its json, what an operation and a raw request make of it, and
+  // the calls of json in two of each, without the cache and with it.
+  record Answer(String name, Map<String, Object> more, Supplier<Object> json,
+      List<Object> operation, List<Object> direct, int calls, int cached) {
+  }
+
+  static List<Answer> answers() {
+    Supplier<Object> item = () -> fhMap("id", "mock01");
+    Supplier<Object> noJson = () -> {
+      throw new IllegalStateException("no json");
+    };
+    List<Object> read = Arrays.asList(true, fhMap("id", "mock01"), null);
+    List<Object> none = Arrays.asList(true, null, null);
+    List<Object> failed = Arrays.asList(false, null, "no json");
+    return List.of(
+        new Answer("one that names no body", fhMap(), item, read, read, 4, 2),
+        new Answer("a null body", fhMap("body", null), item, none, none, 0, 0),
+        new Answer("a 204", fhMap("status", 204), item, none, none, 0, 0),
+        new Answer("no length", fhMap("headers", fhMap("Content-Length", "0")), item, none, none, 0, 0),
+        new Answer("a json that fails", fhMap(), noJson, failed, failed, 4, 4),
+        new Answer("an HTTP failure", fhMap("status", 500), noJson,
+            Arrays.asList(false, null, "request_status"), failed, 4, 4));
+  }
+
+  static List<Object> readAnswer(Answer answer, Map<String, Object> feature) {
+    int[] calls = {0};
+    BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+      Map<String, Object> res = fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
+          "json", (Supplier<Object>) () -> {
+            calls[0]++;
+            return answer.json().get();
+          });
+      res.putAll(answer.more());
+      return res;
+    };
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(
+        fhMap("feature", feature, "system", fhMap("fetch", fetch))));
+    List<Object> out = new ArrayList<>();
+    for (int i = 0; i < 2; i++) {
+      out.add(operate(client));
+      out.add(ask(client));
+    }
+    out.add(calls[0]);
+    return out;
+  }
+
+  static List<Object> operate(ProjectNameSDK client) {
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.spec = new Spec(fhMap("base", "http://h", "prefix", "", "suffix", "", "path", "a",
+        "method", "GET", "headers", fhMap(), "step", "s"));
+    try {
+      utility.makeRequest.apply(ctx);
+      utility.makeResponse.apply(ctx);
+    }
+    catch (IllegalStateException e) {
+      return Arrays.asList(false, null, e.getMessage());
+    }
+    Result result = ctx.result;
+    return Arrays.asList(result.ok, result.body, result.err == null ? null : fhErrCode(result.err));
+  }
+
+  static List<Object> ask(ProjectNameSDK client) {
+    try {
+      Map<String, Object> res = client.direct(fhMap("path", "b"));
+      return Arrays.asList(res.get("ok"), res.get("data"), res.get("err"));
+    }
+    catch (IllegalStateException e) {
+      return Arrays.asList(false, null, e.getMessage());
+    }
+  }
+
+  @Test
+  void anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() {
+    for (Answer answer : answers()) {
+      assertEquals(Arrays.asList(answer.operation(), answer.direct(), answer.operation(),
+          answer.direct(), answer.calls()), readAnswer(answer, fhMap()), answer.name());
+    }
+  }
+
+  @Test
+  void anAnswerReadsTheSameThroughTheCache() {
+    Assumptions.assumeTrue(fhHasFeature("cache"), "no cache in this SDK");
+    for (Answer answer : answers()) {
+      assertEquals(Arrays.asList(answer.operation(), answer.direct(), answer.operation(),
+          answer.direct(), answer.cached()),
+          readAnswer(answer, fhMap("cache", fhMap("active", true, "ttl", 10000))), answer.name());
+    }
   }
 }

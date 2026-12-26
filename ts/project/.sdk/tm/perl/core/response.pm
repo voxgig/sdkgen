@@ -11,6 +11,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/helpers.pm"));
+require(Cwd::abs_path("$__dir/../utility/media.pm"));
 
 package ProjectNameResponse;
 
@@ -27,11 +28,20 @@ sub new {
   my $jf = ProjectNameHelpers::gp($resmap, 'json');
   my $json_func = (ref $jf eq 'CODE') ? $jf : undef;
 
+  # An answer that names no body is read by its json alone, and stays an HTTP
+  # failure where that dies.
+  my $json_only = !defined $resmap->{body} && ProjectNameUtilities::has_body($resmap);
+  if ($json_only && $json_func && 400 <= $status) {
+    my $read = $json_func;
+    $json_func = sub { local $@; return scalar eval { $read->() } };
+  }
+
   return bless {
     status      => $status,
     status_text => $status_text,
     headers     => ProjectNameHelpers::gp($resmap, 'headers'),
     json_func   => $json_func,
+    json_only   => ($json_only ? 1 : 0),
     body        => ProjectNameHelpers::gp($resmap, 'body'),
     err         => ProjectNameHelpers::gp($resmap, 'err'),
     # Set by a transport that could not read a non-blank body as JSON.

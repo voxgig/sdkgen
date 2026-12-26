@@ -25,7 +25,7 @@ module ProjectNameUtilities
       end
       return result
     end
-    if result && response && response.json_func && response.body
+    if result && response && response.json_func && (response.body || response.json_only)
       result.body = response.json_func.call
     end
     result.text = response.body if result && response && response.body.is_a?(String)

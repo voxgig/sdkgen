@@ -17,6 +17,7 @@
 
 require("utility.register")
 
+local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local optionmod = require("utility.option")
 local runner = require("test.runner")
@@ -1091,12 +1092,85 @@ describe("pipeline", function()
       assert.are.same({}, ctx.result.headers)
     end)
 
-    it("result_body skips parsing when the body is absent", function()
+    it("result_body skips parsing when the body is null", function()
       local ctx = base_ctx({})
-      ctx.response = Response.new({ json = function() return { a = 1 } end })
+      ctx.response = Response.new({ body = json.null, json = function() return { a = 1 } end })
       ctx.result = Result.new({})
       ctx.utility.result_body(ctx)
       assert.is_nil(ctx.result.body)
     end)
+  end)
+
+
+  -- A transport may answer with its json alone, as the README's does.
+  describe("an answer and its body", function()
+    local sdk = require("project-name-_sdk")
+    local record = { id = "mock01" }
+    local function item() return { id = "mock01" } end
+    local function no_json() error("no json", 0) end
+
+    -- An answer, its json, what an operation and a raw request make of it, and
+    -- the calls of json in two of each, without the cache and with it. A table
+    -- holds no nil, so json.null is the body that is none.
+    local ANSWERS = {
+      { "names no body", {}, item, { true, record }, { true, record }, 4, 2 },
+      { "has a null body", { body = json.null }, item, { true }, { true }, 0, 0 },
+      { "is a 204", { status = 204 }, item, { true }, { true }, 0, 0 },
+      { "has no length", { headers = { ["Content-Length"] = "0" } }, item, { true }, { true }, 0, 0 },
+      { "has a json that fails", {}, no_json, { false, nil, "no json" }, { true }, 4, 4 },
+      { "is an HTTP failure", { status = 500 }, no_json, { false, nil, "request_status" }, { false }, 4, 4 },
+    }
+
+    local function operate(client)
+      local utility = client:get_utility()
+      local ctx = utility.make_context({ opname = "load" }, client._rootctx)
+      ctx.spec = Spec.new({ base = "http://h", prefix = "", suffix = "", path = "a",
+        method = "GET", headers = {}, step = "s" })
+      local ok, failed = pcall(function()
+        utility.make_request(ctx)
+        utility.make_response(ctx)
+      end)
+      if not ok then
+        return { false, nil, failed }
+      end
+      return { ctx.result.ok == true, ctx.result.body, ctx.result.err and ctx.result.err.code }
+    end
+
+    local function read(more, body_json, feature)
+      local calls = 0
+      local client = sdk.new(runner.at_path({ feature = feature, system = { fetch = function()
+        local res = { status = 200, statusText = "OK", headers = {}, json = function()
+          calls = calls + 1
+          return body_json()
+        end }
+        for k, v in pairs(more) do res[k] = v end
+        return res, nil
+      end } }))
+      local out = {}
+      for i = 1, 2 do
+        out[i] = operate(client)
+        local res = client:direct({ path = "b" })
+        out[2 + i] = { res.ok, res.data, res.err }
+      end
+      return out, calls
+    end
+
+    for _, case in ipairs(ANSWERS) do
+      local name, more, body_json, operation, direct, calls, cached = table.unpack(case)
+
+      it("that " .. name .. " is read by its json unless it says it has none", function()
+        local out, count = read(more, body_json, {})
+        assert.are.same({ operation, operation, direct, direct }, out)
+        assert.are.equal(calls, count)
+      end)
+
+      if CONFIG.feature.cache ~= nil then
+        it("that " .. name .. " reads the same through the cache", function()
+          local out, count = read(more, body_json, { cache = { active = true, ttl = 10000 } })
+          assert.are.same({ operation, operation, direct, direct }, out)
+          assert.are.equal(cached, count)
+        end)
+      end
+    end
   end)
 end)

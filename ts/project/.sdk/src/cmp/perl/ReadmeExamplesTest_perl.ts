@@ -1,6 +1,7 @@
 
 import {
   cmp, each, File, Content, fact, featureDocs, entitySession, optionPairs, optionPath,
+  ownFetchLoad, exampleParts,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,6 +10,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
+import { LANG } from './Language_perl'
 import { fileSeed } from './fileexample_perl'
 import { perlObject, perlStringLiteral } from './utility_perl'
 
@@ -61,6 +63,11 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
+  // The call on a client that a block gives a transport of its own.
+  const ownFetch = ownFetchLoad(model)
+  const ownCall = null == ownFetch ? null :
+    exampleParts(LANG, { model, ent: ownFetch.ent, op: 'load', idF: ownFetch.idF })
+  const ownLoad = null == ownCall ? 'undef' : `${ownCall.factory}->load(${ownCall.arg})->data_get`
 
   // Perl test files use the `.t` extension (run by `prove`), not target.ext
   // (`pl`); this component is invoked inside the `t/` folder by Test_perl.
@@ -95,7 +102,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      empty, hold a placeholder for that build. A construction whose
 #      arguments are all names the block never assigns is a signature, and
 #      runs seeded only; one whose arguments cannot be evaluated here, or that
-#      fails with any other error, is not judged.
+#      fails with any other error, is not judged. Where the options give the
+#      client a transport of the block's own, an operation on that client must
+#      read the record that direct reads, or the block FAILS.
 #   3. COMPLETENESS - every block is partitioned into exactly one of
 #      {executed, syntaxchecked-nonrunnable, syntaxchecked-session,
 #      illustration}; the counts must sum
@@ -164,6 +173,11 @@ my $PLACEHOLDER = 'readme-placeholder';
 my $BUILT = '@@VOXBUILT';
 my $REFUSED = '@@VOXREFUSED ';
 my $UNJUDGED = '@@VOXUNJUDGED';
+my $READ = '@@VOXREAD';
+my $MISREAD = '@@VOXMISREAD ';
+
+# Where the options hold a transport of the block's own.
+my @FETCH_AT = (${(ownFetch?.at ?? []).map(perlStringLiteral).join(', ')});
 
 # Documented SDK method names - used only to recognise the NARROW
 # signature/method-table "illustration" class.
@@ -404,8 +418,10 @@ $::readme_as_written = sub {
     }
     $args[0] = \\%given;
   }
-  if (eval { __SDKCLASS__->new(@args); 1 }) {
+  my $client;
+  if (eval { $client = __SDKCLASS__->new(@args); 1 }) {
     print "\\n", __BUILT__, "\\n";
+    $::readme_read->($client, $args[0]);
   }
   else {
     my $err = $@;
@@ -421,6 +437,25 @@ $::readme_as_written = sub {
   }
   return __SEEDED__;
 };
+# A client on a transport of the block's own reads by an operation the record
+# that direct reads.
+$::readme_read = sub {
+  my ($client, $options) = @_;
+  my @at = @{ __FETCHAT__ };
+  my $fetch = @at ? $options : undef;
+  $fetch = 'HASH' eq ref $fetch ? $fetch->{$_} : undef for @at;
+  my $said = defined $fetch ? $client->direct({ 'path' => '/', 'method' => 'GET' })->{data} : undef;
+  return unless 'HASH' eq ref $said && %$said;
+  my $record;
+  unless (eval { $record = ${ownLoad}; 1 }) {
+    print "\\n", __UNJUDGED__, "\\n";
+    return;
+  }
+  my $json = JSON::PP->new->ascii->canonical->allow_nonref;
+  my %read = 'HASH' eq ref $record ? map { $_ => $record->{$_} } grep { exists $record->{$_} } keys %$said : ();
+  my ($answered, $kept) = ($json->encode($said), $json->encode(\\%read));
+  print "\\n", ($answered eq $kept ? __READ__ : __MISREAD__ . "answered $answered, read $kept"), "\\n";
+};
 HELPER
   my %fill = (
     __CREDENTIALS__ => '[' . join(', ', map { "'$_'" } @CREDENTIALS) . ']',
@@ -429,6 +464,9 @@ HELPER
     __BUILT__ => "'$BUILT'",
     __REFUSED__ => "'$REFUSED'",
     __UNJUDGED__ => "'$UNJUDGED'",
+    __READ__ => "'$READ'",
+    __MISREAD__ => "'$MISREAD'",
+    __FETCHAT__ => '[' . join(', ', map { "'$_'" } @FETCH_AT) . ']',
     __SEEDED__ => $seeded,
   );
   $helper =~ s/(__[A-Z]+__)/$fill{$1}/g;
@@ -437,7 +475,7 @@ HELPER
 
 
 # The builds a block's output reports, counted in the tally, and a failure
-# for each client the SDK refused.
+# for each client the SDK refused, or whose operation missed its record.
 sub as_written_failures {
   my ($out, $blk, $tally) = @_;
   my @failures;
@@ -448,6 +486,13 @@ sub as_written_failures {
     }
     elsif ($line eq $UNJUDGED) {
       $tally->{unjudged}++;
+    }
+    elsif ($line eq $READ) {
+      $tally->{read}++;
+    }
+    elsif (0 == index($line, $MISREAD)) {
+      push @failures, "$blk->{doc} #$blk->{n} gives its client a transport of its own, and an operation on "
+        . "that client misses the record:\\n    " . substr($line, length $MISREAD) . "\\n\\n$blk->{code}";
     }
     elsif (0 == index($line, $REFUSED)) {
       $tally->{built}++;
@@ -517,7 +562,7 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
 # its own of that.
 {
   my $ran = 0;
-  my %tally = (built => 0, signatures => 0, unjudged => 0);
+  my %tally = (built => 0, signatures => 0, unjudged => 0, read => 0);
   my @failures;
   for my $blk (@BLOCKS) {
     next unless runnable($blk->{code});
@@ -542,6 +587,7 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
     push @failures, as_written_failures($out, $blk, \\%tally);
   }
   diag("readme: built $tally{built} as written, $tally{signatures} signatures, $tally{unjudged} not evaluable");
+  diag("readme: read $tally{read} records through a transport of a block's own");
   ok($ran > 0, 'at least one runnable perl example executed');
   is(scalar(@failures), 0, 'perl doc examples run offline without programming errors')
     or diag(join("\\n\\n", @failures));

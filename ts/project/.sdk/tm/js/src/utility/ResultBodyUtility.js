@@ -35,7 +35,7 @@ async function resultBody(ctx) {
       }
       catch (_e) { }
     }
-    else if (response && response.json && null != response.body) {
+    else if (response && response.json && hasBody(response)) {
       try {
         const json = await response.json()
         result.body = json
@@ -125,6 +125,17 @@ function noBody(status, headers) {
 }
 
 
+// A null body is no content; an answer that names no body is read by its json.
+/**
+ * @param {any} response
+ * @returns {boolean}
+ */
+function hasBody(response) {
+  return undefined === response.body ?
+    !noBody(response.status, response.headers) : null !== response.body
+}
+
+
 // The text the body was parsed from, which the response read once.
 /**
  * @param {Response} response
@@ -205,6 +216,7 @@ function preview(ctx, text) {
 
 
 module.exports = {
+  hasBody,
   noBody,
   resultBody,
   unreadableBody,

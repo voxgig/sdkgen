@@ -750,13 +750,61 @@ let () =
       cl.cl_utility.u_result_headers ctx;
       check "empty" (size (match ctx.c_result with Some r -> r.rt_headers | None -> Noval) = 0));
 
-  test "result_body.skips_absent_body" (fun () ->
+  test "result_body.skips_null_body" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "load" in
-      ctx.c_response <- Some (new_response (jo [("status", Num 200.); ("json", json_thunk (jo [("a", Num 1.)]))]));
+      ctx.c_response <- Some (new_response (jo [("status", Num 200.); ("body", Null);
+                                                ("json", json_thunk (jo [("a", Num 1.)]))]));
       ctx.c_result <- Some (new_result (empty_map ()));
       cl.cl_utility.u_result_body ctx;
       check "body none" (is_noval (match ctx.c_result with Some r -> r.rt_body | None -> Noval)));
+
+  (* A transport may answer with its json alone, as the README's does. What an
+   * operation and a raw request make of an answer, twice each, and the calls of
+   * its json, without the cache and with it. *)
+  let read = (true, "mock01", "") and none = (true, "", "") in
+  let answers = [
+    ("one that names no body", [], false, read, read, 4, 2);
+    ("a null body", [("body", Null)], false, none, none, 0, 0);
+    ("a 204", [("status", Num 204.)], false, none, none, 0, 0);
+    ("no length", [("headers", jo [("Content-Length", Str "0")])], false, none, none, 0, 0);
+    ("a json that raises", [], true, (false, "", "response_body"), none, 4, 4);
+    ("an HTTP failure", [("status", Num 500.)], true, (false, "", "request_status"), (false, "", ""), 4, 4);
+  ] in
+  let read_answers (feature : value) (through : bool) =
+    List.iter (fun (name, more, raises, operation, direct, calls, cached) ->
+        let count = ref 0 in
+        let json = vfunc0 (fun () ->
+            incr count;
+            if raises then failwith "no json" else jo [("id", Str "mock01")]) in
+        let fetch = vfunc0 (fun () ->
+            jo ([("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ()); ("json", json)] @ more)) in
+        let cl = Sdk_client.make (at_path (jo [("feature", feature); ("system", jo [("fetch", fetch)])])) in
+        let same label (ok, id, code) (wok, wid, wcode) =
+          if (ok, id, code) <> (wok, wid, wcode) then
+            failwith (Printf.sprintf "%s: %s gave %b %S %S" name label ok id code) in
+        for _ = 1 to 2 do
+          let ctx = mk_ctx cl "load" in
+          ctx.c_spec <- Some (full_spec ());
+          ignore (cl.cl_utility.u_make_request ctx);
+          ignore (cl.cl_utility.u_make_response ctx);
+          (match ctx.c_result with
+           | Some result ->
+             let code = match result.rt_err with Some e -> e.err_code | None -> "" in
+             same "an operation" (result.rt_ok, vstring (getp result.rt_body "id"), code) operation
+           | None -> failwith "no result");
+          let res = Sdk_client.direct cl (jo [("path", Str "b")]) in
+          same "direct" (is_true (getp res "ok"), vstring (getp (getp res "data") "id"),
+                         vstring (getp (getp res "err") "code")) direct
+        done;
+        check_int (name ^ ": calls of json") !count (if through then cached else calls)) answers in
+
+  test "answer.read_by_its_json_unless_it_says_it_has_no_body" (fun () ->
+      read_answers (empty_map ()) false);
+
+  test "answer.reads_the_same_through_the_cache" (fun () ->
+      if Harness.fh_present "cache" then
+        read_answers (jo [("cache", jo [("active", Bool true); ("ttl", Num 10000.)])]) true);
 
   test "test_mode.mock_offers_no_text" (fun () ->
       List.iter (fun cl ->

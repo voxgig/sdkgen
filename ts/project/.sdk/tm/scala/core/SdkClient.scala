@@ -334,7 +334,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
         var bodyErr: RuntimeException = null
         if (!noBody) {
           Struct.getprop(fm, "json") match {
-            case jf: Supplier[_] => jsonData = jf.asInstanceOf[Supplier[Object]].get()
+            case jf: Supplier[_] if Response.hasBody(fm) => jsonData = jf.asInstanceOf[Supplier[Object]].get()
             case _ =>
           }
           if (java.lang.Boolean.TRUE == Struct.getprop(fm, "unreadable")) {

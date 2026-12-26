@@ -21,7 +21,8 @@ class Response {
     this.headers = getprop(resmap, 'headers')
     this.text = readText(resmap)
     this.json = readJson(resmap, this.text)
-    this.body = getprop(resmap, 'body')
+    // Null where the answer names no content, undefined where it names no body.
+    this.body = resmap.body
     this.stream = getprop(resmap, 'stream') ?? (isStream(this.body) ? this.body : undefined)
     this.err = getprop(resmap, 'err')
   }

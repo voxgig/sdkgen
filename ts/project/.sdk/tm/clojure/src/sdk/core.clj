@@ -321,17 +321,34 @@
 ;; Response (atom-map).
 ;; ---------------------------------------------------------------------------
 
+(declare header-value)
+
+(defn has-body?
+  "Whether an answer has a body to read. A nil one is no content; one left out
+  is read by the answer's json, unless its status or its length says none."
+  [res]
+  (if (and (instance? java.util.Map res) (.containsKey ^java.util.Map res "body"))
+    (some? (mget res "body"))
+    (not (or (contains? #{204 304} (to-int (mget res "status")))
+             (= "0" (header-value (mget res "headers") "content-length"))))))
+
+;; An HTTP failure stays the error where its json throws.
+(defn- quiet [jf] (fn [] (try (jf) (catch Throwable _ nil))))
+
 (defn make-response [resmap]
   (let [m (or resmap (vs/jm))
         g (fn [k] (mget m k))
         s (g "status")
         st (g "statusText")
-        jf (g "json")]
+        jf (g "json")
+        json-only (and (nil? (g "body")) (has-body? m))]
     (atom {:status (if (number? s) (long s) -1)
            :status-text (if (string? st) st "")
            :headers (g "headers")
-           :json (when (vs/isfunc jf) jf)
+           :json (when (vs/isfunc jf) (if (and json-only (number? s) (<= 400 s)) (quiet jf) jf))
            :body (g "body")
+           ;; An answer that names no body is read by its json alone.
+           :json-only json-only
            :err (g "err")
            ;; A reader of the body, its headers readable before the first byte.
            :stream (or (g "stream") (when (instance? java.io.InputStream (g "body")) (g "body")))
@@ -2519,7 +2536,7 @@
       (when-let [v (try (json-parse text) (catch Exception _ nil))] (oset! response :json (fn [] v))))))
 
 (defn- json-body [ctx response result]
-  (when (and result response (oget response :json) (oget response :body))
+  (when (and result response (oget response :json) (or (oget response :body) (oget response :json-only)))
     (oset! result :body ((oget response :json))))
   (when (and result response (string? (oget response :body)))
     (oset! result :text (oget response :body)))

@@ -66,7 +66,7 @@ import { LEVEL_PROBES, levelFailures, levelSummary } from './levelprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
 import { NUMID_EXPECT, NUMID_PROBES, OWNID_EXPECT, numidLoaded, ownidFound } from './numidprobes'
-import { exampleProbes, exampleRecords } from './exampleprobes'
+import { exampleProbes, exampleRecords, transportExample } from './exampleprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import { CAUSE_PROBES, causeOutcome } from './causeprobes'
 import { portableLine, recipeArgv, recipeLines } from './makerecipes'
@@ -828,8 +828,8 @@ test('the records of a README example are found where the toolchain colours its 
   const colour = (text: string) => '\x1b[36m' + text + '\x1b[0m'
   const out = (mark: (text: string) => string) =>
     [mark('example 0'), "{ planet_id: 'example_id' }", mark('example 1'), 'null', ''].join('\r\n')
-  deepStrictEqual(exampleRecords(out((text) => text)), [true, false])
-  deepStrictEqual(exampleRecords(out(colour)), [true, false])
+  deepStrictEqual(exampleRecords(out((text) => text)), ['example', null])
+  deepStrictEqual(exampleRecords(out(colour)), ['example', null])
 })
 
 
@@ -1105,6 +1105,10 @@ const AS_WRITTEN_TS = {
 // language: the clients it built as written, the constructions it read as a
 // signature, and those it could not evaluate.
 const README_SUMMARY = /^[#\s]*readme: built (\d+) as written, (\d+) signatures, (\d+) not evaluable\s*$/m
+
+// The line after it, in a language whose README gives a client a transport: the
+// records an operation on that client read.
+const README_READ = /^[#\s]*readme: read (\d+) records through a transport of a block's own\s*$/m
 
 function readmeSummary(out: string): { built: number, signatures: number, unjudged: number } {
   const m = README_SUMMARY.exec(out)
@@ -17351,6 +17355,8 @@ const AS_WRITTEN_LANES: {
   // A client built from options the block assigns, holding no credential.
   assigned: (readme: string) => string,
   assignedQuoted: string,
+  // A client on a transport that answers its first request alone with a record.
+  misread: (readme: string) => string,
 }[] = [
   {
     target: 'py',
@@ -17379,6 +17385,9 @@ const AS_WRITTEN_LANES: {
       'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
       'print(feature.data_get())\n```',
     assignedQuoted: 'client = HqLiveSportsSDK(options)',
+    misread: () => '```python\nanswers = [{}, {"id": "mock01"}]\n\ndef mock_fetch(url, init):\n' +
+      '    record = answers.pop()\n    return {"status": 200, "json": lambda: record}, None\n\n' +
+      'client = HqLiveSportsSDK({"token": "mock", "system": {"fetch": mock_fetch}})\n```',
   },
   {
     target: 'rb',
@@ -17405,6 +17414,9 @@ const AS_WRITTEN_LANES: {
       'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
       'puts feature.data_get\n```',
     assignedQuoted: 'client = HqLiveSportsSDK.new(options)',
+    misread: () => '```ruby\nanswers = [{}, { "id" => "mock01" }]\nmock_fetch = ->(url, init) {\n' +
+      '  record = answers.pop\n  return { "status" => 200, "json" => ->() { record } }, nil\n}\n' +
+      'client = HqLiveSportsSDK.new({ "token" => "mock", "system" => { "fetch" => mock_fetch } })\n```',
   },
   {
     target: 'php',
@@ -17431,6 +17443,10 @@ const AS_WRITTEN_LANES: {
       '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
       'print_r($feature->data_get());\n```',
     assignedQuoted: '$client = new HqLiveSportsSDK($options);',
+    misread: () => '```php\n<?php\n$answers = [[], ["id" => "mock01"]];\n' +
+      '$mock_fetch = function ($url, $init) use (&$answers) {\n    $record = array_pop($answers);\n' +
+      '    return [["status" => 200, "json" => fn () => $record], null];\n};\n' +
+      '$client = new HqLiveSportsSDK(["token" => "mock", "system" => ["fetch" => $mock_fetch]]);\n```',
   },
   {
     target: 'lua',
@@ -17456,6 +17472,10 @@ const AS_WRITTEN_LANES: {
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
     assignedQuoted: 'local client = sdk.new(options)',
+    misread: () => '```lua\nlocal answers = { {}, { id = "mock01" } }\nlocal function mock_fetch(url, init)\n' +
+      '  local record = table.remove(answers)\n' +
+      '  return { status = 200, json = function() return record end }, nil\nend\n' +
+      'local client = sdk.new({ token = "mock", system = { fetch = mock_fetch } })\n```',
   },
   {
     target: 'perl',
@@ -17482,6 +17502,9 @@ const AS_WRITTEN_LANES: {
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
     assignedQuoted: 'my $client = HqLiveSportsSDK->new($options);',
+    misread: () => '```perl\nmy @answers = ({}, { \'id\' => \'mock01\' });\nmy $mock_fetch = sub {\n' +
+      '    my $record = pop @answers;\n    return ({ \'status\' => 200, \'json\' => sub { $record } }, undef);\n};\n' +
+      'my $client = HqLiveSportsSDK->new({ \'token\' => \'mock\', \'system\' => { \'fetch\' => $mock_fetch } });\n```',
   },
   {
     target: 'go',
@@ -17502,6 +17525,13 @@ const AS_WRITTEN_LANES: {
     assigned: (readme) => GO_PROGRAM(readme, '\toptions := map[string]any{"base": "http://localhost:8080"}\n' +
       '\tclient, err := sdk.NewHqLiveSportsSDK(options)\n'),
     assignedQuoted: 'client, err := sdk.NewHqLiveSportsSDK(options)',
+    misread: () => '```go\nrecord := map[string]any{"id": "mock01"}\n' +
+      'mockFetch := func(url string, init map[string]any) (map[string]any, error) {\n' +
+      '\tanswer := record\n\trecord = map[string]any{}\n' +
+      '\treturn map[string]any{"status": 200, "json": (func() any)(func() any { return answer })}, nil\n}\n' +
+      'client, err := sdk.NewHqLiveSportsSDK(map[string]any{"token": "mock", "system": map[string]any{\n' +
+      '\t"fetch": (func(string, map[string]any) (map[string]any, error))(mockFetch)}})\n' +
+      'if err != nil {\n\tpanic(err)\n}\n```',
   },
 ]
 
@@ -17586,6 +17616,8 @@ describe('the README examples build each client as written', () => {
         ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
         generatedSummary(t, ran.out, signaturesWritten(Path.join(tmp, dir, lane.target), lane.fence,
           lane.signature, lane.runs), lane.target)
+        strictEqual(README_READ.exec(ran.out)?.[1], '1', lane.target + ': the README suite read no record ' +
+          'through the transport the README shows:\n' + tail(ran.out, 40))
       })
     }
 
@@ -17601,12 +17633,16 @@ describe('the README examples build each client as written', () => {
         tail(ran.out, 40))
     })
 
-    test(lane.target + ': the README example tests report every client the project refuses', async (t) => {
-      const ran = await asWrittenLane(t, lane, lane.target + '-every-refusal', true, [lane.keyless, lane.assigned])
+    test(lane.target + ': the README example tests report every client the project refuses, and one whose ' +
+      'operation misses the record its own transport answers', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-every-refusal', true,
+        [lane.keyless, lane.assigned, lane.misread])
       if (null == ran) return
       ok(!ran.ok, lane.target + ': the README examples passed clients the SDK refuses:\n' + tail(ran.out, 60))
       ok(ran.out.includes(lane.quoted) && ran.out.includes(lane.assignedQuoted),
         lane.target + ': the failure does not quote each refused block:\n' + tail(ran.out, 80))
+      ok(/an operation on that client misses the record:[\s\S]{0,20}?answered .*mock01/.test(ran.out),
+        lane.target + ': the failure does not name the record the operation missed:\n' + tail(ran.out, 80))
     })
   }
 })
@@ -18658,6 +18694,9 @@ type Probe = { name: string, source: Record<string, string> }
 
 const pascal = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
 
+// The targets whose README shows no transport of a program's own.
+const NO_TRANSPORT_EXAMPLE = ['ts', 'js', 'rust', 'cpp', 'zig']
+
 
 const PROBE_LANES: ProbeLane[] = [
   ...['ts', 'js'].map((target) => ({
@@ -19607,17 +19646,20 @@ describe('probes driven through a generated SDK', () => {
     })
 
     if (null == lane.label) {
-      test(name + ': both test-mode examples of its READMEs load the record they seed, as printed',
+      test(name + ': the test-mode and transport examples of its READMEs load their records, as printed',
         async (t) => {
           const missing = lane.ready()
           if (null != missing) return t.skip(missing)
 
           const sdkroot = Path.join(tmp, name + '-examples', name)
           await generateTo(lane.target, sdkroot, soleOp('load'), undefined, { top: true })
-          const examples = [
-            readmeBlock(Path.join(sdkroot, '..', 'README.md'), '## Offline unit testing', lane.fence ?? name),
-            readmeBlock(Path.join(sdkroot, 'README.md'), '### Use test mode', lane.fence ?? name),
-          ]
+          const block = (file: string, heading: string) =>
+            readmeBlock(Path.join(sdkroot, file), heading, lane.fence ?? name)
+          const testMode = block('README.md', '### Use test mode')
+          const examples = [block('../README.md', '## Offline unit testing'), testMode]
+          if (!NO_TRANSPORT_EXAMPLE.includes(lane.target)) {
+            examples.push(transportExample(name, block('README.md', '### Use a custom fetch function'), testMode))
+          }
           const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
             { name: 'example', source: exampleProbes(examples) })
 
@@ -19626,8 +19668,8 @@ describe('probes driven through a generated SDK', () => {
           }
 
           ok(ran.ok, name + ': an example failed:\n' + examples.join('\n\n') + '\n' + tail(ran.out, 60))
-          deepStrictEqual(exampleRecords(ran.out), [true, true],
-            name + ': an example printed no record it seeds:\n' + tail(ran.out))
+          deepStrictEqual(exampleRecords(ran.out), ['example', 'example', 'mock01'].slice(0, examples.length),
+            name + ': an example printed another record than the one it is given:\n' + tail(ran.out))
         })
     }
 

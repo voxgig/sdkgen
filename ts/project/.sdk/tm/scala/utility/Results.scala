@@ -81,7 +81,7 @@ object ResultBody {
           case None =>
         }
       }
-      if (response != null && response.jsonFunc != null && response.body != null) {
+      if (response != null && response.jsonFunc != null && (response.body != null || response.jsonOnly)) {
         result.body = response.jsonFunc.get()
       }
       if (response != null) {

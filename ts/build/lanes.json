@@ -39,7 +39,6 @@
       "binary trim: the session-rufh plugin leaves nothing behind": 24,
       "binary trim: the session-tus plugin leaves nothing behind": 22,
       "binary trim: the stream plugin leaves nothing behind": 14,
-      "both test-mode examples of its READMEs load the record they seed, as printed": 12,
       "codec lane under basic auth: the credential reaches the API alone": 12,
       "codec lane under bearer auth: the credential reaches the API alone": 14,
       "codec lane: every body point round-trips through a listener": 11,
@@ -94,6 +93,7 @@
       "the sets suites run, the signer beside HTTP Basic, whose credential the project requires": 12,
       "the sets suites run, three sets whose credential the project requires": 30,
       "the sets suites run, three sets, two of them named by a server": 26,
+      "the test-mode and transport examples of its READMEs load their records, as printed": 12,
       "the transport suite passes where a signing primary stands alone, where its uploads skip": 17,
       "the transport suite passes where a signing primary stands beside HTTP Basic, which its uploads pin": 17,
       "the transport suite passes where the API declares no scheme": 15,
@@ -934,7 +934,6 @@
       "binary trim: the session-rufh plugin leaves nothing behind": 16,
       "binary trim: the session-tus plugin leaves nothing behind": 25,
       "binary trim: the stream plugin leaves nothing behind": 17,
-      "both test-mode examples of its READMEs load the record they seed, as printed": 14,
       "codec lane under basic auth: the credential reaches the API alone": 20,
       "codec lane under bearer auth: the credential reaches the API alone": 17,
       "codec lane: every body point round-trips through a listener": 23,
@@ -992,6 +991,7 @@
       "the sets suites run, three sets whose credential the project requires": 25,
       "the sets suites run, three sets, two of them named by a server": 37,
       "the test, telemetry and metrics features do what their reference says": 18,
+      "the test-mode and transport examples of its READMEs load their records, as printed": 14,
       "the token exchange follows no redirect": 20
     }
   },

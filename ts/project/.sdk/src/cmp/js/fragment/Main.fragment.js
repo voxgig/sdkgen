@@ -3,7 +3,7 @@ const { inspect } = require('node:util')
 
 const { config } = require('./Config')
 const { Utility } = require('./utility/Utility')
-const { noBody, unreadableBody } = require('./utility/ResultBodyUtility')
+const { hasBody, noBody, unreadableBody } = require('./utility/ResultBodyUtility')
 const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { DERIVED, OPTION, allows, featureOption, featurePath, option } = require('./utility/OptionUtility')
@@ -258,7 +258,7 @@ class ProjectNameSDK {
             text = await raw.text()
             json = '' === text.trim() ? undefined : JSON.parse(text)
           }
-          else {
+          else if (hasBody(raw)) {
             json = 'function' === typeof fetched.json ? await fetched.json() : fetched.json
           }
         }

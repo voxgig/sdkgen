@@ -1320,3 +1320,77 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 	})
 }
+
+// A transport may answer with its json alone, as the README's does.
+func TestPipelineAnswerAndItsBody(t *testing.T) {
+	record := map[string]any{"id": "mock01"}
+	none := map[string]any{"Content-Length": "0"}
+
+	read := func(t *testing.T, more map[string]any, feature map[string]any) ([]any, int) {
+		calls := 0
+		client := newClient(atPath(map[string]any{"feature": feature, "system": map[string]any{
+			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
+				res := map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
+					"json": (func() any)(func() any { calls++; return record })}
+				for key, val := range more {
+					res[key] = val
+				}
+				return res, nil
+			}}}))
+		utility := client.GetUtility()
+		out := []any{}
+		for i := 0; i < 2; i++ {
+			ctx := plCtx(client, utility, nil)
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "prefix": "", "suffix": "",
+				"path": "a", "method": "GET", "headers": map[string]any{}, "step": "s"})
+			if _, err := utility.MakeRequest(ctx); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if _, err := utility.MakeResponse(ctx); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			out = append(out, []any{ctx.Result.Ok, ctx.Result.Body, fhErrCode(ctx.Result.Err)})
+			res, err := client.Direct(map[string]any{"path": "b"})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			out = append(out, []any{res["ok"], res["data"], res["err"]})
+		}
+		return out, calls
+	}
+
+	// What an operation and a raw request make of an answer, and the calls of
+	// its json in two of each, without the cache and with it.
+	for _, c := range []struct {
+		name          string
+		more          map[string]any
+		ok            bool
+		body          any
+		code          string
+		calls, cached int
+	}{
+		{"names-no-body", nil, true, record, "", 4, 2},
+		{"nil-body", map[string]any{"body": nil}, true, nil, "", 0, 0},
+		{"status-204", map[string]any{"status": 204}, true, nil, "", 0, 0},
+		{"no-length", map[string]any{"headers": none}, true, nil, "", 0, 0},
+		{"http-failure", map[string]any{"status": 500}, false, record, "request_status", 4, 4},
+	} {
+		want := []any{[]any{c.ok, c.body, c.code}, []any{c.ok, c.body, nil}}
+		want = append(want, want...)
+		for _, cache := range []bool{false, true} {
+			name, feature, calls := c.name, map[string]any{}, c.calls
+			if cache {
+				name, calls = name+"-through-the-cache", c.cached
+				feature["cache"] = map[string]any{"active": true, "ttl": 10000}
+			}
+			t.Run(name, func(t *testing.T) {
+				if cache {
+					fhSkipWithout(t, "cache")
+				}
+				if got, count := read(t, c.more, feature); !reflect.DeepEqual(want, got) || calls != count {
+					t.Errorf("expected %v with %d calls of json, got %v with %d", want, calls, got, count)
+				}
+			})
+		}
+	}
+}

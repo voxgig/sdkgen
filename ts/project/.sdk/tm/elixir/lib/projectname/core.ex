@@ -92,6 +92,28 @@ end
 defmodule ProjectName.Response do
   alias Voxgig.Struct, as: S
 
+  # Whether an answer has a body to read. A nil one is no content; one left
+  # out is read by the answer's json, unless its status or its length says none.
+  def has_body?(res) do
+    if "body" in S.keysof(res) do
+      S.getprop(res, "body") != nil
+    else
+      ProjectName.Helpers.to_int(S.getprop(res, "status")) not in [204, 304] and
+        ProjectName.ResultBody.body_header(S.getprop(res, "headers"), "content-length") != "0"
+    end
+  end
+
+  # An HTTP failure stays the error where its json raises.
+  defp quiet(jf) do
+    fn ->
+      try do
+        jf.()
+      rescue
+        _ -> nil
+      end
+    end
+  end
+
   def new(resmap \\ nil) do
     m = if S.ismap(resmap), do: resmap, else: S.jm([])
 
@@ -104,6 +126,8 @@ defmodule ProjectName.Response do
 
     st = S.getprop(m, "statusText")
     jf = S.getprop(m, "json")
+    json_only = S.getprop(m, "body") == nil and has_body?(m)
+    jf = if json_only and status >= 400 and S.isfunc(jf), do: quiet(jf), else: jf
 
     S.jm([
       "status", status,
@@ -111,6 +135,8 @@ defmodule ProjectName.Response do
       "headers", S.getprop(m, "headers"),
       "json_func", if(S.isfunc(jf), do: jf, else: nil),
       "body", S.getprop(m, "body"),
+      # An answer that names no body is read by its json alone.
+      "json_only", json_only,
       # A reader of the body, its headers readable before the first byte.
       "stream", S.getprop(m, "stream"),
       "cancel", if(S.isfunc(S.getprop(m, "cancel")), do: S.getprop(m, "cancel"), else: nil),

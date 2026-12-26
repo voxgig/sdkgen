@@ -32,7 +32,7 @@ class ProjectNameResultBody
             $result->body = JSON_ERROR_NONE === json_last_error() ? $parsed : null;
             return $result;
         }
-        if ($result && $response && $response->json_func && null !== $response->body) {
+        if ($result && $response && $response->json_func && (null !== $response->body || $response->json_only)) {
             $result->body = ($response->json_func)();
         }
         if ($result && $response && is_string($response->body)) {

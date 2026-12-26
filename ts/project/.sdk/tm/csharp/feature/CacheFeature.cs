@@ -47,6 +47,7 @@ public class CacheFeature : BaseFeature
         public string StatusText = "";
         public Dictionary<string, object?> Headers = new();
         public string? Text;
+        public bool Empty;
         // Whether the body is these values rather than the text.
         public bool Valued;
         public object? Data;
@@ -150,8 +151,22 @@ public class CacheFeature : BaseFeature
         if (0 < ttl)
         {
             var rm = (Dictionary<string, object?>)res!;
+            object? given;
+            try
+            {
+                given = Response.HasBody(rm) && rm.GetValueOrDefault("json") is Func<object?> read ? read() : null;
+            }
+            catch (Exception failed)
+            {
+                // Not stored: the operation meets the failure.
+                lock (_lock)
+                {
+                    Bypass++;
+                }
+                return new Dictionary<string, object?>(rm) { ["json"] = (Func<object?>)(() => throw failed) };
+            }
             var snapshot = Snapshot(rm);
-            var data = Keep(snapshot, rm);
+            var data = Keep(snapshot, given);
             var entry = new CacheEntry
             {
                 Expiry = now + ttl,
@@ -326,6 +341,7 @@ public class CacheFeature : BaseFeature
             Status = FresStatus(res).status,
             StatusText = res.GetValueOrDefault("statusText") as string ?? "",
             Text = res.GetValueOrDefault("body") as string,
+            Empty = !Response.HasBody(res),
         };
         if (res.GetValueOrDefault("headers") is Dictionary<string, object?> headers)
         {
@@ -340,9 +356,8 @@ public class CacheFeature : BaseFeature
     // The body of this answer, once the snapshot has it too. It keeps the text
     // where reading it gives what the answer's json gave, else a copy of those
     // values.
-    private static object? Keep(CacheSnapshot snap, Dictionary<string, object?> res)
+    private static object? Keep(CacheSnapshot snap, object? given)
     {
-        var given = res.GetValueOrDefault("json") is Func<object?> read ? read() : null;
         if (snap.Text != null)
         {
             var data = Body(snap);
@@ -430,7 +445,7 @@ public class CacheFeature : BaseFeature
         {
             ["status"] = snap.Status,
             ["statusText"] = snap.StatusText,
-            ["body"] = (object?)snap.Text ?? Encoding.UTF8.GetBytes("not-used"),
+            ["body"] = snap.Empty ? null : (object?)snap.Text ?? Encoding.UTF8.GetBytes("not-used"),
             ["json"] = (Func<object?>)(() => data),
             ["headers"] = headers,
         };

@@ -4,6 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isJsonMedia } from '../../utility/MediaUtility'
+import { hasBody } from '../../utility/ResultBodyUtility'
 import { jsonify } from '../../utility/StructUtility'
 
 
@@ -158,8 +159,14 @@ class CacheFeature extends BaseFeature {
         unread = null == text ? err : undefined
       }
     }
-    else {
-      try { data = await res.json?.() } catch (_e) { }
+    else if (hasBody(res)) {
+      try {
+        data = await res.json?.()
+      }
+      catch (err: any) {
+        failed = true
+        unread = err
+      }
     }
     const headers: any = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {
@@ -167,7 +174,7 @@ class CacheFeature extends BaseFeature {
     }
     const snapshot = {
       status: res.status, statusText: res.statusText, headers, reads, text, unread, failed,
-      data: reads ? undefined : copyValue(data),
+      body: null === res.body ? null : 'not-used', data: reads ? undefined : copyValue(data),
     }
     return { snapshot, data: reads ? data : copyValue(data) }
   }
@@ -184,19 +191,18 @@ class CacheFeature extends BaseFeature {
   // one made of the entry when first asked for.
   _replay(this: any, snapshot: any, data?: any): any {
     const headers = snapshot.headers || {}
+    const read = () => {
+      if (null != snapshot.unread) {
+        throw snapshot.unread
+      }
+      return snapshot
+    }
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
-      body: 'not-used',
-      json: async () => data ??= this._body(snapshot),
-      ...(!snapshot.reads ? {} : {
-        text: async () => {
-          if (null != snapshot.unread) {
-            throw snapshot.unread
-          }
-          return snapshot.text
-        },
-      }),
+      body: snapshot.body,
+      json: async () => data ??= this._body(read()),
+      ...(!snapshot.reads ? {} : { text: async () => read().text }),
       headers: {
         get(key: string) { return headers[String(key).toLowerCase()] },
         forEach(callback: any) {

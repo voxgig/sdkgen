@@ -751,6 +751,8 @@ public:
   Value headers = Value::undef();
   JsonFunc jsonFunc;
   Value body = Value::undef();
+  // An answer that names no body is read by its json alone.
+  bool jsonOnly = false;
   SdkErrorPtr err;
   // Set by a transport that could not read a non-blank body as JSON.
   bool unreadable = false;
@@ -796,10 +798,31 @@ public:
       };
     }
     body = getp(m, "body");
+    jsonOnly = is_nullish(body) && hasBody(m);
+    if (jsonOnly && jsonFunc && 400 <= status) {
+      // An HTTP failure stays the error where its json throws.
+      jsonFunc = [json = jsonFunc]() -> Value {
+        try {
+          return json();
+        } catch (...) {
+          return Value::undef();
+        }
+      };
+    }
     Value ur = getp(m, "unreadable");
     unreadable = ur.is_bool() && ur.as_bool();
     Value reader = mapget(m, "stream");
     if (reader.is_injector()) stream = reader;
+  }
+
+  // Whether an answer has a body to read. A null one is no content; one left
+  // out is read by the answer's json, unless its status or its length says none.
+  static bool hasBody(const Value& res) {
+    Value named = mapget(res, "body");
+    if (!named.is_undef()) return !named.is_null();
+    int code = Helpers::toInt(getp(res, "status"));
+    return 204 != code && 304 != code &&
+           "0" != util::headerValue(getp(res, "headers"), "content-length");
   }
 };
 
@@ -1938,7 +1961,7 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
     bool noBody = status == 204 || status == 304 || contentLength == "0";
 
     Value jsonData = Value::undef();
-    if (!noBody) {
+    if (!noBody && Response::hasBody(fetched)) {
       Value jf = mapget(fetched, "json");
       if (jf.is_injector()) {
         vs::Injection inj(Value::undef(), Value::undef());

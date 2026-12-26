@@ -1,10 +1,14 @@
-import { cmp, Content, File, fact, featureDocs, entitySession, optionPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, File, fact, featureDocs, entitySession, optionPairs, optionPath,
+  ownFetchLoad, primaryOpCall, entityName,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
+import { LANG } from './Language_go'
 import { fileSeed, goLiteral } from './fileexample_go'
 import { goObject } from './utility_go'
 
@@ -55,6 +59,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
+  // The call on a client that a block gives a transport of its own.
+  const ownFetch = ownFetchLoad(model)
+  const ownLoad = null == ownFetch ? 'nil, nil' :
+    primaryOpCall(LANG, entityName(ownFetch.ent), '', 'load', ownFetch.idF, ownFetch.ent).expr
 
   File({ name: 'readme_examples_test.go' }, () => {
     Content(`package sdktest
@@ -109,6 +117,16 @@ const builtMark = "@@VOXBUILT"
 const refusedMark = "@@VOXREFUSED "
 
 const unjudgedMark = "@@VOXUNJUDGED"
+
+const readMark = "@@VOXREAD"
+
+const misreadMark = "@@VOXMISREAD "
+
+// Where the options hold a transport of the block's own, and the call then
+// made on the client.
+var fetchAt = []string{${(ownFetch?.at ?? []).map((key) => JSON.stringify(key)).join(', ')}}
+
+const ownLoad = \`func(client *sdk.${model.const.Name}SDK) (any, error) { return ${ownLoad} }\`
 
 // readmeSignatures counts the constructions read as a signature, run seeded.
 var readmeSignatures = 0
@@ -196,14 +214,28 @@ func makesMock(block string) bool {
 	return false
 }
 
+// givesTransport reports a block that builds its client on a transport of its
+// own, which runs.
+func givesTransport(block string) bool {
+	for _, c := range readmeCtors(block) {
+		if 0 < len(fetchAt) && c.name == ctorName &&
+			strings.Contains(c.args, strconv.Quote(fetchAt[len(fetchAt)-1])+":") {
+			return true
+		}
+	}
+	return false
+}
+
 var envRead = regexp.MustCompile(\`os\\.(?:Getenv|LookupEnv)\\(\\s*"([^"]+)"\\s*\\)\`)
 
 // asWrittenSource builds a client as a program wrote it, outside test mode,
 // prints what became of that build, and answers the seeded client in its
 // place, with the program's own two results. Only the SDK's own error is a
-// refusal; any other error, or a panic, leaves the construction unjudged.
+// refusal; any other error, or a panic, leaves the construction unjudged. A
+// client on a transport of the program's own must read by an operation (load)
+// the record that Direct reads.
 const asWrittenSource = \`
-func readmeAsWritten[T any](build func(map[string]any) (T, error), seeded T, options map[string]any) (client T, err error) {
+func readmeAsWritten[T any](build func(map[string]any) (T, error), seeded T, load func(T) (any, error), options map[string]any) (client T, err error) {
 	client = seeded
 	defer func() {
 		if recover() != nil {
@@ -223,7 +255,7 @@ func readmeAsWritten[T any](build func(map[string]any) (T, error), seeded T, opt
 			}
 		}
 	}
-	if _, failed := build(given); failed != nil {
+	if built, failed := build(given); failed != nil {
 		code := ""
 		if r, ok := failed.(interface{ Record() map[string]any }); ok {
 			code, _ = r.Record()["code"].(string)
@@ -235,8 +267,42 @@ func readmeAsWritten[T any](build func(map[string]any) (T, error), seeded T, opt
 		}
 	} else {
 		fmt.Println(readmeBuilt)
+		readmeRead(built, load, given)
 	}
 	return seeded, nil
+}
+
+func readmeRead[T any](client T, load func(T) (any, error), options map[string]any) {
+	var fetch any = options
+	for _, name := range readmeFetchAt {
+		held, _ := fetch.(map[string]any)
+		fetch = held[name]
+	}
+	raw, ok := any(client).(interface {
+		Direct(map[string]any) (map[string]any, error)
+	})
+	if !ok || len(readmeFetchAt) == 0 || fetch == nil {
+		return
+	}
+	answer, _ := raw.Direct(map[string]any{"path": "/", "method": "GET"})
+	said, _ := answer["data"].(map[string]any)
+	if len(said) == 0 {
+		return
+	}
+	entity, err := load(client)
+	holder, ok := entity.(interface{ Data(...any) any })
+	if err != nil || !ok {
+		fmt.Println(readmeUnjudged)
+		return
+	}
+	record, _ := holder.Data().(map[string]any)
+	for name, value := range said {
+		if !reflect.DeepEqual(value, record[name]) {
+			fmt.Printf("%sanswered %v, read %v\\n", readmeMisread, said, record)
+			return
+		}
+	}
+	fmt.Println(readmeReadWhole)
 }
 \`
 
@@ -263,11 +329,13 @@ func drivesSession(block string) bool {
 var clientVar = regexp.MustCompile(\`(^|[^\\w.\\-/"])client([^\\w\\-/"]|$)\`)
 
 func seedFile(pkg string) []byte {
-	return []byte("package " + pkg + "\\n\\nimport (\\n\\t\\"fmt\\"\\n\\t\\"strconv\\"\\n)\\n\\nvar " +
+	return []byte("package " + pkg + "\\n\\nimport (\\n\\t\\"fmt\\"\\n\\t\\"reflect\\"\\n\\t\\"strconv\\"\\n)\\n\\nvar " +
 		seedRef + " = " + testSeed + "\\n\\nvar " + optsRef + " = " + testOpts + "\\n\\n" +
 		"var readmeCredentials = " + credentials + "\\n\\nconst readmePlaceholder = " + strconv.Quote(placeholder) +
 		"\\n\\nconst readmeBuilt = " + strconv.Quote(builtMark) + "\\n\\nconst readmeRefused = " +
-		strconv.Quote(refusedMark) + "\\n\\nconst readmeUnjudged = " + strconv.Quote(unjudgedMark) + "\\n" +
+		strconv.Quote(refusedMark) + "\\n\\nconst readmeUnjudged = " + strconv.Quote(unjudgedMark) +
+		"\\n\\nconst readmeReadWhole = " + strconv.Quote(readMark) + "\\n\\nconst readmeMisread = " +
+		strconv.Quote(misreadMark) + "\\n\\nvar readmeFetchAt = " + fmt.Sprintf("%#v", fetchAt) + "\\n" +
 		asWrittenSource)
 }
 
@@ -292,15 +360,17 @@ func runEnv(block string) []string {
 	return env
 }
 
-// readmeBuilds is what the runs built as written, and each client the SDK
-// refused.
+// readmeBuilds is what the runs built as written, the records they read
+// through a transport of a block's own, and each client that failed.
 type readmeBuilds struct {
 	built    int
 	unjudged int
-	refused  []string
+	reads    int
+	failed   []string
 }
 
-// read counts a run's output and keeps a failure for each refused client.
+// read counts a run's output and keeps a failure for each client the SDK
+// refused, or whose operation missed its record.
 func (w *readmeBuilds) read(out string, run readmeRun) {
 	for _, line := range strings.Split(out, "\\n") {
 		line = strings.TrimSpace(line)
@@ -308,6 +378,12 @@ func (w *readmeBuilds) read(out string, run readmeRun) {
 			w.built++
 		} else if line == unjudgedMark {
 			w.unjudged++
+		} else if line == readMark {
+			w.reads++
+		} else if strings.HasPrefix(line, misreadMark) {
+			w.failed = append(w.failed, run.label+" go block #"+strconv.Itoa(run.index)+
+				" gives its client a transport of its own, and an operation on that client misses the record:\\n    "+
+				line[len(misreadMark):]+"\\n\\n"+run.block)
 		} else if strings.HasPrefix(line, refusedMark) {
 			w.built++
 			said, err := strconv.Unquote(line[len(refusedMark):])
@@ -318,7 +394,7 @@ func (w *readmeBuilds) read(out string, run readmeRun) {
 			if strings.HasPrefix(said, "auth_required: ") {
 				fix = "${credhint}"
 			}
-			w.refused = append(w.refused, run.label+" go block #"+strconv.Itoa(run.index)+
+			w.failed = append(w.failed, run.label+" go block #"+strconv.Itoa(run.index)+
 				" builds a client the SDK refuses outside test mode, as a reader running it would see:\\n    "+
 				said+"\\n  "+fix+"\\n\\n"+run.block)
 		}
@@ -347,7 +423,9 @@ type docStat struct {
 // in the root README.md, go/README.md, and go/REFERENCE.md. Fragments are
 // \`go build\`-checked with a seeded test client injected; one that makes a
 // mock client of its own also runs, as printed, as does a file example, and
-// neither may end in a not-found; complete programs
+// neither may end in a not-found; one that gives its client a transport of its
+// own runs too, and an operation on that client must read the record that
+// Direct reads; complete programs
 // are built as-is and their test-mode variant is run with \`go run\`; and per
 // doc, total == compiled + illustration is asserted.
 func TestReadmeGoSnippets(t *testing.T) {
@@ -468,7 +546,7 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 			st.compiled++
 			if drivesSession(block) {
 				st.sessionOnly = append(st.sessionOnly, bi+1)
-			} else if fileCall.MatchString(block) || makesMock(block) {
+			} else if fileCall.MatchString(block) || makesMock(block) || givesTransport(block) {
 				blockName := "block" + strconv.Itoa(len(blockDirs))
 				dir := filepath.Join(work, blockName)
 				if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -534,7 +612,8 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 
 	// Everything compiled. Now RUN the test-mode variants of the complete
 	// programs and fail on a genuine runtime panic; then the file examples and
-	// the blocks with a mock client of their own, with nothing tolerated.
+	// the blocks with a mock client or a transport of their own, with nothing
+	// tolerated.
 	written := &readmeBuilds{}
 	fail := runProgs(moduleRoot, runDirs, written)
 	if fail == "" {
@@ -542,11 +621,12 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 	}
 	fmt.Printf("readme: built %d as written, %d signatures, %d not evaluable\\n",
 		written.built, readmeSignatures, written.unjudged)
+	fmt.Printf("readme: read %d records through a transport of a block's own\\n", written.reads)
 	if fail != "" {
 		t.Fatal(fail)
 	}
-	if 0 < len(written.refused) {
-		t.Fatal(strings.Join(written.refused, "\\n\\n"))
+	if 0 < len(written.failed) {
+		t.Fatal(strings.Join(written.failed, "\\n\\n"))
 	}
 
 	// Completeness: every block in every doc is either compiled/run or a
@@ -577,8 +657,8 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 }
 
 // runBlocks executes each built file example, and each block that makes its own
-// mock client, in a directory of its own, as the current directory, removed
-// afterwards; any failure fails the gate.
+// mock client or gives its client a transport, in a directory of its own, as
+// the current directory, removed afterwards; any failure fails the gate.
 func runBlocks(binDir string, runs []readmeRun, written *readmeBuilds) string {
 	for _, run := range runs {
 		bin := filepath.Join(binDir, filepath.Base(run.dir))
@@ -675,7 +755,7 @@ func rewriteCtorsToTest(src string, asWritten bool) (string, bool) {
 				b.WriteString(src[c.start:c.end])
 			}
 		} else if asWritten && c.name == ctorName && !signature {
-			b.WriteString("readmeAsWritten(" + ctorName + ", " + repl + ", " + c.args + ")")
+			b.WriteString("readmeAsWritten(" + ctorName + ", " + repl + ", " + ownLoad + ", " + c.args + ")")
 		} else {
 			if asWritten && c.name == ctorName {
 				readmeSignatures++

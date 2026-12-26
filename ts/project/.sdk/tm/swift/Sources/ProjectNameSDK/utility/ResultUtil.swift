@@ -84,7 +84,7 @@ func resultBodyUtil(_ ctx: Context) -> Result {
         result.body = parsed
       }
     }
-    if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) {
+    if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) || resp.jsonOnly {
       result.body = jf()
     }
     if let text = response?.body.asString { result.text = text }

@@ -8,6 +8,8 @@ public final class Response {
   public var headers: Value = .noval
   public var jsonFunc: NativeCall0? = nil
   public var body: Value = .noval
+  // An answer that names no body is read by its json alone.
+  public var jsonOnly: Bool = false
   // A reader of the body, its headers readable before the first byte: each
   // call the next chunk, nil at the end.
   public var stream: (() throws -> Data?)? = nil
@@ -32,6 +34,7 @@ public final class Response {
     if let jf = getprop(m, .string("json")).asNative as? NativeCall0 { jsonFunc = jf }
 
     body = getprop(m, .string("body"))
+    jsonOnly = isNil(body) && Response.hasBody(resmap ?? VMap())
 
     if let reader = getprop(m, .string("stream")).asNative as? (() throws -> Data?) { stream = reader }
     if let release = getprop(m, .string("cancel")).asNative as? (() -> Void) { cancel = release }
@@ -39,6 +42,16 @@ public final class Response {
     if let e = getprop(m, .string("err")).asNative as? Error { err = e }
 
     unreadable = getprop(m, .string("unreadable")) == .bool(true)
+  }
+
+  // Whether an answer has a body to read. A null one is no content; one left
+  // out is read by the answer's json, unless its status or its length says none.
+  static func hasBody(_ res: VMap) -> Bool {
+    if let body = res.entries["body"], !body.isNoval {
+      return !body.isNull
+    }
+    let status = toInt(gp(res, "status"))
+    return status != 204 && status != 304 && headerValue(gp(res, "headers"), "content-length") != "0"
   }
 
   // A body that is not JSON. An HTTP failure keeps its own error, with the

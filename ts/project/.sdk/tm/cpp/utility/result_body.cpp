@@ -84,7 +84,7 @@ ResultPtr resultBody(CtxPtr ctx) {
         400 <= result->status && response->stream.is_injector()) {
       errorPreview(ctx, response);
     }
-    if (response && response->jsonFunc && !is_nullish(response->body)) {
+    if (response && response->jsonFunc && (!is_nullish(response->body) || response->jsonOnly)) {
       result->body = response->jsonFunc();
     }
     if (response && response->body.is_string()) result->text = response->body;
