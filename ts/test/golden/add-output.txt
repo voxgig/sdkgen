@@ -339,7 +339,7 @@ src/cmp/cpp/utility_cpp.ts 9ea8d3a85d51
 tm/cpp/Makefile 23031b8939b1
 tm/cpp/core/sdk.hpp 29180a8846ed
 tm/cpp/core/struct.hpp 762e8182dab3
-tm/cpp/core/types.hpp 7a9931871399
+tm/cpp/core/types.hpp 3f84d38a3fbd
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp e9ccac22fcf5
 tm/cpp/feature/test.hpp 121daddc9afe
@@ -349,7 +349,7 @@ tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
 tm/cpp/test/auth_credential.hpp bdb96d82c19a
 tm/cpp/test/codec_test.cpp 450e6a53955d
 tm/cpp/test/concurrency_test.cpp a37fb1104495
-tm/cpp/test/construction_test.cpp 775ea8c9094a
+tm/cpp/test/construction_test.cpp b4a8ad677041
 tm/cpp/test/custom_utility_test.cpp c3b95f676da0
 tm/cpp/test/exists_test.cpp 9e03ef43cc67
 tm/cpp/test/filecontent.hpp ae20441a10ee
@@ -395,7 +395,7 @@ tm/cpp/utility/make_error.cpp 4a8b5780ecb5
 tm/cpp/utility/make_error.hpp 8c70a7b0b3c6
 tm/cpp/utility/make_fetch_def.cpp 9a1c70f6dd53
 tm/cpp/utility/make_fetch_def.hpp a5773ef0a879
-tm/cpp/utility/make_options.cpp 8c3c9825bf8d
+tm/cpp/utility/make_options.cpp 27269ea33f69
 tm/cpp/utility/make_options.hpp 3ed89c1cf1c6
 tm/cpp/utility/make_point.cpp 240f200e7db5
 tm/cpp/utility/make_point.hpp 362c3580fed0
@@ -420,8 +420,8 @@ tm/cpp/utility/param.hpp 5d5ab568679c
 tm/cpp/utility/pipeline.hpp 541eb2bf09e9
 tm/cpp/utility/prepare_body.cpp 86f1e055e3d3
 tm/cpp/utility/prepare_body.hpp 8d43c37354e6
-tm/cpp/utility/prepare_headers.cpp 886a61f0a1b7
-tm/cpp/utility/prepare_headers.hpp 3de0e7da0e9d
+tm/cpp/utility/prepare_headers.cpp 05fb543c6d8a
+tm/cpp/utility/prepare_headers.hpp 691d00f40c18
 tm/cpp/utility/prepare_method.cpp 1bc61d9d985e
 tm/cpp/utility/prepare_method.hpp 8b54e2be7a77
 tm/cpp/utility/prepare_params.cpp 833ec34947b3

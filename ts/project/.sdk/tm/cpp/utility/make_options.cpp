@@ -11,6 +11,7 @@
 
 #include "clean.hpp"
 #include "option.hpp"
+#include "prepare_headers.hpp"
 #include "../core/schema.hpp"
 #include "../core/sdk.hpp"
 
@@ -642,7 +643,17 @@ Value makeOptions(CtxPtr ctx) {
 
   // CLONE the config side: `config` is a process-wide singleton (sharedConfig)
   // and the overlay writes into what it is given.
-  Value merged = overlay(Struct::clone(cfgopts), opts);
+  Value beneath = Struct::clone(cfgopts);
+  // A header of the caller's replaces the default of its name in any case.
+  Value headed = read(opts, "headers");
+  if (headed.is_map()) {
+    std::vector<std::string> names;
+    for (const auto& kv : *headed.as_map()) {
+      if (!kv.second.is_undef()) names.push_back(kv.first);
+    }
+    dropHeaders(read(beneath, "headers"), names);
+  }
+  Value merged = overlay(beneath, opts);
   for (const OptionEntry* entry : optionEntries()) {
     if (entry->active && !entry->dflt.is_undef() && optionWalk(merged, entry->path).is_undef()) {
       place(merged, entry->path, Struct::clone(entry->dflt));

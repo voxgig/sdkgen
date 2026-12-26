@@ -61,6 +61,27 @@ void dropHeaders(const Value& headers, const std::vector<std::string>& names) {
   for (const auto& key : held) map_remove(headers, key);
 }
 
+// The control of a direct call, with the headers it passes beside it over the control's own.
+Value directCtrl(const Value& fetchargs) {
+  auto put = [](const Value& into, const Value& from) {
+    if (!from.is_map()) return;
+    for (const auto& kv : *from.as_map()) map_put(into, kv.first, kv.second);
+  };
+  Value ctrl = vmap();
+  put(ctrl, getp(fetchargs, "ctrl"));
+  Value own = getp(fetchargs, "headers");
+  if (own.is_map()) {
+    Value headers = vmap();
+    put(headers, getp(ctrl, "headers"));
+    std::vector<std::string> names;
+    for (const auto& kv : *own.as_map()) names.push_back(kv.first);
+    dropHeaders(headers, names);
+    put(headers, own);
+    map_put(ctrl, "headers", headers);
+  }
+  return ctrl;
+}
+
 // The names of the headers a call passes itself.
 std::vector<std::string> ownHeaders(const CtxPtr& ctx) {
   std::vector<std::string> own;

@@ -1790,10 +1790,12 @@ static void t_calls_own_header_goes_out_as_passed() {
       auto client = clientIn(rec, state, vmap());
       client->direct(vmap({{"path", Value(std::string("/thing"))}, {"method", Value(std::string("GET"))},
                            {"ctrl", vmap({{"headers", vmap({{name, Value(std::string("OWN01"))}})}})}}));
+      client->direct(vmap({{"path", Value(std::string("/thing"))}, {"method", Value(std::string("GET"))},
+                           {"headers", vmap({{name, Value(std::string("OWN01"))}})}}));
       callByArgument(client, name);
 
       ASSERT_EQ(rec->token, 0, which);
-      ASSERT_EQ(rec->api, 2, which);
+      ASSERT_EQ(rec->api, 3, which);
       for (int i = 0; i < rec->api; i++) {
         bool passed = Values{"OWN01"} == valuesOf(*rec, apiCall(*rec, i), name);
         ASSERT_TRUE(passed, which);

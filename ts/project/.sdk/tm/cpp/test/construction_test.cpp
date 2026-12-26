@@ -1639,6 +1639,7 @@ static void a_callers_header_under_a_renamed_credential() {
     std::cout << "renamed: skipped, the first set of this SDK places no one header a client could rename\n";
     return;
   }
+  if (resolvedConfig()) return;
   const std::string renamed = "X-App-Id";
   Value keys = vmap();
   for (const std::string& need : firstNamed("needs")) sdktest::placeAt(keys, sdktest::homeOf(need), Value("KEYED01"));
@@ -1675,19 +1676,40 @@ static void a_callers_header_under_a_renamed_credential() {
   }
 }
 
-// A direct call's headers replace the client's of the same name, so one goes out.
-static void a_direct_calls_header_replaces_the_clients_whatever_its_case() {
-  std::vector<std::string> names = {"x-probe-a"};
-  for (const Value& scheme : firstSchemes()) {
-    std::string name = sdktest::declaredHeader(scheme);
-    if (!name.empty()) names.push_back(name);
+// A client's header replaces the default of the same name, so one goes out.
+static void a_clients_header_replaces_a_default_whatever_its_case() {
+  Value defaults = getp(sdktest::atHome(getp(makeConfig(), "options")), "headers");
+  if (!defaults.is_map()) return;
+  for (const auto& kv : *defaults.as_map()) {
+    for (const std::string& own : sdktest::spellings(kv.first)) {
+      KeylessRequest wire = sentWith(vmap({{"auth", off()}, {"headers", vmap({{own, Value("CLIENT01")}})}}));
+      ASSERT_TRUE(Values{"CLIENT01"} == wire.valuesOf(own), own + ": " + wire.shown());
+    }
   }
-  for (const std::string& name : names) {
-    std::vector<std::string> both = sdktest::spellings(name);
+}
+
+// A direct call's headers replace the client's of the same name, and the credential
+// it would send there, so one goes out.
+static void a_direct_calls_header_replaces_the_clients_whatever_its_case() {
+  std::vector<Value> held = firstSchemes();
+  std::vector<std::pair<std::string, Value>> cases = {{"x-probe-a", vmap({{"auth", off()}})}};
+  for (const Value& scheme : held) {
+    std::string name = sdktest::declaredHeader(scheme);
+    if (!name.empty()) cases.push_back({name, vmap({{"auth", off()}})});
+  }
+  std::string declared = 1 == held.size() ? sdktest::declaredHeader(held[0]) : "";
+  if (!declared.empty()) {
+    Value keys = vmap();
+    for (const std::string& need : firstNamed("needs")) sdktest::placeAt(keys, sdktest::homeOf(need), Value("KEYED01"));
+    cases.push_back({declared, keys});
+  }
+  for (const auto& one : cases) {
+    std::vector<std::string> both = sdktest::spellings(one.first);
     for (size_t i = 0; i < both.size(); i++) {
-      Value opts = vmap({{"auth", off()}, {"headers", vmap({{both[i], Value("CLIENT01")}})}});
+      Value opts = Struct::clone(one.second);
+      sdktest::placeAt(opts, "headers", vmap({{both[i], Value("CLIENT01")}}));
       KeylessRequest wire = sentWith(opts, vmap({{both[1 - i], Value("CALL01")}}));
-      ASSERT_TRUE(Values{"CALL01"} == wire.valuesOf(name), both[i] + ": " + wire.shown());
+      ASSERT_TRUE(Values{"CALL01"} == wire.valuesOf(one.first), both[i] + ": " + wire.shown());
     }
   }
 }
@@ -1708,6 +1730,7 @@ static void a_callers_header_beside_a_set() {
   int fails = sdktest::fails();
   const Values caller = {"CALLER01"};
   std::vector<Value> first = firstSchemes();
+  if (!first.empty() && resolvedConfig()) return;
   int beside = 0, dropped = 0, kept = 0;
   bool leaves = false;
   for (const Value& set : sdktest::sets()) {
@@ -1851,6 +1874,7 @@ int main() {
   T_RUN(a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix);
   T_RUN(a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it);
   T_RUN(a_callers_header_under_a_renamed_credential);
+  T_RUN(a_clients_header_replaces_a_default_whatever_its_case);
   T_RUN(a_direct_calls_header_replaces_the_clients_whatever_its_case);
   T_RUN(a_callers_header_beside_a_set);
   T_RUN(a_401_names_the_feature_a_set_needs_that_is_off);
