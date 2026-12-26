@@ -5,7 +5,7 @@ import {
   cmp, each, names, cmap,
   List, File, Content, Copy, Folder, Fragment, Line, FeatureHook,
   inactiveFeatureExcludes,
-  targetFeatures, pluginExcludes, codecExcludes,
+  targetFeatures, pluginExcludes, codecExcludes, copiedFiles,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
   LICENSE_EXCLUDE,
@@ -31,6 +31,7 @@ import { Gitignore } from './Gitignore_lua'
 import { MainEntity } from './MainEntity_lua'
 import { EntityTypes } from './EntityTypes_lua'
 import { CodecIndex } from './CodecIndex_lua'
+import { helperGroups } from './utility_lua'
 
 
 const CONTAINED = ['hmac', 'secrets']
@@ -47,8 +48,6 @@ const Main = cmp(async function Main(props: any) {
   // helpers/applicability.
   const feature = targetFeatures(model, target)
 
-  Package({ target })
-
   Gitignore({})
   TargetLicense({ target })
 
@@ -60,43 +59,36 @@ const Main = cmp(async function Main(props: any) {
       new RegExp('(^|/)test/feature/' + name + '/'),
     ])
 
+  const from = 'tm/' + target.name
+  const exclude = [LICENSE_EXCLUDE, /src\//, TEST_CONTROL_EXCLUDE,
+    ...containerExcludes, ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
+    ...codecExcludes(model)]
+
+  Package({ target, copied: copiedFiles(props.ctx$, from, exclude) })
+
   Copy({
-    from: 'tm/' + target.name,
-    exclude: [LICENSE_EXCLUDE, /src\//, TEST_CONTROL_EXCLUDE,
-      ...containerExcludes, ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
-      ...codecExcludes(model)],
+    from,
+    exclude,
     replace: {
       ...props.ctx$.stdrep,
     }
   })
 
-  const nativeGroups: string[] = []
-  let wantsVault = false
-  each(feature, (f: any) => {
-    each(f.plugin, (plugin: any) => {
-      if (false === plugin.active || null == plugin.active) return
-      if (0 < Object.keys(plugin.def?.lua || {}).length) {
-        nativeGroups.push(f.name + '.' + plugin.name)
-        if ('minivault' === plugin.name) {
-          wantsVault = true
-        }
-      }
-    })
-  })
-
   // The transport helper serves every kind that reaches the network or a
   // child process. The vault reaches neither, so a vault-only chain needs
   // the module and not the program.
-  const wantsNet = nativeGroups.some((one) => !/\.minivault$/.test(one))
+  const groups = helperGroups(model, target)
+  const wantsVault = groups.some((group) => 'minivault' === group.name)
+  const wantsNet = groups.some((group) => 'minivault' !== group.name)
 
-  if (0 < nativeGroups.length) {
+  if (0 < groups.length) {
     Folder({ name: 'feature' }, () => {
       Folder({ name: 'secrets' }, () => {
         File({ name: 'native.mk' }, () => {
           Content(`# ${model.const.Name} SDK: the sekreto native helper build.
 #
 # GENERATED because a secrets plugin group is active
-# (${nativeGroups.sort().join(', ')}). Lua 5.4 has no sockets, no TLS and no
+# (${groups.map((group) => 'secrets.' + group.name).join(', ')}). Lua 5.4 has no sockets, no TLS and no
 # cryptography, so the kinds that need any of the three reach a small
 # compiled helper - and this file builds only the ones this SDK's chain
 # actually uses. An SDK without an active plugin group has no such file,

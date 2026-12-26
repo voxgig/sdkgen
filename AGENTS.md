@@ -1557,6 +1557,17 @@ emitted broken source reached the fleet unchallenged.
   prints `timeout: N abandoned attempt(s), 0 write(s) seen by the caller` and
   `cost: N timed out request(s) charged N attempt(s) to their operation, 0 to
   _.direct`, which its lane requires.
+- **A package installs every module its SDK holds, and only a lane that installs
+  it can tell.** LuaRocks takes the modules a rockspec lists and MakeMaker the
+  files `Makefile.PL` names, so a module neither names is missing from an
+  installed SDK alone, where no suite of a checkout looks: both packages once
+  installed a tenth of their files (#909). The rockspec lists what
+  `copiedFiles` (`helpers/copied.ts`) says the template `Copy` writes, and what
+  `generatedModules` in `Package_lua.ts` says the components do; a new generated
+  lua file goes there, and `test/generate.test.ts` compares the list with the
+  files. `Makefile.PL` looks for its files when it runs. The lanes under "an
+  installed package holds every module of its SDK" install each package and load
+  the SDK from there. The other targets' packages name whole folders.
 - **An elixir call runs in a struct scope, and what the scope made is freed
   when it ends.** The elixir struct port keeps a node as a row in an ETS
   table that nothing collects, so each entity operation, `direct`,
@@ -1619,6 +1630,8 @@ ts/                    the self-contained npm package root (@voxgig/sdkgen)
       ancestors.ts     `relations.ancestors` as its readers mean it: the
                        links by path parameter or every link, from either
                        form of a link
+      copied.ts        the files a `Copy` of a template tree writes, for a
+                       package that lists them
       definition.ts    where a kind's `model/<kind>/<name>.aontu` lives, and
                        the `.aon` fallback and include rename
       manifest.ts      sdkgen-package.json: read + validate

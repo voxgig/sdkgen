@@ -23915,6 +23915,168 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
 })
 
 
+// The program an installed lua package is loaded by: every module it lists,
+// each from the tree it was installed into, then one operation.
+const LUA_INSTALLED = `local tree = arg[1]
+package.path = tree .. "/?.lua;" .. package.path
+local bad = {}
+for i = 2, #arg do
+  local from = package.searchpath(arg[i], package.path)
+  local ok, err = pcall(require, arg[i])
+  if not ok then bad[#bad + 1] = arg[i] .. ": " .. tostring(err)
+  elseif from:sub(1, #tree) ~= tree then bad[#bad + 1] = arg[i] .. " came from " .. from end
+end
+print("installed: " .. (#arg - 1) .. " module(s), " .. #bad .. " not loaded")
+print(table.concat(bad, "\\n"))
+local client = require("demo_sdk").test({ entity = { planet = { p1 = { id = "p1", name = "Mars" } } } })
+local planet, err = client:Planet():load({ id = "p1" })
+print("loaded: " .. (err and tostring(err) or planet:data_get().name))
+`
+
+
+const PERL_INSTALLED = `use strict; use warnings;
+use DemoSDK;
+my $tree = shift;
+my $client = DemoSDK->test({ entity => { planet => { p1 => { id => 'p1', name => 'Mars' } } } });
+my $planet = $client->Planet->load({ id => 'p1' });
+my @from = grep { m{/DemoSDK[/.]} } values %INC;
+print 'installed: ', scalar(@from), ' module(s), ', scalar(grep { !m{^\\Q$tree\\E/} } @from), " from elsewhere\\n";
+print 'loaded: ', $planet->data_get->{name}, "\\n";
+`
+
+
+// LuaRocks installs the modules a rockspec lists and MakeMaker the files
+// Makefile.PL names, so a file neither names is missing from the package alone.
+describe('an installed package holds every module of its SDK', () => {
+
+  const MODEL = CODEC_MODEL + '\n' + SESSION_MODEL
+  const FILLER = 'BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET'
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-installed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const modules = (root: string, ext: string, tests: string) => listFiles(root, ext)
+    .map((path) => Path.relative(root, path).split(Path.sep).join('/'))
+    .filter((path) => !path.startsWith(tests)).sort()
+
+
+  test('lua: a rock installs every module, and the SDK loads from it', async (t) => {
+    const lua = mediaLua()
+    const luarocks = toolchain('luarocks')
+    const make = toolchain('make')
+    if (null == lua || null == luarocks || null == make) {
+      return t.skip('needs lua5.4 with the dkjson rock, luarocks and make')
+    }
+
+    const sdkroot = Path.join(tmp, 'lua')
+    const files = await generateTo('lua', sdkroot, MODEL, EVERY_FEATURE)
+    const built = run(make, ['build'], sdkroot)
+    ok(built.ok && /no compile step/.test(built.out), 'lua: make build failed:\n' + tail(built.out))
+
+    const tree = Path.join(tmp, 'rocks')
+    const made = run(luarocks, ['--tree', tree, 'make', '--deps-mode', 'none',
+      Object.keys(files).find((file) => file.endsWith('.rockspec'))!], sdkroot)
+    ok(made.ok, 'lua: luarocks make failed:\n' + tail(made.out))
+
+    const share = Path.join(tree, 'share', 'lua', '5.4')
+    const held = modules(sdkroot, '.lua', 'test/')
+    deepStrictEqual(modules(share, '.lua', 'test/'), held)
+
+    const apart = Path.join(tmp, 'lua-apart')
+    Fs.mkdirSync(apart)
+    Fs.writeFileSync(Path.join(apart, 'probe.lua'), LUA_INSTALLED)
+    const ran = run(lua, ['probe.lua', share,
+      ...held.map((path) => path.replace(/\.lua$/, '').split('/').join('.'))], apart)
+    ok(ran.ok && ran.out.includes('installed: ' + held.length + ' module(s), 0 not loaded') &&
+      /^loaded: Mars$/m.test(ran.out), 'lua: the installed SDK did not load:\n' + tail(ran.out))
+
+    await t.test('and the suite of a checkout tests the checkout', (st) => {
+      const bin = toolchain('busted')
+      if (null == bin) return st.skip('needs busted')
+      Fs.writeFileSync(Path.join(share, 'features.lua'), 'error("the installed copy was loaded")\n')
+      const env = { ...process.env, LUA_PATH: [share + '/?.lua', share + '/?/init.lua',
+        process.env.LUA_PATH || ';'].join(';') }
+      const suite = () => run(bin, ['test/construction_test.lua'], sdkroot, env)
+
+      const ours = suite()
+      ok(ours.ok && /[1-9]\d* success(es)? \/ 0 failures \/ 0 errors/.test(ours.out), 'lua: the suite did not pass:\n' + tail(ours.out))
+      Fs.rmSync(Path.join(sdkroot, '.busted'))
+      const theirs = suite()
+      ok(!theirs.ok && theirs.out.includes('the installed copy was loaded'),
+        'lua: the copy was not found without .busted, so the check above proves nothing:\n' + tail(theirs.out))
+    })
+  })
+
+
+  test('lua: publish uploads the rockspec the SDK holds', async (t) => {
+    const make = toolchain('make')
+    if (null == make || 'win32' === process.platform) return t.skip('needs make and a Unix shell')
+
+    const sdkroot = Path.join(tmp, 'lua-publish')
+    const files = await generateTo('lua', sdkroot)
+    const bin = Path.join(tmp, 'lua-publish-bin')
+    Fs.mkdirSync(bin)
+    Fs.writeFileSync(Path.join(bin, 'luarocks'), '#!/bin/sh\necho "luarocks $*"\n', { mode: 0o755 })
+    Fs.writeFileSync(Path.join(sdkroot, 'demo.rockspec'), 'package = "left by an earlier release"\n')
+    const publish = (key: string) => run(make, ['-o', 'test', 'publish', 'TAG='], sdkroot, {
+      ...process.env, PATH: bin + Path.delimiter + process.env.PATH, LUAROCKS_API_KEY: key, GITHUB_TOKEN: '',
+    })
+
+    const sent = publish('a-key')
+    const rockspec = Object.keys(files).find((file) => file.endsWith('.rockspec'))
+    ok(sent.ok && sent.out.includes('luarocks upload --skip-pack ' + rockspec + ' --temp-key=a-key\n'),
+      'lua: publish did not upload ' + rockspec + ':\n' + tail(sent.out))
+    const rehearsed = publish(FILLER)
+    ok(rehearsed.ok && /nothing pushed/.test(rehearsed.out) && !/luarocks upload/.test(rehearsed.out),
+      'lua: a rehearsal reached LuaRocks:\n' + tail(rehearsed.out))
+  })
+
+
+  test('perl: Makefile.PL installs every module, and the SDK loads from there', async (t) => {
+    const perl = toolchain('perl')
+    const make = toolchain('make')
+    if (null == perl || null == make || !probeOk(perl, ['-MExtUtils::MakeMaker', '-e', '1'])) {
+      return t.skip('needs perl with ExtUtils::MakeMaker, and make')
+    }
+
+    const sdkroot = Path.join(tmp, 'perl')
+    await generateTo('perl', sdkroot, MODEL, EVERY_FEATURE)
+    const held = modules(sdkroot, '.pm', 't/').filter((path) => 'lib/DemoSDK.pm' !== path)
+    ok(50 < held.length, 'perl: the SDK holds ' + held.length + ' modules')
+
+    // Makefile.PL writes a Makefile over the SDK's own.
+    const work = Path.join(tmp, 'perl-build')
+    const tree = Path.join(tmp, 'perl-tree')
+    Fs.cpSync(sdkroot, work, { recursive: true })
+    for (const [bin, ...args] of [[perl, 'Makefile.PL', 'INSTALL_BASE=' + tree], [make], [make, 'install']]) {
+      const step = run(bin, args, work)
+      ok(step.ok, 'perl: ' + [Path.basename(bin), ...args].join(' ') + ' failed:\n' + tail(step.out))
+    }
+    const lib = Path.join(tree, 'lib', 'perl5')
+    deepStrictEqual(modules(lib, '.pm', 't/'), ['DemoSDK.pm', ...held.map((path) => 'DemoSDK/' + path)].sort())
+
+    const apart = Path.join(tmp, 'perl-apart')
+    Fs.mkdirSync(apart)
+    Fs.writeFileSync(Path.join(apart, 'probe.pl'), PERL_INSTALLED)
+    const ran = run(perl, ['-I' + lib, 'probe.pl', tree], apart)
+    ok(ran.ok && /^installed: [1-9]\d+ module\(s\), 0 from elsewhere$/m.test(ran.out) &&
+      /^loaded: Mars$/m.test(ran.out), 'perl: the installed SDK did not load:\n' + tail(ran.out))
+
+    if ('win32' === process.platform) return
+    const rehearsed = run(make, ['-o', 'test', 'publish'], sdkroot, { ...process.env, GITHUB_TOKEN: FILLER })
+    ok(rehearsed.ok && /^dist builds and loads$/m.test(rehearsed.out) && /nothing pushed/.test(rehearsed.out),
+      'perl: publish did not rehearse:\n' + tail(rehearsed.out))
+  })
+})
+
+
 // A generated project built, tested and cleaned by its own Makefile's
 // recipes. Each line windows reads must be one command, run with no shell.
 // Every feature is declared, in the model the whole suites run with: the

@@ -12,7 +12,11 @@ package ProjectNameSDK;
 our $VERSION = '0.0.1';
 
 our $DIR;
-BEGIN { $DIR = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
+BEGIN {
+  $DIR = File::Basename::dirname(Cwd::abs_path(__FILE__));
+  # Makefile.PL installs the SDK's other files in a folder of its own beside this one.
+  $DIR = "$DIR/ProjectNameSDK/lib" if -d "$DIR/ProjectNameSDK/lib";
+}
 
 require(Cwd::abs_path("$DIR/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$DIR/../core/helpers.pm"));

@@ -101,6 +101,7 @@
     "constructorNames",
     "consumedTarget",
     "contributorList",
+    "copiedFiles",
     "credentialIds",
     "credentialPlacement",
     "dataArg",

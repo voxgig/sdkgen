@@ -14,6 +14,7 @@ import {
   mockExample,
   optionPairs,
   serverVariableOption,
+  targetFeatures,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -184,7 +185,19 @@ function testExample(model: any, ent: any, op: string | null):
 }
 
 
+// The active provider groups of the secrets feature, whose kinds run a helper written in C.
+function helperGroups(model: any, target: any): { name: string, kinds: string[] }[] {
+  const secrets = targetFeatures(model, target).secrets
+  return Object.entries<any>(secrets?.plugin || {})
+    .filter(([, group]) => true === group.active)
+    .map(([name, group]) => ({ name, kinds: Object.keys(group.def?.lua || {}).sort() }))
+    .filter((group) => 0 < group.kinds.length)
+    .sort((a, b) => a.name < b.name ? -1 : 1)
+}
+
+
 export {
+  helperGroups,
   luaLongString,
   clean,
   formatLuaTable,

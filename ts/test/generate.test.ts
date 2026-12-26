@@ -27,7 +27,7 @@ import {
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
-import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
+import { CODEC_MODEL, FILE_ALONE_MODEL, SESSION_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -36,6 +36,9 @@ const BEARER = "main: kit: config: auth: { active: true, prefix: 'Bearer', in: '
 
 
 const SCHEMA_FILE = /(^|\/)(sdk_)?schema\.[a-z]+$/i
+
+// The harness's lua package, version and rock revision, as LuaRocks names a rockspec.
+const ROCKSPEC = 'voxgig-sdk-demo-sdk-0.0.1-1.rockspec'
 
 
 function portedTargets(): string[] {
@@ -1557,10 +1560,10 @@ describe('generate', () => {
   // The rockspec's source dir is the target's folder in the cloned repository.
   test('the lua rockspec finds the package where the target is placed', async () => {
     const dir = (out: Record<string, string>, file: string) => /^\s*dir = "([^"]+)"/m.exec(out[file])?.[1]
-    strictEqual(dir(await generate(['lua']), 'lua/demo.rockspec'), 'demo-sdk/lua')
+    strictEqual(dir(await generate(['lua']), 'lua/' + ROCKSPEC), 'demo-sdk/lua')
     const root = await generate(['lua'], undefined,
       'main: kit: phase: top: active: false\nmain: kit: target: lua: output: root: true')
-    strictEqual(dir(root, 'demo.rockspec'), 'demo-sdk')
+    strictEqual(dir(root, ROCKSPEC), 'demo-sdk')
   })
 
 
@@ -4095,7 +4098,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     const literal: [string, string][] = [
       ['csharp/DemoSDK.csproj', 'for the Bob\'s "Shop" &amp; Co #{x} public API.'],
       ['elixir/mix.exs', 'for the Bob\'s \\"Shop\\" & Co \\#{x} public API.'],
-      ['lua/demo.rockspec', 'for the Bob\'s \\"Shop\\" & Co #{x} public API.'],
+      ['lua/' + ROCKSPEC, 'for the Bob\'s \\"Shop\\" & Co #{x} public API.'],
       ['perl/Makefile.PL', 'for the Bob\\\'s "Shop" & Co #{x} public API.'],
       ['py/pyproject.toml', 'for the Bob\'s \\"Shop\\" & Co #{x} public API.'],
       ['py-data/pyproject.toml', 'for the Bob\'s \\"Shop\\" & Co #{x} public API.'],
@@ -4121,7 +4124,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         `import sys, xml.etree.ElementTree as E\nsys.stdout.write(E.parse(sys.argv[1]).getroot().find('PropertyGroup/Description').text)`, path]]],
       ['rb/Demo_sdk.gemspec', 'gemspec', (path) => ['ruby', ['-e',
         'spec = eval(File.read(ARGV[0])); print spec.summary, "\\n", spec.description', path]]],
-      ['lua/demo.rockspec', 'rockspec', (path) => ['lua', ['-e',
+      ['lua/' + ROCKSPEC, 'rockspec', (path) => ['lua', ['-e',
         `dofile(${JSON.stringify(path)}) io.write(description.summary)`]]],
       ['perl/Makefile.PL', 'Makefile.PL', (path) => ['perl', ['-e',
         'my $src = do { local $/; open my $f, "<", $ARGV[0] or die; <$f> };' +
@@ -4168,7 +4171,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     const MANIFEST: Record<string, string> = {
       csharp: 'DemoSDK.csproj', elixir: 'mix.exs',
       java: 'pom.xml', js: 'package.json',
-      kotlin: 'build.gradle.kts', lua: 'demo.rockspec',
+      kotlin: 'build.gradle.kts', lua: ROCKSPEC.replace('0.0.1', '4.5.6'),
       ocaml: 'voxgig-demo-sdk.opam', py: 'pyproject.toml', rb: 'Demo_sdk.gemspec',
       rust: 'Cargo.toml', ts: 'package.json', zig: 'build.zig.zon',
     }
@@ -5912,6 +5915,50 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'lua: an inactive model still carries the vendored sekreto core')
     ok(!findFile(plain, '.rockspec')!.includes('feature.secrets'),
       'lua: an inactive model lists secrets modules in its rockspec')
+  })
+
+
+  // LuaRocks installs the modules a rockspec lists and no other file.
+  const ROCK_MODELS: Record<string, [string | undefined, string[] | undefined]> = {
+    'the default features': [undefined, undefined],
+    'every feature and binary plugin': [CODEC_MODEL + '\n' + SESSION_MODEL, everyFeature],
+    'a provider group of the secrets feature': [
+      'main: kit: feature: secrets: { active: true plugin: vault: active: true }',
+      ['test', 'log', 'secrets']],
+  }
+  for (const [holds, [extra, features]] of Object.entries(ROCK_MODELS)) {
+    test('lua: the rockspec lists every module of an SDK with ' + holds, async () => {
+      const out = await generate(['lua'], undefined, extra, undefined, features)
+      const files = Object.keys(out).filter((path) => path.startsWith('lua/')).map((path) => path.slice(4))
+      deepStrictEqual(files.filter((path) => path.endsWith('.rockspec')), [ROCKSPEC])
+
+      const spec = out['lua/' + ROCKSPEC]
+      const said = (field: string) => new RegExp('^' + field + ' = "([^"]+)"$', 'm').exec(spec)?.[1]
+      strictEqual(said('package') + '-' + said('version') + '.rockspec', ROCKSPEC)
+      strictEqual(said('rockspec_format'), '3.0', 'an older format refuses the fields the rockspec has')
+
+      const listed = [...spec.matchAll(/^ {4}\["([^"]+)"\] = "([^"]+)",$/gm)].map((m) => [m[1], m[2]])
+      const held = files.filter((path) => path.endsWith('.lua') && !path.startsWith('test/')).sort()
+      ok(50 < held.length, 'the SDK holds ' + held.length + ' modules')
+      deepStrictEqual(listed.map(([, path]) => path), held)
+      deepStrictEqual(listed.map(([name]) => name),
+        held.map((path) => path.replace(/\.lua$/, '').split('/').join('.')))
+    })
+  }
+
+
+  test('lua: only a provider group of the secrets feature brings a build step', async () => {
+    const native = async (extra: string, features: string[]) => {
+      const out = await generate(['lua'], undefined, extra, undefined, features)
+      return [null != findFile(out, 'feature/secrets/native.mk'),
+        /run a small helper written in C/.test(out['lua/README.md'])]
+    }
+    const vault = 'main: kit: feature: secrets: { active: true plugin: vault: active: true }'
+
+    deepStrictEqual(await native(CODEC_MODEL, ['test', 'log', 'binary']), [false, false])
+    deepStrictEqual(await native(CODEC_MODEL + '\nmain: kit: feature: secrets: active: true',
+      ['test', 'log', 'binary', 'secrets']), [false, false])
+    deepStrictEqual(await native(CODEC_MODEL + '\n' + vault, ['test', 'log', 'binary', 'secrets']), [true, true])
   })
 
 

@@ -6137,6 +6137,45 @@ chain resolves nothing, and with auth off, as a client without the feature
 does. Several targets removed it.
 [The features reference](../reference/features.md#secrets) describes both.
 
+## Upgrade to 5.6.0
+
+5.6.0 gives the rockspec of a `lua` SDK another filename. A script or a workflow
+that names the old file needs the new one, and every other project follows
+[the safe path](#the-safe-path).
+
+### Install a `lua` or `perl` SDK as a package
+
+An SDK installed as a rock, or with `perl Makefile.PL` and `make install`, did
+not load. LuaRocks refused the rockspec, for its filename and for two of its
+fields, and the rockspec listed few of the modules that the SDK holds. On the
+Perl side, `make install` installed the files of `lib/` and no others. Now each
+package installs every module, and the SDK loads from where the package put it.
+
+| Target | Before | Now |
+| --- | --- | --- |
+| `lua` | `<name>.rockspec` | `<package>-<version>-1.rockspec`, the only name that LuaRocks reads |
+| `perl` | the main module alone is installed | the other modules are installed too, in a `<Name>SDK/` folder beside the main one |
+
+The name of the rockspec now changes with each release of your SDK, and `npm run
+generate` deletes the file of the release before. A project that last generated
+with a generator older than 4.73.0 has no record of its own output, so delete
+`<name>.rockspec` there by hand: where the folder holds two of them, `luarocks
+make` stops and asks for one.
+
+The `lua` folder also holds a new file, `.busted`, which makes `busted` test the
+checkout where LuaRocks has the SDK installed too. It replaces a `.busted` file
+of your own in that folder.
+
+A rock carries no compiled file. The providers of the `secrets` feature that run
+a helper written in C work from the source folder, once `make build` has built
+the helper there, as the README of such an SDK now says.
+
+### Build a `lua` SDK that has a `binary` plugin
+
+In a `lua` SDK with a plugin of the `binary` feature and without the `secrets`
+feature, `make build` and `make test` stopped for a source file that the SDK
+does not hold. Both run again.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

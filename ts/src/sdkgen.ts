@@ -69,6 +69,7 @@ import { resolvedFor, liveHint, pointFacts, boundedFacts, hasLiveScenarios } fro
 import { definitionPlan } from './helpers/definitionPlan'
 import { RAW_BODY, bodyNote, opRawBody, opRequestBody } from './helpers/media'
 import { CODECS, CODEC_DIR, CODEC_TIERS, atTier, codecExcludes, codecSuite, codecTier, codecsUsed } from './helpers/codec'
+import { copiedFiles } from './helpers/copied'
 import type { RegisterOptions } from './cmp/Registered'
 
 import { buildIdNames, entityRelationName, flowSteps } from './helpers/buildIdNames'
@@ -1405,6 +1406,7 @@ export {
   inactiveFeatureExcludes,
   pluginExcludes,
   pluginExcludesFor,
+  copiedFiles,
   stationLibrary,
 
   featureApplies,
