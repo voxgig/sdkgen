@@ -665,6 +665,78 @@ public class PipelineTest
         Assert.Equal("POST", fetchdef["method"]);
     }
 
+    // --- PrepareBody -----------------------------------------------------------
+
+    private static Dictionary<string, object?> Arg(string kind, string name, string orig) =>
+        new() { ["name"] = name, ["orig"] = orig, ["kind"] = kind };
+
+    // The point is what the generated config holds for an update whose definition
+    // declares no body.
+    private static Spec UndeclaredBodySpec(Dictionary<string, object?> data, Dictionary<string, object?>? call = null)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Op = new Operation(new Dictionary<string, object?> { ["name"] = "update", ["input"] = "data" });
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["method"] = "PUT",
+            ["parts"] = new List<object?> { "thing", "{id}", "seen" },
+            ["params"] = new List<object?> { "id" },
+            ["args"] = new Dictionary<string, object?>
+            {
+                ["params"] = new List<object?> { Arg("param", "id", "id") },
+                ["header"] = new List<object?> { Arg("header", "trace", "X-Trace") },
+                ["query"] = new List<object?> { Arg("query", "full", "full") },
+                ["path"] = new List<object?> { new Dictionary<string, object?> { ["name"] = "id" } },
+            },
+            ["transform"] = new Dictionary<string, object?> { ["req"] = "`reqdata`", ["res"] = "`body`" },
+            ["body"] = new Dictionary<string, object?> { ["kind"] = "none" },
+        };
+        ctx.Reqdata = data;
+        ctx.Ctrl!.Headers = call;
+        ctx.Spec = new Spec(new Dictionary<string, object?>
+        {
+            ["headers"] = call == null
+                ? new Dictionary<string, object?> { ["content-type"] = "application/json" }
+                : new Dictionary<string, object?>(call),
+        });
+        ctx.Spec.Params = utility.PrepareParams(ctx);
+        ctx.Spec.Body = utility.PrepareBody(ctx);
+        return ctx.Spec;
+    }
+
+    [Fact]
+    public void PrepareBodyUndeclaredSendsTheArgumentsWithoutOne()
+    {
+        var spec = UndeclaredBodySpec(new Dictionary<string, object?>
+        {
+            ["id"] = "t1", ["trace"] = "a1", ["full"] = true,
+        });
+        Assert.Null(spec.Body);
+        Assert.Empty(spec.Headers);
+        Assert.Equal(new Dictionary<string, object?> { ["id"] = "t1" }, spec.Params);
+    }
+
+    [Fact]
+    public void PrepareBodyWithoutOneTheContentTypeACallPassesItselfStays()
+    {
+        var spec = UndeclaredBodySpec(new Dictionary<string, object?> { ["id"] = "t1" },
+            new Dictionary<string, object?> { ["Content-Type"] = "text/plain" });
+        Assert.Null(spec.Body);
+        Assert.Equal(new Dictionary<string, object?> { ["Content-Type"] = "text/plain" }, spec.Headers);
+    }
+
+    [Fact]
+    public void PrepareBodyUndeclaredIsSentForANameBeyondTheArguments()
+    {
+        var spec = UndeclaredBodySpec(new Dictionary<string, object?>
+        {
+            ["id"] = "t1", ["trace"] = "a1", ["note"] = "n",
+        });
+        Assert.Equal(new Dictionary<string, object?> { ["note"] = "n" }, Assert.IsType<Dictionary<string, object?>>(spec.Body));
+        Assert.Equal(new Dictionary<string, object?> { ["content-type"] = "application/json" }, spec.Headers);
+    }
+
     // --- MakeUrl ---------------------------------------------------------------
 
     // With no origin in the base, a path that starts with // names a host.

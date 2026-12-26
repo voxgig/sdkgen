@@ -3,35 +3,51 @@
 defmodule ProjectName.PrepareBody do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, PreparePath, Utility}
+  alias ProjectName.{Context, Media, PrepareHeaders, PreparePath, Utility}
 
   @spec prepare_body_impl(Utility.vmap()) :: term()
   def prepare_body_impl(ctx) do
     op = S.getprop(ctx, "op")
+    kind = S.getprop(S.getprop(S.getprop(ctx, "point"), "body"), "kind")
 
-    if S.getprop(op, "input") != "data" do
-      match_body(ctx)
-    else
-      refused = ProjectName.Binary.lift_sources(ctx)
-      kind = S.getprop(S.getprop(S.getprop(ctx, "point"), "body"), "kind")
+    body =
+      if S.getprop(op, "input") != "data" do
+        match_body(ctx)
+      else
+        refused = ProjectName.Binary.lift_sources(ctx)
 
-      cond do
-        refused != nil ->
-          refused
+        cond do
+          refused != nil ->
+            refused
 
-        kind == "raw" ->
-          case Map.get(S.getprop(ctx, "sources") || %{}, Media.raw_body_key()) do
-            %ProjectName.BinarySource{kind: "bytes", data: data} -> data
-            %ProjectName.BinarySource{} = src -> ProjectName.BodyPlan.new([src], src.type)
-            raw -> if ProjectName.Transfer.streamed?(raw), do: read_within(ctx, raw), else: raw
-          end
+          kind == "raw" ->
+            case Map.get(S.getprop(ctx, "sources") || %{}, Media.raw_body_key()) do
+              %ProjectName.BinarySource{kind: "bytes", data: data} -> data
+              %ProjectName.BinarySource{} = src -> ProjectName.BodyPlan.new([src], src.type)
+              raw -> if ProjectName.Transfer.streamed?(raw), do: read_within(ctx, raw), else: raw
+            end
 
-        kind in ["form", "multipart"] ->
-          encode_body(ctx, kind, Utility.transform_request(ctx))
+          kind in ["form", "multipart"] ->
+            encode_body(ctx, kind, Utility.transform_request(ctx))
 
-        true ->
-          Utility.transform_request(ctx)
+          true ->
+            Utility.transform_request(ctx)
+        end
       end
+
+    if kind == "none", do: undeclared_body(ctx, body), else: body
+  end
+
+  # The definition declares no body, so one goes out only where the call gives
+  # more than the operation's arguments. Without one, no content type is left to
+  # declare it.
+  defp undeclared_body(ctx, body) do
+    if S.isempty(body) do
+      headers = S.getprop(S.getprop(ctx, "spec"), "headers")
+      if "content-type" not in PrepareHeaders.own_headers(ctx), do: PrepareHeaders.drop_headers(headers, ["content-type"])
+      nil
+    else
+      body
     end
   end
 

@@ -3,6 +3,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.definitionPlan = definitionPlan;
 const apidef_1 = require("@voxgig/apidef");
+const media_1 = require("./media");
 const opShape_1 = require("./opShape");
 const pointPath_1 = require("./pointPath");
 const resolved_1 = require("./resolved");
@@ -133,6 +134,7 @@ function definitionPlan(ctx$) {
                     cookies,
                     ...(0 === responseMedia.length ? {} : { responseMedia }),
                     ...(null == rawBody ? {} : { rawBody }),
+                    ...((0, media_1.declaresNoBody)(point) && !declaresBody(facts) ? { noBody: true } : {}),
                     ...(null == slot ? {} : { slot }),
                     query: params.filter((p) => 'query' === p?.in).map((p) => p.name),
                     queryArgs,
@@ -218,6 +220,10 @@ function successMedia(facts) {
         }
     }
     return out;
+}
+function declaresBody(facts) {
+    return null != facts.requestBody ||
+        (facts.parameters || []).some((p) => ['body', 'formData'].includes(p?.in));
 }
 // A request body declared in concrete raw types alone, which no SDK may
 // encode: no JSON, form, multipart or range.

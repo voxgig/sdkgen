@@ -1,5 +1,6 @@
 const { BinarySource, BinarySourceBase, BodyPlan, liftSources } = require('./BinaryUtility')
-const { RAW_BODY, isRawRequest } = require('./MediaUtility')
+const { RAW_BODY, isRawRequest, isRawValue } = require('./MediaUtility')
+const { dropHeaders, ownHeaders } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
@@ -45,7 +46,25 @@ function prepareBody(ctx) {
     body = matchBody(ctx)
   }
 
-  return body
+  return 'none' === ctx.point?.body?.kind ? undeclaredBody(ctx, body) : body
+}
+
+
+// The definition declares no body, so one goes out only where the call gives more
+// than the operation's arguments. Without one, no content type is left to declare it.
+/**
+ * @param {Context} ctx
+ * @param {any} body
+ * @returns {any}
+ */
+function undeclaredBody(ctx, body) {
+  if (isRawValue(body) || !ctx.utility.struct.isempty(body)) {
+    return body
+  }
+  if (!ownHeaders(ctx).includes('content-type')) {
+    dropHeaders(ctx.spec?.headers, ['content-type'])
+  }
+  return undefined
 }
 
 

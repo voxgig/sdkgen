@@ -20,13 +20,15 @@ function tsc(root: string, ...args: string[]): { status: number | null, out: str
 
 
 // What each request takes by its own definition, `?` after a member it leaves
-// out. A body no definition names holds the record's fields, all optional.
+// out. A body whose members the definition does not name holds the record's
+// fields, all optional, and an operation that declares no body has none.
 const REQUESTS: Record<string, string[]> = {
   ItemCreateData: ['box_id', 'files', 'extraTag?', 'note?'],
   ItemListMatch: ['box_id', '$top', 'class', 'page[size]', 'X-Request-Id', 'filter.name?', 'pageSize?',
     'page_size?', 'session-id?'],
   OrderCreateData: ['currency', 'expand[]?', 'line-count?'],
-  SessionCreateData: ['id?', 'note?', 'token?'],
+  SessionCreateData: [],
+  SessionUpdateData: ['id'],
   PosterCreateData: ['title', 'art?', 'team_id?'],
   PosterUpdateData: ['id', 'art?', 'title?'],
   SnapshotCreateData: ['id?', 'size?', '$body?'],
@@ -142,6 +144,17 @@ describe('a request is typed by its own definition, not by the record it answers
     ].map(([type, name]) => memberDecl(target, files, type, name))])), ART)
   })
 
+  test('an API whose writes all declare no body shows none with fields', async () => {
+    const model = makeModel(SDKS, undefined, '', ['test'], undefined, await requestSource())
+    for (const entity of Object.values<any>(model.main.kit.entity)) entity.active = 'session' === entity.name
+    const lone = await generateFiles(model, makeRoot())
+    const shown = SDKS.flatMap((target) => ['README.md', 'REFERENCE.md'].flatMap((page) =>
+      lone[target + '/' + page].split('\n').filter((line) => /create|update/i.test(line))
+        .map((line) => target + ': ' + line.trim())))
+    ok(shown.length > 5 * SDKS.length)
+    deepStrictEqual(shown.filter((line) => /\bfields\b/i.test(line)), [])
+  })
+
   for (const target of SDKS) {
     test(target + ': no example passes a member of the answer alone', () => {
       const blocks = ['README.md', 'REFERENCE.md'].flatMap((page) =>
@@ -163,6 +176,15 @@ describe('a request is typed by its own definition, not by the record it answers
       const blocks = page.match(/```[^\n]*\n[\s\S]*?```/g) ?? []
       strictEqual(blocks.filter((block) => /\bIdempotency-Key\b/.test(block)).length, 3)
       deepStrictEqual(blocks.filter((block) => /\b(?:tenant|X-Session-Affinity|X-Api-Key)\b/.test(block)), [])
+    })
+
+    test(target + ': the update that declares no body is shown without a field, or a word of one', () => {
+      const section = files[target + '/REFERENCE.md'].split(/^(?=## )/m)
+        .find((text) => /^## (?:\w+\.)*Session(?:Entity)?\b/.test(text)) ?? ''
+      const shown = (section.match(/```[^\n]*\n[\s\S]*?```/g) ?? []).filter((block) => /update/i.test(block))
+      strictEqual(shown.length, 1, section)
+      ok(/\bid\b/.test(shown[0]) && !/\b(?:token|note)\b|fields? to/i.test(shown[0]), shown[0])
+      strictEqual(section.split('Declares no request body').length, 3)
     })
 
     test(target + ': a file\'s own examples give its handle no header, and its update has one', () => {
@@ -312,14 +334,14 @@ export async function named(client: RequestsSDK) {
     filter_name: 'n' })
 }
 
-// The definition names no member of these.
+// The definition names no member of this body, and declares none for a session.
 export async function unnamed(client: RequestsSDK, snapshot: SnapshotCreateData, session: SessionCreateData) {
   await client.Snapshot().create({ $body: new Uint8Array(1) })
   await client.Snapshot().create({ $body: new Uint8Array(1), id: 'i1', size: 1 })
   await client.Snapshot().create(snapshot)
   await client.Session().create({})
-  await client.Session().create({ id: 'i1', token: 't1', note: 'n' })
   await client.Session().create(session)
+  const bare: [keyof SessionCreateData] extends [never] ? true : false = true
 }
 
 // A read that sends its match as a JSON body.

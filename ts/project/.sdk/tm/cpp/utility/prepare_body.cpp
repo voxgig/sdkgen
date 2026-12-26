@@ -7,6 +7,7 @@
 
 #include "binary.hpp"
 #include "media.hpp"
+#include "prepare_headers.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -70,9 +71,22 @@ Value encodeBody(CtxPtr ctx, const std::string& kind, const Value& data) {
   return Value(encoded.body);
 }
 
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments. Without one, no content type is left to
+// declare it.
+Value undeclaredBody(const CtxPtr& ctx, const Value& body) {
+  if (!Struct::isempty(body)) return body;
+  if (ctx->spec && !holds(ownHeaders(ctx), "content-type")) {
+    dropHeaders(ctx->spec->headers, {"content-type"});
+  }
+  return Value::undef();
+}
+
 }  // namespace
 
 Value prepareBody(CtxPtr ctx) {
+  std::string kind = as_str(getp(getp(ctx->point, "body"), "kind"));
+  Value body = Value::undef();
   if (ctx->op->input == "data") {
     liftSources(ctx);
     if (isRawRequest(ctx->point)) {
@@ -87,14 +101,13 @@ Value prepareBody(CtxPtr ctx) {
       }
       return nullptr != src ? Value(src->data) : rawBody(ctx->lifted);
     }
-    Value body = ctx->utility->transformRequest(ctx);
-    std::string kind = as_str(getp(getp(ctx->point, "body"), "kind"));
+    body = ctx->utility->transformRequest(ctx);
     if ("form" == kind || "multipart" == kind) return encodeBody(ctx, kind, body);
-    return body;
+  } else {
+    Value fields = getp(ctx->point, "fields");
+    if (fields.is_list() && !fields.as_list()->empty()) body = matchBody(ctx, fields);
   }
-  Value fields = getp(ctx->point, "fields");
-  if (fields.is_list() && !fields.as_list()->empty()) return matchBody(ctx, fields);
-  return Value::undef();
+  return "none" == kind ? undeclaredBody(ctx, body) : body;
 }
 
 }  // namespace util

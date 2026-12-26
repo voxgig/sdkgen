@@ -2630,8 +2630,8 @@ type its signature covers. In `ts` and `js` that is a `Blob`'s own type,
 `csharp`, `application/json; charset=utf-8` for a string; in `rb` and `php`,
 `application/x-www-form-urlencoded` for a string; in `perl`,
 `application/octet-stream` for a body that is not empty; in `elixir`,
-`application/json` for a body sent with `POST`, `PUT`, `PATCH`, or `DELETE`;
-in `swift`, `application/json` for a string and
+`application/json` for a body that is not empty, sent with `POST`, `PUT`,
+`PATCH`, or `DELETE`; in `swift`, `application/json` for a string and
 `application/x-www-form-urlencoded` for bytes sent with `POST`. The clients
 of the other targets add no type, so there a body without one is signed
 with none.

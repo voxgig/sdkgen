@@ -10,6 +10,7 @@ import { providedBy, targetFeatures } from './helpers/applicability'
 import { serverVariables } from './helpers/serverVars'
 import { pointParts } from './helpers/pointPath'
 import { bodyFieldNames, matchBodyFields, entityRecordIdField } from './helpers/opShape'
+import { declaresNoBody } from './helpers/media'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { pointCredential } from './helpers/quickstart'
 import { packageVersion } from './helpers/packageMeta'
@@ -390,7 +391,8 @@ function withPointParts(
           segments: pt.s, parts: pointParts(pt), rename: pt.r,
           transform: pt.t, args, select: pt.q, live: pt.li, credential: pointCredential(pt),
           graphql: pointGraphql(pt),
-          body: pt.rb, response: pt.rs, alias, fields: matchBodyFields(opname, pt),
+          body: declaresNoBody(pt) ? { kind: 'none' } : pt.rb, response: pt.rs, alias,
+          fields: matchBodyFields(opname, pt),
         }
       }),
     }

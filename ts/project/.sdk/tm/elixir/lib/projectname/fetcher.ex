@@ -484,7 +484,13 @@ defmodule ProjectName.Fetcher do
     method =
       H.or_(S.getprop(fetchdef, "method"), "GET") |> to_string() |> String.downcase() |> String.to_atom()
 
-    body = S.getprop(fetchdef, "body")
+    # :httpc refuses a POST or a PATCH without a body, so a write's is then empty.
+    body =
+      case S.getprop(fetchdef, "body") do
+        nil when method in [:post, :put, :patch] -> ""
+        given -> given
+      end
+
     headers_node = H.or_(S.getprop(fetchdef, "headers"), S.jm([]))
 
     has_ua =
@@ -494,11 +500,12 @@ defmodule ProjectName.Fetcher do
     with_body = method in [:post, :put, :patch, :delete] and (is_binary(body) or streamed)
     content_type? = fn {k, _v} -> String.downcase(to_string(k)) == "content-type" end
 
-    # :httpc takes a body's content type beside the headers, not among them.
+    # :httpc takes a body's content type beside the headers, not among them, and
+    # leaves an empty one out where the body is empty too.
     ctype =
       case Enum.find(H.entries(headers_node), content_type?) do
         {_k, v} -> to_string(v)
-        nil -> "application/json"
+        nil -> if body == "", do: "", else: "application/json"
       end
 
     pairs =

@@ -67,7 +67,7 @@ import { registerComponent } from './cmp/Registered'
 
 import { resolvedFor, liveHint, pointFacts, boundedFacts, hasLiveScenarios } from './helpers/resolved'
 import { definitionPlan } from './helpers/definitionPlan'
-import { RAW_BODY, bodyNote, opRawBody, opRequestBody } from './helpers/media'
+import { RAW_BODY, bodyNote, fieldsComment, opRawBody, opRequestBody } from './helpers/media'
 import { CODECS, CODEC_DIR, CODEC_TIERS, atTier, codecExcludes, codecSuite, codecTier, codecsUsed } from './helpers/codec'
 import type { RegisterOptions } from './cmp/Registered'
 
@@ -1220,6 +1220,7 @@ export {
   definitionPlan,
   RAW_BODY,
   bodyNote,
+  fieldsComment,
   CODECS,
   CODEC_DIR,
   CODEC_TIERS,

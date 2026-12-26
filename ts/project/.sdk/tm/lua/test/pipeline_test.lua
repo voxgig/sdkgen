@@ -553,6 +553,61 @@ describe("pipeline", function()
   end)
 
 
+  describe("prepareBody", function()
+
+    -- The point is what the generated config holds for an update whose
+    -- definition declares no body.
+    local function undeclared_body_spec(data, call)
+      local ctx = base_ctx({
+        opname = "update",
+        op = Operation.new({ name = "update", entity = "x", input = "data" }),
+      })
+      ctx.point = {
+        method = "PUT", parts = { "thing", "{id}", "seen" }, params = { "id" },
+        args = {
+          params = { { name = "id", orig = "id", kind = "param" } },
+          header = { { name = "trace", orig = "X-Trace", kind = "header" } },
+          query = { { name = "full", orig = "full", kind = "query" } },
+          path = { { name = "id" } },
+        },
+        transform = { req = "`reqdata`", res = "`body`" },
+        body = { kind = "none" },
+      }
+      ctx.reqdata = data
+      ctx.ctrl.headers = call
+      local headers = {}
+      for k, v in pairs(call or { ["content-type"] = "application/json" }) do
+        headers[k] = v
+      end
+      ctx.spec = Spec.new({ headers = headers })
+      ctx.spec.params = ctx.utility.prepare_params(ctx)
+      ctx.spec.body = ctx.utility.prepare_body(ctx)
+      return ctx.spec
+    end
+
+    it("an operation that declares no body sends its arguments without one", function()
+      local spec = undeclared_body_spec({ id = "t1", trace = "a1", full = true })
+      assert.is_nil(spec.body)
+      assert.are.same({}, spec.headers)
+      assert.are.equal("t1", spec.params["id"])
+    end)
+
+    it("without a body, the content type a call passes itself stays", function()
+      local spec = undeclared_body_spec({ id = "t1" }, { ["Content-Type"] = "text/plain" })
+      assert.is_nil(spec.body)
+      assert.are.same({ ["Content-Type"] = "text/plain" }, spec.headers)
+    end)
+
+    it("a name beyond the arguments is sent as the body", function()
+      local spec = undeclared_body_spec({ id = "t1", trace = "a1", note = "n" })
+      assert.are.equal("n", spec.body["note"])
+      assert.is_nil(spec.body["id"])
+      assert.is_nil(spec.body["trace"])
+      assert.are.same({ ["content-type"] = "application/json" }, spec.headers)
+    end)
+  end)
+
+
   describe("makeFetchDef", function()
 
     it("guards a missing spec", function()

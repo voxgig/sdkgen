@@ -730,6 +730,51 @@
     }
    }
   },
+  "/sessions/{session_id}": {
+   "put": {
+    "operationId": "refreshSession",
+    "tags": [
+     "sessions"
+    ],
+    "parameters": [
+     {
+      "name": "session_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "token": {
+           "type": "string"
+          },
+          "note": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "token"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/snapshots": {
    "post": {
     "operationId": "createSnapshot",

@@ -1,7 +1,8 @@
 import { Context } from '../types'
 
 import { BinarySource, BinarySourceBase, BodyPlan, liftSources } from './BinaryUtility'
-import { RAW_BODY, isRawRequest } from './MediaUtility'
+import { RAW_BODY, isRawRequest, isRawValue } from './MediaUtility'
+import { dropHeaders, ownHeaders } from './PrepareHeadersUtility'
 
 function prepareBody(ctx: Context) {
   const op = ctx.op
@@ -41,7 +42,20 @@ function prepareBody(ctx: Context) {
     body = matchBody(ctx)
   }
 
-  return body
+  return 'none' === ctx.point?.body?.kind ? undeclaredBody(ctx, body) : body
+}
+
+
+// The definition declares no body, so one goes out only where the call gives more
+// than the operation's arguments. Without one, no content type is left to declare it.
+function undeclaredBody(ctx: Context, body: any): any {
+  if (isRawValue(body) || !ctx.utility.struct.isempty(body)) {
+    return body
+  }
+  if (!ownHeaders(ctx).includes('content-type')) {
+    dropHeaders(ctx.spec?.headers, ['content-type'])
+  }
+  return undefined
 }
 
 

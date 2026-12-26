@@ -161,6 +161,7 @@
     "featureOf",
     "featureOptionSpec",
     "featureTags",
+    "fieldsComment",
     "fileContentDigest",
     "fileExampleVarName",
     "fileMethods",

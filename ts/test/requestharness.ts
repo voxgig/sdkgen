@@ -86,6 +86,8 @@ const snake = (type: string) => type.replace(/([a-z])([A-Z])/g, '$1_$2').toLower
 type Typed = {
   file: RegExp
   read: (text: string, type: string) => Member[]
+  // How it declares a type without a member, where that is another form.
+  bare?: (type: string) => string
   // Its types mark no member optional.
   unmarked?: boolean
 }
@@ -95,15 +97,18 @@ type Typed = {
 const TYPED: Record<string, Typed> = {
   c: {
     file: /^entity\/types\.h$/,
+    bare: (type) => `{\n  char _unused;  // placeholder: no modelled members\n} ${type};`,
     read: (text, type) => formed(before(text, 'typedef struct {', `} ${type};`), /(\w+);/, /\/\/ optional/),
   },
   cpp: {
     file: /_types\.hpp$/,
+    bare: (type) => `struct ${type} {};`,
     read: (text, type) => [...formed(after(text, `struct ${type} {`, '\n};'), /(\w+);/, /\/\/ optional/),
       ...noted(text, `struct ${type} {`)],
   },
   csharp: {
     file: /^core\/\w+Types\.cs$/,
+    bare: (type) => `record ${type}();`,
     read: (text, type) => [...members(after(text, `record ${type}\n{`, '\n}'), /(\w+) \{ get/, /\? \w+ \{ get/),
       ...noted(text, `public record ${type}\n`)],
   },
@@ -133,11 +138,13 @@ const TYPED: Record<string, Typed> = {
   },
   kotlin: {
     file: /^core\/\w+Types\.kt$/, unmarked: true,
+    bare: (type) => `class ${type}\n`,
     read: (text, type) => [...members(after(text, `class ${type}(`, '\n').replace(/, val /g, '\nval '),
       /val `?(\w+)/, NEVER), ...noted(text, `  data class ${type}(`)],
   },
   lua: {
     file: /_types\.lua$/,
+    bare: (type) => `---@class ${type}\n\n`,
     read: (text, type) => members(after(text, `---@class ${type}\n`, '\n\n'), /@field (?:\["(.+)"\]|(\w+))/,
       /@field \S+\? /),
   },
@@ -157,6 +164,7 @@ const TYPED: Record<string, Typed> = {
   },
   rb: {
     file: /_types\.rb$/,
+    bare: (type) => `class ${type}\n  end`,
     read: (text, type) => members(before(text, '\n\n', `  ${type} = Struct.new(`).replace(/\n.*@return/g, ' @return'),
       /@!attribute \[rw\] (\S+)/, /, nil\]/),
   },
@@ -185,7 +193,8 @@ function readType(target: string, files: Record<string, string>, type: string): 
   const found = Object.entries(files).find(([name]) =>
     name.startsWith(target + '/') && TYPED[target].file.test(name.slice(target.length + 1)))
   ok(null != found, target + ' generated no types file')
-  return TYPED[target].read(found![1], type)
+  const { bare, read } = TYPED[target]
+  return null != bare && found![1].includes(bare(type)) ? [] : read(found![1], type)
 }
 
 

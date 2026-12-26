@@ -384,6 +384,10 @@ fn default_http_fetch(
         let sent = match (&body, plan.take()) {
             (_, Some(plan)) => req.send(plan.open(ctx)),
             (Some(bytes), None) => req.send_bytes(bytes),
+            // A server may refuse a write that does not state its body's length.
+            (None, None) if matches!(method.as_str(), "POST" | "PUT" | "PATCH") => {
+                req.send_bytes(&[])
+            }
             (None, None) => req.call(),
         };
 

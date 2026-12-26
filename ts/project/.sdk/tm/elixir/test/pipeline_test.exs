@@ -736,6 +736,58 @@ defmodule ProjectName.PipelineTest do
     assert ProjectName.Json.parse(text) == "\u{1F600} \uFFFD \uFFFD \uFFFDA \u00E9\u2603"
   end
 
+  # === prepare_body ===
+
+  # The point is what the generated config holds for an update whose definition
+  # declares no body.
+  defp undeclared_body(data, call \\ nil) do
+    ctx = make_ctx(client(), "update")
+    arg = fn kind, name, orig -> [%{"name" => name, "orig" => orig, "kind" => kind}] end
+
+    S.setprop(ctx, "op", H.deep(%{"name" => "update", "input" => "data"}))
+
+    S.setprop(
+      ctx,
+      "point",
+      H.deep(%{
+        "method" => "PUT",
+        "parts" => ["thing", "{id}", "seen"],
+        "params" => ["id"],
+        "args" => %{
+          "params" => arg.("param", "id", "id"),
+          "header" => arg.("header", "trace", "X-Trace"),
+          "query" => arg.("query", "full", "full"),
+          "path" => [%{"name" => "id"}]
+        },
+        "transform" => %{"req" => "`reqdata`", "res" => "`body`"},
+        "body" => %{"kind" => "none"}
+      })
+    )
+
+    S.setprop(ctx, "reqdata", H.deep(data))
+    if call != nil, do: S.setprop(S.getprop(ctx, "ctrl"), "headers", H.deep(call))
+
+    S.setprop(ctx, "spec", spec_of(%{"headers" => call || %{"content-type" => "application/json"}}))
+
+    {Utility.prepare_body(ctx), Map.new(H.entries(S.getprop(S.getprop(ctx, "spec"), "headers"))),
+     S.getprop(Utility.prepare_params(ctx), "id")}
+  end
+
+  test "prepare_body an operation that declares no body sends its arguments without one" do
+    assert undeclared_body(%{"id" => "t1", "trace" => "a1", "full" => true}) == {nil, %{}, "t1"}
+  end
+
+  test "prepare_body without a body, the content type a call passes itself stays" do
+    own = %{"Content-Type" => "text/plain"}
+    assert undeclared_body(%{"id" => "t1"}, own) == {nil, own, "t1"}
+  end
+
+  test "prepare_body a name beyond the arguments is sent as the body" do
+    {body, headers, "t1"} = undeclared_body(%{"id" => "t1", "trace" => "a1", "note" => "n"})
+    assert H.entries(body) == [{"note", "n"}]
+    assert headers == %{"content-type" => "application/json"}
+  end
+
   # === make_url ===
 
   # With no origin in the base, a path that starts with // names a host.

@@ -82,15 +82,17 @@ the result.
      for create (`op.create.req`) over its record-wide `r`, and the body of
      an action requires nothing, since the model does not say what it
      requires. Where a definition names no member of the body, as for raw
-     bytes, a GraphQL input or an operation that takes no body, the type
-     takes every active field, each optional, and no example passes one.
-     A point that no definition describes takes every active field as the
-     model states it. Where the op has several
-     endpoints, a member is required only where every endpoint sends the
-     field and the field requires it. A field that only some of them send
-     is optional, and its member records the endpoints that send and
-     require it (`requiredBy`), which the `c`, `cpp` and `elixir` type
-     comments name.
+     bytes or a GraphQL input, the type takes every active field, each
+     optional, and no example passes one. An operation that declares no
+     body (`nb`) adds no member, so its type holds its params alone, or
+     nothing where it has none. apidef records `nb` from 11.0.0, and an
+     earlier model takes every active field there too. A point that no
+     definition describes takes every active field as the model states it.
+     Where the op has several endpoints, a member is required only where
+     every endpoint sends the field and the field requires it. A field that
+     only some of them send is optional, and its member records the
+     endpoints that send and require it (`requiredBy`), which the `c`,
+     `cpp` and `elixir` type comments name.
    - **A match op takes the body it sends** — a list, load or remove whose
      point has a method that takes a body (POST, PUT or PATCH) and records
      `bf` takes those names after its route and query params, each optional,

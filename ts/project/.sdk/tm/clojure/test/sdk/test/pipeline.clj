@@ -457,6 +457,44 @@
                       (t/is-true (string? (vs/getprop fetchdef "body")) "body string")
                       (t/is-some (core/oget ctx :result) "result created")))))
 
+      ;; ---- prepare-body ----
+      ;; The point is what the generated config holds for an update whose
+      ;; definition declares no body.
+      (let [arg (fn [kind name orig] (vs/jt (vs/jm "name" name "orig" orig "kind" kind)))
+            spec-for (fn [data call]
+                       (let [ctx (make-ctx sdk "update")]
+                         (core/oset! ctx :op (core/make-operation (vs/jm "name" "update" "input" "data")))
+                         (core/oset! ctx :point
+                                     (vs/jm "method" "PUT" "parts" (vs/jt "thing" "{id}" "seen") "params" (vs/jt "id")
+                                            "args" (vs/jm "params" (arg "param" "id" "id")
+                                                          "header" (arg "header" "trace" "X-Trace")
+                                                          "query" (arg "query" "full" "full")
+                                                          "path" (vs/jt (vs/jm "name" "id")))
+                                            "transform" (vs/jm "req" "`reqdata`" "res" "`body`")
+                                            "body" (vs/jm "kind" "none")))
+                         (core/oset! ctx :reqdata data)
+                         (core/oset! (core/oget ctx :ctrl) :headers call)
+                         (core/oset! ctx :spec (spec-of "headers" (if (nil? call)
+                                                                    (vs/jm "content-type" "application/json")
+                                                                    (vs/clone call))))
+                         {:params ((core/uget ctx :prepare-params) ctx)
+                          :body ((core/uget ctx :prepare-body) ctx)
+                          :headers (core/oget (core/oget ctx :spec) :headers)}))]
+        (chk "body-undeclared-sends-the-arguments-without-one"
+             (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "full" true) nil)]
+                      (t/is-nil (:body spec) "body")
+                      (t/is-eq (:headers spec) (vs/jm) "headers")
+                      (t/is-eq (:params spec) (vs/jm "id" "t1") "params"))))
+        (chk "body-without-one-the-content-type-a-call-passes-itself-stays"
+             (fn [] (let [own (vs/jm "Content-Type" "text/plain")
+                          spec (spec-for (vs/jm "id" "t1") own)]
+                      (t/is-nil (:body spec) "body")
+                      (t/is-eq (:headers spec) own "headers"))))
+        (chk "body-undeclared-is-sent-for-a-name-beyond-the-arguments"
+             (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "note" "n") nil)]
+                      (t/is-eq (:body spec) (vs/jm "note" "n") "body")
+                      (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers")))))
+
       ;; ---- make-url ----
       ;; With no origin in the base, a path that starts with // names a host.
       (chk "url-followed-link-is-sent-as-written-and-names-no-host"

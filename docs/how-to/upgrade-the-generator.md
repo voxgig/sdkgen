@@ -6141,9 +6141,10 @@ does. Several targets removed it.
 
 5.6.0 reads a model built by apidef 11 as well as one built by apidef 9 or 10.
 A project that stays on apidef 9 or 10 follows
-[the safe path](#the-safe-path), and its requests stay as they are. Only
-[members of some type modules](#expect-other-members-in-the-type-modules-of-c-rust-swift-c-and-java)
-change for it.
+[the safe path](#the-safe-path). Two things change for it:
+[the length that a write without a body states](#expect-a-write-without-a-body-to-state-its-length)
+and
+[members of some type modules](#expect-other-members-in-the-type-modules-of-c-rust-swift-c-and-java).
 
 ### Move apidef to 11 with this release, not before
 
@@ -6242,6 +6243,67 @@ A declared name need not be an identifier. A call passes it as a string key,
 `'page[size]'` in `ts`, and the typed structs of `go` hold it in a field's
 `json` tag. [Typed models](../reference/typed-models.md#names-in-a-type-module)
 lists what each type module declares for such a name.
+
+### Expect no body where the definition declares none
+
+From apidef 11, the model marks a `POST`, `PUT` or `PATCH` operation whose
+definition declares no request body, with `nb: true` on its point. When a call
+passed nothing beyond the arguments of such an operation, a create, update or
+patch sent `{}` as JSON, or the arguments that share a name with a field of the
+record. It now sends no body and no `Content-Type`, because some servers refuse
+a request that declares JSON and holds none. A `Content-Type` that the call
+passes in its own `headers` still goes out. A list, load or remove that the API
+routes to such an operation sent no body before, and now sends no
+`Content-Type` either.
+
+**A name beyond the arguments is still sent, as JSON.** A definition can have
+left its body out by mistake, and the SDK does not drop what a call passes:
+
+```ts
+// POST /sessions declares no request body.
+await client.Session().create({})             // sends no body
+await client.Session().create({ note: 'n' })  // sends {"note":"n"}
+```
+
+The operation's type takes its arguments alone, where it took every field of
+the record before. The types of `ts` report a field that a call writes out, but
+not on an operation without an argument, such as `POST /sessions`.
+
+Look for these operations once apidef has moved:
+
+```bash
+grep -rn 'nb: true' .sdk/model/entity
+```
+
+Then ask of each whether the API takes a body after all. A definition can
+forget one: of 189 such operations in nine definitions of real APIs, about 20
+look like it, among them updates that name nothing to change. That count comes
+from reading the definitions, and not from calling the APIs. Where the API
+takes a body, declare it in the definition, and the operation sends it and is
+typed by it. Where the definition is not yours to change, name the body's media
+type in the project's guide, `.sdk/model/guide/guide.aontu`, under the path and
+the operation:
+
+```aontu
+guide: entity: member: path: "/members/{member_id}": op: update: body: media: "application/json"
+```
+
+The operation then sends its body as before, `{}` included. Its type names no
+field of it, since only a definition says which it takes.
+
+### Expect a write without a body to state its length
+
+This part concerns a project on any version of apidef. A `POST`, `PUT` or
+`PATCH` that carries no body now states `Content-Length: 0` in `php`, `rust`
+and `lua`, as does a `PATCH` in `perl`. Every other built-in transport already
+states it. Some servers answer `411` to a write that states no length. Such a
+request comes from `direct()` without a body, and from a list or a load that the
+API routes to one of these methods when the call passes nothing to put in it.
+
+In `elixir`, whose HTTP client refuses a `POST` or a `PATCH` without a body, such
+a request failed. It is now sent, with an empty one. In `rb`, such a request
+declared its empty body as a form where it had no `Content-Type`, and now
+declares none.
 
 ### Expect other members in the type modules of C, Rust, Swift, C++ and Java
 

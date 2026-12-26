@@ -577,6 +577,10 @@ What a target's language and wording modules build an example from:
   for a `create`, which reads no record, and `call` is `null` where the call
   takes no argument. `more` adds that many of the fields a create requires to
   the record.
+- **`fieldsComment(op, opname, open, close?) → string`** — the comment line
+  that ends the example of an `update`, `Fields to update`, or of a `patch`,
+  `Only the fields to change`, between `open` and `close`. It is `''` where
+  the operation declares no request body, so has no field to name.
 - **`optionMap(pairs, spell) → string`** — the option pairs that
   `optionPairs` returns as one map literal, nested as they are. `spell`
   gives the `open`, `close` and `sep` text and the functions `key` and

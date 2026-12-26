@@ -4,7 +4,7 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { pointSegments, pointPlaceholders, pointTerminalParam, pointPathKey } from './pointPath'
 import { canonKey, canonScalarKey } from './canonType'
-import { RAW_BODY, opRawBody } from './media'
+import { RAW_BODY, declaresNoBody, opRawBody } from './media'
 
 import type { TargetOrigins } from '../action/resolve'
 import type { Language } from './language'
@@ -609,7 +609,7 @@ function fieldOptional(field: any, opname: string, op: any): boolean {
 // The names a point's request body sends: what it declares (`bf`), every
 // active field where no `bf` is recorded, and never a read-only field.
 function bodyFieldNames(pt: any, fields: any[]): string[] {
-  if (false === pt.bf) {
+  if (false === pt.bf || declaresNoBody(pt)) {
     return []
   }
   const readOnly = fields.filter((f: any) => true === f.ro).map((f: any) => f.n)
@@ -621,6 +621,9 @@ function bodyFieldNames(pt: any, fields: any[]): string[] {
 
 // The record's field for each name a body declares: `bf`, or a form's wire names.
 function declaredFields(pt: any, fields: any[]): Map<string, any> | null {
+  if (declaresNoBody(pt)) {
+    return new Map()
+  }
   const own = new Map(fields.map((f: any) => [f.n, f]))
   if (null != pt?.bf) {
     return new Map((pt.bf || []).map((name: string) => [name, own.get(name)]))
