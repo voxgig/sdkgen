@@ -9,7 +9,7 @@ const { strictEqual, ok, deepStrictEqual } = require('node:assert')
 const { getEventListeners } = require('node:events')
 
 const { ProjectNameSDK, config } = require('..')
-const { hasFeature, makeClient, makeClock, makeResponse } = require('./feature/harness')
+const { hasFeature, makeClient, makeClock, makeResponse, makeTexted } = require('./feature/harness')
 
 
 function recordingServer(reply) {
@@ -113,6 +113,15 @@ function skipWithout(name) {
 }
 
 
+// What a feature that lists its records on the client keeps of them. The
+// default keeps a thousand.
+const MAX_CASES = [
+  { records: 3, kept: 2, options: { max: 2 } },
+  { records: 3, kept: 0, options: { max: 0 } },
+  { records: 1001, kept: 1000, options: {} },
+]
+
+
 describe('feature', () => {
 
   test('at least the test feature is present', () => {
@@ -181,6 +190,18 @@ describe('feature', () => {
       strictEqual(res.result.status, 429)
       strictEqual(res.result.headers['retry-after'], '3')
     })
+
+    test('keeps the last max records', async () => {
+      for (const { records, kept, options } of MAX_CASES) {
+        const h = makeClient({ features: [{ name: 'netsim', options: { errorTimes: 1, failTimes: 2, ...options } }] })
+        for (let i = 0; i < records; i++) {
+          await h.op({ op: 'load' })
+        }
+        const { calls, applied } = h.client._netsim
+        deepStrictEqual([calls, applied.length], [records, kept])
+        strictEqual(applied[0]?.failStatus, 0 < kept ? 503 : undefined, 'the oldest record went first')
+      }
+    })
   })
 
 
@@ -204,6 +225,24 @@ describe('feature', () => {
         { name: 'retry', options: { retries: 2, minDelay: 1, jitter: false, sleep: clock.sleep } },
       ] })
       strictEqual((await h.op({ op: 'load' })).result.status, 500)
+    })
+
+    test('keeps the last max records', async () => {
+      for (const { records, kept, options } of MAX_CASES) {
+        const clock = makeClock()
+        const rec = recordingServer((n) => makeResponse(n <= records ? 503 : 200, {}))
+        const h = makeClient({
+          features: [{
+            name: 'retry',
+            options: { retries: records, minDelay: 1, factor: 1, jitter: false, sleep: clock.sleep, ...options },
+          }],
+          server: rec.server,
+        })
+        strictEqual((await h.op({ op: 'load' })).ok, true)
+        const { attempts, retries } = h.client._retry
+        deepStrictEqual([attempts, retries.length], [records, kept])
+        strictEqual(retries[0]?.attempt, 0 < kept ? 2 : undefined, 'the oldest record went first')
+      }
     })
 
     test('does not retry a non-retryable status', async () => {
@@ -489,6 +528,105 @@ describe('feature', () => {
       strictEqual(b.ctx.response, sent[1])
       strictEqual(h.client._cache.bypass, 2)
     })
+
+    test('each answer has a body of its own, and an entry holds the text alone', async () => {
+      const text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null}'
+      const rec = recordingServer(() => makeTexted(text))
+      const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
+      for (const which of ['the miss', 'a hit', 'a later hit']) {
+        const { data, ctx } = await h.op({ op: 'load', path: '/w/1' })
+        deepStrictEqual(data, JSON.parse(text), which + ' has a change made to an answer before it')
+        strictEqual(await ctx.response.text(), text)
+        data.list[1].deep = data.id = 'changed'
+      }
+      strictEqual(rec.calls.length, 1)
+      for (const entry of h.feature('cache')._store.values()) {
+        strictEqual(entry.snapshot.data, undefined, 'the entry holds a parsed body beside the text')
+        strictEqual(entry.size, text.length)
+      }
+    })
+
+    test('values come back as the transport gave them', async () => {
+      const when = new Date(0)
+      const make = () => ({ id: 'w1', when, none: undefined, list: [1, { deep: true }] })
+      const seed = make()
+      const rec = recordingServer(() => makeResponse(200, seed))
+      const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
+      for (const which of ['the miss', 'a hit', 'a later hit']) {
+        const { data, ctx } = await h.op({ op: 'load', path: '/w/1' })
+        deepStrictEqual(data, make(), which + ' has a change made to an answer before it')
+        // A wrapper above the cache may change the body in place.
+        strictEqual(await ctx.response.json(), data, which + ' gives another body at each read')
+        data.list[1].deep = data.id = 'changed'
+        deepStrictEqual(seed, make(), 'a change reached the value of the transport')
+      }
+      seed.id = 'theirs'
+      deepStrictEqual((await h.op({ op: 'load', path: '/w/1' })).data, make())
+      strictEqual(rec.calls.length, 1)
+    })
+
+    test('the cache parses an answer once, as a miss and as a hit', async (t) => {
+      const text = '{"id":"w1"}'
+      const rec = recordingServer(() => makeTexted(text))
+      const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
+      const parse = t.mock.method(JSON, 'parse')
+      for (const which of ['the miss', 'a hit']) {
+        parse.mock.resetCalls()
+        await h.op({ op: 'load', path: '/w/1' })
+        strictEqual(parse.mock.calls.filter((call) => text === call.arguments[0]).length, 1, which)
+      }
+      strictEqual(rec.calls.length, 1)
+    })
+
+    test('maxBytes bounds the text of the whole store', async () => {
+      const sizes = { '/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101 }
+      let calls = 0
+      const h = makeClient({
+        features: [{ name: 'cache', options: { ttl: 10000, maxBytes: 100 } }],
+        server: (_ctx, url) => {
+          calls++
+          return makeTexted(JSON.stringify('x'.repeat(sizes[url.slice(url.lastIndexOf('/'))] - 2)))
+        },
+      })
+      const steps = [
+        ['/a', 1, 40], ['/b', 2, 80],
+        // The oldest goes, and the two newest stay.
+        ['/c', 3, 80], ['/b', 3, 80], ['/c', 3, 80],
+        // Longer than the bound by itself: handed on whole, and nothing goes.
+        ['/over', 4, 80], ['/b', 4, 80],
+        ['/large', 5, 90], ['/large', 5, 90], ['/b', 6, 40],
+      ]
+      for (const [path, count, total] of steps) {
+        strictEqual((await h.op({ op: 'load', path })).data.length, sizes[path] - 2)
+        deepStrictEqual([path, calls, h.feature('cache')._size], [path, count, total])
+      }
+      strictEqual(h.client._cache.bypass, 1)
+    })
+
+    test('an entry gives its text back', async () => {
+      const clock = makeClock()
+      const rec = recordingServer((n) => 9 === n ? makeResponse(500) : makeTexted('"' + n + '"'))
+      const h = makeClient({
+        features: [{ name: 'cache', options: { ttl: 10000, max: 2, now: clock.now } }],
+        server: rec.server,
+      })
+      const steps = [
+        ['load', '/a', 0, 3],
+        ['load', '/a', 20000, 3], // replaces the expired one
+        ['load', '/b', 0, 6],
+        ['load', '/c', 0, 6], // evicts /a
+        ['update', '/b', 0, 3],
+        ['update', '/c', 0, 0],
+        ['load', '/d', 0, 3],
+        ['load', '/e', 20000, 6],
+        ['load', '/d', 0, 3], // expired, and the read then failed
+      ]
+      for (const [op, path, wait, total] of steps) {
+        clock.advance(wait)
+        await h.op({ op, path })
+        deepStrictEqual([op, path, h.feature('cache')._size], [op, path, total])
+      }
+    })
   })
 
 
@@ -610,6 +748,19 @@ describe('feature', () => {
       ] })
       await h.op({ op: 'load' })
       strictEqual(h.client._telemetry.spans[0].ok, false)
+    })
+
+    test('keeps the last max spans', async () => {
+      for (const { records, kept, options } of MAX_CASES) {
+        let exported = 0
+        const h = makeClient({ features: [{ name: 'telemetry', options: { exporter: () => exported++, ...options } }] })
+        for (let i = 1; i <= records; i++) {
+          await h.op({ op: 'load', entity: 'w' + i })
+        }
+        const { spans, active } = h.client._telemetry
+        deepStrictEqual([exported, spans.length, active], [records, kept, 0])
+        strictEqual(spans[0]?.name, 0 < kept ? 'w2.load' : undefined, 'the oldest span went first')
+      }
     })
   })
 

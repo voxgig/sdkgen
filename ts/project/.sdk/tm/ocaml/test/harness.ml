@@ -29,6 +29,14 @@ let make_response ?(headers = []) (status : int) (data : value) : value =
       ("statusText", Str (if status < 400 then "OK" else "ERR"));
       ("body", Str "not-used"); ("json", json_thunk data); ("headers", lower)]
 
+(* make_response as a transport that reads text answers: the text, and the
+   values parsed from it. *)
+let make_texted ?headers (text : string) : value =
+  let res = make_response ?headers 200 (Sdk_json.json_read text) in
+  setp res "body" (Str text);
+  setp res "unreadable" (Bool false);
+  res
+
 type server = ctx -> string -> value -> (value * sdk_error option)
 
 let default_server () : server =
@@ -123,6 +131,15 @@ let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.
         client.cl_features <- client.cl_features @ [ftr]) features;
   feature_hook_util rootctx "PostConstruct";
   { h_base = base; h_headers = hheaders; h_client = client; h_utility = utility; h_rootctx = rootctx }
+
+(* A client with a cache, and the store that holds its entries. *)
+let cached (server : server) (options : (string * value) list) =
+  let store = { Sdk_features.ca_entries = []; ca_size = 0 } in
+  let h = make_client ~server [] in
+  let f = Sdk_features.cache_feature ~store () in
+  f.f_init h.h_rootctx (jo (("active", Bool true) :: options));
+  h.h_client.cl_features <- h.h_client.cl_features @ [f];
+  (h, store)
 
 let feature (h : harness) (name : string) : feature option =
   List.find_opt (fun f -> f.f_name = name) h.h_client.cl_features

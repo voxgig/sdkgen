@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
+using Voxgig.Struct;
+
 using ProjectNameSdk.Util;
 
 using static ProjectNameSdk.Feature.FeatureOptions;
@@ -21,11 +23,12 @@ public class CacheFeature : BaseFeature
     private static readonly string[] Unstored = { "no-store", "private", "no-cache" };
     private static readonly Regex MaxAge = new("^max-age\\s*=\\s*\"?(\\d+)\"?$");
 
-    // The store, its order and the activity tracking (mirrors the ts
-    // client._cache record) change under _lock.
+    // The store, its order, the total of its entries' sizes and the activity
+    // tracking (mirrors the ts client._cache record) change under _lock.
     private readonly object _lock = new();
     private Dictionary<string, CacheEntry> _store = new();
     private List<string> _order = new();
+    public long Size;
     public int Hit;
     public int Miss;
     public int Bypass;
@@ -34,6 +37,7 @@ public class CacheFeature : BaseFeature
     {
         public long Expiry;
         public string Scope = "";
+        public long Size;
         public CacheSnapshot Snapshot = new();
     }
 
@@ -41,9 +45,11 @@ public class CacheFeature : BaseFeature
     {
         public int Status;
         public string StatusText = "";
-        public object? Data;
         public Dictionary<string, object?> Headers = new();
         public string? Text;
+        // Whether the body is these values rather than the text.
+        public bool Valued;
+        public object? Data;
     }
 
     public CacheFeature()
@@ -66,6 +72,7 @@ public class CacheFeature : BaseFeature
 
         _store = new Dictionary<string, CacheEntry>();
         _order = new List<string>();
+        Size = 0;
         _secret = RandomNumberGenerator.GetBytes(32);
 
         var inner = ctx.Utility!.Fetcher;
@@ -104,13 +111,22 @@ public class CacheFeature : BaseFeature
         var key = method + " " + url + " " + Digest(headers);
         var now = FoptNow(_options)();
 
+        CacheSnapshot? found = null;
         lock (_lock)
         {
-            if (_store.TryGetValue(key, out var hit) && hit.Expiry > now)
+            if (_store.TryGetValue(key, out var held) && held.Expiry > now)
             {
                 Hit++;
-                return Replay(hit.Snapshot);
+                found = held.Snapshot;
             }
+            else
+            {
+                Drop(key);
+            }
+        }
+        if (found != null)
+        {
+            return Replay(found, Body(found));
         }
 
         object? res = null;
@@ -124,36 +140,38 @@ public class CacheFeature : BaseFeature
             err = ex;
         }
 
-        // A body that declares another type than JSON passes by, unread.
-        if (err == null && Storable(res) && !Json(res))
-        {
-            lock (_lock)
-            {
-                Bypass++;
-            }
-            return res;
-        }
-
+        var ttl = 0L;
         if (err == null && Storable(res))
         {
-            var snapshot = Snapshot(res);
-            var ttl = Lifetime(snapshot.Headers, FoptInt(_options, "ttl", 5000));
+            ttl = Lifetime(((Dictionary<string, object?>)res!).GetValueOrDefault("headers"),
+                FoptInt(_options, "ttl", 5000));
+        }
+
+        if (0 < ttl)
+        {
+            var rm = (Dictionary<string, object?>)res!;
+            var snapshot = Snapshot(rm);
+            var data = Keep(snapshot, rm);
+            var entry = new CacheEntry
+            {
+                Expiry = now + ttl,
+                Scope = UrlScope(url),
+                Size = SizeOf(snapshot),
+                Snapshot = snapshot,
+            };
             lock (_lock)
             {
-                if (ttl <= 0)
+                if (MaxBytes() < entry.Size)
                 {
                     Bypass++;
                 }
                 else
                 {
-                    Drop(key);
-                    Evict();
-                    _store[key] = new CacheEntry { Expiry = now + ttl, Scope = UrlScope(url), Snapshot = snapshot };
-                    _order.Add(key);
+                    Put(key, entry);
                     Miss++;
                 }
             }
-            return Replay(snapshot);
+            return Replay(snapshot, data);
         }
 
         lock (_lock)
@@ -202,21 +220,40 @@ public class CacheFeature : BaseFeature
         }
     }
 
-    // Drop and Evict run under _lock.
+    // Put and Drop run under _lock. The oldest entries go first.
+    private void Put(string key, CacheEntry entry)
+    {
+        Drop(key);
+        var max = FoptInt(_options, "max", 256);
+        while (_order.Count > 0 && (_store.Count >= max || MaxBytes() < Size + entry.Size))
+        {
+            Drop(_order[0]);
+        }
+        _store[key] = entry;
+        _order.Add(key);
+        Size += entry.Size;
+    }
+
     private void Drop(string key)
     {
-        if (_store.Remove(key))
+        if (_store.Remove(key, out var entry))
         {
             _order.Remove(key);
+            Size -= entry.Size;
         }
+    }
+
+    private double MaxBytes()
+    {
+        return FoptNum(_options, "maxBytes", 33554432);
     }
 
     // The configured ttl capped by the response's Cache-Control; zero when the
     // response may not be stored.
-    private static long Lifetime(Dictionary<string, object?> headers, long ttl)
+    private static long Lifetime(object? headers, long ttl)
     {
         var control = "";
-        foreach (var kv in headers)
+        foreach (var kv in headers as Dictionary<string, object?> ?? new Dictionary<string, object?>())
         {
             if (kv.Key.ToLowerInvariant() == "cache-control")
             {
@@ -263,62 +300,131 @@ public class CacheFeature : BaseFeature
     }
 
     // A body the transport could not read as JSON passes through, for the operation to report.
-    private static bool Storable(object? res)
+    // A body that declares another type than JSON, or is too long, passes by unread.
+    private bool Storable(object? res)
     {
         var (status, has) = FresStatus(res);
-        return has && status >= 200 && status < 300 &&
-            !(res is Dictionary<string, object?> rm && rm.TryGetValue("unreadable", out var u) && u is true);
+        if (!has || status < 200 || status >= 300)
+        {
+            return false;
+        }
+        var rm = (Dictionary<string, object?>)res!;
+        return rm.GetValueOrDefault("unreadable") is not true && Json(rm) &&
+            !(rm.GetValueOrDefault("body") is string text && MaxBytes() < text.Length);
     }
 
-    private static bool Json(object? res)
+    private static bool Json(Dictionary<string, object?> res)
     {
-        var headers = res is Dictionary<string, object?> rm ? rm.GetValueOrDefault("headers") : null;
-        var type = Response.HeaderValue(headers, "content-type");
+        var type = Response.HeaderValue(res.GetValueOrDefault("headers"), "content-type");
         return type == "" || SdkUtility.IsJsonMedia(type);
     }
 
-    private static CacheSnapshot Snapshot(object? res)
+    private static CacheSnapshot Snapshot(Dictionary<string, object?> res)
     {
-        var rm = res as Dictionary<string, object?>;
-        var snap = new CacheSnapshot();
-
-        var (status, has) = FresStatus(res);
-        if (has)
+        var snap = new CacheSnapshot
         {
-            snap.Status = status;
-        }
-        if (rm != null)
+            Status = FresStatus(res).status,
+            StatusText = res.GetValueOrDefault("statusText") as string ?? "",
+            Text = res.GetValueOrDefault("body") as string,
+        };
+        if (res.GetValueOrDefault("headers") is Dictionary<string, object?> headers)
         {
-            if (rm.TryGetValue("statusText", out var st) && st is string sts)
+            foreach (var kv in headers)
             {
-                snap.StatusText = sts;
-            }
-            if (rm.TryGetValue("json", out var jf) && jf is Func<object?> f)
-            {
-                snap.Data = f();
-            }
-            if (rm.TryGetValue("body", out var body) && body is string text)
-            {
-                snap.Text = text;
-            }
-            if (rm.TryGetValue("headers", out var hraw) && hraw is Dictionary<string, object?> headers)
-            {
-                foreach (var kv in headers)
-                {
-                    snap.Headers[kv.Key.ToLowerInvariant()] = kv.Value;
-                }
+                snap.Headers[kv.Key.ToLowerInvariant()] = kv.Value;
             }
         }
-
         return snap;
     }
 
-    // Replay builds a fresh transport-shaped response so the body stays
-    // re-readable for every consumer. Its body is the text the transport read,
-    // or bytes when it read none, so a replay offers no text the original did not.
-    private static Dictionary<string, object?> Replay(CacheSnapshot snap)
+    // The body of this answer, once the snapshot has it too. It keeps the text
+    // where reading it gives what the answer's json gave, else a copy of those
+    // values.
+    private static object? Keep(CacheSnapshot snap, Dictionary<string, object?> res)
     {
-        var data = snap.Data;
+        var given = res.GetValueOrDefault("json") is Func<object?> read ? read() : null;
+        if (snap.Text != null)
+        {
+            var data = Body(snap);
+            if (Same(data, given))
+            {
+                return data;
+            }
+        }
+        snap.Valued = true;
+        snap.Data = Copy(given);
+        return Body(snap);
+    }
+
+    // A body of one answer's own.
+    private static object? Body(CacheSnapshot snap)
+    {
+        if (snap.Valued)
+        {
+            return Copy(snap.Data);
+        }
+        try
+        {
+            return SdkUtility.ReadJson(snap.Text ?? "");
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // The struct utility's Clone reads a string that looks like one of its own
+    // references as one.
+    private static object? Copy(object? val)
+    {
+        return val switch
+        {
+            Dictionary<string, object?> map => new Dictionary<string, object?>(
+                map.Select(kv => KeyValuePair.Create(kv.Key, Copy(kv.Value))), map.Comparer),
+            List<object?> list => list.ConvertAll(Copy),
+            _ => val,
+        };
+    }
+
+    // Whether two bodies are the same in kind, in value and in order. What the
+    // reader never makes is not the same.
+    private static bool Same(object? a, object? b)
+    {
+        if (a == null || b == null)
+        {
+            return a == null && b == null;
+        }
+        if (a.GetType() != b.GetType())
+        {
+            return false;
+        }
+        switch (a)
+        {
+            case Dictionary<string, object?> map:
+                var other = (Dictionary<string, object?>)b;
+                return map.Comparer == other.Comparer && map.Keys.SequenceEqual(other.Keys) &&
+                    map.Values.Zip(other.Values).All(p => Same(p.First, p.Second));
+            case List<object?> list:
+                var items = (List<object?>)b;
+                return list.Count == items.Count && list.Zip(items).All(p => Same(p.First, p.Second));
+            case double number:
+                return BitConverter.DoubleToInt64Bits(number) == BitConverter.DoubleToInt64Bits((double)b);
+            default:
+                return a is string or long or bool && a.Equals(b);
+        }
+    }
+
+    private static long SizeOf(CacheSnapshot snap)
+    {
+        long size = snap.Text?.Length ?? 0;
+        return snap.Valued ? size + StructUtils.Jsonify(snap.Data, 0).Length : size;
+    }
+
+    // Replay builds a fresh transport-shaped response. Its body is the text the
+    // transport read, or bytes when it read none, so a replay offers no text the
+    // original did not.
+    private static Dictionary<string, object?> Replay(CacheSnapshot snap, object? data)
+    {
         var headers = new Dictionary<string, object?>(snap.Headers);
         return new Dictionary<string, object?>
         {
@@ -328,17 +434,5 @@ public class CacheFeature : BaseFeature
             ["json"] = (Func<object?>)(() => data),
             ["headers"] = headers,
         };
-    }
-
-    // Evict drops oldest entries (FIFO) until the store is under `max`.
-    private void Evict()
-    {
-        var max = FoptInt(_options, "max", 256);
-        while (_store.Count >= max && _order.Count > 0)
-        {
-            var oldest = _order[0];
-            _order.RemoveAt(0);
-            _store.Remove(oldest);
-        }
     }
 }

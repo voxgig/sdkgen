@@ -100,9 +100,13 @@ public final class TelemetryFeature: BaseFeature {
 
     let finished = fclean(ctx, span)
 
+    let mx = max(0, foptInt(options, "max", 1000))
     lock.lock()
     activeSpans -= 1
     spans.append(finished)
+    while spans.count > mx {
+      spans.removeFirst()
+    }
     lock.unlock()
 
     if let exporter = gp(options, "exporter").asNative as? (VMap) -> Void {

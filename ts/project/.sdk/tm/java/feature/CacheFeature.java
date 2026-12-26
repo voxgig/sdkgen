@@ -4,7 +4,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -19,7 +18,9 @@ import javax.crypto.spec.SecretKeySpec;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
+import JAVAPACKAGE.utility.struct.Struct;
 
 // Response caching for safe (read) requests, per client: see the features
 // reference for the key, the write invalidation and the Cache-Control rules.
@@ -34,10 +35,11 @@ public class CacheFeature extends BaseFeature {
   private static final List<String> UNSTORED = List.of("no-store", "private", "no-cache");
   private static final Pattern MAX_AGE = Pattern.compile("^max-age\\s*=\\s*\"?(\\d+)\"?$");
 
-  // The store and the activity tracking (mirrors the ts client._cache
-  // record) change under the lock.
+  // The store, the total of its entries' sizes and the activity tracking
+  // (mirrors the ts client._cache record) change under the lock.
   private final Object lock = new Object();
   private Map<String, CacheEntry> store;
+  private long size = 0;
   public int hit = 0;
   public int miss = 0;
   public int bypass = 0;
@@ -45,15 +47,18 @@ public class CacheFeature extends BaseFeature {
   private static final class CacheEntry {
     long expiry;
     String scope;
+    long size;
     CacheSnapshot snapshot;
   }
 
   private static final class CacheSnapshot {
     int status;
     String statusText = "";
-    Object data;
     Map<String, Object> headers = new LinkedHashMap<>();
     String text;
+    // Whether the body is these values rather than the text.
+    boolean valued;
+    Object data;
   }
 
   public CacheFeature() {
@@ -71,6 +76,7 @@ public class CacheFeature extends BaseFeature {
     }
 
     this.store = new LinkedHashMap<>();
+    this.size = 0;
     byte[] key = new byte[32];
     new SecureRandom().nextBytes(key);
     this.secret = new SecretKeySpec(key, "HmacSHA256");
@@ -116,12 +122,19 @@ public class CacheFeature extends BaseFeature {
     String key = method + " " + url + " " + digest(fetchdef.get("headers"));
     long now = FeatureOptions.foptNow(this.options).getAsLong();
 
+    CacheEntry hitEntry;
     synchronized (this.lock) {
-      CacheEntry hitEntry = this.store.get(key);
-      if (hitEntry != null && hitEntry.expiry > now) {
-        this.hit++;
-        return replay(hitEntry.snapshot);
+      hitEntry = this.store.get(key);
+      if (hitEntry != null && hitEntry.expiry <= now) {
+        drop(key);
+        hitEntry = null;
       }
+      if (hitEntry != null) {
+        this.hit++;
+      }
+    }
+    if (hitEntry != null) {
+      return replay(hitEntry.snapshot, body(hitEntry.snapshot));
     }
 
     Object res;
@@ -133,31 +146,30 @@ public class CacheFeature extends BaseFeature {
       throw err;
     }
 
-    // A body that declares another type than JSON passes by, unread.
-    if (storable(res) && !json(res)) {
-      bypassed();
-      return res;
+    long ttl = 0;
+    if (storable(res)) {
+      ttl = lifetime(((Map<String, Object>) res).get("headers"),
+          FeatureOptions.foptInt(this.options, "ttl", 5000));
     }
 
-    if (storable(res)) {
-      CacheSnapshot snapshot = snapshot(res);
-      long ttl = lifetime(snapshot.headers, FeatureOptions.foptInt(this.options, "ttl", 5000));
+    if (0 < ttl) {
+      CacheSnapshot snapshot = snapshot((Map<String, Object>) res);
+      Object data = keep(snapshot, (Map<String, Object>) res);
+      CacheEntry entry = new CacheEntry();
+      entry.expiry = now + ttl;
+      entry.scope = scope(url);
+      entry.size = size(snapshot);
+      entry.snapshot = snapshot;
       synchronized (this.lock) {
-        if (ttl <= 0) {
+        if (maxBytes() < entry.size) {
           this.bypass++;
         }
         else {
-          this.store.remove(key);
-          evict();
-          CacheEntry entry = new CacheEntry();
-          entry.expiry = now + ttl;
-          entry.scope = scope(url);
-          entry.snapshot = snapshot;
-          this.store.put(key, entry);
+          put(key, entry);
           this.miss++;
         }
       }
-      return replay(snapshot);
+      return replay(snapshot, data);
     }
 
     bypassed();
@@ -201,16 +213,21 @@ public class CacheFeature extends BaseFeature {
     String path = scope(url);
     String collection = parent(path);
     synchronized (this.lock) {
-      this.store.values().removeIf((e) -> under(e.scope, path) || e.scope.equals(collection));
+      for (Map.Entry<String, CacheEntry> e : new ArrayList<>(this.store.entrySet())) {
+        String held = e.getValue().scope;
+        if (under(held, path) || held.equals(collection)) {
+          drop(e.getKey());
+        }
+      }
     }
   }
 
   // The configured ttl capped by the response's Cache-Control; zero when the
   // response may not be stored.
-  private static long lifetime(Map<String, Object> headers, long ttl) {
+  private static long lifetime(Object headers, long ttl) {
     String control = "";
-    for (Map.Entry<String, Object> h : headers.entrySet()) {
-      if ("cache-control".equals(h.getKey().toLowerCase(Locale.ROOT))) {
+    for (Map.Entry<?, ?> h : (headers instanceof Map<?, ?> m ? m : Map.of()).entrySet()) {
+      if ("cache-control".equals(String.valueOf(h.getKey()).toLowerCase(Locale.ROOT))) {
         control = String.valueOf(h.getValue()).toLowerCase(Locale.ROOT);
       }
     }
@@ -255,10 +272,15 @@ public class CacheFeature extends BaseFeature {
   }
 
   // A body the transport could not read as JSON passes through, for the operation to report.
+  // A body that declares another type than JSON, or is too long, passes by unread.
   private boolean storable(Object res) {
     int status = FeatureOptions.fresStatus(res);
-    return status >= 200 && status < 300
-        && !Boolean.TRUE.equals(((Map<String, Object>) res).get("unreadable"));
+    if (status < 200 || 300 <= status) {
+      return false;
+    }
+    Map<String, Object> rm = (Map<String, Object>) res;
+    return !Boolean.TRUE.equals(rm.get("unreadable")) && json(res)
+        && !(rm.get("body") instanceof String text && maxBytes() < text.length());
   }
 
   private boolean json(Object res) {
@@ -266,43 +288,79 @@ public class CacheFeature extends BaseFeature {
     return "".equals(type) || Media.isJsonMedia(type);
   }
 
-  private CacheSnapshot snapshot(Object res) {
-    Map<String, Object> rm = res instanceof Map ? (Map<String, Object>) res : null;
-
+  private CacheSnapshot snapshot(Map<String, Object> res) {
     CacheSnapshot snap = new CacheSnapshot();
-
-    int status = FeatureOptions.fresStatus(res);
-    if (status >= 0) {
-      snap.status = status;
+    snap.status = FeatureOptions.fresStatus(res);
+    if (res.get("statusText") instanceof String statusText) {
+      snap.statusText = statusText;
     }
-    if (rm != null) {
-      Object st = rm.get("statusText");
-      if (st instanceof String) {
-        snap.statusText = (String) st;
-      }
-      Object jf = rm.get("json");
-      if (jf instanceof Supplier) {
-        snap.data = ((Supplier<Object>) jf).get();
-      }
-      if (rm.get("body") instanceof String) {
-        snap.text = (String) rm.get("body");
-      }
-      Object headers = rm.get("headers");
-      if (headers instanceof Map) {
-        for (Map.Entry<String, Object> h : ((Map<String, Object>) headers).entrySet()) {
-          snap.headers.put(h.getKey().toLowerCase(Locale.ROOT), h.getValue());
-        }
+    if (res.get("body") instanceof String text) {
+      snap.text = text;
+    }
+    if (res.get("headers") instanceof Map<?, ?> headers) {
+      for (Map.Entry<?, ?> h : headers.entrySet()) {
+        snap.headers.put(String.valueOf(h.getKey()).toLowerCase(Locale.ROOT), h.getValue());
       }
     }
-
     return snap;
   }
 
-  // replay builds a fresh transport-shaped response so the body stays
-  // re-readable for every consumer. Its body is the text the transport read,
-  // or bytes when it read none, so a replay offers no text the original did not.
-  private Map<String, Object> replay(CacheSnapshot snap) {
-    final Object data = snap.data;
+  // The body of this answer, once the snapshot has it too. It keeps the text
+  // where reading it gives what the answer's json gave, else a copy of those
+  // values.
+  private static Object keep(CacheSnapshot snap, Map<String, Object> res) {
+    Object given = res.get("json") instanceof Supplier<?> json ? json.get() : null;
+    if (null != snap.text) {
+      Object data = body(snap);
+      if (same(data, given)) {
+        return data;
+      }
+    }
+    snap.valued = true;
+    snap.data = Struct.clone(given);
+    return body(snap);
+  }
+
+  // A body of one answer's own.
+  private static Object body(CacheSnapshot snap) {
+    return snap.valued ? Struct.clone(snap.data) : Json.parseOrNull(snap.text);
+  }
+
+  // Whether two bodies are the same in kind, in value and in order, which
+  // Map.equals does not read. What the parser never makes is not the same.
+  private static boolean same(Object a, Object b) {
+    if (a == null || b == null) {
+      return a == b;
+    }
+    if (a.getClass() != b.getClass()) {
+      return false;
+    }
+    if (a instanceof LinkedHashMap<?, ?> m) {
+      Map<?, ?> other = (Map<?, ?>) b;
+      return same(new ArrayList<>(m.keySet()), new ArrayList<>(other.keySet()))
+          && same(new ArrayList<>(m.values()), new ArrayList<>(other.values()));
+    }
+    if (a instanceof ArrayList<?> l) {
+      List<?> other = (List<?>) b;
+      boolean out = l.size() == other.size();
+      for (int i = 0; out && i < l.size(); i++) {
+        out = same(l.get(i), other.get(i));
+      }
+      return out;
+    }
+    return (a instanceof String || a instanceof Long || a instanceof Double || a instanceof Boolean)
+        && a.equals(b);
+  }
+
+  private static long size(CacheSnapshot snap) {
+    long size = null == snap.text ? 0 : snap.text.length();
+    return snap.valued ? size + Struct.jsonify(snap.data, Map.of("indent", 0)).length() : size;
+  }
+
+  // replay builds a fresh transport-shaped response. Its body is the text the
+  // transport read, or bytes when it read none, so a replay offers no text the
+  // original did not.
+  private Map<String, Object> replay(CacheSnapshot snap, Object data) {
     Map<String, Object> headers = new LinkedHashMap<>(snap.headers);
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("status", snap.status);
@@ -313,14 +371,26 @@ public class CacheFeature extends BaseFeature {
     return out;
   }
 
-  // evict drops oldest entries (FIFO) until the store is under `max`; it runs
-  // under the lock.
-  private void evict() {
+  // put and drop run under the lock. The oldest entries go first.
+  private void put(String key, CacheEntry entry) {
+    drop(key);
     int max = FeatureOptions.foptInt(this.options, "max", 256);
-    Iterator<String> oldest = this.store.keySet().iterator();
-    while (this.store.size() >= max && oldest.hasNext()) {
-      oldest.next();
-      oldest.remove();
+    while (!this.store.isEmpty()
+        && (max <= this.store.size() || maxBytes() < this.size + entry.size)) {
+      drop(this.store.keySet().iterator().next());
     }
+    this.store.put(key, entry);
+    this.size += entry.size;
+  }
+
+  private void drop(String key) {
+    CacheEntry entry = this.store.remove(key);
+    if (null != entry) {
+      this.size -= entry.size;
+    }
+  }
+
+  private long maxBytes() {
+    return (long) FeatureOptions.foptNum(this.options, "maxBytes", 33554432);
   }
 }

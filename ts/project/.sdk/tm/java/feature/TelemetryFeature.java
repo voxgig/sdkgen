@@ -134,6 +134,10 @@ public class TelemetryFeature extends BaseFeature {
     synchronized (this.lock) {
       this.activeSpans--;
       this.spans.add(out);
+      int max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000));
+      while (this.spans.size() > max) {
+        this.spans.remove(0);
+      }
     }
 
     if (this.options.get("exporter") instanceof Consumer) {

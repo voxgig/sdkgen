@@ -62,6 +62,16 @@ func fhResponse(status int, data any, headers map[string]any) map[string]any {
 	}
 }
 
+// fhTexted is fhResponse as the SDK's own transport answers: the text it read,
+// and the values it parsed from it.
+func fhTexted(text string) map[string]any {
+	var data any
+	_ = json.Unmarshal([]byte(text), &data)
+	res := fhResponse(200, data, nil)
+	res["body"], res["unreadable"] = text, false
+	return res
+}
+
 // fhLetGo is a body that counts the times it is let go.
 type fhLetGo struct {
 	mu       sync.Mutex

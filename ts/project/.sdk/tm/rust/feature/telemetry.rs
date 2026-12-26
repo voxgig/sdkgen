@@ -61,6 +61,10 @@ impl TelemetryFeature {
 
         self.active_spans -= 1;
         self.spans.push(span.clone());
+        let max = fopt_int(&self.options, "max", 1000).max(0) as usize;
+        while self.spans.len() > max {
+            self.spans.remove(0);
+        }
 
         let exporter = getp(&self.options, "exporter");
         if let Value::Func(_) = exporter {

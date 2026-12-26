@@ -124,6 +124,10 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
     lock.synchronized {
       this.attempts += 1
       this.retries.add(entry)
+      val max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000))
+      while (this.retries.size() > max) {
+        this.retries.remove(0)
+      }
     }
   }
 }

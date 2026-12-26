@@ -197,9 +197,13 @@ private:
     if (status >= 0) map_put(entry, "status", Value(status));
     if (err) map_put(entry, "error", ctx->utility->clean(ctx, Value(err->getMessage())));
 
+    int max = std::max(0, fopt::foptInt(options, "max", 1000));
     std::lock_guard<std::mutex> hold(lock);
     attempts++;
     retries.as_list()->push_back(entry);
+    while (max < (int) retries.as_list()->size()) {
+      retries.as_list()->erase(retries.as_list()->begin());
+    }
   }
 };
 

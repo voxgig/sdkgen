@@ -82,6 +82,14 @@ def make_response(status, data=None, headers=None):
     }
 
 
+# make_response as the SDK's own transport answers: the text it read, and the
+# values it parsed from it.
+def make_texted(text, headers=None):
+    res = make_response(200, json.loads(text), headers)
+    res.update(body=text, unreadable=False)
+    return res
+
+
 def default_server():
     def server(_ctx, _url, fetchdef):
         method = str(fetchdef.get("method") or "GET").upper()

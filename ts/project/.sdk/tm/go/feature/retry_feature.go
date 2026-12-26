@@ -298,5 +298,9 @@ func (f *RetryFeature) track(ctx *core.Context, attempt int, res any, err error,
 	f.mu.Lock()
 	f.Attempts++
 	f.Retries = append(f.Retries, entry)
+	max := foptInt(f.options, "max", 1000)
+	for 0 < len(f.Retries) && max < len(f.Retries) {
+		f.Retries = f.Retries[1:]
+	}
 	f.mu.Unlock()
 }

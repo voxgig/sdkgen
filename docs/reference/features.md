@@ -531,6 +531,12 @@ of the way of your API's own surface.
 `telemetry` takes `exporter`, so records can be forwarded as they happen
 instead of polled.
 
+Each list in the table is bounded by its feature's `max` option: 1000
+records for `retry`, `telemetry`, `netsim` and `audit`, and 100 entries for
+`debug`. Past that the oldest record goes first, and a `max` of zero keeps
+none. The counts beside the lists, `attempts` and `calls`, count every
+record, kept or not, and `sink` and `exporter` are given every one.
+
 A record belongs to the client rather than to one call, so every request the
 client makes updates the same record. Where requests run at once, each one
 is still counted once, and a field that holds a last value (`last`,
@@ -609,6 +615,7 @@ backoff applies.
 | `factor` | `2` | Backoff multiplier. |
 | `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. An empty list retries no status; only an absent or null value takes the default. |
 | `jitter` | on | Set `false` for exact, testable delays. |
+| `max` | `1000` | Records kept in `client._retry.retries`, oldest dropped first. It is no limit on retries, which is `count`. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 
 ```ts
@@ -730,15 +737,30 @@ for a token and fails as `request_aborted`: see
 
 Serves a cached snapshot instead of hitting the network when the same
 request was answered within `ttl` milliseconds. Only successful (2xx)
-responses to cacheable methods are stored. The store is bounded: at `max`
-entries the oldest is evicted. A body that is not JSON is never stored: it
-passes through, so the operation raises the same `response_content_type`
-or `response_json_invalid` error it raises without the cache.
+responses to cacheable methods are stored. A body that is not JSON is never
+stored: it passes through, so the operation raises the same
+`response_content_type` or `response_json_invalid` error it raises without
+the cache.
+
+The store is bounded twice, by its number of entries (`max`) and by the
+text of the bodies it holds (`size.max`). An answer that would pass either
+bound evicts the oldest entries until it fits.
 
 Response bodies are one-shot streams, so a hit cannot simply replay the
-original object. The feature normalises the body on capture, which means
-both the caller who caused the fetch and every later hit can read the JSON
-repeatedly.
+original object. An entry keeps the text of the body, and each answer served
+from it is parsed from that text afresh. So a hit gives what the miss gave,
+and changing the value one call returned changes no other call's. In `c` and
+`zig`, where an SDK never frees the values of a call, each hit adds a parsed
+body to the memory the program holds.
+
+A transport can also hand over values that its text does not give: the mock
+of the [`test`](#test) feature, a `system.fetch` whose answer has only a
+`json` reader, or a wrapper of your own that changes what `json` gives. The
+entry then keeps a copy of the values, and each answer gets a copy of that
+one, with every number and string as the transport gave it. Only maps and
+lists are copied: any other object, such as an instance of a class, is
+handed on as it is. In `ts` and `js`, an answer that has a `text` reader is
+always kept as its text.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -747,12 +769,20 @@ repeatedly.
 | `active` | `false` | Enable the feature. |
 | `ttl` | `5000` | Freshness window in ms; a response's `max-age` can shorten it. |
 | `max` | `256` | Maximum entries in this client's store before eviction. |
+| `size.max` | `33554432` | Maximum length of the stored bodies together, before eviction. A body longer than that by itself is not stored. |
 | `methods` | `['GET']` | Methods eligible for caching. An empty list caches nothing. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
 feature: { cache: { active: true, ttl: 30000, max: 1000 } }
 ```
+
+`size.max` counts a body by the length the language gives its text: UTF-16
+code units in `ts`, `js`, `java`, `kotlin`, `scala`, `clojure` and `csharp`,
+characters in `py`, and bytes in every other target. The three are equal for
+text in ASCII. A copy of values counts as the length of its JSON text, so it
+takes more memory than it counts. The headers an entry keeps are not
+counted.
 
 ### The store and the key
 
@@ -894,6 +924,7 @@ call.
 | `ratelimit.times` | `0` | First N calls return HTTP 429 with `Retry-After`. |
 | `ratelimit.after` | `0` | Seconds advertised in that header. |
 | `offline` | `false` | Hard outage: every call fails (`netsim_offline`). |
+| `max` | `1000` | Records kept in `client._netsim.applied`, oldest dropped first. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 | `body` | none | Faults inside a body: `{ cut: { after, times }, stall: { after, ms, times }, corrupt: { at, times } }`. |
 
@@ -1502,6 +1533,7 @@ span per operation, whatever the transport did underneath.
 | `exporter(span)` | none | Called with each finished span. |
 | `headers` | `{ trace: 'X-Trace-Id', span: 'X-Span-Id', parent: 'traceparent' }` | Header names. |
 | `idgen(kind)` | random | Injectable trace/span id generation; `kind` is `trace` or `span`. |
+| `max` | `1000` | Finished spans kept in `client._telemetry.spans`, oldest dropped first. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts

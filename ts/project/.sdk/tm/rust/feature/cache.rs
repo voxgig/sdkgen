@@ -10,20 +10,24 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_json, get_str, getp, jo, json_thunk, setp};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::jsonparse::json_parse;
 use crate::utility::media::{bytes_value, is_json_media};
-use crate::utility::voxgigstruct::Value;
+use crate::utility::voxgigstruct as vs;
+use crate::utility::voxgigstruct::{JsonFlags, Value};
 
 pub struct CacheSnapshot {
     status: i64,
     status_text: String,
-    data: Value,
     headers: Value,
     text: Option<String>,
+    // The body, where it is these values rather than the text.
+    data: Option<Value>,
 }
 
 pub struct CacheEntry {
     expiry: i64,
     scope: String,
+    size: usize,
     snapshot: Rc<CacheSnapshot>,
 }
 
@@ -31,6 +35,8 @@ pub struct CacheEntry {
 pub struct CacheTrack {
     store: HashMap<String, CacheEntry>,
     order: Vec<String>,
+    // The sizes of the store's entries together.
+    pub size: usize,
     // No HMAC in std: SipHash under this client's random keys separates
     // header sets within one store without holding a header value. It is not
     // a cryptographic commitment.
@@ -118,41 +124,52 @@ fn through(
     let key = format!("{} {} {}", method, url, digest(&track.borrow().secret, &getp(fetchdef, "headers")));
     let now = fopt_now(options)();
 
-    {
+    let hit = {
         let mut t = track.borrow_mut();
-        if let Some(hit) = t.store.get(&key) {
-            if hit.expiry > now {
-                let snap = hit.snapshot.clone();
+        let found = t.store.get(&key).map(|e| (e.expiry, e.snapshot.clone()));
+        match found {
+            Some((expiry, snap)) if expiry > now => {
                 t.hit += 1;
-                return Ok(replay(&snap));
+                Some(snap)
             }
+            Some(_) => {
+                drop_entry(&mut t, &key);
+                None
+            }
+            None => None,
         }
+    };
+    if let Some(snap) = hit {
+        return Ok(replay(&snap, body(&snap)));
     }
 
     let out = inner(ctx, url, fetchdef);
 
     if let Ok(res) = &out {
-        if storable(res) && json(res) {
-            let snap = Rc::new(snapshot(res));
-            let ttl = lifetime(&snap.headers, fopt_int(options, "ttl", 5000));
+        let max_bytes = fopt_num(options, "maxBytes", 33554432.0);
+        let ttl = if storable(res, max_bytes) {
+            lifetime(&getp(res, "headers"), fopt_int(options, "ttl", 5000))
+        } else {
+            0
+        };
+        if ttl > 0 {
+            let (snap, data) = snapshot(res);
+            let snap = Rc::new(snap);
+            let size = size_of(&snap);
             let mut t = track.borrow_mut();
-            if ttl <= 0 {
+            if max_bytes < size as f64 {
                 t.bypass += 1;
-                return Ok(replay(&snap));
-            }
-            drop_entry(&mut t, &key);
-            evict(&mut t, options);
-            t.store.insert(
-                key.clone(),
-                CacheEntry {
+            } else {
+                let entry = CacheEntry {
                     expiry: now + ttl,
                     scope: url_scope(url),
+                    size,
                     snapshot: snap.clone(),
-                },
-            );
-            t.order.push(key);
-            t.miss += 1;
-            return Ok(replay(&snap));
+                };
+                put(&mut t, options, key, entry, max_bytes);
+                t.miss += 1;
+            }
+            return Ok(replay(&snap, data));
         }
     }
 
@@ -202,8 +219,24 @@ fn invalidate(t: &mut CacheTrack, url: &str) {
     }
 }
 
+// The oldest entries go first.
+fn put(t: &mut CacheTrack, options: &Value, key: String, entry: CacheEntry, max_bytes: f64) {
+    drop_entry(t, &key);
+    let max = fopt_int(options, "max", 256) as usize;
+    while !t.order.is_empty()
+        && (t.store.len() >= max || max_bytes < (t.size + entry.size) as f64)
+    {
+        let oldest = t.order[0].clone();
+        drop_entry(t, &oldest);
+    }
+    t.size += entry.size;
+    t.order.push(key.clone());
+    t.store.insert(key, entry);
+}
+
 fn drop_entry(t: &mut CacheTrack, key: &str) {
-    if t.store.remove(key).is_some() {
+    if let Some(entry) = t.store.remove(key) {
+        t.size -= entry.size;
         t.order.retain(|k| k != key);
     }
 }
@@ -261,12 +294,14 @@ fn scope_under(scope: &str, prefix: &str) -> bool {
 }
 
 // A body the transport could not read as JSON passes through, for the operation to report.
-fn storable(res: &Value) -> bool {
+// A body that declares another type than JSON, or is too long, passes by unread.
+fn storable(res: &Value, max_bytes: f64) -> bool {
     matches!(fres_status(res), Some(status) if (200..300).contains(&status))
         && !matches!(getp(res, "unreadable"), Value::Bool(true))
+        && json(res)
+        && !matches!(getp(res, "body"), Value::Str(text) if max_bytes < text.len() as f64)
 }
 
-// A body that declares another type than JSON passes by, unread.
 fn json(res: &Value) -> bool {
     let mut declared = String::new();
     if let Value::Map(hm) = getp(res, "headers") {
@@ -279,7 +314,10 @@ fn json(res: &Value) -> bool {
     declared.trim().is_empty() || is_json_media(&declared)
 }
 
-fn snapshot(res: &Value) -> CacheSnapshot {
+// The answer as an entry keeps it, and the body of this one. The entry keeps
+// the text where reading it gives what the answer's json gave, else a copy of
+// those values.
+fn snapshot(res: &Value) -> (CacheSnapshot, Value) {
     let headers = Value::empty_map();
     if let Value::Map(hm) = getp(res, "headers") {
         for (k, v) in hm.borrow().iter() {
@@ -287,22 +325,66 @@ fn snapshot(res: &Value) -> CacheSnapshot {
         }
     }
 
-    CacheSnapshot {
+    let mut snap = CacheSnapshot {
         status: fres_status(res).unwrap_or(0),
         status_text: get_str(res, "statusText").unwrap_or_default(),
-        data: call_json(&getp(res, "json")),
         headers,
         text: match getp(res, "body") {
             Value::Str(text) => Some(text),
             _ => None,
         },
+        data: None,
+    };
+
+    let given = call_json(&getp(res, "json"));
+    if snap.text.is_some() {
+        let data = body(&snap);
+        if same(&data, &given) {
+            return (snap, data);
+        }
+    }
+    snap.data = Some(vs::clone(&given));
+    let data = body(&snap);
+    (snap, data)
+}
+
+// A body of one answer's own.
+fn body(snap: &CacheSnapshot) -> Value {
+    match (&snap.data, &snap.text) {
+        (Some(data), _) => vs::clone(data),
+        (None, Some(text)) => json_parse(text).unwrap_or(Value::Noval),
+        (None, None) => Value::Noval,
     }
 }
 
-// replay builds a fresh transport-shaped response so the body stays
-// re-readable for every consumer. Its body is the text the transport read, or
-// bytes when it read none, so a replay offers no text the original did not.
-fn replay(snap: &CacheSnapshot) -> Value {
+// Whether a body is the same as another in value and in order, which a Value's
+// own equality does not read. A function is the same as nothing.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::List(x), Value::List(y)) => {
+            let (x, y) = (x.borrow(), y.borrow());
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(v, w)| same(v, w))
+        }
+        (Value::Map(x), Value::Map(y)) => {
+            let (x, y) = (x.borrow(), y.borrow());
+            x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|((k, v), (l, w))| k == l && same(v, w))
+        }
+        (Value::Num(x), Value::Num(y)) => x.to_bits() == y.to_bits(),
+        _ => a == b,
+    }
+}
+
+fn size_of(snap: &CacheSnapshot) -> usize {
+    let text = snap.text.as_ref().map_or(0, String::len);
+    let compact = JsonFlags { indent: 0, offset: 0 };
+    text + snap.data.as_ref().map_or(0, |data| vs::jsonify(data, Some(&compact)).len())
+}
+
+// replay builds a fresh transport-shaped response. Its body is the text the
+// transport read, or bytes when it read none, so a replay offers no text the
+// original did not.
+fn replay(snap: &CacheSnapshot, data: Value) -> Value {
     let headers = Value::empty_map();
     if let Value::Map(hm) = &snap.headers {
         for (k, v) in hm.borrow().iter() {
@@ -319,16 +401,7 @@ fn replay(snap: &CacheSnapshot) -> Value {
                 None => bytes_value(b"not-used"),
             },
         ),
-        ("json", json_thunk(snap.data.clone())),
+        ("json", json_thunk(data)),
         ("headers", headers),
     ])
-}
-
-// evict drops oldest entries (FIFO) until the store is under `max`.
-fn evict(t: &mut CacheTrack, options: &Value) {
-    let max = fopt_int(options, "max", 256) as usize;
-    while t.store.len() >= max && !t.order.is_empty() {
-        let oldest = t.order.remove(0);
-        t.store.remove(&oldest);
-    }
 }

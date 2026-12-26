@@ -216,6 +216,10 @@ public class RetryFeature extends BaseFeature {
     synchronized (this.lock) {
       this.attempts++;
       this.retries.add(entry);
+      int max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000));
+      while (this.retries.size() > max) {
+        this.retries.remove(0);
+      }
     }
   }
 }

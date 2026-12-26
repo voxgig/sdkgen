@@ -122,6 +122,10 @@ class ProjectNameTelemetryFeature extends ProjectNameBaseFeature
         $client = $this->client;
         $client->_telemetry['active']--;
         $client->_telemetry['spans'][] = $out;
+        $max = is_numeric($this->options['max'] ?? null) ? max(0, (int)$this->options['max']) : 1000;
+        while (count($client->_telemetry['spans']) > $max) {
+            array_shift($client->_telemetry['spans']);
+        }
 
         $exporter = $this->options['exporter'] ?? null;
         if (is_callable($exporter)) {

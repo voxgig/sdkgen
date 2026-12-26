@@ -16,6 +16,7 @@ using Xunit;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test;
 
@@ -364,6 +365,16 @@ internal static class Fh
             ["json"] = (Func<object?>)(() => data),
             ["headers"] = h,
         };
+    }
+
+    // Texted is Response as the SDK's own transport answers: the text it read,
+    // and the values it parsed from it.
+    public static Dictionary<string, object?> Texted(string text, Dictionary<string, object?>? headers = null)
+    {
+        var res = Response(200, SdkUtility.ReadJson(text), headers);
+        res["body"] = text;
+        res["unreadable"] = false;
+        return res;
     }
 
     // Make constructs the harness: a real (test-mode) client, an isolated

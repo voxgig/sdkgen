@@ -103,7 +103,12 @@ class TelemetryFeature extends BaseFeature {
 
     const client = this._client
     client._telemetry.active--
-    client._telemetry.spans.push(out)
+    const spans = client._telemetry.spans
+    spans.push(out)
+    const max = null == this._options.max ? 1000 : this._options.max
+    while (0 < spans.length && max < spans.length) {
+      spans.shift()
+    }
 
     const exporter = this._options.exporter
     if ('function' === typeof exporter) {

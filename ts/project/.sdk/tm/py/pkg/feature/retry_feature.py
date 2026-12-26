@@ -178,12 +178,16 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
                 track = {"attempts": 0, "retries": []}
                 client._retry = track
             track["attempts"] += 1
-            track["retries"].append({
+            retries = track["retries"]
+            retries.append({
                 "attempt": attempt,
                 "status": status,
                 "error": error,
                 "wait": wait,
             })
+            mx = 1000 if self.options.get("max") is None else self.options.get("max")
+            while retries and mx < len(retries):
+                retries.pop(0)
 
 
 _REPEATABLE = ("GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE")

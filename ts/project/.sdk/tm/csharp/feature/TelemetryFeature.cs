@@ -122,10 +122,15 @@ public class TelemetryFeature : BaseFeature
 
         var finished = Fclean(ctx, span);
 
+        var max = FoptInt(_options, "max", 1000);
         lock (_lock)
         {
             ActiveSpans--;
             Spans.Add(finished);
+            while (Math.Max(0, max) < Spans.Count)
+            {
+                Spans.RemoveAt(0);
+            }
         }
 
         if (Opt(_options, "exporter") is Action<Dictionary<string, object?>> exporter)

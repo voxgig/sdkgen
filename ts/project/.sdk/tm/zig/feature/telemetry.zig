@@ -69,6 +69,10 @@ pub const TelemetryFeature = struct {
 
         self.active_spans -= 1;
         self.spans.append(h.A(), out) catch {};
+        const max: usize = @intCast(@max(sup.fopt_int(self.options, "max", 1000), 0));
+        while (self.spans.items.len > max) {
+            _ = self.spans.orderedRemove(0);
+        }
 
         const exporter = h.getp(self.options, "exporter");
         if (exporter == .function) {

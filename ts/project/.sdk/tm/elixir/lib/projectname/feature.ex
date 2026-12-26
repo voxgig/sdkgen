@@ -119,6 +119,20 @@ defmodule ProjectName.Feature do
   # Push onto a struct list node (append).
   def list_push(vlist, val), do: S.setprop(vlist, S.size(vlist), val)
 
+  # Append to a list of records, which keeps the last `max` of them.
+  def push_record(f, records, record) do
+    list_push(records, record)
+    mx = S.getprop(opts(f), "max")
+    drop_first(records, S.size(records) - if(mx == nil, do: 1000, else: max(0, mx)))
+  end
+
+  defp drop_first(_records, n) when n <= 0, do: nil
+
+  defp drop_first(records, n) do
+    S.delprop(records, 0)
+    drop_first(records, n - 1)
+  end
+
   # Runs fun as the one process at a time that holds owner's lock: a struct
   # write rewrites the whole node, so requests in other processes writing at
   # once would drop each other's changes. A holder that asks again runs at

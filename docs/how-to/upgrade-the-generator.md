@@ -6796,6 +6796,39 @@ The paging cases of the shared test corpus now run on a list that is asked for
 by page number. An SDK that has none skips them, and its test output says
 `feature.paging: inert`.
 
+### Expect a feature to keep its last 1000 records
+
+`retry`, `telemetry` and `netsim` each list what they did on the client, as
+`client._retry.retries`, `client._telemetry.spans` and
+`client._netsim.applied`. Each list grew for as long as the client lived. It now
+keeps the last 1000 records, and the feature's new `max` option sets another
+number, as it does for `audit` and `debug`. The counts beside the lists still
+count every record, and the `exporter` of `telemetry` is still given every span.
+
+A program that reads more than 1000 records from one of these lists sets `max`
+higher, or takes its spans from `exporter`.
+
+### Expect the cache to hold at most 32 MiB of text
+
+The `cache` feature bounded its store by the number of entries alone, so 256
+large answers could take any amount of memory. A new option, `size.max`, also
+bounds the length of the stored bodies together, at 33554432 unless you set
+it. The oldest entry goes first. A body longer than that by itself is not
+stored, and counts as a `bypass`. A program that caches larger answers sets
+`size.max` higher.
+
+An entry now keeps the text of a body and no parsed value beside it, and each
+answer from the cache is parsed from that text. So each call gets a value of its
+own, at the cost of one parse. Until now every answer from one entry was the
+same value, and a program that changed it changed what the next call got.
+TypeScript and JavaScript parsed the text for each call already. Where a
+transport hands over values that its text does not give, as the mock of the
+`test` feature does, the entry keeps a copy of them, as
+[the `cache` reference](../reference/features.md#cache) describes.
+
+A C or Zig SDK never frees the values of a call. There, each answer from the
+cache now adds its parsed body to the memory the program holds.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

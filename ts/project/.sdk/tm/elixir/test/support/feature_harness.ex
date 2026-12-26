@@ -46,6 +46,15 @@ defmodule ProjectName.FeatureHarness do
     ])
   end
 
+  # make_response as the SDK's own transport answers: the text it read, and
+  # the values it parsed from it.
+  def make_texted(text, headers \\ nil) do
+    res = make_response(200, ProjectName.Json.parse(text), headers)
+    S.setprop(res, "body", text)
+    S.setprop(res, "unreadable", false)
+    res
+  end
+
   def default_server do
     fn _ctx, _url, fetchdef ->
       method = String.upcase(to_string(H.or_(S.getprop(fetchdef, "method"), "GET")))

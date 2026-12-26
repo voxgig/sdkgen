@@ -9,6 +9,7 @@
 # fully deterministic.
 
 require "minitest/autorun"
+require "date"
 require "json"
 require "digest"
 require "stringio"
@@ -40,6 +41,12 @@ module ProjectNameFeatureHarness
       "json" => -> { data },
       "headers" => h,
     }
+  end
+
+  # make_response as the SDK's own transport answers: the text it read, and
+  # the values it parsed from it.
+  def self.make_texted(text, headers = nil)
+    make_response(200, JSON.parse(text), headers).merge("body" => text, "unreadable" => false)
   end
 
   def self.default_server
@@ -297,6 +304,10 @@ end
 class FeatureTest < Minitest::Test
   H = ProjectNameFeatureHarness
 
+  # What a feature that lists its records on the client keeps of them. The
+  # default keeps a thousand.
+  MAX_CASES = [[3, 2, { "max" => 2 }], [3, 0, { "max" => 0 }], [1001, 1000, {}]].freeze
+
   def harness(features, server: nil, base: "http://api.test", headers: {})
     H::Harness.new(features, server: server, base: base, headers: headers)
   end
@@ -385,6 +396,17 @@ class FeatureTest < Minitest::Test
     res = h.op
     assert_equal 429, res["result"].status
     assert_equal "3", res["result"].headers["retry-after"]
+  end
+
+  def test_netsim_keeps_the_last_max_records
+    skip_unless_feature("netsim")
+    MAX_CASES.each do |records, kept, options|
+      h = harness([fspec("netsim", { "errorTimes" => 1, "failTimes" => 2 }.merge(options))])
+      records.times { h.op }
+      track = h.track(:@_netsim)
+      assert_equal [records, kept], [track["calls"], track["applied"].length]
+      assert_equal [503] * [kept, 1].min, track["applied"].first(1).map { |r| r["failStatus"] }
+    end
   end
 
   def test_netsim_inactive_does_not_wrap
@@ -493,6 +515,20 @@ class FeatureTest < Minitest::Test
       fspec("retry", "retries" => 2, "minDelay" => 1, "jitter" => false, "sleep" => clock.sleeper),
     ])
     assert_equal 500, h.op["result"].status
+  end
+
+  def test_retry_keeps_the_last_max_records
+    skip_unless_feature("retry")
+    MAX_CASES.each do |records, kept, options|
+      clock = H::Clock.new
+      server, = H.recording_server { |n, _fd| [H.make_response(n <= records ? 503 : 200, {}), nil] }
+      h = harness([fspec("retry", { "retries" => records, "minDelay" => 1, "factor" => 1,
+        "jitter" => false, "sleep" => clock.sleeper }.merge(options))], server: server)
+      assert_equal true, h.op["ok"]
+      track = h.track(:@_retry)
+      assert_equal [records, kept], [track["attempts"], track["retries"].length]
+      assert_equal [2] * [kept, 1].min, track["retries"].first(1).map { |r| r["attempt"] }
+    end
   end
 
   def test_retry_does_not_retry_a_non_retryable_status
@@ -699,6 +735,136 @@ class FeatureTest < Minitest::Test
     h.op(path: "/w")
     assert_equal 2, calls.length
     assert_equal 2, h.track(:@_cache)["bypass"]
+  end
+
+  def test_cache_each_answer_has_a_body_of_its_own
+    skip_unless_feature("cache")
+    text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}'
+    server, calls = H.recording_server { |_n, _fd| [H.make_texted(text.dup), nil] }
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    want = JSON.parse(text)
+    miss = h.op(path: "/w/1")
+    hit = h.op(path: "/w/1")
+    [miss, hit].each do |answer|
+      seen = answer["data"]
+      assert_equal want.inspect, seen.inspect
+      seen["list"][1]["deep"] = "changed"
+      seen["id"] << " changed"
+      answer["ctx"].response.body << " changed"
+      assert_equal want, h.op(path: "/w/1")["data"], "a change to one answer reached a later one"
+    end
+    assert_equal 1, calls.length
+    assert_equal text, h.op(path: "/w/1")["ctx"].response.body
+    h.feature("cache").instance_variable_get(:@store).each_value do |entry|
+      assert_nil entry["snapshot"]["data"], "the entry holds a parsed body beside the text"
+      assert_equal text.bytesize, entry["size"]
+    end
+  end
+
+  # Read from its text, the date would be a string.
+  def test_cache_values_come_back_as_the_transport_gave_them
+    skip_unless_feature("cache")
+    made = -> { { "id" => +"w1", "seen" => Date.new(2020, 1, 2), "list" => [1, { "deep" => true }] } }
+    ["not-used", '{"id":"w1","seen":"2020-01-02","list":[1,{"deep":true}]}'].each do |text|
+      seed = made.call
+      server, calls = H.recording_server { |_n, _fd| [H.make_response(200, seed).merge("body" => text), nil] }
+      h = harness([fspec("cache", "ttl" => 10000)], server: server)
+      2.times do
+        seen = h.op(path: "/w/1")["data"]
+        assert_equal made.call.inspect, seen.inspect
+        seen["list"][1]["deep"] = "changed"
+        seen["id"] << " changed"
+        assert_equal made.call, seed, "a change reached the transport's own value"
+      end
+      seed["id"] << " theirs"
+      assert_equal made.call.inspect, h.op(path: "/w/1")["data"].inspect
+      assert_equal 1, calls.length
+    end
+  end
+
+  def test_cache_keeps_what_a_wrapper_beneath_it_changed
+    skip_unless_feature("cache")
+    changes = {
+      "in place" => ->(res) { res["json"].call["name"] = "ours" },
+      "its own json" => ->(res) { res["json"] = -> { { "id" => "w1", "name" => "ours" } } },
+    }
+    changes.each do |how, change|
+      server, calls = H.recording_server do |_n, _fd|
+        res = H.make_texted('{"id":"w1","name":"theirs"}')
+        change.call(res)
+        [res, nil]
+      end
+      h = harness([fspec("cache", "ttl" => 10000)], server: server)
+      2.times { assert_equal({ "id" => "w1", "name" => "ours" }, h.op(path: "/w/1")["data"], how) }
+      assert_equal 1, calls.length, how
+    end
+  end
+
+  def test_cache_hands_on_unread_what_it_will_not_store
+    skip_unless_feature("cache")
+    long = "x" * 99
+    {
+      "a text over the bound" => [H.make_texted("\"#{long}\""), 0],
+      "no lifetime" => [H.make_texted('"x"', { "cache-control" => "no-store" }), 0],
+      # How long values are shows only once they are read.
+      "values over the bound" => [H.make_response(200, long), 1],
+    }.each do |what, (res, reads)|
+      want = res["json"].call
+      seen = 0
+      res["json"] = -> { seen += 1; want }
+      h = harness([fspec("cache", "ttl" => 10000, "maxBytes" => 100)], server: ->(*_args) { [res, nil] })
+      out, err = h.utility.fetcher.call(h.rootctx, "http://api.test/w/1", { "method" => "GET" })
+      assert_nil err, what
+      assert_equal reads, seen, what
+      assert_equal want, out["json"].call, what
+      assert_equal 1, h.track(:@_cache)["bypass"], what
+      assert_empty h.feature("cache").instance_variable_get(:@store), what
+    end
+  end
+
+  def test_cache_bounds_the_text_of_the_store
+    skip_unless_feature("cache")
+    sizes = { "/a" => 40, "/b" => 40, "/c" => 40, "/large" => 90, "/over" => 101 }
+    calls = 0
+    server = ->(_fctx, url, _fd) {
+      calls += 1
+      [H.make_texted("\"#{"x" * (sizes[url.sub("http://api.test", "")] - 2)}\""), nil]
+    }
+    h = harness([fspec("cache", "ttl" => 10000, "maxBytes" => 100)], server: server)
+    [
+      ["/a", 1, 40], ["/b", 2, 80],
+      # The oldest goes, and the two newest stay.
+      ["/c", 3, 80], ["/b", 3, 80], ["/c", 3, 80],
+      # Longer than the bound by itself: handed on whole, and nothing goes.
+      ["/over", 4, 80], ["/b", 4, 80],
+      ["/large", 5, 90], ["/large", 5, 90], ["/b", 6, 40],
+    ].each_with_index do |(path, wanted, total), n|
+      assert_equal sizes[path] - 2, h.op(path: path)["data"].length, "read #{n}"
+      assert_equal [wanted, total], [calls, h.feature("cache").instance_variable_get(:@size)], "read #{n}"
+    end
+    assert_equal 1, h.track(:@_cache)["bypass"]
+  end
+
+  def test_cache_an_entry_gives_its_text_back
+    skip_unless_feature("cache")
+    clock = H::Clock.new
+    server, = H.recording_server { |n, _fd| [n == 9 ? H.make_response(500) : H.make_texted("\"#{n}\""), nil] }
+    h = harness([fspec("cache", "ttl" => 10000, "max" => 2, "now" => clock.now)], server: server)
+    [
+      ["load", "/a", 0, 3],
+      ["load", "/a", 20000, 3], # replaces the expired one
+      ["load", "/b", 0, 6],
+      ["load", "/c", 0, 6], # evicts /a
+      ["update", "/b", 0, 3],
+      ["update", "/c", 0, 0],
+      ["load", "/d", 0, 3],
+      ["load", "/e", 20000, 6],
+      ["load", "/d", 0, 3], # expired, and the read then failed
+    ].each do |opname, path, wait, total|
+      clock.advance(wait)
+      h.op(opname: opname, path: path)
+      assert_equal total, h.feature("cache").instance_variable_get(:@size), "#{opname} #{path}"
+    end
   end
 
   def test_cache_a_body_that_declares_another_type_than_json_passes_by_unread
@@ -984,6 +1150,18 @@ class FeatureTest < Minitest::Test
     t = h.track(:@_telemetry)
     assert_equal false, t["spans"][0]["ok"]
     assert_equal 0, t["active"]
+  end
+
+  def test_telemetry_keeps_the_last_max_spans
+    skip_unless_feature("telemetry")
+    MAX_CASES.each do |records, kept, options|
+      exported = 0
+      h = harness([fspec("telemetry", { "exporter" => ->(_span) { exported += 1 } }.merge(options))])
+      records.times { |n| h.op(entity: "w#{n + 1}") }
+      track = h.track(:@_telemetry)
+      assert_equal [records, kept, 0], [exported, track["spans"].length, track["active"]]
+      assert_equal ["w2.load"] * [kept, 1].min, track["spans"].first(1).map { |s| s["name"] }
+    end
   end
 
   def test_telemetry_injected_idgen_and_clock

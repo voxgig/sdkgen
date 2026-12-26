@@ -142,7 +142,10 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
         @client.instance_variable_set(:@_retry, track)
       end
       track["attempts"] += 1
-      track["retries"] << retried
+      retries = track["retries"]
+      retries << retried
+      max = @options["max"].nil? ? 1000 : @options["max"]
+      retries.shift while !retries.empty? && retries.length > max
     end
   end
 end

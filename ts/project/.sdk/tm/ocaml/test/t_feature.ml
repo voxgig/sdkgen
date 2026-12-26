@@ -15,11 +15,36 @@ let err_code (r : op_result) = match r.or_error with Some e -> e.err_code | None
 let fd0 calls = getp (List.nth (List.rev calls) 0) "fetchdef"  (* not used; kept simple below *)
 let _ = fd0
 
+(* What a feature that lists its records on the client keeps of them: the
+   records made, those kept, and its options. The default keeps a thousand. *)
+let max_cases = [(3, 2, [("max", Num 2.)]); (3, 0, [("max", Num 0.)]); (1001, 1000, [])]
+
+(* What the oldest record the feature still has says under a key. *)
+let oldest records key = getp (getelem records (Num 0.)) key
+
+let shown (data : value) : string = jsonify ~flags:(jo [("indent", Num 0.)]) data
+
+(* Changes an answer where a later one would show it: at its top and below it. *)
+let change (data : value) : unit =
+  setp (getelem (getp data "list") (Num 1.)) "deep" (Str "changed");
+  setp data "id" (Str "changed")
+
+let quoted (size : int) : string = "\"" ^ String.make (size - 2) 'x' ^ "\""
+
 let () =
   test "at_least_test_feature_present" (fun () -> check "test present" (has_feature "test"));
 
   (* ---------------- netsim ---------------- *)
   if fh_present "netsim" then begin
+    test "netsim.keeps_the_last_max_records" (fun () ->
+        List.iter (fun (records, kept, options) ->
+            let h = make_client [("netsim", jo ([("errorTimes", Num 1.); ("failTimes", Num 2.)] @ options))] in
+            for _ = 1 to records do ignore (op h ~op:"load" ()) done;
+            let applied = getp (track h "netsim") "applied" in
+            check_vnum "calls" (getp (track h "netsim") "calls") (float_of_int records);
+            check_int "records" (size applied) kept;
+            check "the oldest record" (veq (oldest applied "failStatus") (if kept > 0 then Num 503. else Noval)))
+          max_cases);
     test "netsim.fixed_latency_then_delegate" (fun () ->
         let c = make_clock () in
         let h = make_client [("netsim", jo [("latency", Num 250.); ("sleep", clock_sleep_fn c)])] in
@@ -162,6 +187,33 @@ let () =
 
   (* ---------------- retry ---------------- *)
   if fh_present "retry" then begin
+    test "retry.keeps_the_last_max_records" (fun () ->
+        List.iter (fun (records, kept, options) ->
+            let c = make_clock () in
+            let (srv, _) = recording_server
+                ~reply:(fun n _ -> (make_response (if n <= records then 503 else 200) (empty_map ()), None)) () in
+            let h = make_client ~server:srv [
+              ("retry", jo ([("retries", vint_of records); ("minDelay", Num 1.); ("factor", Num 1.);
+                             ("jitter", Bool false); ("sleep", clock_sleep_fn c)] @ options)) ] in
+            check "ok" (op h ~op:"load" ()).or_ok;
+            let retries = getp (track h "retry") "retries" in
+            check_vnum "attempts" (getp (track h "retry") "attempts") (float_of_int records);
+            check_int "records" (size retries) kept;
+            check "the oldest record" (veq (oldest retries "attempt") (if kept > 0 then Num 2. else Noval)))
+          max_cases);
+    test "retry.the_record_masks_a_secret_its_error_quotes" (fun () ->
+        let secret = "sk-retry-secret-0123456789" in
+        let quoting url = "no answer from " ^ url ^ "?key=" ^ secret in
+        List.iter (fun (what, server) ->
+            let cleancfg = Sdk_runtime.make_clean_config (empty_map ()) in
+            let h = make_client ~server ~cleancfg [("retry", jo [("retries", Num 1.); ("minDelay", Num 0.)])] in
+            h.h_utility.u_clean_add h.h_rootctx secret;
+            ignore (op h ~op:"load" ());
+            let kept = vs_str (oldest (getp (track h "retry") "retries") "error") in
+            check (what ^ " reads " ^ kept)
+              (substr_contains kept "?key=[redacted]" && not (substr_contains kept secret)))
+          [("a returned error", (fun ctx url _ -> (Noval, Some (ctx_make_error ctx "boom" (quoting url)))));
+           ("a raised one", (fun _ url _ -> failwith (quoting url)))]);
     test "retry.transient_then_succeeds" (fun () ->
         let c = make_clock () in
         let h = make_client [
@@ -402,6 +454,106 @@ let () =
         let h = make_client ~server:srv [("cache", jo [("ttl", Num 10000.); ("max", Num 1.)])] in
         ignore (op h ~op:"load" ~path:"/a" ()); ignore (op h ~op:"load" ~path:"/b" ()); ignore (op h ~op:"load" ~path:"/a" ());
         check_int "calls" (List.length !calls) 3);
+    test "cache.each_answer_has_a_body_of_its_own" (fun () ->
+        let text = {|{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}|} in
+        let (srv, calls) = recording_server ~reply:(fun _ _ -> (make_texted text, None)) () in
+        let (h, store) = cached srv [("ttl", Num 10000.)] in
+        let miss = op h ~op:"load" ~path:"/w/1" () in
+        let hit = op h ~op:"load" ~path:"/w/1" () in
+        List.iter (fun answer ->
+            check_str "the values of the text" (shown answer.or_data) text;
+            change answer.or_data;
+            check_str "a change to one answer reached a later one"
+              (shown (op h ~op:"load" ~path:"/w/1" ()).or_data) text)
+          [miss; hit];
+        check_int "calls" (List.length !calls) 1;
+        check_str "the hit's text" (vs_str (getp hit.or_response "body")) text;
+        (* An entry counts the values it holds beside its text. *)
+        check_int "the text alone" store.Sdk_features.ca_size (String.length text));
+    test "cache.values_come_back_as_the_transport_gave_them" (fun () ->
+        List.iter (fun text ->
+            let seed = jo [("id", Str "w1"); ("moons", Num 3.); ("list", ja [Num 1.; jo [("deep", Bool true)]])] in
+            let want = shown seed in
+            let (srv, calls) = recording_server ~reply:(fun _ _ ->
+                let res = make_response 200 seed in
+                setp res "body" (Str text);
+                (res, None)) () in
+            let h = make_client ~server:srv [("cache", jo [("ttl", Num 10000.)])] in
+            for _ = 1 to 2 do
+              let seen = (op h ~op:"load" ~path:"/w/1" ()).or_data in
+              check_str "the values given" (shown seen) want;
+              change seen;
+              check_str "a change reached the transport's own value" (shown seed) want
+            done;
+            setp seed "id" (Str "theirs");
+            check_str "a later change of the seed was seen" (shown (op h ~op:"load" ~path:"/w/1" ()).or_data) want;
+            check_int "calls" (List.length !calls) 1)
+          ["not-used"; {|{"id":"w1","moons":"3","list":[1,{"deep":true}]}|}]);
+    test "cache.keeps_what_a_wrapper_beneath_it_changed" (fun () ->
+        List.iter (fun (how, wrap) ->
+            let (srv, calls) = recording_server ~reply:(fun _ _ ->
+                let res = make_texted {|{"id":"w1","name":"theirs"}|} in
+                wrap res;
+                (res, None)) () in
+            let h = make_client ~server:srv [("cache", jo [("ttl", Num 10000.)])] in
+            for _ = 1 to 2 do
+              check_str how (shown (op h ~op:"load" ~path:"/w/1" ()).or_data) {|{"id":"w1","name":"ours"}|}
+            done;
+            check_int how (List.length !calls) 1)
+          [("in place", (fun res -> setp (call_json (getp res "json")) "name" (Str "ours")));
+           ("its own json", (fun res -> setp res "json" (json_thunk (jo [("id", Str "w1"); ("name", Str "ours")]))))]);
+    test "cache.hands_on_unread_what_it_will_not_store" (fun () ->
+        List.iter (fun (what, res, reads) ->
+            let want = call_json (getp res "json") in
+            let seen = ref 0 in
+            setp res "json" (vfunc0 (fun () -> incr seen; want));
+            let (h, store) = cached (fun _ _ _ -> (res, None)) [("ttl", Num 10000.); ("maxBytes", Num 100.)] in
+            let (out, err) = h.h_utility.u_fetcher h.h_rootctx "http://api.test/w/1" (jo [("method", Str "GET")]) in
+            check what (err = None);
+            check_int what !seen reads;
+            check what (veq (call_json (getp out "json")) want);
+            check_vnum what (getp (track h "cache") "bypass") 1.;
+            check_int what store.Sdk_features.ca_size 0)
+          [("a text over the bound", make_texted (quoted 101), 0);
+           ("no lifetime", make_texted ~headers:[("cache-control", Str "no-store")] {|"x"|}, 0);
+           (* How long values are shows only once they are read. *)
+           ("values over the bound", make_response 200 (Str (String.make 99 'x')), 1)]);
+    test "cache.bounds_the_text_of_the_store" (fun () ->
+        let sizes = [("/a", 40); ("/b", 40); ("/c", 40); ("/large", 90); ("/over", 101)] in
+        let (srv, calls) = recording_server ~reply:(fun _ fd ->
+            let url = vs_str (getp fd "url") and base = String.length "http://api.test" in
+            (make_texted (quoted (List.assoc (String.sub url base (String.length url - base)) sizes)), None)) () in
+        let (h, store) = cached srv [("ttl", Num 10000.); ("maxBytes", Num 100.)] in
+        List.iter (fun (path, wanted, total) ->
+            let res = op h ~op:"load" ~path () in
+            check_int path (String.length (vs_str res.or_data)) (List.assoc path sizes - 2);
+            check_int (path ^ " calls") (List.length !calls) wanted;
+            check_int (path ^ " total") store.Sdk_features.ca_size total)
+          [("/a", 1, 40); ("/b", 2, 80);
+           (* The oldest goes, and the two newest stay. *)
+           ("/c", 3, 80); ("/b", 3, 80); ("/c", 3, 80);
+           (* Longer than the bound by itself: handed on whole, and nothing goes. *)
+           ("/over", 4, 80); ("/b", 4, 80);
+           ("/large", 5, 90); ("/large", 5, 90); ("/b", 6, 40)];
+        check_vnum "bypass" (getp (track h "cache") "bypass") 1.);
+    test "cache.an_entry_gives_its_text_back" (fun () ->
+        let c = make_clock () in
+        let (srv, _) = recording_server ~reply:(fun n _ ->
+            ((if n = 9 then make_response 500 Noval else make_texted (Printf.sprintf "\"%d\"" n)), None)) () in
+        let (h, store) = cached srv [("ttl", Num 10000.); ("max", Num 2.); ("now", clock_now_fn c)] in
+        List.iter (fun (opname, path, wait, total) ->
+            clock_advance c wait;
+            ignore (op h ~op:opname ~path ());
+            check_int (opname ^ " " ^ path) store.Sdk_features.ca_size total)
+          [("load", "/a", 0., 3);
+           ("load", "/a", 20000., 3); (* replaces the expired one *)
+           ("load", "/b", 0., 6);
+           ("load", "/c", 0., 6); (* evicts /a *)
+           ("update", "/b", 0., 3);
+           ("update", "/c", 0., 0);
+           ("load", "/d", 0., 3);
+           ("load", "/e", 20000., 6);
+           ("load", "/d", 0., 3)]); (* expired, and the read then failed *)
     test "cache.replayed_body_rereadable" (fun () ->
         let (srv, _) = recording_server ~reply:(fun _ _ -> (make_response 200 (jo [("v", Num 1.)]), None)) () in
         let h = make_client ~server:srv [("cache", jo [("ttl", Num 10000.)])] in
@@ -716,6 +868,17 @@ let () =
 
   (* ---------------- telemetry ---------------- *)
   if fh_present "telemetry" then begin
+    test "telemetry.keeps_the_last_max_spans" (fun () ->
+        List.iter (fun (records, kept, options) ->
+            let exported = ref 0 in
+            let h = make_client [("telemetry", jo (("exporter", vfunc1 (fun _ -> incr exported; Noval)) :: options))] in
+            for n = 1 to records do ignore (op h ~op:"load" ~entity:("w" ^ string_of_int n) ()) done;
+            let spans = getp (track h "telemetry") "spans" in
+            check_int "exported" !exported records;
+            check_int "spans" (size spans) kept;
+            check_vnum "active" (getp (track h "telemetry") "active") 0.;
+            check "the oldest span" (veq (oldest spans "name") (if kept > 0 then Str "w2.load" else Noval)))
+          max_cases);
     test "telemetry.opens_spans_propagates" (fun () ->
         let (srv, calls) = recording_server () in
         let exported = ref [] in

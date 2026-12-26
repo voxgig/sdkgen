@@ -53,6 +53,16 @@ sub make_response {
   };
 }
 
+# make_response as the SDK's own transport answers: the text it read, and the
+# values it parsed from it.
+sub make_texted {
+  my ($text, $headers) = @_;
+  my $res = make_response(200, Voxgig::Struct::parse_json($text), $headers);
+  $res->{body} = $text;
+  $res->{unreadable} = 0;
+  return $res;
+}
+
 sub default_server {
   return sub {
     my ($fctx, $fullurl, $fetchdef) = @_;
@@ -348,6 +358,10 @@ sub drain_stream {
 
 ok(has_feature('test'), 'at least the test feature is present');
 
+# What a feature that lists its records on the client keeps of them. The
+# default keeps a thousand.
+my @MAX_CASES = ([3, 2, 'max' => 2], [3, 0, 'max' => 0], [1001, 1000]);
+
 
 # === netsim ===
 
@@ -422,6 +436,18 @@ if (has_feature('netsim')) {
   }
 }
 else { note('feature "netsim" not present in this SDK') }
+
+if (has_feature('netsim')) {
+  for my $case (@MAX_CASES) {
+    my ($records, $kept, @options) = @$case;
+    my $h = harness([fspec('netsim', 'errorTimes' => 1, 'failTimes' => 2, @options)]);
+    $h->op for 1 .. $records;
+    my $track = $h->track('_netsim');
+    is_deeply([$track->{calls}, scalar @{ $track->{applied} }], [$records, $kept],
+      "netsim keeps the last $kept of $records records");
+    is($track->{applied}[0]{failStatus}, $kept ? 503 : undef, 'netsim drops its oldest record first');
+  }
+}
 
 
 # === body faults ===
@@ -586,6 +612,19 @@ if (has_feature('retry')) {
     is($clock->time, 2000, 'retry honours a server retry-after: waited 2000ms');
   }
 
+  for my $case (@MAX_CASES) {
+    my ($records, $kept, @options) = @$case;
+    my $clock = HarnessClock->new;
+    my ($server) = recording_server(sub { (make_response($_[0] <= $records ? 503 : 200, {}), undef) });
+    my $h = harness([fspec('retry', 'retries' => $records, 'minDelay' => 1, 'factor' => 1,
+      'jitter' => 0, 'sleep' => $clock->sleeper, @options)], server => $server);
+    ok($h->op->{ok}, "retry succeeds after $records retries");
+    my $track = $h->track('_retry');
+    is_deeply([$track->{attempts}, scalar @{ $track->{retries} }], [$records, $kept],
+      "retry keeps the last $kept of $records records");
+    is($track->{retries}[0]{attempt}, $kept ? 2 : undef, 'retry drops its oldest record first');
+  }
+
   {
     my ($server, $calls) = recording_server(sub { (make_response(503), undef) });
     my $h = harness([fspec('retry', 'active' => 0)], server => $server);
@@ -706,6 +745,154 @@ if (has_feature('cache')) {
     $h->op('path' => '/w');
     is(scalar @$calls, 2, 'cache does not cache a non-2xx');
     is($h->track('_cache')->{bypass}, 2, 'cache tracked 2 bypasses');
+  }
+
+  my $written = sub { Voxgig::Struct::jsonify($_[0], { 'indent' => 0 }) };
+
+  {
+    my $text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}';
+    my ($server, $calls) = recording_server(sub { (make_texted($text), undef) });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    my $miss = $h->op('path' => '/w/1');
+    my $hit = $h->op('path' => '/w/1');
+    for my $answer ($miss, $hit) {
+      my $seen = $answer->{data};
+      is($written->($seen), $text, 'cache: an answer holds the values of its text');
+      $seen->{list}[1]{deep} = 'changed';
+      $seen->{id} = 'changed';
+      is($written->($h->op('path' => '/w/1')->{data}), $text, 'cache: a change to one answer reaches no later one');
+    }
+    is(scalar @$calls, 1, 'cache: each of those was a hit');
+    is($hit->{ctx}{response}{body}, $text, 'cache: a hit gives the text');
+    for my $entry (values %{ $h->feature('cache')->{store} }) {
+      is($entry->{snapshot}{data}, undef, 'cache: the entry holds no parsed body beside the text');
+      is($entry->{size}, length($text), 'cache: the entry counts its text');
+    }
+  }
+
+  # Read from its text, the count would be a number.
+  for my $text ('not-used', '{"id":"w1","count":3,"list":[1,{"deep":true}]}') {
+    my $made = sub {
+      Voxgig::Struct::jm('id' => 'w1', 'count' => '3', 'list' => [1, Voxgig::Struct::jm('deep' => Voxgig::Struct::JTRUE())])
+    };
+    my $want = $written->($made->());
+    my $seed = $made->();
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_response(200, $seed);
+      $res->{body} = $text;
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    for my $n (1, 2) {
+      my $seen = $h->op('path' => '/w/1')->{data};
+      is($written->($seen), $want, "cache: answer $n holds the values the transport gave");
+      $seen->{list}[1]{deep} = 'changed';
+      $seen->{id} = 'changed';
+      is($written->($seed), $want, "cache: a change to answer $n does not reach the transport's own value");
+    }
+    $seed->{id} = 'theirs';
+    is($written->($h->op('path' => '/w/1')->{data}), $want, 'cache: the entry holds a copy of its own');
+    is(scalar @$calls, 1, 'cache: values are stored');
+  }
+
+  # A plain hash has no order that the text could lose.
+  for my $case ([{ 'a' => 2, 'b' => 1 }, 0], [{ 'b' => 1 }, 1], [{ 'a' => 2, 'b' => 1, 'c' => 3 }, 1]) {
+    my ($given, $valued) = @$case;
+    my $names = CORE::join(',', sort keys %$given);
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_texted('{"b":1,"a":2}');
+      $res->{json} = sub { $given };
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    is_deeply($h->op('path' => '/w/1')->{data}, $given, "cache gives a plain hash of $names: answer $_") for 1, 2;
+    is(scalar @$calls, 1, "cache gives a plain hash of $names: 1 call");
+    is($_->{snapshot}{valued}, $valued, "cache keeps the values of $names beside the text: $valued")
+      for values %{ $h->feature('cache')->{store} };
+  }
+
+  for my $case (
+    ['in place', sub { $_[0]{json}->()->{name} = 'ours' }],
+    ['its own json', sub { $_[0]{json} = sub { Voxgig::Struct::jm('id' => 'w1', 'name' => 'ours') } }],
+  ) {
+    my ($how, $change) = @$case;
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_texted('{"id":"w1","name":"theirs"}');
+      $change->($res);
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    is($written->($h->op('path' => '/w/1')->{data}), '{"id":"w1","name":"ours"}',
+      "cache keeps what a wrapper beneath it changed, $how: answer $_") for 1, 2;
+    is(scalar @$calls, 1, "cache keeps what a wrapper beneath it changed, $how: 1 call");
+  }
+
+  for my $case (
+    ['a text over the bound', make_texted('"' . ('x' x 99) . '"'), 0],
+    ['an answer of no lifetime', make_texted('"x"', { 'cache-control' => 'no-store' }), 0],
+    # How long values are shows only once they are read.
+    ['values over the bound', make_response(200, 'x' x 99), 1],
+  ) {
+    my ($what, $res, $reads) = @$case;
+    my $want = $res->{json}->();
+    my $seen = 0;
+    $res->{json} = sub { $seen++; $want };
+    my $h = harness([fspec('cache', 'ttl' => 10000, 'maxBytes' => 100)], server => sub { ($res, undef) });
+    my ($out, $err) = $h->{utility}{fetcher}->($h->{rootctx}, 'http://api.test/w/1', { 'method' => 'GET' });
+    is($seen, $reads, "cache reads $what $reads time(s)");
+    is($out->{json}->(), $want, "cache hands on $what");
+    is($h->track('_cache')->{bypass}, 1, "cache passes by $what");
+    is(scalar keys %{ $h->feature('cache')->{store} }, 0, "cache does not store $what");
+  }
+
+  {
+    my %sizes = ('/a' => 40, '/b' => 40, '/c' => 40, '/large' => 90, '/over' => 101);
+    my $calls = 0;
+    my $h = harness([fspec('cache', 'ttl' => 10000, 'maxBytes' => 100)], server => sub {
+      my ($fctx, $url) = @_;
+      $calls++;
+      (my $path = $url) =~ s{^http://api\.test}{};
+      return (make_texted('"' . ('x' x ($sizes{$path} - 2)) . '"'), undef);
+    });
+    my $n = 0;
+    for my $step (
+      ['/a', 1, 40], ['/b', 2, 80],
+      # The oldest goes, and the two newest stay.
+      ['/c', 3, 80], ['/b', 3, 80], ['/c', 3, 80],
+      # Longer than the bound by itself: handed on whole, and nothing goes.
+      ['/over', 4, 80], ['/b', 4, 80],
+      ['/large', 5, 90], ['/large', 5, 90], ['/b', 6, 40],
+    ) {
+      my ($path, $wanted, $total) = @$step;
+      $n++;
+      my $data = $h->op('path' => $path)->{data};
+      is_deeply([length($data), $calls, $h->feature('cache')->{size}], [$sizes{$path} - 2, $wanted, $total],
+        "cache bounds the text of the store: read $n, $path");
+    }
+    is($h->track('_cache')->{bypass}, 1, 'cache bounds the text of the store: 1 passed by');
+  }
+
+  {
+    my $clock = HarnessClock->new;
+    my ($server) = recording_server(sub {
+      ((9 == $_[0] ? make_response(500) : make_texted(qq("$_[0]"))), undef) });
+    my $h = harness([fspec('cache', 'ttl' => 10000, 'max' => 2, 'now' => $clock->now)], server => $server);
+    for my $step (
+      ['load', '/a', 0, 3],
+      ['load', '/a', 20000, 3], # replaces the expired one
+      ['load', '/b', 0, 6],
+      ['load', '/c', 0, 6], # evicts /a
+      ['update', '/b', 0, 3],
+      ['update', '/c', 0, 0],
+      ['load', '/d', 0, 3],
+      ['load', '/e', 20000, 6],
+      ['load', '/d', 0, 3], # expired, and the read then failed
+    ) {
+      my ($opname, $path, $wait, $total) = @$step;
+      $clock->advance($wait);
+      $h->op('opname' => $opname, 'path' => $path);
+      is($h->feature('cache')->{size}, $total, "cache: an entry gives its text back: $opname $path");
+    }
   }
 
   {
@@ -993,6 +1180,17 @@ if (has_feature('telemetry')) {
     my $t = $h->track('_telemetry');
     ok(!$t->{spans}[0]{ok}, 'telemetry records a failed span on error');
     is($t->{active}, 0, 'telemetry no active spans left');
+  }
+
+  for my $case (@MAX_CASES) {
+    my ($records, $kept, @options) = @$case;
+    my $exported = 0;
+    my $h = harness([fspec('telemetry', 'exporter' => sub { $exported++ }, @options)]);
+    $h->op('entity' => "w$_") for 1 .. $records;
+    my $track = $h->track('_telemetry');
+    is_deeply([$exported, scalar @{ $track->{spans} }, $track->{active}], [$records, $kept, 0],
+      "telemetry keeps the last $kept of $records spans");
+    is($track->{spans}[0]{name}, $kept ? 'w2.load' : undef, 'telemetry drops its oldest span first');
   }
 
   {

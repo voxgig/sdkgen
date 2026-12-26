@@ -10,15 +10,16 @@ const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
   const app = elixirApp(model, target)
   const carried = featureDocs(model, target).map((f: any) => f.name)
   const recorders = ['audit', 'debug', 'telemetry', 'cost'].filter((n) => carried.includes(n))
-  const bounded = ['audit', 'debug'].filter((n) => carried.includes(n))
+  const counted = ['audit', 'debug', 'telemetry', 'cost', 'netsim'].filter((n) => carried.includes(n))
+  const bounded = ['audit', 'debug', 'telemetry', 'retry', 'netsim'].filter((n) => carried.includes(n))
   const code = (n: string) => '`' + n + '`'
   const listed = (ns: string[]) => ns.length < 2 ? ns.map(code).join('')
     : ns.slice(0, -1).map(code).join(', ') + ' and ' + code(ns[ns.length - 1])
   const kept = [
     'An entity reused across calls keeps each call\'s old match and data.',
-    ...(carried.includes('cache') ? ['The `cache` feature keeps the entries it replaces.'] : []),
-    ...(0 < recorders.length ? ['The record-keeping ' + (1 < recorders.length ? 'features ' : 'feature ') +
-      listed(recorders) + (1 < recorders.length ? ' add' : ' adds') + ' one or two rows on every call.'] : []),
+    ...(0 < counted.length ? ['The record-keeping ' + (1 < counted.length ? 'features ' : 'feature ') +
+      listed(counted) + (1 < counted.length ? ' add' : ' adds') + ' one or two rows on every call.'] : []),
+    ...(carried.includes('retry') ? ['The `retry` feature adds one row on every retry.'] : []),
     ...(0 < bounded.length ? ['The `max` option of ' + listed(bounded) +
       ' bounds the buffer, not the heap, since an evicted entry stays.'] : []),
   ].join(' ')

@@ -118,10 +118,14 @@ private:
 
     Value out = ctx->utility->clean(ctx, span);
 
+    int max = std::max(0, fopt::foptInt(options, "max", 1000));
     {
       std::lock_guard<std::mutex> hold(lock);
       activeSpans--;
       spans.as_list()->push_back(out);
+      while (max < (int) spans.as_list()->size()) {
+        spans.as_list()->erase(spans.as_list()->begin());
+      }
     }
 
     Value exporter = getp(options, "exporter");

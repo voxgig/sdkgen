@@ -113,6 +113,10 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
     lock.synchronized {
       this.activeSpans -= 1
       this.spans.add(out)
+      val max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000))
+      while (this.spans.size() > max) {
+        this.spans.remove(0)
+      }
     }
 
     this.options.get("exporter") match {

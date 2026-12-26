@@ -167,6 +167,14 @@ class FtHarness
         ];
     }
 
+    // response as the SDK's own transport answers: the text it read, and the
+    // values it parsed from it.
+    public static function texted(string $text, array $headers = []): array
+    {
+        return array_merge(self::response(200, json_decode($text, true), $headers),
+            ['body' => $text, 'unreadable' => false]);
+    }
+
     /**
      * @param array $features list of ['name' => ..., 'options' => [...]]
      */
@@ -393,6 +401,16 @@ class FtHarness
 
 class FeatureTest extends TestCase
 {
+    // What a feature that lists its records on the client keeps of them. The
+    // default keeps a thousand.
+    private const MAX_CASES = [[3, 2, ['max' => 2]], [3, 0, ['max' => 0]], [1001, 1000, []]];
+
+    private static function held(FtHarness $h, string $prop): mixed
+    {
+        $cache = $h->feature('cache');
+        return (new ReflectionProperty($cache, $prop))->getValue($cache);
+    }
+
     private function needs(string ...$names): void
     {
         foreach ($names as $n) {
@@ -513,6 +531,20 @@ class FeatureTest extends TestCase
         $res = $h->op(['op' => 'load']);
         $this->assertSame(429, $res['result']->status);
         $this->assertSame('3', $res['result']->headers['retry-after']);
+    }
+
+    public function test_netsim_keeps_the_last_max_records(): void
+    {
+        $this->needs('netsim');
+        foreach (self::MAX_CASES as [$records, $kept, $options]) {
+            $h = new FtHarness([['name' => 'netsim', 'options' => ['errorTimes' => 1, 'failTimes' => 2] + $options]]);
+            for ($n = 0; $n < $records; $n++) {
+                $h->op();
+            }
+            $track = $h->client->_netsim;
+            $this->assertSame([$records, $kept], [$track['calls'], count($track['applied'])]);
+            $this->assertSame($kept > 0 ? 503 : null, $track['applied'][0]['failStatus'] ?? null);
+        }
     }
 
     public function test_netsim_inactive_does_not_wrap(): void
@@ -641,6 +673,22 @@ class FeatureTest extends TestCase
             ]],
         ]);
         $this->assertSame(500, $h->op(['op' => 'load'])['result']->status);
+    }
+
+    public function test_retry_keeps_the_last_max_records(): void
+    {
+        $this->needs('retry');
+        foreach (self::MAX_CASES as [$records, $kept, $options]) {
+            $clock = new FtClock();
+            $rec = new FtRecorder(fn (int $n) => FtHarness::response($n <= $records ? 503 : 200, []));
+            $h = new FtHarness([['name' => 'retry', 'options' => [
+                'retries' => $records, 'minDelay' => 1, 'factor' => 1, 'jitter' => false, 'sleep' => $clock->sleep(),
+            ] + $options]], $rec->server());
+            $this->assertTrue($h->op()['ok']);
+            $track = $h->client->_retry;
+            $this->assertSame([$records, $kept], [$track['attempts'], count($track['retries'])]);
+            $this->assertSame($kept > 0 ? 2 : null, $track['retries'][0]['attempt'] ?? null);
+        }
     }
 
     public function test_retry_does_not_retry_a_non_retryable_status(): void
@@ -823,6 +871,137 @@ class FeatureTest extends TestCase
         $h->op(['op' => 'load', 'path' => '/w']);
         $this->assertCount(2, $rec->calls);
         $this->assertSame(2, $h->client->_cache['bypass']);
+    }
+
+    public function test_cache_an_answer_is_kept_as_its_text(): void
+    {
+        $this->needs('cache');
+        $text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}';
+        $rec = new FtRecorder(fn () => FtHarness::texted($text));
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000]]], $rec->server());
+        for ($n = 0; $n < 3; $n++) {
+            $seen = $h->op(['path' => '/w/1']);
+            $this->assertSame(json_decode($text, true), $seen['data']);
+            $this->assertSame($text, $seen['ctx']->response->body);
+        }
+        $this->assertCount(1, $rec->calls);
+        foreach (self::held($h, 'store') as $entry) {
+            $this->assertNull($entry['snapshot']['data'], 'the entry holds a parsed body beside the text');
+            $this->assertSame(strlen($text), $entry['size']);
+        }
+    }
+
+    // Read from its text, the price would be an integer and the object an array.
+    public function test_cache_values_come_back_as_the_transport_gave_them(): void
+    {
+        $this->needs('cache');
+        $made = fn (): array => ['id' => 'w1', 'price' => 3.0, 'list' => [1, (object)['deep' => true]]];
+        $want = serialize($made());
+        foreach (['not-used', '{"id":"w1","price":3,"list":[1,{"deep":true}]}'] as $text) {
+            $seed = $made();
+            $rec = new FtRecorder(fn () => array_merge(FtHarness::response(200, $seed), ['body' => $text]));
+            $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000]]], $rec->server());
+            for ($n = 0; $n < 2; $n++) {
+                $seen = $h->op(['path' => '/w/1'])['data'];
+                $this->assertSame($want, serialize($seen));
+                $seen['list'][1]->deep = 'changed';
+                $this->assertSame($want, serialize($seed), "a change reached the transport's own value");
+            }
+            $seed['list'][1]->deep = 'theirs';
+            $this->assertSame($want, serialize($h->op(['path' => '/w/1'])['data']));
+            $this->assertCount(1, $rec->calls);
+        }
+    }
+
+    public function test_cache_keeps_what_a_wrapper_beneath_it_changed(): void
+    {
+        $this->needs('cache');
+        $ours = ['id' => 'w1', 'price' => 3.0];
+        foreach ([
+            'its own json' => ['json' => fn () => $ours],
+            'its own text' => ['json' => fn () => $ours, 'body' => '{"id":"w1","price":4}'],
+        ] as $how => $change) {
+            $rec = new FtRecorder(fn () => array_merge(FtHarness::texted('{"id":"w1","price":3}'), $change));
+            $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000]]], $rec->server());
+            $this->assertSame($ours, $h->op(['path' => '/w/1'])['data'], $how);
+            $this->assertSame($ours, $h->op(['path' => '/w/1'])['data'], $how);
+            $this->assertCount(1, $rec->calls, $how);
+        }
+    }
+
+    public function test_cache_hands_on_unread_what_it_will_not_store(): void
+    {
+        $this->needs('cache');
+        $long = str_repeat('x', 99);
+        foreach ([
+            'a text over the bound' => [FtHarness::texted('"' . $long . '"'), 0],
+            'no lifetime' => [FtHarness::texted('"x"', ['cache-control' => 'no-store']), 0],
+            // How long values are shows only once they are read.
+            'values over the bound' => [FtHarness::response(200, $long), 1],
+        ] as $what => [$res, $reads]) {
+            $want = $res['json']();
+            $seen = 0;
+            $res['json'] = function () use (&$seen, $want): mixed {
+                $seen++;
+                return $want;
+            };
+            $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'maxBytes' => 100]]],
+                fn (): array => [$res, null]);
+            [$out] = ($h->utility->fetcher)($h->rootctx, 'http://api.test/w/1', ['method' => 'GET']);
+            $this->assertSame($reads, $seen, $what);
+            $this->assertSame($want, $out['json'](), $what);
+            $this->assertSame(1, $h->client->_cache['bypass'], $what);
+            $this->assertCount(0, self::held($h, 'store'), $what);
+        }
+    }
+
+    public function test_cache_bounds_the_text_of_the_store(): void
+    {
+        $this->needs('cache');
+        $sizes = ['/a' => 40, '/b' => 40, '/c' => 40, '/large' => 90, '/over' => 101];
+        $calls = 0;
+        $server = function (ProjectNameContext $_ctx, string $url) use ($sizes, &$calls): array {
+            $calls++;
+            return [FtHarness::texted('"' . str_repeat('x', $sizes[str_replace('http://api.test', '', $url)] - 2) . '"'), null];
+        };
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'maxBytes' => 100]]], $server);
+        foreach ([
+            ['/a', 1, 40], ['/b', 2, 80],
+            // The oldest goes, and the two newest stay.
+            ['/c', 3, 80], ['/b', 3, 80], ['/c', 3, 80],
+            // Longer than the bound by itself: handed on whole, and nothing goes.
+            ['/over', 4, 80], ['/b', 4, 80],
+            ['/large', 5, 90], ['/large', 5, 90], ['/b', 6, 40],
+        ] as $n => [$path, $wanted, $total]) {
+            $data = $h->op(['path' => $path])['data'];
+            $this->assertSame([$sizes[$path] - 2, $wanted, $total],
+                [strlen($data), $calls, self::held($h, 'size')], "read {$n}, {$path}");
+        }
+        $this->assertSame(1, $h->client->_cache['bypass']);
+    }
+
+    public function test_cache_an_entry_gives_its_text_back(): void
+    {
+        $this->needs('cache');
+        $clock = new FtClock();
+        $rec = new FtRecorder(fn (int $n) => 9 === $n ? FtHarness::response(500) : FtHarness::texted('"' . $n . '"'));
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'max' => 2, 'now' => $clock->now()]]],
+            $rec->server());
+        foreach ([
+            ['load', '/a', 0, 3],
+            ['load', '/a', 20000, 3], // replaces the expired one
+            ['load', '/b', 0, 6],
+            ['load', '/c', 0, 6], // evicts /a
+            ['update', '/b', 0, 3],
+            ['update', '/c', 0, 0],
+            ['load', '/d', 0, 3],
+            ['load', '/e', 20000, 6],
+            ['load', '/d', 0, 3], // expired, and the read then failed
+        ] as [$op, $path, $wait, $total]) {
+            $clock->advance($wait);
+            $h->op(['op' => $op, 'path' => $path]);
+            $this->assertSame($total, self::held($h, 'size'), "{$op} {$path}");
+        }
     }
 
     public function test_cache_a_body_that_declares_another_type_than_json_passes_by_unread(): void
@@ -1173,6 +1352,23 @@ class FeatureTest extends TestCase
         ]);
         $h->op(['op' => 'load']);
         $this->assertFalse($h->client->_telemetry['spans'][0]['ok']);
+    }
+
+    public function test_telemetry_keeps_the_last_max_spans(): void
+    {
+        $this->needs('telemetry');
+        foreach (self::MAX_CASES as [$records, $kept, $options]) {
+            $exported = 0;
+            $h = new FtHarness([['name' => 'telemetry', 'options' => [
+                'exporter' => function () use (&$exported): void { $exported++; },
+            ] + $options]]);
+            for ($n = 1; $n <= $records; $n++) {
+                $h->op(['entity' => 'w' . $n]);
+            }
+            $track = $h->client->_telemetry;
+            $this->assertSame([$records, $kept, 0], [$exported, count($track['spans']), $track['active']]);
+            $this->assertSame($kept > 0 ? 'w2.load' : null, $track['spans'][0]['name'] ?? null);
+        }
     }
 
     public function test_telemetry_injected_idgen_and_clock(): void
