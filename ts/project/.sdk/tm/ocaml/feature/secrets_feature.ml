@@ -356,10 +356,6 @@ let make ?(plugins : Defs.definition list = [])
   let buyer_slot () : value =
     if getp !target "feature" = Str "secrets" then getp !target "slot" else Noval in
 
-  (* The schemes of the set that place a credential: every one but the signer. *)
-  let placing () : value list =
-    List.filter (fun s -> getp s "kind" <> Str "hmac") (Sdk_option.schemes_of !set) in
-
   (* Under Basic the token is the user half: prepare_auth's pair, with the
    * password as the chain resolved it, else as the caller set it. *)
   let pair (scheme : value) (token : string) : string =
@@ -406,20 +402,43 @@ let make ?(plugins : Defs.definition list = [])
     end
     else begin
       (match getp fetchdef "headers" with
-       | Map _ as headers ->
+       (* As prepare_auth has it, auth switched off leaves the headers as they are. *)
+       | Map _ as headers when authon () ->
          (* The header prepare_auth writes, lower-cased. *)
          let name = String.lowercase_ascii name in
-         if authon () then begin
-           let value = if getp scheme "kind" = Str "basic" then pair scheme token else token in
-           let prefix = match (if !lone then live "auth.prefix" else getp auth "prefix") with
-             | Str s -> s
-             | _ -> "" in
-           setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
-         end
-         else ignore (delprop headers (Str name))
+         let value = if getp scheme "kind" = Str "basic" then pair scheme token else token in
+         let prefix = match (if !lone then live "auth.prefix" else getp auth "prefix") with
+           | Str s -> s
+           | _ -> "" in
+         Sdk_runtime.drop_headers headers [name];
+         setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
        | _ -> ());
       url
     end in
+
+  (* Whether a call's own headers hold the one a scheme's credential goes in. *)
+  let owns (scheme : value) (own : string list) : bool =
+    match !client, scheme with
+    | Some { cl_rootctx = Some rctx; _ }, Map _ -> Sdk_runtime.carries rctx scheme !lone own
+    | _ -> false in
+
+  (* Each resolved credential of the set, where prepare_auth placed the
+   * options'. A MISS leaves what prepare_auth built. *)
+  let place (own : string list) (url : string) (fetchdef : value) : string =
+    match !client with
+    | Some { cl_rootctx = Some rctx; _ } ->
+      let signing = Sdk_option.feature_option rctx "hmac" "active" = Bool true in
+      let (tokens, lacking) = List.fold_left (fun (tokens, lacking) scheme ->
+          let signs = getp scheme "kind" = Str "hmac" in
+          if (signs && signing) || owns scheme own then (tokens, lacking)
+          else match if signs then "" else credential (Sdk_option.slot_id scheme) with
+            | "" -> (tokens, lacking @ [scheme])
+            | token -> (tokens @ [(scheme, token)], lacking))
+          ([], []) (Sdk_option.schemes_of !set) in
+      if [] <> tokens && authon () then
+        Sdk_runtime.drop_caller_headers rctx (getp fetchdef "headers") own lacking;
+      List.fold_left (fun url (scheme, token) -> reauth scheme url fetchdef token) url tokens
+    | _ -> url in
 
   let spent (x : xchg) (res : value) : bool =
     match res with
@@ -710,24 +729,25 @@ let make ?(plugins : Defs.definition list = [])
       count "refusals";
       (Noval, Some (ctx_make_error fctx "secrets_init" msg))
     | None ->
-      (match resolve () with
-       | Error msg ->
-         count "refusals";
-         let blocked = locked lock (fun () -> let b = !refused in refused := None; b) in
-         (Noval, Some (match blocked with
-            | Some e -> e
-            | None -> ctx_make_error fctx "secrets_provider" msg))
-       | Ok () ->
-         renew ();
-         (* Each resolved credential of the set, where prepare_auth placed the
-          * options'. A MISS leaves what prepare_auth built. *)
-         let url = List.fold_left (fun url scheme ->
-             match credential (Sdk_option.slot_id scheme) with
-             | "" -> url
-             | token -> reauth scheme url fetchdef token) url (placing ()) in
-         (match !exchange with
-          | None -> inner fctx url fetchdef
-          | Some x -> withrefresh x fctx url fetchdef inner)) in
+      let own = Sdk_runtime.own_headers fctx in
+      let owned = owns !target own in
+      (* A call that passes the client's one credential itself needs nothing
+       * resolved or bought for it. *)
+      if !lone && owned then inner fctx url fetchdef
+      else match resolve () with
+        | Error msg ->
+          count "refusals";
+          let blocked = locked lock (fun () -> let b = !refused in refused := None; b) in
+          (Noval, Some (match blocked with
+             | Some e -> e
+             | None -> ctx_make_error fctx "secrets_provider" msg))
+        | Ok () ->
+          renew ();
+          let url = place own url fetchdef in
+          (match !exchange with
+           (* A refusal of the call's own credential is not one of an expired token. *)
+           | Some x when not owned -> withrefresh x fctx url fetchdef inner
+           | _ -> inner fctx url fetchdef) in
 
   (* Init is sync by feature contract: build the chain, never look anything
    * up here. Construction contacts nothing - a provider opens nothing until

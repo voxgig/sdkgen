@@ -79,10 +79,6 @@ public final class SecretsFeature: BaseFeature {
   private var declared = false
   private var target: VMap?
   private var lone = true
-  private var basic = false
-  private var credin = "header"
-  private var credname = "Authorization"
-  private var prefix = ""
   private var tokenid: String?
 
   // Each record the chain is asked for, by its option's id, in the set's
@@ -215,13 +211,6 @@ public final class SecretsFeature: BaseFeature {
       ?? schemes.first(where: { "hmac" != gp($0, "kind").asString })
     lone = 1 == schemes.count
     declared = nil != configOption(ctx, OPTION["auth"]).asMap
-    basic = "basic" == gp(target, "kind").asString
-    let auth = gp(target, "auth")
-    let authin = gp(auth, "in").asString ?? ""
-    credin = "query" == authin || "cookie" == authin ? authin : "header"
-    let authname = gp(auth, "name").asString ?? ""
-    credname = "" == authname ? "Authorization" : authname
-    prefix = gp(auth, "prefix").asString ?? ""
     tokenid = slotId(target)
 
     if !active {
@@ -580,6 +569,14 @@ public final class SecretsFeature: BaseFeature {
     if let e = initerr {
       throw e
     }
+
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    let own = ownHeaders(ctx)
+    let owned = owns(own, target)
+    if lone && owned {
+      return try inner(ctx, url, fetchdef)
+    }
     try resolve()
     renew()
 
@@ -588,14 +585,10 @@ public final class SecretsFeature: BaseFeature {
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
-    var sendurl = url
-    let token = getcred()
-    if "" != token {
-      sendurl = reauth(sendurl, fetchdef, token)
-    }
-    sendurl = replace(sendurl, fetchdef)
+    let sendurl = place(own, url, fetchdef)
 
-    if nil == exchange {
+    // A refusal of the call's own credential is not one of an expired token.
+    if nil == exchange || owned {
       return try inner(ctx, sendurl, fetchdef)
     }
 
@@ -666,7 +659,7 @@ public final class SecretsFeature: BaseFeature {
         }
       }
 
-      sendurl = reauth(sendurl, fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, target, token)
 
       attempt += 1
     }
@@ -701,10 +694,50 @@ public final class SecretsFeature: BaseFeature {
     return held[id] ?? ""
   }
 
-  // Where prepareAuth placed the credential the API refused: a header, the
-  // query of the URL sent again, or the cookie. A set of one scheme takes the
-  // client's auth.name and auth.prefix options; several, the scheme's own.
-  private func reauth(_ url: String, _ fetchdef: VMap, _ token: String) -> String {
+  // Puts what the chain resolved, and the exchange bought, where prepareAuth
+  // placed each scheme's credential: the token held for the scheme it goes
+  // to, each other scheme's record. The hmac feature reads a signing scheme's
+  // records itself, beneath this wrapper.
+  private func place(_ own: [String], _ url: String, _ fetchdef: VMap) -> String {
+    let signing = featureOption(rootctx, "hmac", "active") == .bool(true)
+    var tokens: [(scheme: VMap, token: String)] = []
+    var lacking: [VMap] = []
+    for scheme in setSchemes(declaredSet(rootctx)) {
+      let signs = "hmac" == gp(scheme, "kind").asString
+      if (signs && signing) || owns(own, scheme) {
+        continue
+      }
+      let buys = gp(scheme, "name") == gp(target, "name")
+      let token = buys ? getcred() : signs ? "" : heldValue(slotId(scheme))
+      if token.isEmpty {
+        lacking.append(scheme)
+      } else {
+        tokens.append((scheme: scheme, token: token))
+      }
+    }
+
+    if !tokens.isEmpty, authon(), let headers = gp(fetchdef, "headers").asMap {
+      dropCallerHeaders(rootctx, headers, own, lacking)
+    }
+    var sendurl = url
+    for (scheme, token) in tokens {
+      sendurl = reauth(sendurl, fetchdef, scheme, token)
+    }
+    return sendurl
+  }
+
+  // Whether a call's own headers hold the one a scheme's credential goes in.
+  private func owns(_ own: [String], _ scheme: VMap?) -> Bool {
+    guard let scheme = scheme else {
+      return false
+    }
+    return schemeHeaders(rootctx, [scheme], lone).contains { own.contains($0) }
+  }
+
+  // A scheme's credential where prepareAuth places it: a header, the query of
+  // the URL sent, or the cookie. A set of one scheme takes the client's
+  // auth.name and auth.prefix options; several, the scheme's own.
+  private func reauth(_ url: String, _ fetchdef: VMap, _ scheme: VMap?, _ token: String) -> String {
     // Auth switched off means NO credential, the same answer prepareAuth
     // gives. Reached defensively - withrefresh does not retry at all when
     // auth is off - but this is the function that writes the credential, so
@@ -712,72 +745,35 @@ public final class SecretsFeature: BaseFeature {
     // construction (this feature never writes it), so the read is safe
     // on any thread.
     let on = authon()
+    let auth = gp(scheme, "auth")
     let given = lone ? (option(rootctx, OPTION["auth.name"]).asString ?? "") : ""
-    let at = "" == given ? credname : given
-    let joined = lone ? (option(rootctx, OPTION["auth.prefix"]).asString ?? "") : prefix
-    return place(url, fetchdef, credin, at, joined, on ? (basic ? pair(token) : token) : nil)
-  }
+    let declared = gp(auth, "name").asString ?? ""
+    let name = !given.isEmpty ? given : declared.isEmpty ? "Authorization" : declared
+    let prefix = (lone ? option(rootctx, OPTION["auth.prefix"]) : gp(auth, "prefix")).asString ?? ""
+    let value: String? = !on ? nil : "basic" == gp(scheme, "kind").asString ? pair(scheme, token) : token
 
-  // The set's other credentials the chain resolved, placed as prepareAuth
-  // places each: it placed the options' values, before this resolution.
-  private func replace(_ url: String, _ fetchdef: VMap) -> String {
-    if lone || !authon() {
-      return url
-    }
-    var sendurl = url
-    for scheme in setSchemes(authSet(rootctx)) {
-      if "hmac" == gp(scheme, "kind").asString || gp(scheme, "name") == gp(target, "name") {
-        continue
-      }
-      var value = heldValue(slotId(scheme))
-      if "" == value {
-        continue
-      }
-      if "basic" == gp(scheme, "kind").asString {
-        let pass = heldOption(rootctx, slotId(scheme, "pass")).asString ?? ""
-        value = Data((value + ":" + pass).utf8).base64EncodedString()
-        register(value)
-      }
-      let auth = gp(scheme, "auth")
-      let authin = gp(auth, "in").asString ?? ""
-      sendurl = place(sendurl, fetchdef, "query" == authin || "cookie" == authin ? authin : "header",
-        gp(auth, "name").asString ?? "", gp(auth, "prefix").asString ?? "", value)
-    }
-    return sendurl
-  }
-
-  // A credential where prepareAuth places one, or with none, removed: a
-  // header, lower-cased and with any prefix space-joined, the query, or the
-  // cookie.
-  private func place(_ url: String, _ fetchdef: VMap, _ authin: String, _ name: String,
-                     _ prefix: String, _ value: String?) -> String {
+    let authin = gp(auth, "in").asString ?? ""
     if "query" == authin {
       return SecretsFeature.requery(url, name, value)
     }
-
     guard let headers = gp(fetchdef, "headers").asMap else {
       return url
     }
-
     if "cookie" == authin {
       SecretsFeature.recookie(headers, name, value)
-      return url
-    }
-
-    let header = name.lowercased()
-    if let value = value {
-      // Empty prefix (raw apiKey credential) must not add a leading space -
-      // prepareAuth's rule, repeated here because this is the other writer.
-      headers.entries[header] = .string("" == prefix ? value : prefix + " " + value)
-    } else {
-      headers.entries.removeValue(forKey: header)
+    } else if let value = value {
+      // The header prepareAuth wrote, lower-cased. Empty prefix (raw apiKey
+      // credential) must not add a leading space - prepareAuth's rule,
+      // repeated here because this is the other writer.
+      dropHeaders(headers, [name])
+      headers.entries[name.lowercased()] = .string(prefix.isEmpty ? value : prefix + " " + value)
     }
     return url
   }
 
   // Under Basic the token is the user half: prepareAuth's pair.
-  private func pair(_ token: String) -> String {
-    let pass = heldOption(rootctx, slotId(target, "pass")).asString ?? ""
+  private func pair(_ scheme: VMap?, _ token: String) -> String {
+    let pass = heldOption(rootctx, slotId(scheme, "pass")).asString ?? ""
     let pair = Data((token + ":" + pass).utf8).base64EncodedString()
     register(pair)
     return pair

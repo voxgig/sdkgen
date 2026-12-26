@@ -505,6 +505,13 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	if nil != f.initerr {
 		return nil, f.initerr
 	}
+	// A call that passes the client's one credential itself needs nothing
+	// resolved or bought for it.
+	own := utility.OwnHeaders(ctx)
+	owned := f.owns(own, f.target())
+	if f.lone && owned {
+		return inner(ctx, url, fetchdef)
+	}
 	if err := f.resolve(); nil != err {
 		return nil, err
 	}
@@ -515,9 +522,10 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	// instead (see `cred` and `held`), so the wrapper writes them here - same
 	// construction, same suppression rules - and the shared options map
 	// stays untouched.
-	url = f.place(url, fetchdef)
+	url = f.place(own, url, fetchdef)
 
-	if nil == f.exchange {
+	// A refusal of the call's own credential is not one of an expired token.
+	if nil == f.exchange || owned {
 		return inner(ctx, url, fetchdef)
 	}
 
@@ -602,18 +610,47 @@ func (f *SecretsFeature) Credential(id ...string) string {
 	return f.held[id[0]]
 }
 
+// owns says whether a call's own headers hold the one a scheme's credential goes in.
+func (f *SecretsFeature) owns(own []string, scheme map[string]any) bool {
+	if nil == scheme {
+		return false
+	}
+	return slices.ContainsFunc(
+		utility.SchemeHeaders(f.rootctx, []map[string]any{scheme}, f.lone),
+		func(name string) bool { return slices.Contains(own, name) })
+}
+
 // place writes what the chain resolved where prepareAuth placed each scheme's
-// credential. The hmac feature reads a signing scheme's records itself.
-func (f *SecretsFeature) place(url string, fetchdef map[string]any) string {
+// credential, over the caller's headers under a scheme's name and beside the
+// call's own. The hmac feature reads a signing scheme's records itself.
+func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any) string {
+	signing := true == core.FeatureOption(f.rootctx, "hmac", "active")
+	tokens := make([]string, len(f.schemes))
+	placed := false
+	lacking := []map[string]any{}
 	for i, scheme := range f.schemes {
-		token := ""
-		if i == f.targetat {
-			token = f.getcred()
-		} else if "hmac" != scheme["kind"] {
-			token = f.Credential(core.SlotId(scheme, ""))
+		signs := "hmac" == scheme["kind"]
+		if (signs && signing) || f.owns(own, scheme) {
+			continue
 		}
-		if "" != token {
-			url = f.reauthAt(url, fetchdef, scheme, token)
+		if i == f.targetat {
+			tokens[i] = f.getcred()
+		} else if !signs {
+			tokens[i] = f.Credential(core.SlotId(scheme, ""))
+		}
+		if "" == tokens[i] {
+			lacking = append(lacking, scheme)
+		} else {
+			placed = true
+		}
+	}
+
+	if headers, _ := fetchdef["headers"].(map[string]any); placed && f.authon() {
+		utility.DropCallerHeaders(f.rootctx, headers, own, lacking)
+	}
+	for i, scheme := range f.schemes {
+		if "" != tokens[i] {
+			url = f.reauthAt(url, fetchdef, scheme, tokens[i])
 		}
 	}
 	return url
@@ -625,8 +662,9 @@ func (f *SecretsFeature) reauth(url string, fetchdef map[string]any, token strin
 }
 
 // reauthAt places a token where prepareAuth placed a scheme's credential (a
-// header, the URL's query, the cookie), or with auth off takes it away. Only a
-// set of one scheme takes the client's auth.name and auth.prefix options.
+// header, the URL's query, the cookie). With auth off it takes a query
+// parameter or a cookie away, and leaves the caller's headers. Only a set of
+// one scheme takes the client's auth.name and auth.prefix options.
 func (f *SecretsFeature) reauthAt(url string, fetchdef map[string]any,
 	scheme map[string]any, token string) string {
 	headers, _ := fetchdef["headers"].(map[string]any)
@@ -658,13 +696,13 @@ func (f *SecretsFeature) reauthAt(url string, fetchdef map[string]any,
 		return url
 	}
 
-	// The header prepareAuth wrote, lower-cased.
-	name = strings.ToLower(name)
 	if "" == token {
-		delete(headers, name)
 		return url
 	}
 
+	// The header prepareAuth wrote, lower-cased.
+	name = strings.ToLower(name)
+	core.DropHeaders(headers, name)
 	value := token
 	if "basic" == scheme["kind"] {
 		value = f.pair(scheme, token)

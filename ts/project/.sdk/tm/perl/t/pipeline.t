@@ -804,6 +804,16 @@ sub auth_placed {
   return ($bag->{ $cred->{name} }, exists $bag->{ $cred->{name} } ? 1 : 0);
 }
 
+# Where no credential is placed, a header under the scheme's name is the
+# caller's and goes out; a query or cookie credential is dropped.
+sub none_placed {
+  my ($options, $label) = @_;
+  my $cred = auth_credential();
+  my ($value, $has) = auth_placed($options, 'stale');
+  return is($value, 'stale', $label) if defined $cred && 'headers' eq $cred->{where} && '' eq $cred->{pair};
+  return ok(!$has, $label);
+}
+
 # A first set of several schemes places each where the API declares it, and
 # takes no auth.prefix.
 my $SEVERAL = do {
@@ -865,20 +875,12 @@ SKIP: {
     }
   }
 
-  {
-    my (undef, $has) = auth_placed(with_credential('', undef, 'auth' => { 'prefix' => 'Bearer' }), 'stale');
-    ok(!$has, 'prepare_auth an empty credential drops it');
-  }
-
-  {
-    my (undef, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'active' => 0 }), 'stale');
-    ok(!$has, 'prepare_auth with auth switched off drops the credential');
-  }
-
-  {
-    my (undef, $has) = auth_placed({ 'auth' => { 'prefix' => 'Bearer' } }, 'stale');
-    ok(!$has, 'prepare_auth a missing credential option drops the credential');
-  }
+  none_placed(with_credential('', undef, 'auth' => { 'prefix' => 'Bearer' }),
+    'prepare_auth an empty credential places none');
+  none_placed(with_credential('K', undef, 'auth' => { 'active' => 0 }),
+    'prepare_auth with auth switched off places no credential');
+  none_placed({ 'auth' => { 'prefix' => 'Bearer' } },
+    'prepare_auth a missing credential option places no credential');
 
   # HTTP Basic joins the user with a password, which may be empty (RFC 7617):
   # Lob documents its key as the user with a blank password.
@@ -891,8 +893,8 @@ SKIP: {
       'prepare_auth HTTP Basic sends the user with no password');
     is((auth_placed(with_credential('K', '', 'auth' => $basic)))[0], 'Basic ' . b64('K:'),
       'prepare_auth HTTP Basic sends the user with an empty password');
-    my (undef, $has) = auth_placed(with_credential('', 'S', 'auth' => $basic), 'stale');
-    ok(!$has, 'prepare_auth HTTP Basic with no user drops the credential');
+    is((auth_placed(with_credential('', 'S', 'auth' => $basic), 'stale'))[0], 'stale',
+      'prepare_auth HTTP Basic with no user places no credential');
   }
 }
 

@@ -1829,6 +1829,137 @@ test "secrets active: a refusal reads bare with the feature active" {
     std.debug.print("\nsecrets: 401 bare with a resolved credential: {d}, after a purchase: {d}, with none: {d}\n", .{ seen[0], seen[1], seen[2] });
 }
 
+// ---- the caller's own header ----------------------------------------------------
+
+// A header name in lower case, and with its first letter upper case.
+fn spellings(name: []const u8) [2][]const u8 {
+    const lower = std.ascii.allocLowerString(h.A(), name) catch unreachable;
+    const upper = h.A().dupe(u8, lower) catch unreachable;
+    upper[0] = std.ascii.toUpper(upper[0]);
+    return .{ lower, upper };
+}
+
+fn one_header(name: []const u8, value: []const u8) Value {
+    return h.jo(&.{.{ name, h.vstr(value) }});
+}
+
+// The values a request carries under a header name, however it was spelled.
+fn values_of(c: Call, name: []const u8) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (h.items_vec(c.headers)) |kv| {
+        if (std.ascii.eqlIgnoreCase(kv.k, name)) out.append(h.A(), if (kv.v == .string) kv.v.string else "") catch {};
+    }
+    return out.items;
+}
+
+// The names a caller could set the credential's header by: a query or cookie
+// credential has none.
+fn own_names() []const []const u8 {
+    if (!std.mem.eql(u8, cred_in(), "header")) return &.{};
+    const both = spellings(cred_name());
+    return h.A().dupe([]const u8, &both) catch unreachable;
+}
+
+const Holds = enum { option, empty, key, token };
+const STATES = [_]Holds{ .option, .empty, .key, .token };
+
+// A client: the key as its option with the feature off, or the feature on with
+// a chain that resolves nothing, the key, or a refresh token that buys one.
+fn client_in(w: *Wire, state: Holds, sdkopts: Value) *sdk.SDK {
+    const given = if (.option == state) with_cred(sdkopts, "HELDKEY01", "PASS01") else sdkopts;
+    return secrets_client(w, given, switch (state) {
+        .option => h.jo(&.{.{ "active", h.vbool(false) }}),
+        .empty => secrets_opts(h.ja(&.{}), vnull()),
+        .key => secrets_opts(h.ja(&.{Scripted.new("HELDKEY01", null).fn_val()}), vnull()),
+        .token => exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()),
+    });
+}
+
+// A call giving the header as an argument that its operation declares.
+fn call_by_argument(client: *sdk.SDK, name: []const u8) !void {
+    const utility = client.get_utility();
+    const arg = h.jo(&.{ .{ "name", h.vstr("own") }, .{ "orig", h.vstr(name) } });
+    const ctx = utility.make_context(sdk.CtxSpec{
+        .opname = "load",
+        .point = h.jo(&.{.{ "args", h.jo(&.{.{ "header", h.ja(&.{arg}) }}) }}),
+        .reqmatch = one_header("own", "OWN01"),
+    }, client.get_root_ctx());
+    _ = try utility.fetcher.invoke(ctx, BASE ++ "/thing", h.jo(&.{
+        .{ "method", h.vstr("GET") },
+        .{ "headers", one_header(name, "OWN01") },
+    }));
+}
+
+test "secrets active: a call's own header goes out as passed, and its refusal buys nothing" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var own: usize = 0;
+    var kept: usize = 0;
+    for (STATES) |state| {
+        for (own_names()) |name| {
+            const w = Wire.new();
+            w.apistatus = &.{401};
+            const client = client_in(w, state, h.omap());
+            _ = client.direct(h.jo(&.{
+                .{ "path", h.vstr("/thing") },
+                .{ "ctrl", h.jo(&.{.{ "headers", one_header(name, "OWN01") }}) },
+            }));
+            try call_by_argument(client, name);
+
+            if (0 != w.token_calls() or 2 != w.api().len) std.debug.print("{s}, {s}: {d} token(s), {d} request(s)\n", .{ @tagName(state), name, w.token_calls(), w.api().len });
+            try testing.expectEqual(@as(usize, 0), w.token_calls());
+            try testing.expectEqual(@as(usize, 2), w.api().len);
+            for (w.api()) |c| {
+                own += 1;
+                const values = values_of(c, name);
+                if (1 != values.len) std.debug.print("{s}, {s}: {s}\n", .{ @tagName(state), name, h.stringify(c.headers) });
+                try testing.expectEqual(@as(usize, 1), values.len);
+                try testing.expectEqualStrings("OWN01", values[0]);
+                kept += 1;
+            }
+        }
+    }
+    std.debug.print("\nsecrets: the call's own header kept on {d} of {d} request(s)\n", .{ kept, own });
+}
+
+test "secrets active: the client's header gives way to a credential the client holds, and to nothing else" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var sent: usize = 0;
+    var replaced: usize = 0;
+    for ([_]bool{ true, false }) |on| {
+        for (STATES) |state| {
+            for (own_names()) |name| {
+                const given = h.jo(&.{.{ "headers", one_header(name, "OWN01") }});
+                if (!on) h.setp(given, "auth", fh.auth_off());
+                const w = Wire.new();
+                w.apistatus = &.{401};
+                _ = direct_probe(client_in(w, state, given));
+
+                const bought = on and state == .token;
+                const holds = on and state != .empty;
+                const tokens: usize = if (bought) 2 else 0;
+                const requests: usize = if (bought) 2 else 1;
+                if (requests != w.api().len) std.debug.print("auth {}, {s}, {s}: {d} request(s)\n", .{ on, @tagName(state), name, w.api().len });
+                try testing.expectEqual(tokens, w.token_calls());
+                try testing.expectEqual(requests, w.api().len);
+                for (w.api(), 0..) |c, i| {
+                    const values = values_of(c, name);
+                    if (1 != values.len or holds == std.mem.eql(u8, "OWN01", values[0])) std.debug.print("auth {}, {s}, {s}: {s}\n", .{ on, @tagName(state), name, h.stringify(c.headers) });
+                    try testing.expectEqual(@as(usize, 1), values.len);
+                    if (holds) {
+                        const pass: []const u8 = if (state == .option) "PASS01" else "";
+                        try paired_is(values[0], if (bought) w.tokens[i] else "HELDKEY01", pass);
+                        replaced += 1;
+                    } else {
+                        try testing.expectEqualStrings("OWN01", values[0]);
+                        sent += 1;
+                    }
+                }
+            }
+        }
+    }
+    std.debug.print("\nsecrets: the client's header sent on {d} request(s), replaced on {d}\n", .{ sent, replaced });
+}
+
 // ---- sets ---------------------------------------------------------------------
 
 // A set test whose set this SDK lacks skips, saying so by name.
@@ -1848,6 +1979,9 @@ const SetSeen = struct {
     given: usize = 0,
     scope: usize = 0,
     again: usize = 0,
+    beside: usize = 0,
+    gave: usize = 0,
+    alone: usize = 0,
 };
 
 var set_seen = SetSeen{};
@@ -2113,7 +2247,7 @@ test "secrets sets: a Basic set asks the chain for its user and its password by 
 
 // The signature a client of the set sends, signing in test mode with the
 // seams fixed.
-fn signed_by(set: Value, header: []const u8, opts: Value, chain: ?Value) !?[]const u8 {
+fn signed_by(set: Value, header: []const u8, opts: Value, chain: ?Value, sent: *std.ArrayList(Call)) !?[]const u8 {
     const w = Wire.new();
     const feature = h.jo(&.{.{ "hmac", h.jo(&.{.{ "active", h.vbool(true) }}) }});
     if (chain) |fo| h.setp(feature, "secrets", fo);
@@ -2133,6 +2267,7 @@ fn signed_by(set: Value, header: []const u8, opts: Value, chain: ?Value) !?[]con
     };
     _ = client.direct(h.jo(&.{ .{ "method", h.vstr("GET") }, .{ "path", h.vstr("/thing") } }));
     if (0 == w.calls.items.len) return null;
+    try sent.appendSlice(h.A(), w.api());
     return header_of(w.calls.items[0].headers, header);
 }
 
@@ -2146,8 +2281,9 @@ test "secrets sets: the signer asks the chain for its key by each record's id" {
     const ids = fh.slot_ids(scheme);
     const header = h.getpath(&.{ "hmac", "header" }, scheme);
     const name: []const u8 = if (header == .string) header.string else "authorization";
-    const given = try signed_by(set, name, holding(h.omap(), &.{ .{ ids[0], "SIGNID01" }, .{ ids[1], "SIGNSECRET01" } }), null);
-    const chained = try signed_by(set, name, h.omap(), secrets_opts(memory(&.{ .{ ids[0], "SIGNID01" }, .{ ids[1], "SIGNSECRET01" } }), vnull()));
+    var sent: std.ArrayList(Call) = .empty;
+    const given = try signed_by(set, name, holding(h.omap(), &.{ .{ ids[0], "SIGNID01" }, .{ ids[1], "SIGNSECRET01" } }), null, &sent);
+    const chained = try signed_by(set, name, h.omap(), secrets_opts(memory(&.{ .{ ids[0], "SIGNID01" }, .{ ids[1], "SIGNSECRET01" } }), vnull()), &sent);
     // With the exchange on, the set has no scheme to place a bought token:
     // it buys none, and its request goes out signed as before.
     const exchanging = holding(h.omap(), &.{ .{ ids[0], "SIGNID01" }, .{ ids[1], "SIGNSECRET01" } });
@@ -2155,14 +2291,122 @@ test "secrets sets: the signer asks the chain for its key by each record's id" {
     const exchanged = try signed_by(set, name, exchanging, h.jo(&.{
         .{ "active", h.vbool(true) },
         .{ "exchange", h.jo(&.{.{ "active", h.vbool(true) }}) },
-    }));
+    }), &sent);
     if (given == null or 0 == given.?.len) std.debug.print("the signer signed nothing with its key given\n", .{});
     try testing.expect(given != null and 0 < given.?.len);
     try testing.expectEqualStrings(given.?, chained orelse "");
     if (!std.mem.eql(u8, given.?, exchanged orelse "")) std.debug.print("with the exchange on, the signing set did not sign as without it\n", .{});
     try testing.expectEqualStrings(given.?, exchanged orelse "");
+    var beside: usize = 0;
+    for (sent.items) |c| {
+        for (h.items_vec(c.headers)) |kv| {
+            if (std.ascii.eqlIgnoreCase(kv.k, name)) continue;
+            const text = if (kv.v == .string) kv.v.string else "";
+            const holds = contains(text, "SIGNID01") or contains(text, "SIGNSECRET01") or contains(text, "ACCESS");
+            if (!holds and !std.ascii.eqlIgnoreCase(kv.k, "authorization")) continue;
+            std.debug.print("{s} beside the signature: {s}\n", .{ kv.k, text });
+            beside += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 3), sent.items.len);
+    try testing.expectEqual(@as(usize, 0), beside);
+    std.debug.print("\nsecrets: signed {d} request(s) in {s}, {d} credential header(s) beside it\n", .{
+        sent.items.len, try std.ascii.allocLowerString(h.A(), name), beside,
+    });
     set_seen.records += 2;
     set_seen.signing += 1;
+}
+
+// The headers the schemes of a set send their credentials in.
+fn set_headers(set: Value) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (fh.schemes_of(set)) |scheme| {
+        if (scheme_header(scheme)) |name| out.append(h.A(), name) catch {};
+    }
+    return out.items;
+}
+
+fn scheme_header(scheme: Value) ?[]const u8 {
+    const auth = h.getp(scheme, "auth");
+    if (kind_is(scheme, "hmac") or !std.mem.eql(u8, "header", fh.placement(auth))) return null;
+    return h.get_str(auth, "name") orelse "Authorization";
+}
+
+fn share_header(ours: []const []const u8, others: []const []const u8) bool {
+    for (ours) |name| {
+        for (others) |other| {
+            if (std.ascii.eqlIgnoreCase(name, other)) return true;
+        }
+    }
+    return false;
+}
+
+// Whether each scheme of a set places a key as given, from a variable of its own.
+fn raw_apart(set: Value) bool {
+    for (fh.schemes_of(set)) |s| {
+        if (!raw_kind(s)) return false;
+    }
+    return apart(set);
+}
+
+// The one request of a client of a set, with the caller's header and a chain
+// that holds these options.
+fn caller_beside(set: Value, own: []const u8, ids: []const []const u8) !Call {
+    var entries: std.ArrayList([2][]const u8) = .empty;
+    for (ids) |id| try entries.append(h.A(), .{ id, "CHAINED01" });
+    const w = Wire.new();
+    const opts = named(set);
+    h.setp(opts, "headers", one_header(own, "CALLER01"));
+    const res = direct_probe(try set_client(w, BASE, opts, secrets_opts(memory(entries.items), vnull())));
+    if (!(h.get_bool(res, "ok") orelse false)) std.debug.print("{s}\n", .{h.jsonify_compact(res)});
+    try testing.expect(h.get_bool(res, "ok") orelse false);
+    try testing.expectEqual(@as(usize, 1), w.api().len);
+    return w.api()[0];
+}
+
+fn caller_is(c: Call, own: []const u8) !void {
+    const values = values_of(c, own);
+    if (1 != values.len) std.debug.print("{s}: {s}\n", .{ own, h.stringify(c.headers) });
+    try testing.expectEqual(@as(usize, 1), values.len);
+    try testing.expectEqualStrings("CALLER01", values[0]);
+}
+
+// As the auth step has it for the options' own credentials: the caller's
+// header stands in for the scheme it names, and under the first set's name
+// gives way to another set the chain resolves.
+test "secrets sets: the caller's header goes out beside a set the chain resolves in part, and not beside another" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    const first: []const []const u8 = if (0 < fh.sets().len) set_headers(fh.sets()[0]) else &.{};
+    for (fh.sets()) |set| {
+        if (!raw_apart(set)) continue;
+        if (several(set)) {
+            for (fh.schemes_of(set), 0..) |scheme, i| {
+                const name = scheme_header(scheme) orelse continue;
+                var ids: std.ArrayList([]const u8) = .empty;
+                for (fh.schemes_of(set), 0..) |other, j| {
+                    if (i != j) try ids.appendSlice(h.A(), fh.slot_ids(other));
+                }
+                for (spellings(name)) |own| {
+                    const c = try caller_beside(set, own, ids.items);
+                    try caller_is(c, own);
+                    for (fh.schemes_of(set), 0..) |other, j| {
+                        if (i != j) try carried_is(c, other, formed(other, "CHAINED01"));
+                    }
+                    set_seen.beside += 1;
+                }
+            }
+        }
+        if (share_header(first, set_headers(set))) continue;
+        for (first) |name| {
+            for (spellings(name)) |own| {
+                try testing.expectEqual(@as(usize, 0), values_of(try caller_beside(set, own, fh.set_ids(set)), own).len);
+                set_seen.gave += 1;
+                try caller_is(try caller_beside(set, own, &.{}), own);
+                set_seen.alone += 1;
+            }
+        }
+    }
+    if (0 == set_seen.beside + set_seen.gave) return setSkip("no set of this SDK leaves a header for the caller to set");
 }
 
 test "secrets sets: a client scheme spends the caller's token first, then buys with its declared exchange" {
@@ -2403,5 +2647,8 @@ test "secrets sets: what the set tests asked of the chain" {
     });
     std.debug.print("secrets: {d} value(s) given in code reached their own scheme, {d} token request(s) carried their scheme's scope, and {d} set(s) resolved in part were asked again\n", .{
         set_seen.given, set_seen.scope, set_seen.again,
+    });
+    std.debug.print("secrets: the caller's header went out beside {d} set(s) resolved in part, gave way to {d} other set(s), and went out for {d} that resolved none\n", .{
+        set_seen.beside, set_seen.gave, set_seen.alone,
     });
 }

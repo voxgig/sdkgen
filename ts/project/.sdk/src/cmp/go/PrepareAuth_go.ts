@@ -73,7 +73,6 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 `
   }
 
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
@@ -86,9 +85,9 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 	prefix   string
 }
 
-type placedName struct {
-	where string
-	name  string
+type sentCredential struct {
+	at    placement
+	value string
 }
 
 // Where a scheme sends its credential, and under what name. A set of one
@@ -118,20 +117,6 @@ func placementOf(ctx *core.Context, scheme map[string]any, lone bool) placement 
 	}
 	at.prefix, _ = prefix.(string)
 	return at
-}
-
-// The names a scheme's credential may sit under: the declared one and the
-// client's own; a signature's header, which the hmac feature writes.
-func namesOf(ctx *core.Context, scheme map[string]any, lone bool) []placedName {
-	if "hmac" == scheme["kind"] {
-		name, _ := core.ToMapAny(scheme["hmac"])["header"].(string)
-		if "" == name {
-			return nil
-		}
-		return []placedName{{where: "header", name: strings.ToLower(name)}}
-	}
-	at := placementOf(ctx, scheme, lone)
-	return []placedName{{where: at.where, name: at.declared}, {where: at.where, name: at.name}}
 }
 
 // Sets the credential under a name, or with none removes it.
@@ -164,9 +149,8 @@ ${query ? `
 		return
 	}
 ` : ''}
-	if nil == value {
-		delete(spec.Headers, name)
-	} else {
+	core.DropHeaders(spec.Headers, strings.ToLower(name))
+	if nil != value {
 		spec.Headers[name] = value
 	}
 }
@@ -201,53 +185,13 @@ func optionValue(ctx *core.Context, id string) any {
 	}
 	return core.Option(ctx, core.OPTION[id])
 }
-${header ? `
-// The header names of a set's schemes, declared and the client's own.
-func headerNames(ctx *core.Context, schemes []map[string]any) []string {
-	out := []string{}
-	for _, scheme := range schemes {
-		for _, at := range namesOf(ctx, scheme, 1 == len(schemes)) {
-			if "header" == at.where {
-				out = append(out, at.name)
-			}
-		}
-	}
-	return out
+
+// Whether one of these lower-case header names is one the scheme sends under.
+func carries(ctx *core.Context, scheme map[string]any, lone bool, names []string) bool {
+	return slices.ContainsFunc(SchemeHeaders(ctx, []map[string]any{scheme}, lone),
+		func(name string) bool { return slices.Contains(names, name) })
 }
 
-// A call's own header under a scheme's name is the caller's credential: each
-// is registered, since a redirect to another origin drops what the registry knows.
-func ownHeaders(ctx *core.Context, schemes []map[string]any) []string {
-	named := headerNames(ctx, schemes)
-	own := []string{}
-	keep := func(name string, val any) {
-		if nil != val && slices.Contains(named, name) {
-			own = append(own, name)
-			ctx.Utility.CleanAdd(ctx, vs.Stringify(val))
-		}
-	}
-	for _, arg := range callArgs(ctx, "header") {
-		keep(strings.ToLower(arg.wire), arg.val)
-	}
-	if nil != ctx.Ctrl {
-		for key, val := range ctx.Ctrl.Headers {
-			keep(strings.ToLower(key), val)
-		}
-	}
-	return own
-}
-
-// The header names the request carries before this step places a credential:
-// a caller's header under a scheme's name in another case is not cleared, and
-// goes out.
-func carriedHeaders(ctx *core.Context) []string {
-	out := []string{}
-	for key := range ctx.Spec.Headers {
-		out = append(out, strings.ToLower(key))
-	}
-	return out
-}
-` : ''}
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
 // lacked. A scheme this step did not place counts as sent where the caller's
@@ -262,11 +206,7 @@ func credentialMark(ctx *core.Context, set map[string]any, lacking []map[string]
 	lone := 1 == len(core.SetSchemes(set))
 	missing := []map[string]any{}
 	for _, scheme := range lacking {
-		held := false
-		for _, at := range namesOf(ctx, scheme, lone) {
-			held = held || ("header" == at.where && slices.Contains(carried, at.name))
-		}
-		if !held {
+		if !carries(ctx, scheme, lone, carried) {
 			missing = append(missing, scheme)
 		}
 	}
@@ -319,65 +259,60 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 	schemes := core.SetSchemes(set)
 	lone := 1 == len(schemes)
 	off := false == core.Option(ctx, core.OPTION["auth.active"])
-	own := ${header ? 'ownHeaders(ctx, schemes)' : '[]string{}'}
-
-	// Every name the API's first set and this set send under is this step's,
-	// and what it does not send there goes: a credential left under one would
-	// travel beside the set's.
+	own := OwnHeaders(ctx)
+	registerHeaders(ctx)
+${query || cookie ? `
+	// Every query parameter and cookie the API's first set and this set send
+	// under is this step's, and what it does not send there goes: a credential
+	// left under one would travel beside the set's.
 	first := []map[string]any{}
 	if sets, _ := ctx.Config["sets"].([]any); 0 < len(sets) {
 		first = core.SetSchemes(core.ToMapAny(sets[0]))
 	}
 	for i, scheme := range append(first, schemes...) {
-		for _, at := range namesOf(ctx, scheme, lone && len(first) <= i) {
-			if !("header" == at.where && slices.Contains(own, at.name)) {
-				place(ctx, at.where, at.name, nil)
-			}
+		at := placementOf(ctx, scheme, lone && len(first) <= i)
+		if "header" != at.where {
+			place(ctx, at.where, at.declared, nil)
+			place(ctx, at.where, at.name, nil)
 		}
 	}
-
-	carried := ${header ? 'carriedHeaders(ctx)' : '[]string{}'}
-	// A call's own header under the scheme's name is its credential.
-	ownCarries := func(scheme map[string]any) bool {
-		for _, at := range namesOf(ctx, scheme, lone) {
-			if "header" == at.where && slices.Contains(own, at.name) {
-				return true
-			}
-		}
-		return false
-	}
-
+` : ''}
 	// A client with auth switched off sends no credential, and is marked
 	// before its set is read.
 	marked := off
+	signed := false
+	sends := []sentCredential{}
 	lacking := []map[string]any{}
 	feature := ""
 	for _, scheme := range schemes {
+		// A call's own header under the scheme's name is its credential.
+		ownCarries := carries(ctx, scheme, lone, own)
 		if off {
-			if !ownCarries(scheme) {
+			if !ownCarries {
 				lacking = append(lacking, scheme)
 			}
-			continue
-		}
-
-		if ownCarries(scheme) {
-			marked = true
 			continue
 		}
 
 		// The hmac feature writes the signature on each attempt, after this step.
-		if "hmac" == scheme["kind"] {
-			if true != core.FeatureOption(ctx, "hmac", "active") {
-				marked = true
-				lacking = append(lacking, scheme)
-				if "" == feature {
-					feature = "hmac"
-				}
-			}
+		if "hmac" == scheme["kind"] && true == core.FeatureOption(ctx, "hmac", "active") {
+			signed = true
 			continue
 		}
 
 		marked = true
+		if ownCarries {
+			continue
+		}
+
+		if "hmac" == scheme["kind"] {
+			lacking = append(lacking, scheme)
+			if "" == feature {
+				feature = "hmac"
+			}
+			continue
+		}
+
 		at := placementOf(ctx, scheme, lone)
 		cred := credential(ctx, scheme)
 		if "" == cred {
@@ -389,10 +324,22 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 		} else if "header" == at.where && "" != at.prefix {
 			// A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
 			// only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-			place(ctx, at.where, at.name, at.prefix+" "+cred)
+			sends = append(sends, sentCredential{at: at, value: at.prefix + " " + cred})
 		} else {
-			place(ctx, at.where, at.name, cred)
+			sends = append(sends, sentCredential{at: at, value: cred})
 		}
+	}
+
+	if signed || 0 < len(sends) {
+		DropCallerHeaders(ctx, spec.Headers, own, lacking)
+	}
+	// What the caller's own headers carry, read before the credentials go in.
+	carried := []string{}
+	for key := range spec.Headers {
+		carried = append(carried, strings.ToLower(key))
+	}
+	for _, send := range sends {
+		place(ctx, send.at.where, send.at.name, send.value)
 	}
 
 	if marked {
@@ -402,14 +349,10 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 }
 `
 
-  const vsImport = /\bvs\./.test(body) ? `	vs "${spec.gomodule}/utility/struct"
-
-` : ''
-
   return `package utility
 
 import (
-${stdImports(body)}${vsImport}	"${spec.gomodule}/core"
+${stdImports(body)}	"${spec.gomodule}/core"
 )
 
 ` + body

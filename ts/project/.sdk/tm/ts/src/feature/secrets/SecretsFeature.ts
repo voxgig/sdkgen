@@ -6,7 +6,9 @@ import { cancelBody } from '../../utility/TransferUtility'
 import {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } from '../../utility/OptionUtility'
-import { cookieKeep } from '../../utility/PrepareHeadersUtility'
+import {
+  cookieKeep, dropHeaders, ownHeaders, schemeHeaders,
+} from '../../utility/PrepareHeadersUtility'
 import { escurl } from '../../utility/StructUtility'
 import { Sekreto } from './sekreto'
 // The plugin DEFINITIONS the model selected for this feature, emitted by
@@ -277,8 +279,16 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  PreSpec(_ctx: Context) {
-    return this.resolve()
+  // A call that passes the client's one credential itself needs none resolved.
+  PreSpec(ctx: Context) {
+    return this._lone && this._owns(ctx) ? undefined : this.resolve()
+  }
+
+
+  _owns(ctx: Context): boolean {
+    const target = null == this._target ? [] : [this._target]
+    const own = ownHeaders(ctx)
+    return schemeHeaders(this._client._rootctx, target, this._lone).some((name) => own.includes(name))
   }
 
 
@@ -537,7 +547,7 @@ class SecretsFeature extends BaseFeature {
     const x = this._exchange
     const max = null == x ? 0 : x.retries
 
-    if (!this._authon()) {
+    if (!this._authon() || this._owns(ctx)) {
       return inner(ctx, url, fetchdef)
     }
 
@@ -615,6 +625,7 @@ class SecretsFeature extends BaseFeature {
 
     const value = this._basic ? this._pair(token) : token
     const prefix = this._lone ? option(rootctx, OPTION['auth.prefix']) : this._prefix
+    dropHeaders(headers, [name.toLowerCase()])
     headers[name.toLowerCase()] = prefix ? prefix + " " + value : value
     return url
   }

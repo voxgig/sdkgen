@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -26,6 +27,15 @@ func Allowed(names any, item string) bool {
 		}
 	}
 	return false
+}
+
+// DropHeaders removes the headers of these lower-case names, however each is spelled.
+func DropHeaders(headers map[string]any, names ...string) {
+	for key := range headers {
+		if slices.Contains(names, strings.ToLower(key)) {
+			delete(headers, key)
+		}
+	}
 }
 
 func ToMapAny(v any) map[string]any {

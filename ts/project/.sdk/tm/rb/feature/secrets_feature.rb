@@ -352,6 +352,14 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
   # transport wraps whatever transport was current at init.
   def transport(ctx, url, fetchdef, inner)
+    # A call that passes the client's one credential itself needs nothing
+    # resolved or bought for it.
+    own = ProjectNameUtilities.own_headers(ctx)
+    owned = !@target.nil? && _owns(own, @target)
+    return inner.call(ctx, url, fetchdef) if @initerr.nil? && @lone && owned
+
+    before = @schemes.reject { |scheme| _value(scheme).nil? }
+
     # Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     # direct, graphql and the exchange retries all come through here, so
     # resolving HERE is what gives the raw paths - which run no feature
@@ -368,13 +376,13 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     # Inject each resolved credential into THIS request, where prepare_auth
     # placed it, from the same options.auth.prefix so the two cannot drift.
-    # An EMPTY credential removes it: with the feature active the chain is
-    # the authority, and an uncached miss after an earlier hit (a revoked
-    # secret) must stop transmitting the value prepare_auth placed from this
-    # feature's own earlier credential.
-    url = _place_all(ctx, url, fetchdef)
+    # With the feature active the chain is the authority: an uncached miss
+    # after an earlier hit (a revoked secret) must stop transmitting the value
+    # prepare_auth placed from this feature's own earlier credential.
+    url = _place_all(ctx, own, before, url, fetchdef)
 
-    return inner.call(ctx, url, fetchdef) if @exchange.nil?
+    # A refusal of the call's own credential is not one of an expired token.
+    return inner.call(ctx, url, fetchdef) if @exchange.nil? || owned
 
     _with_refresh(ctx, url, fetchdef, inner)
   end
@@ -723,8 +731,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       (scope.empty? ? "" : "&scope=" + ProjectNameSecretsFeature.form_part(scope))
   end
 
-  # An empty value RETRACTS: the transport then removes the header, and
-  # prepare_auth places only what the caller set.
+  # An empty value RETRACTS: the transport then takes back what prepare_auth
+  # placed from the one before it.
   def _setcred(value)
     value = "" unless value.is_a?(String)
     @statelock.synchronize { @cred = value }
@@ -736,22 +744,50 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     slot.is_a?(Hash) ? slot : {}
   end
 
-  # Each credential of the set where prepare_auth places it, from what this
-  # feature holds: the token for the scheme that buys one, else the first that
-  # sends a credential, and each other scheme's own records. The hmac feature
-  # writes a signature after this, and a call's own header is the caller's.
-  def _place_all(ctx, url, fetchdef)
-    # A call's own header under a scheme's name is the caller's: prepare_auth
-    # left it, and so does this.
-    own = ProjectNameUtilities.respond_to?(:auth_own_headers) ?
-      ProjectNameUtilities.auth_own_headers(ctx, @schemes) : []
-    @schemes.each do |scheme|
+  # Whether a call's own headers hold the one a scheme's credential goes in.
+  def _owns(own, scheme)
+    (ProjectNameUtilities.scheme_headers(@ctx, [scheme], @lone) & own).any?
+  end
+
+  # What a scheme's credential is formed from: the token for the scheme that
+  # buys one, else the first that sends a credential, and each other scheme's
+  # own record.
+  def _value(scheme)
+    return nil if !_authon || "hmac" == scheme["kind"]
+    value = scheme.equal?(@target) ? credential :
+      ProjectNameUtilities.held_option(@ctx, ProjectNameUtilities.slot_id(scheme))
+    value.is_a?(String) && !value.empty? ? value : nil
+  end
+
+  # Each credential of the set where prepare_auth places it, over the caller's
+  # headers under a scheme's name and beside the call's own. The hmac feature
+  # writes a signature after this.
+  def _place_all(ctx, own, before, url, fetchdef)
+    signing = ProjectNameUtilities.feature_option(@ctx, "hmac", "active") == true
+    schemes = @schemes.reject { |scheme| ("hmac" == scheme["kind"] && signing) || _owns(own, scheme) }
+    lacking = schemes.select { |scheme| _value(scheme).nil? }
+    headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : nil
+
+    _retract(ctx, headers, lacking & before)
+    if lacking.length < schemes.length
+      ProjectNameUtilities.drop_caller_headers(@ctx, headers, own, lacking)
+    end
+    schemes.each do |scheme|
       next if "hmac" == scheme["kind"]
-      next if !own.empty? && ProjectNameUtilities.auth_scheme_names(@ctx, scheme, @lone)
-        .any? { |where, name| "header" == where && own.include?(name) }
       url = scheme.equal?(@target) ? _inject(url, fetchdef, credential) : _inject_scheme(url, fetchdef, scheme)
     end
     url
+  end
+
+  # Takes back what prepare_auth placed from a value the chain no longer has,
+  # and the caller's headers that gave way to it go out again.
+  def _retract(ctx, headers, schemes)
+    return if schemes.empty? || !headers.is_a?(Hash)
+    ProjectNameUtilities.drop_headers(headers, ProjectNameUtilities.scheme_headers(@ctx, schemes, @lone))
+    names = ProjectNameUtilities.set_headers(@ctx) - headers.keys.map { |name| name.to_s.downcase }
+    ctx.utility.prepare_headers.call(ctx).each do |name, val|
+      headers[name] = val if names.include?(name.to_s.downcase)
+    end
   end
 
   # Rebuild the credential from the token where prepare_auth places it, and
@@ -781,7 +817,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     _put(url, fetchdef, where, _str(auth["name"], "Authorization"), auth["prefix"], value)
   end
 
-  # Sets a credential under a name, or with none removes it.
+  # Sets a credential under a name. With none a query parameter or a cookie is
+  # removed, and the caller's headers stay.
   def _put(url, fetchdef, where, name, prefix, value)
     return ProjectNameSecretsFeature.requery(url, name, value) if "query" == where
 
@@ -801,14 +838,12 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       return url
     end
 
-    # The header prepare_auth writes: its name lower-cased.
-    if value.nil?
-      headers.delete(name.downcase)
-      return url
-    end
+    return url if value.nil?
     prefix = "" unless prefix.is_a?(String)
 
-    # Empty prefix (raw apiKey credential) must not add a leading space.
+    # The header prepare_auth writes: its name lower-cased. An empty prefix
+    # (raw apiKey credential) must not add a leading space.
+    ProjectNameUtilities.drop_headers(headers, [name.downcase])
     headers[name.downcase] = prefix.empty? ? value : "#{prefix} #{value}"
     url
   end

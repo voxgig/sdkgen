@@ -158,10 +158,11 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   Spec* spec = spec_new(specmap);
   ctx->spec = spec;
 
-  // Merge user-provided headers.
+  // These replace the client's of the same name, whatever its case.
   voxgig_value* uh = getp(fetchargs, "headers");
   if (voxgig_is_map(uh)) {
     voxgig_map* m = voxgig_as_map(uh);
+    for (size_t i = 0; i < m->len; i++) drop_header(spec->headers, m->entries[i].key);
     for (size_t i = 0; i < m->len; i++) {
       setp(spec->headers, m->entries[i].key, voxgig_retain(m->entries[i].value));
     }

@@ -1740,6 +1740,116 @@ SKIP: {
     . "$seen{purchased}, with none: $seen{none}\n";
 }
 
+# --- The caller's own header under the credential's name ----------------------
+#
+# One that a call passes is kept, and one of the client's headers option gives
+# way to a credential the client holds. A query or cookie credential has no
+# header to set.
+
+# A header name in lower case, and with its first letter upper case.
+sub spellings { return (lc $_[0], ucfirst lc $_[0]) }
+
+# The values a request carries under a header name, however it is spelled.
+sub values_of {
+  my ($call, $name) = @_;
+  my $headers = 'HASH' eq ref $call->{headers} ? $call->{headers} : {};
+  return [map { "$headers->{$_}" } grep { lc $name eq lc $_ } sort keys %$headers];
+}
+
+{
+  my @owned = 'header' eq $CREDIN ? spellings($CREDNAME) : ();
+
+  # A refused client: the key as its option with the feature off, or the feature
+  # on with a chain that resolves nothing, the key, or a refresh token that buys
+  # one.
+  my $with_chain = sub {
+    my ($state, $extra) = @_;
+    clear_env();
+    $ENV{$CREDENV} = 'HELDKEY01' if 'key' eq $state;
+    $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01' if 'token' eq $state;
+    my $stub = counting_fetch('apistatus' => [401]);
+    my $sopts = envchain('token' eq $state
+      ? ('name' => 'refresh_token', 'exchange' => { 'active' => 1 }) : ());
+    if ('option' eq $state) {
+      $sopts->{active} = 0;
+      $extra = { %{ $extra || {} }, %{ cred('HELDKEY01', 'PASS01') } };
+    }
+    return ($stub, secrets_sdk($stub, $sopts, $extra));
+  };
+
+  # A call giving the header as an argument that its operation declares.
+  my $by_argument = sub {
+    my ($sdk, $name) = @_;
+    my $utility = $sdk->get_utility;
+    my $ctx = $utility->{make_context}->({
+      'opname' => 'load',
+      'point' => { 'args' => { 'header' => [{ 'name' => 'own', 'orig' => $name }] } },
+      'reqmatch' => { 'own' => 'OWN01' },
+    }, $sdk->get_root_ctx);
+    my (undef, $err) = $utility->{fetcher}->($ctx, "$RAWBASE/thing",
+      { 'method' => 'GET', 'headers' => { $name => 'OWN01' } });
+    is($err, undef, "own: the call with a declared $name is sent");
+  };
+
+  my ($own, $kept) = (0, 0);
+  for my $state (qw(option empty key token)) {
+    for my $name (@owned) {
+      my ($stub, $sdk) = $with_chain->($state);
+      $sdk->direct({ 'path' => '/thing', 'ctrl' => { 'headers' => { $name => 'OWN01' } } });
+      $by_argument->($sdk, $name);
+      is(scalar @{ token_calls($stub) }, 0, "own: $state, $name: no token bought");
+      is(scalar @{ api_calls($stub) }, 2, "own: $state, $name: no refusal retried");
+      for my $call (@{ api_calls($stub) }) {
+        $own++;
+        $kept++ if is_deeply(values_of($call, $name), ['OWN01'], "own: $state, $name: sent as passed");
+      }
+    }
+  }
+  print STDERR "secrets: the call's own header kept on $kept of $own request(s)\n";
+
+  my %count = ('sent' => 0, 'replaced' => 0);
+  for my $off (0, 1) {
+    for my $state (qw(option empty key token)) {
+      for my $name (@owned) {
+        my ($stub, $sdk) = $with_chain->($state,
+          { 'headers' => { $name => 'OWN01' }, ($off ? ('auth' => { 'active' => 0 }) : ()) });
+        $sdk->direct({ 'path' => '/thing' });
+        my $held = !$off && 'empty' ne $state;
+        my $refused = $held && 'token' eq $state;
+        my $which = ($off ? 'auth off, ' : '') . "$state, $name";
+        is(scalar @{ token_calls($stub) }, $refused ? 2 : 0, "client's: $which: the tokens bought");
+        my @calls = @{ api_calls($stub) };
+        is(scalar @calls, $refused ? 2 : 1, "client's: $which: the requests sent");
+        for my $i (0 .. $#calls) {
+          my $value = !$held ? 'OWN01' : credential(
+            $refused ? 'ACCESS0' . (1 + $i) : 'HELDKEY01', 'option' eq $state ? 'PASS01' : '');
+          $count{ $held ? 'replaced' : 'sent' }++
+            if is_deeply(values_of($calls[$i], $name), [$value], "client's: $which: one value goes out");
+        }
+      }
+    }
+  }
+  print STDERR "secrets: the client's header sent on $count{sent} request(s), replaced on $count{replaced}\n";
+
+  # An uncached chain that no longer has the value: the client's header goes
+  # out again.
+  for my $name (@owned) {
+    clear_env();
+    my $value = 'REVOCABLE01';
+    my $stub = counting_fetch();
+    my $sdk = secrets_sdk($stub, { 'cache' => 0, 'providers' => [{
+      'lookup' => sub { $CREDID eq $_[0] ? $value : undef }, 'describe' => sub { 'revocable:test' },
+    }] }, { 'headers' => { $name => 'OWN01' } });
+    $sdk->direct({ 'path' => '/thing' });
+    $value = undef;
+    $sdk->direct({ 'path' => '/thing' }) for 1 .. 2;
+    is_deeply([map { values_of($_, $name) } @{ api_calls($stub) }],
+      [[credential('REVOCABLE01')], ['OWN01'], ['OWN01']], "client's: $name where an uncached chain stops answering");
+  }
+  clear_env();
+}
+
+
 # --- Sets of schemes ---------------------------------------------------------
 
 # The sets of schemes this SDK chooses between.
@@ -1827,7 +1937,8 @@ sub token_path {
 
 {
   my %seen = ('records' => 0, 'several' => 0, 'basic' => 0, 'signing' => 0, 'first' => 0,
-    'refresh' => 0, 'credname' => 0, 'given' => 0, 'scope' => 0, 'again' => 0);
+    'refresh' => 0, 'credname' => 0, 'given' => 0, 'scope' => 0, 'again' => 0,
+    'beside' => 0, 'gave' => 0, 'alone' => 0);
   my $features = ProjectNameConfig::make_config()->{feature} // {};
   my $lone = sub {
     my ($kind, $test) = @_;
@@ -1914,6 +2025,7 @@ sub token_path {
     my $scheme = $set->{scheme}[0];
     my ($id, $secret) = ProjectNameTestRunner::slot_ids($scheme);
     my $header = lc($scheme->{hmac}{header} // 'authorization');
+    my @signed;
     my $signed_by = sub {
       my ($opts) = @_;
       my @sent;
@@ -1934,6 +2046,7 @@ sub token_path {
         'feature' => \%feature,
       }));
       $sdk->direct({ 'method' => 'GET', 'path' => '/thing' });
+      push @signed, @sent;
       return $sent[0] ? $sent[0]{$header} : undef;
     };
 
@@ -1951,9 +2064,75 @@ sub token_path {
     ok(defined $given && '' ne $given, 'sets: the signer signed with its key given');
     is($chained, $given, "sets: the signer asks the chain for its key by each record's id");
     is($exchanged, $given, 'sets: with the exchange on, the signing set signs as without it');
+    is(scalar @signed, 3, 'sets: one signed request of each client');
+    my $beside = 0;
+    for my $headers (@signed) {
+      my @others = grep {
+        $header ne lc $_ && ('authorization' eq lc $_ || "$headers->{$_}" =~ /SIGNID01|SIGNSECRET01|ACCESS/)
+      } sort keys %$headers;
+      is_deeply(\@others, [], 'sets: no header beside the signature carries a credential');
+      $beside += @others;
+    }
+    print STDERR 'secrets: signed ' . scalar(@signed) . " request(s) in $header, $beside credential header(s) beside it\n";
     $seen{records} += 2;
     $seen{signing}++;
     delete $ENV{ env_of($_) } for $id, $secret;
+  }
+
+  # As the auth step has it for the options' own credentials: the caller's
+  # header stands in for the scheme it names, and under the first set's name
+  # gives way to another set the chain resolves.
+  SKIP: {
+    clear_env();
+    my $named = sub {
+      my ($scheme) = @_;
+      my $auth = 'HASH' eq ref $scheme->{auth} ? $scheme->{auth} : {};
+      return '' if 'hmac' eq ($scheme->{kind} // '') || 'header' ne ($auth->{in} // 'header');
+      return $auth->{name} // 'Authorization';
+    };
+    my @raw = grep {
+      $distinct->($_) && !grep { !$rawkind{ $_->{kind} // '' } } @{ $_->{scheme} }
+    } @SETS;
+    my @several = grep { 1 < @{ $_->{scheme} } } @raw;
+    my @first = grep { '' ne $_ } map { $named->($_) } @SETS ? @{ $SETS[0]{scheme} } : ();
+    my %first = map { (lc $_ => 1) } @first;
+    my @others = !@first ? () : grep {
+      $_ != $SETS[0] && !grep { $first{ lc $named->($_) } } @{ $_->{scheme} }
+    } @raw;
+    skip('no set of this SDK leaves a header for the caller to set', 1) unless @several || @others;
+
+    my $send = sub {
+      my ($set, $name, @ids) = @_;
+      $ENV{ env_of($_) } = 'CHAINED01' for @ids;
+      my $stub = counting_fetch();
+      set_sdk($stub, $set, envchain(), { 'headers' => { $name => 'CALLER01' } })->direct({ 'path' => '/thing' });
+      delete $ENV{ env_of($_) } for @ids;
+      is(scalar @{ api_calls($stub) }, 1, "caller's: $set->{name}: one request");
+      return api_calls($stub)->[0] // {};
+    };
+
+    for my $set (@several) {
+      for my $scheme (grep { '' ne $named->($_) } @{ $set->{scheme} }) {
+        my @rest = grep { $_ != $scheme } @{ $set->{scheme} };
+        for my $name (spellings($named->($scheme))) {
+          my $call = $send->($set, $name, map { ProjectNameTestRunner::slot_ids($_) } @rest);
+          my $passed = is_deeply(values_of($call, $name), ['CALLER01'], "caller's: $set->{name} keeps $name");
+          for my $other (@rest) {
+            $passed = is(carried($call, $other), formed($other, 'CHAINED01'),
+              "caller's: $set->{name} sends $other->{name} beside $name") && $passed;
+          }
+          $seen{beside}++ if $passed;
+        }
+      }
+    }
+    for my $set (@others) {
+      for my $name (map { spellings($_) } @first) {
+        $seen{gave}++ if is_deeply(values_of($send->($set, $name, ProjectNameTestRunner::set_ids($set)), $name),
+          [], "caller's: $name gives way to $set->{name}");
+        $seen{alone}++ if is_deeply(values_of($send->($set, $name), $name),
+          ['CALLER01'], "caller's: $name goes out where $set->{name} resolves nothing");
+      }
+    }
   }
 
   SKIP: {
@@ -2120,6 +2299,8 @@ sub token_path {
     . " set(s), and by the credential's name where that held none in $seen{credname}\n";
   print STDERR "secrets: $seen{given} value(s) given in code reached their own scheme, $seen{scope} token"
     . " request(s) carried their scheme's scope, and $seen{again} set(s) resolved in part were asked again\n";
+  print STDERR "secrets: the caller's header went out beside $seen{beside} set(s) resolved in part, gave way to"
+    . " $seen{gave} other set(s), and went out for $seen{alone} that resolved none\n";
 }
 
 clear_env();

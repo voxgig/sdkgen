@@ -2753,6 +2753,7 @@ describe('auth off', () => {
     refreshExpiry('js', probe.out)
     exchangeUrl('js', probe.out)
     refusalBare('js', probe.out)
+    ownHeader('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may, but for a
     // set test whose set this SDK lacks, which says so by name.
@@ -2847,6 +2848,7 @@ describe('auth off', () => {
     refreshExpiry('lua', out)
     exchangeUrl('lua', out)
     refusalBare('lua', out)
+    ownHeader('lua', out)
 
     // A set test is pending, by name, on an SDK with no such set, and the
     // redirect cases are pending without LuaSocket; any other did not run.
@@ -2915,6 +2917,7 @@ describe('auth off', () => {
     refreshExpiry('rb', probe.out)
     exchangeUrl('rb', probe.out)
     refusalBare('rb', probe.out)
+    ownHeader('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -3025,6 +3028,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     refreshExpiry('c', out)
     exchangeUrl('c', out)
     refusalBare('c', out)
+    ownHeader('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -3437,6 +3441,7 @@ int main(void) {
     refreshExpiry('perl', probe.out)
     exchangeUrl('perl', probe.out)
     refusalBare('perl', probe.out)
+    ownHeader('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -3509,6 +3514,7 @@ int main(void) {
     refreshExpiry('zig', out)
     exchangeUrl('zig', out)
     refusalBare('zig', out)
+    ownHeader('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -3583,6 +3589,7 @@ int main(void) {
     refreshExpiry('swift', probe.out)
     exchangeUrl('swift', probe.out)
     refusalBare('swift', probe.out)
+    ownHeader('swift', probe.out)
     deepStrictEqual(otherSkips('swift', probe.out, sdkroot), [],
       'swift: secrets cases skipped with auth on:\n' + tail(probe.out))
 
@@ -3740,6 +3747,7 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
     refusalBare('csharp', probe.out)
+    ownHeader('csharp', probe.out)
     deepStrictEqual(otherSkips('csharp', probe.out, sdkroot), [],
       'csharp: secrets cases skipped with auth on:\n' + tail(probe.out))
   })
@@ -3794,6 +3802,7 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('cpp', out)
     exchangeUrl('cpp', out)
     refusalBare('cpp', out)
+    ownHeader('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -4298,6 +4307,7 @@ echo get_class($client->ContactsField(null)), ' ',
     refreshExpiry('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
     refusalBare('clojure', probe.out)
+    ownHeader('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -4368,6 +4378,7 @@ echo get_class($client->ContactsField(null)), ' ',
     refreshExpiry('ocaml', out)
     exchangeUrl('ocaml', out)
     refusalBare('ocaml', out)
+    ownHeader('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -4605,6 +4616,37 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
 // the feature active the auth step leaves no mark, so each reads bare.
 const BARE_LINE = new RegExp('secrets: 401 bare with a resolved credential: (\\d+), ' +
   'after a purchase: (\\d+), with none: (\\d+)')
+
+// What a secrets suite prints once a client of a signing scheme has sent its
+// requests: the header the signature went in, and how many others carried a
+// credential.
+const SIGNED_LINE = /secrets: signed (\d+) request\(s\) in (\S+), (\d+) credential header\(s\) beside it/
+
+function signedAlone(target: string, out: string) {
+  const line = SIGNED_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what a signing client sent:\n' + tail(out))
+  ok(0 < Number(line![1]), target + ': no request of a signing client reached the wire')
+  strictEqual(line![2], 'x-signature', target + ': the signature did not go in its own header')
+  strictEqual(Number(line![3]), 0, target + ': a header beside the signature carried a credential')
+}
+
+
+// What a secrets suite prints of the caller's own header, in either case: how
+// many calls that passed it sent it alone, and how often one of the client's
+// headers option went out, and gave way to a credential the feature held.
+const OWN_LINE = /secrets: the call's own header kept on (\d+) of (\d+) request\(s\)/
+const CLIENT_LINE = /secrets: the client's header sent on (\d+) request\(s\), replaced on (\d+)/
+
+function ownHeader(target: string, out: string) {
+  const own = OWN_LINE.exec(out)
+  const client = CLIENT_LINE.exec(out)
+  ok(null != own && null != client,
+    target + ': the secrets suite did not say what became of the caller\'s own header:\n' + tail(out))
+  strictEqual(own![1], own![2], target + ': a call\'s own credential header was replaced or removed')
+  deepStrictEqual([own![2], client![1], client![2]].map(Number), [16, 10, 8],
+    target + ': not every case of the caller\'s own header ran')
+}
+
 
 function refusalBare(target: string, out: string) {
   const line = BARE_LINE.exec(out)
@@ -4913,6 +4955,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     refreshExpiry('elixir', out)
     exchangeUrl('elixir', out)
     refusalBare('elixir', out)
+    ownHeader('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -5400,10 +5443,11 @@ const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
 ]
 
 
-// PayConex as its project declares it, the secrets feature on beside the
-// signer. A client of the primary signs, so each suite pins the HTTP Basic
-// alternative, and a token bought on a refusal must be placed as prepareAuth
-// places it for the same options: a Basic pair, not the raw token.
+// PayConex with the secrets feature beside a signer that signs into a header
+// of its own, where a credential sent beside the signature would show. A client
+// of the primary signs, so each suite pins the HTTP Basic alternative, and a
+// token bought on a refusal must be placed as prepareAuth places it for the
+// same options: a Basic pair, not the raw token.
 describe('a secrets suite places the key by the scheme it pins where the primary signs', () => {
 
   let tmp = ''
@@ -5420,7 +5464,7 @@ describe('a secrets suite places the key by the scheme it pins where the primary
     test(lane.target + ': the secrets suite runs where the primary signs and HTTP Basic is beside it',
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
-        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + SIGNING_ON,
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + SIGNING_ASIDE,
           ['test', 'log', 'secrets', 'hmac'])
         ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
           lane.target + ': the gated secrets suite was not generated')
@@ -5435,6 +5479,8 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         exchangeUrl(lane.target, out)
         refusalBare(lane.target, out)
         replaced(lane.target, out, 'header')
+        signedAlone(lane.target, out)
+        ownHeader(lane.target, out)
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
         removeTree(sdkroot)
@@ -5574,11 +5620,13 @@ const SET_MODELS: {
       /sets: chose 3 of 3 set\(s\) by their values, 2 by the server/,
       /sets: refused auth\.name and auth\.prefix for 1 set\(s\) of several schemes/,
       /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's header went out beside 4 credential\(s\), gave way to 4 other set\(s\), and went out for 4 that sent none/,
       /keyless: sent 1 request, no credential/,
       /keyless: 401 names token/,
     ],
     secrets: [
       /secrets: sets asked the chain for 2 record\(s\) of 1 set\(s\) of several schemes, 0 Basic set\(s\) and 0 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
+      /secrets: the caller's header went out beside 4 set\(s\) resolved in part, gave way to 4 other set\(s\), and went out for 4 that resolved none/,
     ],
   },
   {
@@ -5590,7 +5638,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 1 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 2 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
     ],
     secrets: [
       /secrets: sets asked the chain for 4 record\(s\) of 0 set\(s\) of several schemes, 1 Basic set\(s\) and 1 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
@@ -5615,7 +5663,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
       /keyless: sent 1 request, no credential/,
     ],
     secrets: [
@@ -5630,7 +5678,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
       /keyless: sent 1 request, no credential/,
     ],
     secrets: [
@@ -5644,6 +5692,8 @@ const SET_MODELS: {
     features: ['test', 'secrets'],
     construction: [
       /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's header went out beside 4 credential\(s\)/,
+      /features: 4 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 4 request\(s\)/,
     ],
     secrets: [
       /secrets: 2 value\(s\) given in code reached their own scheme, 2 token request\(s\) carried their scheme's scope, and 2 set\(s\) resolved in part were asked again/,
@@ -6582,6 +6632,9 @@ const SIGNING_OFF = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n'
 // beside it, and the signer on for every client.
 const SIGNING_ON = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' +
   'main: kit: feature: hmac: config: options: active: true\n'
+
+// The same signer, signing into a header of its own.
+const SIGNING_ASIDE = SIGNING_ON.replace("header: 'authorization'", "header: 'x-signature'")
 
 // The signer as the API's only scheme: no client of it places a key.
 const SIGNING_ONLY = PAYCONEX_SECURITY.replace(/\n *alternatives: .*\n/, '\n') +
@@ -10081,10 +10134,10 @@ function keylessResolved(seen: string): boolean {
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
 // that auth switched off says so; the keyed client's error, unchanged; and how
-// often its own header under the scheme's name went out, read bare, or was
-// removed. A header scheme must count two.
+// often its own header under the scheme's name, in either case, went out, gave
+// way to the client's credential, and read bare. A header scheme must count six.
 function keyless401(model: { names: string, required?: boolean, header?: boolean }): RegExp[] {
-  const counted = 'sent 2, bare 2|sent 1, bare 1, removed 1|sent 0, bare 0, removed 2'
+  const counted = 'sent 4, replaced 2, bare 6'
   const [first, ...rest] = model.names.split(' and ')
   return [
     ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
@@ -10095,6 +10148,14 @@ function keyless401(model: { names: string, required?: boolean, header?: boolean
     ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own header: (" + counted +
       (model.header ? '' : '|none, the scheme places no header') + ')\\r?$', 'm')]),
   ]
+}
+
+// What the same suite prints once a client has renamed its credential's header:
+// how often the caller's own, under either name in either case, went out where
+// the client placed no credential, and gave way to one it placed.
+function renamedHeader(model: { required?: boolean }): RegExp {
+  return new RegExp("renamed: the caller's header went out " + (model.required ? 4 : 8) +
+    ' time\\(s\\) and gave way 4 time\\(s\\)')
 }
 
 // The models a lane with no prepareAuth step runs its keyless test under.
@@ -11108,10 +11169,14 @@ describe('generated auth tests discover the credential name', () => {
             ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               (model.required ? 'refusing' : 'sending no credential for') +
               ' a client built without one (' + line.source + '):\n' + tail(ran.out))
-            for (const said of keyless401({ ...model, header: /\bin: 'header'/.test(model.extra) })) {
+            const header = /\bin: 'header'/.test(model.extra)
+            for (const said of keyless401({ ...model, header })) {
               ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
                 '401 to it says (' + said.source + '):\n' + tail(ran.out))
             }
+            ok(!header || renamedHeader(model).test(seen), lane.target + ': ' + step.name + ' did not ' +
+              "report the caller's header beside a renamed one (" + renamedHeader(model).source + '):\n' +
+              tail(ran.out))
             ok(CONTAINER_REFUSED.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               'refusing a value given where an option takes a map (' + CONTAINER_REFUSED.source +
               '):\n' + tail(ran.out))
@@ -14262,6 +14327,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
+      ownHeader(lane.target, ran.out)
       const skipped = otherSkips(lane.target, ran.out, sdkroot)
       if (null != skipped) {
         deepStrictEqual(skipped, [], lane.target + ': secrets cases skipped with auth on:\n' + tail(ran.out))

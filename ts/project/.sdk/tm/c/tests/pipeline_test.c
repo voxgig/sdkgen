@@ -620,17 +620,25 @@ static void test_prepare_auth_raw_credential_empty_prefix_as_is(void) {
   free(sent);
 }
 
-static void test_prepare_auth_empty_credential_drops_it(void) {
-  CHECK(NULL == pl_auth_placed(pl_opts("", NULL, pl_auth("Bearer")), "stale"),
-        "prepare_auth: an empty credential drops it");
+// Where no credential is placed, a header under the scheme's name is the
+// caller's and goes out; a query or cookie credential is dropped.
+static void pl_auth_left(const char* left, const char* what) {
+  PlCred cred = pl_auth_credential();
+  if (cred.found && !cred.query && '\0' == cred.pair[0]) CHECK_STR_EQ(left, "stale", what);
+  else CHECK(NULL == left, what);
 }
 
-static void test_prepare_auth_switched_off_drops_the_credential(void) {
-  CHECK(NULL == pl_auth_placed(pl_opts("K", NULL, cmap(1, "active", v_bool(false))), "stale"),
-        "prepare_auth: auth switched off drops the credential");
+static void test_prepare_auth_empty_credential_places_none(void) {
+  pl_auth_left(pl_auth_placed(pl_opts("", NULL, pl_auth("Bearer")), "stale"),
+               "prepare_auth: an empty credential places none");
 }
 
-static void test_prepare_auth_missing_credential_drops_it(void) {
+static void test_prepare_auth_switched_off_places_no_credential(void) {
+  pl_auth_left(pl_auth_placed(pl_opts("K", NULL, cmap(1, "active", v_bool(false))), "stale"),
+               "prepare_auth: auth switched off places no credential");
+}
+
+static void test_prepare_auth_missing_credential_places_none(void) {
   voxgig_value* sdkopts = pl_opts(NULL, NULL, pl_auth("Bearer"));
   pl_client(keyed(sdkopts, PLACING));
   voxgig_value* options = sdk_options(PL_CLIENT);
@@ -647,7 +655,7 @@ static void test_prepare_auth_missing_credential_drops_it(void) {
       return;
     }
   }
-  CHECK(NULL == pl_auth_placed(sdkopts, "stale"), "prepare_auth: a missing credential drops it");
+  pl_auth_left(pl_auth_placed(sdkopts, "stale"), "prepare_auth: a missing credential places none");
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -670,8 +678,8 @@ static void test_prepare_auth_basic_sends_the_user_with_a_blank_password(void) {
       "prepare_auth: HTTP Basic joins the user and the password");
     free(encoded);
   }
-  CHECK(NULL == pl_auth_placed(pl_opts("", "S", pl_auth("Basic")), "stale"),
-    "prepare_auth: HTTP Basic with no user drops the credential");
+  pl_auth_left(pl_auth_placed(pl_opts("", "S", pl_auth("Basic")), "stale"),
+               "prepare_auth: HTTP Basic with no user places none");
 }
 
 // =============================================================================
@@ -842,9 +850,9 @@ int main(void) {
       RUN(test_prepare_auth_probe_finds_the_credential_this_sdk_places);
       RUN(test_prepare_auth_credential_placed_where_this_api_puts_it);
       RUN(test_prepare_auth_raw_credential_empty_prefix_as_is);
-      RUN(test_prepare_auth_empty_credential_drops_it);
-      RUN(test_prepare_auth_switched_off_drops_the_credential);
-      RUN(test_prepare_auth_missing_credential_drops_it);
+      RUN(test_prepare_auth_empty_credential_places_none);
+      RUN(test_prepare_auth_switched_off_places_no_credential);
+      RUN(test_prepare_auth_missing_credential_places_none);
       RUN(test_prepare_auth_basic_sends_the_user_with_a_blank_password);
     }
   }

@@ -75,6 +75,7 @@ defmodule ProjectName.Feature.Secrets do
   alias ProjectName.Helpers, as: H
   alias ProjectName.Feature, as: F
   alias ProjectName.Option, as: O
+  alias ProjectName.PrepareHeaders, as: P
 
   # The elixir sekreto port has no `SpecOf` (go and py both do), so a spec
   # given as SDK option data is built here. The field lists come from the
@@ -748,41 +749,72 @@ defmodule ProjectName.Feature.Secrets do
   # unauthenticated send.
   defp transport(f, ctx, url, fetchdef, inner) do
     x = S.getprop(f, "_exchange")
+    own = P.own_headers(ctx)
+    owned = owns?(f, S.getprop(f, "_target"), own)
 
-    if suppressed?(f) do
+    cond do
       # Auth off sends NO credential, as prepare_auth places none. There is
       # then nothing to resolve and nothing to buy: asking the chain could
       # only fail a request that was never going to carry a credential.
-      url = Enum.reduce(placing(f), url, &reauth(f, &1, &2, fetchdef, ""))
-      inner.(ctx, url, fetchdef)
-    else
-      case resolve(f) do
-        {:error, err} ->
-          {nil, err}
+      suppressed?(f) ->
+        url = Enum.reduce(placing(f), url, &reauth(f, &1, &2, fetchdef, ""))
+        inner.(ctx, url, fetchdef)
 
-        :ok ->
-          renew(f, x)
+      # A call that passes the client's one credential itself needs nothing
+      # resolved or bought for it.
+      S.getprop(f, "_initerr") == nil and S.getprop(f, "_lone") == true and owned ->
+        inner.(ctx, url, fetchdef)
 
-          # Inject each resolved credential of the set into THIS request,
-          # where prepare_auth placed the options'; the chain-resolved values
-          # live in feature state instead, so the wrapper places them here -
-          # same construction, same suppression rules - and the shared
-          # options node stays untouched. A MISS leaves what prepare_auth built.
-          url =
-            Enum.reduce(placing(f), url, fn scheme, url ->
-              case tostr(credential(f, O.slot_id(scheme))) do
-                "" -> url
-                token -> reauth(f, scheme, url, fetchdef, token)
-              end
-            end)
+      true ->
+        case resolve(f) do
+          {:error, err} ->
+            {nil, err}
 
-          if x == nil do
-            inner.(ctx, url, fetchdef)
-          else
-            exchange_loop(f, ctx, url, fetchdef, inner, x, 0)
-          end
-      end
+          :ok ->
+            renew(f, x)
+            url = place(f, own, url, fetchdef)
+
+            # A refusal of the call's own credential is not one of an expired token.
+            if x == nil or owned,
+              do: inner.(ctx, url, fetchdef),
+              else: exchange_loop(f, ctx, url, fetchdef, inner, x, 0)
+        end
     end
+  end
+
+  # Inject each resolved credential of the set into THIS request, where
+  # prepare_auth placed the options'; the chain-resolved values live in
+  # feature state instead, so the wrapper places them here - same
+  # construction, same suppression rules - and the shared options node stays
+  # untouched. A MISS leaves what prepare_auth built.
+  defp place(f, own, url, fetchdef) do
+    root = S.getprop(f, "_rootctx")
+    signing = O.feature_option(root, "hmac", "active") == true
+
+    {tokens, lacking} =
+      Enum.reduce(O.schemes(S.getprop(f, "_set")), {[], []}, fn scheme, {tokens, lacking} ->
+        signs = S.getprop(scheme, "kind") == "hmac"
+
+        if (signs and signing) or owns?(f, scheme, own) do
+          {tokens, lacking}
+        else
+          case if(signs, do: "", else: tostr(credential(f, O.slot_id(scheme)))) do
+            "" -> {tokens, lacking ++ [scheme]}
+            token -> {tokens ++ [{scheme, token}], lacking}
+          end
+        end
+      end)
+
+    if tokens != [],
+      do: P.drop_caller_headers(root, S.getprop(fetchdef, "headers"), own, lacking)
+
+    Enum.reduce(tokens, url, fn {scheme, token}, url -> reauth(f, scheme, url, fetchdef, token) end)
+  end
+
+  # Whether a call's own headers hold the one a scheme's credential goes in.
+  defp owns?(f, scheme, own) do
+    S.ismap(scheme) and
+      P.carries?(S.getprop(f, "_rootctx"), scheme, S.getprop(f, "_lone") == true, own)
   end
 
   # prepare_auth's decision: suppressed where the config declares no auth,
@@ -856,7 +888,7 @@ defmodule ProjectName.Feature.Secrets do
     name = if lone, do: H.str_or(opt(f, "auth.name"), declared), else: declared
 
     if where == "query" or where == "cookie" do
-      # Taken out wherever the header path deletes the header.
+      # Suppressed auth removes it, as prepare_auth does.
       token = if suppressed?(f), do: "", else: token
 
       cond do
@@ -871,23 +903,16 @@ defmodule ProjectName.Feature.Secrets do
           url
       end
     else
-      if S.ismap(headers) do
-        # Suppressed auth means NO header, the same answer prepare_auth gives.
-        # Reached defensively - the transport does not resolve at all when
-        # auth is suppressed - but this is the function that writes the
-        # credential, so it is where the rule has to hold.
+      # As prepare_auth has it, auth switched off leaves the headers as they are.
+      if S.ismap(headers) and not suppressed?(f) do
         # The header prepare_auth writes, lower-cased.
         name = String.downcase(name)
+        value = if S.getprop(scheme, "kind") == "basic", do: pair(f, scheme, token), else: token
 
-        if suppressed?(f) or token == "" do
-          S.delprop(headers, name)
-        else
-          value = if S.getprop(scheme, "kind") == "basic", do: pair(f, scheme, token), else: token
-
-          prefix = if lone, do: opt(f, "auth.prefix"), else: O.walk(scheme, "auth.prefix")
-          prefix = if is_binary(prefix), do: prefix, else: ""
-          S.setprop(headers, name, if(prefix != "", do: prefix <> " " <> value, else: value))
-        end
+        prefix = if lone, do: opt(f, "auth.prefix"), else: O.walk(scheme, "auth.prefix")
+        prefix = if is_binary(prefix), do: prefix, else: ""
+        P.drop_headers(headers, [name])
+        S.setprop(headers, name, if(prefix != "", do: prefix <> " " <> value, else: value))
       end
 
       url

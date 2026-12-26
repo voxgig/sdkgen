@@ -729,6 +729,14 @@ end
 -- The transport wrapper: whatever transport was current at init, behind
 -- the fail-closed gate.
 function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
+  -- A call that passes the client's one credential itself needs nothing
+  -- resolved or bought for it.
+  local own = helpers.own_headers(ctx)
+  local owned = self._target ~= nil and self:_owns(own, self._target)
+  if self._initerr == nil and self._lone and owned then
+    return inner(ctx, fullurl, fetchdef)
+  end
+
   -- Fail-closed, at the ONE seam every wire path crosses. A construction
   -- failure or a provider ERROR refuses the request with sekreto's own
   -- message - never an unauthenticated send. resolve() is cached: a
@@ -743,32 +751,64 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   end
   self:_renew()
 
-  -- Place each credential of the set the chain or the exchange holds, where
-  -- prepare_auth placed the scheme's option: prepare_auth runs before this
-  -- seam and reads the options, and what is held here never lands in them.
-  -- A signing scheme's keys are the signer's to read.
   if self:_authon() then
-    for _, scheme in ipairs(self._schemes) do
-      if scheme.kind ~= "hmac" then
-        local id = optionmod.slot_id(scheme)
-        local held = nil
-        if scheme == self._target then
-          held = self._cred
-        elseif id ~= nil then
-          held = self._held[id]
-        end
-        if type(held) == "string" and held ~= "" then
-          fullurl = self:_reauth(fullurl, fetchdef, held, scheme)
-        end
-      end
-    end
+    fullurl = self:_place(own, fullurl, fetchdef)
   end
 
-  if self._exchange == nil then
+  -- A refusal of the call's own credential is not one of an expired token.
+  if self._exchange == nil or owned then
     return inner(ctx, fullurl, fetchdef)
   end
 
   return self:_with_refresh(ctx, fullurl, fetchdef, inner)
+end
+
+
+-- Whether a call's own headers hold the one a scheme's credential goes in.
+function SecretsFeature:_owns(own, scheme)
+  for _, name in ipairs(helpers.scheme_headers(self._rootctx, { scheme }, self._lone)) do
+    if own[name] then
+      return true
+    end
+  end
+  return false
+end
+
+
+-- Place each credential of the set the chain or the exchange holds, where
+-- prepare_auth placed the scheme's option: prepare_auth runs before this
+-- seam and reads the options, and what is held here never lands in them.
+-- A signing scheme's keys are the signer's to read.
+function SecretsFeature:_place(own, url, fetchdef)
+  local signing = optionmod.feature_option(self._rootctx, "hmac", "active") == true
+  local held = {}
+  local lacking = {}
+  for _, scheme in ipairs(self._schemes) do
+    local signs = scheme.kind == "hmac"
+    if not (signs and signing) and not self:_owns(own, scheme) then
+      local id = optionmod.slot_id(scheme)
+      local value = nil
+      if scheme == self._target then
+        value = self._cred
+      elseif not signs and id ~= nil then
+        value = self._held[id]
+      end
+      if type(value) == "string" and value ~= "" then
+        held[#held + 1] = { scheme = scheme, value = value }
+      else
+        lacking[#lacking + 1] = scheme
+      end
+    end
+  end
+
+  if #held > 0 then
+    helpers.drop_caller_headers(self._rootctx,
+      type(fetchdef) == "table" and fetchdef["headers"] or nil, own, lacking)
+  end
+  for _, each in ipairs(held) do
+    url = self:_reauth(url, fetchdef, each.value, each.scheme)
+  end
+  return url
 end
 
 
@@ -891,7 +931,9 @@ function SecretsFeature:_reauth(url, fetchdef, token, scheme)
   end
 
   -- Empty prefix (raw apiKey credential) must not add a leading space.
-  headers[string.lower(name)] = prefix == "" and value or prefix .. " " .. value
+  local wire = helpers.fold(name)
+  helpers.drop_headers(headers, { wire })
+  headers[wire] = prefix == "" and value or prefix .. " " .. value
   return url
 end
 

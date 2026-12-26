@@ -473,9 +473,9 @@ static void secrets_recookie(voxgig_value* headers, const char* name, const char
 }
 
 // A scheme's credential where prepare_auth places it: a set of one scheme
-// takes the client's auth.name and auth.prefix options. With auth off it is
-// removed, as prepare_auth places none. Answers the URL to send; one rebuilt
-// here replaces *owned, which the caller frees.
+// takes the client's auth.name and auth.prefix options. With auth off a query
+// parameter or cookie is removed, as prepare_auth places none. Answers the URL
+// to send; one rebuilt here replaces *owned, which the caller frees.
 static const char* secrets_replace(SecretsFeature* f, const char* url, voxgig_value* fetchdef,
                                    voxgig_value* scheme, const char* token, char** owned) {
   voxgig_value* auth = getp(scheme, "auth");
@@ -503,19 +503,10 @@ static const char* secrets_replace(SecretsFeature* f, const char* url, voxgig_va
     return url;
   }
 
-  char* lower = strdup(name);
-  if (NULL == lower) return url;
-  for (char* c = lower; '\0' != *c; c++) {
-    if ('A' <= *c && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
-  }
-  if (NULL == sent) {
-    voxgig_value* k = voxgig_new_string(lower);
-    voxgig_delprop(headers, k);
-    voxgig_release(k);
-    free(lower);
-    return url;
-  }
+  if (NULL == sent) return url;
 
+  char* lower = header_lower(name);
+  drop_header(headers, lower);
   char* value = v_str_eq(getp(scheme, "kind"), "basic") ? secrets_pair(f, scheme, sent) : strdup(sent);
   const char* prefix = f->lone ? secrets_text(f, "auth.prefix") : get_str(auth, "prefix");
   if (NULL != value) {
@@ -539,14 +530,21 @@ static const char* secrets_replace(SecretsFeature* f, const char* url, voxgig_va
 // scheme of the set whose credential the chain resolved, or the exchange
 // holds, is placed again where prepare_auth places it. A signing scheme is the
 // hmac feature's, which reads the resolved key itself.
-static const char* secrets_place(SecretsFeature* f, const char* url, voxgig_value* fetchdef,
-                                 char** owned) {
+static const char* secrets_place(SecretsFeature* f, const HeaderNames* own, const char* url,
+                                 voxgig_value* fetchdef, char** owned) {
   if (!secrets_authon(f)) return url;
-  const char* sent = url;
-  for (size_t i = 0; i < secrets_count(f->schemes); i++) {
+  voxgig_value* on = feature_option(f->rootctx, "hmac", "active");
+  bool signing = voxgig_is_bool(on) && voxgig_as_bool(on);
+  size_t n = secrets_count(f->schemes);
+  const char** tokens = (const char**)calloc(n + 1, sizeof(char*));
+  voxgig_value** lacking = (voxgig_value**)calloc(n + 1, sizeof(voxgig_value*));
+  size_t nlacking = 0;
+  bool held = false;
+  for (size_t i = 0; i < n; i++) {
     voxgig_value* scheme = secrets_item(f->schemes, i);
+    bool signs = v_str_eq(getp(scheme, "kind"), "hmac");
+    if ((signs && signing) || scheme_carried(f->rootctx, scheme, f->lone, own)) continue;
     const char* token = NULL;
-    if (v_str_eq(getp(scheme, "kind"), "hmac")) continue;
     if (NULL != f->exchange && (long)i == f->target) {
       token = f->cred;
     } else if (v_str_eq(getp(scheme, "kind"), "basic")) {
@@ -555,12 +553,26 @@ static const char* secrets_place(SecretsFeature* f, const char* url, voxgig_valu
         voxgig_value* user = option_held(f->rootctx, get_str(slot, "user"));
         token = voxgig_is_string(user) ? voxgig_as_string(user) : NULL;
       }
-    } else {
+    } else if (!signs) {
       const char* id = option_slot_id(scheme, NULL);
       token = NULL == id ? NULL : get_str(f->held, id);
     }
-    if (NULL != token && '\0' != token[0]) sent = secrets_replace(f, sent, fetchdef, scheme, token, owned);
+    if (NULL != token && '\0' != token[0]) {
+      tokens[i] = token;
+      held = true;
+    } else {
+      lacking[nlacking++] = scheme;
+    }
   }
+
+  if (held) drop_caller_headers(f->rootctx, getp(fetchdef, "headers"), own, lacking, nlacking);
+  const char* sent = url;
+  for (size_t i = 0; i < n; i++) {
+    if (NULL == tokens[i]) continue;
+    sent = secrets_replace(f, sent, fetchdef, secrets_item(f->schemes, i), tokens[i], owned);
+  }
+  free(tokens);
+  free(lacking);
   return sent;
 }
 
@@ -1012,8 +1024,18 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
     *err = context_make_error(ctx, "secrets_init", f->initerr);
     return NULL;
   }
+  // A call that passes the client's one credential itself needs nothing
+  // resolved or bought for it.
+  HeaderNames own = own_headers(ctx);
+  voxgig_value* target = secrets_target(f);
+  bool mine = NULL != target && scheme_carried(f->rootctx, target, f->lone, &own);
+  if (mine && f->lone) {
+    header_names_free(&own);
+    return st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  }
   const char* rerr = secrets_resolve(f, ctx);
   if (NULL != rerr) {
+    header_names_free(&own);
     f->track.refused++;
     *err = NULL != f->refused ? f->refused : context_make_error(ctx, "secrets_resolve", rerr);
     f->refused = NULL;
@@ -1026,11 +1048,13 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
   // options; the chain-resolved values live in feature state instead). A
   // credential in the query rides in the URL sent.
   char* owned = NULL;
-  const char* sent = secrets_place(f, url, fetchdef, &owned);
+  const char* sent = secrets_place(f, &own, url, fetchdef, &owned);
+  header_names_free(&own);
 
-  // A refusal of an unauthenticated request is not an expired token, and
-  // retrying would transmit the credential that auth off withholds.
-  if (NULL == f->exchange || !secrets_authon(f)) {
+  // A refusal of an unauthenticated request, or of the call's own credential,
+  // is not an expired token, and retrying would transmit the credential that
+  // auth off withholds.
+  if (NULL == f->exchange || !secrets_authon(f) || mine) {
     voxgig_value* out = st->inner->fn(st->inner, ctx, sent, fetchdef, err);
     free(owned);
     return out;

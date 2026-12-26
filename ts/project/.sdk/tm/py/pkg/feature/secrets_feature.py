@@ -12,7 +12,8 @@ from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.utility.option import (
     OPTION, config_option, declared_set, feature_path, held_option, option, slot_id)
-from projectname_sdk.utility.prepare_headers import cookie_keep
+from projectname_sdk.utility.prepare_headers import (
+    cookie_keep, drop_headers, own_headers, scheme_headers)
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
 # config generically from the catalogue's active `plugin.def` entries.
@@ -328,8 +329,15 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         if callable(getattr(utility, "clean_add", None)):
             utility.clean_add(ctx, value)
 
-    def PreSpec(self, _ctx):
-        return self.resolve()
+    # A call that passes the client's one credential itself needs none resolved.
+    def PreSpec(self, ctx):
+        return None if self._lone and self._owns(ctx) else self.resolve()
+
+    def _owns(self, ctx):
+        target = [] if self._target is None else [self._target]
+        own = own_headers(ctx)
+        return any(name in own for name in
+                   scheme_headers(self._client._rootctx, target, self._lone))
 
     # Resolve the apikey before the first request. A successful HIT is
     # reused while caching is on; with `cache: False` the chain is asked
@@ -577,7 +585,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         # A refusal of an unauthenticated request is not an expired token,
         # and retrying would transmit the credential that auth off withholds.
-        if not self._authon():
+        if not self._authon() or self._owns(ctx):
             return inner(ctx, url, fetchdef)
 
         attempt = 0
@@ -624,7 +632,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         return res.get("status") in self._exchange["statuses"]
 
     # Where prepare_auth placed the credential the API refused: a header, the
-    # query of the URL sent again, or the cookie. With auth off it is taken away.
+    # query of the URL sent again, or the cookie. With auth off a query
+    # parameter or a cookie is taken away, and the caller's headers stay.
     def _reauth(self, url, fetchdef, token):
         headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
         rootctx = self._client._rootctx
@@ -647,17 +656,14 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                     headers.pop("cookie", None)
             return url
 
-        if not isinstance(headers, dict):
-            return url
-
-        if not self._authon():
-            headers.pop(name.lower(), None)
+        if not isinstance(headers, dict) or not self._authon():
             return url
 
         value = self._pair(token) if self._basic else token
 
         # The header prepare_auth wrote, lower-cased.
         prefix = option(rootctx, OPTION["auth.prefix"]) if self._lone else self._prefix
+        drop_headers(headers, [name.lower()])
         headers[name.lower()] = \
             prefix + " " + value if prefix else value
         return url

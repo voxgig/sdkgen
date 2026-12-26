@@ -79,10 +79,6 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   private var declared: Boolean = false
   private var target: JMap[String, Object] = null
   private var lone: Boolean = true
-  private var basic: Boolean = false
-  private var where: String = "header"
-  private var credname: String = "Authorization"
-  private var prefix: String = ""
   private var tokenid: String = null
 
   // Each record the chain is asked for, by its option's id, in the set's
@@ -171,15 +167,6 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     this.target = target
     this.lone = 1 == schemes.size
     this.declared = OptionUtility.configOption(ctx, OPTION.get("auth")).isInstanceOf[JMap[_, _]]
-    this.basic = target != null && "basic" == target.get("kind")
-    val auth = if (target == null) null else Helpers.toMapAny(target.get("auth"))
-    def authstr(key: String): String = (if (auth == null) null else auth.get(key)) match {
-      case s: String => s
-      case _ => ""
-    }
-    if ("query" == authstr("in") || "cookie" == authstr("in")) this.where = authstr("in")
-    if ("" != authstr("name")) this.credname = authstr("name")
-    this.prefix = authstr("prefix")
     this.tokenid = OptionUtility.slotId(target)
 
     if (!this.active) return
@@ -359,6 +346,12 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // refuses the request WITH THE PROVIDER'S OWN error - never an
     // unauthenticated send.
     if (this.initerr != null) throw this.initerr
+
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    val own = PrepareHeaders.ownHeaders(ctx)
+    val owned = owns(own, this.target)
+    if (this.lone && owned) return inner(ctx, url, fetchdef)
     resolve()
     renew()
 
@@ -366,10 +359,10 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // placed the credential option; the chain-resolved value lives in feature
     // state instead, so the wrapper writes it here - same construction, same
     // suppression rules - and the shared options map stays untouched.
-    val token = credential()
-    val sendurl = replace(if ("" != token) reauth(url, fetchdef, token) else url, fetchdef)
+    val sendurl = place(own, url, fetchdef)
 
-    if (!this.xactive) inner(ctx, sendurl, fetchdef)
+    // A refusal of the call's own credential is not one of an expired token.
+    if (!this.xactive || owned) inner(ctx, sendurl, fetchdef)
     else withrefresh(ctx, sendurl, fetchdef, inner)
   }
 
@@ -531,7 +524,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
       if (token == null) return res
 
-      sendurl = reauth(sendurl, fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, this.target, token)
       attempt += 1
     }
 
@@ -543,81 +536,79 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     if (0 > status) false else this.xstatuses.contains(status)
   }
 
-  // Where prepareAuth placed the credential the API refused: a header, the
-  // query of the URL sent again, or the cookie. A set of one scheme takes the
-  // client's auth.name and auth.prefix options; several, the scheme's own.
+  // Puts what the chain resolved, and the exchange bought, where prepareAuth
+  // placed each scheme's credential: the token held for the scheme it goes
+  // to, each other scheme's record. The hmac feature reads a signing scheme's
+  // records itself, beneath this wrapper.
+  private def place(own: List[String], url: String, fetchdef: JMap[String, Object]): String = {
+    val signing = java.lang.Boolean.TRUE == OptionUtility.featureOption(this.rootctx, "hmac", "active")
+    val targeted = if (this.target == null) null else this.target.get("name")
+    def tokenOf(scheme: JMap[String, Object]): String = {
+      val id = OptionUtility.slotId(scheme)
+      if (targeted != null && targeted == scheme.get("name")) credential()
+      else if ("hmac" == scheme.get("kind") || id == null) ""
+      else lock.synchronized { this.held.getOrElse(id, "") }
+    }
+    val (placed, lacking) = OptionUtility.setSchemes(OptionUtility.declaredSet(this.rootctx))
+      .filter(scheme => !(signing && "hmac" == scheme.get("kind")) && !owns(own, scheme))
+      .map(scheme => (scheme, tokenOf(scheme)))
+      .partition { case (_, token) => "" != token }
+
+    val headers = headersOf(fetchdef)
+    if (placed.nonEmpty && authon() && headers != null) {
+      PrepareHeaders.dropCallerHeaders(this.rootctx, headers, own, lacking.map(_._1))
+    }
+    var sendurl = url
+    for ((scheme, token) <- placed) sendurl = reauth(sendurl, fetchdef, scheme, token)
+    sendurl
+  }
+
+  // Whether a call's own headers hold the one a scheme's credential goes in.
+  private def owns(own: List[String], scheme: JMap[String, Object]): Boolean =
+    scheme != null && PrepareHeaders.schemeHeaders(this.rootctx, List(scheme), this.lone)
+      .exists(name => own.contains(name))
+
+  private def headersOf(fetchdef: JMap[String, Object]): JMap[String, Object] =
+    if (fetchdef == null) null else Helpers.toMapAny(fetchdef.get("headers"))
+
+  // A scheme's credential where prepareAuth places it: a header, the query of
+  // the URL sent, or the cookie. A set of one scheme takes the client's
+  // auth.name and auth.prefix options; several, the scheme's own.
   // CALLED UNDER NO LOCK: it touches this request's own fetchdef and reads
   // options fixed at construction, neither of which is shared mutable state.
-  private def reauth(url: String, fetchdef: JMap[String, Object], token: String): String = {
+  private def reauth(url: String, fetchdef: JMap[String, Object], scheme: JMap[String, Object],
+      token: String): String = {
     // Auth switched off means NO credential, the same answer prepareAuth
     // gives. Reached defensively on the exchange path - withrefresh does not
     // retry at all when auth is off - but this is the function that writes
     // the credential, so it is where the rule has to hold.
     val on = authon()
+    val auth = if (scheme == null) null else Helpers.toMapAny(scheme.get("auth"))
+    def authstr(key: String): String = (if (auth == null) null else auth.get(key)) match {
+      case s: String => s
+      case _ => ""
+    }
     val named = if (this.lone) optstr("auth.name") else ""
-    val name = if (named.nonEmpty) named else this.credname
-    val prefix = if (this.lone) optstr("auth.prefix") else this.prefix
-    place(url, fetchdef, this.where, name, prefix, if (!on) null else if (this.basic) pair(token) else token)
-  }
+    val name = if ("" != named) named else if ("" != authstr("name")) authstr("name") else "Authorization"
+    val prefix = if (this.lone) optstr("auth.prefix") else authstr("prefix")
+    val value =
+      if (!on) null else if (scheme != null && "basic" == scheme.get("kind")) pair(scheme, token) else token
 
-  // The set's other credentials the chain resolved, placed as prepareAuth
-  // places each: it placed the options' values, before this resolution.
-  private def replace(url: String, fetchdef: JMap[String, Object]): String = {
-    if (this.lone || !authon()) return url
-    var sendurl = url
-    val skip = if (this.target == null) null else this.target.get("name")
-    for (scheme <- OptionUtility.setSchemes(OptionUtility.authSet(this.rootctx))
-         if "hmac" != scheme.get("kind") && skip != scheme.get("name")) {
-      val id = OptionUtility.slotId(scheme)
-      var value = if (id == null) "" else lock.synchronized { this.held.getOrElse(id, "") }
-      if ("" != value) {
-        if ("basic" == scheme.get("kind")) {
-          val pass = OptionUtility.heldOption(this.rootctx, OptionUtility.slotId(scheme, "pass")) match {
-            case s: String => s
-            case _ => ""
-          }
-          value = Base64.getEncoder.encodeToString((value + ":" + pass).getBytes(StandardCharsets.UTF_8))
-          register(value)
-        }
-        val auth = Helpers.toMapAny(scheme.get("auth"))
-        def authstr(key: String): String = (if (auth == null) null else auth.get(key)) match {
-          case s: String => s
-          case _ => ""
-        }
-        val where = if ("query" == authstr("in") || "cookie" == authstr("in")) authstr("in") else "header"
-        sendurl = place(sendurl, fetchdef, where, authstr("name"), authstr("prefix"), value)
-      }
-    }
-    sendurl
-  }
-
-  // A credential where prepareAuth places one, or with none, removed: a header,
-  // lower-cased and with any prefix space-joined, the query, or the cookie.
-  private def place(url: String, fetchdef: JMap[String, Object], where: String, name: String,
-      prefix: String, value: String): String = {
-    if ("query" == where) return SecretsFeature.requery(url, name, value)
-
-    if (fetchdef == null) return url
-    val headers = fetchdef.get("headers") match {
-      case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]]
-      case _ => null
-    }
+    if ("query" == authstr("in")) return SecretsFeature.requery(url, name, value)
+    val headers = headersOf(fetchdef)
     if (headers == null) return url
-
-    if ("cookie" == where) {
-      SecretsFeature.recookie(headers, name, value)
-      return url
+    if ("cookie" == authstr("in")) SecretsFeature.recookie(headers, name, value)
+    else if (value != null) {
+      // The header prepareAuth wrote, lower-cased.
+      PrepareHeaders.dropHeaders(headers, List(name))
+      headers.put(name.toLowerCase(java.util.Locale.ROOT), if ("" == prefix) value else prefix + " " + value)
     }
-
-    val header = name.toLowerCase(java.util.Locale.ROOT)
-    if (value == null) headers.remove(header)
-    else headers.put(header, if ("" == prefix) value else prefix + " " + value)
     url
   }
 
   // Under Basic the token is the user half: prepareAuth's pair.
-  private def pair(token: String): String = {
-    val pass = OptionUtility.heldOption(this.rootctx, OptionUtility.slotId(this.target, "pass")) match {
+  private def pair(scheme: JMap[String, Object], token: String): String = {
+    val pass = OptionUtility.heldOption(this.rootctx, OptionUtility.slotId(scheme, "pass")) match {
       case s: String => s
       case _ => ""
     }

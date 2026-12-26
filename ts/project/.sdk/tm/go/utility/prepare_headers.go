@@ -2,6 +2,7 @@ package utility
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -19,12 +20,7 @@ func prepareHeadersUtil(ctx *core.Context) map[string]any {
 		call := ctx.Ctrl.Headers
 		cleanAddSensitive(ctx, map[string]any{"headers": call})
 		for _, name := range vs.KeysOf(call) {
-			lower := strings.ToLower(name)
-			for key := range out {
-				if lower == strings.ToLower(key) {
-					delete(out, key)
-				}
-			}
+			core.DropHeaders(out, strings.ToLower(name))
 			if nil != call[name] {
 				out[name] = call[name]
 			}
@@ -36,11 +32,7 @@ func prepareHeadersUtil(ctx *core.Context) map[string]any {
 	for _, arg := range callArgs(ctx, "header") {
 		if arg.val != nil {
 			wire := strings.ToLower(arg.wire)
-			for key := range out {
-				if strings.ToLower(key) == wire {
-					delete(out, key)
-				}
-			}
+			core.DropHeaders(out, wire)
 			out[wire] = vs.Stringify(arg.val)
 		}
 	}
@@ -146,4 +138,80 @@ func cookieKeep(header string, names map[string]bool) []string {
 		}
 	}
 	return kept
+}
+
+// OwnHeaders lists the lower-case names of the headers a call passes itself.
+func OwnHeaders(ctx *core.Context) []string {
+	own := []string{}
+	for _, arg := range callArgs(ctx, "header") {
+		if nil != arg.val {
+			own = append(own, strings.ToLower(arg.wire))
+		}
+	}
+	if nil != ctx.Ctrl {
+		for name, val := range ctx.Ctrl.Headers {
+			if nil != val {
+				own = append(own, strings.ToLower(name))
+			}
+		}
+	}
+	return own
+}
+
+// SchemeHeaders lists the lower-case names of the headers the schemes send a
+// credential in.
+func SchemeHeaders(ctx *core.Context, schemes []map[string]any, lone bool) []string {
+	names := []string{}
+	add := func(name any) {
+		if text, _ := name.(string); "" != text {
+			names = append(names, strings.ToLower(text))
+		}
+	}
+	for _, scheme := range schemes {
+		if "hmac" == scheme["kind"] {
+			add(core.ToMapAny(scheme["hmac"])["header"])
+			continue
+		}
+		auth := core.ToMapAny(scheme["auth"])
+		if where, _ := auth["in"].(string); "" == where || "header" == where {
+			add(auth["name"])
+			if lone {
+				add(core.Option(ctx, core.OPTION["auth.name"]))
+			}
+		}
+	}
+	return names
+}
+
+// DropCallerHeaders removes, beside a credential of the client's, the caller's
+// headers under a scheme's name, except one the call passes and one whose
+// scheme lacks a credential.
+func DropCallerHeaders(ctx *core.Context, headers map[string]any, own []string,
+	lacking []map[string]any) {
+	schemes := core.SetSchemes(core.DeclaredSet(ctx))
+	lone := 1 == len(schemes)
+	kept := append(SchemeHeaders(ctx, lacking, lone), own...)
+	names := SchemeHeaders(ctx, schemes, lone)
+	if sets, _ := ctx.Config["sets"].([]any); 0 < len(sets) {
+		first := core.SetSchemes(core.ToMapAny(sets[0]))
+		names = append(names, SchemeHeaders(ctx, first, false)...)
+	}
+	core.DropHeaders(headers, slices.DeleteFunc(names, func(name string) bool {
+		return slices.Contains(kept, name)
+	})...)
+}
+
+// A redirect to another origin drops only the headers the registry knows.
+func registerHeaders(ctx *core.Context) {
+	schemes := core.SetSchemes(core.DeclaredSet(ctx))
+	names := SchemeHeaders(ctx, schemes, 1 == len(schemes))
+	sets, _ := ctx.Config["sets"].([]any)
+	for _, set := range sets {
+		names = append(names, SchemeHeaders(ctx, core.SetSchemes(core.ToMapAny(set)), false)...)
+	}
+	for key, val := range ctx.Spec.Headers {
+		if nil != val && slices.Contains(names, strings.ToLower(key)) {
+			ctx.Utility.CleanAdd(ctx, vs.Stringify(val))
+		}
+	}
 }

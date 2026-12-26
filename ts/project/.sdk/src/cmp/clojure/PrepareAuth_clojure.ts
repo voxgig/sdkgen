@@ -71,7 +71,6 @@ function render(spec: AuthSpec): string {
 `
   }
 
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
@@ -79,15 +78,13 @@ function render(spec: AuthSpec): string {
 ` : ''}
 (defn- auth-text [v] (when (and (string? v) (not= "" v)) v))
 
-(defn- auth-fold [v] (let [s (str v)] (.toLowerCase ^String s java.util.Locale/ROOT)))
-
 ;; Where a scheme sends its credential, and under what name. A set of one
 ;; scheme takes the client's auth.name and auth.prefix options, beneath which
 ;; make-options sets the scheme's own.
 (defn- auth-placement [ctx scheme lone]
   (let [auth (let [a (vs/getprop scheme "auth")] (if (vs/ismap a) a (vs/jm)))
         where (or (auth-text (vs/getprop auth "in")) "header")
-        named (fn [n] (if (= "header" where) (auth-fold n) n))
+        named (fn [n] (if (= "header" where) (fold-name n) n))
         declared (named (let [n (vs/getprop auth "name")] (if (nil? n) "" (str n))))
         asked (when lone (auth-text (option ctx (OPTION "auth.name"))))
         prefix (if lone (option ctx (OPTION "auth.prefix")) (vs/getprop auth "prefix"))]
@@ -95,16 +92,6 @@ function render(spec: AuthSpec): string {
      :declared declared
      :name (if asked (named asked) declared)
      :prefix (if (string? prefix) prefix "")}))
-
-;; The names a scheme's credential may sit under, each [where name]: the
-;; declared one and the client's own; a signature's header, which the hmac
-;; feature writes.
-(defn- auth-names [ctx scheme lone]
-  (if (= "hmac" (vs/getprop scheme "kind"))
-    (let [n (auth-text (vs/getpath scheme "hmac.header"))]
-      (if n [["header" (auth-fold n)]] []))
-    (let [at (auth-placement ctx scheme lone)]
-      [[(:where at) (:declared at)] [(:where at) (:name at)]])))
 ${cookie ? `
 ;; The cookie header with the named pair replaced, or with nil removed, every
 ;; other cookie left untouched.
@@ -116,7 +103,8 @@ ${cookie ? `
       (vs/delprop headers HEADER-COOKIE)
       (.put headers HEADER-COOKIE (str/join "; " kept)))))
 ` : ''}
-;; Sets the credential under a name, or with nil removes it.
+;; Sets the credential under a name, or with nil removes it from the query or
+;; the cookies.
 (defn- auth-place! [ctx where name value]
   (let [spec (oget ctx :spec)]
     (cond${query ? `
@@ -129,7 +117,8 @@ ${cookie ? `
 ` : ''}
       :else
       (let [^java.util.Map headers (oget spec :headers)]
-        (if (nil? value) (vs/delprop headers name) (.put headers name value))))))
+        (drop-headers! headers [name])
+        (.put headers name value)))))
 
 ;; What a scheme sends: its option. The secrets feature resolves at the
 ;; transport, after this step, and places what it holds there; read here, a
@@ -149,33 +138,7 @@ ${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded.
           (ucall ctx :clean-add b64)
           b64)))
     (slot-option ctx scheme)))` : `  (slot-option ctx scheme))`}
-${header ? `
-;; The header names of a set's schemes, declared and the client's own.
-(defn- auth-header-names [ctx schemes]
-  (into #{} (comp (mapcat #(auth-names ctx % (= 1 (count schemes))))
-                  (filter #(= "header" (first %)))
-                  (map second))
-        schemes))
 
-;; A call's own header under a scheme's name is the caller's credential: each
-;; is registered, since a redirect to another origin drops what the registry knows.
-(defn- own-headers [ctx schemes]
-  (let [named (auth-header-names ctx schemes)
-        held (fn [k v] (let [n (auth-fold k)] (when (and (some? v) (contains? named n)) [n v])))
-        args (keep (fn [[_ wire v]] (held wire v)) (call-args ctx "header"))
-        call (let [h (some-> (oget ctx :ctrl) (oget :headers))]
-               (when (vs/ismap h) (keep #(held % (vs/getprop h %)) (vs/keysof h))))
-        own (concat args call)]
-    (doseq [[_ v] own] (ucall ctx :clean-add (vs/stringify v)))
-    (into #{} (map first) own)))
-
-;; The header names the request carries before this step places a credential:
-;; a caller's header under a scheme's name in another case is not cleared, and
-;; goes out.
-(defn- carried-headers [ctx]
-  (let [h (some-> (oget ctx :spec) (oget :headers))]
-    (if (vs/ismap h) (into #{} (map auth-fold) (vs/keysof h)) #{})))
-` : ''}
 ;; Whether the set's credential went onto this request, kept on the call's
 ;; context for the error a 401 or 403 becomes, with the feature it needed and
 ;; lacked. A scheme this step did not place counts as sent where the caller's
@@ -185,10 +148,7 @@ ${header ? `
 (defn- credential-mark! [ctx authset lacking carried feature]
   (when (and (some-> (ctx-out ctx) deref) (not (secrets-active? ctx)))
     (let [lone (= 1 (count (set-schemes authset)))
-          missing (filterv (fn [scheme]
-                             (not-any? (fn [[where name]] (and (= "header" where) (contains? carried name)))
-                                       (auth-names ctx scheme lone)))
-                           lacking)]
+          missing (filterv #(not (carries? ctx % lone carried)) lacking)]
       (if (empty? missing)
         (when (empty? lacking) (out-set! ctx "credential" (vs/jm "sent" true)))
         (let [path (fn [id] (or (:path (OPTION id)) id))
@@ -217,54 +177,55 @@ ${header ? `
             schemes (set-schemes authset)
             lone (= 1 (count schemes))
             off (false? (option ctx (OPTION "auth.active")))
-            own ${header ? '(own-headers ctx schemes)' : '#{}'}
-            sets (vs/getprop (oget ctx :config) "sets")
-            first-set (when (vs/islist sets) (first sets))]
-        ;; Every name the API's first set and this set send under is this
-        ;; step's, and what it does not send there goes: a credential left
-        ;; under one would travel beside the set's.
-        (doseq [[each alone] [[(set-schemes first-set) false] [schemes lone]]
+            own (own-headers ctx)]
+        (register-headers! ctx)
+        ;; Every query parameter and cookie the API's first set and this set
+        ;; send under is this step's, and what it does not send there goes: a
+        ;; credential left under one would travel beside the set's.
+        (doseq [[each alone] [[(first-schemes ctx) false] [schemes lone]]
                 scheme each
-                [where name] (auth-names ctx scheme alone)]
-          (when-not (and (= "header" where) (contains? own name)) (auth-place! ctx where name nil)))
-        (let [carried ${header ? '(carried-headers ctx)' : '#{}'}
-              ;; A call's own header under the scheme's name is its credential.
-              own-carries? (fn [scheme]
-                             (some (fn [[where name]] (and (= "header" where) (contains? own name)))
-                                   (auth-names ctx scheme lone)))
+                :let [at (auth-placement ctx scheme alone)]
+                :when (not= "header" (:where at))
+                name [(:declared at) (:name at)]]
+          (auth-place! ctx (:where at) name nil))
+        (let [headers (oget spec :headers)
+              lack (fn [tally scheme feature]
+                     (-> tally (assoc :marked true) (update :lacking conj scheme) (update :feature #(or % feature))))
               ;; A client with auth switched off sends no credential, and is
               ;; marked before its set is read.
-              [marked lacking feature]
-              (if off
-                [true (filterv #(not (own-carries? %)) schemes) nil]
-                (reduce
-                 (fn [[marked lacking feature] scheme]
+              {:keys [marked signed sends lacking feature]}
+              (reduce
+               (fn [tally scheme]
+                 (let [signs (= "hmac" (vs/getprop scheme "kind"))
+                       ;; A call's own header under the scheme's name is its credential.
+                       owned (carries? ctx scheme lone own)]
                    (cond
-                     (own-carries? scheme) [true lacking feature]
+                     off (if owned tally (lack tally scheme nil))
 
                      ;; The hmac feature writes the signature on each attempt, after this step.
-                     (= "hmac" (vs/getprop scheme "kind"))
-                     (if (true? (feature-option ctx "hmac" "active"))
-                       [marked lacking feature]
-                       [true (conj lacking scheme) (or feature "hmac")])
+                     (and signs (true? (feature-option ctx "hmac" "active"))) (assoc tally :signed true)
+                     owned (assoc tally :marked true)
+                     signs (lack tally scheme "hmac")
 
                      :else
                      (let [at (auth-placement ctx scheme lone)
                            cred (auth-credential ctx scheme)]
                        (if (or (nil? cred) (= "" cred))
                          ;; A token is bought by the secrets feature where the caller holds none.
-                         [true (conj lacking scheme)
-                          (or feature (when (= "secrets" (vs/getprop scheme "feature")) "secrets"))]
-                         (let [value (if (string? cred) cred "")]
-                           ;; A raw credential (empty prefix, e.g. an apiKey scheme) goes in
-                           ;; as-is; only a non-empty prefix (Bearer/Basic/OAuth) is
-                           ;; space-joined. A query or a cookie carries no prefix.
-                           (auth-place! ctx (:where at) (:name at)
-                                        (if (and (= "header" (:where at)) (not= "" (:prefix at)))
-                                          (str (:prefix at) " " value)
-                                          value))
-                           [true lacking feature])))))
-                 [false [] nil] schemes))]
+                         (lack tally scheme (when (= "secrets" (vs/getprop scheme "feature")) "secrets"))
+                         (let [value (if (string? cred) cred "")
+                               ;; A raw credential (empty prefix, e.g. an apiKey scheme) goes in
+                               ;; as-is; only a non-empty prefix (Bearer/Basic/OAuth) is
+                               ;; space-joined. A query or a cookie carries no prefix.
+                               value (if (and (= "header" (:where at)) (not= "" (:prefix at)))
+                                       (str (:prefix at) " " value)
+                                       value)]
+                           (-> tally (assoc :marked true) (update :sends conj [(:where at) (:name at) value]))))))))
+               {:marked off :signed false :sends [] :lacking [] :feature nil} schemes)
+              _ (when (or signed (seq sends)) (drop-caller-headers! ctx headers own lacking))
+              ;; What the caller's own headers carry, read before the credentials go in.
+              carried (if (vs/ismap headers) (into #{} (map fold-name) (vs/keysof headers)) #{})]
+          (doseq [[where name value] sends] (auth-place! ctx where name value))
           (when marked (credential-mark! ctx authset lacking carried feature))
           [spec nil])))))
 `

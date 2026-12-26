@@ -3,7 +3,7 @@ package SCALAPACKAGE.core
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import scala.util.control.NonFatal
-import SCALAPACKAGE.utility.OptionUtility
+import SCALAPACKAGE.utility.{OptionUtility, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, featureOption, option}
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -190,8 +190,12 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     specmap.put("step", "start")
     ctx.spec = new Spec(specmap)
 
+    // These replace the client's of the same name, whatever its case.
     val uheaders = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"))
-    if (uheaders != null) ctx.spec.headers.putAll(uheaders)
+    if (uheaders != null) {
+      PrepareHeaders.dropHeaders(ctx.spec.headers, uheaders.keySet().toArray(Array.empty[String]).toSeq)
+      ctx.spec.headers.putAll(uheaders)
+    }
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise

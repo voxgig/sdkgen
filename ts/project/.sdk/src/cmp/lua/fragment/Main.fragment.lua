@@ -309,9 +309,12 @@ function ProjectNameSDK:prepare(fetchargs)
     step = "start",
   })
 
-  -- Merge user-provided headers.
+  -- These replace the client's of the same name, whatever its case.
   local uh = vs.getprop(fetchargs, "headers")
   if type(uh) == "table" then
+    for k in pairs(uh) do
+      helpers.drop_headers(ctx.spec.headers, { helpers.fold(k) })
+    end
     for k, v in pairs(uh) do
       ctx.spec.headers[k] = v
     end

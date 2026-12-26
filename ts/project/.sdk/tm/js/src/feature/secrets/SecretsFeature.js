@@ -5,7 +5,9 @@ const { cancelBody } = require('../../utility/TransferUtility')
 const {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } = require('../../utility/OptionUtility')
-const { cookieKeep } = require('../../utility/PrepareHeadersUtility')
+const {
+  cookieKeep, dropHeaders, ownHeaders, schemeHeaders,
+} = require('../../utility/PrepareHeadersUtility')
 const { escurl } = require('../../utility/StructUtility')
 const { Sekreto } = require('./sekreto')
 
@@ -45,7 +47,7 @@ const { Sekreto } = require('./sekreto')
 // before calling makeSpec, so the PreSpec hook below resolves the secret
 // once and holds it, and prepareAuth reads it through credential().
 // ProjectNameSDK.prepare() bypasses feature hooks entirely, so it awaits
-// client._secrets.resolve() itself — which is what defends the raw
+// client._secrets.PreSpec(ctx) itself — which is what defends the raw
 // direct()/graphql() paths, since both reach the wire through prepare().
 //
 // The credential is never written into the options, so client.options()
@@ -379,8 +381,16 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  PreSpec(_ctx) {
-    return this.resolve()
+  // A call that passes the client's one credential itself needs none resolved.
+  PreSpec(ctx) {
+    return this._lone && this._owns(ctx) ? undefined : this.resolve()
+  }
+
+
+  _owns(ctx) {
+    const target = null == this._target ? [] : [this._target]
+    const own = ownHeaders(ctx)
+    return schemeHeaders(this._client._rootctx, target, this._lone).some((name) => own.includes(name))
   }
 
 
@@ -689,7 +699,7 @@ class SecretsFeature extends BaseFeature {
 
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
-    if (!this._authon()) {
+    if (!this._authon() || this._owns(ctx)) {
       return inner(ctx, url, fetchdef)
     }
 
@@ -776,6 +786,7 @@ class SecretsFeature extends BaseFeature {
 
     const value = this._basic ? this._pair(token) : token
     const prefix = this._lone ? option(rootctx, OPTION['auth.prefix']) : this._prefix
+    dropHeaders(headers, [name.toLowerCase()])
     headers[name.toLowerCase()] = prefix ? prefix + ' ' + value : value
     return url
   }

@@ -18,12 +18,7 @@ defmodule ProjectName.PrepareHeaders do
       Clean.clean_add_sensitive(ctx, call)
 
       Enum.each(H.entries(call), fn {name, val} ->
-        lower = String.downcase(to_string(name))
-
-        Enum.each(H.entries(out), fn {k, _} ->
-          if is_binary(k) and String.downcase(k) == lower, do: S.delprop(out, k)
-        end)
-
+        drop_headers(out, [String.downcase(to_string(name))])
         if val != nil, do: S.setprop(out, name, val)
       end)
     end
@@ -34,11 +29,7 @@ defmodule ProjectName.PrepareHeaders do
     Enum.each(Param.call_args(ctx, "header"), fn {_name, wire, val} ->
       if val != nil do
         key = String.downcase(wire)
-
-        Enum.each(H.entries(out), fn {k, _} ->
-          if is_binary(k) and String.downcase(k) == key, do: S.delprop(out, k)
-        end)
-
+        drop_headers(out, [key])
         S.setprop(out, key, S.stringify(val))
       end
     end)
@@ -73,6 +64,80 @@ defmodule ProjectName.PrepareHeaders do
     end
 
     out
+  end
+
+  # Removes the headers of these lower-case names, whatever their own case.
+  @spec drop_headers(term(), [binary()]) :: :ok
+  def drop_headers(headers, names) do
+    for key <- S.keysof(headers), String.downcase(key) in names, do: S.delprop(headers, key)
+    :ok
+  end
+
+  # The lower-case names of the headers a call passes itself.
+  @spec own_headers(Utility.vmap()) :: [binary()]
+  def own_headers(ctx) do
+    args = for {_name, wire, val} <- Param.call_args(ctx, "header"), val != nil, do: wire
+    call = H.to_map(S.getpath(ctx, "ctrl.headers"))
+    given = for {key, val} <- H.entries(call), val != nil, do: key
+    Enum.map(args ++ given, &String.downcase/1)
+  end
+
+  # The schemes of each set the API declares, in order.
+  defp set_schemes(ctx) do
+    for {_i, set} <- H.entries(S.getpath(ctx, "config.sets")), do: O.schemes(set)
+  end
+
+  # The schemes of the API's first set.
+  @spec first_schemes(Utility.vmap()) :: [term()]
+  def first_schemes(ctx), do: List.first(set_schemes(ctx), [])
+
+  # The lower-case names of the headers the schemes send a credential in.
+  @spec scheme_headers(Utility.vmap(), [term()], boolean()) :: [binary()]
+  def scheme_headers(ctx, schemes, lone) do
+    asked = if lone, do: O.option(ctx, O.entry("auth.name"))
+
+    names =
+      Enum.flat_map(schemes, fn scheme ->
+        cond do
+          S.getprop(scheme, "kind") == "hmac" -> [O.walk(scheme, "hmac.header")]
+          H.str_or(O.walk(scheme, "auth.in"), "header") == "header" -> [O.walk(scheme, "auth.name"), asked]
+          true -> []
+        end
+      end)
+
+    for name <- names, is_binary(name) and name != "", do: String.downcase(name)
+  end
+
+  # Whether one of these header names is one the scheme sends its credential in.
+  @spec carries?(Utility.vmap(), term(), boolean(), [binary()]) :: boolean()
+  def carries?(ctx, scheme, lone, held),
+    do: Enum.any?(scheme_headers(ctx, [scheme], lone), &(&1 in held))
+
+  # Beside a credential of the client's, a caller's header under a scheme's
+  # name stays only where the call passes it or its scheme lacks a credential.
+  @spec drop_caller_headers(Utility.vmap(), term(), [binary()], [term()]) :: :ok
+  def drop_caller_headers(ctx, headers, own, lacking) do
+    schemes = O.schemes(O.declared_set(ctx))
+    lone = length(schemes) == 1
+    kept = own ++ scheme_headers(ctx, lacking, lone)
+    names = scheme_headers(ctx, first_schemes(ctx), false) ++ scheme_headers(ctx, schemes, lone)
+    drop_headers(headers, Enum.reject(names, &(&1 in kept)))
+  end
+
+  # A redirect to another origin drops only the headers the registry knows.
+  @spec register_headers(Utility.vmap()) :: :ok
+  def register_headers(ctx) do
+    schemes = O.schemes(O.declared_set(ctx))
+
+    names =
+      scheme_headers(ctx, schemes, length(schemes) == 1) ++
+        Enum.flat_map(set_schemes(ctx), &scheme_headers(ctx, &1, false))
+
+    for {key, val} <- H.entries(S.getpath(ctx, "spec.headers")),
+        val != nil and String.downcase(key) in names,
+        do: Utility.clean_add(ctx, S.stringify(val))
+
+    :ok
   end
 
   # The caller's cookie pieces with the named cookies removed: a cookie is one

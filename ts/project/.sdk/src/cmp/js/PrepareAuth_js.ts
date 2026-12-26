@@ -33,7 +33,6 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 
 function render(spec: { suppressed: boolean, wheres: string[], basic: boolean }): string {
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
@@ -73,9 +72,11 @@ module.exports = {
 const {
   OPTION, declaredSet, featureOption, heldOption, option, optionAt, secretsActive, slotId,
 } = require('./OptionUtility')
-` + (header ? `const { callArgs } = require('./ParamUtility')
-` : '') + (cookie ? `const { cookieKeep } = require('./PrepareHeadersUtility')
-
+const {
+  ` + (cookie ? 'cookieKeep, ' : '') + `dropCallerHeaders, dropHeaders, ownHeaders, registerHeaders,
+  schemeHeaders,
+} = require('./PrepareHeadersUtility')
+` + (cookie ? `
 const COOKIE_header = 'cookie'
 ` : '') + `
 /** @typedef {{ where: string, declared: string, name: string, prefix: string }} Placement */
@@ -102,24 +103,6 @@ function placement(ctx, scheme, lone) {
     name: 'string' === typeof asked && '' !== asked ? fold(asked) : declared,
     prefix: 'string' === typeof prefix ? prefix : '',
   }
-}
-
-
-// The names a scheme's credential may sit under: the declared one and the
-// client's own; a signature's header, which the hmac feature writes.
-/**
- * @param {Context} ctx
- * @param {any} scheme
- * @param {boolean} lone
- * @returns {{ where: string, name: string }[]}
- */
-function names(ctx, scheme, lone) {
-  if ('hmac' === scheme?.kind) {
-    const name = scheme.hmac?.header
-    return 'string' === typeof name && '' !== name ? [{ where: 'header', name: name.toLowerCase() }] : []
-  }
-  const at = placement(ctx, scheme, lone)
-  return [{ where: at.where, name: at.declared }, { where: at.where, name: at.name }]
 }
 
 
@@ -161,10 +144,8 @@ ${query ? `
     return
   }
 ` : ''}
-  if (null == value) {
-    struct.delprop(spec.headers, name)
-  }
-  else {
+  dropHeaders(spec.headers, [name.toLowerCase()])
+  if (null != value) {
     struct.setprop(spec.headers, name, value)
   }
 }
@@ -196,54 +177,6 @@ function credential(ctx, scheme) {${spec.basic ? `
   return heldOption(ctx, slotId(scheme))
 }
 
-${header ? `
-// The header names of a set's schemes, declared and the client's own.
-/**
- * @param {Context} ctx
- * @param {any[]} schemes
- * @returns {string[]}
- */
-function headerNames(ctx, schemes) {
-  return schemes.flatMap((scheme) => names(ctx, scheme, 1 === schemes.length))
-    .filter((at) => 'header' === at.where).map((at) => at.name)
-}
-
-
-// A call's own header under a scheme's name is the caller's credential: each
-// is registered, since a redirect to another origin drops what the registry knows.
-/**
- * @param {Context} ctx
- * @param {any[]} schemes
- * @returns {string[]}
- */
-function ownHeaders(ctx, schemes) {
-  const named = headerNames(ctx, schemes)
-  /** @type {string[]} */
-  const own = []
-  const keep = (/** @type {string} */ name, /** @type {any} */ val) => {
-    if (null != val && named.includes(name)) {
-      own.push(name)
-      ctx.utility.cleanAdd(ctx, ctx.utility.struct.stringify(val))
-    }
-  }
-  for (const arg of callArgs(ctx, 'header')) keep(arg.wire.toLowerCase(), arg.val)
-  const call = ctx.ctrl?.headers
-  for (const key of Object.keys(call ?? {})) keep(key.toLowerCase(), call[key])
-  return own
-}
-
-
-// The header names the request carries before this step places a credential:
-// a caller's header under a scheme's name in another case is not cleared, and
-// goes out.
-/**
- * @param {Context} ctx
- * @returns {string[]}
- */
-function carriedHeaders(ctx) {
-  return Object.keys(ctx.spec?.headers ?? {}).map((key) => key.toLowerCase())
-}
-` : ''}
 
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
@@ -263,8 +196,8 @@ function credentialMark(ctx, set, lacking, carried, feature) {
     return
   }
   const lone = 1 === (Array.isArray(set?.scheme) ? set.scheme.length : 0)
-  const missing = lacking.filter((scheme) => !names(ctx, scheme, lone)
-    .some((at) => 'header' === at.where && carried.includes(at.name)))
+  const missing = lacking.filter((scheme) => !schemeHeaders(ctx, [scheme], lone)
+    .some((name) => carried.includes(name)))
   if (0 === missing.length) {
     if (0 === lacking.length) {
       ctx.out.credential = { sent: true }
@@ -301,50 +234,52 @@ function prepareAuth(ctx) {
   const schemes = Array.isArray(set?.scheme) ? set.scheme : []
   const lone = 1 === schemes.length
   const off = false === option(ctx, OPTION['auth.active'])
-  /** @type {string[]} */
-  const own = ${header ? 'ownHeaders(ctx, schemes)' : '[]'}
-
-  // Every name the API's first set and this set send under is this step's,
-  // and what it does not send there goes: a credential left under one would
-  // travel beside the set's.
+  const own = ownHeaders(ctx)
+  registerHeaders(ctx)
+${query || cookie ? `
+  // Every query parameter and cookie the API's first set and this set send
+  // under is this step's, and what it does not send there goes: a credential
+  // left under one would travel beside the set's.
   for (const scheme of [...(ctx.config?.sets?.[0]?.scheme ?? []), ...schemes]) {
-    for (const at of names(ctx, scheme, lone && schemes.includes(scheme))) {
-      if (!('header' === at.where && own.includes(at.name))) {
-        place(ctx, at.where, at.name, undefined)
-      }
+    const at = placement(ctx, scheme, lone && schemes.includes(scheme))
+    if ('header' !== at.where) {
+      place(ctx, at.where, at.declared, undefined)
+      place(ctx, at.where, at.name, undefined)
     }
   }
-
-  /** @type {string[]} */
-  const carried = ${header ? 'carriedHeaders(ctx)' : '[]'}
+` : ''}
   // A call's own header under the scheme's name is its credential.
   const ownCarries = (/** @type {any} */ scheme) =>
-    names(ctx, scheme, lone).some((at) => 'header' === at.where && own.includes(at.name))
+    schemeHeaders(ctx, [scheme], lone).some((name) => own.includes(name))
 
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
   let marked = off
+  let signed = false
+  /** @type {[Placement, string][]} */
+  const sends = []
   /** @type {any[]} */
   const lacking = off ? schemes.filter((scheme) => !ownCarries(scheme)) : []
   /** @type {string | undefined} */
   let feature = undefined
   for (const scheme of off ? [] : schemes) {
-    if (ownCarries(scheme)) {
-      marked = true
-      continue
-    }
-
     // The hmac feature writes the signature on each attempt, after this step.
-    if ('hmac' === scheme.kind) {
-      if (true !== featureOption(ctx, 'hmac', 'active')) {
-        marked = true
-        lacking.push(scheme)
-        feature = feature ?? 'hmac'
-      }
+    if ('hmac' === scheme.kind && true === featureOption(ctx, 'hmac', 'active')) {
+      signed = true
       continue
     }
 
     marked = true
+    if (ownCarries(scheme)) {
+      continue
+    }
+
+    if ('hmac' === scheme.kind) {
+      lacking.push(scheme)
+      feature = feature ?? 'hmac'
+      continue
+    }
+
     const at = placement(ctx, scheme, lone)
     const cred = credential(ctx, scheme)
     if (null == cred || '' === cred) {
@@ -355,8 +290,17 @@ function prepareAuth(ctx) {
     else {
       // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
       // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-      place(ctx, at.where, at.name, 'header' === at.where && '' !== at.prefix ? at.prefix + ' ' + cred : cred)
+      sends.push([at, 'header' === at.where && '' !== at.prefix ? at.prefix + ' ' + cred : cred])
     }
+  }
+
+  if (signed || 0 < sends.length) {
+    dropCallerHeaders(ctx, spec.headers, own, lacking)
+  }
+  // What the caller's own headers carry, read before the credentials go in.
+  const carried = Object.keys(spec.headers ?? {}).map((key) => key.toLowerCase())
+  for (const [at, value] of sends) {
+    place(ctx, at.where, at.name, value)
   }
 
   if (marked) {

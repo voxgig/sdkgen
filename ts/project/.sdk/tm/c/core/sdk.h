@@ -1196,7 +1196,23 @@ voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params
 voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val]
 Spec* prepare_auth_util(Context* ctx, PNError** err);
 voxgig_value* prepare_body_util(Context* ctx, PNError** err);
-// The caller's cookie pieces with every owned cookie removed (utility/prepare_headers.c).
+// Lower-case header names, each malloc'd (utility/prepare_headers.c).
+typedef struct {
+  char** items;
+  size_t len;
+} HeaderNames;
+void header_names_add(HeaderNames* names, const char* name);
+bool header_names_has(const HeaderNames* names, const char* name); // name lower-case
+void header_names_free(HeaderNames* names);
+char* header_lower(const char* name); // malloc'd
+void drop_header(voxgig_value* headers, const char* name);
+HeaderNames own_headers(Context* ctx);
+HeaderNames scheme_headers(Context* ctx, voxgig_value** schemes, size_t n, bool lone);
+bool scheme_carried(Context* ctx, voxgig_value* scheme, bool lone, const HeaderNames* held);
+void drop_caller_headers(Context* ctx, voxgig_value* headers, const HeaderNames* own,
+                         voxgig_value** lacking, size_t nlacking);
+void register_headers(Context* ctx);
+// The caller's cookie pieces with every owned cookie removed.
 char* cookie_keep(const char* header, bool (*named)(const char* name, size_t nlen, void* ud), void* ud); // malloc'd, NULL when none
 // The media types a point declares (utility/media.c).
 bool media_is_json(const char* media);

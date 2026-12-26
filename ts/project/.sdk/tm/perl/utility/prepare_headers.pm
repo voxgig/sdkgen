@@ -31,8 +31,7 @@ $REGISTRY{prepare_headers} = sub {
   if (Voxgig::Struct::ismap($call)) {
     ProjectNameCleanSupport::add_sensitive($ctx, { 'headers' => $call });
     for my $name (sort keys %$call) {
-      my $lower = lc $name;
-      delete $out->{$_} for grep { lc $_ eq $lower } keys %$out;
+      drop_headers($out, $name);
       my $val = $call->{$name};
       $out->{$name} = $val if defined $val && !Voxgig::Struct::is_jnull($val);
     }
@@ -44,7 +43,7 @@ $REGISTRY{prepare_headers} = sub {
     my (undef, $orig, $val) = @$arg;
     next unless defined $val;
     my $wire = lc $orig;
-    delete $out->{$_} for grep { lc $_ eq $wire } keys %$out;
+    drop_headers($out, $wire);
     $out->{$wire} = Voxgig::Struct::stringify($val);
   }
   # A cookie argument travels in the cookie header, form serialized and
@@ -104,6 +103,81 @@ sub cookie_pair {
     @pairs = ($wire . '=' . $esc->($val));
   }
   return join('; ', @pairs);
+}
+
+# (HashRef $headers, Str @names) -> ()
+sub drop_headers {
+  my ($headers, @names) = @_;
+  return unless Voxgig::Struct::ismap($headers);
+  my %drop = map { (lc $_ => 1) } @names;
+  delete $headers->{$_} for grep { $drop{ lc $_ } } keys %$headers;
+  return;
+}
+
+# The lower-case names of the headers a call passes itself.
+# (ProjectNameContext $ctx) -> Str list
+sub own_headers {
+  my ($ctx) = @_;
+  my $given = sub { defined $_[0] && !Voxgig::Struct::is_jnull($_[0]) };
+  my $call = ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef;
+  $call = {} unless Voxgig::Struct::ismap($call);
+  return ((map { lc $_->[1] } grep { $given->($_->[2]) } call_args($ctx, 'header')),
+    (map { lc $_ } grep { $given->($call->{$_}) } sort keys %$call));
+}
+
+# The lower-case names of the headers the schemes send a credential in.
+# (ProjectNameContext $ctx, ArrayRef $schemes, Bool $lone) -> Str list
+sub scheme_headers {
+  my ($ctx, $schemes, $lone) = @_;
+  my $asked = $lone ? ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'auth.name'}) : undef;
+  my @names = map {
+    my $auth = Voxgig::Struct::ismap($_->{auth}) ? $_->{auth} : {};
+    'hmac' eq ($_->{kind} // '') ? (Voxgig::Struct::ismap($_->{hmac}) ? $_->{hmac}{header} : undef)
+      : 'header' eq ($auth->{in} // 'header') ? ($auth->{name}, $asked) : ()
+  } @$schemes;
+  return map { lc $_ } grep { defined $_ && !ref $_ && '' ne $_ } @names;
+}
+
+# Beside a credential of the client's, a caller's header under a scheme's name
+# stays only where the call passes it or its scheme lacks a credential.
+# (ProjectNameContext $ctx, HashRef $headers, ArrayRef $own, ArrayRef $lacking) -> ()
+sub drop_caller_headers {
+  my ($ctx, $headers, $own, $lacking) = @_;
+  my $schemes = set_schemes(ProjectNameOption::declared_set($ctx));
+  my %kept = map { ($_ => 1) } @$own, scheme_headers($ctx, $lacking, 1 == @$schemes);
+  drop_headers($headers, grep { !$kept{$_} }
+    scheme_headers($ctx, set_schemes((config_sets($ctx))[0]), 0),
+    scheme_headers($ctx, $schemes, 1 == @$schemes));
+  return;
+}
+
+# A redirect to another origin drops only the headers the registry knows.
+# (ProjectNameContext $ctx) -> ()
+sub register_headers {
+  my ($ctx) = @_;
+  my $schemes = set_schemes(ProjectNameOption::declared_set($ctx));
+  my %named = map { ($_ => 1) } scheme_headers($ctx, $schemes, 1 == @$schemes),
+    map { scheme_headers($ctx, set_schemes($_), 0) } config_sets($ctx);
+  my $headers = $ctx->{spec}{headers};
+  for my $name (Voxgig::Struct::ismap($headers) ? sort keys %$headers : ()) {
+    next unless $named{ lc $name } && defined $headers->{$name};
+    $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($headers->{$name}));
+  }
+  return;
+}
+
+# (HashRef|undef $set) -> ArrayRef[HashRef]
+sub set_schemes {
+  my ($set) = @_;
+  my $schemes = Voxgig::Struct::ismap($set) ? $set->{scheme} : undef;
+  return [grep { Voxgig::Struct::ismap($_) } Voxgig::Struct::islist($schemes) ? @$schemes : ()];
+}
+
+# (ProjectNameContext $ctx) -> HashRef list
+sub config_sets {
+  my ($ctx) = @_;
+  my $sets = Voxgig::Struct::ismap($ctx->{config}) ? $ctx->{config}{sets} : undef;
+  return Voxgig::Struct::islist($sets) ? @$sets : ();
 }
 
 1;

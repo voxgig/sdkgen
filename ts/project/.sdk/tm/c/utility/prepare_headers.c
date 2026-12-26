@@ -7,9 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+// ASCII rules, as a field name is ASCII: tolower follows the C locale.
+static char lower_ascii(char c) {
+  return 'A' <= c && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
 static bool same_name(const char* a, const char* b) {
   for (; *a && *b; a++, b++) {
-    if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return false;
+    if (lower_ascii(*a) != lower_ascii(*b)) return false;
   }
   return *a == *b;
 }
@@ -150,15 +155,146 @@ static char* cookie_pair(const char* wire, voxgig_value* val) {
   return joined;
 }
 
+char* header_lower(const char* name) {
+  char* out = strdup(name);
+  for (char* c = out; '\0' != *c; c++) *c = lower_ascii(*c);
+  return out;
+}
+
+void header_names_add(HeaderNames* names, const char* name) {
+  names->items = (char**)realloc(names->items, (names->len + 1) * sizeof(char*));
+  names->items[names->len++] = header_lower(name);
+}
+
+bool header_names_has(const HeaderNames* names, const char* name) {
+  for (size_t i = 0; i < names->len; i++) {
+    if (0 == strcmp(names->items[i], name)) return true;
+  }
+  return false;
+}
+
+void header_names_free(HeaderNames* names) {
+  for (size_t i = 0; i < names->len; i++) free(names->items[i]);
+  free(names->items);
+  names->items = NULL;
+  names->len = 0;
+}
+
 // Removes every header of the name, whatever its case.
-static void remove_named(voxgig_value* out, const char* name) {
-  voxgig_map* om = voxgig_as_map(out);
-  for (size_t j = om->len; j > 0; j--) {
-    if (same_name(om->entries[j - 1].key, name)) {
-      voxgig_value* dk = voxgig_new_string(om->entries[j - 1].key);
-      voxgig_delprop(out, dk);
+void drop_header(voxgig_value* headers, const char* name) {
+  voxgig_map* hm = voxgig_is_map(headers) ? voxgig_as_map(headers) : NULL;
+  for (size_t j = NULL == hm ? 0 : hm->len; j > 0; j--) {
+    if (same_name(hm->entries[j - 1].key, name)) {
+      voxgig_value* dk = voxgig_new_string(hm->entries[j - 1].key);
+      voxgig_delprop(headers, dk);
       voxgig_release(dk);
     }
+  }
+}
+
+// The names of the headers a call passes itself.
+HeaderNames own_headers(Context* ctx) {
+  HeaderNames own = { NULL, 0 };
+  voxgig_value* hargs = call_args(ctx, "header");
+  voxgig_list* hl = voxgig_as_list(hargs);
+  for (size_t i = 0; i < hl->len; i++) {
+    voxgig_list* arg = voxgig_as_list(hl->items[i]);
+    voxgig_value* val = arg->items[2];
+    if (!v_is_noval(val) && !v_is_null(val)) header_names_add(&own, voxgig_as_string(arg->items[1]));
+  }
+  voxgig_release(hargs);
+  voxgig_value* call = NULL == ctx->ctrl ? NULL : ctx->ctrl->headers;
+  voxgig_map* cm = v_is_map(call) ? voxgig_as_map(call) : NULL;
+  for (size_t i = 0; NULL != cm && i < cm->len; i++) {
+    voxgig_value* val = cm->entries[i].value;
+    if (!v_is_noval(val) && !v_is_null(val)) header_names_add(&own, cm->entries[i].key);
+  }
+  return own;
+}
+
+static void add_header(HeaderNames* names, voxgig_value* name) {
+  if (voxgig_is_string(name) && '\0' != voxgig_as_string(name)[0]) {
+    header_names_add(names, voxgig_as_string(name));
+  }
+}
+
+// The names of the headers the schemes send a credential in.
+HeaderNames scheme_headers(Context* ctx, voxgig_value** schemes, size_t n, bool lone) {
+  HeaderNames names = { NULL, 0 };
+  for (size_t i = 0; i < n; i++) {
+    voxgig_value* auth = getp(schemes[i], "auth");
+    const char* in = get_str(auth, "in");
+    if (v_str_eq(getp(schemes[i], "kind"), "hmac")) {
+      add_header(&names, getp(getp(schemes[i], "hmac"), "header"));
+    } else if (NULL == in || 0 == strcmp("header", in)) {
+      add_header(&names, getp(auth, "name"));
+      if (lone) add_header(&names, option_value(ctx, option_entry("auth.name")));
+    }
+  }
+  return names;
+}
+
+static HeaderNames set_headers(Context* ctx, voxgig_value* set, bool lone) {
+  voxgig_value* schemes = getp(set, "scheme");
+  if (!v_is_list(schemes)) return (HeaderNames){ NULL, 0 };
+  voxgig_list* sl = voxgig_as_list(schemes);
+  return scheme_headers(ctx, sl->items, sl->len, lone && 1 == sl->len);
+}
+
+// Whether these headers hold the one a scheme sends its credential in.
+bool scheme_carried(Context* ctx, voxgig_value* scheme, bool lone, const HeaderNames* held) {
+  HeaderNames names = scheme_headers(ctx, &scheme, 1, lone);
+  bool carried = false;
+  for (size_t i = 0; i < names.len && !carried; i++) carried = header_names_has(held, names.items[i]);
+  header_names_free(&names);
+  return carried;
+}
+
+// Beside a credential of the client's, a caller's header under a scheme's name
+// stays only where the call passes it or its scheme lacks a credential.
+void drop_caller_headers(Context* ctx, voxgig_value* headers, const HeaderNames* own,
+                         voxgig_value** lacking, size_t nlacking) {
+  voxgig_value* set = option_declared_set(ctx);
+  voxgig_value* schemes = getp(set, "scheme");
+  bool lone = v_is_list(schemes) && 1 == voxgig_as_list(schemes)->len;
+  HeaderNames kept = scheme_headers(ctx, lacking, nlacking, lone);
+  voxgig_value* sets = getp(ctx->config, "sets");
+  bool first = v_is_list(sets) && 0 < voxgig_as_list(sets)->len;
+  HeaderNames named[2] = {
+    set_headers(ctx, first ? voxgig_as_list(sets)->items[0] : NULL, false),
+    set_headers(ctx, set, true),
+  };
+  for (int i = 0; i < 2; i++) {
+    for (size_t j = 0; j < named[i].len; j++) {
+      const char* name = named[i].items[j];
+      if (!header_names_has(own, name) && !header_names_has(&kept, name)) drop_header(headers, name);
+    }
+    header_names_free(&named[i]);
+  }
+  header_names_free(&kept);
+}
+
+// A redirect to another origin drops only the headers the registry knows.
+void register_headers(Context* ctx) {
+  voxgig_value* headers = NULL == ctx->spec ? NULL : ctx->spec->headers;
+  voxgig_value* sets = getp(ctx->config, "sets");
+  size_t nsets = v_is_list(sets) ? voxgig_as_list(sets)->len : 0;
+  voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
+  for (size_t i = 0; NULL != hm && i <= nsets; i++) {
+    bool mine = i == nsets;
+    HeaderNames names =
+      set_headers(ctx, mine ? option_declared_set(ctx) : voxgig_as_list(sets)->items[i], mine);
+    for (size_t j = 0; j < hm->len; j++) {
+      voxgig_value* val = hm->entries[j].value;
+      char* name = header_lower(hm->entries[j].key);
+      if (header_names_has(&names, name) && !v_is_noval(val) && !v_is_null(val)) {
+        char* text = voxgig_stringify(val, -1);
+        clean_add_util(ctx, text);
+        free(text);
+      }
+      free(name);
+    }
+    header_names_free(&names);
   }
 }
 
@@ -179,7 +315,7 @@ voxgig_value* prepare_headers_util(Context* ctx) {
     voxgig_release(given);
     voxgig_map* cm = voxgig_as_map(call);
     for (size_t i = 0; i < cm->len; i++) {
-      remove_named(out, cm->entries[i].key);
+      drop_header(out, cm->entries[i].key);
       voxgig_value* val = cm->entries[i].value;
       if (!v_is_noval(val) && !v_is_null(val)) setp(out, cm->entries[i].key, val);
     }
@@ -195,11 +331,8 @@ voxgig_value* prepare_headers_util(Context* ctx) {
     voxgig_value* val = arg->items[2];
     if (v_is_noval(val) || v_is_null(val)) continue;
 
-    size_t n = strlen(wire);
-    char* key = (char*)malloc(n + 1);
-    for (size_t k = 0; k < n; k++) key[k] = (char)tolower((unsigned char)wire[k]);
-    key[n] = '\0';
-    remove_named(out, key);
+    char* key = header_lower(wire);
+    drop_header(out, key);
     char* text = voxgig_stringify(val, -1);
     setp(out, key, voxgig_new_string_take(text, strlen(text)));
     free(key);

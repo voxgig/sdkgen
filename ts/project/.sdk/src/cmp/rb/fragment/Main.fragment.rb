@@ -180,10 +180,13 @@ class ProjectNameSDK
       "step" => "start",
     })
 
-    # Merge user-provided headers.
+    # These replace the client's of the same name, whatever its case.
     uh = ProjectNameStruct.getprop(fetchargs, "headers")
     if uh.is_a?(Hash)
-      uh.each { |k, v| ctx.spec.headers[k] = v }
+      uh.each do |k, v|
+        ProjectNameUtilities.drop_headers(ctx.spec.headers, [k.to_s.downcase])
+        ctx.spec.headers[k] = v
+      end
     end
 
     # A raw request has no point to declare its response type, so it asks

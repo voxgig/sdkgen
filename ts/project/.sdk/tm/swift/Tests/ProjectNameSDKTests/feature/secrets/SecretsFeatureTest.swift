@@ -1817,6 +1817,130 @@ final class SecretsFeatureTest: XCTestCase {
       "\(seen[1]), with none: \(seen[2])")
   }
 
+  // -------------------------------------------------------------------
+  // The caller's own header under the credential's name. One that a call
+  // passes is kept, and one of the client's headers option gives way to a
+  // credential the client holds. A query or cookie credential has no header
+  // to set.
+
+  // A header name in lower case, and with its first letter upper case.
+  private func spellings(_ name: String) -> [String] {
+    let lower = name.lowercased()
+    return [lower, lower.prefix(1).uppercased() + lower.dropFirst()]
+  }
+
+  // The values a request carries under a header name, however it is spelled.
+  private func valuesOf(_ call: SecretsWire.Call?, _ name: String) -> [String] {
+    var found: [String] = []
+    for (key, value) in call?.headers.entries ?? [:] where key.lowercased() == name.lowercased() {
+      found.append(value.asString ?? stringify(value))
+    }
+    return found
+  }
+
+  private var states: [String] { ["option", "empty", "key", "token"] }
+
+  private var owned: [String] { "header" == secretsCredIn ? spellings(secretsCredName) : [] }
+
+  // A client: the key as its option with the feature off, or the feature on
+  // with a chain that resolves nothing, the key, or a refresh token that buys
+  // one.
+  private func clientIn(_ w: SecretsWire, _ state: String, _ extra: [(String, Value)] = []) -> ProjectNameSDK {
+    let creds = "option" == state ? cred(.string("HELDKEY01"), .string("PASS01")) : VMap()
+    return secretsClient(w, extra + [("feature", chained(state))], creds: creds)
+  }
+
+  private func chained(_ state: String) -> Value {
+    switch state {
+    case "option":
+      return .map(vm(("secrets", .map(vm(("active", .bool(false)))))))
+    case "key":
+      return chainOpts(working("HELDKEY01"))
+    case "token":
+      let refresh = SecretsProbeProvider("refresh:test") { name in
+        "refresh_token" == name ? "REFRESH01" : nil
+      }
+      return chainOpts(.nat(refresh), [("name", .string("refresh_token")), exchangeOn()])
+    default:
+      return chainOpts(.nat(SecretsProbeProvider("empty:test") { _ in nil }))
+    }
+  }
+
+  private func refusing() -> SecretsWire {
+    let w = SecretsWire()
+    w.apistatus = [401]
+    return w
+  }
+
+  // A call giving the header as an argument that its operation declares.
+  private func callByArgument(_ client: ProjectNameSDK, _ name: String) {
+    let utility = client.getUtility()
+    let arg = vm(("name", .string("own")), ("orig", .string(name)))
+    let point = vm(("args", .map(vm(("header", .list([.map(arg)]))))))
+    let ctx = utility.makeContext(["opname": "load", "point": point,
+      "reqmatch": vm(("own", .string("OWN01")))], client.getRootCtx())
+    _ = try? utility.fetcher(ctx, SecretsFeatureTest.BASE + "/thing",
+      vm(("method", .string("GET")), ("headers", .map(vm((name, .string("OWN01")))))))
+  }
+
+  func testACallsOwnHeaderGoesOutAsPassedAndItsRefusalBuysNothing() {
+    var own = 0
+    var kept = 0
+    for state in states {
+      for name in owned {
+        let w = refusing()
+        let client = clientIn(w, state)
+        let ctrl = vm(("headers", .map(vm((name, .string("OWN01"))))))
+        _ = client.direct(vm(("path", .string("/thing")), ("ctrl", .map(ctrl))))
+        callByArgument(client, name)
+
+        let which = state + ": " + name + ": " + w.wire()
+        XCTAssertEqual(0, w.token().count, which + ": a token was bought")
+        XCTAssertEqual(2, w.api().count, which + ": a refusal was retried")
+        own += w.api().count
+        for call in w.api() {
+          let values = valuesOf(call, name)
+          XCTAssertEqual(["OWN01"], values, which)
+          if ["OWN01"] == values { kept += 1 }
+        }
+      }
+    }
+    print("secrets: the call's own header kept on \(kept) of \(own) request(s)")
+  }
+
+  func testTheClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse() {
+    var sent = 0
+    var replaced = 0
+    for on in [true, false] {
+      for state in states {
+        for name in owned {
+          let w = refusing()
+          var opts: [(String, Value)] = [("headers", .map(vm((name, .string("OWN01")))))]
+          if !on { opts.append(("auth", authOff)) }
+          _ = clientIn(w, state, opts).direct(vm(("path", .string("/thing"))))
+
+          let bought = on && "token" == state
+          let held = on && "empty" != state
+          let which = (on ? "" : "auth off, ") + state + ": " + name + ": " + w.wire()
+          XCTAssertEqual(bought ? 2 : 0, w.token().count, which)
+          XCTAssertEqual(bought ? 2 : 1, w.api().count, which)
+          for (i, call) in w.api().enumerated() {
+            let values = valuesOf(call, name)
+            XCTAssertEqual(1, values.count, which)
+            if held {
+              credentialIs(values.first ?? "", bought ? "ACCESS0\(1 + i)" : "HELDKEY01",
+                "option" == state ? "PASS01" : "")
+            } else {
+              XCTAssertEqual(["OWN01"], values, which)
+            }
+            if ["OWN01"] == values { sent += 1 } else { replaced += 1 }
+          }
+        }
+      }
+    }
+    print("secrets: the client's header sent on \(sent) request(s), replaced on \(replaced)")
+  }
+
   // ===================================================================
   // Sets of schemes.
 
@@ -1831,6 +1955,9 @@ final class SecretsFeatureTest: XCTestCase {
     var given = 0
     var scope = 0
     var again = 0
+    var beside = 0
+    var gave = 0
+    var alone = 0
   }
 
   // The kinds of scheme that send a key as given, and those that buy a token.
@@ -1922,9 +2049,7 @@ final class SecretsFeatureTest: XCTestCase {
         }
       }
     } else {
-      for (key, value) in call.headers.entries where key.lowercased() == name.lowercased() {
-        found.append(value.asString ?? stringify(value))
-      }
+      found = valuesOf(call, name)
     }
     return found.isEmpty ? nil : found.joined(separator: ", ")
   }
@@ -1976,6 +2101,7 @@ final class SecretsFeatureTest: XCTestCase {
     featureSecretsNameIsRefusedWhereTheChosenSetAsksForSeveralRecords()
     aBasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds(seen)
     theSignerAsksTheChainForItsKeyByEachRecordsId(seen)
+    theCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(seen)
     aClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(seen)
     aRefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(seen)
     eachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(seen)
@@ -1988,6 +2114,8 @@ final class SecretsFeatureTest: XCTestCase {
       + "set(s), and by the credential's name where that held none in \(seen.credname)")
     print("secrets: \(seen.given) value(s) given in code reached their own scheme, \(seen.scope) token "
       + "request(s) carried their scheme's scope, and \(seen.again) set(s) resolved in part were asked again")
+    print("secrets: the caller's header went out beside \(seen.beside) set(s) resolved in part, gave way to "
+      + "\(seen.gave) other set(s), and went out for \(seen.alone) that resolved none")
   }
 
   private func eachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId(_ seen: SetsSeen) {
@@ -2075,6 +2203,7 @@ final class SecretsFeatureTest: XCTestCase {
     }
     let header = (gpath(scheme, "hmac", "header").asString ?? "authorization").lowercased()
     let setname = nameOf(set)
+    var signed: [VMap] = []
 
     func signedBy(_ opts: VMap) -> String? {
       let w = SecretsWire()
@@ -2098,6 +2227,7 @@ final class SecretsFeatureTest: XCTestCase {
         return try! SdkRunner.extendedClient(all)
       }
       _ = client.direct(vm(("method", .string("GET")), ("path", .string("/thing"))))
+      signed += w.api().map { $0.headers }
       guard let call = w.api().first else {
         return nil
       }
@@ -2116,9 +2246,89 @@ final class SecretsFeatureTest: XCTestCase {
     XCTAssertFalse((given ?? "").isEmpty, "the signer signed nothing with its key given")
     XCTAssertEqual(given, chained)
     XCTAssertEqual(given, exchanged, "with the exchange on, the signing set did not sign as without it")
+    var beside: [String] = []
+    for headers in signed {
+      for (name, value) in headers.entries where header != name.lowercased() {
+        let text = value.asString ?? stringify(value)
+        let holds = ["SIGNID01", "SIGNSECRET01", "ACCESS"].contains { text.contains($0) }
+        if holds || "authorization" == name.lowercased() { beside.append(name) }
+      }
+    }
+    XCTAssertEqual(3, signed.count, "expected one request of each client")
+    XCTAssertEqual([], beside, "a header beside the signature carried a credential")
+    print("secrets: signed \(signed.count) request(s) in \(header), \(beside.count) credential header(s) beside it")
     if !(given ?? "").isEmpty && given == chained && given == exchanged {
       seen.records += 2
       seen.signing += 1
+    }
+  }
+
+  // The header a scheme sends its credential in; none where it signs, or
+  // places it elsewhere.
+  private func headerOf(_ scheme: VMap) -> String? {
+    if "hmac" == kindOf(scheme) || "header" != (gpath(scheme, "auth", "in").asString ?? "header") {
+      return nil
+    }
+    let name = gpath(scheme, "auth", "name").asString ?? ""
+    return "" == name ? "Authorization" : name
+  }
+
+  // The one request of a client of a set, with the caller's header and a chain
+  // that holds these options.
+  private func calledWith(_ set: VMap, _ own: String, _ ids: [String]) -> SecretsWire.Call? {
+    let w = SecretsWire()
+    let res = secretsClient(w, [
+      ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+      ("headers", .map(vm((own, .string("CALLER01"))))),
+      ("feature", holdingChain(ids.map { ($0, "CHAINED01") })),
+    ], keyed: false).direct(vm(("path", .string("/thing"))))
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    XCTAssertEqual(1, w.api().count, nameOf(set) + ": " + w.wire())
+    return w.api().first
+  }
+
+  // As the auth step has it for the options' own credentials: the caller's
+  // header stands in for the scheme it names, and under the first set's name
+  // gives way to another set the chain resolves.
+  private func theCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(_ seen: SetsSeen) {
+    let firsts = schemesOf(sets.first).compactMap { headerOf($0) }
+    let names = firsts.map { $0.lowercased() }
+    let raw = sets.filter { (set: VMap) -> Bool in
+      schemesOf(set).allSatisfy { rawKinds.contains(kindOf($0)) }
+        && envNames(set) == SdkRunner.setIds(.map(set)).count
+    }
+    let several = raw.filter { 1 < schemesOf($0).count }
+    let others = raw.filter { (set: VMap) -> Bool in
+      nameOf(set) != nameOf(sets.first) && !names.isEmpty
+        && !schemesOf(set).contains { names.contains((headerOf($0) ?? "").lowercased()) }
+    }
+    guard !several.isEmpty || !others.isEmpty else {
+      return setSkip("no set of this SDK leaves a header for the caller to set")
+    }
+    for set in several {
+      let schemes = schemesOf(set)
+      for scheme in schemes {
+        guard let header = headerOf(scheme) else { continue }
+        let rest = schemes.filter { nameOf($0) != nameOf(scheme) }
+        for own in spellings(header) {
+          let call = calledWith(set, own, rest.flatMap { SdkRunner.slotIds(.map($0)) })
+          XCTAssertEqual(["CALLER01"], valuesOf(call, own), nameOf(set))
+          for other in rest {
+            XCTAssertEqual(formed(other, "CHAINED01"), carried(call, other), nameOf(set) + ": " + own)
+          }
+          seen.beside += 1
+        }
+      }
+    }
+    for set in others {
+      for own in firsts.flatMap({ spellings($0) }) {
+        let gave = calledWith(set, own, SdkRunner.setIds(.map(set)))
+        XCTAssertEqual([], valuesOf(gave, own), nameOf(set) + ": beside the set")
+        seen.gave += 1
+        let alone = calledWith(set, own, [])
+        XCTAssertEqual(["CALLER01"], valuesOf(alone, own), nameOf(set))
+        seen.alone += 1
+      }
     }
   }
 

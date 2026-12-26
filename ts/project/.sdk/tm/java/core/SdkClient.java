@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
 
 import static JAVAPACKAGE.utility.Option.DERIVED;
@@ -235,9 +236,10 @@ public abstract class SdkClient {
     specmap.put("step", "start");
     ctx.spec = new Spec(specmap);
 
-    // Merge user-provided headers.
+    // These replace the client's of the same name, whatever its case.
     Map<String, Object> uheaders = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"));
     if (uheaders != null) {
+      PrepareHeaders.dropHeaders(ctx.spec.headers, uheaders.keySet());
       ctx.spec.headers.putAll(uheaders);
     }
 

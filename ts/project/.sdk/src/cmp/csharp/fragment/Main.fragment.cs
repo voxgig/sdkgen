@@ -202,9 +202,10 @@ public class ProjectNameSDK
             ["step"] = "start",
         });
 
-        // Merge user-provided headers.
+        // These replace the client's of the same name, whatever its case.
         if (global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "headers") is Dictionary<string, object?> uhm)
         {
+            global::ProjectNameSdk.Util.SdkUtility.DropHeaders(ctx.Spec.Headers, uhm.Keys);
             foreach (var kv in uhm)
             {
                 ctx.Spec.Headers[kv.Key] = kv.Value;

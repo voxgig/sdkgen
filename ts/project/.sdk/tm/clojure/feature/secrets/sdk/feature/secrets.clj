@@ -554,7 +554,8 @@
          auth (let [a (vs/getprop scheme "auth")] (if (vs/ismap a) a (vs/jm)))
          where (let [w (vs/getprop auth "in")] (if (contains? #{"query" "cookie"} w) w "header"))
          declared (or (text (vs/getprop auth "name")) "Authorization")
-         name (or (when lone (text (opt fa "auth.name"))) declared)]
+         name (or (when lone (text (opt fa "auth.name"))) declared)
+         header (core/fold-name name)]
      (cond
        (= "query" where) (requery url name token)
        (not (vs/ismap headers)) url
@@ -563,8 +564,8 @@
        (let [value (if (= "basic" (vs/getprop scheme "kind")) (pair! fa token scheme) token)
              prefix (let [p (if lone (opt fa "auth.prefix") (vs/getprop auth "prefix"))]
                       (if (string? p) p ""))]
-         (.put ^java.util.Map headers (.toLowerCase ^String name java.util.Locale/ROOT)
-               (if (= "" prefix) value (str prefix " " value)))
+         (core/drop-headers! headers [header])
+         (.put ^java.util.Map headers header (if (= "" prefix) value (str prefix " " value)))
          url)))))
 
 
@@ -621,6 +622,34 @@
       (try (buy fa) (catch Throwable _ nil)))))
 
 
+;; Whether a call's own headers hold the one a scheme's credential goes in.
+(defn- owns? [fa scheme own]
+  (and (some? scheme) (core/carries? (st fa :rootctx) scheme (st fa :lone) own)))
+
+
+;; Each credential of the set the chain or the exchange holds goes where
+;; u-prepare-auth placed the scheme's option: that step runs before this seam
+;; and reads the options, and what is held here never lands in them. A signing
+;; scheme's keys are the signer's.
+(defn- place! [fa own url fetchdef]
+  (let [root (st fa :rootctx)
+        signing (true? (core/feature-option root "hmac" "active"))
+        [tokens lacking]
+        (reduce (fn [[tokens lacking] scheme]
+                  (let [signs (= "hmac" (vs/getprop scheme "kind"))
+                        held (cond signs nil
+                                   (identical? scheme (st fa :target)) (credential fa)
+                                   :else (credential fa (core/slot-id scheme)))]
+                    (cond
+                      (or (and signs signing) (owns? fa scheme own)) [tokens lacking]
+                      (seq held) [(conj tokens [scheme held]) lacking]
+                      :else [tokens (conj lacking scheme)])))
+                [[] []] (st fa :schemes))]
+    (when (seq tokens)
+      (core/drop-caller-headers! root (vs/getprop fetchdef "headers") own lacking))
+    (reduce (fn [url [scheme token]] (reauth! fa url fetchdef token scheme)) url tokens)))
+
+
 (defn- transport [fa ctx url fetchdef inner]
   ;; FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
   ;; direct, graphql and the exchange retries all come through here, so
@@ -628,29 +657,23 @@
   ;; hooks at all - the same credential the entity pipeline gets. A
   ;; provider ERROR refuses the request with the provider's own message,
   ;; and never an unauthenticated send.
-  (let [failed (resolve! fa)]
+  (let [own (core/own-headers ctx)
+        owned (owns? fa (st fa :target) own)
+        ;; A call that passes the client's one credential itself needs nothing
+        ;; resolved or bought for it.
+        alone (and owned (st fa :lone) (nil? (st fa :initerr)))
+        failed (when-not alone (resolve! fa))]
     (cond
+      alone (inner ctx url fetchdef)
       (core/sdk-error? (core/ex->sdk failed)) [nil (core/ex->sdk failed)]
       (some? failed)
       [nil (core/ctx-error ctx ERROR-CODE (str "secrets: " (core/err-msg failed)))]
       :else
       (do
         (renew! fa)
-        ;; Each credential of the set the chain or the exchange holds goes
-        ;; where u-prepare-auth placed the scheme's option: that step runs
-        ;; before this seam and reads the options, and what is held here
-        ;; never lands in them. A signing scheme's keys are the signer's.
-        (let [url (if-not (authon? fa)
-                    url
-                    (reduce (fn [url scheme]
-                              (let [held (if (identical? scheme (st fa :target))
-                                           (credential fa)
-                                           (credential fa (core/slot-id scheme)))]
-                                (if (and (not= "hmac" (vs/getprop scheme "kind")) (seq held))
-                                  (reauth! fa url fetchdef held scheme)
-                                  url)))
-                            url (st fa :schemes)))]
-          (if (nil? (st fa :exchange))
+        (let [url (if (authon? fa) (place! fa own url fetchdef) url)]
+          ;; A refusal of the call's own credential is not one of an expired token.
+          (if (or owned (nil? (st fa :exchange)))
             (inner ctx url fetchdef)
             (with-refresh fa ctx url fetchdef inner)))))))
 

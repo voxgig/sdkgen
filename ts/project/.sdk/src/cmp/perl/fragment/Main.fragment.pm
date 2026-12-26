@@ -219,9 +219,10 @@ sub prepare {
     'step' => 'start',
   });
 
-  # Merge user-provided headers.
+  # These replace the client's of the same name, whatever its case.
   my $uh = ProjectNameHelpers::gp($fetchargs, 'headers');
   if (Voxgig::Struct::ismap($uh)) {
+    ProjectNameUtilities::drop_headers($ctx->{spec}{headers}, keys %$uh);
     $ctx->{spec}{headers}{$_} = $uh->{$_} for keys %$uh;
   }
 

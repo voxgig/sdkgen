@@ -2764,7 +2764,12 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
                          ("query", query); ("headers", headers); ("body", getp fetchargs "body");
                          ("step", Str "start")]) in
   ctx.c_spec <- Some sp;
-  (match getp fetchargs "headers" with Map _ as uh -> List.iter (fun k -> setp sp.sp_headers k (getp uh k)) (keysof uh) | _ -> ());
+  (match getp fetchargs "headers" with
+   | Map _ as uh ->
+     List.iter (fun k ->
+         drop_headers sp.sp_headers [String.lowercase_ascii k];
+         setp sp.sp_headers k (getp uh k)) (keysof uh)
+   | _ -> ());
   (* A raw request has no point to declare its response type, so it asks for
    * the JSON it reads: an API that negotiates on Accept otherwise answers in
    * its own default format. A caller's own accept wins. *)

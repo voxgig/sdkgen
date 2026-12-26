@@ -17,9 +17,12 @@ use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::{fopt_bool, fopt_int, fopt_list, fopt_map, fopt_str, fres_status};
 use crate::utility::fetcher::getonly_refusal;
 use crate::utility::option::{
-    config_option, declared_set, entry, feature_path, held_option, option, path, slot_id,
+    config_option, declared_set, entry, feature_option, feature_path, held_option, option, path,
+    slot_id,
 };
-use crate::utility::prepare_headers::cookie_keep;
+use crate::utility::prepare_headers::{
+    cookie_keep, drop_caller_headers, drop_headers, own_headers, scheme_headers,
+};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -756,13 +759,24 @@ fn transport(
     fetchdef: &Value,
     inner: &FetcherFn,
 ) -> Result<Value, ProjectNameError> {
+    let own = own_headers(ctx);
+    let (owned, alone, exchanging) = {
+        let s = state.borrow();
+        let owned = s.target.map_or(false, |i| owns(&s, &own, &s.schemes[i]));
+        (owned, owned && s.lone && s.initerr.is_none(), s.exchange.is_some())
+    };
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    if alone {
+        return inner(ctx, url, fetchdef);
+    }
     resolve(state)?;
     renew(state);
 
-    let exchanging = state.borrow().exchange.is_some();
-    let sent = place(state, url, fetchdef);
+    let sent = place(state, &own, url, fetchdef);
 
-    if !exchanging {
+    // A refusal of the call's own credential is not one of an expired token.
+    if !exchanging || owned {
         return inner(ctx, &sent, fetchdef);
     }
 
@@ -773,7 +787,7 @@ fn transport(
 // scheme of the set whose credential the chain resolved, or the exchange holds,
 // is placed again where prepare_auth places it. A signing scheme is the hmac
 // feature's, which reads the resolved key itself.
-fn place(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value) -> String {
+fn place(state: &Rc<RefCell<SecretsState>>, own: &[String], url: &str, fetchdef: &Value) -> String {
     let (schemes, target, exchanging, cred, held, rootctx, on) = {
         let s = state.borrow();
         (s.schemes.clone(), s.target, s.exchange.is_some(), s.cred.clone(), s.held.clone(),
@@ -783,9 +797,17 @@ fn place(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value) -> Stri
         return url.to_string();
     }
 
-    let mut sent = url.to_string();
+    let signing = rootctx
+        .upgrade()
+        .map_or(false, |ctx| Value::Bool(true) == feature_option(&ctx, "hmac", "active"));
+    let mut tokens: Vec<(&Value, String)> = Vec::new();
+    let mut lacking: Vec<Value> = Vec::new();
     for (i, scheme) in schemes.iter().enumerate() {
-        let token = if "hmac" == text(scheme, "kind") {
+        let signs = "hmac" == text(scheme, "kind");
+        if (signs && signing) || owns(&state.borrow(), own, scheme) {
+            continue;
+        }
+        let token = if signs {
             String::new()
         } else if exchanging && Some(i) == target {
             cred.clone()
@@ -802,11 +824,28 @@ fn place(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value) -> Stri
         } else {
             slot_id(scheme, None).and_then(|id| held.get(&id).cloned()).unwrap_or_default()
         };
-        if !token.is_empty() {
-            sent = replace(state, &sent, fetchdef, scheme, &token);
+        if token.is_empty() {
+            lacking.push(scheme.clone());
+        } else {
+            tokens.push((scheme, token));
         }
     }
+
+    if let (false, Some(ctx)) = (tokens.is_empty(), rootctx.upgrade()) {
+        drop_caller_headers(&ctx, &getp(fetchdef, "headers"), own, &lacking);
+    }
+    let mut sent = url.to_string();
+    for (scheme, token) in &tokens {
+        sent = replace(state, &sent, fetchdef, scheme, token);
+    }
     sent
+}
+
+// Whether a call's own headers hold the one a scheme's credential goes in.
+fn owns(s: &SecretsState, own: &[String], scheme: &Value) -> bool {
+    s.rootctx.upgrade().map_or(false, |ctx| {
+        scheme_headers(&ctx, std::slice::from_ref(scheme), s.lone).iter().any(|name| own.contains(name))
+    })
 }
 
 fn with_refresh(
@@ -947,11 +986,11 @@ fn replace(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, schem
         return url.to_string();
     }
 
-    let name = name.to_ascii_lowercase();
     let Some(token) = token else {
-        vs::del_prop(headers, &Value::str(name.as_str()));
         return url.to_string();
     };
+    let name = name.to_ascii_lowercase();
+    drop_headers(&headers, &[name.clone()]);
 
     let value = if "basic" == text(scheme, "kind") {
         pair(&rootctx, &cleancfg, scheme, token)

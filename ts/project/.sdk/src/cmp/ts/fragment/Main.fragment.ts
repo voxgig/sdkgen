@@ -11,6 +11,7 @@ import { headerValue, isBinaryResponse } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { DERIVED, OPTION, allows, featureOption, featurePath, option } from './utility/OptionUtility'
 import { directParams } from './utility/ParamUtility'
+import { dropHeaders } from './utility/PrepareHeadersUtility'
 import { BinarySource, binary, makeBinary } from './utility/BinaryUtility'
 import type { BinarySources } from './utility/BinaryUtility'
 
@@ -176,6 +177,7 @@ class ProjectNameSDK {
     if (fetchargs.headers) {
       const uheaders = fetchargs.headers
       for (let key in uheaders) {
+        dropHeaders(spec.headers, [key.toLowerCase()])
         spec.headers[key] = uheaders[key]
       }
     }
