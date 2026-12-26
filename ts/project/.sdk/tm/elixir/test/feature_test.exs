@@ -753,6 +753,22 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "cache keeps each element of a long list" do
+    if has?("cache") do
+      floats = Enum.map(1..100, &(&1 / 1))
+      seed = S.jt(floats)
+      {server, calls} = FH.recording_server(fn _n, _fd -> {FH.make_response(200, seed), nil} end)
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+
+      for _ <- 1..2 do
+        seen = FH.op(h, %{path: "/w/1"}).data
+        assert Enum.map(0..99, &S.getelem(seen, &1)) === floats
+      end
+
+      assert S.size(calls) == 1
+    end
+  end
+
   test "cache keeps what a wrapper beneath it changed" do
     if has?("cache") do
       wraps = %{

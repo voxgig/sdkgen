@@ -347,11 +347,18 @@ defmodule ProjectName.Feature.Cache do
   defp values(v, {:map, pairs}),
     do: {:map, Enum.map(pairs, fn {k, x} -> {k, values(S.getprop(v, k), x)} end)}
 
-  defp values(v, {:list, items}) do
-    {:list, items |> Enum.with_index() |> Enum.map(fn {x, i} -> values(S.getelem(v, i), x) end)}
+  defp values(v, {:list, items}), do: {:list, elements(v, items, length(items))}
+  defp values(v, _), do: v
+
+  # Each read copies the whole list it reads from, so a long one is halved first.
+  defp elements(v, items, n) when n > 32 do
+    half = div(n, 2)
+    {first, rest} = Enum.split(items, half)
+    elements(S.slice(v, 0, half), first, half) ++ elements(S.slice(v, half, n), rest, n - half)
   end
 
-  defp values(v, _), do: v
+  defp elements(v, items, _n),
+    do: items |> Enum.with_index() |> Enum.map(fn {x, i} -> values(S.getelem(v, i), x) end)
 
   # What jsonify cannot write, as a string of raw bytes, stays the leaf it is.
   defp compact(v) do
