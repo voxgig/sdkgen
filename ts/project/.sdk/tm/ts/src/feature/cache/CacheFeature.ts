@@ -4,6 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isJsonMedia } from '../../utility/MediaUtility'
+import { bareOf } from '../../utility/OriginUtility'
 import { jsonify } from '../../utility/StructUtility'
 
 
@@ -36,8 +37,10 @@ class CacheFeature extends BaseFeature {
     const utility = ctx.utility
     const inner = utility.fetcher
 
+    // A request to another origin is not the API's to keep.
     utility.fetcher = async function (ctx2: any, url: string, fetchdef: any) {
-      return self._through(ctx2, url, fetchdef, inner)
+      return null != bareOf(ctx2, url, fetchdef) ? inner(ctx2, url, fetchdef) :
+        self._through(ctx2, url, fetchdef, inner)
     }
   }
 
@@ -168,6 +171,7 @@ class CacheFeature extends BaseFeature {
     }
     const snapshot = {
       status: res.status, statusText: res.statusText, headers, reads, text, unread, failed,
+      url: res.url,
       data: reads ? undefined : copyValue(data),
     }
     return { snapshot, data: reads ? data : copyValue(data) }
@@ -188,6 +192,8 @@ class CacheFeature extends BaseFeature {
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
+      // Where the answer came from, which the cost feature checks before it reads a price.
+      ...('string' === typeof snapshot.url ? { url: snapshot.url } : {}),
       body: 'not-used',
       json: async () => data ??= this._body(snapshot),
       ...(!snapshot.reads ? {} : {

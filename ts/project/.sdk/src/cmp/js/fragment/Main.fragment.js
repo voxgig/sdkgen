@@ -10,6 +10,7 @@ const { DERIVED, OPTION, allows, featureOption, featurePath, option } = require(
 const { directParams } = require('./utility/ParamUtility')
 const { directCtrl } = require('./utility/PrepareHeadersUtility')
 const { BinarySource, binary, makeBinary } = require('./utility/BinaryUtility')
+const { bareGuard } = require('./utility/OriginUtility')
 const { ProjectNameEntityBase } = require('./ProjectNameEntityBase')
 
 
@@ -98,13 +99,17 @@ class ProjectNameSDK {
       }
     }
 
-    // A signer wraps the base transport wherever it sits in the order: it
-    // inits after the last base feature and before every wrapping one.
+    // Base features init first, then the check of a bare request wraps their
+    // transport, then signers, wherever they sit in the order, then the rest.
     const role = (f) => this._rootctx.config.feature[f.name]?.transport
     const rest = this._features.filter((f) => 'sign' !== role(f))
     const at = rest.map(role).lastIndexOf('base') + 1
     const signers = this._features.filter((f) => 'sign' === role(f))
-    for (let f of [...rest.slice(0, at), ...signers, ...rest.slice(at)]) {
+    for (let f of rest.slice(0, at)) {
+      featureInit(this._rootctx, f)
+    }
+    this._utility.fetcher = bareGuard(this._utility.fetcher)
+    for (let f of [...signers, ...rest.slice(at)]) {
       featureInit(this._rootctx, f)
     }
 

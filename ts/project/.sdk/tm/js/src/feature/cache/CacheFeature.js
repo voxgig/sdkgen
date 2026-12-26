@@ -2,6 +2,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { headerValue, isJsonMedia } = require('../../utility/MediaUtility')
+const { bareOf } = require('../../utility/OriginUtility')
 const { jsonify } = require('../../utility/StructUtility')
 
 
@@ -38,8 +39,10 @@ class CacheFeature extends BaseFeature {
     const utility = ctx.utility
     const inner = utility.fetcher
 
+    // A request to another origin is not the API's to keep.
     utility.fetcher = async function (ctx2, url, fetchdef) {
-      return self._through(ctx2, url, fetchdef, inner)
+      return null != bareOf(ctx2, url, fetchdef) ? inner(ctx2, url, fetchdef) :
+        self._through(ctx2, url, fetchdef, inner)
     }
   }
 
@@ -170,6 +173,7 @@ class CacheFeature extends BaseFeature {
     }
     const snapshot = {
       status: res.status, statusText: res.statusText, headers, reads, text, unread, failed,
+      url: res.url,
       data: reads ? undefined : copyValue(data),
     }
     return { snapshot, data: reads ? data : copyValue(data) }
@@ -190,6 +194,8 @@ class CacheFeature extends BaseFeature {
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
+      // Where the answer came from, which the cost feature checks before it reads a price.
+      ...('string' === typeof snapshot.url ? { url: snapshot.url } : {}),
       body: 'not-used',
       json: async () => data ??= this._body(snapshot),
       ...(!snapshot.reads ? {} : {
