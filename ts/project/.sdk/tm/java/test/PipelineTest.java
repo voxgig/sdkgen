@@ -594,8 +594,9 @@ public class PipelineTest {
         }
         return res;
       };
-      Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(fhMap("auth", null,
-          "base", "http://direct.test/api", "allow", fhMap("op", "direct"),
+      Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
+          "auth", fhMap("active", false), "base", "http://direct.test/api",
+          "allow", fhMap("op", List.of("direct")),
           "system", fhMap("fetch", fetch)))).direct(fhMap("path", "/thing"));
       assertEquals(true, res.get("ok"), shape + ": " + res);
       shapes.put(shape, body.count());
