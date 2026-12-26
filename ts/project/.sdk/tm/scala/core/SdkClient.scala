@@ -150,6 +150,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     ctxmap.put("opname", "prepare")
     ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs))
     val ctx = utility.makeContext(ctxmap, this.rootctx)
+    ctx.out.put("direct", fetchargs)
 
     val path = Struct.getprop(fetchargs, "path") match { case s: String => s; case _ => "" }
     var method = Struct.getprop(fetchargs, "method") match { case s: String => s; case _ => "" }
@@ -165,8 +166,8 @@ abstract class SdkClient(options0: JMap[String, Object]) {
 
     val params = SCALAPACKAGE.utility.Param.directParams(ctx, path,
       Helpers.toMapAny(Struct.getprop(fetchargs, "params")))
-    var query = Helpers.toMapAny(Struct.getprop(fetchargs, "query"))
-    if (query == null) query = new LinkedHashMap[String, Object]()
+    val query = new LinkedHashMap[String, Object]()
+    Option(Helpers.toMapAny(Struct.getprop(fetchargs, "query"))).foreach(passed => query.putAll(passed))
 
     val headers = utility.prepareHeaders(ctx)
 
@@ -291,6 +292,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     ctxmap.put("opname", "direct")
     ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs))
     val ctx = utility.makeContext(ctxmap, this.rootctx)
+    ctx.out.put("direct", fetchargs)
 
     val out = new LinkedHashMap[String, Object]()
 

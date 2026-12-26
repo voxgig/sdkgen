@@ -1236,6 +1236,41 @@ object SdkTestMain {
     }
   }
 
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one.
+  private def testPrepareAuthCaller(): Unit = {
+    val scheme = OptionUtility.setSchemes(SdkTestSupport.sets().headOption.orNull) match {
+      case List(one) if Seq("apikey", "bearer", "basic").contains(one.get("kind")) => one
+      case _ => return println("SKIP prepareAuth: the first set of this SDK places no one credential")
+    }
+    def upper(text: String): String = text.toUpperCase(java.util.Locale.ROOT)
+    def lower(text: String): String = text.toLowerCase(java.util.Locale.ROOT)
+    val where = OptionUtility.walk(scheme, "auth.in") match { case s: String if s.nonEmpty => s; case _ => "header" }
+    val named = OptionUtility.walk(scheme, "auth.name") match { case s: String if s.nonEmpty => s; case _ => "authorization" }
+    val name = if ("header" == where) lower(named) else named
+    val other = if (upper(name) == name) lower(name) else upper(name)
+    val key = if ("basic" == scheme.get("kind")) java.util.Base64.getEncoder.encodeToString("K:P".getBytes("UTF-8")) else "K"
+    val (seeded, wanted) = where match {
+      case "query" => (om("other" -> "1", other -> "2", name -> "stale"), om("other" -> "1", other -> "2", name -> key))
+      case "cookie" => (om("Cookie" -> ("other=1; " + other + "=2; " + name + "=stale")),
+        om("cookie" -> ("other=1; " + other + "=2; " + name + "=" + key)))
+      case _ => (om("x-other" -> "1", other -> "stale"), om("x-other" -> "1", name -> key))
+    }
+    val opts = SdkTestSupport.credential("K", "P", scheme)
+    SdkTestSupport.place(opts, "auth.prefix", "")
+    for ((reqmatch, want) <- Seq((om(), wanted), (om("own" -> "stale"), seeded))) {
+      val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
+      val utility = client.getUtility()
+      val ctx = utility.makeContext(om("opname" -> "load"), client.getRootCtx())
+      val bag = new LinkedHashMap[String, Object](seeded)
+      ctx.spec = new Spec(om("base" -> "http://h", "path" -> "/x", (if ("query" == where) "query" else "headers") -> bag))
+      ctx.point = om("args" -> om(where -> jl(om("name" -> "own", "orig" -> name))))
+      ctx.reqmatch = reqmatch
+      utility.prepareAuth(ctx)
+      eq("prepareAuth.caller " + reqmatch, want, bag)
+    }
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1771,6 +1806,7 @@ object SdkTestMain {
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "makeUrlPathQuery" -> testMakeUrlPathQuery,
+      "prepareAuthCaller" -> testPrepareAuthCaller,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase, "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 
