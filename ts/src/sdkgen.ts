@@ -106,7 +106,9 @@ import type {
   StationWording, Wording,
 } from './helpers/wording'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
-import { optionSpec, optionTable, featureOptionSpec, entitySpecMap } from './helpers/optspec'
+import {
+  optionSpec, optionTable, featureOptionSpec, entitySpecMap, warnFeatureDefaults, warnIdleRequired,
+} from './helpers/optspec'
 import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { constructorNames, entityItemsPhrase, entityOpPhrase, entityCacheField, entityNames, matchTypeNames, memberNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
@@ -385,6 +387,8 @@ function SdkGen(opts: SdkGenOptions) {
     warnSetFeatures(model, log)
     warnCredentialNames(model, log)
     warnUnusedCredentials(model, log)
+    warnFeatureDefaults(model, log)
+    warnIdleRequired(model, log)
 
     const jopts = {
       fs: () => fs,

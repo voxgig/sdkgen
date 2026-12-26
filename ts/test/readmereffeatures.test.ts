@@ -8,7 +8,7 @@ import { memfs } from 'memfs'
 import { ReadmeRefFeatures } from '../dist/cmp/ReadmeRefFeatures'
 import { applyFacts } from '../dist/helpers/facts'
 
-import { bundledTargets, docsRoot, generateFiles, makeModel } from './generateharness'
+import { bundledTargets, docsRoot, featureOptionRows, generateFiles, makeModel } from './generateharness'
 
 
 // The slice of each feature model the REFERENCE notes read: transport and hooks.
@@ -94,15 +94,43 @@ describe('REFERENCE feature notes', () => {
 })
 
 
+function documentedTargets(): string[] {
+  const all: Record<string, any> = makeModel(bundledTargets(), undefined, '', []).main.kit.target
+  return Object.keys(all).filter((t: string) => '' === all[t].consumes).sort()
+}
+
+
+describe('the feature option tables of each target', () => {
+
+  // The config starts retry.count at 2, and gives jitter no value.
+  test('print the type a project\'s record gives, and the default a client starts from', async () => {
+    const targets = documentedTargets()
+    const cells = async (extra: string) => {
+      const files = await generateFiles(makeModel(targets, undefined, extra, ['test', 'log', 'retry']),
+        docsRoot({ nodes: [] }))
+      return targets.flatMap((target) => ['README.md', 'REFERENCE.md'].map((file) => {
+        const rows = featureOptionRows(files[target + '/' + file], ['retry'])
+        return [target + '/' + file, ...['jitter', 'count'].map((name) => rows.find((r) => name === r.name)?.cell)]
+      }))
+    }
+    const each = (...said: string[]) => targets.flatMap((target) =>
+      ['README.md', 'REFERENCE.md'].map((file) => [target + '/' + file, ...said]))
+    deepStrictEqual(await cells(''), each('boolean', '`2`'))
+    deepStrictEqual(await cells(`main: kit: option: {
+  'feature.retry.jitter': type: '\`$STRING\`'
+  'feature.retry.count': default: 5
+}`), each('string', '`2`'))
+    deepStrictEqual(await cells('main: kit: feature: retry: config: options: retries: 5'), each('boolean', '`5`'))
+  })
+})
+
+
 describe('the activation example of each REFERENCE', () => {
 
   const FEATURES_IN = ['log', 'retry', 'test']
   let targets: string[] = []
 
-  before(() => {
-    const all: Record<string, any> = makeModel(bundledTargets(), undefined, '', []).main.kit.target
-    targets = Object.keys(all).filter((t: string) => '' === all[t].consumes).sort()
-  })
+  before(() => { targets = documentedTargets() })
 
   // The text between the features table and what each feature does, by target.
   const examples = async (on: string[]): Promise<[string, string][]> => {

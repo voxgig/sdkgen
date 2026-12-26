@@ -913,7 +913,7 @@ func TestPipelineFeatureOrder(t *testing.T) {
 
 	t.Run("map-form-no-test-deterministic", func(t *testing.T) {
 		got := resolve(map[string]any{
-			"retry": map[string]any{"active": true},
+			"retry": map[string]any{"active": true, "jitter": false},
 			"cache": map[string]any{"active": true},
 		})
 		if got != "cache,retry" {

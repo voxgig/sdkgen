@@ -21,6 +21,7 @@ exports.isConfigData = isConfigData;
 exports.configRepr = configRepr;
 exports.configReprSetting = configReprSetting;
 exports.configDefinition = configDefinition;
+exports.configFeatures = configFeatures;
 exports.configOff = configOff;
 exports.configOptions = configOptions;
 exports.configPlaced = configPlaced;

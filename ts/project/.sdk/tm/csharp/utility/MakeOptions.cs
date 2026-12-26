@@ -16,6 +16,11 @@ public static partial class SdkUtility
     internal static bool SecretsActive(Dictionary<string, object?> options) =>
         SdkOption.SecretsActive(new Context(new Dictionary<string, object?> { ["options"] = options }, null));
 
+    // Whether the constructor turns a feature on, asked before there is a table.
+    private static bool FeatureActive(Dictionary<string, object?> options, string name) =>
+        SdkOption.FeatureOption(new Context(new Dictionary<string, object?> { ["options"] = options }, null),
+            name, "active") is true;
+
     // The auth options a scheme sets, by the key after `auth.` in each option's id.
     private static readonly string[] SchemeAuthKeys = { "prefix", "name" };
 
@@ -357,8 +362,10 @@ public static partial class SdkUtility
 
         var testmode = OptionRead(opts, "test.active") is true || OptionRead(opts, "feature.test.active") is true;
 
+        // A feature's option is required only where that feature is active.
         var unset = testmode ? null : SdkOption.ENTRIES.FirstOrDefault(entry =>
-            entry.Required && SdkOption.Walk(opts, entry.Path) is null or "");
+            entry.Required && SdkOption.Walk(opts, entry.Path) is null or ""
+            && (entry.Feature == null || FeatureActive(opts, entry.Feature)));
         if (unset != null)
         {
             throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("option_required",

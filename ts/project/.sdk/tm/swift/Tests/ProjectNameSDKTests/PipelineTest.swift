@@ -134,7 +134,7 @@ final class PipelineTest: XCTestCase {
 
   func testFeatureOrderMapNoTestIsSorted() {
     let feature = vm(
-      ("retry", .map(vm(("active", .bool(true))))),
+      ("retry", .map(vm(("active", .bool(true)), ("jitter", .bool(false))))),
       ("cache", .map(vm(("active", .bool(true))))))
     XCTAssertEqual(try featureOrder(resolveOpts(.map(feature))), "cache,retry")
   }

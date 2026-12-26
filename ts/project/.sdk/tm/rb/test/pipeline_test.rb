@@ -110,7 +110,7 @@ class PipelineTest < Minitest::Test
 
   def test_feature_order_no_test_deterministic
     assert_equal "cache,retry", resolve_order({
-      "retry" => { "active" => true },
+      "retry" => { "active" => true, "jitter" => false },
       "cache" => { "active" => true },
     })
   end

@@ -367,6 +367,81 @@ for my $case (
   }
 }
 
+# A client outside test mode has to set a required option, and one of a
+# feature's only where it turns the feature on, however it does.
+SKIP: {
+  my $table = ProjectNameTestRunner::option_table();
+  my @required = grep { ProjectNameHelpers::is_true($_->{required}) }
+    sort { $a->{slot} <=> $b->{slot} } values %$table;
+  skip 'required: this SDK requires no option', 1 unless @required;
+  my $true = Voxgig::Struct::JTRUE();
+  my $at = sub { return ProjectNameTestRunner::path_of("feature.$_[0].active") };
+  my $given = sub {
+    my ($on, $testmode) = @_;
+    my $opts = ProjectNameTestRunner::at_path({ 'base' => $BASE, %$OFF });
+    ProjectNameTestRunner::place($opts, $_, $true)
+      for (map { $at->($_) } @$on), ($testmode ? $table->{'test.active'}{path} : ());
+    return $opts;
+  };
+  # The config as a model that turns the feature on leaves it.
+  my $switched = sub {
+    my ($name) = @_;
+    my $config = ProjectNameConfig::make_config();
+    my $inside = ProjectNameTestRunner::path_of('feature') . ".$name.";
+    my $path = $at->($name);
+    ProjectNameTestRunner::place($config, 0 == index($path, $inside)
+      ? "feature.$name.options." . substr($path, length $inside) : "options.$path", $true);
+    return $config;
+  };
+
+  # A test client is refused for none, and shows which start with no value.
+  my %seen;
+  my @names = grep { defined $_ && 'test' ne $_ && !$seen{$_}++ } map { $_->{feature} } @required;
+  my $held = made($given->(\@names, 1), $REAL);
+  my @unset = grep {
+    my $val = ProjectNameTestRunner::walk($held, $_->{path});
+    !defined $val || Voxgig::Struct::is_jnull($val) || (!ref $val && '' eq $val);
+  } @required;
+  my $starts = made($given->([], 1), $REAL);
+  my @own = grep { ProjectNameHelpers::is_true(ProjectNameTestRunner::walk($starts, $at->($_))) } @names;
+  my ($refused, $created) = (0, 0);
+  my $judge = sub {
+    my ($options, $on, $label, $config) = @_;
+    my ($want) = grep {
+      my $name = $_->{feature};
+      !defined $name || grep { $name eq $_ } @$on;
+    } @unset;
+    my $made = eval { made($options, $config // $REAL) };
+    my $err = $@;
+    if (!defined $want) {
+      ok(defined $made, "required: $label constructs") or diag("$err");
+      $created++;
+      return;
+    }
+    is(ref $err ? $err->{code} : '', 'option_required', "required: $label is refused") or diag("$err");
+    like("$err", qr/: the \Q$want->{path}\E option is required/, "required: $label is told of $want->{path}");
+    $refused++;
+  };
+
+  $judge->($given->([]), \@own, 'a client given nothing');
+  for my $name (@names) {
+    my @others = grep { $name ne $_ } @own;
+    my $off = $given->([]);
+    ProjectNameTestRunner::place($off, $at->($name), Voxgig::Struct::JFALSE());
+    $judge->($given->([$name]), [@others, $name], "a client with $name on");
+    $judge->($given->([]), [@others, $name], "a client of a config with $name on", $switched->($name));
+    $judge->($off, \@others, "a client with $name off");
+    $judge->($off, \@others, "a client that turns the config's $name off", $switched->($name));
+    next unless $at->($name) eq ProjectNameTestRunner::path_of('feature') . ".$name.active";
+    my $listed = $given->([]);
+    ProjectNameTestRunner::place($listed, ProjectNameTestRunner::path_of('feature'),
+      [{ 'name' => $name, 'active' => $true }], 1);
+    $judge->($listed, [@others, $name], "a client that lists $name");
+  }
+  note("required: refused $refused client(s), created $created with its feature off");
+}
+
+
 # Either switch puts the client in test mode, the mock transport included
 # unless the caller switched it off.
 {

@@ -7,7 +7,7 @@ import {
   clean, cleanAdd, cleanAddSensitive, cleanDefaults, cleanValues, makeCleanConfig,
 } from './CleanUtility'
 import {
-  OPTION, allowSet, featurePath, isMap, kindOf, makeOptionTable, refusedOption,
+  OPTION, allowSet, featureOption, featurePath, isMap, kindOf, makeOptionTable, refusedOption,
   secretsActive as secretsPlace,
 } from './OptionUtility'
 import { dropHeaders } from './PrepareHeadersUtility'
@@ -158,7 +158,8 @@ function makeOptions(ctx: Context): Record<string, any> {
     true === read(opts, 'feature.test.active')
 
   const unset = testmode ? undefined : Object.values(OPTION).find((entry) =>
-    entry.required && [undefined, null, ''].includes(walk(opts, entry.path)))
+    entry.required && [undefined, null, ''].includes(walk(opts, entry.path)) &&
+    (null == entry.feature || featureActive(opts, entry.feature)))
   if (null != unset) {
     throw clean(cleanctx, ctx.error('option_required', sdkname + ': the ' + unset.path +
       ' option is required'))
@@ -581,6 +582,11 @@ function without(map: any, path: string): any {
 // after the construction check and the auth step.
 function secretsActive(options: any): boolean {
   return secretsPlace({ options } as Context)
+}
+
+
+function featureActive(options: any, name: string): boolean {
+  return true === featureOption({ options } as Context, name, 'active')
 }
 
 

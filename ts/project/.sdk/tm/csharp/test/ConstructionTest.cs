@@ -583,22 +583,109 @@ public class ConstructionTest
         Assert.DoesNotContain(secret, err.Message);
     }
 
-    // The first required option, unset, is refused outside test mode.
-    [Fact]
-    public void RefusesARequiredOptionUnset()
+    private static string ActivePath(string name) => TestRunner.PathOf("feature." + name + ".active");
+
+    // Options for a live client that turns each of these features on.
+    private static Dictionary<string, object?> TurningOn(IEnumerable<string> names, bool testmode = false)
     {
-        var entry = SdkOption.ENTRIES.FirstOrDefault(entry => entry.Required);
-        if (null == entry)
+        var opts = TestRunner.AtPath(Quiet(new Dictionary<string, object?>()))!;
+        foreach (var name in names)
         {
-            Console.WriteLine("construction: this SDK requires no option");
+            TestRunner.Place(opts, ActivePath(name), true);
+        }
+        if (testmode)
+        {
+            TestRunner.Place(opts, TestRunner.PathOf("test.active"), true);
+        }
+        return opts;
+    }
+
+    // The config as a model that turns the feature on leaves it.
+    private static Dictionary<string, object?> SwitchedOn(string name)
+    {
+        var config = SdkConfig.MakeConfig();
+        var inside = TestRunner.PathOf("feature") + "." + name + ".";
+        var path = ActivePath(name);
+        TestRunner.Place(config, path.StartsWith(inside, StringComparison.Ordinal)
+            ? "feature." + name + ".options." + path.Substring(inside.Length) : "options." + path, true);
+        return config;
+    }
+
+    // The options a client makes of these, each at its path, under a config.
+    private static Dictionary<string, object?> MadeUnder(Dictionary<string, object?> options,
+        Dictionary<string, object?> config)
+    {
+        var client = ProjectNameSDK.TestSDK(null, null);
+        var utility = client.GetUtility();
+        return utility.MakeOptions(utility.MakeContext(new Dictionary<string, object?>
+        {
+            ["client"] = client,
+            ["utility"] = utility,
+            ["options"] = options,
+            ["config"] = config,
+        }, client.GetRootCtx()));
+    }
+
+    // A client outside test mode has to set a required option, and one of a
+    // feature's only where it turns the feature on, however it does.
+    [Fact]
+    public void ARequiredOption()
+    {
+        var required = SdkOption.ENTRIES.Where(entry => entry.Required).ToList();
+        if (0 == required.Count)
+        {
+            Console.WriteLine("required: skipped, this SDK requires no option");
             return;
         }
-        var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(TestRunner.AtPath(
-            new Dictionary<string, object?> { ["auth"] = Off() })));
-        Assert.True("option_required" == err.Code, err.Message);
-        Assert.True(err.Message.Contains("the " + entry.Path + " option is required"), err.Message);
-        // A required option unset refuses no test client.
-        ProjectNameSDK.TestSDK(null, null);
+
+        // A test client is refused for none, and shows which start with no value.
+        var names = required.Select(entry => entry.Feature).OfType<string>()
+            .Where(name => "test" != name).Distinct().ToList();
+        var held = MadeUnder(TurningOn(names, true), SdkConfig.MakeConfig());
+        var unset = required.Where(entry => SdkOption.Walk(held, entry.Path) is null or "").ToList();
+        var starts = MadeUnder(TurningOn(Array.Empty<string>(), true), SdkConfig.MakeConfig());
+        var own = names.Where(name => Equals(true, SdkOption.Walk(starts, ActivePath(name)))).ToList();
+
+        var refused = 0;
+        var created = 0;
+        void Judge(Dictionary<string, object?> options, Dictionary<string, object?> config, List<string> on)
+        {
+            var want = unset.FirstOrDefault(entry => null == entry.Feature || on.Contains(entry.Feature));
+            if (null == want)
+            {
+                MadeUnder(options, config);
+                created++;
+                return;
+            }
+            var err = Assert.Throws<ProjectNameError>(() => MadeUnder(options, config));
+            Assert.True("option_required" == err.Code, err.Message);
+            Assert.EndsWith(": the " + want.Path + " option is required", err.Message);
+            refused++;
+        }
+
+        Judge(TurningOn(Array.Empty<string>()), SdkConfig.MakeConfig(), own);
+        foreach (var name in names)
+        {
+            var others = own.Where(one => one != name).ToList();
+            var turned = others.Append(name).ToList();
+            var off = TurningOn(Array.Empty<string>());
+            TestRunner.Place(off, ActivePath(name), false);
+            Judge(TurningOn(new[] { name }), SdkConfig.MakeConfig(), turned);
+            Judge(TurningOn(Array.Empty<string>()), SwitchedOn(name), turned);
+            Judge(off, SdkConfig.MakeConfig(), others);
+            Judge(off, SwitchedOn(name), others);
+            if (ActivePath(name) == TestRunner.PathOf("feature") + "." + name + ".active")
+            {
+                var listed = TurningOn(Array.Empty<string>());
+                TestRunner.Place(listed, TestRunner.PathOf("feature"), new List<object?>
+                {
+                    new Dictionary<string, object?> { ["name"] = name, ["active"] = true },
+                }, true);
+                Judge(listed, SdkConfig.MakeConfig(), turned);
+            }
+        }
+        Console.WriteLine("required: refused " + refused + " client(s), created " + created +
+            " with its feature off");
     }
 
     // The test option alone puts the client in test mode, its feature on.
@@ -662,6 +749,7 @@ public class ConstructionTest
         {
             var statuses = SdkOption.FeaturePath("retry", "statuses");
             var opts = Placed(SdkOption.FeaturePath("retry", "active"), true);
+            TestRunner.Place(opts, SdkOption.FeaturePath("retry", "jitter"), false);
             TestRunner.Place(opts, statuses, new List<object?> { 503 });
             Assert.Equal(new List<string> { "503" }, Listed(Made(opts, statuses)));
         }

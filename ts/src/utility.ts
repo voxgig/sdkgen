@@ -225,6 +225,7 @@ export {
   configRepr,
   configReprSetting,
   configDefinition,
+  configFeatures,
   configOff,
   configOptions,
   configPlaced,

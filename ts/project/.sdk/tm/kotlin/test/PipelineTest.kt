@@ -110,7 +110,7 @@ class PipelineTest {
   @Test
   fun featureOrderMapNoTestIsSorted() {
     val feature = linkedMapOf<String, Any?>(
-      "retry" to linkedMapOf<String, Any?>("active" to true),
+      "retry" to linkedMapOf<String, Any?>("active" to true, "jitter" to false),
       "cache" to linkedMapOf<String, Any?>("active" to true),
     )
     assertEquals("cache,retry", featureOrder(resolveOpts(feature)))

@@ -486,8 +486,8 @@ describe('pipeline:feature order', () => {
   // The config declares each feature named here: makeOptions refuses any other.
   function resolve(feature) {
     const config = { options: {}, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
-    const ctx = { utility: stdutil, options: { feature }, config }
-    const o = stdutil.makeOptions(ctx)
+    const ctx = { utility: stdutil, options: atPath({ feature }), config }
+    const o = atHome(stdutil.makeOptions(ctx))
     return { o, order: option(ctx, DERIVED.featureorder).join(',') }
   }
 
@@ -505,7 +505,7 @@ describe('pipeline:feature order', () => {
   })
 
   test('map form with no test orders names deterministically', () => {
-    const { order } = resolve({ retry: { active: true }, cache: { active: true } })
+    const { order } = resolve({ retry: { active: true, jitter: false }, cache: { active: true } })
     strictEqual(order, 'cache,retry')
   })
 })

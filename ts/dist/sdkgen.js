@@ -523,6 +523,8 @@ function SdkGen(opts) {
         (0, facts_1.warnSetFeatures)(model, log);
         (0, facts_1.warnCredentialNames)(model, log);
         (0, facts_1.warnUnusedCredentials)(model, log);
+        (0, optspec_1.warnFeatureDefaults)(model, log);
+        (0, optspec_1.warnIdleRequired)(model, log);
         const jopts = {
             fs: () => fs,
             folder,

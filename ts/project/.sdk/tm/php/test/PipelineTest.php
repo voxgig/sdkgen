@@ -189,7 +189,7 @@ class PipelineTest extends TestCase
     public function test_feature_order_no_test_deterministic(): void
     {
         $this->assertSame('cache,retry', self::resolve_order([
-            'retry' => ['active' => true],
+            'retry' => ['active' => true, 'jitter' => false],
             'cache' => ['active' => true],
         ]));
     }

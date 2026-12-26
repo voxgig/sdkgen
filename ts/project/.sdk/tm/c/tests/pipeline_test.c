@@ -796,7 +796,7 @@ static void test_feature_order_array_is_explicit(void) {
 static void test_feature_order_map_no_test_is_sorted(void) {
   pl_client(v_undef());
   Context* ctx = make_opts_feature(cmap(2,
-    "retry", cmap(1, "active", v_bool(true)),
+    "retry", cmap(2, "active", v_bool(true), "jitter", v_bool(false)),
     "cache", cmap(1, "active", v_bool(true))));
   char buf[128];
   order_join(ctx, buf, sizeof(buf));

@@ -7,7 +7,9 @@ import Path from 'node:path'
 import { Aontu } from 'aontu'
 import { getModelPath } from '@voxgig/apidef'
 
-import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
+import {
+  optionSpec, optionTable, featureOptionSpec, warnFeatureDefaults, warnIdleRequired,
+} from '../dist/helpers/optspec'
 import { optionPairs, optionPath } from '../dist/helpers/optionkey'
 import { configDefinition, configPlaced } from '../dist/utility'
 import { applyFacts, fact, warnCredentialNames, warnUnusedCredentials } from '../dist/helpers/facts'
@@ -224,6 +226,28 @@ main: kit: option: {
     deepStrictEqual(spec.route, { prefix: '' })
   })
 
+  test('validation takes a required option left out, whatever its type', () => {
+    const model = makeModel(['ts'], undefined, `main: kit: option: {
+  zone: type: ${S('STRING')}
+  region: { type: ${S('STRING')}, required: true }
+  tags: { type: { mode: ${S('STRING')} }, required: true }
+  'tags.level': { default: 1 }
+  sites: { type: ${S('LIST')}, required: true }
+  label: { type: { ${S('CHILD')}: ${S('STRING')} }, required: true }
+  shard: { type: ${S('INTEGER')}, default: 4, required: true }
+}`)
+    const absent = (spec: any) => [sentinel('NOF'), { min: 1 }, spec, sentinel('NIL')]
+    const spec: any = optionSpec(model, 'ts')
+    deepStrictEqual([spec.zone, spec.region, spec.sites], [sentinel('STRING'), absent(sentinel('STRING')),
+      absent(sentinel('LIST'))])
+    deepStrictEqual(spec.tags, absent({ level: 1, mode: sentinel('STRING') }))
+    deepStrictEqual([spec.label, spec.shard], [{ [sentinel('CHILD')]: sentinel('STRING') }, sentinel('INTEGER')])
+
+    const row = (id: string) => fact(model.main[KIT], 'optdoc')[id].type.raw
+    deepStrictEqual(['zone', 'region', 'sites', 'limit.buffer'].map(row),
+      ['string', 'string', 'list', 'number | nil'])
+  })
+
   test('a feature option moves or retires by its id', () => {
     const model = makeModel(['ts'], undefined, `
 main: kit: option: 'feature.retry.count': path: 'feature.retry.attempts'
@@ -232,6 +256,91 @@ main: kit: option: 'feature.retry.jitter': active: false`, ['retry'])
     ok('attempts' in own && !('count' in own) && !('retries' in own) && !('jitter' in own),
       Object.keys(own).join())
     strictEqual(records(model)['feature.retry.count'].desc, 'Attempts after the first.')
+  })
+
+  const warnings = (warn: (model: any, log: any) => void, model: any): any[] => {
+    const warned: any[] = []
+    warn(model, { warn: (w: any) => warned.push(w) })
+    return warned
+  }
+
+  test('a default on a feature option\'s record changes nothing, and is warned of with what does', () => {
+    const features = ['retry', 'test', 'secrets']
+    const model = makeModel(['ts'], undefined, `main: kit: option: {
+  'feature.retry.count': default: 5
+  'feature.retry.delay.min': { default: 10, path: 'retry.wait' }
+  'feature.retry.factor': default: 2
+  'feature.test.net.fail.times': default: 3
+  'feature.secrets.exchange.path': { default: '/token', secret: true }
+  'limit.buffer': default: 7
+}`, features)
+    const warned = warnings(warnFeatureDefaults, model)
+    deepStrictEqual(warned.map((w: any) => [w.point, w.option, w.write]), [
+      ['option-default', 'feature.retry.delay.min',
+        'main: kit: feature: retry: config: options: minDelay: 10'],
+      ['option-default', 'feature.retry.count', 'main: kit: feature: retry: config: options: retries: 5'],
+      ['option-default', 'feature.secrets.exchange.path',
+        'main: kit: feature: secrets: config: options: exchange: path: ...'],
+      ['option-default', 'feature.test.net.fail.times',
+        'main: kit: feature: test: config: options: net: failTimes: 3'],
+    ])
+    match(warned[1].note, /the default of option `feature\.retry\.count` changes nothing: .* retries: 5$/)
+    ok(!JSON.stringify(warned).includes('/token'), 'a secret was printed')
+
+    const rec = records(model)
+    deepStrictEqual([rec['feature.retry.count'].default, rec['feature.retry.delay.min'].default,
+      rec['limit.buffer'].default], [2, 50, 7])
+    const plain = makeModel(['ts'], undefined, `main: kit: option: {
+  'feature.retry.delay.min': path: 'retry.wait'
+  'limit.buffer': default: 7
+}`, features)
+    deepStrictEqual(configDefinition(withConst(model), 'ts').def, configDefinition(withConst(plain), 'ts').def)
+    deepStrictEqual(optionSpec(model, 'ts'), optionSpec(plain, 'ts'))
+    deepStrictEqual(warnings(warnFeatureDefaults, plain), [])
+    deepStrictEqual(warnings(warnFeatureDefaults, applyFacts(model)), warned, 'a second fact pass')
+  })
+
+  test('each place that warning names is where a client starts the option from', () => {
+    const start = (extra: string) => configDefinition(withConst(makeModel(['ts'], undefined, extra,
+      ['retry', 'test'])), 'ts').def.feature
+    const written = warnings(warnFeatureDefaults, makeModel(['ts'], undefined, `main: kit: option: {
+  'feature.retry.count': default: 5
+  'feature.test.net.fail.times': default: 3
+}`, ['retry', 'test'])).map((w: any) => w.write).join('\n')
+    deepStrictEqual([start('').retry.options.count, start('').test.options.net?.fail?.times], [2, undefined])
+    deepStrictEqual([start(written).retry.options.count, start(written).test.options.net.fail.times], [5, 3])
+    deepStrictEqual(warnings(warnFeatureDefaults, makeModel(['ts'], undefined, written, ['retry', 'test'])), [])
+  })
+
+  test('a required option every client starts with a value of is warned of, and no other', () => {
+    const warned = (extra: string, api?: string) => warnings(warnIdleRequired,
+      makeModel(['ts'], undefined, extra, ['test', 'log', 'retry'], undefined, api))
+    const idle = warned(`main: kit: option: {
+  headers: required: true
+  'feature.retry.count': required: true
+  'feature.retry.jitter': required: true
+  'clean.keys': required: true
+  'limit.buffer': required: true
+  'path.prefix': required: true
+  base: required: true
+  region: { default: '', required: true }
+  zone: { default: 'eu', required: true, secret: true }
+  shard: { type: ${S('INTEGER')}, default: 4, required: true }
+}`)
+    deepStrictEqual(idle.map((w: any) => [w.point, w.option]), [
+      ['option-required', 'clean.keys'], ['option-required', 'headers'], ['option-required', 'shard'],
+      ['option-required', 'zone'], ['option-required', 'feature.retry.count'],
+    ])
+    match(idle[1].note, /each starts from \{"content-type":"application\/json"\}\.$/)
+    match(idle[3].note, /each starts from a default\.$/)
+    match(idle[4].note,
+      /option `feature\.retry\.count` is marked required, which refuses no client .*: each starts from 2\.$/)
+
+    const required = 'main: kit: option: base: required: true\n'
+    const served = API_MODEL.replace(/^main: kit: info: \{/m,
+      "main: kit: info: { servers: [{ url: 'https://api.example.test' }],")
+    deepStrictEqual(warned(required, served).map((w: any) => w.option), ['base'])
+    deepStrictEqual(warned(required), [])
   })
 
   test('a record\'s description where the project requires the credential is its `when`', () => {
@@ -591,6 +700,19 @@ describe('option records: the table a target reads them through', () => {
         secret: false, feature: 'retry', key: 'retries' })
     deepStrictEqual([entry(table, 'token').active, 'retired' in entry(table, 'token')], [false, false])
     deepStrictEqual(entry(table, 'path.prefix').was, ['prefix'])
+  })
+
+  test('an option a project adds to a feature\'s entry is that feature\'s', () => {
+    const table = optionTable(model(`main: kit: option: {
+  'feature.retry.budget': { default: 3, required: true }
+  'feature.meter.rate.max': { default: 1, required: true }
+  region: { default: '', required: true }
+}`), 'ts')
+    const of = (id: string) => [entry(table, id).required, entry(table, id).feature, entry(table, id).key]
+    deepStrictEqual(['feature.retry.budget', 'feature.meter.rate.max', 'region', 'feature.retry.jitter'].map(of), [
+      [true, 'retry', 'budget'], [true, 'meter', 'rate.max'], [true, undefined, undefined],
+      [false, 'retry', 'jitter'],
+    ])
   })
 
   test('an earlier path is refused only where no active option is set at, under or over it', () => {

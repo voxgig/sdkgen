@@ -220,7 +220,7 @@ public class PipelineTest
     {
         var o = ResolveOpts(new Dictionary<string, object?>
         {
-            ["retry"] = new Dictionary<string, object?> { ["active"] = true },
+            ["retry"] = new Dictionary<string, object?> { ["active"] = true, ["jitter"] = false },
             ["cache"] = new Dictionary<string, object?> { ["active"] = true },
         });
         Assert.Equal("cache,retry", FeatureOrder(o));

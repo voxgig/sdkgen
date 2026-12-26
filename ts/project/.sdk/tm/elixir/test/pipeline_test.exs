@@ -102,7 +102,7 @@ defmodule ProjectName.PipelineTest do
   end
 
   test "feature order: map form with no test orders names deterministically" do
-    {_o, order} = resolve_order(S.jm(["retry", S.jm(["active", true]), "cache", S.jm(["active", true])]))
+    {_o, order} = resolve_order(S.jm(["retry", S.jm(["active", true, "jitter", false]), "cache", S.jm(["active", true])]))
     assert order == ["cache", "retry"]
   end
 

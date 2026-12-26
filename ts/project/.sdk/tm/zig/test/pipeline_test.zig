@@ -827,7 +827,7 @@ test "pipeline feature order: array is explicit" {
 
 test "pipeline feature order: map without test is sorted" {
     const opts = makeOptsFeature(h.jo(&.{
-        .{ "retry", h.jo(&.{.{ "active", h.vbool(true) }}) },
+        .{ "retry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "jitter", h.vbool(false) } }) },
         .{ "cache", h.jo(&.{.{ "active", h.vbool(true) }}) },
     }));
     try testing.expect(std.mem.eql(u8, orderJoin(opts), "cache,retry"));
@@ -1937,14 +1937,13 @@ test "construction sets: a 401 names the feature a set needs that is off" {
     std.debug.print("features: {d} set(s) constructed with a feature off and a 401 named it, {d} refused, the caller's header sent for one on {d} request(s)\n", .{ answered, refused, stood });
 }
 
-// Each option the model moved, retired, finds unused or requires: set where
-// it was, set at all, or left unset, construction is refused, naming where it
-// is set now or why it is not used.
+// Each option the model moved, retired or finds unused: set where it was, or
+// set at all, construction is refused, naming where it is set now or why it is
+// not used.
 test "construction: an option set where it was is refused" {
     var moved: usize = 0;
     var retired: usize = 0;
     var unused: usize = 0;
-    var required: usize = 0;
     for (sdk.option.OPTION) |*entry| {
         if (entry.active) for (entry.was) |was| {
             const given = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
@@ -1989,15 +1988,160 @@ test "construction: an option set where it was is refused" {
         try constructionRefused(given, key.code, key.said);
         unused += 1;
     }
+    std.debug.print("options: refused {d} moved, {d} retired, {d} unused\n", .{ moved, retired, unused });
+}
+
+fn activePath(name: []const u8) ![]const u8 {
+    return fh.path_of(try std.fmt.allocPrint(h.A(), "feature.{s}.active", .{name}));
+}
+
+// Options for a live client that turns each of these features on.
+fn turningOn(features: []const []const u8, testmode: bool) !Value {
+    const opts = fh.at_path(h.jo(&.{
+        .{ "base", h.vstr("https://required.example.test") },
+        .{ "auth", fh.auth_off() },
+    }));
+    for (features) |name| fh.place(opts, try activePath(name), h.vbool(true), false);
+    if (testmode) fh.place(opts, fh.path_of("test.active"), h.vbool(true), false);
+    return opts;
+}
+
+fn turningOff(name: []const u8) !Value {
+    const opts = try turningOn(&.{}, false);
+    fh.place(opts, try activePath(name), h.vbool(false), false);
+    return opts;
+}
+
+// The config as a model that turns the feature on leaves it.
+fn switchedOn(name: []const u8) !Value {
+    const config = sdk.make_config();
+    const path = try activePath(name);
+    const inside = try std.fmt.allocPrint(h.A(), "{s}.{s}.", .{ fh.path_of("feature"), name });
+    const at = if (std.mem.startsWith(u8, path, inside))
+        try std.fmt.allocPrint(h.A(), "feature.{s}.options.{s}", .{ name, path[inside.len..] })
+    else
+        try std.fmt.allocPrint(h.A(), "options.{s}", .{path});
+    fh.place(config, at, h.vbool(true), false);
+    return config;
+}
+
+const Made = union(enum) { ok: Value, err: *sdk.ProjectNameError };
+
+// The options a client makes of these, each at its path, under a config.
+fn madeUnder(options: Value, config: Value) Made {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const ctx = utility.make_context(sdk.CtxSpec{
+        .client = client,
+        .utility = utility,
+        .options = options,
+        .config = config,
+    }, null);
+    const opts = utility.make_options(ctx) catch return .{ .err = ctx.take_err().? };
+    return .{ .ok = opts };
+}
+
+// A test client is refused for no option, and shows which start with no value.
+fn testModeOptions(features: []const []const u8) !Value {
+    switch (madeUnder(try turningOn(features, true), sdk.make_config())) {
+        .ok => |opts| return opts,
+        .err => |e| {
+            std.debug.print("a test client was refused: {s}\n", .{e.msg});
+            return error.ClientRefused;
+        },
+    }
+}
+
+const RequiredCases = struct {
+    held: Value,
+    refused: usize = 0,
+    created: usize = 0,
+
+    // The first option a client with these features on has to set and starts without.
+    fn wanted(self: *const RequiredCases, on: []const []const u8) ?*const sdk.option.OptionEntry {
+        for (sdk.option.OPTION) |*entry| {
+            const unset = switch (sdk.option.walk(self.held, entry.path)) {
+                .null => true,
+                .string => |s| 0 == s.len,
+                else => false,
+            };
+            if (!entry.required or !unset) continue;
+            const name = entry.feature orelse return entry;
+            if (among(name, on)) return entry;
+        }
+        return null;
+    }
+
+    fn judge(self: *RequiredCases, options: Value, config: Value, on: []const []const u8) !void {
+        const want = self.wanted(on);
+        switch (madeUnder(options, config)) {
+            .ok => {
+                if (want) |entry| {
+                    std.debug.print("a client without {s} was created\n", .{entry.path});
+                    return error.ClientCreated;
+                }
+                self.created += 1;
+            },
+            .err => |e| {
+                const entry = want orelse {
+                    std.debug.print("a client that needs no required option: {s}\n", .{e.msg});
+                    return error.ClientRefused;
+                };
+                const said = try std.fmt.allocPrint(h.A(), ": the {s} option is required", .{entry.path});
+                try testing.expectEqualStrings("option_required", e.code);
+                if (!std.mem.endsWith(u8, e.msg, said)) std.debug.print("{s}: {s}\n", .{ said, e.msg });
+                try testing.expect(std.mem.endsWith(u8, e.msg, said));
+                self.refused += 1;
+            },
+        }
+    }
+};
+
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+test "construction: a required option" {
+    var features: std.ArrayList([]const u8) = .empty;
+    var any = false;
     for (sdk.option.OPTION) |*entry| {
         if (!entry.required) continue;
-        if (0 == required) {
-            const said = try std.fmt.allocPrint(h.A(), "the {s} option is required", .{entry.path});
-            try constructionRefused(fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }})), "option_required", said);
-        }
-        required += 1;
+        any = true;
+        const name = entry.feature orelse continue;
+        if (!std.mem.eql(u8, name, "test") and !among(name, features.items)) try features.append(h.A(), name);
     }
-    std.debug.print("options: refused {d} moved, {d} retired, {d} unused, {d} required\n", .{ moved, retired, unused, required });
+    if (!any) {
+        std.debug.print("required: skipped, this SDK requires no option\n", .{});
+        return;
+    }
+
+    var cases = RequiredCases{ .held = try testModeOptions(features.items) };
+    const starts = try testModeOptions(&.{});
+    var own: std.ArrayList([]const u8) = .empty;
+    for (features.items) |name| {
+        if (h.veq(sdk.option.walk(starts, try activePath(name)), h.vbool(true))) try own.append(h.A(), name);
+    }
+
+    try cases.judge(try turningOn(&.{}, false), sdk.make_config(), own.items);
+    for (features.items) |name| {
+        var with: std.ArrayList([]const u8) = .empty;
+        for (own.items) |one| {
+            if (!std.mem.eql(u8, one, name)) try with.append(h.A(), one);
+        }
+        try with.append(h.A(), name);
+        const on = with.items;
+        const others = on[0 .. on.len - 1];
+        try cases.judge(try turningOn(on[on.len - 1 ..], false), sdk.make_config(), on);
+        try cases.judge(try turningOn(&.{}, false), try switchedOn(name), on);
+        try cases.judge(try turningOff(name), sdk.make_config(), others);
+        try cases.judge(try turningOff(name), try switchedOn(name), others);
+        const beneath = try std.fmt.allocPrint(h.A(), "{s}.{s}.active", .{ fh.path_of("feature"), name });
+        if (std.mem.eql(u8, try activePath(name), beneath)) {
+            const listed = try turningOn(&.{}, false);
+            const one = h.jo(&.{ .{ "name", h.vstr(name) }, .{ "active", h.vbool(true) } });
+            fh.place(listed, fh.path_of("feature"), h.ja(&.{one}), true);
+            try cases.judge(listed, sdk.make_config(), on);
+        }
+    }
+    std.debug.print("required: refused {d} client(s), created {d} with its feature off\n", .{ cases.refused, cases.created });
 }
 
 // A key a caller may not set, and the words its refusal carries.
