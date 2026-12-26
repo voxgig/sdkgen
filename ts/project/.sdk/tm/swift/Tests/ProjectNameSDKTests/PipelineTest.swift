@@ -388,7 +388,7 @@ final class PipelineTest: XCTestCase {
 
   // An answer direct() does not read is let go once: one of no content, one of
   // bytes.
-  func testDirectLetsGoAnAnswerItDoesNotReadOnce() {
+  func testDirectLetsGoAnAnswerItDoesNotReadOnce() throws {
     var shapes: [String: Int] = [:]
     for shape in ["no content", "a stream"] {
       var released = 0
@@ -403,11 +403,11 @@ final class PipelineTest: XCTestCase {
         res.entries["cancel"] = .nat(cancel)
         return .map(res)
       }
-      let client = ProjectNameSDK(vm(
-        ("auth", .null),
+      let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("auth", .map(vm(("active", .bool(false))))),
         ("base", .string("http://direct.test/api")),
-        ("allow", .map(vm(("op", .string("direct"))))),
-        ("utility", .map(vm(("fetcher", .nat(fetcher)))))))
+        ("allow", .map(vm(("op", .list([.string("direct")]))))),
+        ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
       let res = client.direct(vm(("path", .string("/thing"))))
       XCTAssertEqual(res.entries["ok"], .bool(true), shape)
       shapes[shape] = released

@@ -1596,13 +1596,13 @@ final class SecretsFeatureTest: XCTestCase {
     _ = withSecrets { extend in
       let opts = VMap()
       opts.entries["base"] = .string(SecretsFeatureTest.BASE)
-      opts.entries["allow"] = .map(vm(("op", .string("direct"))))
+      opts.entries["allow"] = .map(vm(("op", .list([.string("direct")]))))
       opts.entries["system"] = .map(vm(("fetch", .nat(counting))))
       opts.entries["feature"] = chainOpts(working("REFRESH01"), [exchange])
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK(keyed(opts))
+      return try! SdkRunner.extendedClient(keyed(opts))
     }.direct(vm(("path", .string("/thing"))))
     return seen.map { "\($0.0): \($0.1.count)" }
   }
