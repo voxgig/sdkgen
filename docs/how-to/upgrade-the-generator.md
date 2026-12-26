@@ -6839,6 +6839,9 @@ it with, `hasMore` is false and the record holds `unreachable: true`. A link to
 another origin sets it as well. A test of yours that compares the whole record
 of such an answer needs the key added.
 
+With `start: 0`, the first request asks for page 0. `ts`, `js` and `py` read the
+zero as unset before, so a walk or a `py-data` table lacked the first page.
+
 A table that `py-data` fetches now goes on where a cursor comes back unchanged,
 and past an empty page that brings a new cursor. It stopped at both before. An
 accessor also warns where the server holds more rows than it can ask for.

@@ -78,7 +78,7 @@ class PagingFeature extends BaseFeature {
       // `page` and the one to fetch as `nextPage`, so nextPage wins.
       this._fill(ctx, pageParam, null != paging.nextPage ? paging.nextPage :
         null != paging.page ? paging.page :
-          this._byCursor(point, cursorParam, pageParam) ? undefined : (this._options.startPage || 1))
+          this._byCursor(point, cursorParam, pageParam) ? undefined : (this._options.startPage ?? 1))
     }
 
     this._fill(ctx, limitParam, this._options.limit)
@@ -354,7 +354,7 @@ class PagingFeature extends BaseFeature {
       const val = vals.find((val) => this._whole(val))
       return null == val ? undefined : Number(val)
     }
-    const asked = after - (this._options.startPage || 1)
+    const asked = after - (this._options.startPage ?? 1)
     const pages = count('pages', PAGES)
     const size = count('size', SIZES) ?? 0
     return null == pages ? 0 < size && asked * size < (paging.totalCount ?? 0) : asked < pages

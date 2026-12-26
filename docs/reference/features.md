@@ -1421,7 +1421,7 @@ recorded by the model. Such a call sends no page number.
 | `param.page` | `'page'` | Query parameter or body field for the page number. |
 | `param.limit` | `'limit'` | Query parameter or body field for the page size. |
 | `param.cursor` | `'cursor'` | Query parameter or body field for a cursor. |
-| `start` | `1` | First page number. |
+| `start` | `1` | First page number. Set `0` where the API counts its pages from zero. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
 | `ops` | `['list']` | Operation names treated as list operations. An empty list names none, so nothing is paged. |

@@ -245,10 +245,14 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             if page is None:
                 page = paging.get("page")
             if page is None and not _by_cursor(ctx.point, cursor_param, page_param):
-                page = self.options.get("startPage") or 1
+                page = self._start_page()
             _fill(ctx, page_param, page)
 
         _fill(ctx, limit_param, self.options.get("limit"))
+
+    def _start_page(self):
+        start = self.options.get("startPage")
+        return 1 if start is None else start
 
     # Relay pagination: the cursor is the `after` variable (or whatever the
     # model named it), and the page size is `first`.
@@ -516,7 +520,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             vals = [held.get(name) for name in names] if place is None else [_at(result, place)]
             return next((int(_text(val)) for val in vals if _whole(val)), None)
 
-        asked = after - (self.options.get("startPage") or 1)
+        asked = after - self._start_page()
         pages = count("pages", _PAGES)
         size = count("size", _SIZES) or 0
         return (0 < size and asked * size < (paging["totalCount"] or 0)) if pages is None else asked < pages
