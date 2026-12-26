@@ -3156,7 +3156,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       c: /\btolower\s*\(/,
       cpp: /\btolower\s*\(/,
       lua: /\bstring\.lower\b|:lower\(\)/,
-      clojure: /lower-case|\(\.toLowerCase(?![^)]*Locale)/,
+      clojure: /\/lower-case|\(\.toLowerCase(?!.*Locale)/,
       java: /\.toLowerCase\(\)/,
       kotlin: /\.toLowerCase\(\)/,
       scala: /\.toLowerCase\(\)/,
@@ -3166,9 +3166,12 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       swift: /lowercased\(with/,
       perl: /\buse locale\b/,
     }
+    const HEADER_NAMES =
+      /\b(hmac[-_]?)?((drop|own|scheme)[-_]?(caller[-_]?)?headers?|with[-_]?header)\b(?!s)/i
     const targets = Object.keys(LOCALE_FOLD)
     const out = await generate(targets, undefined,
-      "main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Declared' }")
+      "main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Declared' }",
+      undefined, ['test', 'log', 'secrets', 'hmac'])
     const found: string[] = []
 
     for (const target of targets) {
@@ -3176,9 +3179,27 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       ok(1 === files.length, target + ': ' + files.length + ' prepareAuth files')
       const hit = files[0][1].match(LOCALE_FOLD[target])
       if (null != hit) found.push(target + ': ' + hit[0])
+
+      // The templates: the lines that follow each mention of a helper that
+      // compares a header's name, and of the signature's write.
+      const read = new Set<string>()
+      for (const [path, text] of filesFor(out, target)) {
+        if (/(^|\/)(sdk)?tests?\/|(^|\/)t\//.test(path)) continue
+        const lines = (text + '\n').split('\n')
+        lines.forEach((line, i) => {
+          if (!HEADER_NAMES.test(line)) return
+          read.add(path)
+          const end = Math.min(lines.indexOf('', i), i + 12)
+          const at = lines.slice(i, end).findIndex((near) => LOCALE_FOLD[target].test(near))
+          if (0 <= at) found.push(target + ': ' + path + ':' + (i + at + 1) + ': ' + lines[i + at].trim())
+        })
+      }
+      ok([/hmac|features\./i, /secrets/i, /prepare|helpers|core\./i]
+        .every((kind) => [...read].some((path) => kind.test(Path.basename(path)))),
+        target + ': header names read in ' + [...read].join(', '))
     }
 
-    deepStrictEqual(found, [], 'a header name folded by the process locale')
+    deepStrictEqual([...new Set(found)], [], 'a header name folded by the process locale')
   })
 
 
