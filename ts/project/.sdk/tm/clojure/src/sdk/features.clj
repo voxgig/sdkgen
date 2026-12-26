@@ -116,9 +116,12 @@
                         (fn? logger) (logger record)
                         (and (vs/ismap logger) (fn? (mget logger "info"))) ((mget logger "info") record)
                         :else
+                        ;; One write, or the lines of calls on other threads mix.
                         (binding [*out* *err*]
-                          (println (str "[INFO] hook=" hook " op=" opname " "
-                                        (vs/jsonify record (vs/jm "indent" 0)))))))))]
+                          (print (str "[INFO] hook=" hook " op=" opname " "
+                                      (vs/jsonify record (vs/jm "indent" 0))
+                                      (System/lineSeparator)))
+                          (flush))))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client) :options options

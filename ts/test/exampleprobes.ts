@@ -1,12 +1,14 @@
 // The test-mode examples of the READMEs, run as printed: a program per language that holds each
 // example, names it on a line of its own first, and prints the record after one that does not.
 
+import { printedLines } from './mediaprobes'
+
 // `example <i>`, then what that example prints.
 const mark = (i: number) => 'example ' + i
 
 // Which examples printed the record they loaded, whose parent is `planet_id: example...`.
 function exampleRecords(out: string): boolean[] {
-  return out.split(/^\s*example \d+\s*$/m).slice(1).map((part) => /planet_id\W.{0,24}?example/.test(part))
+  return printedLines(out).join('\n').split(/^example \d+$/m).slice(1).map((part) => /planet_id\W.{0,24}?example/.test(part))
 }
 
 const joined = (examples: string[], write: (code: string, i: number) => string) =>

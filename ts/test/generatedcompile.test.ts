@@ -810,6 +810,15 @@ describe('run', () => {
 })
 
 
+test('the records of a README example are found where the toolchain colours its output', () => {
+  const colour = (text: string) => '\x1b[36m' + text + '\x1b[0m'
+  const out = (mark: (text: string) => string) =>
+    [mark('example 0'), "{ planet_id: 'example_id' }", mark('example 1'), 'null', ''].join('\r\n')
+  deepStrictEqual(exampleRecords(out((text) => text)), [true, false])
+  deepStrictEqual(exampleRecords(out(colour)), [true, false])
+})
+
+
 describe('a lane child off CI', () => {
 
   let tmp = ''
@@ -25778,7 +25787,7 @@ func TestRouteCall(t *testing.T) {
       if (null == cxx) return null
       Fs.writeFileSync(Path.join(root, 'routecall.cpp'), '#include "demo_types.hpp"\n' +
         'sdk::types::PetListMatch by_tag() { sdk::types::PetListMatch m; m.tag = "t1"; return m; }\n')
-      return run(cxx, ['-std=c++17', '-fsyntax-only', '-I', '.', 'routecall.cpp'], root)
+      return run(cxx, ['-std=c++17', '-fsyntax-only', '-iquote', '.', 'routecall.cpp'], root)
     }],
   ] as [string, RegExp, (root: string, files: Record<string, string>, decl: string) => Run | null][]) {
     test(target + ': a PetListMatch holding the tag alone compiles', async (t) => {

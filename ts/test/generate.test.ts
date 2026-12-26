@@ -8195,6 +8195,25 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  test('every target: a document says an where the name of an entity asks for it', async () => {
+    const ops = [['create', 'POST'], ['load', 'GET'], ['update', 'PUT'], ['patch', 'PATCH'], ['remove', 'DELETE']]
+      .map(([name, method]) => {
+        const own = 'create' !== name
+        return `main: kit: entity: aardvark: op: ${name}: { name: "${name}", points: [ {
+          g: { params: [ ${own ? '{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }' : ''} ] }
+          m: "${method}", o: "/aardvark${own ? '/{id}' : ''}"
+          s: [ { lit: "aardvark" }${own ? ', { var: "id" }' : ''} ], q: { exist: [ ${own ? '"id"' : ''} ] }
+          t: { req: "\`reqdata\`", res: "\`body\`" } } ] }\n`
+      })
+    const out = await generate(sdkTargets(), undefined, namedEntity('aardvark') + ops.join(''))
+    ok(/^### Update an Aardvark$/m.test(out['js/README.md']), 'js: no heading names the entity')
+    const found = Object.keys(out).filter((path: string) => path.endsWith('.md'))
+      .flatMap((path: string) => out[path].split('\n')
+        .filter((line: string) => /\ba [`*]*aardvark/i.test(line)).map((line: string) => path + ': ' + line.trim()))
+    deepStrictEqual(found, [])
+  })
+
+
   // `aardvark` sorts first and has list; `ambient`, the next entity, has not.
   test('go-cli: a quick-start list names an entity that has list', async () => {
     const out = await generate(['go', 'go-cli'], undefined, namedEntity('aardvark'))
