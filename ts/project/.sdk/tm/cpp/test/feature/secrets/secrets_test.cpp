@@ -1692,8 +1692,8 @@ static Value letGoFetch(std::shared_ptr<LetGo> g) {
     std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
     size_t host = url.find("://");
     size_t path = std::string::npos == host ? std::string::npos : url.find('/', host + 3);
-    g->seen.push_back(std::to_string(g->status[n]) + " " +
-                      (std::string::npos == path ? url : url.substr(path)));
+    std::string at = std::string::npos == path ? url : url.substr(path);
+    g->seen.push_back(std::to_string(g->status[n]) + " " + at.substr(0, at.find('?')));
     auto count = std::make_shared<int>(0);
     g->released.push_back(count);
     Value headers = n < g->location.size() && !g->location[n].empty()
@@ -1724,16 +1724,14 @@ static void letGoDirect(std::shared_ptr<LetGo> g, Value secretsopts, const Value
     {"base", Value(std::string("http://api.test"))},
     {"system", vmap({{"fetch", letGoFetch(g)}})},
     {"feature", vmap({{"secrets", secretsopts}})}});
-  if (extra.is_map()) {
-    for (const auto& kv : *extra.as_map()) map_put(opts, kv.first, kv.second);
-  }
-  direct(std::make_shared<ProjectNameSDK>(sdktest::atPath(keyedOr(opts))));
+  withCred(opts, extra);
+  direct(std::make_shared<ProjectNameSDK>(keyedOr(sdktest::atPath(opts))));
 }
 
 static void t_exchange_answers_let_go() {
   auto retried = std::make_shared<LetGo>();
   retried->status = {200, 401, 200, 200};
-  letGoDirect(retried, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  letGoDirect(retried, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                    vmap({{"exchange", exchangeOn()}})), Value::undef());
   ASSERT_EQ(letGoLine(*retried),
             std::string("200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 0"),
@@ -1741,9 +1739,8 @@ static void t_exchange_answers_let_go() {
 
   auto refused = std::make_shared<LetGo>();
   refused->status = {401, 500};
-  letGoDirect(refused, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
-                                   vmap({{"exchange", exchangeOn()}})),
-              vmap({{"apikey", Value(std::string("STALE01"))}}));
+  letGoDirect(refused, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                   vmap({{"exchange", exchangeOn()}})), cred("STALE01"));
   ASSERT_EQ(letGoLine(*refused), std::string("401 /thing: 0, 500 /auth/token: 1"),
             "let go: the answer the exchange refuses, once");
 
@@ -1751,9 +1748,9 @@ static void t_exchange_answers_let_go() {
   moved->status = {307, 200, 200};
   moved->location = {"/auth/moved"};
   letGoDirect(moved, vmap({{"name", Value(std::string("refresh_token"))},
-    {"exchange", exchangeOn(vmap({{"refresh", Value(std::string("REFRESH01"))},
+    {"exchange", exchangeOn(vmap({{"url", Value(std::string("http://api.test/auth/token"))},
                                   {"redirect", Value(std::string("same-origin"))}}))}}),
-              Value::undef());
+              vmap({{"refresh", Value(std::string("REFRESH01"))}}));
   ASSERT_EQ(letGoLine(*moved), std::string("307 /auth/token: 1, 200 /auth/moved: 0, 200 /thing: 0"),
             "let go: the redirect the exchange follows, once");
 }
