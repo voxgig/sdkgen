@@ -13,8 +13,7 @@ fun prepareHeaders(ctx: Context): MutableMap<String, Any?> {
   if (call != null) {
     registerSensitive(cleanConfig(ctx), linkedMapOf<String, Any?>("headers" to call))
     for ((name, value) in call) {
-      val lower = name.lowercase()
-      own.keys.removeAll { it.lowercase() == lower }
+      dropHeaders(own, listOf(name))
       if (value != null) own[name] = value
     }
   }
@@ -24,9 +23,8 @@ fun prepareHeaders(ctx: Context): MutableMap<String, Any?> {
   // A header argument replaces a default of the same name, whatever its case.
   for (arg in callArgs(ctx, "header")) {
     if (arg.v != null) {
-      val key = arg.wire.lowercase()
-      out.keys.removeAll { it.lowercase() == key }
-      out[key] = Struct.stringify(arg.v)
+      dropHeaders(out, listOf(arg.wire))
+      out[arg.wire.lowercase()] = Struct.stringify(arg.v)
     }
   }
 
@@ -75,3 +73,55 @@ internal fun cookieKeep(header: String, names: List<String>): MutableList<String
   }
   return kept
 }
+
+// Removes every header of these names, whatever its case.
+internal fun dropHeaders(headers: MutableMap<String, Any?>, names: Collection<String>) {
+  val drop = names.map { it.lowercase() }
+  headers.keys.removeAll { it.lowercase() in drop }
+}
+
+// The lower-case names of the headers a call passes itself.
+internal fun ownHeaders(ctx: Context): List<String> {
+  val call = ctx.ctrl.headers?.filterValues { it != null }?.keys ?: setOf()
+  return (callArgs(ctx, "header").filter { it.v != null }.map { it.wire } + call).map { it.lowercase() }
+}
+
+// The lower-case names of the headers the schemes send a credential in.
+internal fun schemeHeaders(ctx: Context?, schemes: List<Map<String, Any?>>, lone: Boolean): List<String> {
+  val asked = if (lone) Option.option(ctx, Option.OPTION["auth.name"]) else null
+  return schemes.flatMap { scheme ->
+    val auth = scheme["auth"] as? Map<*, *>
+    when {
+      "hmac" == scheme["kind"] -> listOf((scheme["hmac"] as? Map<*, *>)?.get("header"))
+      "header" == (auth?.get("in") ?: "header") -> listOf(auth?.get("name"), asked)
+      else -> listOf()
+    }
+  }.filterIsInstance<String>().filter { "" != it }.map { it.lowercase() }
+}
+
+// Beside a credential of the client's, a caller's header under a scheme's name
+// stays only where the call passes it or its scheme lacks a credential.
+internal fun dropCallerHeaders(ctx: Context?, headers: MutableMap<String, Any?>, own: List<String>,
+  lacking: List<Map<String, Any?>>) {
+  val set = Option.setSchemes(Option.declaredSet(ctx))
+  val lone = 1 == set.size
+  val names = schemeHeaders(ctx, firstSchemes(ctx), false) + schemeHeaders(ctx, set, lone)
+  dropHeaders(headers, names - own.toSet() - schemeHeaders(ctx, lacking, lone).toSet())
+}
+
+// A redirect to another origin drops only the headers the registry knows.
+internal fun registerHeaders(ctx: Context) {
+  val set = Option.setSchemes(Option.declaredSet(ctx))
+  val names = schemeHeaders(ctx, set, 1 == set.size) +
+    configSets(ctx).flatMap { schemeHeaders(ctx, Option.setSchemes(it), false) }
+  for ((name, value) in ctx.spec!!.headers) {
+    if (value != null && name.lowercase() in names) {
+      ctx.utility!!.cleanAdd(ctx, Struct.stringify(value))
+    }
+  }
+}
+
+// The schemes of the API's first set.
+internal fun firstSchemes(ctx: Context?): List<Map<String, Any?>> = Option.setSchemes(configSets(ctx).firstOrNull())
+
+private fun configSets(ctx: Context?): List<Any?> = ctx?.config?.get("sets") as? List<*> ?: listOf()

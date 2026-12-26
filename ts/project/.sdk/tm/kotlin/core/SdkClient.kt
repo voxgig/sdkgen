@@ -4,6 +4,7 @@ import java.util.function.Supplier
 
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.directParams
+import KOTLINPACKAGE.utility.dropHeaders
 import KOTLINPACKAGE.utility.struct.Struct
 
 /**
@@ -189,9 +190,10 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     specmap["step"] = "start"
     ctx.spec = Spec(specmap)
 
-    // Merge user-provided headers.
+    // These replace the client's of the same name, whatever its case.
     val uheaders = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"))
     if (uheaders != null) {
+      dropHeaders(ctx.spec!!.headers, uheaders.keys)
       ctx.spec!!.headers.putAll(uheaders)
     }
 
