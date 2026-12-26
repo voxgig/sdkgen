@@ -515,8 +515,9 @@ class PipelineTest {
         }
         res
       }
-      val res = ProjectNameSDK(fhMap("auth", null, "base", "http://direct.test/api",
-        "allow", fhMap("op", "direct"), "system", fhMap("fetch", fetch)))
+      val res = ProjectNameSDK(RunnerSupport.atPath(fhMap("auth", fhMap("active", false),
+        "base", "http://direct.test/api", "allow", fhMap("op", listOf("direct")),
+        "system", fhMap("fetch", fetch))))
         .direct(fhMap("path", "/thing"))
       assertEquals(true, res["ok"], "$shape: $res")
       shapes[shape] = body.count()

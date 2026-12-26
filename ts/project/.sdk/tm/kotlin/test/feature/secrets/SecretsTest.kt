@@ -1915,7 +1915,7 @@ class SecretsTest {
     x.putAll(exchange)
     val opts = keyed(map(
       "base" to BASE,
-      "allow" to map("op" to "direct,graphql"),
+      "allow" to map("op" to listOf("direct", "graphql")),
       "system" to map("fetch" to counting),
       "feature" to map("secrets" to map(
         "active" to true,
@@ -1930,7 +1930,7 @@ class SecretsTest {
       if (extend) {
         use["extend"] = mutableListOf<Any?>(SecretsFeature())
       }
-      ProjectNameSDK(use)
+      RunnerSupport.extendedClient(use)
     }.direct(map("path" to "/thing"))
     return names.indices.map { "${names[it]}: ${bodies[it].count()}" }
   }
