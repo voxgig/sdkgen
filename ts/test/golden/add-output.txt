@@ -266,7 +266,7 @@ tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj b4e92420a921
-tm/clojure/src/sdk/features.clj f2536f9818ad
+tm/clojure/src/sdk/features.clj d34d104172d8
 tm/clojure/src/sdk/make_options.clj 98273f781fa5
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
@@ -1458,7 +1458,7 @@ tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
 tm/ocaml/sdk_feature_hook.ml 3a741046d383
 tm/ocaml/sdk_feature_init.ml e749fecb2504
-tm/ocaml/sdk_features.ml 5d12c6e68f3d
+tm/ocaml/sdk_features.ml 1f4963016155
 tm/ocaml/sdk_fetcher.ml fe674f71b94d
 tm/ocaml/sdk_graphql.ml ff025ecbd88c
 tm/ocaml/sdk_helpers.ml f4f3d28ea49b

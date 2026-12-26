@@ -144,8 +144,11 @@ let log_feature () : feature =
         ("ctx", ctx_to_value ctx)]) in
     match getp !options "logger" with
     | Func _ as fn -> ignore (call_vfn fn record)
-    | _ -> prerr_endline ("[INFO] hook=" ^ hook ^ " op=" ^ ctx.c_op.op_name ^ " "
-                          ^ jsonify ~flags:(jo [("indent", Num 0.)]) record) in
+    | _ ->
+      (* One write, or the lines of calls on other threads mix. *)
+      prerr_string ("[INFO] hook=" ^ hook ^ " op=" ^ ctx.c_op.op_name ^ " "
+                    ^ jsonify ~flags:(jo [("indent", Num 0.)]) record ^ "\n");
+      flush stderr in
   f.f_init <- (fun _ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       (* The level is the built-in logger's: a supplied one takes every record. *)

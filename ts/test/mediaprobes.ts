@@ -1906,6 +1906,7 @@ export {
   mediaPrinted,
   mediaRaised,
   mediaRecord,
+  printedLines,
 }
 
 export type { MediaCase, MediaRecord }
