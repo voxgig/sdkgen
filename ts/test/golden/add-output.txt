@@ -593,7 +593,7 @@ src/cmp/elixir/Language_elixir.ts 4048598090c6
 src/cmp/elixir/MainEntity_elixir.ts 8e5db7220631
 src/cmp/elixir/Main_elixir.ts 13f9f3f76133
 src/cmp/elixir/Package_elixir.ts 4000e161bbd7
-src/cmp/elixir/PrepareAuth_elixir.ts e88247835c0b
+src/cmp/elixir/PrepareAuth_elixir.ts 5b689f67c248
 src/cmp/elixir/ReadmeEntity_elixir.ts 03b9989b9575
 src/cmp/elixir/ReadmeExamplesTest_elixir.ts 73e9cba96b95
 src/cmp/elixir/ReadmeExplanation_elixir.ts 7de0e823e8f1
@@ -622,7 +622,7 @@ src/cmp/elixir/fragment/EntityLoadOp.fragment.ex ae3c7d22b559
 src/cmp/elixir/fragment/EntityPatchOp.fragment.ex 462684b7a375
 src/cmp/elixir/fragment/EntityRemoveOp.fragment.ex 2299f4e3a75b
 src/cmp/elixir/fragment/EntityUpdateOp.fragment.ex b5dccf7a3245
-src/cmp/elixir/fragment/Main.fragment.ex 4c4393270b30
+src/cmp/elixir/fragment/Main.fragment.ex f980ad6f1eca
 src/cmp/elixir/fragment/Pipeline.fragment.ex f1884d581956
 src/cmp/elixir/tsconfig.json 720a3f229019
 src/cmp/elixir/utility_elixir.ts 10a9a950cce8
@@ -662,7 +662,7 @@ tm/elixir/lib/projectname/op_key.ex 5a989f43fd0a
 tm/elixir/lib/projectname/option.ex e75a85cd3b61
 tm/elixir/lib/projectname/param.ex bc55a84219ba
 tm/elixir/lib/projectname/prepare_body.ex ad5c80b09e41
-tm/elixir/lib/projectname/prepare_headers.ex 670258f3e173
+tm/elixir/lib/projectname/prepare_headers.ex d672559d6d66
 tm/elixir/lib/projectname/prepare_method.ex c2b93800b79a
 tm/elixir/lib/projectname/prepare_params.ex 6d03f1b44205
 tm/elixir/lib/projectname/prepare_path.ex 01109a5b75cb
@@ -680,12 +680,12 @@ tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 6403072486f8
 tm/elixir/test/concurrency_test.exs cf8e344dc5a9
-tm/elixir/test/construction_test.exs 8ca1c7990a18
+tm/elixir/test/construction_test.exs 13d6ffe0df53
 tm/elixir/test/feature_test.exs f182565193ff
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 18520b639d1e
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
-tm/elixir/test/pipeline_test.exs e4d2c8698df0
+tm/elixir/test/pipeline_test.exs ab3a855bc1ea
 tm/elixir/test/primary_utility_test.exs b917f2c48c7c
 tm/elixir/test/shared_config_test.exs ad16355f3374
 tm/elixir/test/stream_test.exs 183af550a895

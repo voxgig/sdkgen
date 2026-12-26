@@ -182,10 +182,7 @@ defmodule ProjectName.SecretsTest do
         {:calls,
          cs ++
            [%{url: url, auth: auth, values: values, body: S.getprop(fetchdef, "body"),
-              headers:
-                if(S.ismap(headers),
-                  do: Map.new(S.keysof(headers), &{String.downcase(to_string(&1)), S.getprop(headers, &1)}),
-                  else: %{}),
+              headers: Enum.map(S.keysof(headers), &{&1, S.getprop(headers, &1)}),
               redirect: S.getprop(fetchdef, "redirect"),
               ctype: if(S.ismap(headers), do: S.getprop(headers, "content-type")),
               authz: if(S.ismap(headers), do: S.getprop(headers, "authorization"))}]})
@@ -225,6 +222,17 @@ defmodule ProjectName.SecretsTest do
   # an API call and must never be counted as one.
   defp api(r), do: calls(r) |> Enum.reject(&String.ends_with?(&1.url, "/" <> r.path))
   defp token(r), do: calls(r) |> Enum.filter(&String.ends_with?(&1.url, "/" <> r.path))
+
+  # The values a request carries under a header name, however it is spelled.
+  defp values_of(call, name) do
+    for {key, value} <- call.headers, String.downcase(key) == String.downcase(name), do: value
+  end
+
+  # A header name in lower case, and with its first letter upper case.
+  defp spellings(name) do
+    {first, rest} = String.split_at(String.downcase(name), 1)
+    [first <> rest, String.upcase(first) <> rest]
+  end
 
   # What went out, for a failure message that names the leak rather than just
   # its count.
@@ -353,7 +361,7 @@ defmodule ProjectName.SecretsTest do
 
   # What the set tests asked of the chain, printed once every case has run.
   setup_all do
-    seen = :counters.new(10, [])
+    seen = :counters.new(13, [])
     :persistent_term.put({__MODULE__, :seen}, seen)
 
     on_exit(fn ->
@@ -374,6 +382,11 @@ defmodule ProjectName.SecretsTest do
           "secrets: #{c.(8)} value(s) given in code reached their own scheme, " <>
             "#{c.(9)} token request(s) carried their scheme's scope, " <>
             "and #{c.(10)} set(s) resolved in part were asked again"
+        )
+
+        IO.puts(
+          "secrets: the caller's header went out beside #{c.(11)} set(s) resolved in part, " <>
+            "gave way to #{c.(12)} other set(s), and went out for #{c.(13)} that resolved none"
         )
       end
     end)
@@ -1745,6 +1758,105 @@ defmodule ProjectName.SecretsTest do
     end
   end
 
+  # A header the caller set under the scheme's name: one that a call passes is
+  # kept, and one of the client's headers option gives way to a credential the
+  # client holds. A query or cookie credential has no header to set.
+  describe "secrets beside a caller's header" do
+    if @noauth, do: @describetag(skip: @noauth)
+    if @keyless, do: @describetag(skip: @keyless)
+
+    @states [:option, :empty, :key, :token]
+
+    defp owned do
+      case @credin do
+        "header" -> spellings(credname())
+        _ -> []
+      end
+    end
+
+    # A client: the key as its option with the feature off, or the feature on
+    # with a chain that resolves nothing, the key, or a refresh token that buys
+    # one.
+    defp client_in(r, :option, extra), do: sdk(r, cred("HELDKEY01", "PASS01") ++ extra)
+    defp client_in(r, state, extra), do: sdk(r, [{"feature", secrets(chained(state))} | extra])
+
+    defp chained(:empty), do: [{"providers", providers([])}]
+    defp chained(:key), do: [{"providers", providers([working("HELDKEY01")])}]
+
+    defp chained(:token) do
+      [{"name", "refresh_token"}, {"providers", providers([working("REFRESH01", "refresh_token")])},
+       {"exchange", S.jm(["active", true])}]
+    end
+
+    # A call giving the header as an argument that its operation declares.
+    defp call_by_argument(client, name) do
+      arg = S.jm(["name", "own", "orig", name])
+
+      spec =
+        S.jm(["opname", "load", "point", S.jm(["args", S.jm(["header", S.jt([arg])])]),
+              "reqmatch", S.jm(["own", "OWN01"])])
+
+      ctx = S.getprop(ProjectName.get_utility(client), "make_context").(spec, ProjectName.get_root_ctx(client))
+      fetchdef = S.jm(["method", "GET", "headers", S.jm([name, "OWN01"])])
+      {_res, err} = ProjectName.Utility.fetcher(ctx, @base <> "/thing", fetchdef)
+      assert err == nil, inspect(err)
+    end
+
+    test "a call's own header goes out as passed, and its refusal buys nothing" do
+      kept =
+        for state <- @states, name <- owned() do
+          r = recorder(%{api: [401]})
+          client = client_in(r, state, [])
+          ctrl = S.jm(["headers", S.jm([name, "OWN01"])])
+          ProjectName.direct(client, S.jm(["path", "/thing", "ctrl", ctrl]))
+          call_by_argument(client, name)
+
+          assert token(r) == [], "#{state}: a token was bought"
+          assert length(api(r)) == 2, "#{state}: a refusal was retried"
+
+          for call <- api(r) do
+            assert values_of(call, name) == ["OWN01"], "#{state}: #{name}: #{inspect(call.headers)}"
+          end
+        end
+
+      own = 2 * length(@states) * length(owned())
+      IO.puts("secrets: the call's own header kept on #{length(List.flatten(kept))} of #{own} request(s)")
+    end
+
+    test "the client's header gives way to a credential the client holds, and to nothing else" do
+      placed =
+        for on <- [true, false], state <- @states, name <- owned() do
+          r = recorder(%{api: [401]})
+          off = if on, do: [], else: [{"auth", ProjectName.Omni.auth_off()}]
+          client = client_in(r, state, [{"headers", S.jm([name, "OWN01"])} | off])
+          ProjectName.direct(client, S.jm(["path", "/thing"]))
+
+          which = "auth #{if(on, do: "on", else: "off")}, #{state}: #{name}"
+          bought = on and state == :token
+          held = on and state != :empty
+          assert length(token(r)) == if(bought, do: 2, else: 0), which
+          assert length(api(r)) == if(bought, do: 2, else: 1), which
+
+          for {call, i} <- Enum.with_index(api(r)) do
+            values = values_of(call, name)
+            assert length(values) == 1, which <> ": " <> inspect(call.headers)
+
+            pass = if state == :option, do: "PASS01", else: ""
+
+            if held,
+              do: credential_is(hd(values), if(bought, do: "ACCESS0#{i + 1}", else: "HELDKEY01"), pass),
+              else: assert(values == ["OWN01"], which <> ": " <> inspect(call.headers))
+
+            held
+          end
+        end
+
+      placed = List.flatten(placed)
+      replaced = Enum.count(placed, & &1)
+      IO.puts("secrets: the client's header sent on #{length(placed) - replaced} request(s), replaced on #{replaced}")
+    end
+  end
+
   # With the feature active the auth step leaves no mark, since the
   # credential is placed later, at the transport: a refusal reads as the
   # server sent it.
@@ -1896,6 +2008,12 @@ defmodule ProjectName.SecretsTest do
   defp exchanging?(set, kind),
     do: alone?(set, kind) and S.ismap(S.getprop(hd(schemes_of(set)), "exchange"))
 
+  # The header a scheme sends its credential in; nil where it sends it in none.
+  defp header_of(scheme) do
+    if S.getprop(scheme, "kind") != "hmac" and (S.getpath(scheme, "auth.in") || "header") == "header",
+      do: to_string(S.getpath(scheme, "auth.name") || "Authorization")
+  end
+
   # What a request carries under one scheme of a set, where that scheme places it.
   defp carried(call, scheme) do
     where = S.getpath(scheme, "auth.in") || "header"
@@ -1914,13 +2032,13 @@ defmodule ProjectName.SecretsTest do
               do: URI.decode(Enum.join(val, "="))
 
         "cookie" ->
-          for piece <- String.split(to_string(Map.get(call.headers, "cookie")), ";"),
+          for piece <- String.split(Enum.join(values_of(call, "cookie"), ";"), ";"),
               [key | val] <- [String.split(String.trim(piece), "=")],
               key == name,
               do: Enum.join(val, "=")
 
         _ ->
-          List.wrap(Map.get(call.headers, String.downcase(name)))
+          values_of(call, name)
       end
 
     if found == [], do: nil, else: Enum.join(found, ", ")
@@ -2039,24 +2157,37 @@ defmodule ProjectName.SecretsTest do
         [scheme] = schemes_of(set)
         [id, secret | _] = ProjectName.Omni.slot_ids(scheme)
         header = String.downcase(to_string(S.getpath(scheme, "hmac.header") || "authorization"))
-        given = signed_by(set, header, named(set, [{id, "SIGNID01"}, {secret, "SIGNSECRET01"}]))
+        {given, sent} = signed_by(set, header, named(set, [{id, "SIGNID01"}, {secret, "SIGNSECRET01"}]))
         System.put_env(env_of(id), "SIGNID01")
         System.put_env(env_of(secret), "SIGNSECRET01")
 
         try do
           withchain = named(set)
           S.setprop(withchain, "feature", envchain())
-          chained = signed_by(set, header, withchain)
+          {chained, withchain} = signed_by(set, header, withchain)
           # With the exchange on, the set has no scheme to place a bought token:
           # it buys none, and its request goes out signed as before.
           exchanging = named(set, [{id, "SIGNID01"}, {secret, "SIGNSECRET01"}])
           S.setprop(exchanging, "refresh", "REFRESH01")
           S.setprop(exchanging, "feature", secrets([{"exchange", S.jm(["active", true])}]))
-          exchanged = signed_by(set, header, exchanging)
+          {exchanged, exchanging} = signed_by(set, header, exchanging)
 
           assert is_binary(given) and given != "", "the signer signed nothing with its key given"
           assert chained == given
           assert exchanged == given, "with the exchange on, the signing set did not sign as without it"
+
+          sent = sent ++ withchain ++ exchanging
+          secret? = fn value -> Enum.any?(["SIGNID01", "SIGNSECRET01", "ACCESS"], &String.contains?(to_string(value), &1)) end
+
+          beside =
+            for headers <- sent, {name, value} <- headers, name != header, name == "authorization" or secret?.(value),
+                do: name
+
+          assert length(sent) == 3, "expected one request of each client"
+          assert beside == [], "a header beside the signature carried a credential: " <> Enum.join(beside, ", ")
+
+          IO.puts("secrets: signed #{length(sent)} request(s) in #{header}, " <>
+                    "#{length(beside)} credential header(s) beside it")
           seen(1, 2)
           seen(4, 1)
         after
@@ -2253,19 +2384,65 @@ defmodule ProjectName.SecretsTest do
         end
       end
     end
+
+    # As prepare_auth has it for the options' own credentials: the caller's
+    # header stands in for the scheme it names, and under the first set's name
+    # gives way to another set the chain resolves.
+    test "the caller's header goes out beside a set the chain resolves in part, and not beside another" do
+      sets = ProjectName.Omni.sets()
+      names = fn set -> for scheme <- schemes_of(set), name = header_of(scheme), do: String.downcase(name) end
+      first = Enum.flat_map(Enum.take(sets, 1), names)
+      raw = Enum.filter(sets, &(apart?(&1) and Enum.all?(schemes_of(&1), fn s -> S.getprop(s, "kind") in @rawkinds end)))
+      several = Enum.filter(raw, &(length(schemes_of(&1)) > 1))
+      others = Enum.reject(raw, fn set -> first == [] or Enum.any?(names.(set), &(&1 in first)) end)
+
+      # The one request of a client of a set, with the caller's header and a
+      # chain that holds these options.
+      called = fn set, own, ids ->
+        r = recorder()
+        chain = %{lookup: fn id -> if id in ids, do: "CHAINED01" end, describe: fn -> "holding:test" end}
+        opts = named(set)
+        S.setpath(opts, ProjectName.Omni.id_home("headers"), S.jm([own, "CALLER01"]))
+        S.setprop(opts, "feature", secrets([{"providers", providers([chain])}]))
+        res = ProjectName.direct(set_client(r, @base, opts), S.jm(["path", "/thing"]))
+        assert S.getprop(res, "ok") == true, err_message(res)
+        assert [call] = api(r)
+        call
+      end
+
+      if several ++ others == [], do: set_skip("no set of this SDK leaves a header for the caller to set")
+
+      for set <- several,
+          {scheme, at} <- Enum.with_index(schemes_of(set)),
+          name = header_of(scheme),
+          own <- spellings(name) do
+        rest = List.delete_at(schemes_of(set), at)
+        call = called.(set, own, Enum.flat_map(rest, &ProjectName.Omni.slot_ids/1))
+        label = own <> ": " <> inspect(call.headers)
+        assert values_of(call, own) == ["CALLER01"], label
+        for other <- rest, do: assert(carried(call, other) == formed(other, "CHAINED01"), label)
+        seen(11, 1)
+      end
+
+      for set <- others, own <- Enum.flat_map(first, &spellings/1) do
+        call = called.(set, own, ProjectName.Omni.set_ids(set))
+        assert values_of(call, own) == [], own <> " beside the set: " <> inspect(call.headers)
+        seen(12, 1)
+        call = called.(set, own, [])
+        assert values_of(call, own) == ["CALLER01"], own <> ": " <> inspect(call.headers)
+        seen(13, 1)
+      end
+    end
   end
 
   # The signature a client of the set sends, signing in test mode with the
-  # seams fixed.
+  # seams fixed, and the headers of each request, by lower-cased name.
   defp signed_by(set, header, opts) do
     sent = :ets.new(:signed_by, [:public, :duplicate_bag])
 
     fetch = fn _url, fetchdef ->
       headers = S.getprop(fetchdef, "headers")
-
-      if S.ismap(headers) do
-        for k <- S.keysof(headers), do: :ets.insert(sent, {String.downcase(to_string(k)), S.getprop(headers, k)})
-      end
+      :ets.insert(sent, {:request, Enum.map(S.keysof(headers), &{String.downcase(&1), S.getprop(headers, &1)})})
 
       {S.jm(["status", 200, "statusText", "OK", "headers", S.jm(["content-type", "application/json"]),
              "json", fn -> S.jm([]) end]), nil}
@@ -2286,10 +2463,9 @@ defmodule ProjectName.SecretsTest do
     client = ProjectName.new(ProjectName.Omni.at_path(opts))
     ProjectName.direct(client, S.jm(["method", "GET", "path", "/thing"]))
 
-    case :ets.lookup(sent, header) do
-      [{_, value} | _] -> value
-      [] -> nil
-    end
+    requests = for {:request, headers} <- :ets.lookup(sent, :request), do: headers
+    {_name, signature} = requests |> Enum.concat() |> List.keyfind(header, 0, {header, nil})
+    {signature, requests}
   end
 
 
