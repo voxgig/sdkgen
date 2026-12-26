@@ -1431,7 +1431,8 @@ const LetGo = struct {
         const self: *LetGo = @ptrCast(@alignCast(p));
         const url: []const u8 = if (arg.array.data.items[0] == .string) arg.array.data.items[0].string else "";
         const n = @min(self.seen.items.len, self.status.len - 1);
-        const path = if (std.mem.startsWith(u8, url, BASE)) url[BASE.len..] else url;
+        const at = if (std.mem.startsWith(u8, url, BASE)) url[BASE.len..] else url;
+        const path = at[0 .. std.mem.indexOfScalar(u8, at, '?') orelse at.len];
         try self.seen.append(h.A(), try std.fmt.allocPrint(h.A(), "{d} {s}", .{ self.status[n], path }));
         const count = try h.A().create(usize);
         count.* = 0;
@@ -1463,7 +1464,7 @@ test "secrets exchange: an answer the feature does not hand on is let go, once" 
     var moved: LetGo = .{ .status = &.{ 307, 200, 200 }, .location = "/api/auth/moved" };
     const got = std.fmt.allocPrint(h.A(), "retried: {s}\nrefused: {s}\nmoved: {s}", .{
         retried.direct(exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()), vnull()),
-        refused.direct(exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()), h.jo(&.{.{ "apikey", h.vstr("STALE01") }})),
+        refused.direct(exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()), with_cred(h.omap(), "STALE01", null)),
         moved.direct(exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), h.jo(&.{.{ "redirect", h.vstr("same-origin") }})), vnull()),
     }) catch "";
     try testing.expectEqualStrings(
