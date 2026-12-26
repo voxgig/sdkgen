@@ -688,7 +688,7 @@ describe('pipeline:prepareAuth', { skip: SEVERAL }, () => {
   })
 
   // A header's name has no case, the header that holds the cookies included; a
-  // cookie's and a query parameter's name has one.
+  // cookie's and a query parameter's name has one. A query argument gives way.
   test('a credential replaces the caller\'s under its name, and what a call passes stays', () => {
     if (null == CRED) return
     const cookie = '' !== CRED.pair
@@ -707,7 +707,7 @@ describe('pipeline:prepareAuth', { skip: SEVERAL }, () => {
       query: { other: '1', [upper]: '2', [name]: 'K' },
     }[kind]
     const point = { args: { [kind]: [{ name: 'own', orig: name }] } }
-    for (const [given, want] of [[{}, wanted], [{ own: 'stale' }, seeded]]) {
+    for (const [given, want] of [[{}, wanted], [{ own: 'stale' }, 'query' === kind ? wanted : seeded]]) {
       const ctx = authCtx(raw, { ...bags(), [CRED.where]: { ...seeded } })
       stdutil.prepareAuth(Object.assign(ctx, { point, reqmatch: given }))
       deepStrictEqual(ctx.spec[CRED.where], want)

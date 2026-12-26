@@ -1018,11 +1018,16 @@ sub alike {
   return $one eq $two;
 }
 
+# A value as the cleaned copies show it.
+sub cleaned {
+  my ($client, $value) = @_;
+  return shown($client->get_utility->{clean}->($client->get_root_ctx, { 'probe' => $value }));
+}
+
 # Whether a value that went out as a credential is one the cleaned copies mask.
 sub registered {
   my ($client, $value) = @_;
-  my $cleaned = shown($client->get_utility->{clean}->($client->get_root_ctx, { 'probe' => $value }));
-  return unlike($cleaned, qr/\Q$value\E/, "$value is a value to clean");
+  return unlike(cleaned($client, $value), qr/\Q$value\E/, "$value is a value to clean");
 }
 
 # A key for the first set, which may need no option.
@@ -1074,7 +1079,8 @@ SKIP: {
 
 
 # What a call passes under a name, itself or as its operation's argument, goes
-# out in place of the client's and of the credential, and the call is not changed.
+# out in place of the client's and of the credential, and the call is not
+# changed. A query argument gives way to the credential, and is then no secret.
 {
   my ($first) = placers($FIRST);
   my @cases = ([scheme_at('header', 'x-probe-a'), $OFF]);
@@ -1094,7 +1100,12 @@ SKIP: {
       my ($client, $wire) = directly($given, $call);
       $sent++ if is(carried($wire, $scheme), 'CALL01', "$which goes out")
         && is_deeply($call, $calls[$j], "$which is not changed") && (0 == $i || registered($client, 'CALL01'));
-      (undef, $wire) = answer_401($given, $scheme, { $name => 'CALL01' });
+      ($client, $wire) = answer_401($given, $scheme, { $name => 'CALL01' });
+      if ('query' eq $where && 2 == $i) {
+        is(carried($wire, $scheme), 'KEYED01', "$which: an argument gives way");
+        like(cleaned($client, 'CALL01'), qr/CALL01/, "$which: what gave way is no value to clean");
+        next;
+      }
       $sent++ if is(carried($wire, $scheme), 'CALL01', "$which: an argument goes out");
     }
   }

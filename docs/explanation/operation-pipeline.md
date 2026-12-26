@@ -198,9 +198,10 @@ the ending. One under the scheme's own name, in the header, the cookie or the
 query parameter that carries its credential, counts as sent, so the message
 is bare. It goes out as the caller wrote it while the client places no
 credential of its own. Where the client places one, a value from its
-`headers` or `params` option gives way to it, and a value that the call passes
-goes out in its place, so the request carries one credential under that name.
-In a set of several schemes the same holds for each, as
+`headers` or `params` option gives way to it, and so does a query argument
+that the operation declares. Any other value that the call passes goes out in
+its place, so the request carries one credential under that name. In a set of
+several schemes the same holds for each, as
 [the model reference](../reference/model.md#sets-of-schemes) describes.
 
 ## Beyond the pipeline: lifecycle and state hooks

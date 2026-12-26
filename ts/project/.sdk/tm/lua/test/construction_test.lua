@@ -1223,10 +1223,10 @@ describe("construction", function()
     return where == there and name == named
   end
 
-  -- A value that went out as a credential is one the cleaned copies mask.
-  local function assert_registered(client, value)
+  -- Whether a value that went out as a credential is one the cleaned copies mask.
+  local function registered(client, value)
     local cleaned = shown(client:get_utility().clean(client:get_root_ctx(), { probe = value }))
-    assert.is_nil(string.find(cleaned, value, 1, true), value .. " is a value to clean")
+    return string.find(cleaned, value, 1, true) == nil
   end
 
   -- A key for the first set, which may need no option.
@@ -1261,7 +1261,7 @@ describe("construction", function()
         for _, options in ipairs(without) do
           local client, wire = answer_401(with(options, way), scheme)
           assert.are.equal("RENAMED01", carried(wire, scheme), label .. " goes out")
-          assert_registered(client, "RENAMED01")
+          assert.is_true(registered(client, "RENAMED01"), "RENAMED01")
           sent = sent + 1
         end
         local _, wire = answer_401(with(first_keys("KEYED01"), { auth = { name = renamed } }, way), scheme)
@@ -1294,7 +1294,8 @@ describe("construction", function()
 
 
   -- What a call passes under a name, itself or as its operation's argument, goes
-  -- out in place of the client's and of the credential, and the call is not changed.
+  -- out in place of the client's and of the credential, and the call is not
+  -- changed. A query argument gives way to the credential, and is then no secret.
   it("what a call passes replaces the client's, whatever a header's case", function()
     local first = placers(FIRST)[1]
     local cases = { { scheme_at("header", "x-probe-a"), off() } }
@@ -1317,10 +1318,12 @@ describe("construction", function()
         local client, wire = directly(given, call)
         assert.are.equal("CALL01", carried(wire, scheme), label .. " goes out")
         assert.are.same(passed, call, label .. " is not changed")
-        if i > 1 then assert_registered(client, "CALL01") end
-        local _, argued = answer_401(given, scheme, { [name] = "CALL01" })
-        assert.are.equal("CALL01", carried(argued, scheme), label .. ": an argument goes out")
-        sent = sent + 2
+        if i > 1 then assert.is_true(registered(client, "CALL01"), "CALL01") end
+        local asked, argued = answer_401(given, scheme, { [name] = "CALL01" })
+        local yields = where == "query" and i == 3
+        assert.are.equal(yields and "KEYED01" or "CALL01", carried(argued, scheme), label .. ": an argument")
+        assert.is_false(yields and registered(asked, "CALL01"), label .. ": what gave way was registered")
+        sent = sent + (yields and 1 or 2)
       end
     end
     print("call: what a call passed went out " .. sent .. " time(s)")

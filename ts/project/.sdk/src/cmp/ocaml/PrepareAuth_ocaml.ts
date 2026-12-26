@@ -157,7 +157,6 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
     let lone = 1 = List.length schemes in
     let off = auth_off ctx in
     let own = own_names ctx in
-    register_caller ctx;
 
     let first_feature feature named = match feature with None -> named | f -> f in
     (* A client with auth switched off sends no credential, and is marked
@@ -193,6 +192,7 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
       List.iter (fun name -> ignore (delprop spec.sp_query (Str name)))
         (drop_caller ctx spec.sp_headers own lacking);
     (* What the caller set carries, read before the credentials go in. *)
+    register_caller ctx own;
     let carried = sent_names ctx in
     List.iter (fun (where, name, v) -> place spec where name v) sends;
 

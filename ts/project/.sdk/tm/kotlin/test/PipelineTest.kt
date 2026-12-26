@@ -803,7 +803,7 @@ class PipelineTest {
   }
 
   // A header's name has no case, the header that holds the cookies included; a
-  // cookie's and a query parameter's name has one.
+  // cookie's and a query parameter's name has one. A query argument gives way.
   @Test
   fun prepareAuth_credentialReplacesTheCallersAndWhatACallPassesStays() {
     several()
@@ -817,7 +817,8 @@ class PipelineTest {
       "cookie" -> fhMap("Cookie", "other=1; $upper=2; $name=stale") to fhMap("cookie", "other=1; $upper=2; $name=K")
       else -> fhMap("other", "1", upper, "2", name, "stale") to fhMap("other", "1", upper, "2", name, "K")
     }
-    for ((given, want) in listOf(fhMap() to wanted, fhMap("own", "stale") to seeded)) {
+    val passed = if ("query" == kind) wanted else seeded
+    for ((given, want) in listOf(fhMap() to wanted, fhMap("own", "stale") to passed)) {
       val client = plClient(sdkopts)
       val ctx = plCtx(client, client.getUtility(), null)
       ctx.spec = authSpec(null)

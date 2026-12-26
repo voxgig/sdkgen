@@ -456,7 +456,8 @@ object SdkConstructionTestMain {
   }
 
   // What a call passes under a name, itself or as its operation's argument, goes
-  // out in place of the client's and of the credential, and the call is not changed.
+  // out in place of the client's and of the credential, and the call is not
+  // changed. A query argument gives way to the credential, and is then no secret.
   private def callPasses(rep: SdkTestReport): Unit = {
     val switchedOff = om("auth" -> authOff())
     val declared = placers(FIRST).take(1)
@@ -478,9 +479,12 @@ object SdkConstructionTestMain {
           rep.check("call.sent", "CALL01" == carried(wire, scheme), passed + " with " + set + ": " + wire)
           rep.check("call.unchanged", passed == call.toString, "the call was changed: " + call)
           rep.check("call.clean", 0 == i || registered(sdk, "CALL01"), passed + " went out unregistered")
-          val argued = answer401(rep, set, scheme, om(name -> "CALL01")).wire
-          rep.check("call.argued", "CALL01" == carried(argued, scheme), "an argument with " + set + ": " + argued)
-          sent += 2
+          val argued = answer401(rep, set, scheme, om(name -> "CALL01"))
+          val yields = "query" == whereOf(scheme) && (options ne switchedOff)
+          rep.check("call.argued", (if (yields) "KEYED01" else "CALL01") == carried(argued.wire, scheme),
+            "an argument with " + set + ": " + argued.wire)
+          rep.check("call.yielded", !yields || !registered(argued.client, "CALL01"), "what gave way was registered")
+          sent += (if (yields) 1 else 2)
         }
       }
     }

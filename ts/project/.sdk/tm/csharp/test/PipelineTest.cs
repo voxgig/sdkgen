@@ -970,7 +970,7 @@ public class PipelineTest
     }
 
     // A header's name has no case, the header that holds the cookies included; a
-    // cookie's and a query parameter's name has one.
+    // cookie's and a query parameter's name has one. A query argument gives way.
     [Fact]
     public void PrepareAuthReplacesTheCallersCredentialAndWhatACallPassesStays()
     {
@@ -1012,7 +1012,7 @@ public class PipelineTest
             var bag = cred.Container(ctx.Spec);
             foreach (var kv in seeded) bag[kv.Key] = kv.Value;
             utility.PrepareAuth(ctx);
-            Assert.Equal(passed ? seeded : wanted, bag);
+            Assert.Equal(passed && "query" != kind ? seeded : wanted, bag);
         }
     }
 

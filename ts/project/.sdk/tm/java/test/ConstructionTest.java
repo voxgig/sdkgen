@@ -1635,7 +1635,8 @@ public class ConstructionTest {
   }
 
   // What a call passes under a name, itself or as its operation's argument, goes
-  // out in place of the client's and of the credential, and the call is not changed.
+  // out in place of the client's and of the credential, and the call is not
+  // changed. A query argument gives way to the credential, and is then no secret.
   @Test
   public void whatACallPassesReplacesTheClientsWhateverAHeadersCase() {
     List<Map.Entry<Map<String, Object>, Map<String, Object>>> cases =
@@ -1664,9 +1665,12 @@ public class ConstructionTest {
         assertEquals("CALL01", carried(got.wire(), scheme), passed + " with " + options + ": " + got.wire());
         assertEquals(passed, calls.get(j).toString(), "the call was changed");
         assertTrue(0 == i || registered(got.client(), "CALL01"), passed + " went out unregistered");
-        Map<String, Object> argued = answer401(options, scheme, fhMap(name, "CALL01")).wire();
-        assertEquals("CALL01", carried(argued, scheme), "an argument with " + options + ": " + argued);
-        sent += 2;
+        Refusal argued = answer401(options, scheme, fhMap(name, "CALL01"));
+        boolean yields = "query".equals(where(scheme)) && 2 == i;
+        assertEquals(yields ? "KEYED01" : "CALL01", carried(argued.wire(), scheme),
+            "an argument with " + options + ": " + argued.wire());
+        assertFalse(yields && registered(argued.client(), "CALL01"), "what gave way was registered");
+        sent += yields ? 1 : 2;
       }
     }
     System.out.println("call: what a call passed went out " + sent + " time(s)");

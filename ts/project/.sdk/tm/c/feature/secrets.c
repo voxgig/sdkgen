@@ -1002,6 +1002,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
   bool mine = NULL != target && scheme_carried(f->rootctx, target, f->lone, &own);
   if (mine && f->lone) {
     voxgig_strvec_free(&own);
+    register_query(f->rootctx, url, NULL);
     return st->inner->fn(st->inner, ctx, url, fetchdef, err);
   }
   const char* rerr = secrets_resolve(f, ctx);
@@ -1021,6 +1022,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
   char* owned = NULL;
   const char* sent = secrets_place(f, &own, url, fetchdef, &owned);
   voxgig_strvec_free(&own);
+  register_query(f->rootctx, sent, NULL);
 
   // A refusal of an unauthenticated request, or of the call's own credential,
   // is not an expired token, and retrying would transmit the credential that

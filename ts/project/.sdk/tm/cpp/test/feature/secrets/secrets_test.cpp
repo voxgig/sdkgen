@@ -1692,6 +1692,12 @@ static std::shared_ptr<ProjectNameSDK> clientIn(std::shared_ptr<Rec> rec, const 
   return liveClient(rec, fopts, "option" == state ? withCred(cred("HELDKEY01", "PASS01"), given) : given);
 }
 
+// A value that went out as a credential is one the cleaned copies mask.
+static bool registered(std::shared_ptr<ProjectNameSDK> client, const std::string& value) {
+  Value cleaned = client->getUtility()->clean(client->getRootCtx(), Value(value));
+  return std::string::npos == sdktest::vstr(cleaned).find(value);
+}
+
 // An operation that declares the scheme's name as an argument, which its match
 // gives or not, through the steps it takes to its response.
 static void operate(std::shared_ptr<ProjectNameSDK> client, const Value& scheme, const Value& reqmatch) {
@@ -1731,10 +1737,12 @@ static void t_what_a_call_passes_itself_goes_out_as_passed() {
         map_put(args, call.first, call.second);
         client->direct(args);
       }
-      operate(client, scheme, vmap({{credName(), passed}}));
+      // A query argument is not the call's own.
+      const bool argued = "query" != credIn();
+      if (argued) operate(client, scheme, vmap({{credName(), passed}}));
 
       ASSERT_EQ(rec->token, 0, which);
-      ASSERT_EQ(rec->api, 3, which);
+      ASSERT_EQ(rec->api, argued ? 3 : 2, which);
       for (int i = 0; i < rec->api; i++) {
         bool stays = "OWN01" == carried(*rec, apiCall(*rec, i), scheme);
         ASSERT_TRUE(stays, which);
@@ -1749,16 +1757,20 @@ static void t_what_a_call_passes_itself_goes_out_as_passed() {
 static void t_what_the_client_sets_gives_way_to_a_credential_alone() {
   const Value scheme = owned();
   int sent = 0, replaced = 0;
+  std::vector<std::pair<Value, Value>> cases;
+  for (const auto& way : sdktest::ways(scheme, "OWN01")) cases.push_back({vmap({way}), Value::undef()});
+  // A query argument does as the client's own parameter.
+  if ("query" == credIn()) cases.push_back({vmap(), vmap({{credName(), Value(std::string("OWN01"))}})});
   for (bool on : {true, false}) {
     for (const std::string& state : STATES) {
-      for (const auto& way : sdktest::ways(scheme, "OWN01")) {
+      for (const auto& way : cases) {
         std::string which = "the client's " + credIn() + ": auth " + (on ? "on, " : "off, ") + state + ": " +
-          sdktest::vstr(way.second);
-        Value given = vmap({way});
+          sdktest::vstr(way.first);
+        Value given = Struct::clone(way.first);
         if (!on) map_put(given, "auth", vmap({{"active", Value(false)}}));
         auto rec = std::make_shared<Rec>();
         auto client = clientIn(rec, state, given);
-        operate(client, scheme, Value::undef());
+        operate(client, scheme, way.second);
 
         bool bought = on && "token" == state;
         bool held = on && "empty" != state;
@@ -1770,6 +1782,7 @@ static void t_what_the_client_sets_gives_way_to_a_credential_alone() {
           ASSERT_EQ(carried(*rec, apiCall(*rec, i), scheme), want, which);
           (held ? replaced : sent)++;
         }
+        if (way.second.is_map()) ASSERT_TRUE(held != registered(client, "OWN01"), which);
       }
     }
   }

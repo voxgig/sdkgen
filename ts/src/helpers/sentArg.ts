@@ -1,9 +1,9 @@
 
-const MARKED = ['header', 'cookie']
+const MARKED = ['header', 'cookie', 'query']
 
 
-// Marks each header and cookie argument the client sends by itself: one that
-// carries its credential, by any scheme the API declares, and one of the
+// Marks each argument the client sends by itself: a header, cookie or query one
+// that carries its credential, by any scheme the API declares, and one of the
 // model's default headers.
 function sentArgFacts(kit: any): void {
   const { auth, schemes } = kit.fact
@@ -30,6 +30,12 @@ function sentArgFacts(kit: any): void {
 }
 
 
+function isCredentialArg(arg: any): boolean {
+  return 'credential' === arg?.fact?.sent
+}
+
+
 export {
+  isCredentialArg,
   sentArgFacts,
 }

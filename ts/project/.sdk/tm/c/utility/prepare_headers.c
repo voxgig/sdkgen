@@ -307,14 +307,14 @@ static void add_names_in(voxgig_strvec* names, voxgig_value* headers, voxgig_val
   voxgig_strvec_free(&pairs);
 }
 
-// The names a call passes itself: in its headers, in the arguments its
-// operation declares, and in the query of a direct call or of the path.
+// The names a call passes itself: in its headers, in the header and cookie
+// arguments its operation declares, and in the query of a direct call or of
+// the path. A query argument gives way to the client's credential: the types
+// name it, so a call may pass a placeholder there.
 voxgig_strvec own_names(Context* ctx) {
-  static const char* const places[] = { "header", "cookie", "query" };
+  static const char* const places[] = { "header", "cookie" };
   voxgig_strvec own = { 0 };
-  for (size_t p = 0; p < 3; p++) {
-    // The arguments of a GraphQL operation are variables of its body.
-    if (2 == p && v_str_eq(getp(ctx->point, "kind"), "graphql")) continue;
+  for (size_t p = 0; p < 2; p++) {
     voxgig_value* args = call_args(ctx, places[p]);
     voxgig_list* al = voxgig_as_list(args);
     for (size_t i = 0; i < al->len; i++) {
@@ -441,8 +441,10 @@ static void register_text(Context* ctx, const voxgig_strvec* names, const char* 
 }
 
 // A value the caller sends under a scheme's name is a credential: a redirect
-// to another origin and a cleaned copy drop only what the registry knows.
-void register_caller(Context* ctx) {
+// to another origin and a cleaned copy drop only what the registry knows. A
+// parameter the call does not pass itself may yet give way to what the secrets
+// feature resolves, so that feature registers those it leaves.
+void register_caller(Context* ctx, const voxgig_strvec* own) {
   Spec* spec = ctx->spec;
   voxgig_strvec names = credential_names(ctx, SIZE_MAX);
   voxgig_map* hm = map_of(spec->headers);
@@ -460,17 +462,26 @@ void register_caller(Context* ctx) {
     free(value);
   }
   voxgig_strvec_free(&cookies);
+  bool resolves = feature_on(ctx, "secrets");
   voxgig_map* qm = map_of(spec->query);
   for (size_t i = 0; NULL != qm && i < qm->len; i++) {
-    register_value(ctx, &names, "query", qm->entries[i].key, qm->entries[i].value);
+    const char* name = qm->entries[i].key;
+    if (!resolves || names_hold(own, "query", name)) register_value(ctx, &names, "query", name, qm->entries[i].value);
   }
-  voxgig_strvec pairs = path_query(NULL == spec->path ? "" : spec->path);
+  voxgig_strvec_free(&names);
+  register_query(ctx, spec->path, spec->params);
+}
+
+// Registers what the query of a URL or a path carries under a scheme's name.
+void register_query(Context* ctx, const char* url, voxgig_value* params) {
+  voxgig_strvec names = credential_names(ctx, SIZE_MAX);
+  voxgig_strvec pairs = path_query(NULL == url ? "" : url);
   for (size_t i = 0; i < pairs.len; i += 2) {
     const char* value = pairs.data[i + 1];
     size_t len = strlen(value);
     if (1 < len && '{' == value[0] && '}' == value[len - 1]) {
       char* param = trimmed(value + 1, len - 2);
-      register_value(ctx, &names, "query", pairs.data[i], getp(spec->params, param));
+      register_value(ctx, &names, "query", pairs.data[i], getp(params, param));
       free(param);
     } else {
       register_text(ctx, &names, "query", pairs.data[i], value);

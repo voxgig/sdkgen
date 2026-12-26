@@ -191,7 +191,7 @@ char* feature_path(const char* name, const char* key) {
   return path;
 }
 
-static bool feature_on(Context* ctx, const char* name) {
+bool feature_on(Context* ctx, const char* name) {
   voxgig_value* active = feature_option(ctx, name, "active");
   bool on = voxgig_is_bool(active) && voxgig_as_bool(active);
   voxgig_release(active);

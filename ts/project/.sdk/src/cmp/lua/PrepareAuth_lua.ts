@@ -234,7 +234,6 @@ local function prepare_auth_util(ctx)
   local lone = #schemes == 1
   local off = option(ctx, OPTION["auth.active"]) == false
   local own = helpers.own_names(ctx)
-  helpers.register_caller(ctx)
 
   -- A client with auth switched off sends no credential, and is marked
   -- before its set is read.
@@ -288,6 +287,7 @@ local function prepare_auth_util(ctx)
     end
   end
   -- What the caller set carries, read before the credentials go in.
+  helpers.register_caller(ctx, own)
   local carried = helpers.sent_names(ctx)
   for _, send in ipairs(sends) do
     place(ctx, send.where, send.name, send.value)

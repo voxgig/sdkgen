@@ -12,6 +12,7 @@ type LiveFlowNeeds = {
 declare function liveFlowNeeds(entity: any, flow: any): LiveFlowNeeds;
 declare function liveIdKey(entityName: string, paramName: string): string;
 declare function liveExampleIds(entity: any): [string, string | number | boolean][];
+declare function liveArgs(point: any, points: any[]): Record<string, any[]>;
 declare function liveQueryExamples(point: any): [string, string | number | boolean][];
 declare function liveRouteExamples(entity: any, opname: string, bound: string[], pathBound?: boolean): [
     string,
@@ -76,4 +77,4 @@ declare function liveExcludedSummary(plan: {
     excluded: LiveExcluded[];
 }): string;
 export type { LiveFlowNeeds, LiveIdentity, LiveExcluded, LiveGetOnly, LiveGate, LiveKeyExcluded, FlowRouteArg, FlowLoadRoute };
-export { liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity, liveRepeatsId, liveLoadComparesId, liveUnrouted, liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint, flowLoadRoute, flowLoadReadsRecord, flowOwnIdParams, flowRemoveChecked, liveFlowRoutes, liveEntity, LIVE_GETONLY_ENV, liveFlowSteps, liveStepId, liveGetOnly, liveGetOnlyReason, liveFlowPlan, liveGates, liveDirectGetOnly, liveExcludedLines, liveExcludedSummary, };
+export { liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity, liveRepeatsId, liveLoadComparesId, liveUnrouted, liveIdKey, liveExampleIds, liveArgs, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint, flowLoadRoute, flowLoadReadsRecord, flowOwnIdParams, flowRemoveChecked, liveFlowRoutes, liveEntity, LIVE_GETONLY_ENV, liveFlowSteps, liveStepId, liveGetOnly, liveGetOnlyReason, liveFlowPlan, liveGates, liveDirectGetOnly, liveExcludedLines, liveExcludedSummary, };

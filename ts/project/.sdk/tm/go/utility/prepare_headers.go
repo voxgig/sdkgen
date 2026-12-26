@@ -210,16 +210,13 @@ func namesIn(headers map[string]any, query map[string]any, path string) []string
 	return names
 }
 
-// OwnNames lists the names a call passes itself: in its headers, in the
-// arguments its operation declares, and in the query of a direct call or of
-// the path.
+// OwnNames lists the names a call passes itself: in its headers, in the header
+// and cookie arguments its operation declares, and in the query of a direct
+// call or of the path. A query argument gives way to the client's credential:
+// the types name it, so a call may pass a placeholder there.
 func OwnNames(ctx *core.Context) []string {
 	own := []string{}
-	for _, where := range []string{"header", "cookie", "query"} {
-		// The arguments of a GraphQL operation are variables of its body.
-		if "query" == where && "graphql" == vs.GetProp(ctx.Point, "kind") {
-			continue
-		}
+	for _, where := range []string{"header", "cookie"} {
 		for _, arg := range callArgs(ctx, where) {
 			if nil != arg.val && "cookie" == where {
 				own = append(own, cookieNames(cookieKeep(cookiePair(arg.wire, arg.val), nil))...)
@@ -310,33 +307,46 @@ func DropCaller(ctx *core.Context, headers map[string]any, own []string,
 	return sentIn("query")
 }
 
-// A value the caller sends under a scheme's name is a credential: a redirect
-// to another origin and a cleaned copy drop only what the registry knows.
-func registerCaller(ctx *core.Context) {
-	names := credentialNames(ctx, configSets(ctx))
-	add := func(where string, name string, values ...any) {
-		for _, val := range values {
-			if nil != val && slices.Contains(names, placed(where, name)) {
-				ctx.Utility.CleanAdd(ctx, vs.Stringify(val))
-			}
+func registerNamed(ctx *core.Context, names []string, where string, name string, values ...any) {
+	for _, val := range values {
+		if nil != val && slices.Contains(names, placed(where, name)) {
+			ctx.Utility.CleanAdd(ctx, vs.Stringify(val))
 		}
 	}
+}
+
+// A value the caller sends under a scheme's name is a credential: a redirect
+// to another origin and a cleaned copy drop only what the registry knows. A
+// parameter the call does not pass itself may yet give way to what the secrets
+// feature resolves, so that feature registers those it leaves.
+func registerCaller(ctx *core.Context, own []string) {
+	names := credentialNames(ctx, configSets(ctx))
 	spec := ctx.Spec
 	for key, val := range spec.Headers {
-		add("header", key, val)
+		registerNamed(ctx, names, "header", key, val)
 	}
 	for _, cookie := range SentCookies(spec.Headers) {
 		name, value := parted(cookie)
-		add("cookie", name, value, unescaped(value))
+		registerNamed(ctx, names, "cookie", name, value, unescaped(value))
 	}
+	resolves := true == core.FeatureOption(ctx, "secrets", "active")
 	for key, val := range spec.Query {
-		add("query", key, val)
+		if !resolves || slices.Contains(own, placed("query", key)) {
+			registerNamed(ctx, names, "query", key, val)
+		}
 	}
-	for _, pair := range pathQuery(spec.Path) {
+	RegisterQuery(ctx, spec.Path, spec.Params)
+}
+
+// RegisterQuery registers what the query of a URL or a path carries under a
+// scheme's name.
+func RegisterQuery(ctx *core.Context, url string, params map[string]any) {
+	names := credentialNames(ctx, configSets(ctx))
+	for _, pair := range pathQuery(url) {
 		if strings.HasPrefix(pair[1], "{") && strings.HasSuffix(pair[1], "}") {
-			add("query", pair[0], spec.Params[strings.Trim(pair[1], "{}")])
+			registerNamed(ctx, names, "query", pair[0], params[strings.Trim(pair[1], "{}")])
 		} else {
-			add("query", pair[0], pair[1], unescaped(pair[1]))
+			registerNamed(ctx, names, "query", pair[0], pair[1], unescaped(pair[1]))
 		}
 	}
 }

@@ -935,7 +935,7 @@ describe("pipeline", function()
     end)
 
     -- A header's name has no case, the header that holds the cookies included; a
-    -- cookie's and a query parameter's name has one.
+    -- cookie's and a query parameter's name has one. A query argument gives way.
     it("a credential replaces the caller's under its name, and what a call passes stays", function()
       local cred = auth_credential()
       if nil == cred then return end
@@ -952,7 +952,8 @@ describe("pipeline", function()
         cookie = { cookie = "other=1; " .. upper .. "=2; " .. name .. "=K" },
         query = { other = "1", [upper] = "2", [name] = "K" },
       })[kind]
-      for _, case in ipairs({ { "the caller's", {}, wanted }, { "the call's own", { own = "stale" }, seeded } }) do
+      local passed = kind == "query" and wanted or seeded
+      for _, case in ipairs({ { "the caller's", {}, wanted }, { "the call's own", { own = "stale" }, passed } }) do
         local bag = {}
         for key, val in pairs(seeded) do bag[key] = val end
         local ctx = auth_ctx(credential_opts("K", nil, { auth = { prefix = "" } }), Spec.new({ [cred.where] = bag }))

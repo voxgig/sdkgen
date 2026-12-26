@@ -997,7 +997,7 @@ public class PipelineTest {
   }
 
   // A header's name has no case, the header that holds the cookies included; a
-  // cookie's and a query parameter's name has one.
+  // cookie's and a query parameter's name has one. A query argument gives way.
   @Test
   public void prepareAuth_credentialReplacesTheCallersAndWhatACallPassesStays() {
     authSingle();
@@ -1030,7 +1030,8 @@ public class PipelineTest {
       ctx.reqmatch = passed ? fhMap("own", "stale") : fhMap();
       authBag(ctx.spec, cred.where()).putAll(seeded);
       client.getUtility().prepareAuth.apply(ctx);
-      assertEquals(passed ? seeded : wanted, authBag(ctx.spec, cred.where()), "passed: " + passed);
+      assertEquals(passed && !"query".equals(kind) ? seeded : wanted, authBag(ctx.spec, cred.where()),
+          "passed: " + passed);
     }
   }
 

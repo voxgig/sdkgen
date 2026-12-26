@@ -699,7 +699,7 @@ static voxgig_value* pl_seeded(PlCred cred, const char* name, const char* upper,
 }
 
 // A header's name has no case, the header that holds the cookies included; a
-// cookie's and a query parameter's name has one.
+// cookie's and a query parameter's name has one. A query argument gives way.
 static void test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays(void) {
   PlCred cred = pl_auth_credential();
   if (!cred.found) return;
@@ -726,7 +726,8 @@ static void test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays(
     PNError* err = NULL;
     prepare_auth_util(ctx, &err);
     CHECK(NULL == err, "prepare_auth: no error");
-    voxgig_value* want = own ? seeded : pl_seeded(cred, name, upper, cookie ? "cookie" : name, sent);
+    voxgig_value* want = own && !cred.query ? seeded
+      : pl_seeded(cred, name, upper, cookie ? "cookie" : name, sent);
     char* got = voxgig_jsonify(pl_bag(ctx->spec, cred.query), NULL);
     char* wanted = voxgig_jsonify(want, NULL);
     CHECK_STR_EQ(got, wanted, own ? "prepare_auth: what a call passes stays" :

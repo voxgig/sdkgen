@@ -791,13 +791,17 @@ named as a scheme's of that set or of the API's first set goes, but what is
 named as a scheme's that got none. A header's name has no case; a cookie's and
 a parameter's has one. With nothing to place, or auth off, the step touches
 none of them. What the call passes itself is never replaced or removed, and its
-refusal buys no token: an argument its operation declares, its control's
-headers and cookies, and the headers, the `query` and the path's own query of a
-direct call. The `secrets` feature keeps the same rules where it places at the
-transport, through the helpers that sit beside each target's `prepare_headers`
-(ts's `ownNames`, `dropCaller` and `registerCaller`), so the two cannot part.
-Each names a credential by its place as well (`cookie:sid`), so one rule covers
-all three.
+refusal buys no token: a header or cookie argument its operation declares, its
+control's headers and cookies, and the headers, the `query` and the path's own
+query of a direct call. A query argument its operation declares is not among
+them, and does as the `params` option: up to 5.5.0 the types and the README
+asked for it on every call where the definition requires it, so programs pass a
+placeholder there, and the client's own credential takes its place where the
+client holds one. The `secrets` feature keeps the same rules where it places at
+the transport, through the helpers that sit beside each target's
+`prepare_headers` (ts's `ownNames`, `dropCaller` and `registerCaller`), so the
+two cannot part. Each names a credential by its place as well (`cookie:sid`),
+so one rule covers all three.
 
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
@@ -1335,8 +1339,11 @@ emitted broken source reached the fleet unchallenged.
   input, BEFORE validate, so the constructor's own rejection is clean),
   `prepareAuth` (the Basic composite, and each value of the caller's that goes
   out under a declared scheme's name in a header, a cookie or the query), the
-  `secrets` feature (resolved values, bought tokens) and `proxy` (URL
-  userinfo). It holds every credential in
+  `secrets` feature (resolved values, bought tokens, and what of the caller's
+  query it leaves where it places at the transport) and `proxy` (URL
+  userinfo). A query argument that gives way is not registered: it may be a
+  placeholder such as `example`, which a mask would then hide everywhere. The
+  registry holds every credential in
   plain form, so it lives on the client's root context beside the options
   (`cleancfg`, inherited by every child context), never inside them:
   `options()` returns what the caller set, and the sweep pins that by

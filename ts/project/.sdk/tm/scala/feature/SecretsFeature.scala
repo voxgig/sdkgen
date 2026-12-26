@@ -351,7 +351,10 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // resolved or bought for it.
     val own = PrepareHeaders.ownNames(ctx)
     val owned = owns(own, this.target)
-    if (this.lone && owned) return inner(ctx, url, fetchdef)
+    if (this.lone && owned) {
+      PrepareHeaders.registerQuery(this.rootctx, url)
+      return inner(ctx, url, fetchdef)
+    }
     resolve()
     renew()
 
@@ -360,6 +363,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // state instead, so the wrapper writes it here - same construction, same
     // suppression rules - and the shared options map stays untouched.
     val sendurl = place(own, url, fetchdef)
+    PrepareHeaders.registerQuery(this.rootctx, sendurl)
 
     // A refusal of the call's own credential is not one of an expired token.
     if (!this.xactive || owned) inner(ctx, sendurl, fetchdef)

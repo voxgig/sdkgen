@@ -1,9 +1,10 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.isCredentialArg = isCredentialArg;
 exports.sentArgFacts = sentArgFacts;
-const MARKED = ['header', 'cookie'];
-// Marks each header and cookie argument the client sends by itself: one that
-// carries its credential, by any scheme the API declares, and one of the
+const MARKED = ['header', 'cookie', 'query'];
+// Marks each argument the client sends by itself: a header, cookie or query one
+// that carries its credential, by any scheme the API declares, and one of the
 // model's default headers.
 function sentArgFacts(kit) {
     const { auth, schemes } = kit.fact;
@@ -21,5 +22,8 @@ function sentArgFacts(kit) {
     const values = (map) => Object.values(map ?? {});
     values(kit.entity).flatMap((ent) => values(ent?.op)).flatMap((op) => values(op?.points))
         .forEach((pt) => MARKED.forEach((kind) => values(pt?.g?.[kind]).forEach((arg) => mark(kind, arg))));
+}
+function isCredentialArg(arg) {
+    return 'credential' === arg?.fact?.sent;
 }
 //# sourceMappingURL=sentArg.js.map

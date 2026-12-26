@@ -1172,7 +1172,10 @@ private:
     // resolved or bought for it.
     std::vector<std::string> own = util::ownNames(ctx);
     bool owned = 0 <= target_ && owns(own, schemes_[target_]);
-    if (lone_ && owned && initerr_.empty()) return inner(ctx, url, fetchdef);
+    if (lone_ && owned && initerr_.empty()) {
+      util::registerQuery(rootctx(), url);
+      return inner(ctx, url, fetchdef);
+    }
 
     bool suppressed = false;
     std::string sent = url;
@@ -1204,6 +1207,7 @@ private:
       // them from the options; the chain-resolved values live in feature state
       // instead). A credential in the query rides in the URL sent.
       sent = place(own, url, fetchdef);
+      util::registerQuery(rootctx(), sent);
       suppressed = authSuppressed();
     }
 

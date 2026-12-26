@@ -721,6 +721,7 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   local own = helpers.own_names(ctx)
   local owned = self._target ~= nil and self:_owns(own, self._target)
   if self._initerr == nil and self._lone and owned then
+    helpers.register_query(self._rootctx, fullurl)
     return inner(ctx, fullurl, fetchdef)
   end
 
@@ -741,6 +742,7 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   if self:_authon() then
     fullurl = self:_place(own, fullurl, fetchdef)
   end
+  helpers.register_query(self._rootctx, fullurl)
 
   -- A refusal of the call's own credential is not one of an expired token.
   if self._exchange == nil or owned then

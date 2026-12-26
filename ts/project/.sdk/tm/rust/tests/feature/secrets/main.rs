@@ -2888,6 +2888,12 @@ fn sdk_in(wire: &Wire, state: &str, given: Value) -> Rc<ProjectNameSDK> {
     }
 }
 
+// A value that went out as a credential is one the cleaned copies mask.
+fn registered(client: &Rc<ProjectNameSDK>, value: &str) -> bool {
+    let cleaned = client.get_utility().clean(&client.get_root_ctx(), &header("probe", value));
+    !format!("{:?}", cleaned).contains(value)
+}
+
 // An operation that declares the scheme's name as an argument, which its match
 // gives or not, through the steps it takes to its response.
 fn operate(client: &Rc<ProjectNameSDK>, scheme: &Value, reqmatch: Value) {
@@ -2933,10 +2939,14 @@ fn what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_buys_nothing() {
             for call in calls {
                 client.direct(jo(vec![("path", Value::str("/thing")), call])).expect("direct answers");
             }
-            operate(&client, &scheme, header(cred_name(), "OWN01"));
+            // A query argument is not the call's own.
+            let argued = "query" != cred_in();
+            if argued {
+                operate(&client, &scheme, header(cred_name(), "OWN01"));
+            }
 
             assert_eq!(wire.token().len(), 0, "{}: a token was bought", state);
-            assert_eq!(wire.api().len(), 3, "{}: a refusal was retried", state);
+            assert_eq!(wire.api().len(), if argued { 3 } else { 2 }, "{}: a refusal was retried", state);
             for call in wire.api() {
                 own += 1;
                 assert_eq!(carried(&call, &scheme).as_deref(), Some("OWN01"),
@@ -2955,15 +2965,22 @@ fn what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothin
     }
     let (mut sent, mut replaced) = (0, 0);
     let scheme = owned();
+    let mut cases: Vec<(Vec<(&str, Value)>, Value)> =
+        ways(&scheme, "OWN01").into_iter().map(|way| (vec![way], Value::Noval)).collect();
+    // A query argument does as the client's own parameter.
+    if "query" == cred_in() {
+        cases.push((vec![], header(cred_name(), "OWN01")));
+    }
     for on in [true, false] {
         for state in STATES {
-            for way in ways(&scheme, "OWN01") {
-                let given = jo(vec![way.clone()]);
+            for way in &cases {
+                let given = jo(way.0.clone());
                 if !on {
                     place(&given, "auth", jo(vec![("active", Value::Bool(false))]), false);
                 }
                 let wire = Wire::new().apistatus(&[401]);
-                operate(&sdk_in(&wire, state, given), &scheme, Value::Noval);
+                let client = sdk_in(&wire, state, given);
+                operate(&client, &scheme, way.1.clone());
 
                 let which = format!("auth {}, {}: {:?}", on, state, way);
                 let bought = on && "token" == state;
@@ -2980,6 +2997,9 @@ fn what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothin
                         assert_eq!(value.as_deref(), Some("OWN01"), "{}: {} {:?}", which, call.url, call.headers);
                         sent += 1;
                     }
+                }
+                if way.0.is_empty() {
+                    assert_eq!(registered(&client, "OWN01"), !held, "{}", which);
                 }
             }
         }

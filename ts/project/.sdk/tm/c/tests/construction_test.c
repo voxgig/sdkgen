@@ -1967,7 +1967,8 @@ static void a_clients_header_replaces_a_default_whatever_its_case(void) {
 }
 
 // What a call passes under a name, itself or as its operation's argument, goes
-// out in place of the client's and of the credential, and the call is not changed.
+// out in place of the client's and of the credential, and the call is not
+// changed. A query argument gives way to the credential, and is then no secret.
 static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case(void) {
   int fails = CT_FAILS;
   voxgig_list* held = first_schemes();
@@ -1991,9 +1992,11 @@ static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case(void
     CHECK(i < 2 || registered("CALL01"), passed);
     char* after = voxgig_jsonify(call, NULL);
     CHECK_STR_EQ(after, passed, "the call was changed");
+    bool yields = 1 == way_count(scheme) && 3 < i;
     free(answer_401(opts, scheme, cmap(1, name, v_str("CALL01"))));
-    carries(scheme, "CALL01", "an operation's argument");
-    sent += 2;
+    carries(scheme, yields ? "KEYED01" : "CALL01", "an operation's argument");
+    CHECK(!yields || !registered("CALL01"), "what gave way was registered");
+    sent += yields ? 1 : 2;
     free(after);
     free(passed);
   }

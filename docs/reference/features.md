@@ -1888,12 +1888,13 @@ signs each request.
 
 **A credential the caller sets.** A call can pass the scheme's credential
 itself, in the header, the cookie or the query parameter that the scheme
-names: as an argument its operation declares, in the `headers` of its control
-argument or of `direct()`, or in the `query` or the path of `direct()`. It
-goes out as passed. The feature neither replaces it nor removes it, and buys
-no token when the API refuses it. Where that scheme is the client's whole set,
-the feature asks the chain for nothing on such a call. A value of that name in
-the client's `headers` or `params` option goes out while the feature holds no
+names: as a header or cookie argument its operation declares, in the `headers`
+of its control argument or of `direct()`, or in the `query` or the path of
+`direct()`. It goes out as passed. The feature neither replaces it nor removes
+it, and buys no token when the API refuses it. Where that scheme is the
+client's whole set, the feature asks the chain for nothing on such a call. A
+value of that name in the client's `headers` or `params` option, or in a query
+argument that the operation declares, goes out while the feature holds no
 credential for the scheme, and with auth off, and gives way to a credential
 the feature holds.
 

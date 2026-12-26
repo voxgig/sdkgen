@@ -915,7 +915,7 @@
 
   ;; What a call passes under a name, itself or as its operation's argument, goes
   ;; out in place of the client's and of the credential, and the call is not
-  ;; changed.
+  ;; changed. A query argument gives way to the credential, and is then no secret.
   (t/run-check rec "construction-what-a-call-passes-replaces-the-clients-whatever-a-headers-case"
     (fn []
       (let [first-set (first (sets))
@@ -931,12 +931,14 @@
                       passed (t/shown-way call)
                       got (apply directly options call)
                       label (str passed ": " (pr-str (:wire got)))
-                      {wire :wire} (answer-401 options scheme (vs/jm (t/sent-as scheme) "CALL01"))]]
+                      {wire :wire :as argued} (answer-401 options scheme (vs/jm (t/sent-as scheme) "CALL01"))
+                      yields (and (= 2 i) (= "query" (t/where-of scheme)))]]
           (t/is-eq (carried (:wire got) scheme) "CALL01" label)
           (t/is-eq (t/shown-way call) passed (str label ": the call was changed"))
           (t/is-true (or (zero? i) (registered? got "CALL01")) (str label ": went out unregistered"))
-          (t/is-eq (carried wire scheme) "CALL01" (str "an argument: " (pr-str wire)))
-          (swap! sent + 2))
+          (t/is-eq (carried wire scheme) (if yields "KEYED01" "CALL01") (str "an argument: " (pr-str wire)))
+          (t/is-true (not (and yields (registered? argued "CALL01"))) "what gave way was registered")
+          (swap! sent + (if yields 1 2)))
         (println (str "call: what a call passed went out " @sent " time(s)")))))
 
   ;; In a set of several, what the caller sets stands in for the scheme it names

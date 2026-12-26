@@ -6150,12 +6150,16 @@ parameter, such as `api_key`. An application can set that cookie or parameter
 itself. It now follows the rule that 5.5.0 gave
 [a credential header](#expect-a-callers-credential-header-to-go-out-in-any-case):
 a request carries the client's own credential where the client holds one, and
-otherwise what the caller wrote. What a call passes itself goes out either way:
+otherwise what the caller wrote. What a call passes itself goes out either way,
+unless it is a query argument that the operation declares. Earlier versions
+asked for that argument on every call where the API definition requires it, so
+the client's own credential takes its place where the client holds one:
 
 | Where the application sets it | The client places no credential | The client places a credential |
 | --- | --- | --- |
 | For every request: a cookie in the client's `headers` option, or a parameter in its `params` option | Goes out as written. It was removed. | Gives way to the credential, as before. |
-| For one call: a cookie in the `headers` of the call's control or of `direct()`, a parameter in the `query` of `direct()`, or an argument that the operation declares | Goes out as written. It was removed. | Goes out in place of the credential. The credential replaced it. |
+| For one call: a query argument that the operation declares | Goes out as written. It was removed. | Gives way to the credential, as before. |
+| For one call: a cookie in the `headers` of the call's control or of `direct()`, a cookie argument that the operation declares, or a parameter in the `query` of `direct()` | Goes out as written. It was removed. | Goes out in place of the credential. The credential replaced it. |
 
 A client places no credential where it holds none, where `auth.active` is
 `false`, and where its scheme signs and the `hmac` feature is off. So a client
@@ -6194,7 +6198,8 @@ that the path holds, and a fragment ends the URL:
 | --- | --- | --- |
 | `path: '/x?page=2'` | `/x?page=2` | `/x?page=2` |
 | `path: '/x?page=2', query: { size: 5 }` | `/x?page=2?size=5` | `/x?page=2&size=5` |
-| `path: '/x?page=2'`, where the API takes a credential in the query | `/x?page=2?api_key=KEY01` | `/x?page=2&api_key=KEY01` |
+| `path: '/x?page=2'`, where the API takes its credential in `api_key` | `/x?page=2?api_key=KEY01` | `/x?page=2&api_key=KEY01` |
+| `path: '/x?api_key=OWN'`, where the API takes its credential in `api_key` | `/x?api_key=OWN?api_key=KEY01` | `/x?api_key=OWN` |
 | `path: '/x?page=2#top', query: { size: 5 }` | `/x?page=2#top?size=5` | `/x?page=2&size=5#top` |
 | `path: '/x?next=https://a/b'` | `/x?next=https:/a/b` | `/x?next=https://a/b` |
 

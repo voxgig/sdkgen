@@ -1763,6 +1763,10 @@ object SecretsTestMain {
     }
   }
 
+  // A value that went out as a credential is one the cleaned copies mask.
+  private def registered(sdk: ProjectNameSDK, value: String): Boolean =
+    !String.valueOf(sdk.getUtility().clean(sdk.getRootCtx(), value)).contains(value)
+
   // An operation that declares the scheme's name as an argument, which its match
   // gives or not, through the steps it takes to its response.
   private def operate(client: ProjectNameSDK, scheme: JMap[String, Object], reqmatch: (String, Object)*): Unit = {
@@ -1805,10 +1809,12 @@ object SecretsTestMain {
         if ("query" == CREDIN) List("query" -> jmap(CREDNAME -> "OWN01"), "path" -> ("/thing?" + CREDNAME + "=OWN01"))
         else List("ctrl" -> jmap(way), way)
       for (call <- calls) client.direct(jmap("path" -> "/thing", call))
-      operate(client, OWNED, CREDNAME -> "OWN01")
+      // A query argument is not the call's own.
+      val argued = "query" != CREDIN
+      if (argued) operate(client, OWNED, CREDNAME -> "OWN01")
 
       eqi(label + ".bought", 0, w.token().length)
-      eqi(label + ".requests", 3, w.api().length)
+      eqi(label + ".requests", if (argued) 3 else 2, w.api().length)
       own += w.api().length
       for (call <- w.api()) {
         val held = "OWN01" == carried(call, OWNED)
@@ -1823,12 +1829,17 @@ object SecretsTestMain {
   private def testClientGivesWay(): Unit = {
     var sent = 0
     var replaced = 0
-    for (on <- List(true, false); state <- STATES; way <- ways(OWNED, "OWN01")) {
+    // A query argument does as the client's own parameter.
+    val argued: List[(List[(String, Object)], List[(String, Object)])] =
+      if ("query" == CREDIN) List((Nil, List(CREDNAME -> "OWN01"))) else Nil
+    val cases = ways(OWNED, "OWN01").map(way => (List(way), Nil: List[(String, Object)])) ++ argued
+    for (on <- List(true, false); state <- STATES; (way, reqmatch) <- cases) {
       val label = "given." + (if (on) "" else "off.") + state + "." + way
       val w = new Wire()
       w.apistatus = List(401)
       val auth: List[(String, Object)] = if (on) Nil else List("auth" -> jmap("active" -> java.lang.Boolean.FALSE))
-      operate(secretsClient(w, (chained(state) ++ auth :+ way)*), OWNED)
+      val client = secretsClient(w, (chained(state) ++ auth ++ way)*)
+      operate(client, OWNED, reqmatch*)
 
       val bought = on && "token" == state
       val held = on && "empty" != state
@@ -1846,6 +1857,7 @@ object SecretsTestMain {
           sent += 1
         }
       }
+      check(label + ".clean", reqmatch.isEmpty || held != registered(client, "OWN01"), "OWN01")
     }
     println("secrets: the client's " + CREDIN + " sent on " + sent + " request(s), replaced on " + replaced)
   }

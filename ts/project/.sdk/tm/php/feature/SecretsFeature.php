@@ -407,6 +407,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $own = ProjectNamePrepareHeaders::ownNames($ctx);
         $owned = null !== $this->target && $this->owns($own, $this->target);
         if (null === $this->initerr && $this->lone && $owned) {
+            ProjectNamePrepareHeaders::registerQuery($this->rootctx, $url);
             return $inner($ctx, $url, $fetchdef);
         }
 
@@ -434,6 +435,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // authority: an uncached miss after an earlier hit (a revoked secret)
         // must stop transmitting the value the previous hit put there.
         $url = $this->place_all($ctx, $own, $before, $url, $fetchdef);
+        ProjectNamePrepareHeaders::registerQuery($this->rootctx, $url);
 
         // A refusal of the call's own credential is not one of an expired token.
         if (null === $this->exchange || $owned) {

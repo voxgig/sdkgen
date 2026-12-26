@@ -510,6 +510,7 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	own := utility.OwnNames(ctx)
 	owned := f.owns(own, f.target())
 	if f.lone && owned {
+		utility.RegisterQuery(f.rootctx, url, nil)
 		return inner(ctx, url, fetchdef)
 	}
 	if err := f.resolve(); nil != err {
@@ -523,6 +524,7 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	// construction, same suppression rules - and the shared options map
 	// stays untouched.
 	url = f.place(own, url, fetchdef)
+	utility.RegisterQuery(f.rootctx, url, nil)
 
 	// A refusal of the call's own credential is not one of an expired token.
 	if nil == f.exchange || owned {

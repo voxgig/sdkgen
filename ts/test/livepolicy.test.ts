@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity, guardFlowSteps,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
-  liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples,
+  liveIdKey, liveExampleIds, liveArgs, liveQueryExamples, liveRouteExamples, liveStepExamples,
   flowLoadRoute, flowLoadReadsRecord, liveFlowRoutes, liveEntity, liveGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveDirectGetOnly, liveFlowPlan, liveGates, directPoint,
 } from '../dist/sdkgen'
@@ -518,6 +518,24 @@ test('a required parameter with no example takes the first value its enum allows
   assert.deepEqual(liveQueryExamples(point), [['asset', 'BTC'], ['ccy', 'USD']])
   assert.equal(quote.op.list.points[0].g.query[0].ex, undefined)
   assert.equal(liveEntity({}, quote), quote)
+})
+
+test('a live call leaves the client\'s own credential to the client', () => {
+  const key = (kind: string) => ({ ...arg(kind, 'my_key', true, 'EX01'), fact: { sent: 'credential' } })
+  const asset = arg('query', 'asset', true, 'BTC')
+  const point = { ...route('/quote', [], [key('query'), asset]), q: { exist: ['my_key', 'asset'] } }
+  const quote = { name: 'quote', op: { list: { points: [point] } } }
+  assert.deepEqual(liveQueryExamples(point), [['asset', 'BTC']])
+  assert.deepEqual(liveRouteExamples(quote, 'list', []), [['asset', 'BTC']])
+  assert.deepEqual(liveEntity({}, quote).op.list.points[0].g.query, [asset])
+
+  for (const kind of ['header', 'cookie', 'query']) {
+    const g = { params: [arg('param', 'id', true)], header: [], cookie: [], query: [asset] }
+    const sent = { g: { ...g, [kind]: [...(g as any)[kind], key(kind)] }, q: point.q }
+    assert.deepEqual(liveArgs(sent, [sent]), g)
+    assert.deepEqual(liveArgs(sent, [sent, route('/quotes')]), sent.g)
+    assert.deepEqual(liveArgs({ ...sent, q: {} }, [sent, route('/quotes')]), g)
+  }
 })
 
 

@@ -423,18 +423,18 @@ local function names_in(headers, query, path)
 end
 
 
--- The names a call passes itself, as a set: in its headers, in the arguments
--- its operation declares, and in the query of a direct call or of the path.
+-- The names a call passes itself, as a set: in its headers, in the header and
+-- cookie arguments its operation declares, and in the query of a direct call or
+-- of the path. A query argument gives way to the client's credential: the types
+-- name it, so a call may pass a placeholder there.
 ---@param ctx ProjectNameContext
 ---@return table<string, boolean>
 function helpers.own_names(ctx)
   local direct = type(ctx.out) == "table" and ctx.out.direct or {}
   local path = direct.path ~= nil and direct.path or vs.getprop(ctx.point, "orig")
   local own = names_in(type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil, direct.query, path)
-  for _, where in ipairs({ "header", "cookie", "query" }) do
-    -- The arguments of a GraphQL operation are variables of its body.
-    local sends = where ~= "query" or vs.getprop(ctx.point, "kind") ~= "graphql"
-    for _, arg in ipairs(sends and helpers.call_args(ctx, where) or {}) do
+  for _, where in ipairs({ "header", "cookie" }) do
+    for _, arg in ipairs(helpers.call_args(ctx, where)) do
       if arg.val ~= nil and where == "cookie" then
         for _, cookie in ipairs(helpers.cookie_keep(helpers.cookie_pair(arg.wire, arg.val), {})) do
           own[helpers.placed(where, (parted(cookie)))] = true
@@ -548,35 +548,57 @@ function helpers.drop_caller(ctx, headers, own, lacking)
 end
 
 
--- A value the caller sends under a scheme's name is a credential: a redirect
--- to another origin and a cleaned copy drop only what the registry knows.
 ---@param ctx ProjectNameContext
-function helpers.register_caller(ctx)
+---@return fun(where: string, name: any, val: any)
+local function named_adder(ctx)
   local named = {}
   for _, name in ipairs(helpers.credential_names(ctx, helpers.config_sets(ctx))) do
     named[name] = true
   end
-  local function add(where, name, val)
+  return function(where, name, val)
     if val ~= nil and val ~= false and named[helpers.placed(where, name)] then
       ctx.utility.clean_add(ctx, vs.stringify(val))
     end
   end
+end
+
+-- A value the caller sends under a scheme's name is a credential: a redirect
+-- to another origin and a cleaned copy drop only what the registry knows. A
+-- parameter the call does not pass itself may yet give way to what the secrets
+-- feature resolves, so that feature registers those it leaves.
+---@param ctx ProjectNameContext
+---@param own table<string, boolean>
+function helpers.register_caller(ctx, own)
+  local add = named_adder(ctx)
   local spec = ctx.spec
-  for where, bag in pairs({ header = spec.headers, query = spec.query }) do
-    for name, val in pairs(type(bag) == "table" and bag or {}) do
-      add(where, name, val)
-    end
+  for name, val in pairs(type(spec.headers) == "table" and spec.headers or {}) do
+    add("header", name, val)
   end
   for _, cookie in ipairs(helpers.sent_cookies(spec.headers, {})) do
     local name, value = parted(cookie)
     add("cookie", name, value)
     add("cookie", name, unescaped(value))
   end
-  for _, pair in ipairs(path_query(spec.path)) do
+  local resolves = optionmod.feature_option(ctx, "secrets", "active") == true
+  for name, val in pairs(type(spec.query) == "table" and spec.query or {}) do
+    if not resolves or own[helpers.placed("query", name)] then
+      add("query", name, val)
+    end
+  end
+  helpers.register_query(ctx, spec.path, spec.params)
+end
+
+-- Registers what the query of a URL or a path carries under a scheme's name.
+---@param ctx ProjectNameContext
+---@param url string
+---@param params? table
+function helpers.register_query(ctx, url, params)
+  local add = named_adder(ctx)
+  for _, pair in ipairs(path_query(url)) do
     local name, value = pair[1], pair[2]
     local param = string.match(value, "^{(.*)}$")
     if param ~= nil then
-      add("query", name, vs.getprop(spec.params, param))
+      add("query", name, vs.getprop(params, param))
     else
       add("query", name, value)
       add("query", name, unescaped(value))

@@ -1771,6 +1771,12 @@ sub ways {
 
 sub shown { return Voxgig::Struct::jsonify([@_], { 'indent' => 0 }) }
 
+# Whether a value that went out as a credential is one the cleaned copies mask.
+sub registered {
+  my ($sdk, $value) = @_;
+  return shown($sdk->get_utility->{clean}->($sdk->get_root_ctx, { 'probe' => $value })) !~ /\Q$value\E/;
+}
+
 # An operation that declares the scheme's name as an argument, which its match
 # gives or not, through the steps it takes to its response.
 sub operate {
@@ -1820,10 +1826,11 @@ sub operate {
       my @calls = 'query' ne $CREDIN ? ({ 'ctrl' => $way }, $way)
         : ({ 'query' => { $CREDNAME => 'OWN01' } }, { 'path' => "/thing?$CREDNAME=OWN01" });
       $sdk->direct({ 'path' => '/thing', %$_ }) for @calls;
-      operate($sdk, $owned, { $CREDNAME => 'OWN01' });
+      # A query argument is not the call's own.
+      operate($sdk, $owned, { $CREDNAME => 'OWN01' }) if 'query' ne $CREDIN;
       my $which = "own: $state, " . shown($way);
       is(scalar @{ token_calls($stub) }, 0, "$which: no token bought");
-      is(scalar @{ api_calls($stub) }, 3, "$which: no refusal retried");
+      is(scalar @{ api_calls($stub) }, 'query' eq $CREDIN ? 2 : 3, "$which: no refusal retried");
       for my $call (@{ api_calls($stub) }) {
         $own++;
         $kept++ if is(carried($call, $owned), 'OWN01', "$which: sent as passed");
@@ -1833,14 +1840,18 @@ sub operate {
   print STDERR "secrets: the call's own $CREDIN kept on $kept of $own request(s)\n";
 
   my %count = ('sent' => 0, 'replaced' => 0);
+  my @given = map { [$_, {}] } @ways;
+  # A query argument does as the client's own parameter.
+  push @given, [{}, { $CREDNAME => 'OWN01' }] if 'query' eq $CREDIN;
   for my $off (0, 1) {
     for my $state (qw(option empty key token)) {
-      for my $way (@ways) {
+      for my $case (@given) {
+        my ($way, $match) = @$case;
         my ($stub, $sdk) = $with_chain->($state, { %$way, ($off ? ('auth' => { 'active' => 0 }) : ()) });
-        operate($sdk, $owned);
+        operate($sdk, $owned, $match);
         my $held = !$off && 'empty' ne $state;
         my $refused = $held && 'token' eq $state;
-        my $which = ($off ? 'auth off, ' : '') . "$state, " . shown($way);
+        my $which = ($off ? 'auth off, ' : '') . "$state, " . shown($way, $match);
         is(scalar @{ token_calls($stub) }, $refused ? 2 : 0, "client's: $which: the tokens bought");
         my @calls = @{ api_calls($stub) };
         is(scalar @calls, $refused ? 2 : 1, "client's: $which: the requests sent");
@@ -1850,6 +1861,8 @@ sub operate {
           $count{ $held ? 'replaced' : 'sent' }++
             if is(carried($calls[$i], $owned), $value, "client's: $which: one value goes out");
         }
+        is(registered($sdk, 'OWN01') ? 1 : 0, $held ? 0 : 1, "client's: $which: a value to clean where it goes out")
+          if %$match;
       }
     }
   }
@@ -1869,6 +1882,7 @@ sub operate {
     operate($sdk, $owned) for 1 .. 2;
     is_deeply([map { carried($_, $owned) } @{ api_calls($stub) }], [credential('REVOCABLE01'), 'OWN01', 'OWN01'],
       "client's: " . shown($way) . ' where an uncached chain stops answering');
+    ok(registered($sdk, 'OWN01'), "client's: " . shown($way) . ' is then a value to clean');
   }
   clear_env();
 }

@@ -544,6 +544,65 @@ describe('definitionPlan', () => {
     deepStrictEqual(list.cookies, [{ name: 'theme', wire: 'theme', value: 'dark' }])
   })
 
+  // A call's own value can go out in the credential's place, so an API that
+  // declares its key as a parameter too would be sent the test's value.
+  describe('a parameter under the credential\'s own name', () => {
+    const KEYS: [string, string, string][] =
+      [['header', 'X-Key', 'x-key'], ['cookie', 'sid', 'sid'], ['query', 'api_key', 'api_key']]
+
+    // Plans an API with this key, whose routes each declare it as a parameter.
+    const keyed = (place: string, name: string, required: boolean, ...routes: string[]) => {
+      const scheme = { type: 'apiKey', in: place, name }
+      const path = (o: string) => (o.match(/\{(\w+)\}/g) || []).map((p) => p.slice(1, -1))
+      const def = { ...DEF, security: [{ key: [] }], components: { securitySchemes: { key: scheme } },
+        paths: Object.fromEntries(routes.map((o) => [o, { get: {
+          parameters: [{ in: place, name, required }, { in: 'query', name: 'page', example: 2 },
+            ...path(o).map((p) => ({ in: 'path', name: p, required: true }))],
+          responses: { '200': { content: { 'application/json': { example: [] } } } },
+        } }])) }
+      const points = routes.map((o) => ({ m: 'GET', o,
+        q: { exist: [...path(o), ...(required ? ['my_key'] : [])] },
+        g: {
+          params: path(o).map((p) => ({ n: p })),
+          query: [{ n: 'page' }],
+          ...{ [place]: [{ n: 'my_key', or: name, r: required }, ...('query' === place ? [{ n: 'page' }] : [])] },
+        } }))
+      return definitionPlan({ model: { main: { kit: {
+        info: { security: { scheme: 'key', ...scheme } },
+        entity: { book: { name: 'book', id: { field: 'id' }, op: { list: { points } } } },
+      } } }, meta: { apidef: { operation: (m: string, o: string) => operationFacts(def, { m, o }) } } })
+    }
+    const passed = (point: any) => [...point.args, ...point.headers, ...point.cookies]
+      .map((arg: any) => arg.name).concat(Object.keys(point.select))
+
+    for (const [place, name, wire] of KEYS) {
+      for (const required of [false, true]) {
+        test('is left to the credential in a ' + place + ', ' + (required ? 'required' : 'optional'), () => {
+          const [list] = keyed(place, name, required, '/books')
+          deepStrictEqual(passed(list), ['page'])
+          deepStrictEqual(list.auth, [[{ in: place, name: wire }]])
+        })
+      }
+
+      // Without it the SDK cannot tell these routes apart.
+      test('is passed in a ' + place + ' where every route requires it, and no credential is checked', () => {
+        for (const point of keyed(place, name, true, '/books', '/authors/{author_id}/books')) {
+          ok(passed(point).includes('my_key'), JSON.stringify(point))
+          strictEqual(point.auth, null)
+        }
+        for (const point of keyed(place, name, false, '/books', '/authors/{author_id}/books')) {
+          ok(!passed(point).includes('my_key'), JSON.stringify(point))
+          deepStrictEqual(point.auth, [[{ in: place, name: wire }]])
+        }
+      })
+    }
+
+    test('is passed where the path has the name too', () => {
+      const [list] = keyed('query', 'my_key', false, '/keys/{my_key}/books')
+      deepStrictEqual([list.args.map((a: any) => a.name), list.auth], [['my_key'], null])
+    })
+  })
+
   // Petstore secures its pets with OAuth and its store with an API key, and
   // its SDK sends the API key. A pet operation cannot be checked for OAuth.
   test('only the alternatives the SDK scheme meets are checked', () => {

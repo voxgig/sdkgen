@@ -961,7 +961,7 @@ fn pipeline_prepare_auth_missing_credential_places_none() {
 }
 
 // A header's name has no case, the header that holds the cookies included; a
-// cookie's and a query parameter's name has one.
+// cookie's and a query parameter's name has one. A query argument gives way.
 #[test]
 fn pipeline_prepare_auth_credential_replaces_the_callers_and_what_a_call_passes_stays() {
     if !pl_auth_keyed() {
@@ -983,7 +983,8 @@ fn pipeline_prepare_auth_credential_replaces_the_callers_and_what_a_call_passes_
         let bag = |key: &str, own: &str| jo(vec![(key, text(format!("other=1; {}=2; {}{}", upper, cred.pair, own)))]);
         ("cookie", bag("Cookie", "stale"), bag("cookie", "K"))
     };
-    for (given, want) in [(Value::empty_map(), wanted), (jo(vec![("own", Value::str("stale"))]), vs::clone(&seeded))] {
+    let passed = vs::clone(if cred.query { &wanted } else { &seeded });
+    for (given, want) in [(Value::empty_map(), wanted), (jo(vec![("own", Value::str("stale"))]), passed)] {
         let sdkopts = keyed(&pl_opts(Some("K"), None, pl_auth("")), &PLACING).unwrap_or(Value::Noval);
         let (client, utility) = pl_client(sdkopts);
         let ctx = pl_ctx(&client, &utility, None);

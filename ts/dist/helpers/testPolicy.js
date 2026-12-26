@@ -10,6 +10,7 @@ exports.liveLoadComparesId = liveLoadComparesId;
 exports.liveUnrouted = liveUnrouted;
 exports.liveIdKey = liveIdKey;
 exports.liveExampleIds = liveExampleIds;
+exports.liveArgs = liveArgs;
 exports.liveQueryExamples = liveQueryExamples;
 exports.liveRouteExamples = liveRouteExamples;
 exports.liveStepExamples = liveStepExamples;
@@ -36,6 +37,7 @@ const getMatchEntries_1 = require("./getMatchEntries");
 const resolved_1 = require("./resolved");
 const opShape_1 = require("./opShape");
 const pointPath_1 = require("./pointPath");
+const sentArg_1 = require("./sentArg");
 function liveStrict(model, target) {
     const perTarget = null == target ? undefined :
         model?.main?.[types_1.KIT]?.target?.[target]?.test?.live?.strict;
@@ -137,9 +139,20 @@ function liveExampleIds(entity) {
     }
     return Object.keys(ids).sort().map((key) => [key, ids[key]]);
 }
+// The arguments a live call of a point passes. The client's own credential is one
+// only where the call needs it to reach that point.
+function liveArgs(point, points) {
+    const chosen = 1 < points.length ? point.q?.exist || [] : [];
+    const passed = (arg) => !(0, sentArg_1.isCredentialArg)(arg) || chosen.includes(arg.n);
+    const args = (0, opShape_1.activeArgs)(point.g);
+    return Object.fromEntries(Object.keys(args).map((kind) => [kind, args[kind].filter(passed)]));
+}
+function requiredQuery(point) {
+    return (point?.g?.query || []).filter((arg) => arg.r && !(0, sentArg_1.isCredentialArg)(arg));
+}
 function liveQueryExamples(point) {
-    return (point?.g?.query || [])
-        .filter((arg) => arg.r && undefined !== scalarExample(arg))
+    return requiredQuery(point)
+        .filter((arg) => undefined !== scalarExample(arg))
         .map((arg) => [arg.or || arg.n, scalarExample(arg)]);
 }
 const isAction = (point) => null != point.q?.$action;
@@ -151,7 +164,7 @@ function plainPoints(entity, opname) {
 }
 function routeArgs(point, bound, pathBound) {
     const params = pathBound ? [] : point.g?.params || [];
-    const args = [...params, ...(point.g?.query || []).filter((arg) => arg.r)];
+    const args = [...params, ...requiredQuery(point)];
     const out = [];
     for (const arg of args) {
         if (out.some(({ name }) => name === arg.n))
@@ -359,7 +372,8 @@ function enumExample(facts, arg) {
     return Array.isArray(values) ? scalar(values[0]) : undefined;
 }
 // The entity as a live test reads it: a required parameter with no example
-// takes the first value its definition's enum allows.
+// takes the first value its definition's enum allows, and the client's own
+// credential is no parameter.
 function liveEntity(ctx$, entity) {
     let filled = false;
     const op = {};
@@ -379,6 +393,10 @@ function liveEntity(ctx$, entity) {
                         const { fact: _fact, ...rest } = arg;
                         return rest;
                     });
+                }
+                if (Array.isArray(g.query) && g.query.some(sentArg_1.isCredentialArg)) {
+                    filled = true;
+                    g.query = g.query.filter((arg) => !(0, sentArg_1.isCredentialArg)(arg));
                 }
                 for (const kind of ['params', 'query'].filter((kind) => Array.isArray(g[kind]))) {
                     g[kind] = g[kind].map((arg) => {

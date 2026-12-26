@@ -577,7 +577,7 @@ let () =
       none_placed (jo [("auth", auth_opts "Bearer")]));
 
   (* A header's name has no case, the header that holds the cookies included; a
-   * cookie's and a query parameter's name has one. *)
+   * cookie's and a query parameter's name has one. A query argument gives way. *)
   auth_test "prepare_auth.replaces_the_callers_and_what_a_call_passes_stays" (fun () ->
       match cred with
       | None -> ()
@@ -605,7 +605,7 @@ let () =
             ignore (cl.cl_utility.u_prepare_auth ctx);
             let got = auth_bag sp query in
             check ((if passes then "what the call passes stays: " else "the credential replaces the caller's: ")
-                   ^ stringify got) (veq got (if passes then seeded else wanted)))
+                   ^ stringify got) (veq got (if passes && not query then seeded else wanted)))
           [false; true]);
 
   (* HTTP Basic joins the user with a password, which may be empty (RFC 7617). *)

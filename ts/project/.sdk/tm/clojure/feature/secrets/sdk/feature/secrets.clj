@@ -653,7 +653,8 @@
         alone (and owned (st fa :lone) (nil? (st fa :initerr)))
         failed (when-not alone (resolve! fa))]
     (cond
-      alone (inner ctx url fetchdef)
+      alone (do (core/register-query! (st fa :rootctx) url)
+                (inner ctx url fetchdef))
       (core/sdk-error? (core/ex->sdk failed)) [nil (core/ex->sdk failed)]
       (some? failed)
       [nil (core/ctx-error ctx ERROR-CODE (str "secrets: " (core/err-msg failed)))]
@@ -661,6 +662,7 @@
       (do
         (renew! fa)
         (let [url (if (authon? fa) (place! fa own url fetchdef) url)]
+          (core/register-query! (st fa :rootctx) url)
           ;; A refusal of the call's own credential is not one of an expired token.
           (if (or owned (nil? (st fa :exchange)))
             (inner ctx url fetchdef)

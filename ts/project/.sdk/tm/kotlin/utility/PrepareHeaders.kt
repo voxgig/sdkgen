@@ -118,15 +118,15 @@ private fun namesIn(headers: Map<String, Any?>, query: Map<String, Any?>, path: 
     sentCookies(headers, listOf()).map { placed("cookie", parted(it).first) } +
     pathQuery(path).map { placed("query", it.first) }
 
-// The names a call passes itself: in its headers, in the arguments its
-// operation declares, and in the query of a direct call or of the path.
+// The names a call passes itself: in its headers, in the header and cookie
+// arguments its operation declares, and in the query of a direct call or of the
+// path. A query argument gives way to the client's credential: the types name
+// it, so a call may pass a placeholder there.
 internal fun ownNames(ctx: Context): List<String> {
   val direct = ctx.out["direct"] as? Map<*, *>
   val given = namesIn(ctx.ctrl.headers.orEmpty(), Helpers.toMapAny(direct?.get("query")).orEmpty(),
     direct?.get("path") ?: Struct.getprop(ctx.point, "orig", null))
-  // The arguments of a GraphQL operation are variables of its body.
-  val graphql = "graphql" == Struct.getprop(ctx.point, "kind", null)
-  return given + listOf("header", "cookie", "query").filter { !graphql || "query" != it }.flatMap { where ->
+  return given + listOf("header", "cookie").flatMap { where ->
     callArgs(ctx, where).filter { it.v != null }.flatMap {
       if ("cookie" != where) listOf(it.wire)
       else cookieKeep(cookiePair(it.wire, it.v), listOf()).map { cookie -> parted(cookie).first }
@@ -168,26 +168,37 @@ internal fun dropCaller(ctx: Context?, headers: MutableMap<String, Any?>, own: L
   return sentIn("query")
 }
 
+private fun registerNamed(ctx: Context, names: List<String>, name: String, vararg values: Any?) {
+  if (name in names) for (value in values.filterNotNull()) ctx.utility!!.cleanAdd(ctx, Struct.stringify(value))
+}
+
 // A value the caller sends under a scheme's name is a credential: a redirect to
-// another origin and a cleaned copy drop only what the registry knows.
-internal fun registerCaller(ctx: Context) {
+// another origin and a cleaned copy drop only what the registry knows. A
+// parameter the call does not pass itself may yet give way to what the secrets
+// feature resolves, so that feature registers those it leaves.
+internal fun registerCaller(ctx: Context, own: List<String>) {
   val spec = ctx.spec!!
   val names = credentialNames(ctx, configSets(ctx))
-  val add = { where: String, name: String, value: Any? ->
-    if (value != null && placed(where, name) in names) ctx.utility!!.cleanAdd(ctx, Struct.stringify(value))
-  }
-  for ((name, value) in spec.headers) add("header", name, value)
-  for ((name, value) in spec.query) add("query", name, value)
+  for ((name, value) in spec.headers) registerNamed(ctx, names, placed("header", name), value)
   for ((name, value) in sentCookies(spec.headers, listOf()).map { parted(it) }) {
-    add("cookie", name, value)
-    add("cookie", name, unescaped(value))
+    registerNamed(ctx, names, placed("cookie", name), value, unescaped(value))
   }
-  for ((name, value) in pathQuery(spec.path)) {
+  val resolves = true == Option.featureOption(ctx, "secrets", "active")
+  for ((name, value) in spec.query) {
+    if (!resolves || placed("query", name) in own) registerNamed(ctx, names, placed("query", name), value)
+  }
+  registerQuery(ctx, spec.path, spec.params)
+}
+
+// Registers what the query of a URL or a path carries under a scheme's name.
+internal fun registerQuery(ctx: Context, url: Any?, params: Map<String, Any?>? = null) {
+  val names = credentialNames(ctx, configSets(ctx))
+  for ((name, value) in pathQuery(url)) {
     if (value.startsWith("{") && value.endsWith("}")) {
-      add("query", name, Struct.getprop(spec.params, value.substring(1, value.length - 1), null))
+      val param = Struct.getprop(params, value.substring(1, value.length - 1), null)
+      registerNamed(ctx, names, placed("query", name), param)
     } else {
-      add("query", name, value)
-      add("query", name, unescaped(value))
+      registerNamed(ctx, names, placed("query", name), value, unescaped(value))
     }
   }
 }

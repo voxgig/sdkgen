@@ -1,2 +1,3 @@
 declare function sentArgFacts(kit: any): void;
-export { sentArgFacts, };
+declare function isCredentialArg(arg: any): boolean;
+export { isCredentialArg, sentArgFacts, };

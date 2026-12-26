@@ -997,7 +997,8 @@ class ConstructionTest < Minitest::Test
   end
 
   # What a call passes under a name, itself or as its operation's argument, goes
-  # out in place of the client's and of the credential, and the call is not changed.
+  # out in place of the client's and of the credential, and the call is not
+  # changed. A query argument gives way to the credential, and is then no secret.
   def test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case
     cases = [[scheme_at("header", "x-probe-a"), { "auth" => OFF }]]
     first = placers(FIRST)[0]
@@ -1015,9 +1016,11 @@ class ConstructionTest < Minitest::Test
         assert_equal "CALL01", carried(wire, scheme), [passed, own, wire].inspect
         assert_equal passed, call, "the call was changed"
         assert 0 == i || registered(client, "CALL01"), "#{passed} went out unregistered"
-        _, wire, = answer401(options.merge(own), scheme, { name => "CALL01" })
-        assert_equal "CALL01", carried(wire, scheme), ["an argument", own, wire].inspect
-        sent += 2
+        client, wire, = answer401(options.merge(own), scheme, { name => "CALL01" })
+        yields = "query" == where_of(scheme) && 2 == i
+        assert_equal yields ? "KEYED01" : "CALL01", carried(wire, scheme), ["an argument", own, wire].inspect
+        refute yields && registered(client, "CALL01"), "what gave way was registered"
+        sent += yields ? 1 : 2
       end
     end
     puts "call: what a call passed went out #{sent} time(s)"

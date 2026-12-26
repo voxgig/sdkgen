@@ -883,7 +883,7 @@ class TestPrepareAuth:
         assert self._left(client) == self._placed(client, {"auth": {"prefix": "Bearer"}}, "stale")
 
     # A header's name has no case, the header that holds the cookies included; a
-    # cookie's and a query parameter's name has one.
+    # cookie's and a query parameter's name has one. A query argument gives way.
     def test_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays(self):
         client = _client()
         cred = self._credential(client)
@@ -902,7 +902,7 @@ class TestPrepareAuth:
             "cookie": {"cookie": "other=1; " + upper + "=2; " + name + "=K"},
             "query": {"other": "1", upper: "2", name: "K"},
         }[kind]
-        for given, want in (({}, wanted), ({"own": "stale"}, seeded)):
+        for given, want in (({}, wanted), ({"own": "stale"}, wanted if "query" == kind else seeded)):
             ctx = self._auth_ctx(client, {**credential("K"), "auth": {"prefix": ""}}, self._bags())
             ctx.point = {"args": {kind: [{"name": "own", "orig": name}]}}
             ctx.reqmatch = given

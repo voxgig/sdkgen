@@ -1013,7 +1013,8 @@ def test_construction_a_clients_header_replaces_a_default_whatever_its_case():
 
 
 # What a call passes under a name, itself or as its operation's argument, goes
-# out in place of the client's and of the credential, and the call is not changed.
+# out in place of the client's and of the credential, and the call is not
+# changed. A query argument gives way to the credential, and is then no secret.
 def test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case():
     cases = [(scheme_at("header", "x-probe-a"), {"auth": OFF})]
     first = placers(FIRST)
@@ -1034,9 +1035,12 @@ def test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers
             assert "CALL01" == carried(wire, scheme), repr([passed, given, wire])
             assert passed == call, "the call was changed"
             assert 0 == i or registered(client, "CALL01"), repr(passed) + " went out unregistered"
-            _, wire, _ = answer401(given, scheme, {name: "CALL01"})
-            assert "CALL01" == carried(wire, scheme), repr(["an argument", given, wire])
-            sent += 2
+            client, wire, _ = answer401(given, scheme, {name: "CALL01"})
+            yields = "query" == where_of(scheme) and 2 == i
+            assert ("KEYED01" if yields else "CALL01") == carried(wire, scheme), \
+                repr(["an argument", given, wire])
+            assert not yields or not registered(client, "CALL01"), "what gave way was registered"
+            sent += 1 if yields else 2
     print("call: what a call passed went out %d time(s)" % sent)
 
 
