@@ -560,13 +560,12 @@ let () =
       | None -> check "public API" (is_noval got)
       | Some (_, _, _, pair) -> check_vstr "raw" got (pair ^ sent "K"));
 
-  (* Where no credential is placed, a header under the scheme's name is the
-   * caller's and goes out; a query or cookie credential is dropped. *)
+  (* Where no credential is placed, what holds the scheme's name is the caller's and goes out. *)
   let none_placed opts =
     let left = auth_placed opts (Some "stale") in
     match cred with
-    | Some (false, _, _, "") -> check_vstr "the caller's header" left "stale"
-    | _ -> check "dropped" (is_noval left) in
+    | Some (_, _, _, pair) -> check_vstr "the caller's" left (pair ^ "stale")
+    | None -> check "public API" (is_noval left) in
 
   auth_test "prepare_auth.empty_credential_places_none" (fun () ->
       none_placed (bound ~key:"" (jo [("auth", auth_opts "Bearer")])));
@@ -576,6 +575,38 @@ let () =
 
   auth_test "prepare_auth.missing_credential_places_none" (fun () ->
       none_placed (jo [("auth", auth_opts "Bearer")]));
+
+  (* A header's name has no case, the header that holds the cookies included; a
+   * cookie's and a query parameter's name has one. *)
+  auth_test "prepare_auth.replaces_the_callers_and_what_a_call_passes_stays" (fun () ->
+      match cred with
+      | None -> ()
+      | Some (query, held, _, pair) ->
+        let cookie = "" <> pair in
+        let name = if cookie then String.sub pair 0 (String.length pair - 1) else held in
+        let upper = String.uppercase_ascii name in
+        let other = if upper <> name then upper else String.lowercase_ascii name in
+        let bag key own =
+          if query then jo [("other", Str "1"); (other, Str "2"); (name, Str own)]
+          else if cookie then jo [(key, Str ("other=1; " ^ other ^ "=2; " ^ name ^ "=" ^ own))]
+          else jo [("x-other", Str "1"); (key, Str own)] in
+        let seeded = bag (if cookie then "Cookie" else other) "stale" in
+        let wanted = bag (if cookie then "cookie" else name) (sent "K") in
+        let where = if query then "query" else if cookie then "cookie" else "header" in
+        let arg = jo [("name", Str "own"); ("orig", Str name)] in
+        List.iter (fun passes ->
+            let cl = client () in
+            let ctx = own_options (mk_ctx cl "load") (bound ~key:"K" (jo [("auth", auth_opts "")])) in
+            let sp = auth_bags () in
+            List.iter (fun (key, v) -> setp (auth_bag sp query) key v) (entries_of seeded);
+            ctx.c_spec <- Some sp;
+            ctx.c_point <- jo [("args", jo [(where, ja [arg])])];
+            ctx.c_reqmatch <- (if passes then jo [("own", Str "stale")] else empty_map ());
+            ignore (cl.cl_utility.u_prepare_auth ctx);
+            let got = auth_bag sp query in
+            check ((if passes then "what the call passes stays: " else "the credential replaces the caller's: ")
+                   ^ stringify got) (veq got (if passes then seeded else wanted)))
+          [false; true]);
 
   (* HTTP Basic joins the user with a password, which may be empty (RFC 7617). *)
   auth_test "prepare_auth.basic_blank_password" (fun () ->

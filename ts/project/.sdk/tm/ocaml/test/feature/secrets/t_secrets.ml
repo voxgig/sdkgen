@@ -99,57 +99,13 @@ let credname : string =
   | Str s when s <> "" -> if "header" = credin then String.lowercase_ascii s else s
   | _ -> "authorization"
 
-(* Percent-decoding, because make_url escapes a query value on the way in.
- * `+` is NOT treated as a space: that is form encoding, and a literal `+`
- * in a token must survive. *)
-let pct_decode (s : string) : string =
-  let hex c =
-    if c >= '0' && c <= '9' then Char.code c - 48
-    else if c >= 'a' && c <= 'f' then Char.code c - 87
-    else if c >= 'A' && c <= 'F' then Char.code c - 55
-    else (-1) in
-  let n = String.length s in
-  let buf = Buffer.create n in
-  let i = ref 0 in
-  while !i < n do
-    if s.[!i] = '%' && !i + 2 < n && hex s.[!i + 1] >= 0 && hex s.[!i + 2] >= 0 then begin
-      Buffer.add_char buf (Char.chr ((hex s.[!i + 1] * 16) + hex s.[!i + 2]));
-      i := !i + 3
-    end
-    else (Buffer.add_char buf s.[!i]; incr i)
-  done;
-  Buffer.contents buf
+let owned : value = scheme_at credin credname
 
-(* The credential a request carries where the scheme places it, or Noval. A
- * repeat reads as each copy, joined, so a request still holding the refused
- * one fails. *)
-let placed (url : string) (headers : value) : value =
-  let split (sep : char) (s : string) : string * string =
-    match String.index_opt s sep with
-    | Some i -> (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1))
-    | None -> (s, "") in
-  let found =
-    if "query" = credin then
-      (match String.index_opt url '?' with
-       | None -> []
-       | Some _ ->
-         List.filter_map (fun pair ->
-             let (key, v) = split '=' pair in
-             if credname = pct_decode key then Some (pct_decode v) else None)
-           (String.split_on_char '&' (snd (split '?' url))))
-    else
-      match headers with
-      | Map _ when "cookie" = credin ->
-        (match Sdk_features.header_ci headers "cookie" with
-         | Str raw ->
-           List.filter_map (fun piece ->
-               let (key, v) = split '=' (String.trim piece) in
-               if credname = key then Some v else None)
-             (String.split_on_char ';' raw)
-         | _ -> [])
-      | Map _ -> (match Sdk_features.header_ci headers credname with Str s -> [s] | _ -> [])
-      | _ -> [] in
-  if [] = found then Noval else Str (String.concat ", " found)
+let found (url : string) (headers : value) (scheme : value) : value =
+  match found_at url (header_pairs headers) scheme with Some v -> Str v | None -> Noval
+
+(* The credential a request carries where the scheme places it, or Noval. *)
+let placed (url : string) (headers : value) : value = found url headers owned
 
 (* ---------------------------------------------------------------------- *)
 (* the recorder: a system.fetch that remembers what reached it            *)
@@ -789,10 +745,9 @@ let () =
    * what prepare_auth places with it as the credential. *)
   test "exchange.a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it" (fun () ->
       let name_of s = match getpath_s s "auth.name" with Str n -> n | _ -> "" in
-      let placement s = match getpath_s s "auth.in" with Str i when i <> "" -> i | _ -> "header" in
       let schemes = match getp (Sdk_config.make_config ()) "schemes" with List r -> !r | _ -> [] in
       let alike = List.filter (fun s ->
-          getp s "kind" <> Str "hmac" && placement s = credin
+          getp s "kind" <> Str "hmac" && where_of s = credin
           && name_of s = name_of (Lazy.force cred_scheme)) schemes in
       List.iter (fun scheme ->
           let what = stringify (getp scheme "name") in
@@ -1360,31 +1315,16 @@ let refusing () : recorder * value =
 let headers_of (call : value) : value =
   match getp call "headers" with Map _ as h -> h | _ -> empty_map ()
 
+(* What it carried under a scheme, where that scheme places it. *)
+let carried (call : value) (scheme : value) : value =
+  found (match getp call "url" with Str u -> u | _ -> "") (headers_of call) scheme
+
+let shown_call (call : value) : string =
+  stringify (getp call "url") ^ " " ^ stringify (headers_of call)
+
 (* ---------------------------------------------------------------------- *)
-(* the caller's own header                                                *)
+(* beside a credential the caller set                                     *)
 (* ---------------------------------------------------------------------- *)
-
-(* One that a call passes is kept, and one of the client's headers option
- * gives way to a credential the client holds. A query or cookie credential
- * has no header to set. *)
-
-(* A header name in lower case, and with its first letter upper case. *)
-let spellings (name : string) : string list =
-  let lower = String.lowercase_ascii name in
-  [lower; String.capitalize_ascii lower]
-
-let header (name : string) (v : string) : value = jo [(name, Str v)]
-
-(* The values a request carries under a header name, however it is spelled. *)
-let values_of (call : value) (name : string) : string list =
-  let lower = String.lowercase_ascii name in
-  let headers = headers_of call in
-  List.filter_map (fun key ->
-      match getp headers key with
-      | Str v when String.lowercase_ascii key = lower -> Some v
-      | _ -> None) (keysof headers)
-
-let owned () : string list = if "header" = credin then spellings credname else []
 
 let states = ["option"; "empty"; "key"; "token"]
 
@@ -1401,69 +1341,69 @@ let client_in (fetch : value) (state : string) (sdkopts : (string * value) list)
        ("name", Str "refresh_token"); ("exchange", jo [("active", Bool true)])]
   | _ -> live ~sdkopts fetch [("providers", ja [])]
 
-(* A call giving the header as an argument that its operation declares. *)
-let call_by_argument (client : sdk_client) (name : string) : unit =
+(* An operation that declares the scheme's name as an argument, which its match
+ * gives or not, through the steps it takes to its response. *)
+let operate ?(given : (string * value) list = []) (client : sdk_client) (scheme : value) : unit =
   let u = client.cl_utility in
-  let arg = jo [("name", Str "own"); ("orig", Str name)] in
+  let where = where_of scheme and name = Str (sent_as scheme) in
+  let point = jo [("parts", ja [Str "thing"]);
+                  ("args", jo [("params", ja []);
+                               (where, ja [jo [("name", name); ("orig", name); ("kind", Str where)]])]);
+                  ("params", ja []); ("alias", jo []); ("transform", jo [])] in
   let ctx = u.u_make_context
       { (Sdk_make_context.default_ctxspec ()) with
-        cs_opname = Some "load"; cs_point = Some (jo [("args", jo [("header", ja [arg])])]);
-        cs_reqmatch = Some (header "own" "OWN01") } client.cl_rootctx in
-  match u.u_fetcher ctx "http://secrets.test/api/thing"
-          (jo [("method", Str "GET"); ("headers", header name "OWN01")]) with
-  | (_, Some e) -> failwith e.err_msg
-  | _ -> ()
+        cs_opname = Some "load"; cs_point = Some point; cs_reqmatch = Some (jo given) } client.cl_rootctx in
+  let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
+  step (u.u_make_spec ctx);
+  step (u.u_make_request ctx)
 
 let () =
-  test "caller.a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing" (fun () ->
+  test "caller.what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_buys_nothing" (fun () ->
       let own = ref 0 and kept = ref 0 in
       List.iter (fun state ->
-          List.iter (fun name ->
+          List.iter (fun ((at, v) as way) ->
               let (r, fetch) = refusing () in
               let client = client_in fetch state [] in
-              ignore (Sdk_client.direct client
-                        (jo [("path", Str "/thing"); ("method", Str "GET");
-                             ("ctrl", jo [("headers", header name "OWN01")])]));
-              ignore (Sdk_client.direct client
-                        (jo [("path", Str "/thing"); ("method", Str "GET"); ("headers", header name "OWN01")]));
-              call_by_argument client name;
+              List.iter (fun (key, part) ->
+                  let args = jo [("path", Str "/thing"); ("method", Str "GET")] in
+                  setp args key part;
+                  ignore (Sdk_client.direct client args))
+                (if "query" = credin
+                 then [("query", jo [(credname, Str "OWN01")]); ("path", Str ("/thing?" ^ credname ^ "=OWN01"))]
+                 else [("ctrl", jo [(at, v)]); (at, v)]);
+              operate ~given:[(credname, Str "OWN01")] client owned;
 
               check_int (state ^ ": no token bought") (List.length (token_calls r)) 0;
               check_int (state ^ ": no refusal retried") (List.length (api_calls r)) 3;
               List.iter (fun call ->
                   incr own;
-                  check (state ^ ": " ^ name ^ ": " ^ stringify (headers_of call))
-                    (values_of call name = ["OWN01"]);
-                  incr kept) (api_calls r)) (owned ())) states;
-      Printf.printf "secrets: the call's own header kept on %d of %d request(s)\n" !kept !own);
+                  check (state ^ ": " ^ shown_way way ^ ": " ^ shown_call call)
+                    (veq (carried call owned) (Str "OWN01"));
+                  incr kept) (api_calls r)) (ways owned "OWN01")) states;
+      Printf.printf "secrets: the call's own %s kept on %d of %d request(s)\n" credin !kept !own);
 
-  test "caller.the_clients_header_gives_way_to_a_credential_the_client_holds_and_to_nothing_else" (fun () ->
+  test "caller.what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothing_else" (fun () ->
       let sent = ref 0 and replaced = ref 0 in
       List.iter (fun on ->
           List.iter (fun state ->
-              List.iter (fun name ->
+              List.iter (fun way ->
                   let (r, fetch) = refusing () in
-                  ignore (direct (client_in fetch state
-                                    (("headers", header name "OWN01")
-                                     :: (if on then [] else [("auth", auth_off ())]))));
+                  operate (client_in fetch state (way :: (if on then [] else [("auth", auth_off ())]))) owned;
 
-                  let which = Printf.sprintf "auth %s, %s: %s" (if on then "on" else "off") state name in
+                  let which = Printf.sprintf "auth %s, %s: %s" (if on then "on" else "off") state (shown_way way) in
                   let bought = on && "token" = state in
                   let held = on && "empty" <> state in
                   check_int (which ^ ": tokens") (List.length (token_calls r)) (if bought then 2 else 0);
                   check_int (which ^ ": requests") (List.length (api_calls r)) (if bought then 2 else 1);
                   List.iteri (fun i call ->
-                      let label = which ^ ": " ^ stringify (headers_of call) in
-                      match values_of call name with
-                      | [v] when held ->
-                        let secret = if "option" = state then "PASS01" else "" in
-                        check label (credential_is ~secret (Str v)
-                                       (if bought then "ACCESS0" ^ string_of_int (1 + i) else "HELDKEY01"));
-                        incr replaced
-                      | values ->
-                        check label (not held && values = ["OWN01"]);
-                        incr sent) (api_calls r)) (owned ())) states) [true; false];
-      Printf.printf "secrets: the client's header sent on %d request(s), replaced on %d\n" !sent !replaced)
+                      let secret = if "option" = state then "PASS01" else "" in
+                      let key = if bought then "ACCESS0" ^ string_of_int (1 + i) else "HELDKEY01" in
+                      check (which ^ ": " ^ shown_call call)
+                        (if held then credential_is ~secret (carried call owned) key
+                         else veq (carried call owned) (Str "OWN01"));
+                      incr (if held then replaced else sent)) (api_calls r))
+                (ways owned "OWN01")) states) [true; false];
+      Printf.printf "secrets: the client's %s sent on %d request(s), replaced on %d\n" credin !sent !replaced)
 
 (* With the feature active the auth step leaves no mark, since the
  * credential is placed later, at the transport: a refusal reads as the server
@@ -1559,8 +1499,8 @@ let () =
 (* What the set tests asked of the chain, printed once every case has run:
  * records, sets of several schemes, Basic sets, signing sets, client sets,
  * refresh tokens by their own id and by the credential's name, values given
- * in code, scopes sent, sets asked again, and the caller's header beside a
- * set, given way to another and gone out alone. *)
+ * in code, scopes sent, sets asked again, and the caller's credential beside
+ * a set, given way to another and gone out alone. *)
 let set_seen = Array.make 13 0
 let saw (at : int) (n : int) : unit = set_seen.(at) <- set_seen.(at) + n
 
@@ -1599,39 +1539,9 @@ let form_field (body : string) (key : string) : string option =
 
 let text_at (v : value) (path : string) : string = match getpath_s v path with Str s -> s | _ -> ""
 
-(* The header a scheme sends its credential in, where it goes in one. *)
-let header_of (scheme : value) : string option =
-  match text_at scheme "kind", text_at scheme "auth.in" with
-  | "hmac", _ -> None
-  | _, ("" | "header") ->
-    Some (match text_at scheme "auth.name" with "" -> "Authorization" | name -> name)
-  | _ -> None
-
-(* What a request carries under one scheme of a set, where that scheme places it. *)
-let carried (call : value) (scheme : value) : value =
-  let where = match text_at scheme "auth.in" with "" -> "header" | w -> w in
-  let name = match text_at scheme "auth.name" with "" -> "Authorization" | n -> n in
-  let url = match getp call "url" with Str u -> u | _ -> "" in
-  let found = match where with
-    | "query" ->
-      if not (String.contains url '?') then []
-      else List.filter_map (fun pair ->
-          let (k, v) = split_at '=' pair in
-          if pct_decode k = name then Some (pct_decode v) else None)
-          (String.split_on_char '&' (snd (split_at '?' url)))
-    | "cookie" ->
-      (match Sdk_features.header_ci (headers_of call) "cookie" with
-       | Str raw -> List.filter_map (fun piece ->
-           let (k, v) = split_at '=' (String.trim piece) in
-           if k = name then Some v else None) (String.split_on_char ';' raw)
-       | _ -> [])
-    | _ -> (match Sdk_features.header_ci (headers_of call) name with Str h -> [h] | _ -> []) in
-  if [] = found then Noval else Str (String.concat ", " found)
-
 let formed (scheme : value) (v : string) : value =
   let prefix = text_at scheme "auth.prefix" in
-  let where = match text_at scheme "auth.in" with "" -> "header" | w -> w in
-  Str (if where = "header" && prefix <> "" then prefix ^ " " ^ v else v)
+  Str (if "header" = where_of scheme && prefix <> "" then prefix ^ " " ^ v else v)
 
 (* Options naming the set, with each value at its option. *)
 let named_set (set : value) (entries : (string * string) list) : value =
@@ -1946,30 +1856,27 @@ let () =
              | other -> failwith (name ^ ": expected two requests, saw " ^ string_of_int (List.length other)));
             saw 9 1) found);
 
-  (* As the auth step has it for the options' own credentials: the caller's
-   * header stands in for the scheme it names, and under the first set's name
+  (* As the auth step has it for the options' own credentials: what the caller
+   * sets stands in for the scheme it names, and under the first set's name
    * gives way to another set the chain resolves. *)
-  test "sets.the_callers_header_goes_out_beside_a_set_the_chain_resolves_in_part_and_not_beside_another" (fun () ->
-      let named set = List.map String.lowercase_ascii (List.filter_map header_of (schemes_of set)) in
-      let first = match sets () with set :: _ -> named set | [] -> [] in
+  test "sets.what_the_caller_sets_goes_out_beside_a_set_the_chain_resolves_in_part_and_not_beside_another" (fun () ->
+      let first = match sets () with set :: _ -> placers set | [] -> [] in
       let raw = List.filter (fun set ->
           apart set && List.for_all (fun m -> List.mem (getp m "kind") raw_kinds) (schemes_of set)) (sets ()) in
       let several = List.filter (fun set -> List.length (schemes_of set) > 1) raw in
-      let others = List.filter (fun set ->
-          [] <> first && not (List.exists (fun name -> List.mem name first) (named set))) raw in
+      let others = List.filter (fun set -> [] <> first && not (shares_name first (schemes_of set))) raw in
       if [] = several && [] = others then
-        set_skip "no set of this SDK leaves a header for the caller to set"
+        set_skip "no set of this SDK leaves a name for the caller to set"
       else begin
-        (* The one request of a client of a set, with the caller's header and a
+        (* The one request of a client of a set, with what the caller set and a
          * chain that holds these options. *)
-        let called set own ids =
+        let called set scheme (at, v) ids =
           let (r, fetch) = recorder () in
           let opts = named_set set [] in
-          place opts (id_home "headers") (header own "CALLER01");
+          place opts at v;
           setp opts "feature" (secrets_on [("providers", ja [memory (List.map (fun id ->
               (env_key id, Str "CHAINED01")) ids)])]);
-          let res = direct (set_client fetch "http://secrets.test/api" opts) in
-          check ("ok: " ^ res_err res) (res_ok res);
+          operate (set_client fetch "http://secrets.test/api" opts) scheme;
           match api_calls r with
           | [call] -> call
           | calls -> failwith ("sets: expected one request, saw " ^ string_of_int (List.length calls)) in
@@ -1977,22 +1884,22 @@ let () =
             let held = schemes_of set in
             List.iteri (fun i scheme ->
                 let rest = List.filteri (fun j _ -> i <> j) held in
-                List.iter (fun own ->
-                    let call = called set own (List.concat_map slot_ids rest) in
-                    let label = own ^ ": " ^ stringify (headers_of call) in
-                    check label (values_of call own = ["CALLER01"]);
+                List.iter (fun way ->
+                    let call = called set scheme way (List.concat_map slot_ids rest) in
+                    let label = shown_way way ^ ": " ^ shown_call call in
+                    check label (veq (carried call scheme) (Str "CALLER01"));
                     List.iter (fun other ->
                         check label (veq (carried call other) (formed other "CHAINED01"))) rest;
-                    saw 10 1)
-                  (List.concat_map spellings (Option.to_list (header_of scheme)))) held) several;
+                    saw 10 1) (ways scheme "CALLER01")) held) several;
         List.iter (fun set ->
-            List.iter (fun own ->
-                let call = called set own (set_ids set) in
-                check (own ^ " beside the set: " ^ stringify (headers_of call)) (values_of call own = []);
-                saw 11 1;
-                let call = called set own [] in
-                check (own ^ ": " ^ stringify (headers_of call)) (values_of call own = ["CALLER01"]);
-                saw 12 1) (List.concat_map spellings first)) others
+            List.iter (fun scheme ->
+                List.iter (fun way ->
+                    let call = called set scheme way (set_ids set) in
+                    check (shown_way way ^ " beside the set: " ^ shown_call call) (is_noval (carried call scheme));
+                    saw 11 1;
+                    let call = called set scheme way [] in
+                    check (shown_way way ^ ": " ^ shown_call call) (veq (carried call scheme) (Str "CALLER01"));
+                    saw 12 1) (ways scheme "CALLER01")) first) others
       end)
 
 let () =
@@ -2003,7 +1910,7 @@ let () =
       set_seen.(5) set_seen.(6);
     Printf.printf "secrets: %d value(s) given in code reached their own scheme, %d token request(s) carried their scheme's scope, and %d set(s) resolved in part were asked again\n"
       set_seen.(7) set_seen.(8) set_seen.(9);
-    Printf.printf "secrets: the caller's header went out beside %d set(s) resolved in part, gave way to %d other set(s), and went out for %d that resolved none\n"
+    Printf.printf "secrets: the caller's credential went out beside %d set(s) resolved in part, gave way to %d other set(s), and went out for %d that resolved none\n"
       set_seen.(10) set_seen.(11) set_seen.(12)
   end
 

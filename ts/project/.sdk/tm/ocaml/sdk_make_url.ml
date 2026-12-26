@@ -42,13 +42,6 @@ let query_pairs (point : value) (key : string) (v : value) : string list =
       | [] -> []
       | parts -> [escurl_s key ^ "=" ^ String.concat (query_delimiter style) parts]
 
-(* A URL's or a path's route, its query with the ?, and its fragment with the #. *)
-let part_url (url : string) : string * string * string =
-  let ulen = String.length url in
-  let hash = Option.value ~default:ulen (String.index_opt url '#') in
-  let mark = match String.index_opt url '?' with Some at when at < hash -> at | _ -> hash in
-  (String.sub url 0 mark, String.sub url mark (hash - mark), String.sub url hash (ulen - hash))
-
 let make_url_util (ctx : ctx) : (string * sdk_error option) =
   match ctx.c_spec, ctx.c_result with
   | None, _ -> ("", Some (ctx_make_error ctx "url_no_spec" "Expected context spec property to be defined."))

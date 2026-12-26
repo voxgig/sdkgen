@@ -429,6 +429,73 @@ let auth_off () : value = Sdk_helpers.jo [("active", Bool false)]
 let placing = ["apikey"; "bearer"; "basic"]
 let raw = ["apikey"; "bearer"]
 
+let where_of (scheme : value) : string =
+  match Sdk_helpers.getpath_s scheme "auth.in" with Str w when w <> "" -> w | _ -> "header"
+
+(* The name a scheme sends under, which the config omits where it is the default. *)
+let sent_as (scheme : value) : string =
+  match Sdk_helpers.getpath_s scheme "auth.name" with Str n when n <> "" -> n | _ -> "Authorization"
+
+let sent_at (scheme : value) : string * string =
+  let where = where_of scheme and name = sent_as scheme in
+  (where, if "header" = where then String.lowercase_ascii name else name)
+
+let scheme_at (where : string) (name : string) : value =
+  Sdk_helpers.jo [("auth", Sdk_helpers.jo [("in", Str where); ("name", Str name)])]
+
+(* The schemes of a set that place a credential, where a signer signs. *)
+let placers (set : value) : value list =
+  List.filter (fun s -> Sdk_helpers.getp s "kind" <> Str "hmac") (schemes_of set)
+
+(* Whether a scheme of each of these lists sends its credential under one name. *)
+let shares_name (ours : value list) (others : value list) : bool =
+  List.exists (fun s -> List.mem (sent_at s) (List.map sent_at others)) ours
+
+(* A header name in lower case, and with its first letter upper case. *)
+let spellings (name : string) : string list =
+  let lower = String.lowercase_ascii name in
+  [lower; String.capitalize_ascii lower]
+
+(* The options that set a value under a scheme's name for every call: a header
+ * or a cookie, in each spelling of the header, or a parameter's default. *)
+let ways (scheme : value) (v : string) : (string * value) list =
+  let name = sent_as scheme in
+  let spelled header text =
+    List.map (fun own -> ("headers", Sdk_helpers.jo [(own, Str text)])) (spellings header) in
+  match where_of scheme with
+  | "query" -> [("params", Sdk_helpers.jo [(name, Str v)])]
+  | "cookie" -> spelled "cookie" ("theme=dark; " ^ name ^ "=" ^ v)
+  | _ -> spelled name v
+
+let shown_way ((at, v) : string * value) : string = at ^ " " ^ stringify v
+
+(* The headers of a request, as spelled. *)
+let header_pairs (headers : value) : (string * string) list =
+  List.map (fun (name, v) -> (name, match v with Str s -> s | v -> stringify v)) (entries_of headers)
+
+(* What a request carries under a scheme's name where the scheme sends it, every
+ * copy joined, so one still holding a refused credential fails. *)
+let found_at (url : string) (headers : (string * string) list) (scheme : value) : string option =
+  let (where, name) = sent_at scheme in
+  let parted sep text = match String.index_opt text sep with
+    | Some at -> (String.sub text 0 at, String.sub text (at + 1) (String.length text - at - 1))
+    | None -> (text, "") in
+  let held header = List.filter_map (fun (key, v) ->
+      if String.lowercase_ascii key = header then Some v else None) headers in
+  let found = match where with
+    | "query" ->
+      List.filter_map (fun pair ->
+          let (key, v) = parted '=' pair in
+          if Sdk_helpers.pct_decode key = name then Some (Sdk_helpers.pct_decode v) else None)
+        (String.split_on_char '&' (snd (parted '?' url)))
+    | "cookie" ->
+      List.filter_map (fun piece ->
+          let (key, v) = parted '=' (String.trim piece) in
+          if key = name then Some v else None)
+        (List.concat_map (String.split_on_char ';') (held "cookie"))
+    | _ -> held name in
+  if [] = found then None else Some (String.concat ", " found)
+
 (* Why a test of where the credential goes skips: no scheme places one where
  * the client signs, or each that does encodes the key a raw case sends as given. *)
 let unkeyed =
@@ -454,12 +521,10 @@ let pin (given : value) (kinds : string list) (from : string list) : value optio
   let alone = List.filter_map (fun set -> match schemes_of set with
       | [one] -> Some (Sdk_helpers.getp one "name")
       | _ -> None) (sets ()) in
-  let where s = match Sdk_helpers.getp (Sdk_helpers.getp s "auth") "in" with
-    | Str w when w <> "" -> w | _ -> "header" in
-  let primary = match schemes with s :: _ -> where s | [] -> "header" in
+  let primary = match schemes with s :: _ -> where_of s | [] -> "header" in
   match List.find_opt (fun s ->
       List.mem (kind_of_scheme s) kinds && List.exists (veq (Sdk_helpers.getp s "name")) alone
-      && where s = primary) schemes with
+      && where_of s = primary) schemes with
   | None -> None
   | Some scheme ->
     let values = List.map (fun id -> take given (id_home id)) from in
