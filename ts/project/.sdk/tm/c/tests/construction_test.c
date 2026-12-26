@@ -443,6 +443,7 @@ static void list_replaces(void) {
 }
 
 static int BOUND_SENT = 0;
+static ProjectNameSDK* BOUND_CLIENT = NULL;
 static char* BOUND_URL = NULL;
 static voxgig_value* BOUND_HEADERS = NULL;
 
@@ -463,9 +464,10 @@ static voxgig_value* bound_fetch(void* ud, voxgig_value* args) {
     "json", json_thunk(v_map()));
 }
 
-// What one request of a client of these options carried: its URL and every
-// header. Malloc'd; NULL where the client was not made or the request failed.
-static char* sent_with(voxgig_value* options, const char* label) {
+// What one direct call of a client of these options carried, given headers of
+// its own or NULL: its URL and every header. Malloc'd; NULL where the client
+// was not made.
+static char* sent_with(voxgig_value* options, voxgig_value* headers, const char* label) {
   voxgig_value* opts = v_clone(options);
   place(opts, "base", v_str(KEYLESS_BASE), false);
   place(opts, "system.fetch", vfn(bound_fetch, NULL), false);
@@ -474,19 +476,22 @@ static char* sent_with(voxgig_value* options, const char* label) {
   ProjectNameSDK* client = projectname_sdk_new(at_path(opts), &err);
   snprintf(msg, sizeof(msg), "credential: %s: %s", label, NULL == err ? "no client" : err->msg);
   CHECK(NULL != client, msg);
+  BOUND_CLIENT = client;
   if (NULL == client) return NULL;
   BOUND_HEADERS = NULL;
   free(BOUND_URL);
   BOUND_URL = NULL;
-  voxgig_value* res = sdk_direct(client, cmap(2, "path", v_str("/probe"), "method", v_str("GET")), &err);
+  voxgig_value* args = cmap(2, "path", v_str("/probe"), "method", v_str("GET"));
+  if (NULL != headers) setp(args, "headers", headers);
+  voxgig_value* res = sdk_direct(client, args, &err);
   voxgig_value* okv = getp(res, "ok");
   snprintf(msg, sizeof(msg), "credential: %s: the request failed: %s", label, NULL == err ? "" : err->msg);
   CHECK(NULL == err && voxgig_is_bool(okv) && voxgig_as_bool(okv), msg);
-  char* headers = NULL == BOUND_HEADERS ? strdup("{}") : voxgig_jsonify(BOUND_HEADERS, NULL);
-  size_t len = (NULL == BOUND_URL ? 0 : strlen(BOUND_URL)) + strlen(headers) + 2;
+  char* sent = NULL == BOUND_HEADERS ? strdup("{}") : voxgig_jsonify(BOUND_HEADERS, NULL);
+  size_t len = (NULL == BOUND_URL ? 0 : strlen(BOUND_URL)) + strlen(sent) + 2;
   char* wire = (char*)malloc(len);
-  snprintf(wire, len, "%s %s", NULL == BOUND_URL ? "" : BOUND_URL, headers);
-  free(headers);
+  snprintf(wire, len, "%s %s", NULL == BOUND_URL ? "" : BOUND_URL, sent);
+  free(sent);
   return wire;
 }
 
@@ -523,7 +528,7 @@ static void binding(void) {
       } else if (NULL != name && '\0' != name[0]) {
         place(opts, "auth.scheme", v_str(name), false);
       }
-      char* wire = sent_with(opts, kind);
+      char* wire = sent_with(opts, NULL, kind);
       if (NULL == wire) break;
       if (switched) {
         snprintf(msg, sizeof(msg), "credential: %s: a credential went out with auth off: %s", kind, wire);
@@ -727,6 +732,31 @@ static void keyless(void) {
   if (fails == CT_FAILS) printf("keyless: sent 1 request, no credential\n");
 }
 
+static const char* header_of(voxgig_value* headers, const char* name) {
+  const char* value = NULL;
+  voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) {
+    if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(hm->entries[i].value)) {
+      value = voxgig_as_string(hm->entries[i].value);
+    }
+  }
+  return value;
+}
+
+// How many headers a request carried under a name, however spelled.
+static size_t header_count(voxgig_value* headers, const char* name) {
+  size_t n = 0;
+  voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) n += 0 == strcasecmp(hm->entries[i].key, name) ? 1 : 0;
+  return n;
+}
+
+// Whether a request carried one header under a name, with this value.
+static bool sent_once(voxgig_value* headers, const char* name, const char* value) {
+  const char* held = header_of(headers, name);
+  return 1 == header_count(headers, name) && NULL != held && 0 == strcmp(held, value);
+}
+
 static voxgig_value* KEYLESS_401_HEADERS = NULL;
 
 // Answers every request 401, with a JSON body of {}, and keeps the headers
@@ -856,9 +886,10 @@ static void keyless_401(void) {
   free(keyed);
   if (0 < ncred || fails != CT_FAILS) return;
 
-  // The caller's own header under the scheme's name, its first letter upper
-  // case: where it went out, the refusal names no option. A set of several
-  // schemes has no one name.
+  // The caller's own header under the scheme's name, in lower case and with its
+  // first letter upper case: it goes out where the client places no credential
+  // and gives way to the one it places, one header either way, and the refusal
+  // names no option. A set of several schemes has no one name.
   voxgig_list* sets = ct_sets();
   voxgig_list* firsts = NULL == sets || 0 == sets->len ? NULL : ct_set_schemes(sets->items[0]);
   bool lone = NULL == sets || 0 == sets->len || (NULL != firsts && 1 == firsts->len);
@@ -873,41 +904,30 @@ static void keyless_401(void) {
     printf("keyless: 401 with the caller's own header: none, the scheme places no header\n");
     return;
   }
-  char own[256];
-  snprintf(own, sizeof(own), "%s", name);
-  for (size_t i = 0; '\0' != own[i]; i++) own[i] = (char)tolower((unsigned char)own[i]);
-  own[0] = (char)toupper((unsigned char)own[0]);
-  char prefix[256];
-  snprintf(prefix, sizeof(prefix), "%s: ", bare);
-  int sent = 0, read = 0, removed = 0;
-  for (int off = 0; off < 2; off++) {
-    voxgig_value* extra = cmap(1, "headers", cmap(1, own, v_str("OWN01")));
-    if (off) setp(extra, "auth", cmap(1, "active", v_bool(false)));
-    char* said = keyless_answer(extra);
-    bool went = false;
-    voxgig_map* hm = v_is_map(KEYLESS_401_HEADERS) ? voxgig_as_map(KEYLESS_401_HEADERS) : NULL;
-    for (size_t i = 0; NULL != hm && i < hm->len; i++) {
-      voxgig_value* value = hm->entries[i].value;
-      if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(value) &&
-          0 == strcmp(voxgig_as_string(value), "OWN01")) went = true;
+  const char* ways[3] = { "no key", "auth off", "a key" };
+  int sent = 0, replaced = 0, read = 0;
+  for (int i = 0; i < 2; i++) {
+    char* own = spelled(name, 1 == i);
+    for (int w = 0; w < 3; w++) {
+      voxgig_value* extra = 2 == w ? v_clone(keyed_opts) : v_map();
+      if (1 == w) place(extra, "auth.active", v_bool(false), false);
+      place(extra, "headers", cmap(1, own, v_str("OWN01")), false);
+      char* said = keyless_answer(extra);
+      char* shown = NULL == KEYLESS_401_HEADERS ? strdup("") : voxgig_jsonify(KEYLESS_401_HEADERS, NULL);
+      snprintf(want, sizeof(want), "keyless 401: %s with %s: %s", own, ways[w], shown);
+      CHECK_INT_EQ((int)header_count(KEYLESS_401_HEADERS, name), 1, want);
+      CHECK(sent_once(KEYLESS_401_HEADERS, name, "OWN01") == (2 != w), want);
+      CHECK_STR_EQ(said, bare, want);
+      if (2 == w) replaced++;
+      else sent++;
+      read++;
+      free(shown);
+      free(said);
     }
-    if (went) {
-      sent++;
-      CHECK_STR_EQ(said, bare, "keyless 401: the caller's own header went out, so the refusal reads bare");
-      if (NULL != said && 0 == strcmp(said, bare)) read++;
-    } else {
-      removed++;
-      CHECK(0 == nn || (NULL != said && 0 == strncmp(said, prefix, strlen(prefix))),
-        NULL == said ? "keyless 401: no message" : said);
-    }
-    free(said);
+    free(own);
   }
   if (fails != CT_FAILS) return;
-  if (0 < removed) {
-    printf("keyless: 401 with the caller's own header: sent %d, bare %d, removed %d\n", sent, read, removed);
-  } else {
-    printf("keyless: 401 with the caller's own header: sent %d, bare %d\n", sent, read);
-  }
+  printf("keyless: 401 with the caller's own header: sent %d, replaced %d, bare %d\n", sent, replaced, read);
 }
 
 // A value of the kind an option's earlier form took, beneath a path no option has.
@@ -1765,17 +1785,6 @@ static void found_add(char** found, const char* text, size_t n) {
   *found = next;
 }
 
-static const char* header_of(voxgig_value* headers, const char* name) {
-  const char* value = NULL;
-  voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
-  for (size_t i = 0; NULL != hm && i < hm->len; i++) {
-    if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(hm->entries[i].value)) {
-      value = voxgig_as_string(hm->entries[i].value);
-    }
-  }
-  return value;
-}
-
 // What one request carries under a scheme, where that scheme places it.
 // Malloc'd; NULL where none.
 static char* carried(const char* url, voxgig_value* headers, voxgig_value* scheme) {
@@ -1859,7 +1868,7 @@ static void a_set_of_several_schemes_places_each_credential_where_its_scheme_dec
     voxgig_value* ways[2] = { naming(v_clone(keys), name_of(set)), NULL };
     if (0 == strcmp(name_of(set), chosen(keys))) ways[1] = keys;
     for (int w = 0; w < 2 && NULL != ways[w]; w++) {
-      char* wire = sent_with(quietly(ways[w]), name_of(set));
+      char* wire = sent_with(quietly(ways[w]), NULL, name_of(set));
       if (NULL == wire) continue;
       for (size_t k = 0; k < held->len; k++) {
         voxgig_value* scheme = held->items[k];
@@ -1888,6 +1897,80 @@ static void a_set_of_several_schemes_places_each_credential_where_its_scheme_dec
   if (fails == CT_FAILS) {
     printf("sets: placed %d credential(s) of %zu set(s) of several schemes, each where its scheme declares it\n",
       count, several);
+  }
+}
+
+// The schemes of the first set; NULL where none.
+static voxgig_list* first_schemes(void) {
+  voxgig_list* all = ct_sets();
+  return NULL == all || 0 == all->len ? NULL : ct_set_schemes(all->items[0]);
+}
+
+// auth.name moves the credential of a set of one scheme. The caller's header
+// under either name goes out where the client places none, and is a value to
+// clean; both names give way to a credential the client places.
+static void a_callers_header_under_a_renamed_credential(void) {
+  int fails = CT_FAILS;
+  voxgig_list* held = first_schemes();
+  const char* declared = NULL == held || 1 != held->len ? NULL : declared_header(held->items[0]);
+  if (NULL == declared || keyed_config(at_home(getp(make_config(), "options")))) {
+    printf("renamed: skipped, the first set of this SDK places no one header a client could rename\n");
+    return;
+  }
+  const char* names[2] = { declared, "X-App-Id" };
+  const char* ids[CT_SET_IDS + 1];
+  bool open = 0 == first_named("credential", ids);
+  size_t nneeds = first_named("needs", ids);
+  int sent = 0, replaced = 0;
+  char msg[1024];
+  for (int i = 0; i < 4; i++) {
+    char* own = spelled(names[i / 2], 1 == i % 2);
+    for (int way = 0; way < 3; way++) {
+      if (1 == way && !open) continue;
+      voxgig_value* opts = cmap(2, "auth", cmap(1, "name", v_str(names[1])),
+        "headers", cmap(1, own, v_str("RENAMED01")));
+      if (0 == way) place(opts, "auth.active", v_bool(false), false);
+      for (size_t k = 0; 2 == way && k < nneeds; k++) place(opts, home_of(ids[k]), v_str("KEYED01"), false);
+      char* wire = sent_with(opts, NULL, own);
+      snprintf(msg, sizeof(msg), "renamed: %s, %s: %s", own,
+        0 == way ? "auth off" : 1 == way ? "no key" : "a key", NULL == wire ? "" : wire);
+      const char* first = NULL == wire ? NULL : strstr(wire, "RENAMED01");
+      if (2 == way) {
+        CHECK(NULL == first && 1 == header_count(BOUND_HEADERS, names[1]), msg);
+        replaced++;
+      } else {
+        CHECK(v_str_eq(getp(BOUND_HEADERS, own), "RENAMED01"), msg);
+        CHECK(NULL != first && NULL == strstr(first + 1, "RENAMED01"), msg);
+        char* cleaned = NULL == BOUND_CLIENT ? NULL
+          : voxgig_jsonify(clean_util(sdk_get_root_ctx(BOUND_CLIENT), cmap(1, "probe", v_str("RENAMED01"))), NULL);
+        CHECK(NULL != cleaned && NULL == strstr(cleaned, "RENAMED01"), msg);
+        free(cleaned);
+        sent++;
+      }
+      free(wire);
+    }
+    free(own);
+  }
+  if (fails == CT_FAILS) {
+    printf("renamed: the caller's header went out %d time(s) and gave way %d time(s)\n", sent, replaced);
+  }
+}
+
+// A direct call's headers replace the client's of the same name, so one goes out.
+static void a_direct_calls_header_replaces_the_clients_whatever_its_case(void) {
+  voxgig_list* held = first_schemes();
+  const char* names[2] = { "x-probe-a", NULL };
+  for (size_t i = 0; NULL != held && i < held->len && NULL == names[1]; i++) names[1] = declared_header(held->items[i]);
+  for (int i = 0; i < 4; i++) {
+    if (NULL == names[i / 2]) continue;
+    char* client = spelled(names[i / 2], 1 == i % 2);
+    char* call = spelled(names[i / 2], 0 == i % 2);
+    char* wire = sent_with(cmap(2, "auth", off(), "headers", cmap(1, client, v_str("CLIENT01"))),
+      cmap(1, call, v_str("CALL01")), call);
+    CHECK(sent_once(BOUND_HEADERS, call, "CALL01"), NULL == wire ? call : wire);
+    free(wire);
+    free(call);
+    free(client);
   }
 }
 
@@ -1924,13 +2007,85 @@ static char* answer_401(voxgig_value* options) {
   return strdup(rerr->msg);
 }
 
+// The message of a refused request of a client of this set, given the caller's
+// header of this name; its headers in KEYLESS_401_HEADERS. Malloc'd.
+static char* called_with(voxgig_value* set, const char* own, voxgig_value* options) {
+  voxgig_value* given = v_clone(options);
+  place(given, "headers", cmap(1, own, v_str("CALLER01")), false);
+  KEYLESS_401_HEADERS = NULL;
+  return answer_401(naming(given, name_of(set)));
+}
+
+// In a set of several, the caller's header stands in for the scheme it names
+// and goes out beside the credentials of the others. Under the first set's
+// name it gives way to another set, and goes out where that one sends nothing.
+static void a_callers_header_beside_a_set(void) {
+  int fails = CT_FAILS;
+  const char* bare = "request: 401: Unauthorized";
+  voxgig_list* all = ct_sets();
+  voxgig_list* first = first_schemes();
+  int beside = 0, dropped = 0, kept = 0;
+  bool leaves = false;
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    voxgig_value* set = all->items[i];
+    voxgig_list* held = ct_set_schemes(set);
+    bool placing = NULL != held && 0 == set_count(set, "credential");
+    for (size_t k = 0; placing && k < held->len; k++) placing = ct_kinded(held->items[k], PLACING);
+    if (!placing) continue;
+    leaves = leaves || 1 < held->len;
+    for (size_t k = 0; 1 < held->len && k < 2 * held->len; k++) {
+      const char* name = declared_header(held->items[k / 2]);
+      if (NULL == name) continue;
+      char* own = spelled(name, 1 == k % 2);
+      voxgig_value* keys = v_map();
+      for (size_t j = 0; j < held->len; j++) {
+        if (j != k / 2) with_credential(keys, "SETKEY01", "SETKEY01", held->items[j]);
+      }
+      char* said = called_with(set, own, keys);
+      CHECK(sent_once(KEYLESS_401_HEADERS, own, "CALLER01"), own);
+      for (size_t j = 0; j < held->len; j++) {
+        const char* other = j == k / 2 ? NULL : declared_header(held->items[j]);
+        CHECK(NULL == other || 1 == header_count(KEYLESS_401_HEADERS, other), name_of(set));
+      }
+      CHECK_STR_EQ(said, bare, name_of(set));
+      beside++;
+      free(said);
+      free(own);
+    }
+
+    bool shares = shares_header(first, held);
+    for (size_t k = 0; !shares && k < 2 * first->len; k++) {
+      const char* name = declared_header(first->items[k / 2]);
+      if (NULL == name) continue;
+      leaves = true;
+      char* own = spelled(name, 1 == k % 2);
+      free(called_with(set, own, keys_of(set)));
+      CHECK_INT_EQ((int)header_count(KEYLESS_401_HEADERS, own), 0, name_of(set));
+      dropped++;
+      free(called_with(set, own, v_map()));
+      CHECK(sent_once(KEYLESS_401_HEADERS, own, "CALLER01"), name_of(set));
+      kept++;
+      free(own);
+    }
+  }
+  if (!leaves) {
+    printf("sets: skipped, no set of this SDK leaves a header for the caller to set\n");
+    return;
+  }
+  if (fails == CT_FAILS) {
+    printf("sets: the caller's header went out beside %d credential(s), gave way to %d other set(s), "
+      "and went out for %d that sent none\n", beside, dropped, kept);
+  }
+}
+
 // A set whose scheme needs a feature that is off, the signer or the secrets
 // feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
+// The caller's own header under the scheme's name goes out in its place.
 static void a_401_names_the_feature_a_set_needs_that_is_off(void) {
   int fails = CT_FAILS;
   voxgig_list* all = ct_sets();
-  int named = 0, refused = 0;
+  int named = 0, refused = 0, stood = 0;
   size_t needing = 0;
   for (size_t i = 0; NULL != all && i < all->len; i++) {
     voxgig_value* set = all->items[i];
@@ -1971,13 +2126,24 @@ static void a_401_names_the_feature_a_set_needs_that_is_off(void) {
     }
     free(said);
     named++;
+    const char* name = signs_ ? get_str(getp(held->items[0], "hmac"), "header") : declared_header(held->items[0]);
+    for (int k = 0; 1 == held->len && NULL != name && k < 2; k++) {
+      char* own = spelled(name, 1 == k);
+      char* instead = called_with(set, own, options);
+      CHECK_STR_EQ(instead, "request: 401: Unauthorized", own);
+      CHECK(sent_once(KEYLESS_401_HEADERS, own, "CALLER01"), own);
+      stood++;
+      free(instead);
+      free(own);
+    }
   }
   if (0 == needing) {
     printf("features: skipped, no set of this SDK needs a feature\n");
     return;
   }
   if (fails == CT_FAILS) {
-    printf("features: %d set(s) constructed with a feature off and a 401 named it, %d refused\n", named, refused);
+    printf("features: %d set(s) constructed with a feature off and a 401 named it, %d refused, "
+      "the caller's header sent for one on %d request(s)\n", named, refused, stood);
   }
 }
 
@@ -2020,6 +2186,9 @@ int main(void) {
   refuses_a_client_that_can_send_no_set_naming_each();
   a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix();
   a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it();
+  a_callers_header_under_a_renamed_credential();
+  a_direct_calls_header_replaces_the_clients_whatever_its_case();
+  a_callers_header_beside_a_set();
   a_401_names_the_feature_a_set_needs_that_is_off();
 
   TEST_SUMMARY("construction_test");
