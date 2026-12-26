@@ -22,6 +22,8 @@ main: kit: feature: netsim: {
       failRate: *0 | number
       seed: *1 | number
       offline: *false | boolean
+      # maximum retained records
+      max: *1000 | number
     }
 
     # TYPES for the options whose kind the default cannot state.
@@ -51,6 +53,7 @@ main: kit: feature: netsim: option: {
     retyped: { at: 'latency', from: 'number', was: '20', form: '{ min: 20, max: 20 }' }
   }
   'latency.max': desc: 'The most latency of a call, in milliseconds, sampled uniformly from `min`.'
+  max: desc: 'The most records of simulated calls the feature keeps.'
   offline: desc: 'Whether every call fails, as in an outage.'
   rateLimitTimes: { name: 'ratelimit.times', desc: 'How many first calls answer 429 with `Retry-After`.' }
   retryAfter: { name: 'ratelimit.after', desc: 'The seconds `Retry-After` advertises.' }

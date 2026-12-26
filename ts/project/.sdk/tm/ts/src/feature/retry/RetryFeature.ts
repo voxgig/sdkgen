@@ -182,12 +182,17 @@ class RetryFeature extends BaseFeature {
       client._retry = { attempts: 0, retries: [] }
     }
     client._retry.attempts++
-    client._retry.retries.push({
+    const retries = client._retry.retries
+    retries.push({
       attempt,
       status: res && res.status,
       error: res instanceof Error ? res.message : undefined,
       wait,
     })
+    const max = null == this._options.max ? 1000 : this._options.max
+    while (0 < retries.length && max < retries.length) {
+      retries.shift()
+    }
   }
 }
 

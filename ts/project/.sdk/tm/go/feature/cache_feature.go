@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"GOMODULE/core"
 	"GOMODULE/utility"
+	vs "GOMODULE/utility/struct"
 )
 
 type CacheFeature struct {
@@ -21,11 +23,12 @@ type CacheFeature struct {
 	options map[string]any
 	secret  []byte
 
-	// The store, its order and the activity tracking (mirrors the ts
-	// client._cache record) change under mu.
+	// The store, its order, the total of its entries' sizes and the activity
+	// tracking (mirrors the ts client._cache record) change under mu.
 	mu     sync.Mutex
 	store  map[string]*cacheEntry
 	order  []string
+	size   int
 	Hit    int
 	Miss   int
 	Bypass int
@@ -34,15 +37,19 @@ type CacheFeature struct {
 type cacheEntry struct {
 	expiry   int64
 	scope    string
+	size     int
 	snapshot *cacheSnapshot
 }
 
+// The body is kept in one form: the text, where the transport says that it
+// read it, or a copy of the values a transport handed over.
 type cacheSnapshot struct {
 	status     int
 	statusText string
-	data       any
 	headers    map[string]any
 	text       *string
+	read       bool
+	data       any
 }
 
 func NewCacheFeature() *CacheFeature {
@@ -66,6 +73,7 @@ func (f *CacheFeature) Init(ctx *core.Context, options map[string]any) {
 
 	f.store = map[string]*cacheEntry{}
 	f.order = []string{}
+	f.size = 0
 	f.secret = make([]byte, 32)
 	if _, err := rand.Read(f.secret); err != nil {
 		panic(err)
@@ -113,27 +121,26 @@ func (f *CacheFeature) through(ctx *core.Context, url string, fetchdef map[strin
 	if ok && hit.expiry > now {
 		f.Hit++
 		f.mu.Unlock()
-		return f.replay(hit.snapshot), nil
+		return f.replay(hit.snapshot, hit.snapshot.body()), nil
 	}
+	f.drop(key)
 	f.mu.Unlock()
 
 	res, err := inner(ctx, url, fetchdef)
 
 	if err == nil && f.storable(res) {
-		snapshot := f.snapshot(res)
+		snapshot, data := f.snapshot(res)
+		size := snapshot.size()
 		ttl := cacheLifetime(snapshot.headers, int64(foptInt(f.options, "ttl", 5000)))
 		f.mu.Lock()
-		if ttl <= 0 {
+		if ttl <= 0 || f.maxBytes() < size {
 			f.Bypass++
 		} else {
-			f.drop(key)
-			f.evict()
-			f.store[key] = &cacheEntry{expiry: now + ttl, scope: cacheScope(url), snapshot: snapshot}
-			f.order = append(f.order, key)
+			f.put(key, &cacheEntry{expiry: now + ttl, scope: cacheScope(url), size: size, snapshot: snapshot})
 			f.Miss++
 		}
 		f.mu.Unlock()
-		return f.replay(snapshot), nil
+		return f.replay(snapshot, data), nil
 	}
 
 	f.mu.Lock()
@@ -180,12 +187,25 @@ func (f *CacheFeature) invalidate(url string) {
 	}
 }
 
-// drop and evict run under mu.
+// put and drop run under mu.
+func (f *CacheFeature) put(key string, entry *cacheEntry) {
+	f.drop(key)
+	max := foptInt(f.options, "max", 256)
+	for len(f.order) > 0 && (len(f.store) >= max || f.maxBytes() < f.size+entry.size) {
+		f.drop(f.order[0])
+	}
+	f.store[key] = entry
+	f.order = append(f.order, key)
+	f.size += entry.size
+}
+
 func (f *CacheFeature) drop(key string) {
-	if _, ok := f.store[key]; !ok {
+	entry, ok := f.store[key]
+	if !ok {
 		return
 	}
 	delete(f.store, key)
+	f.size -= entry.size
 	for i, k := range f.order {
 		if k == key {
 			f.order = append(f.order[:i], f.order[i+1:]...)
@@ -270,7 +290,12 @@ func (f *CacheFeature) json(rm map[string]any) bool {
 	return true
 }
 
-func (f *CacheFeature) snapshot(res any) *cacheSnapshot {
+func (f *CacheFeature) maxBytes() int {
+	return foptInt(f.options, "maxBytes", 33554432)
+}
+
+// snapshot is what the store keeps of a response, and the body of this answer.
+func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	rm, _ := res.(map[string]any)
 
 	snap := &cacheSnapshot{headers: map[string]any{}}
@@ -281,26 +306,53 @@ func (f *CacheFeature) snapshot(res any) *cacheSnapshot {
 	if st, ok := rm["statusText"].(string); ok {
 		snap.statusText = st
 	}
-	if jf, ok := rm["json"].(func() any); ok {
-		snap.data = jf()
-	}
-	if text, ok := rm["body"].(string); ok {
-		snap.text = &text
-	}
 	if headers, ok := rm["headers"].(map[string]any); ok {
 		for k, v := range headers {
 			snap.headers[strings.ToLower(k)] = v
 		}
 	}
 
-	return snap
+	var data any
+	if jf, ok := rm["json"].(func() any); ok {
+		data = jf()
+	}
+	if text, ok := rm["body"].(string); ok {
+		unreadable, said := rm["unreadable"].(bool)
+		snap.text, snap.read = &text, said && !unreadable
+	}
+	if !snap.read {
+		snap.data = vs.Clone(data)
+		data = snap.body()
+	}
+
+	return snap, data
+}
+
+// A body of one answer's own.
+func (s *cacheSnapshot) body() any {
+	if !s.read {
+		return vs.Clone(s.data)
+	}
+	var data any
+	_ = json.Unmarshal([]byte(*s.text), &data)
+	return data
+}
+
+func (s *cacheSnapshot) size() int {
+	size := 0
+	if s.text != nil {
+		size = len(*s.text)
+	}
+	if !s.read {
+		size += len(vs.Jsonify(s.data, map[string]any{"indent": 0}))
+	}
+	return size
 }
 
 // replay builds a fresh transport-shaped response so the body stays
 // re-readable for every consumer. Its body is the text the transport read, or
 // bytes when it read none, so a replay offers no text the original did not.
-func (f *CacheFeature) replay(snap *cacheSnapshot) map[string]any {
-	data := snap.data
+func (f *CacheFeature) replay(snap *cacheSnapshot, data any) map[string]any {
 	headers := map[string]any{}
 	for k, v := range snap.headers {
 		headers[k] = v
@@ -315,15 +367,5 @@ func (f *CacheFeature) replay(snap *cacheSnapshot) map[string]any {
 		"body":       body,
 		"json":       (func() any)(func() any { return data }),
 		"headers":    headers,
-	}
-}
-
-// evict drops oldest entries (FIFO) until the store is under `max`.
-func (f *CacheFeature) evict() {
-	max := foptInt(f.options, "max", 256)
-	for len(f.store) >= max && len(f.order) > 0 {
-		oldest := f.order[0]
-		f.order = f.order[1:]
-		delete(f.store, oldest)
 	}
 }

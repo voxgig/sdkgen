@@ -53,6 +53,13 @@ function makeResponse(status, data, headers) {
 }
 
 
+// An answer as the SDK's own transport gives one: the text, and the values it
+// parses to.
+function makeTexted(text) {
+  return { ...makeResponse(200), text: async () => text, json: async () => JSON.parse(text) }
+}
+
+
 function defaultServer() {
   return (_ctx, _url, fetchdef) => {
     const method = (fetchdef.method || 'GET').toUpperCase()
@@ -301,5 +308,6 @@ module.exports = {
   makeClient,
   makeClock,
   makeResponse,
+  makeTexted,
   defaultServer,
 }

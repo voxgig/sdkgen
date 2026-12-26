@@ -149,6 +149,7 @@ describe('option records: the shipped set', () => {
     deepStrictEqual(retry.map((r: any) => [r.name, r.path, r.key]), [
       ['feature.retry.active', 'feature.retry.active', 'active'],
       ['feature.retry.factor', 'feature.retry.factor', 'factor'],
+      ['feature.retry.max', 'feature.retry.max', 'max'],
       ['feature.retry.delay.max', 'feature.retry.delay.max', 'maxDelay'],
       ['feature.retry.delay.min', 'feature.retry.delay.min', 'minDelay'],
       ['feature.retry.count', 'feature.retry.count', 'retries'],
@@ -165,7 +166,7 @@ describe('option records: the shipped set', () => {
     const model = makeModel(['ts'], undefined, '', ['retry', 'netsim', 'secrets'])
     const own: any = (optionSpec(model, 'ts') as any).feature.retry[2]
     deepStrictEqual(Object.keys(own).sort(),
-      ['active', 'count', 'delay', 'factor', 'jitter', 'sleep', 'statuses'])
+      ['active', 'count', 'delay', 'factor', 'jitter', 'max', 'sleep', 'statuses'])
     const optional = (spec: any) => [sentinel('NOF'), { min: 1 }, spec, sentinel('NIL')]
     deepStrictEqual(own.delay, optional({
       max: optional(sentinel('NUMBER')), min: optional(sentinel('NUMBER')),

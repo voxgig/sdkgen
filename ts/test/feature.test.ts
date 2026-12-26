@@ -47,6 +47,58 @@ function recordingServer(reply?: (n: number, fetchdef: any) => any) {
 const SENSITIVE_NAMES = ['api_key_scope', 'api_key', 'token', 'client_secret']
 
 
+// Each feature that lists what it did on the client, driven to n records: what
+// it kept, and how many the counter beside the list, or the callback, was told.
+type Kept = { kept: any[], told: number }
+const RECORDERS: Record<string, (lang: 'ts' | 'js', n: number, options: any) => Promise<Kept>> = {
+  retry: async (lang, n, options) => {
+    const rec = recordingServer((at) => makeResponse(at <= n ? 503 : 200, { ok: true }))
+    const h = makeClient({ lang, server: rec.server, features: [{ name: 'retry', options: {
+      retries: n, minDelay: 1, factor: 1, jitter: false, sleep: () => undefined, ...options } }] })
+    strictEqual((await h.op({ op: 'load' })).ok, true)
+    return { kept: h.client._retry.retries.map((r: any) => r.attempt), told: h.client._retry.attempts }
+  },
+  telemetry: async (lang, n, options) => {
+    let told = 0
+    const h = makeClient({ lang, features: [{ name: 'telemetry', options: {
+      exporter: () => { told++ }, ...options } }] })
+    for (let at = 1; at <= n; at++) {
+      await h.op({ op: 'load', entity: String(at) })
+    }
+    strictEqual(h.client._telemetry.active, 0)
+    return { kept: h.client._telemetry.spans.map((s: any) => parseInt(s.name)), told }
+  },
+  netsim: async (lang, n, options) => {
+    const h = makeClient({ lang, features: [{ name: 'netsim', options: {
+      sleep: () => undefined, ...options } }] })
+    for (let at = 1; at <= n; at++) {
+      h.client._options.feature.netsim.latency = at
+      await h.op({ op: 'load' })
+    }
+    return { kept: h.client._netsim.applied.map((a: any) => a.latency), told: h.client._netsim.calls }
+  },
+}
+
+
+describe('feature:max', () => {
+  for (const name of Object.keys(RECORDERS)) {
+    for (const lang of ['ts', 'js'] as const) {
+      test(name + ', ' + lang + ': the list keeps the last max records', async () => {
+        deepStrictEqual(await RECORDERS[name](lang, 3, { max: 2 }), { kept: [2, 3], told: 3 })
+        deepStrictEqual(await RECORDERS[name](lang, 3, { max: 0 }), { kept: [], told: 3 })
+      })
+
+      test(name + ', ' + lang + ': with no max the last thousand stay', async () => {
+        const { kept, told } = await RECORDERS[name](lang, 1001, {})
+        strictEqual(told, 1001)
+        strictEqual(kept.length, 1000)
+        deepStrictEqual([kept[0], kept[999]], [2, 1001])
+      })
+    }
+  }
+})
+
+
 describe('feature:netsim', () => {
 
   test('injects fixed latency then delegates to the transport', async () => {
@@ -429,6 +481,134 @@ describe('feature:cache', () => {
     await h.op({ op: 'create', path: '/widget' })
     strictEqual(rec.calls.length, 2)
   })
+
+  for (const lang of ['ts', 'js'] as const) {
+    const cached = (options: any, answer: (path: string, n: number) => any) => {
+      const rec = recordingServer()
+      const server = (ctx: any, url: string, fetchdef: any) => {
+        rec.server(ctx, url, fetchdef)
+        return answer(url.slice('http://api.test'.length), rec.calls.length)
+      }
+      const h = makeClient({ lang, server, features: [{ name: 'cache', options: { ttl: 10000, ...options } }] })
+      return {
+        h, calls: rec.calls,
+        load: async (path: string) => (await h.op({ op: 'load', path })).data,
+        total: () => h.feature('cache')._size,
+        entries: () => [...h.feature('cache')._store.values()],
+      }
+    }
+
+    // As the platform's fetch answers: its body offered as text.
+    const texted = (text: string) => ({ ...makeResponse(200), text: async () => text,
+      json: async () => JSON.parse(text) })
+
+    test(lang + ': each answer has a body of its own, and the entry holds only the text', async () => {
+      const text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"b":1,"a":2}'
+      const c = cached({}, () => texted(text))
+      const miss = await c.load('/w/1')
+      const hit = await c.load('/w/1')
+      deepStrictEqual(miss, JSON.parse(text))
+      deepStrictEqual(hit, miss)
+      strictEqual(JSON.stringify(hit), JSON.stringify(miss), 'the order of the keys')
+
+      for (const seen of [miss, hit]) {
+        seen.list[1].deep = 'changed'
+        seen.id = 'changed'
+        deepStrictEqual(await c.load('/w/1'), JSON.parse(text), 'a change to one answer reached a later one')
+      }
+      strictEqual(c.calls.length, 1)
+
+      const { snapshot, size } = c.entries()[0]
+      strictEqual(snapshot.text, text)
+      strictEqual(snapshot.data, undefined, 'the entry holds a parsed body beside the text')
+      strictEqual(size, text.length)
+    })
+
+    test(lang + ': a transport of parsed values alone gets back what it gave', async () => {
+      const when = new Date(0)
+      class Unit { constructor(public of: number) { } }
+      const unit = new Unit(3)
+      const given: any = { id: 'w1', none: undefined, nan: NaN, when, unit }
+      const seed: any = { ...given, list: [1, { deep: true }] }
+      const c = cached({}, () => makeResponse(200, seed))
+      const miss = await c.load('/w/1')
+      const hit = await c.load('/w/1')
+      for (const seen of [miss, hit]) {
+        deepStrictEqual(seen, { ...given, list: [1, { deep: true }] })
+        ok(seen !== seed && seen.unit === unit)
+        seen.list[1].deep = 'changed'
+        seen.id = 'changed'
+      }
+      strictEqual(seed.id, 'w1', 'a change to an answer reached the transport\'s own value')
+      seed.id = 'theirs'
+      const later = await c.load('/w/1')
+      deepStrictEqual([later.id, later.list[1].deep], ['w1', true])
+      strictEqual(c.calls.length, 1)
+      const res = (await c.h.op({ op: 'load', path: '/w/1' })).ctx.response
+      strictEqual(res.text, undefined, 'a replay offers text the transport did not')
+    })
+
+    test(lang + ': maxBytes bounds the text of the whole store, oldest out first', async () => {
+      const sizes: Record<string, number> = { '/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101 }
+      const c = cached({ maxBytes: 100 }, (path) => texted(JSON.stringify('x'.repeat(sizes[path] - 2))))
+      await c.load('/a')
+      await c.load('/b')
+      strictEqual(c.total(), 80)
+      await c.load('/c')
+      strictEqual(c.total(), 80, 'the oldest gave its text back')
+      await c.load('/b')
+      await c.load('/c')
+      strictEqual(c.calls.length, 3, 'the two newest stayed')
+
+      strictEqual((await c.load('/over')).length, 99, 'the answer itself is whole')
+      strictEqual(c.h.client._cache.bypass, 1)
+      strictEqual(c.total(), 80, 'an answer over the bound evicted something')
+      await c.load('/b')
+      strictEqual(c.calls.length, 4)
+
+      await c.load('/large')
+      strictEqual(c.total(), 90)
+      strictEqual(c.entries().length, 1, 'the large answer evicted the older ones')
+      await c.load('/large')
+      strictEqual(c.calls.length, 5)
+      await c.load('/a')
+      strictEqual(c.calls.length, 6)
+    })
+
+    test(lang + ': values are counted by the length of their text', async () => {
+      const c = cached({ maxBytes: 20 }, (path) => makeResponse(200, { v: '/over' === path ? 'x'.repeat(13) : 'x' }))
+      await c.load('/w')
+      strictEqual(c.total(), '{"v":"x"}'.length)
+      await c.load('/over')
+      strictEqual(c.h.client._cache.bypass, 1)
+    })
+
+    test(lang + ': an entry replaced, expired, evicted or dropped by a write gives its text back', async () => {
+      const clock = makeClock()
+      const c = cached({ max: 2, now: clock.now }, (_path, n) => 9 === n ? makeResponse(500) : texted('"' + n + '"'))
+      await c.load('/a')
+      strictEqual(c.total(), 3)
+      clock.advance(20000)
+      await c.load('/a')
+      strictEqual(c.total(), 3, 'the expired entry was counted beside its replacement')
+      await c.load('/b')
+      await c.load('/c')
+      strictEqual(c.total(), 6, 'the evicted entry stayed counted')
+      await c.h.op({ op: 'update', path: '/b' })
+      strictEqual(c.total(), 3)
+      await c.h.op({ op: 'update', path: '/c' })
+      strictEqual(c.total(), 0, 'the store is empty and its total is not')
+
+      await c.load('/d')
+      strictEqual(c.calls.length, 7)
+      strictEqual(c.total(), 3)
+      clock.advance(20000)
+      await c.load('/e')
+      strictEqual(c.total(), 6)
+      strictEqual((await c.h.op({ op: 'load', path: '/d' })).ok, false)
+      strictEqual(c.total(), 3, 'the entry of a read that then failed stayed counted')
+    })
+  }
 
   test('re-fetches after the ttl expires', async () => {
     const clock = makeClock()

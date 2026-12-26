@@ -45,6 +45,13 @@ function makeResponse(status: number, data?: any, headers?: Record<string, any>)
 }
 
 
+// An answer as the SDK's own transport gives one: the text, and the values it
+// parses to.
+function makeTexted(text: string): any {
+  return { ...makeResponse(200), text: async () => text, json: async () => JSON.parse(text) }
+}
+
+
 type ServerFn = (ctx: any, url: string, fetchdef: any) => any
 
 
@@ -314,5 +321,6 @@ export {
   makeClient,
   makeClock,
   makeResponse,
+  makeTexted,
   defaultServer,
 }

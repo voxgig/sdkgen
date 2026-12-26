@@ -4,6 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isJsonMedia } from '../../utility/MediaUtility'
+import { jsonify } from '../../utility/StructUtility'
 
 
 class CacheFeature extends BaseFeature {
@@ -14,6 +15,7 @@ class CacheFeature extends BaseFeature {
   _client?: ProjectNameSDK
   _options: any = {}
   _store: Map<string, any> = new Map()
+  _size = 0
   _key?: Promise<any>
 
 
@@ -27,6 +29,7 @@ class CacheFeature extends BaseFeature {
     }
 
     this._store = new Map()
+    this._size = 0
     this._key = cacheKey()
 
     const self = this
@@ -63,6 +66,7 @@ class CacheFeature extends BaseFeature {
       this._track('hit')
       return this._replay(hit.snapshot)
     }
+    this._drop(key)
 
     const res = await inner(ctx, url, fetchdef)
 
@@ -84,14 +88,13 @@ class CacheFeature extends BaseFeature {
 
       const ttl = cacheLifetime(snapshot.headers,
         null == this._options.ttl ? 5000 : this._options.ttl)
-      if (ttl <= 0) {
+      const size = (snapshot.reads ? snapshot.text : jsonify(snapshot.data, { indent: 0 })).length
+      if (ttl <= 0 || this._maxBytes() < size) {
         this._track('bypass')
         return this._replay(snapshot)
       }
 
-      this._store.delete(key)
-      this._evict()
-      this._store.set(key, { expiry: now + ttl, scope: urlScope(url), snapshot })
+      this._put(key, { expiry: now + ttl, scope: urlScope(url), size, snapshot })
       this._track('miss')
       return this._replay(snapshot)
     }
@@ -114,7 +117,7 @@ class CacheFeature extends BaseFeature {
     const collection = urlParent(path)
     for (const [key, entry] of this._store) {
       if (scopeUnder(entry.scope, path) || entry.scope === collection) {
-        this._store.delete(key)
+        this._drop(key)
       }
     }
   }
@@ -135,15 +138,18 @@ class CacheFeature extends BaseFeature {
   }
 
 
+  // An entry keeps one form of the body: its text where the transport offers
+  // it, else a copy of the values it handed over.
   async _snapshot(this: any, res: any): Promise<any> {
+    const reads = 'function' === typeof res.text
     let data: any = undefined
     let text: any = undefined
     let unread: any = undefined
     let failed = false
-    if ('function' === typeof res.text) {
+    if (reads) {
       try {
         text = await res.text()
-        data = '' === text.trim() ? undefined : JSON.parse(text)
+        parseBody(text)
       }
       catch (err: any) {
         // Unread, or not JSON: the replay's text() hands the same failure on.
@@ -151,14 +157,15 @@ class CacheFeature extends BaseFeature {
         unread = null == text ? err : undefined
       }
     }
-    else if ('function' === typeof res.json) {
-      try { data = await res.json() } catch (_e) { data = undefined }
+    else {
+      try { data = await res.json?.() } catch (_e) { }
+      data = copyValue(data)
     }
     const headers: any = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {
       res.headers.forEach((v: any, k: any) => headers[k] = v)
     }
-    return { status: res.status, statusText: res.statusText, data, headers, text, unread, failed }
+    return { status: res.status, statusText: res.statusText, headers, reads, text, unread, failed, data }
   }
 
 
@@ -168,8 +175,9 @@ class CacheFeature extends BaseFeature {
       status: snapshot.status,
       statusText: snapshot.statusText,
       body: 'not-used',
-      json: async () => snapshot.data,
-      ...(null == snapshot.text && null == snapshot.unread ? {} : {
+      json: async () => snapshot.failed ? undefined :
+        snapshot.reads ? parseBody(snapshot.text) : copyValue(snapshot.data),
+      ...(!snapshot.reads ? {} : {
         text: async () => {
           if (null != snapshot.unread) {
             throw snapshot.unread
@@ -187,15 +195,29 @@ class CacheFeature extends BaseFeature {
   }
 
 
-  _evict(this: any) {
+  _put(this: any, key: string, entry: any) {
+    this._drop(key)
     const max = null == this._options.max ? 256 : this._options.max
-    while (this._store.size >= max) {
-      const oldest = this._store.keys().next().value
-      if (null == oldest) {
-        break
-      }
-      this._store.delete(oldest)
+    while (0 < this._store.size &&
+      (max <= this._store.size || this._maxBytes() < this._size + entry.size)) {
+      this._drop(this._store.keys().next().value)
     }
+    this._store.set(key, entry)
+    this._size += entry.size
+  }
+
+
+  _drop(this: any, key: string) {
+    const entry = this._store.get(key)
+    if (null != entry) {
+      this._store.delete(key)
+      this._size -= entry.size
+    }
+  }
+
+
+  _maxBytes(this: any): number {
+    return null == this._options.maxBytes ? 33554432 : this._options.maxBytes
   }
 
 
@@ -265,6 +287,22 @@ function cacheLifetime(headers: Record<string, any>, ttl: number): number {
     }
   }
   return life
+}
+
+
+function parseBody(text: string): any {
+  return '' === text.trim() ? undefined : JSON.parse(text)
+}
+
+
+// Plain objects and lists are copied; any other value is handed on as it came.
+function copyValue(val: any): any {
+  if (Array.isArray(val)) {
+    return val.map((sub: any) => copyValue(sub))
+  }
+  const proto = null == val || 'object' !== typeof val ? undefined : Object.getPrototypeOf(val)
+  return null === proto || 'Object' === proto?.constructor?.name ?
+    Object.fromEntries(Object.entries(val).map(([key, sub]) => [key, copyValue(sub)])) : val
 }
 
 

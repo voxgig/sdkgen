@@ -155,6 +155,14 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 	})
 }
 
+// What a feature that lists its records on the client keeps of them. The
+// default keeps a thousand.
+var fhMaxCases = []struct {
+	max     any
+	records int
+	kept    int
+}{{2, 3, 2}, {0, 3, 0}, {nil, 1001, 1000}}
+
 // --- netsim -----------------------------------------------------------------
 
 func TestFeatureNetsim(t *testing.T) {
@@ -269,6 +277,23 @@ func TestFeatureNetsim(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps-the-last-max-records", func(t *testing.T) {
+		for _, c := range fhMaxCases {
+			f := feat.NewNetsimFeature()
+			h := fhMake(nil, fhF(f, map[string]any{"errorTimes": 1, "failTimes": 2, "max": c.max}))
+			for i := 0; i < c.records; i++ {
+				h.op(fhOpSpec{op: "load"})
+			}
+			if f.Calls != c.records || len(f.Applied) != c.kept {
+				t.Fatalf("max %v: %d calls counted, %d records kept, want %d and %d",
+					c.max, f.Calls, len(f.Applied), c.records, c.kept)
+			}
+			if c.kept > 0 && f.Applied[0]["failStatus"] != 503 {
+				t.Errorf("max %v: the oldest record kept is %v, want the second call's", c.max, f.Applied[0])
+			}
+		}
+	})
+
 	t.Run("inactive-does-not-wrap", func(t *testing.T) {
 		f := feat.NewNetsimFeature()
 		h := fhMake(nil, fhF(f, map[string]any{"active": false, "offline": true}))
@@ -313,6 +338,31 @@ func TestFeatureRetry(t *testing.T) {
 		res := h.op(fhOpSpec{op: "load"})
 		if res.result.Status != 500 {
 			t.Errorf("expected final 500, got %d", res.result.Status)
+		}
+	})
+
+	t.Run("keeps-the-last-max-records", func(t *testing.T) {
+		for _, c := range fhMaxCases {
+			clock := &fhClock{}
+			rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+				if n <= c.records {
+					return fhResponse(503, nil, nil), nil
+				}
+				return fhResponse(200, map[string]any{"ok": true}, nil), nil
+			}}
+			f := feat.NewRetryFeature()
+			h := fhMake(rec.fetch, fhF(f, map[string]any{"retries": c.records, "max": c.max,
+				"minDelay": 1, "factor": 1, "jitter": false, "sleep": clock.sleep}))
+			if res := h.op(fhOpSpec{op: "load"}); !res.ok {
+				t.Fatalf("expected success after the retries: %v", res.err)
+			}
+			if f.Attempts != c.records || len(f.Retries) != c.kept {
+				t.Fatalf("max %v: %d attempts counted, %d records kept, want %d and %d",
+					c.max, f.Attempts, len(f.Retries), c.records, c.kept)
+			}
+			if c.kept > 0 && f.Retries[0]["attempt"] != 2 {
+				t.Errorf("max %v: the oldest record kept is %v, want the second retry's", c.max, f.Retries[0])
+			}
 		}
 	})
 
@@ -669,6 +719,21 @@ func TestFeatureRatelimit(t *testing.T) {
 
 // --- cache --------------------------------------------------------------------
 
+// fhCacheEntries and fhCacheTotal read what a cache holds, which no exported
+// member shows.
+func fhCacheEntries(f *feat.CacheFeature) []reflect.Value {
+	out := []reflect.Value{}
+	entries := reflect.ValueOf(f).Elem().FieldByName("store").MapRange()
+	for entries.Next() {
+		out = append(out, entries.Value().Elem())
+	}
+	return out
+}
+
+func fhCacheTotal(f *feat.CacheFeature) int64 {
+	return reflect.ValueOf(f).Elem().FieldByName("size").Int()
+}
+
 func TestFeatureCache(t *testing.T) {
 	fhSkipWithout(t, "cache")
 
@@ -780,6 +845,132 @@ func TestFeatureCache(t *testing.T) {
 		h.op(fhOpSpec{op: "load", path: "/a"}) // miss again
 		if len(rec.calls) != 3 {
 			t.Errorf("expected 3 calls, got %d", len(rec.calls))
+		}
+	})
+
+	t.Run("each-answer-has-a-body-of-its-own", func(t *testing.T) {
+		text := `{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null}`
+		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) { return fhTexted(text), nil }}
+		f := feat.NewCacheFeature()
+		h := fhMake(rec.fetch, fhF(f, map[string]any{"ttl": 10000}))
+		load := func() (map[string]any, any) {
+			res := h.op(fhOpSpec{op: "load", path: "/w/1"})
+			return res.data.(map[string]any), res.ctx.Response.Body
+		}
+		want := fhTexted(text)["json"].(func() any)()
+		miss, _ := load()
+		hit, body := load()
+		for _, seen := range []map[string]any{miss, hit} {
+			if !reflect.DeepEqual(want, any(seen)) {
+				t.Fatalf("expected %v, got %v", want, seen)
+			}
+			seen["list"].([]any)[1].(map[string]any)["deep"] = "changed"
+			seen["id"] = "changed"
+			if later, _ := load(); !reflect.DeepEqual(want, any(later)) {
+				t.Errorf("a change to one answer reached a later one: %v", later)
+			}
+		}
+		if len(rec.calls) != 1 || body != text {
+			t.Errorf("expected 1 call and the text itself, got %d and %v", len(rec.calls), body)
+		}
+		for _, entry := range fhCacheEntries(f) {
+			if snapshot := entry.FieldByName("snapshot").Elem(); !snapshot.FieldByName("data").IsNil() {
+				t.Error("the entry holds a parsed body beside the text")
+			}
+			if size := entry.FieldByName("size").Int(); size != int64(len(text)) {
+				t.Errorf("the entry counts %d, want the %d bytes of its text", size, len(text))
+			}
+		}
+	})
+
+	t.Run("values-come-back-as-the-transport-gave-them", func(t *testing.T) {
+		seed := map[string]any{"id": "w1", "moons": 3, "list": []any{int64(1), map[string]any{"deep": true}}}
+		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) { return fhResponse(200, seed, nil), nil }}
+		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}))
+		load := func() map[string]any {
+			return h.op(fhOpSpec{op: "load", path: "/w/1"}).data.(map[string]any)
+		}
+		want := map[string]any{"id": "w1", "moons": 3, "list": []any{int64(1), map[string]any{"deep": true}}}
+		for i, seen := range []map[string]any{load(), load()} {
+			if !reflect.DeepEqual(want, seen) {
+				t.Fatalf("answer %d: expected %v, got %v", i, want, seen)
+			}
+			seen["list"].([]any)[1].(map[string]any)["deep"] = "changed"
+			seen["id"] = "changed"
+			if !reflect.DeepEqual(want, seed) {
+				t.Fatalf("answer %d: a change reached the transport's own value: %v", i, seed)
+			}
+		}
+		seed["id"] = "theirs"
+		if later := load(); !reflect.DeepEqual(want, later) || len(rec.calls) != 1 {
+			t.Errorf("expected the entry unchanged after 1 call, got %v after %d", later, len(rec.calls))
+		}
+	})
+
+	t.Run("bounds-the-text-of-the-store", func(t *testing.T) {
+		sizes := map[string]int{"/a": 40, "/b": 40, "/c": 40, "/large": 90, "/over": 101}
+		f := feat.NewCacheFeature()
+		calls := 0
+		h := fhMake(func(_ *sdk.Context, url string, _ map[string]any) (any, error) {
+			calls++
+			return fhTexted("\"" + strings.Repeat("x", sizes[strings.TrimPrefix(url, "http://api.test")]-2) + "\""), nil
+		}, fhF(f, map[string]any{"ttl": 10000, "maxBytes": 100}))
+		for i, c := range []struct {
+			path  string
+			calls int
+			total int64
+		}{
+			{"/a", 1, 40}, {"/b", 2, 80},
+			// The oldest goes, and the two newest stay.
+			{"/c", 3, 80}, {"/b", 3, 80}, {"/c", 3, 80},
+			// Longer than the bound by itself: handed on whole, and nothing goes.
+			{"/over", 4, 80}, {"/b", 4, 80},
+			{"/large", 5, 90}, {"/large", 5, 90}, {"/b", 6, 40},
+		} {
+			res := h.op(fhOpSpec{op: "load", path: c.path})
+			if data, _ := res.data.(string); len(data) != sizes[c.path]-2 {
+				t.Fatalf("read %d, %s: %d characters", i, c.path, len(data))
+			}
+			if calls != c.calls || fhCacheTotal(f) != c.total {
+				t.Fatalf("read %d, %s: %d calls and a total of %d, want %d and %d",
+					i, c.path, calls, fhCacheTotal(f), c.calls, c.total)
+			}
+		}
+		if f.Bypass != 1 {
+			t.Errorf("expected 1 bypass, got %d", f.Bypass)
+		}
+	})
+
+	t.Run("an-entry-gives-its-text-back", func(t *testing.T) {
+		clock := &fhClock{}
+		rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+			if n == 9 {
+				return fhResponse(500, nil, nil), nil
+			}
+			return fhTexted("\"" + strconv.Itoa(n) + "\""), nil
+		}}
+		f := feat.NewCacheFeature()
+		h := fhMake(rec.fetch, fhF(f, map[string]any{"ttl": 10000, "max": 2, "now": clock.now}))
+		for i, c := range []struct {
+			op, path string
+			wait     int
+			total    int64
+		}{
+			{"load", "/a", 0, 3},
+			{"load", "/a", 20000, 3}, // replaces the expired one
+			{"load", "/b", 0, 6},
+			{"load", "/c", 0, 6}, // evicts /a
+			{"update", "/b", 0, 3},
+			{"update", "/c", 0, 0},
+			{"load", "/d", 0, 3},
+			{"load", "/e", 20000, 6},
+			{"load", "/d", 0, 3}, // expired, and the read then failed
+		} {
+			clock.advance(c.wait)
+			h.op(fhOpSpec{op: c.op, path: c.path})
+			if total := fhCacheTotal(f); total != c.total {
+				t.Fatalf("step %d, %s %s: a total of %d, want %d", i, c.op, c.path, total, c.total)
+			}
 		}
 	})
 
@@ -1193,6 +1384,25 @@ func TestFeatureTelemetry(t *testing.T) {
 		}
 		if !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(span) || strings.Trim(span, "0") == "" {
 			t.Errorf("span id is not W3C: %q", span)
+		}
+	})
+
+	t.Run("keeps-the-last-max-spans", func(t *testing.T) {
+		for _, c := range fhMaxCases {
+			exported := 0
+			f := feat.NewTelemetryFeature()
+			h := fhMake(nil, fhF(f, map[string]any{"max": c.max,
+				"exporter": (func(map[string]any))(func(map[string]any) { exported++ })}))
+			for i := 1; i <= c.records; i++ {
+				h.op(fhOpSpec{op: "load", entity: "w" + strconv.Itoa(i)})
+			}
+			if exported != c.records || len(f.Spans) != c.kept || f.ActiveSpans != 0 {
+				t.Fatalf("max %v: %d exported, %d spans kept, %d active, want %d, %d and 0",
+					c.max, exported, len(f.Spans), f.ActiveSpans, c.records, c.kept)
+			}
+			if c.kept > 0 && f.Spans[0]["name"] != "w2.load" {
+				t.Errorf("max %v: the oldest span kept is %v, want w2.load", c.max, f.Spans[0]["name"])
+			}
 		}
 	})
 

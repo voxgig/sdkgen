@@ -283,7 +283,8 @@ failure of its `direct()` returns.
 The C, C++, Zig and OCaml SDKs have no transport of their own. The function
 given as `system.fetch` reports a body it could not read as JSON by setting
 `unreadable: true` on the response it returns, and the SDK then raises the
-same errors.
+same errors. For a body it could read, `unreadable: false` lets the
+[`cache`](../reference/features.md#cache) feature keep the text alone.
 
 Unless the client configures one, the SDKs of most targets send a
 browser-shaped `User-Agent`; the TS and JS SDKs do so under Node and leave the

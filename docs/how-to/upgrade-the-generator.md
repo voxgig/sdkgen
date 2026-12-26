@@ -6604,6 +6604,37 @@ The accessors, their types and what they return are the same, and `esbuild`,
 `node:fs`, or a process that gives up its access to the SDK's folder, must call
 each accessor it needs once beforehand.
 
+### Expect a feature to keep its last 1000 records
+
+`retry`, `telemetry` and `netsim` each list what they did on the client, as
+`client._retry.retries`, `client._telemetry.spans` and
+`client._netsim.applied`. Each list grew for as long as the client lived. It now
+keeps the last 1000 records, and the feature's new `max` option sets another
+number, as it does for `audit` and `debug`. The counts beside the lists still
+count every record, and the `exporter` of `telemetry` is still given every span.
+
+A program that reads more than 1000 records from one of these lists sets `max`
+higher, or takes its spans from `exporter`.
+
+### Expect the cache to hold at most 32 MiB of text
+
+The `cache` feature bounded its store by the number of entries alone, so 256
+large answers could take any amount of memory. A new option, `size.max`, also
+bounds the length of the stored bodies together, at 33554432 unless you set
+it. The oldest entry goes first. A body longer than that by itself is not
+stored, and counts as a `bypass`. A program that caches larger answers sets
+`size.max` higher.
+
+An entry now keeps the text of a body and no parsed value beside it, and each
+answer from the cache is parsed from that text. So each call gets a value of its
+own. Until now every answer from one entry was the same value, and a program
+that changed it changed what the next call got.
+
+One case needs a change: a wrapper of your own around the transport, beneath the
+cache, that changes what `json` gives. In every target but `ts` and `js`, where
+the cache always read the text, remove `unreadable` from the answer it
+returns. The cache then keeps the values the wrapper gave.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
