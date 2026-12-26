@@ -1261,6 +1261,25 @@ if (has_feature('validate')) {
     my ($checked, $errs) = $lift->({ 'sources' => {} }, $spec, {});
     is($checked->{audio}, '`$STRING`', 'F4: nothing lifted keeps the spec');
   }
+  for my $mode ('throw', 'report') {
+    for my $case (['t', 1], [5, 2]) {
+      my ($title, $count) = @$case;
+      my @seen;
+      my $h = harness([{ name => 'validate',
+        options => { mode => $mode, onInvalid => sub { push @seen, $_[0] } } }]);
+      my $f = $h->feature('validate');
+      $f->{spec} = { 'episode' => { 'op' => { 'create' => $spec } } };
+      my $ctx = $h->{utility}{make_context}->({ 'opname' => 'create',
+        'entity' => HarnessFakeEntity->new('episode'),
+        'reqdata' => { 'title' => $title, 'password' => 'hunter22' } }, $h->{rootctx});
+      $ctx->{sources} = { 'audio' => 7 };
+      $f->PreSpec($ctx);
+      is(defined $ctx->{out}{spec} ? 'throw' : 'report', $mode, "F6: $mode decides the call");
+      is_deeply([map { scalar @{ $_->{errs} } } @seen], [$count], "F6: $mode tells the callback once");
+      like($seen[0]{errs}[0], qr/audio to be file content/, "F6: $mode names the file");
+      is($seen[0]{data}{password}, '[redacted]', "F6: $mode masks the record");
+    }
+  }
 }
 
 

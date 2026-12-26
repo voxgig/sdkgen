@@ -1904,14 +1904,13 @@ public class FeatureTest {
   }
 
   private static RuntimeException validated(ValidateFeature f, Map<String, Object> sources) {
-    return validated(f, sources, "t");
+    return validated(f, sources, fhMap("title", "t"));
   }
 
   private static RuntimeException validated(ValidateFeature f, Map<String, Object> sources,
-      Object title) {
+      Map<String, Object> reqdata) {
     FhHarness h = fhMake(null);
-    Context ctx = h.utility.makeContext.apply(fhMap("opname", "create",
-        "reqdata", fhMap("title", title)), h.rootctx);
+    Context ctx = h.utility.makeContext.apply(fhMap("opname", "create", "reqdata", reqdata), h.rootctx);
     ctx.op = new JAVAPACKAGE.core.Operation(fhMap("entity", "episode", "name", "create",
         "input", "data"));
     ctx.sources = sources;
@@ -1938,12 +1937,27 @@ public class FeatureTest {
     assertEquals("validate_failed", fhErrCode(bad));
     assertTrue(bad.getMessage().contains("audio to be file content"), bad.getMessage());
 
+    for (String mode : List.of("throw", "report")) {
+      for (Object title : List.of("t", 5)) {
+        reports.clear();
+        RuntimeException err = validated(validating(fhMap("active", true, "mode", mode,
+            "onInvalid", (Consumer<Map<String, Object>>) reports::add)), fhMap("audio", 7),
+            fhMap("title", title, "password", "hunter22"));
+        assertEquals("report".equals(mode), err == null);
+        assertEquals(1, reports.size(), mode);
+        List<?> errs = (List<?>) reports.get(0).get("errs");
+        assertEquals("t".equals(title) ? 1 : 2, errs.size(), mode);
+        assertTrue(String.valueOf(errs.get(0)).contains("audio to be file content"), String.valueOf(errs));
+        assertEquals("[redacted]", ((Map<?, ?>) reports.get(0).get("data")).get("password"));
+      }
+    }
+
     RuntimeException none = validated(validating(fhMap("active", true)), fhMap());
     assertNotNull(none, "a missing field passed");
     assertTrue(none.getMessage().contains("audio"), none.getMessage());
 
     reports.clear();
-    validated(f, fhMap("audio", sdk.binary.bytes("SECRET-CONTENT")), 7);
+    validated(f, fhMap("audio", sdk.binary.bytes("SECRET-CONTENT")), fhMap("title", 7));
     assertFalse(reports.isEmpty(), "onInvalid was not called");
     assertFalse(String.valueOf(reports).contains("SECRET-CONTENT"), String.valueOf(reports));
   }

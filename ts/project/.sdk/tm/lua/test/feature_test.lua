@@ -1534,6 +1534,27 @@ describe("feature", function()
       local checked = lift({ sources = {} }, spec, {})
       assert.are.equal("`$STRING`", checked.audio)
     end)
+
+    it("F6: the callback hears of a wrong file, once and masked", function()
+      for _, mode in ipairs({ "throw", "report" }) do
+        for _, case in ipairs({ { "t", 1 }, { 5, 2 } }) do
+          local seen = {}
+          local h = make_client({ features = { { name = "validate", options = {
+            mode = mode, onInvalid = function(r) seen[#seen + 1] = r end } } } })
+          local f = h.client.features[1]
+          f.spec = { episode = { op = { create = spec } } }
+          local ctx = { client = h.client, utility = h.utility, out = {}, op = { name = "create", entity = "episode" },
+            reqdata = { title = case[1], password = "hunter22" }, sources = { audio = 7 },
+            make_error = function(_, code, msg) return { code = code, msg = msg } end }
+          f:PreSpec(ctx)
+          assert.are.equal(mode == "report", ctx.out["spec"] == nil)
+          assert.are.equal(1, #seen)
+          assert.are.equal(case[2], #seen[1].errs)
+          assert.is_truthy(seen[1].errs[1]:find("audio to be file content", 1, true))
+          assert.are.equal("[redacted]", seen[1].data.password)
+        end
+      end
+    end)
   end) end
 
 

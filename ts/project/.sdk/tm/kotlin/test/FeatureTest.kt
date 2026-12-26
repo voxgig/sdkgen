@@ -1851,10 +1851,9 @@ class FeatureTest {
   }
 
   private fun validated(f: ValidateFeature, sources: MutableMap<String, Any?>,
-    title: Any? = "t"): RuntimeException? {
+    reqdata: MutableMap<String, Any?> = fhMap("title", "t")): RuntimeException? {
     val h = fhMake(null)
-    val ctx = h.utility.makeContext(fhMap("opname", "create", "reqdata", fhMap("title", title)),
-      h.rootctx)
+    val ctx = h.utility.makeContext(fhMap("opname", "create", "reqdata", reqdata), h.rootctx)
     ctx.op = KOTLINPACKAGE.core.Operation(fhMap("entity", "episode", "name", "create",
       "input", "data"))
     ctx.sources = sources
@@ -1881,12 +1880,27 @@ class FeatureTest {
     assertEquals("validate_failed", fhErrCode(bad))
     assertTrue(bad!!.message!!.contains("audio to be file content"), bad.message)
 
+    for (mode in listOf("throw", "report")) {
+      for ((title, count) in listOf<Pair<Any?, Int>>("t" to 1, 5 to 2)) {
+        reports.clear()
+        val told = validating(fhMap("active", true, "mode", mode))
+        told.onInvalid = { reports.add(it) }
+        val err = validated(told, fhMap("audio", 7), fhMap("title", title, "password", "hunter22"))
+        assertEquals("report" == mode, null == err)
+        assertEquals(1, reports.size, mode)
+        val errs = reports[0]["errs"] as List<*>
+        assertEquals(count, errs.size, mode)
+        assertTrue(errs[0].toString().contains("audio to be file content"), errs.toString())
+        assertEquals("[redacted]", (reports[0]["data"] as Map<*, *>)["password"])
+      }
+    }
+
     val none = validated(validating(fhMap("active", true)), fhMap())
     assertNotNull(none, "a missing field passed")
     assertTrue(none!!.message!!.contains("audio"), none.message)
 
     reports.clear()
-    validated(f, fhMap("audio", sdk.binary.bytes("SECRET-CONTENT")), 7)
+    validated(f, fhMap("audio", sdk.binary.bytes("SECRET-CONTENT")), fhMap("title", 7))
     assertFalse(reports.isEmpty(), "onInvalid was not called")
     assertFalse(reports.toString().contains("SECRET-CONTENT"), reports.toString())
   }

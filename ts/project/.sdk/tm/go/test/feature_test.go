@@ -2555,6 +2555,31 @@ func TestFeatureValidateContent(t *testing.T) {
 			t.Fatalf("onInvalid received the content: %v", seen)
 		}
 	})
+
+	t.Run("F6-onInvalid-hears-of-a-wrong-file-once-and-masked", func(t *testing.T) {
+		for _, mode := range []string{"throw", "report"} {
+			for title, count := range map[any]int{"t": 1, 5: 2} {
+				seen := []map[string]any{}
+				f := feat.NewValidateFeature()
+				h := fhMake(nil, fhF(f, map[string]any{"mode": mode, "onInvalid": func(report map[string]any) {
+					seen = append(seen, report)
+				}}))
+				h.op(fhOpSpec{entity: "episode", op: "create",
+					reqdata: map[string]any{"title": title, "password": "hunter22"},
+					sources: map[string]any{"audio": 7}})
+				if 1 != len(seen) {
+					t.Fatalf("%s: %d reports", mode, len(seen))
+				}
+				errs, _ := seen[0]["errs"].([]string)
+				if count != len(errs) || !strings.Contains(errs[0], "audio to be file content") {
+					t.Fatalf("%s: errs %v", mode, seen[0]["errs"])
+				}
+				if data, _ := seen[0]["data"].(map[string]any); "[redacted]" != data["password"] {
+					t.Fatalf("%s: password %v", mode, data["password"])
+				}
+			}
+		}
+	})
 }
 
 func TestFeatureTimeoutTransfer(t *testing.T) {

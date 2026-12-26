@@ -1989,29 +1989,42 @@ class FeatureTest extends TestCase
         $this->needs('validate');
         $h = new FtHarness([]);
         $seen = [];
-        $run = function (array $sources, bool $strict = false) use ($h, &$seen): ?ProjectNameError {
+        $run = function (array $sources, array $options = [], array $reqdata = ['title' => 't'])
+            use ($h, &$seen): ?ProjectNameError {
+            $strict = $options['strict'] ?? false;
             $v = ProjectNameConfig::make_feature('validate');
-            $v->init($h->rootctx, ['active' => true, 'strict' => $strict,
+            $v->init($h->rootctx, $options + ['active' => true,
                 'onInvalid' => function ($x) use (&$seen) { $seen[] = $x; }]);
             $close = new \ReflectionMethod($v, '_close');
             $prop = new \ReflectionProperty($v, 'spec');
             $prop->setValue($v, $strict ? $close->invoke(null, self::VALIDATE_SPEC) : self::VALIDATE_SPEC);
             $ctx = ($h->utility->make_context)(['opname' => 'create', 'client' => $h->client,
                 'utility' => $h->utility, 'entity' => new FtEntity('episode'),
-                'reqdata' => ['title' => 't']], $h->rootctx);
+                'reqdata' => $reqdata], $h->rootctx);
             $ctx->sources = $sources;
             $v->PreSpec($ctx);
             return $ctx->out['spec'] ?? null;
         };
         $src = ProjectNameBinary::bytes('RIFF-CONTENT', ['type' => 'audio/wav']);
         $this->assertNull($run(['audio' => $src]));
-        $this->assertNull($run(['audio' => $src], true));
+        $this->assertNull($run(['audio' => $src], ['strict' => true]));
         $this->assertNull($run(['audio' => [$src, "\x00\x01", 'text']]));
         $bad = $run(['audio' => 7]);
         $this->assertSame('validate_failed', self::code($bad));
         $this->assertStringContainsString('audio to be file content', $bad->getMessage());
         $this->assertStringContainsString('audio', $run([])->getMessage());
         $this->assertStringNotContainsString('RIFF-CONTENT', json_encode($seen));
+
+        foreach (['throw', 'report'] as $mode) {
+            foreach ([['t', 1], [5, 2]] as [$title, $count]) {
+                $seen = [];
+                $out = $run(['audio' => 7], ['mode' => $mode], ['title' => $title, 'password' => 'hunter22']);
+                $this->assertSame($mode === 'report', $out === null);
+                $this->assertSame([$count], array_map(fn ($r) => count($r['errs']), $seen), $mode);
+                $this->assertStringContainsString('audio to be file content', $seen[0]['errs'][0]);
+                $this->assertSame('[redacted]', $seen[0]['data']['password']);
+            }
+        }
 
         $ctx = ($h->utility->make_context)(['opname' => 'create', 'client' => $h->client,
             'utility' => $h->utility, 'entity' => new FtEntity('episode'), 'reqdata' => ['title' => $src],

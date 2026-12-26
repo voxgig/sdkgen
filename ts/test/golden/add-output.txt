@@ -266,7 +266,7 @@ tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj 03defb4a7dac
-tm/clojure/src/sdk/features.clj da0cd4ebf26c
+tm/clojure/src/sdk/features.clj 140c1d778750
 tm/clojure/src/sdk/make_options.clj 98273f781fa5
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
@@ -274,7 +274,7 @@ tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
 tm/clojure/test/sdk/test/codec_test.clj e29328d72bcd
 tm/clojure/test/sdk/test/concurrency.clj 564615a8aa81
 tm/clojure/test/sdk/test/construction.clj 272c9de6d1fb
-tm/clojure/test/sdk/test/feature.clj c2751d19f020
+tm/clojure/test/sdk/test/feature.clj d195d10b6ced
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 252621b6b1c5
 tm/clojure/test/sdk/test/feature/hmac.clj 8f1e53d1092a
 tm/clojure/test/sdk/test/feature/secrets.clj 27caec3744bd
@@ -683,7 +683,7 @@ tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 6403072486f8
 tm/elixir/test/concurrency_test.exs 558b8f310a28
 tm/elixir/test/construction_test.exs e8b130c28b95
-tm/elixir/test/feature_test.exs 9587a5d8206f
+tm/elixir/test/feature_test.exs bafe1e5e8aa3
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 18520b639d1e
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
@@ -1579,7 +1579,7 @@ tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
 tm/perl/t/codec_test.t 2dffeb9dafdc
 tm/perl/t/construction.t 4439728a4b52
-tm/perl/t/feature.t 15880cfde573
+tm/perl/t/feature.t 227ef93d8e61
 tm/perl/t/feature_corpus.t b84169ae35f0
 tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t f037bc9ef11b
@@ -1701,7 +1701,7 @@ tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php 6f08268c8c68
 tm/php/test/ConstructionTest.php 7bd5f8c2adb2
 tm/php/test/FeatureCorpusTest.php 1c08c50a47f8
-tm/php/test/FeatureTest.php afe17acdcd90
+tm/php/test/FeatureTest.php 4e7e6e07846d
 tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php 5fac5c3737cc
 tm/php/test/Omni.php d7f82c29bdf2
@@ -1874,7 +1874,7 @@ tm/py/test/sdk-test-control.json ea9bf9046c8a
 tm/py/test/test_codec.py ea5c637b452c
 tm/py/test/test_concurrency.py 226b4866aba1
 tm/py/test/test_construction.py 433ed588a636
-tm/py/test/test_feature.py 1f694be28424
+tm/py/test/test_feature.py 11b2eb724295
 tm/py/test/test_feature_corpus.py 36570a4fb906
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py eec1f6242928
@@ -1978,7 +1978,7 @@ tm/rb/test/codec_test.rb 3150efa8815b
 tm/rb/test/concurrency_test.rb 853fc7802074
 tm/rb/test/construction_test.rb 3a279bf7ae33
 tm/rb/test/feature_corpus_test.rb 78a6f81babcf
-tm/rb/test/feature_test.rb 8d1f012aa959
+tm/rb/test/feature_test.rb 782b899c0d6e
 tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb 120f49b89dab
 tm/rb/test/omni.rb 048321855200
@@ -2256,7 +2256,7 @@ tm/scala/feature/StreamingFeature.scala 7e5f982933ae
 tm/scala/feature/TelemetryFeature.scala 3d79542b9d77
 tm/scala/feature/TestFeature.scala 4e655f966258
 tm/scala/feature/TimeoutFeature.scala f64584a82e70
-tm/scala/feature/ValidateFeature.scala 1b77f7c537de
+tm/scala/feature/ValidateFeature.scala 58e5dc3be671
 tm/scala/feature/binary/BinarySession.scala bbc9264f86be
 tm/scala/feature/binary/plugin/digest/DigestPlugin.scala a146903cd58f
 tm/scala/feature/binary/plugin/fs/FsPlugin.scala 0f9e12f35375
@@ -2298,7 +2298,7 @@ tm/scala/feature/secrets/sekreto/plugins/Minivault.scala a25ac5dc4710
 tm/scala/feature/secrets/sekreto/plugins/Onepassword.scala f9782b608a38
 tm/scala/feature/secrets/sekreto/plugins/Secretspec.scala cb432ba2dfde
 tm/scala/feature/secrets/sekreto/plugins/Sigv4.scala 8c2ff827f092
-tm/scala/sdktest/CodecTest.scala ce4d8242e43f
+tm/scala/sdktest/CodecTest.scala 50c5cf396da4
 tm/scala/sdktest/ConcurrencyTest.scala a355cc25d435
 tm/scala/sdktest/ConstructionTest.scala 29b78b810fd7
 tm/scala/sdktest/FileContentTest.scala c0320bfeffa1

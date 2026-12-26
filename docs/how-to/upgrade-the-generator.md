@@ -6153,6 +6153,7 @@ beyond [the safe path](#the-safe-path). Read the part that names your project:
 | sets a credential of its own in a cookie or in the query | [Expect a credential you set in a cookie or in the query to go out](#expect-a-credential-you-set-in-a-cookie-or-in-the-query-to-go-out) |
 | passes `direct()` or `prepare()` a path that holds a query | [Expect a path to keep the query it holds](#expect-a-path-to-keep-the-query-it-holds) |
 | sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
+| gives the `validate` feature a `sink` | [Expect a `validate` sink to be called for a wrong file, with masked values](#expect-a-validate-sink-to-be-called-for-a-wrong-file-with-masked-values) |
 | runs a `c`, `cpp`, `lua`, `java`, `scala`, `clojure` or `csharp` SDK in a language other than English | [Send the same request in every language](#send-the-same-request-in-every-language) |
 
 ### Move apidef to 11 with this release, not before
@@ -6549,6 +6550,21 @@ In `elixir`, whose HTTP client refuses a `POST` or a `PATCH` without a body, suc
 a request failed. It is now sent, with an empty one. In `rb`, such a request
 declared its empty body as a form where it had no `Content-Type`, and now
 declares none.
+
+### Expect a `validate` sink to be called for a wrong file, with masked values
+
+The `sink` of the `validate` feature is now called for a file field that holds
+something other than file content. Before, the sink was not called: the
+operation failed without it, and with `mode: 'report'` the request was sent and
+nothing said so. `go` and `py` called theirs already. An operation with a wrong
+file and a wrong field calls the sink once, with both errors.
+
+The record the sink receives is now a masked copy, as the record of every other
+feature is. A value under a name such as `password` or `token` reads
+`[redacted]` there, and so does a value the client holds as a secret. If your
+sink reads such a value, read it from the data your code passed instead, or name
+the keys to mask in the client's [`clean.keys`](../explanation/secret-redaction.md)
+option.
 
 ### Send the same request in every language
 
