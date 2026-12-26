@@ -8,15 +8,11 @@ const { OPTION, option } = require('../../utility/OptionUtility')
 const PARTS = ['cursor', 'next', 'nextPage']
 
 
-// Pagination support for list operations. On the way out (PreRequest) it
-// stamps page/limit (or a cursor) into the request query; on the way back
-// (PreResult) it reads the server's pagination signals — a `Link:
-// rel="next"` header, `X-Next-Page`/`X-Total-Count` headers, or `next`/
-// `cursor`/`hasMore` fields in the body (snake_case forms too) — and
-// records them on `ctx.result.paging` and the caller's `ctrl.paging`.
-// Generated SDKs build auto-iteration on top of this
-// (advance the cursor/page and re-issue the list call until `hasMore` is
-// false). Parameter names and page size are configurable.
+// Pagination for list operations. PreRequest asks for the page that the
+// caller's `ctrl.paging` names, or for the first one. PreResult reads what the
+// answer says of the next page, in its headers and its body, and records it
+// there and on `ctx.result.paging`, so that a program can list until `hasMore`
+// is false.
 class PagingFeature extends BaseFeature {
   version = '0.0.1'
   name = 'paging'
@@ -84,8 +80,7 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // Only now are the records of a page unwrapped, and one without any ends a
-  // scroll.
+  // Only now are the records of a page unwrapped. One without any ends a scroll.
   PreDone(ctx) {
     const result = ctx.result
     if (null != result?.paging && Array.isArray(result.resdata) && 0 === result.resdata.length) {
@@ -110,8 +105,9 @@ class PagingFeature extends BaseFeature {
     // A part of a page the model finds in the answer is read at its path alone.
     const form = this._form(point)
 
-    // Set when the response states hasMore outright.
-    let explicitMore = false
+    // Whether another page follows, where the answer states it.
+    let explicitMore
+    const flag = (val) => { if ('boolean' === typeof val) { explicitMore = val } }
 
     const paging = {
       page: this._num(this._header(headers, 'x-page')),
@@ -139,54 +135,37 @@ class PagingFeature extends BaseFeature {
     if (null != page && body && 'object' === typeof body) {
       const struct = ctx.utility.struct
 
-      // `connpath` locates the connection object inside the response
-      // envelope (data.<field>); the cursor/more paths are relative to it.
+      // The other paths start at the connection, which `connpath` finds.
       const conn = null == page.connpath || '' === page.connpath ? body :
         (struct.getpath(body, page.connpath) || body)
 
-      const cursor = struct.getpath(conn, page.cursor)
-      const more = struct.getpath(conn, page.more)
-
-      if (!this._none(cursor)) { paging.cursor = cursor }
-      if ('boolean' === typeof more) {
-        paging.hasMore = more
-        explicitMore = true
-      }
+      paging.cursor = this._mark(struct.getpath(conn, page.cursor))
+      flag(struct.getpath(conn, page.more))
     }
 
-    const next = this._next(this._mark(this._at(ctx, form.next)))
-    if (null != next) {
-      if (this._isLink(next)) { paging.next = next }
-      else { paging.cursor = next }
-    }
-    if (null != form.cursor) { paging.cursor = this._next(this._mark(this._at(ctx, form.cursor))) }
-    const more = this._at(ctx, form.more)
-    if ('boolean' === typeof more) {
-      paging.hasMore = more
-      explicitMore = true
-    }
+    // A `next` is a link, the number of a page, a cursor, or whether one follows.
+    const held = null == form.next ? body?.next : this._at(ctx, form.next)
+    const next = this._cursor(ctx, held)
+    const href = this._link(held)
+    if (null != href) { paging.next = null == form.next ? paging.next ?? href : href }
+    else if (this._byNumber(point, next)) { paging.nextPage = paging.nextPage ?? Number(next) }
+    else { paging.cursor = next ?? paging.cursor }
+    if (null != form.cursor) { paging.cursor = this._cursor(ctx, this._at(ctx, form.cursor)) }
+    flag(null == form.more ? held : this._at(ctx, form.more))
 
     // Body-level signals; camelCase forms win over snake_case ones.
     if (body && 'object' === typeof body) {
-      const next = this._next(body.next)
-      if (null == form.next && null != next) {
-        if (this._isLink(next)) { paging.next = paging.next || next }
-        else if (null == form.cursor) { paging.cursor = next }
-      }
       if (null == form.cursor) {
         // Beside a next cursor, even an empty one, `cursor` names the page at hand.
-        const named = 'nextCursor' in body || 'next_cursor' in body
-        paging.cursor = this._first(body, named ? ['nextCursor', 'next_cursor'] : ['cursor']) ?? paging.cursor
+        const names = 'nextCursor' in body || 'next_cursor' in body ? ['nextCursor', 'next_cursor'] : ['cursor']
+        paging.cursor = names.map((name) => this._cursor(ctx, body[name])).find((val) => null != val) ??
+          paging.cursor
       }
-      paging.nextPage = paging.nextPage ?? this._mark(this._first(body, ['nextPage', 'next_page']))
-      if (null == form.more && 'boolean' === typeof body.has_more) {
-        paging.hasMore = body.has_more
-        explicitMore = true
-      }
-      if (null == form.more && 'boolean' === typeof body.hasMore) {
-        paging.hasMore = body.hasMore
-        explicitMore = true
-      }
+      const page = this._next(body.nextPage) ?? this._next(body.next_page)
+      const href = this._whole(page) ? undefined : this._link(page)
+      if (null == href) { paging.nextPage = paging.nextPage ?? page }
+      else if (null == form.next) { paging.next = paging.next ?? href }
+      if (null == form.more) { [body.has_more, body.hasMore].forEach(flag) }
     }
 
     // A link to another origin is recorded, never followed, and ends the walk.
@@ -208,7 +187,7 @@ class PagingFeature extends BaseFeature {
     // What the server states wins over what a cursor implies: a last page
     // normally carries both an end cursor and `hasNextPage: false`.
     const given = [...PARTS, 'foreign'].some((part) => null != paging[part])
-    if (explicitMore ? paging.hasMore : given) {
+    if (explicitMore ?? given) {
       if (!given) { paging.nextPage = this._pageAfter(ctx) }
       this._advance(ctx, paging)
     }
@@ -250,15 +229,41 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // What stands for a next page. A scan that is over holds 0 there, and some
-  // servers write false.
+  // What stands for a next page. A scan that is over holds 0 there.
   _next(val) {
-    return this._none(val) || [0, '0', false].includes(val) ? undefined : val
+    const mark = this._mark(val)
+    return [0, '0'].includes(mark) ? undefined : mark
   }
 
 
-  _first(body, names) {
-    return names.map((name) => this._next(body[name])).find((val) => null != val)
+  _whole(val) {
+    return /^[0-9]+$/.test(String(val))
+  }
+
+
+  // Whether a `next` is the number of a page: the route takes one, and no cursor.
+  _byNumber(point, next) {
+    const declares = (part) => this._declares(point, this._name(point, part))
+    return this._whole(next) && 'cursor' !== this._options.next &&
+      declares('nextPage') && !declares('cursor')
+  }
+
+
+  // The link a value holds. HAL writes one as an object.
+  _link(val) {
+    if (null != val && 'object' === typeof val) {
+      return [val.href, val.url].find((text) => 'string' === typeof text && !this._none(text))
+    }
+    const next = this._next(val)
+    return this._isLink(next) ? next : undefined
+  }
+
+
+  // Text or a number, and an object or a list too where the body carries it.
+  _cursor(ctx, val) {
+    const { isnode, isempty } = ctx.utility.struct
+    const held = isnode(val) && !isempty(val) && this._inBody(ctx.point, this._name(ctx.point, 'cursor'))
+    return held ? val : this._next(val)
   }
 
 

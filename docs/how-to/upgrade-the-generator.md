@@ -6814,6 +6814,13 @@ feature now asks with something new each time, or ends the walk:
   not declare.
 - Beside `nextCursor` or `next_cursor`, a `cursor` in the body is that of the
   page at hand, so a last answer with `next_cursor: null` ends the walk.
+- A link in `next_page` is followed. It went out as the page number before.
+- A whole number in `next` is the number of the next page, where the endpoint
+  declares a page number and no cursor. It went out as a cursor before. Set the
+  `next` option to `'cursor'` where your API means a cursor.
+- `next: true` and `next: false` say whether another page follows, and an object
+  in `next` is read for the link in its `href` or `url`. An object or a list is
+  a cursor only for an endpoint whose body declares the cursor.
 
 Where the server says that another page exists and gives nothing new to ask for
 it with, `hasMore` is false and the record holds `unreachable: true`. A link to

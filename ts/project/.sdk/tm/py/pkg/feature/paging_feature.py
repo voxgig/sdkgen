@@ -119,14 +119,22 @@ def _mark(val):
     return val
 
 
-# What stands for a next page. A scan that is over holds 0 there, and some
-# servers write false.
+# What stands for a next page. A scan that is over holds 0 there.
 def _next(val):
-    return None if _none(val) or val in (0, "0", False) else val
+    mark = _mark(val)
+    return None if mark in (0, "0") else mark
 
 
-def _first(body, names):
-    return next((_next(body[name]) for name in names if _next(body.get(name)) is not None), None)
+def _whole(val):
+    return re.fullmatch("[0-9]+", _text(val)) is not None
+
+
+# The link a value holds. HAL writes one as an object.
+def _link(val, mode):
+    if isinstance(val, dict):
+        return next((text for text in (val.get("href"), val.get("url"))
+                     if isinstance(text, str) and not _none(text)), None)
+    return _next(val) if _is_link(_next(val), mode) else None
 
 
 def _text(val):
@@ -317,9 +325,8 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             if m:
                 paging["next"] = _mark(m.group(1))
 
-        # Set when the response states hasMore outright, rather than leaving
-        # it to be inferred from the presence of a cursor.
-        explicit_more = False
+        # What states whether another page follows. The last one that does wins.
+        explicit_more = []
 
         # Relay connections carry the cursor in pageInfo, at the path the
         # model recorded for this op.
@@ -337,49 +344,47 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
 
             cursorpath = page.get("cursor")
             if isinstance(cursorpath, str) and "" != cursorpath:
-                cursor = vs.getpath(conn, cursorpath)
-                if not _none(cursor):
-                    paging["cursor"] = cursor
+                paging["cursor"] = _mark(vs.getpath(conn, cursorpath))
 
             morepath = page.get("more")
             if isinstance(morepath, str) and "" != morepath:
-                more = vs.getpath(conn, morepath)
-                if isinstance(more, bool):
-                    paging["hasMore"] = more
-                    explicit_more = True
+                explicit_more.append(vs.getpath(conn, morepath))
 
+        # A `next` is a link, the number of a page, a cursor, or whether one
+        # follows.
         mode = self.options.get("next") or "auto"
-        nxt = _next(_mark(_at(result, form.get("next"))))
-        if nxt is not None:
-            paging["next" if _is_link(nxt, mode) else "cursor"] = nxt
+        named = form.get("next") is not None
+        held = _at(result, form["next"]) if named else vs.getprop(body, "next")
+        nxt = self._cursor(ctx.point, held)
+        href = _link(held, mode)
+        if href is not None:
+            paging["next"] = href if named else paging["next"] or href
+        elif self._by_number(ctx.point, nxt):
+            paging["nextPage"] = paging["nextPage"] or int(nxt)
+        elif nxt is not None:
+            paging["cursor"] = nxt
         if form.get("cursor") is not None:
-            paging["cursor"] = _next(_mark(_at(result, form["cursor"])))
-        more = _at(result, form.get("more"))
-        if isinstance(more, bool):
-            paging["hasMore"] = more
-            explicit_more = True
+            paging["cursor"] = self._cursor(ctx.point, _at(result, form["cursor"]))
+        explicit_more.append(held if form.get("more") is None else _at(result, form["more"]))
 
         # Body-level signals; camelCase forms win over snake_case ones.
         if isinstance(body, dict):
-            nxt = _next(body.get("next"))
-            if form.get("next") is None and nxt is not None:
-                if _is_link(nxt, mode):
-                    paging["next"] = paging["next"] or nxt
-                elif form.get("cursor") is None:
-                    paging["cursor"] = nxt
             if form.get("cursor") is None:
                 # Beside a next cursor, even an empty one, `cursor` names the
                 # page at hand.
-                named = "nextCursor" in body or "next_cursor" in body
-                cursor = _first(body, ("nextCursor", "next_cursor") if named else ("cursor",))
-                if cursor is not None:
-                    paging["cursor"] = cursor
-            if paging["nextPage"] is None:
-                paging["nextPage"] = _mark(_first(body, ("nextPage", "next_page")))
-            for name in ("has_more", "hasMore"):
-                if form.get("more") is None and isinstance(body.get(name), bool):
-                    paging["hasMore"] = body[name]
-                    explicit_more = True
+                beside = "nextCursor" in body or "next_cursor" in body
+                for name in ("next_cursor", "nextCursor") if beside else ("cursor",):
+                    cursor = self._cursor(ctx.point, body.get(name))
+                    if cursor is not None:
+                        paging["cursor"] = cursor
+            page = _next(body.get("nextPage")) or _next(body.get("next_page"))
+            href = None if _whole(page) else _link(page, mode)
+            if href is None:
+                paging["nextPage"] = paging["nextPage"] or page
+            elif not named:
+                paging["next"] = paging["next"] or href
+            if form.get("more") is None:
+                explicit_more += [body.get("has_more"), body.get("hasMore")]
 
         # A link to another origin is recorded, never followed, and ends the walk.
         spec = ctx.spec
@@ -395,13 +400,10 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         if (empty or getattr(spec, "followed", False)) and self._same(ctx, "cursor", paging["cursor"]):
             paging["cursor"] = None
 
-        # Cursor presence only INFERS another page. When the server stated
-        # the answer outright — relay's `hasNextPage: false`, or a body
-        # `hasMore` — that wins: a final page normally carries both an end
-        # cursor and hasNextPage false, and inferring from the cursor there
-        # would send the caller back for a page that does not exist, forever.
+        # What the server states wins over what a cursor implies: a last page
+        # normally carries both an end cursor and `hasNextPage: false`.
         given = any(paging[part] is not None for part in _PARTS + ("foreign",))
-        if (paging["hasMore"] if explicit_more else given):
+        if ([given] + [flag for flag in explicit_more if isinstance(flag, bool)])[-1]:
             if not given:
                 paging["nextPage"] = self._page_after(ctx)
             self._advance(ctx, paging)
@@ -436,6 +438,18 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             return
         for before in order[:order.index(part)]:
             paging[before] = None
+
+    # Text or a number, and an object or a list too where the body carries it.
+    def _cursor(self, point, val):
+        held = isinstance(val, (dict, list)) and 0 < len(val)
+        return val if held and _in_body(point, self._name(point, "cursor")) else _next(val)
+
+    # Whether a `next` is the number of a page: the route takes one, and no
+    # cursor.
+    def _by_number(self, point, nxt):
+        return (_whole(nxt) and "cursor" != self.options.get("next")
+                and _declares(point, self._name(point, "nextPage"))
+                and not _declares(point, self._name(point, "cursor")))
 
     # The parts a route can be asked with, best first. A link holds its own
     # request, and a server may ignore a name that its route does not declare.

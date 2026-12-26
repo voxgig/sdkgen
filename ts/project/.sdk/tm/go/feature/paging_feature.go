@@ -218,20 +218,32 @@ func pagingNone(val any) bool {
 	return val == nil || (ok && strings.TrimSpace(text) == "")
 }
 
-// What stands for a next page. A scan that is over holds 0 there, and some
-// servers write false.
+// What stands for a next page. A scan that is over holds 0 there.
 func pagingNext(val any) any {
-	if pagingNone(val) || slices.Contains([]any{0, int64(0), 0.0, "0", false}, val) {
+	if slices.Contains([]any{0, int64(0), 0.0, "0"}, val) {
 		return nil
 	}
-	return val
+	return pagingMark(val)
 }
 
-func pagingFirst(body map[string]any, names ...string) any {
-	for _, name := range names {
-		if val := pagingNext(body[name]); val != nil {
-			return val
+var pagingWholeRe = regexp.MustCompile(`^[0-9]+$`)
+
+func pagingWhole(val any) bool {
+	return pagingWholeRe.MatchString(vs.Stringify(val))
+}
+
+// The link a value holds. HAL writes one as an object.
+func pagingLink(val any, mode string) any {
+	if held, ok := val.(map[string]any); ok {
+		for _, name := range []string{"href", "url"} {
+			if text, ok := held[name].(string); ok && !pagingNone(text) {
+				return text
+			}
 		}
+		return nil
+	}
+	if next := pagingNext(val); pagingIsLink(next, mode) {
+		return next
 	}
 	return nil
 }
@@ -387,9 +399,13 @@ func (f *PagingFeature) read(ctx *core.Context, empty bool) {
 		}
 	}
 
-	// Set when the response states hasMore outright, rather than leaving it
-	// to be inferred from the presence of a cursor.
-	explicitMore := false
+	// Whether another page follows, where the answer states it.
+	var explicitMore any
+	flag := func(val any) {
+		if _, ok := val.(bool); ok {
+			explicitMore = val
+		}
+	}
 
 	// Relay connections carry the cursor in pageInfo, at the path the model
 	// recorded for this op.
@@ -407,70 +423,74 @@ func (f *PagingFeature) read(ctx *core.Context, empty bool) {
 			}
 
 			if cp, ok := pm["cursor"].(string); ok && cp != "" {
-				if cursor := vs.GetPath(conn, cp); !pagingNone(cursor) {
-					paging["cursor"] = cursor
-				}
+				pagingSet(paging, "cursor", pagingMark(vs.GetPath(conn, cp)))
 			}
 			if mp, ok := pm["more"].(string); ok && mp != "" {
-				if more, ok := vs.GetPath(conn, mp).(bool); ok {
-					paging["hasMore"] = more
-					explicitMore = true
-				}
+				flag(vs.GetPath(conn, mp))
 			}
 		}
 	}
 
-	nextMode := foptStr(f.options, "next", "auto")
-	if next := pagingNext(pagingMark(pagingAt(result, form["next"]))); next != nil {
-		if pagingIsLink(next, nextMode) {
-			paging["next"] = next
-		} else {
-			paging["cursor"] = next
+	// A `next` is a link, the number of a page, a cursor, or whether one follows.
+	mode := foptStr(f.options, "next", "auto")
+	held := vs.GetProp(body, "next")
+	if form["next"] != nil {
+		held = pagingAt(result, form["next"])
+	}
+	next := f.cursor(ctx.Point, held)
+	if href := pagingLink(held, mode); href != nil {
+		if form["next"] != nil || paging["next"] == nil {
+			paging["next"] = href
 		}
+	} else if f.byNumber(ctx.Point, next) {
+		if paging["nextPage"] == nil {
+			pagingNum(next, paging, "nextPage")
+		}
+	} else if next != nil {
+		paging["cursor"] = next
 	}
 	if form["cursor"] != nil {
-		pagingSet(paging, "cursor", pagingNext(pagingMark(pagingAt(result, form["cursor"]))))
+		pagingSet(paging, "cursor", f.cursor(ctx.Point, pagingAt(result, form["cursor"])))
 	}
-	if more, ok := pagingAt(result, form["more"]).(bool); ok {
-		paging["hasMore"] = more
-		explicitMore = true
+	if form["more"] != nil {
+		flag(pagingAt(result, form["more"]))
+	} else {
+		flag(held)
 	}
 
 	// Body-level signals; camelCase forms win over snake_case ones.
 	if bm, ok := body.(map[string]any); ok {
-		if next := pagingNext(bm["next"]); next != nil && form["next"] == nil {
-			if pagingIsLink(next, nextMode) {
-				if paging["next"] == nil {
-					paging["next"] = next
-				}
-			} else if form["cursor"] == nil {
-				paging["cursor"] = next
-			}
-		}
 		if form["cursor"] == nil {
 			// Beside a next cursor, even an empty one, `cursor` names the page at hand.
 			_, camel := bm["nextCursor"]
 			_, snake := bm["next_cursor"]
-			cursor := pagingFirst(bm, "nextCursor", "next_cursor")
+			names := []string{"next_cursor", "nextCursor"}
 			if !camel && !snake {
-				cursor = pagingFirst(bm, "cursor")
+				names = []string{"cursor"}
 			}
-			if cursor != nil {
-				paging["cursor"] = cursor
+			for _, name := range names {
+				if cursor := f.cursor(ctx.Point, bm[name]); cursor != nil {
+					paging["cursor"] = cursor
+				}
 			}
 		}
-		if paging["nextPage"] == nil {
-			np := pagingMark(pagingFirst(bm, "nextPage", "next_page"))
-			if n, ok := np.(float64); ok {
-				np = int(n)
-			}
-			pagingSet(paging, "nextPage", np)
+		page := pagingNext(bm["nextPage"])
+		if page == nil {
+			page = pagingNext(bm["next_page"])
 		}
-		for _, name := range []string{"has_more", "hasMore"} {
-			if hasMore, ok := bm[name].(bool); ok && form["more"] == nil {
-				paging["hasMore"] = hasMore
-				explicitMore = true
+		if n, ok := page.(float64); ok {
+			page = int(n)
+		}
+		if href := pagingLink(page, mode); href != nil && !pagingWhole(page) {
+			if form["next"] == nil && paging["next"] == nil {
+				paging["next"] = href
 			}
+		} else if paging["nextPage"] == nil {
+			pagingSet(paging, "nextPage", page)
+		}
+		if form["more"] == nil {
+			flag(bm["has_more"])
+			flag(bm["hasMore"])
 		}
 	}
 
@@ -495,15 +515,12 @@ func (f *PagingFeature) read(ctx *core.Context, empty bool) {
 		delete(paging, "cursor")
 	}
 
-	// Cursor presence only INFERS another page. When the server stated the
-	// answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
-	// that wins: a final page normally carries both an end cursor and
-	// hasNextPage false, and inferring from the cursor there would send the
-	// caller back for a page that does not exist, forever.
+	// What the server states wins over what a cursor implies: a last page
+	// normally carries both an end cursor and `hasNextPage: false`.
 	given := paging["foreign"] != nil || slices.ContainsFunc(pagingParts, func(part string) bool {
 		return paging[part] != nil
 	})
-	if (explicitMore && paging["hasMore"] == true) || (!explicitMore && given) {
+	if explicitMore == true || (explicitMore == nil && given) {
 		if !given {
 			f.pageAfter(ctx, paging)
 		}
@@ -549,6 +566,21 @@ func (f *PagingFeature) advance(ctx *core.Context, paging map[string]any) {
 	for _, part := range order[:at] {
 		delete(paging, part)
 	}
+}
+
+// Text or a number, and an object or a list too where the body carries it.
+func (f *PagingFeature) cursor(point any, val any) any {
+	if vs.IsNode(val) && !vs.IsEmpty(val) && pagingInBody(point, f.partName(point, "cursor")) {
+		return val
+	}
+	return pagingNext(val)
+}
+
+// Whether a `next` is the number of a page: the route takes one, and no cursor.
+func (f *PagingFeature) byNumber(point any, next any) bool {
+	return pagingWhole(next) && foptStr(f.options, "next", "auto") != "cursor" &&
+		pagingDeclares(point, f.partName(point, "nextPage")) &&
+		!pagingDeclares(point, f.partName(point, "cursor"))
 }
 
 // The parts a route can be asked with, best first. A link holds its own
