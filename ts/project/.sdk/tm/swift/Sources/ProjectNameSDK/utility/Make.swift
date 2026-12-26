@@ -315,12 +315,15 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
     explain.entries["spec"] = .nat(ctx.spec!)
   }
 
-  // Whatever prepareAuth sets in the query, under whichever name, is the
-  // credential; a key it leaves as it was is the caller's.
+  // Whatever prepareAuth sets in the query, under whichever name, is a
+  // credential, and so is what the caller sends under a scheme's name.
   let query = ctx.spec!.query.entries
 
   let spec = try utility.prepareAuth(ctx)
-  spec.authquery = spec.query.entries.keys.filter { query[$0] != spec.query.entries[$0] }
+  let names = credentialNames(ctx, configSets(ctx))
+  spec.authquery = spec.query.entries.keys.filter {
+    query[$0] != spec.query.entries[$0] || names.contains(placed("query", $0))
+  }
   ctx.spec = spec
   return spec
 }

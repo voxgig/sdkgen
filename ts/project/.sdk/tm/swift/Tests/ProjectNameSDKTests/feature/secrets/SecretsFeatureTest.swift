@@ -1818,10 +1818,7 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   // -------------------------------------------------------------------
-  // The caller's own header under the credential's name. One that a call
-  // passes is kept, and one of the client's headers option gives way to a
-  // credential the client holds. A query or cookie credential has no header
-  // to set.
+  // Beside a credential the caller set.
 
   // A header name in lower case, and with its first letter upper case.
   private func spellings(_ name: String) -> [String] {
@@ -1840,7 +1837,35 @@ final class SecretsFeatureTest: XCTestCase {
 
   private var states: [String] { ["option", "empty", "key", "token"] }
 
-  private var owned: [String] { "header" == secretsCredIn ? spellings(secretsCredName) : [] }
+  private func whereOf(_ scheme: VMap) -> String {
+    let at = gpath(scheme, "auth", "in").asString ?? ""
+    return at.isEmpty ? "header" : at
+  }
+
+  // The name a scheme sends under, which the config omits where it is the default.
+  private func sentAs(_ scheme: VMap) -> String {
+    let name = gpath(scheme, "auth", "name").asString ?? ""
+    return name.isEmpty ? "Authorization" : name
+  }
+
+  // The options that set a value under a scheme's name for every call: a header
+  // or a cookie, in each spelling of the header, or a parameter's default.
+  private func ways(_ scheme: VMap, _ value: String) -> [(String, Value)] {
+    let name = sentAs(scheme)
+    if "query" == whereOf(scheme) {
+      return [("params", .map(vm((name, .string(value)))))]
+    }
+    let cookie = "cookie" == whereOf(scheme)
+    let text = cookie ? "theme=dark; " + name + "=" + value : value
+    return spellings(cookie ? "cookie" : name).map { (header: String) -> (String, Value) in
+      ("headers", .map(vm((header, .string(text)))))
+    }
+  }
+
+  // The placement of the credential this SDK sends first.
+  private var owned: VMap {
+    vm(("auth", .map(vm(("in", .string(secretsCredIn)), ("name", .string(secretsCredName))))))
+  }
 
   // A client: the key as its option with the feature off, or the feature on
   // with a chain that resolves nothing, the key, or a refresh token that buys
@@ -1872,74 +1897,83 @@ final class SecretsFeatureTest: XCTestCase {
     return w
   }
 
-  // A call giving the header as an argument that its operation declares.
-  private func callByArgument(_ client: ProjectNameSDK, _ name: String) {
+  // An operation that declares the scheme's name as an argument, which its match
+  // gives or not, through the steps it takes to its response.
+  private func operate(_ client: ProjectNameSDK, _ scheme: VMap, _ match: VMap = VMap()) {
     let utility = client.getUtility()
-    let arg = vm(("name", .string("own")), ("orig", .string(name)))
-    let point = vm(("args", .map(vm(("header", .list([.map(arg)]))))))
-    let ctx = utility.makeContext(["opname": "load", "point": point,
-      "reqmatch": vm(("own", .string("OWN01")))], client.getRootCtx())
-    _ = try? utility.fetcher(ctx, SecretsFeatureTest.BASE + "/thing",
-      vm(("method", .string("GET")), ("headers", .map(vm((name, .string("OWN01")))))))
+    let arg = vm(("name", .string(sentAs(scheme))), ("orig", .string(sentAs(scheme))),
+      ("kind", .string(whereOf(scheme))))
+    let args = vm(("params", .list([])), (whereOf(scheme), .list([.map(arg)])))
+    let point = vm(("parts", .list([.string("thing")])), ("args", .map(args)), ("params", .list([])),
+      ("alias", .map(VMap())), ("transform", .map(VMap())))
+    let ctx = utility.makeContext(["opname": "load", "point": point, "reqmatch": match], client.getRootCtx())
+    do {
+      _ = try utility.makeSpec(ctx)
+      _ = try utility.makeRequest(ctx)
+    } catch {
+      XCTFail("the operation failed: " + messageOf(error))
+    }
   }
 
-  func testACallsOwnHeaderGoesOutAsPassedAndItsRefusalBuysNothing() {
+  func testWhatACallPassesItselfGoesOutAsPassedAndItsRefusalBuysNothing() {
     var own = 0
     var kept = 0
     for state in states {
-      for name in owned {
+      for way in ways(owned, "OWN01") {
         let w = refusing()
         let client = clientIn(w, state)
-        let ctrl = vm(("headers", .map(vm((name, .string("OWN01"))))))
-        _ = client.direct(vm(("path", .string("/thing")), ("ctrl", .map(ctrl))))
-        _ = client.direct(vm(("path", .string("/thing")), ("headers", .map(vm((name, .string("OWN01")))))))
-        callByArgument(client, name)
+        var calls: [(String, Value)] = [("ctrl", .map(vm(way))), way]
+        if "query" == secretsCredIn {
+          calls = [("query", .map(vm((secretsCredName, .string("OWN01"))))),
+            ("path", .string("/thing?" + secretsCredName + "=OWN01"))]
+        }
+        for call in calls {
+          _ = client.direct(vm(("path", .string("/thing")), call))
+        }
+        operate(client, owned, vm((secretsCredName, .string("OWN01"))))
 
-        let which = state + ": " + name + ": " + w.wire()
+        let which = state + ": " + stringify(way.1) + ": " + w.wire()
         XCTAssertEqual(0, w.token().count, which + ": a token was bought")
         XCTAssertEqual(3, w.api().count, which + ": a refusal was retried")
         own += w.api().count
         for call in w.api() {
-          let values = valuesOf(call, name)
-          XCTAssertEqual(["OWN01"], values, which)
-          if ["OWN01"] == values { kept += 1 }
+          let value = carried(call, owned)
+          XCTAssertEqual("OWN01", value, which)
+          if "OWN01" == value { kept += 1 }
         }
       }
     }
-    print("secrets: the call's own header kept on \(kept) of \(own) request(s)")
+    print("secrets: the call's own \(secretsCredIn) kept on \(kept) of \(own) request(s)")
   }
 
-  func testTheClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse() {
+  func testWhatTheClientSetsGivesWayToACredentialTheClientHoldsAndToNothingElse() {
     var sent = 0
     var replaced = 0
     for on in [true, false] {
       for state in states {
-        for name in owned {
+        for way in ways(owned, "OWN01") {
           let w = refusing()
-          var opts: [(String, Value)] = [("headers", .map(vm((name, .string("OWN01")))))]
-          if !on { opts.append(("auth", authOff)) }
-          _ = clientIn(w, state, opts).direct(vm(("path", .string("/thing"))))
+          operate(clientIn(w, state, on ? [way] : [way, ("auth", authOff)]), owned)
 
           let bought = on && "token" == state
           let held = on && "empty" != state
-          let which = (on ? "" : "auth off, ") + state + ": " + name + ": " + w.wire()
+          let which = (on ? "" : "auth off, ") + state + ": " + stringify(way.1) + ": " + w.wire()
           XCTAssertEqual(bought ? 2 : 0, w.token().count, which)
           XCTAssertEqual(bought ? 2 : 1, w.api().count, which)
           for (i, call) in w.api().enumerated() {
-            let values = valuesOf(call, name)
-            XCTAssertEqual(1, values.count, which)
+            let value = carried(call, owned) ?? ""
             if held {
-              credentialIs(values.first ?? "", bought ? "ACCESS0\(1 + i)" : "HELDKEY01",
-                "option" == state ? "PASS01" : "")
+              credentialIs(value, bought ? "ACCESS0\(1 + i)" : "HELDKEY01", "option" == state ? "PASS01" : "")
+              replaced += 1
             } else {
-              XCTAssertEqual(["OWN01"], values, which)
+              XCTAssertEqual("OWN01", value, which)
+              sent += 1
             }
-            if ["OWN01"] == values { sent += 1 } else { replaced += 1 }
           }
         }
       }
     }
-    print("secrets: the client's header sent on \(sent) request(s), replaced on \(replaced)")
+    print("secrets: the client's \(secretsCredIn) sent on \(sent) request(s), replaced on \(replaced)")
   }
 
   // ===================================================================
@@ -2029,8 +2063,8 @@ final class SecretsFeatureTest: XCTestCase {
     guard let call = call else {
       return nil
     }
-    let at = gpath(scheme, "auth", "in").asString ?? "header"
-    let name = gpath(scheme, "auth", "name").asString ?? "Authorization"
+    let at = whereOf(scheme)
+    let name = sentAs(scheme)
     var found: [String] = []
     if "query" == at {
       let query = call.url.firstIndex(of: "?").map { String(call.url[call.url.index(after: $0)...]) } ?? ""
@@ -2042,7 +2076,7 @@ final class SecretsFeatureTest: XCTestCase {
         }
       }
     } else if "cookie" == at {
-      for piece in (gp(call.headers, "cookie").asString ?? "").split(separator: ";") {
+      for piece in valuesOf(call, "cookie").joined(separator: ", ").split(separator: ";") {
         let kv = piece.trimmingCharacters(in: .whitespaces)
           .split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
         if name == String(kv[0]) {
@@ -2056,8 +2090,7 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   private func formed(_ scheme: VMap, _ value: String) -> String {
-    let header = "header" == (gpath(scheme, "auth", "in").asString ?? "header")
-    let prefix: String = header ? (gpath(scheme, "auth", "prefix").asString ?? "") : ""
+    let prefix: String = "header" == whereOf(scheme) ? (gpath(scheme, "auth", "prefix").asString ?? "") : ""
     return "" == prefix ? value : prefix + " " + value
   }
 
@@ -2102,7 +2135,7 @@ final class SecretsFeatureTest: XCTestCase {
     featureSecretsNameIsRefusedWhereTheChosenSetAsksForSeveralRecords()
     aBasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds(seen)
     theSignerAsksTheChainForItsKeyByEachRecordsId(seen)
-    theCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(seen)
+    whatTheCallerSetsGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(seen)
     aClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(seen)
     aRefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(seen)
     eachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(seen)
@@ -2115,7 +2148,7 @@ final class SecretsFeatureTest: XCTestCase {
       + "set(s), and by the credential's name where that held none in \(seen.credname)")
     print("secrets: \(seen.given) value(s) given in code reached their own scheme, \(seen.scope) token "
       + "request(s) carried their scheme's scope, and \(seen.again) set(s) resolved in part were asked again")
-    print("secrets: the caller's header went out beside \(seen.beside) set(s) resolved in part, gave way to "
+    print("secrets: the caller's credential went out beside \(seen.beside) set(s) resolved in part, gave way to "
       + "\(seen.gave) other set(s), and went out for \(seen.alone) that resolved none")
   }
 
@@ -2264,36 +2297,31 @@ final class SecretsFeatureTest: XCTestCase {
     }
   }
 
-  // The header a scheme sends its credential in; none where it signs, or
-  // places it elsewhere.
-  private func headerOf(_ scheme: VMap) -> String? {
-    if "hmac" == kindOf(scheme) || "header" != (gpath(scheme, "auth", "in").asString ?? "header") {
-      return nil
-    }
-    let name = gpath(scheme, "auth", "name").asString ?? ""
-    return "" == name ? "Authorization" : name
+  // Where a scheme sends, and under what name, whatever a header's case.
+  private func sentAt(_ scheme: VMap) -> String {
+    let name = sentAs(scheme)
+    return whereOf(scheme) + " " + ("header" == whereOf(scheme) ? name.lowercased() : name)
   }
 
-  // The one request of a client of a set, with the caller's header and a chain
+  // The one request of a client of a set, with what the caller set and a chain
   // that holds these options.
-  private func calledWith(_ set: VMap, _ own: String, _ ids: [String]) -> SecretsWire.Call? {
+  private func calledWith(_ set: VMap, _ scheme: VMap, _ way: (String, Value), _ ids: [String]) -> SecretsWire.Call? {
     let w = SecretsWire()
-    let res = secretsClient(w, [
+    operate(secretsClient(w, [
       ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
-      ("headers", .map(vm((own, .string("CALLER01"))))),
+      way,
       ("feature", holdingChain(ids.map { ($0, "CHAINED01") })),
-    ], keyed: false).direct(vm(("path", .string("/thing"))))
-    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    ], keyed: false), scheme)
     XCTAssertEqual(1, w.api().count, nameOf(set) + ": " + w.wire())
     return w.api().first
   }
 
-  // As the auth step has it for the options' own credentials: the caller's
-  // header stands in for the scheme it names, and under the first set's name
+  // As the auth step has it for the options' own credentials: what the caller
+  // sets stands in for the scheme it names, and under the first set's name
   // gives way to another set the chain resolves.
-  private func theCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(_ seen: SetsSeen) {
-    let firsts = schemesOf(sets.first).compactMap { headerOf($0) }
-    let names = firsts.map { $0.lowercased() }
+  private func whatTheCallerSetsGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(_ seen: SetsSeen) {
+    let firsts = schemesOf(sets.first).filter { "hmac" != kindOf($0) }
+    let names = firsts.map { sentAt($0) }
     let raw = sets.filter { (set: VMap) -> Bool in
       schemesOf(set).allSatisfy { rawKinds.contains(kindOf($0)) }
         && envNames(set) == SdkRunner.setIds(.map(set)).count
@@ -2301,34 +2329,35 @@ final class SecretsFeatureTest: XCTestCase {
     let several = raw.filter { 1 < schemesOf($0).count }
     let others = raw.filter { (set: VMap) -> Bool in
       nameOf(set) != nameOf(sets.first) && !names.isEmpty
-        && !schemesOf(set).contains { names.contains((headerOf($0) ?? "").lowercased()) }
+        && !schemesOf(set).contains { names.contains(sentAt($0)) }
     }
     guard !several.isEmpty || !others.isEmpty else {
-      return setSkip("no set of this SDK leaves a header for the caller to set")
+      return setSkip("no set of this SDK leaves a name for the caller to set")
     }
     for set in several {
       let schemes = schemesOf(set)
       for scheme in schemes {
-        guard let header = headerOf(scheme) else { continue }
         let rest = schemes.filter { nameOf($0) != nameOf(scheme) }
-        for own in spellings(header) {
-          let call = calledWith(set, own, rest.flatMap { SdkRunner.slotIds(.map($0)) })
-          XCTAssertEqual(["CALLER01"], valuesOf(call, own), nameOf(set))
+        for way in ways(scheme, "CALLER01") {
+          let call = calledWith(set, scheme, way, rest.flatMap { SdkRunner.slotIds(.map($0)) })
+          XCTAssertEqual("CALLER01", carried(call, scheme), nameOf(set))
           for other in rest {
-            XCTAssertEqual(formed(other, "CHAINED01"), carried(call, other), nameOf(set) + ": " + own)
+            XCTAssertEqual(formed(other, "CHAINED01"), carried(call, other), nameOf(set) + ": " + nameOf(other))
           }
           seen.beside += 1
         }
       }
     }
     for set in others {
-      for own in firsts.flatMap({ spellings($0) }) {
-        let gave = calledWith(set, own, SdkRunner.setIds(.map(set)))
-        XCTAssertEqual([], valuesOf(gave, own), nameOf(set) + ": beside the set")
-        seen.gave += 1
-        let alone = calledWith(set, own, [])
-        XCTAssertEqual(["CALLER01"], valuesOf(alone, own), nameOf(set))
-        seen.alone += 1
+      for scheme in firsts {
+        for way in ways(scheme, "CALLER01") {
+          let gave = calledWith(set, scheme, way, SdkRunner.setIds(.map(set)))
+          XCTAssertNil(carried(gave, scheme), nameOf(set) + ": beside the set")
+          seen.gave += 1
+          let alone = calledWith(set, scheme, way, [])
+          XCTAssertEqual("CALLER01", carried(alone, scheme), nameOf(set))
+          seen.alone += 1
+        }
       }
     }
   }
