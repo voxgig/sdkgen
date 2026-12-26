@@ -580,6 +580,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 `)
     }
   })
+  parentMatch(step, datavar, entity, hasEntIdU ? srcdatavar : undefined)
 
 
   for (let sI = 0; sI < step.s.length; sI++) {

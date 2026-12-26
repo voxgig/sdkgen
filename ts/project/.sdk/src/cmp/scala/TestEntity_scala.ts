@@ -427,6 +427,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 `)
     }
   }
+  Content(parentMatch(step, `${datavar}Up`, entity, hasDataId ? srcdatavar : undefined))
 
   let hasMark = false
   if (step.s) {

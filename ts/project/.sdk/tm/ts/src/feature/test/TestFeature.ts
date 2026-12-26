@@ -35,17 +35,6 @@ function ownIdField(config: any, getpath: any, entityName: string): string {
 }
 
 
-// Whether a route takes this parameter beside `{id}`. The key then stands for
-// `id` alone, and the seed says what the parameter holds.
-function besideId(config: any, getpath: any, entityName: string, field: string): boolean {
-  return field !== declaredIdField(config, getpath, entityName) &&
-    ['load', 'remove', 'update', 'patch'].some((opname) =>
-      (getpath(config, ['entity', entityName, 'op', opname, 'points']) || [])
-        .map(pathParams)
-        .some((names: string[]) => names.includes('id') && names.includes(field)))
-}
-
-
 // The keys besides `id` a record is found by: declared field, then route param.
 function ownIdFields(config: any, getpath: any, entityName: string): string[] {
   const fields = [ownIdField(config, getpath, entityName), routeIdField(config, getpath, entityName)]
@@ -407,8 +396,10 @@ class TestFeature extends BaseFeature {
       if (2 === size(path)) {
         setprop(v, 'id', k)
         const name = String(path[0])
+        const declared = declaredIdField(ctx.config, getpath, name)
         for (const idField of ownIdFields(ctx.config, getpath, name)) {
-          if (null == struct.getprop(v, idField) || !besideId(ctx.config, getpath, name, idField)) {
+          // A seed that says what its route's parameter holds keeps it.
+          if (declared === idField || null == struct.getprop(v, idField)) {
             setprop(v, idField, k)
           }
         }

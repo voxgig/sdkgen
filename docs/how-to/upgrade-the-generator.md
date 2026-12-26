@@ -6773,6 +6773,11 @@ generated test failed.
 If a test of yours compares a whole mock record of such an entity, add the name
 to what it expects.
 
+A seed that does say what `nova_id` holds now keeps it in `ts` and `js`, as in
+the other targets. A record seeded as `n1: { nova_id: 'x' }` is found by
+`load({ nova_id: 'x' })`, and a `list` answers `x` there. The two wrote the key,
+`n1`, over it before.
+
 ### Expect test mode to find a record created with a number as its id
 
 In test mode, a record that a call creates with a number as its id is now found
