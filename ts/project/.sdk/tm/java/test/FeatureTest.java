@@ -351,6 +351,48 @@ public class FeatureTest {
   }
 
   @Test
+  public void retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+    assumeFeatures("retry");
+    for (String code : new String[] { "fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted" }) {
+      assertEquals(code + ": 1 sent, 0 records, 0 ms", retried(code));
+    }
+    for (String code : new String[] { "timeout", "netsim_conn", null }) {
+      assertEquals(code + ": 3 sent, 2 records, 3 ms", retried(code));
+    }
+  }
+
+  // What a call with retry on does where the transport fails with `code`.
+  private static String retried(String code) {
+    FhClock clock = new FhClock();
+    RetryFeature rf = new RetryFeature();
+    final int[] n = { 0 };
+    FhHarness h = fhMake(
+        (ctx, url, fetchdef) -> {
+          n[0]++;
+          throw null == code ? new IllegalStateException("no answer") : ctx.makeError(code, "no answer");
+        },
+        fhF(rf, fhMap("retries", 2, "minDelay", 1, "jitter", false,
+            "sleep", (IntConsumer) clock::sleep)));
+    assertFalse(h.op(fhOp("load")).ok, "expected failure");
+    return code + ": " + n[0] + " sent, " + rf.retries.size() + " records, " + clock.t + " ms";
+  }
+
+  @Test
+  public void retry_aFingerprintThatIsNoneIsRefusedOnce() {
+    assumeFeatures("retry");
+    FhClock clock = new FhClock();
+    JAVAPACKAGE.core.ProjectNameSDK client =
+        new JAVAPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap(
+        "base", "https://127.0.0.1:1", "auth", fhMap("active", false), "tls", fhMap("fingerprint", "none"),
+        "feature", fhMap("retry", fhMap("active", true, "sleep", (IntConsumer) clock::sleep)))));
+    Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "load"), client.getRootCtx());
+    JAVAPACKAGE.core.SdkError err = org.junit.jupiter.api.Assertions.assertThrows(
+        JAVAPACKAGE.core.SdkError.class, () -> ctx.utility.fetcher.fetch(ctx, "https://127.0.0.1:1/w",
+            fhMap("method", "GET", "headers", fhMap())));
+    assertEquals("fetch_tls after 0 ms", err.code + " after " + clock.t + " ms");
+  }
+
+  @Test
   public void retry_retriesNilTransportResult() {
     assumeFeatures("retry");
     final int[] n = { 0 };

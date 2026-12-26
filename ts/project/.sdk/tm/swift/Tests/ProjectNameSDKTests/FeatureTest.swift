@@ -464,6 +464,50 @@ final class FeatureRetryTest: XCTestCase {
     XCTAssertEqual(n, 3)
   }
 
+  func testARefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+    if Fh.skipWithout("retry") { return }
+    for code in ["fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted"] {
+      XCTAssertEqual(retried(code), "\(code): 1 sent, 0 records, 0 ms")
+    }
+    for code in ["timeout", "netsim_conn", ""] {
+      XCTAssertEqual(retried(code), "\(code): 3 sent, 2 records, 3 ms")
+    }
+  }
+
+  func testAFingerprintThatIsNoneIsRefusedOnce() throws {
+    if Fh.skipWithout("retry") { return }
+    let clock = FhClock()
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("https://127.0.0.1:1")),
+      ("auth", .map(vm(("active", .bool(false))))), ("tls", .map(vm(("fingerprint", .string("none"))))),
+      ("feature", .map(vm(("retry", .map(vm(("active", .bool(true)), ("sleep", .nat(clock.sleep)))))))))))
+    let ctx = client.getUtility().makeContext(["opname": "load"], client.getRootCtx())
+    var code = "answered"
+    do {
+      _ = try client.getUtility().fetcher(ctx, "https://127.0.0.1:1/w",
+        vm(("method", .string("GET")), ("headers", .map(VMap()))))
+    } catch let err as ProjectNameError {
+      code = err.code
+    }
+    XCTAssertEqual("\(code) after \(clock.t) ms", "fetch_tls after 0 ms")
+  }
+
+  // What a call with retry on does where the transport fails with `code`.
+  private func retried(_ code: String) -> String {
+    let clock = FhClock()
+    let rf = RetryFeature()
+    var n = 0
+    let server: FetcherFunc = { ctx, _, _ in
+      n += 1
+      if code.isEmpty { throw NSError(domain: "test", code: 1) }
+      throw ctx.makeError(code, "no answer")
+    }
+    let h = Fh.make(server, (rf, vm(
+      ("retries", .int(2)), ("minDelay", .int(1)), ("jitter", .bool(false)),
+      ("sleep", .nat(clock.sleep)))))
+    XCTAssertFalse(h.op(FhOpSpec(op: "load")).ok, "expected failure")
+    return "\(code): \(n) sent, \(rf.retries.count) records, \(clock.t) ms"
+  }
+
   func testTheRecordMasksASecretItsErrorQuotes() {
     if Fh.skipWithout("retry") { return }
     let server: FetcherFunc = { ctx, url, _ in

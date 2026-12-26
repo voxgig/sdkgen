@@ -783,12 +783,15 @@ defmodule ProjectName.CodecOriginsTest do
   end
 
   defp client_opts(api, extra, hosts) do
-    feature = if hosts, do: [{"feature", S.jm(["binary", S.jm(["hosts", S.jt(hosts)])])}], else: []
+    # Where this SDK carries it, retry is on: it repeats no refusal.
+    carried = nil != S.getpath(ProjectName.Config.shared_config(), "feature.retry")
+    retry = if carried, do: ["retry", S.jm(["active", true, "delay", S.jm(["min", 1])])], else: []
+    binary = if hosts, do: ["binary", S.jm(["hosts", S.jt(hosts)])], else: []
 
     opts =
-      S.jm(Enum.flat_map([{"base", api}, {"clean", S.jm(["values", S.jt([@secret])])},
-        {"headers", S.jm(Enum.flat_map([{"authorization", "Bearer " <> @secret} | extra], fn {k, v} -> [k, v] end))}
-        | feature], fn {k, v} -> [k, v] end))
+      S.jm(["base", api, "clean", S.jm(["values", S.jt([@secret])]),
+        "headers", S.jm(Enum.flat_map([{"authorization", "Bearer " <> @secret} | extra], fn {k, v} -> [k, v] end)),
+        "feature", S.jm(retry ++ binary)])
 
     ProjectName.Omni.signed(ProjectName.Omni.bound(opts, key: @secret, pass: @secret))
   end

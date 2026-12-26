@@ -305,6 +305,47 @@ class FeatureTest {
   }
 
   @Test
+  fun retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+    assumeFeatures("retry")
+    for (code in listOf("fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted")) {
+      assertEquals("$code: 1 sent, 0 records, 0 ms", retried(code))
+    }
+    for (code in listOf("timeout", "netsim_conn", null)) {
+      assertEquals("$code: 3 sent, 2 records, 3 ms", retried(code))
+    }
+  }
+
+  // What a call with retry on does where the transport fails with `code`.
+  private fun retried(code: String?): String {
+    val clock = FhClock()
+    val rf = RetryFeature()
+    val n = intArrayOf(0)
+    val h = fhMake(
+      { ctx, _, _ ->
+        n[0]++
+        throw if (null == code) IllegalStateException("no answer") else ctx.makeError(code, "no answer")
+      },
+      fhF(rf, fhMap("retries", 2, "minDelay", 1, "jitter", false, "sleep", sleepFn(clock))),
+    )
+    assertFalse(h.op(fhOp("load")).ok, "expected failure")
+    return "$code: ${n[0]} sent, ${rf.retries.size} records, ${clock.t} ms"
+  }
+
+  @Test
+  fun retry_aFingerprintThatIsNoneIsRefusedOnce() {
+    assumeFeatures("retry")
+    val clock = FhClock()
+    val client = KOTLINPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "https://127.0.0.1:1",
+      "auth", mapOf("active" to false), "tls", fhMap("fingerprint", "none"),
+      "feature", fhMap("retry", fhMap("active", true, "sleep", sleepFn(clock))))))
+    val ctx = client.getUtility().makeContext(fhMap("opname", "load"), client.getRootCtx())
+    val err = org.junit.jupiter.api.Assertions.assertThrows(KOTLINPACKAGE.core.SdkError::class.java) {
+      ctx.utility!!.fetcher(ctx, "https://127.0.0.1:1/w", fhMap("method", "GET", "headers", fhMap()))
+    }
+    assertEquals("fetch_tls after 0 ms", err.code + " after " + clock.t + " ms")
+  }
+
+  @Test
   fun retry_theRecordMasksASecretItsErrorQuotes() {
     assumeFeatures("retry")
     val rf = RetryFeature()

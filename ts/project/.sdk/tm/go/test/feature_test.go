@@ -396,6 +396,52 @@ func TestFeatureRetry(t *testing.T) {
 		}
 	})
 
+	t.Run("a-refusal-of-the-sdks-own-is-not-repeated-a-failure-is", func(t *testing.T) {
+		once, thrice := [3]int64{1, 0, 0}, [3]int64{3, 2, 3}
+		for _, c := range []struct {
+			code string
+			want [3]int64
+		}{
+			{"fetch_getonly_block", once}, {"fetch_tls", once}, {"hmac_secret", once}, {"request_aborted", once},
+			{"timeout", thrice}, {"netsim_conn", thrice}, {"", thrice},
+		} {
+			clock := &fhClock{}
+			calls := int64(0)
+			server := func(ctx *sdk.Context, _ string, _ map[string]any) (any, error) {
+				calls++
+				if "" == c.code {
+					return nil, errors.New("no answer")
+				}
+				return nil, ctx.MakeError(c.code, "no answer")
+			}
+			rf := feat.NewRetryFeature()
+			h := fhMake(server, fhF(rf,
+				map[string]any{"retries": 2, "minDelay": 1, "jitter": false, "sleep": clock.sleep}))
+			if res := h.op(fhOpSpec{op: "load"}); res.ok {
+				t.Errorf("%q: expected failure", c.code)
+			}
+			if got := [3]int64{calls, int64(len(rf.Retries)), clock.t}; c.want != got {
+				t.Errorf("%q: calls, records and ms waited are %v, want %v", c.code, got, c.want)
+			}
+		}
+	})
+
+	t.Run("a-fingerprint-that-is-none-is-refused-once", func(t *testing.T) {
+		clock := &fhClock{}
+		client, err := sdk.NewProjectNameSDK(atPath(map[string]any{
+			"base": "https://127.0.0.1:1", "auth": map[string]any{"active": false},
+			"tls":     map[string]any{"fingerprint": "none"},
+			"feature": map[string]any{"retry": map[string]any{"active": true, "sleep": clock.sleep}}}))
+		if nil != err {
+			t.Fatal(err)
+		}
+		res, err := client.Direct(map[string]any{"path": "/w"})
+		refused, _ := res["err"].(*sdk.ProjectNameError)
+		if nil != err || nil == refused || "fetch_tls" != refused.Code || 0 != clock.t {
+			t.Errorf("err %v, answered %v after %d ms", err, res["err"], clock.t)
+		}
+	})
+
 	t.Run("retries-nil-transport-result", func(t *testing.T) {
 		n := 0
 		server := func(_ *sdk.Context, _ string, _ map[string]any) (any, error) {

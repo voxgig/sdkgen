@@ -113,7 +113,7 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
             if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         } else |e| {
-            if (sup.fcancelled(fetchdef) or attempt >= max) return e;
+            if (sup.fcancelled(fetchdef) or refused(ctx.pending_err) or attempt >= max) return e;
             if (streamed and !transfer.idempotent(ctx, fetchdef)) return e;
             if (streamed and reopen != .function) {
                 const failed = ctx.pending_err;
@@ -136,6 +136,22 @@ fn spent(failed: []const u8, cause: Value) *err.ProjectNameError {
     const e = err.ProjectNameError.make("binary_source_spent", std.fmt.allocPrint(h.A(), "The request failed ({s}) and is not retried: its body is a stream, which cannot be sent again.", .{failed}) catch "");
     e.cause = cause;
     return e;
+}
+
+// The SDK's own refusals: another attempt would be refused the same way.
+const REFUSED = [_][]const u8{
+    "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+    "fetch_getonly_block",     "fetch_invalid",         "fetch_mode_block",
+    "fetch_no_client",         "fetch_test_block",      "hmac_body",
+    "hmac_credential",         "hmac_secret",           "request_aborted",
+};
+
+fn refused(failed: ?*err.ProjectNameError) bool {
+    const own = failed orelse return false;
+    for (REFUSED) |code| {
+        if (std.mem.eql(u8, code, own.code)) return true;
+    }
+    return false;
 }
 
 fn retryable_ok(options: Value, res: Value) bool {

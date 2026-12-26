@@ -29,8 +29,20 @@ typedef struct {
   RetryTrack* track;
 } RetryState;
 
+// The SDK's own refusals: another attempt would be refused the same way.
+static const char* REFUSED[] = {
+  "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+  "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_no_client", "fetch_test_block",
+  "fetch_tls", "hmac_body", "hmac_credential", "hmac_digest", "hmac_secret", "request_aborted",
+};
+
 static bool retryable(voxgig_value* options, voxgig_value* out, PNError* e) {
-  if (e) return true;
+  if (e) {
+    for (size_t i = 0; i < sizeof(REFUSED) / sizeof(REFUSED[0]); i++) {
+      if (NULL != e->code && 0 == strcmp(REFUSED[i], e->code)) return false;
+    }
+    return true;
+  }
   if (v_is_noval(out) || v_is_null(out)) return true;
   int64_t status;
   if (!fres_status(out, &status)) return false;

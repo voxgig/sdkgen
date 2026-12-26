@@ -5,6 +5,7 @@ import java.util.concurrent.ThreadLocalRandom
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.core.SdkError
 
 // Automatic retry of transient failures with exponential backoff and jitter.
 // Wraps the active transport so a single operation call may make several HTTP
@@ -103,7 +104,7 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
 
   private fun retryable(res: Any?, err: RuntimeException?): Boolean {
     if (err != null) {
-      return true
+      return !(err is SdkError && err.code in REFUSED)
     }
     if (res == null) {
       return true
@@ -142,6 +143,13 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
     retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"), System.currentTimeMillis())
 
   companion object {
+    // The SDK's own refusals: another attempt would be refused the same way.
+    private val REFUSED = setOf(
+      "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+      "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block", "fetch_tls",
+      "hmac_body", "hmac_credential", "hmac_secret", "request_aborted",
+    )
+
     private const val MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
 
     private val IMF_FIXDATE = Regex(

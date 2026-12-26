@@ -700,8 +700,14 @@
 ;; retry
 ;; ---------------------------------------------------------------------------
 
+;; The SDK's own refusals: another attempt would be refused the same way.
+(def ^:private retry-refused
+  #{"binary_redirect_refused" "binary_source_refused" "binary_source_spent"
+    "fetch_getonly_block" "fetch_invalid" "fetch_mode_block" "fetch_test_block" "fetch_tls"
+    "hmac_body" "hmac_credential" "hmac_secret" "request_aborted"})
+
 (defn- retry-retryable? [fa res err]
-  (cond (some? err) true
+  (cond (some? err) (not (contains? retry-refused (core/err-code err)))
         (nil? res) true
         :else (let [status (when (vs/ismap res) (vs/getprop res "status"))]
                 (if (number? status)

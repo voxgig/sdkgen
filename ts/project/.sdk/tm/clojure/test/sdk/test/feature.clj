@@ -5,7 +5,8 @@
 ;; ops) against a configurable mock transport. Timing uses an injectable
 ;; virtual clock, so the suite is deterministic.
 (ns sdk.test.feature
-  (:require [sdk.core :as core]
+  (:require [sdk.client :as client]
+            [sdk.core :as core]
             [sdk.features :as features]
             [sdk.config :as config]
             [sdk.testutil :as t]
@@ -654,6 +655,26 @@
                         res (h-op h)]
                     (t/is-eq (get res "ok") false "not ok")
                     (t/is-eq (count @calls) 3 "3 calls"))))
+    (check "retry-does-not-repeat-a-refusal-of-the-sdks-own-but-a-failure" "retry"
+           (fn [] (let [once [1 0 0] thrice [3 2 3]]
+                    (doseq [[code want] {"fetch_getonly_block" once "fetch_tls" once "hmac_secret" once "request_aborted" once
+                                         "timeout" thrice "netsim_conn" thrice "" thrice}]
+                      (let [c (make-clock)
+                            [server calls] (recording-server (fn [_n _fd] [nil (core/make-error-obj code "no answer")]))
+                            h (make-harness [(fspec "retry" "retries" 2 "minDelay" 1 "jitter" false "sleep" (clock-sleeper c))] :server server)
+                            res (h-op h)
+                            track (h-track h "_retry")]
+                        (t/is-eq (get res "ok") false code)
+                        (t/is-eq [(count @calls) (count (when track (mget track "retries"))) (long @c)] want code))))))
+    (check "retry-refuses-a-fingerprint-that-is-none-once" "retry"
+           (fn [] (let [c (make-clock)
+                        ctx (core/client-root-ctx
+                             (client/make-sdk
+                              (t/at-path (vs/jm "base" "https://127.0.0.1:1" "auth" (vs/jm "active" false)
+                                                "tls" (vs/jm "fingerprint" "none")
+                                                "feature" (vs/jm "retry" (vs/jm "active" true "sleep" (clock-sleeper c)))))))
+                        [_ e] ((core/uget ctx :fetcher) ctx "https://127.0.0.1:1/w" (vs/jm "method" "GET" "headers" (vs/jm)))]
+                    (t/is-eq [(:code e) (long @c)] ["fetch_tls" 0] "refused once"))))
     (check "retry-honours-retry-after" "retry"
            (fn [] (when (present? "netsim")
                     (let [c (make-clock)

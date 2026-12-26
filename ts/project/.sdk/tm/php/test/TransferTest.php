@@ -242,10 +242,10 @@ class TransferTest extends TestCase
         return array_map(fn ($a) => $a['where'], $this->arrivals());
     }
 
-    private function ctxFor(array $binary = []): array
+    private function ctxFor(array $binary = [], array $feature = []): array
     {
         $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false],
-            'clean' => ['values' => [self::SECRET]], 'feature' => ['binary' => $binary]]));
+            'clean' => ['values' => [self::SECRET]], 'feature' => ['binary' => $binary] + $feature]));
         $utility = $client->get_utility();
         $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client, 'utility' => $utility],
             $client->get_root_ctx());
@@ -318,9 +318,11 @@ class TransferTest extends TestCase
         $this->assertSame(307, $res['status']);
     }
 
+    // With retry on, where this SDK carries it: it repeats no refusal.
     public function test_o3_an_upload_never_follows_to_another_origin(): void
     {
-        [$ctx, $utility] = $this->ctxFor();
+        [$ctx, $utility] = $this->ctxFor([], isset(ProjectNameConfig::shared_config()['feature']['retry'])
+            ? ['retry' => ['active' => true, 'delay' => ['min' => 1]]] : []);
         foreach ([self::fetchdef('PUT', ['direction' => 'write'], 'UP'),
             self::fetchdef('PUT', ['direction' => 'write'], self::streamed($ctx, 'UP')),
             self::fetchdef('PUT', ['direction' => 'read'], 'UP')] as $def) {

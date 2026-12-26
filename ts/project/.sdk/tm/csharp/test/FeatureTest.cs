@@ -470,6 +470,68 @@ public class FeatureRetryTest
     }
 
     [Fact]
+    public void ARefusalOfTheSdksOwnIsNotRepeatedAFailureIs()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        foreach (var code in new[] { "fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted" })
+        {
+            Assert.Equal($"{code}: 1 sent, 0 records, 0 ms", Retried(code));
+        }
+        foreach (var code in new string?[] { "timeout", "netsim_conn", null })
+        {
+            Assert.Equal($"{code}: 3 sent, 2 records, 3 ms", Retried(code));
+        }
+    }
+
+    [Fact]
+    public void AFingerprintThatIsNoneIsRefusedOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var clock = new FhClock();
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = "https://127.0.0.1:1",
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+            ["tls"] = new Dictionary<string, object?> { ["fingerprint"] = "none" },
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["retry"] = new Dictionary<string, object?> { ["active"] = true, ["sleep"] = (Action<int>)clock.Sleep },
+            },
+        }));
+        var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+            client.GetRootCtx());
+        var err = Assert.ThrowsAny<ProjectNameError>(() => client.GetUtility().Fetcher(ctx, "https://127.0.0.1:1/w",
+            new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = new Dictionary<string, object?>() }));
+        Assert.Equal("fetch_tls after 0 ms", $"{err.Code} after {clock.T} ms");
+    }
+
+    // What a call with retry on does where the transport fails with `code`.
+    private static string Retried(string? code)
+    {
+        var clock = new FhClock();
+        var rf = new RetryFeature();
+        var n = 0;
+        FetcherFunc server = (ctx, _, _) =>
+        {
+            n++;
+            if (code == null)
+            {
+                throw new InvalidOperationException("no answer");
+            }
+            throw ctx.MakeError(code, "no answer");
+        };
+        var h = Fh.Make(server, (rf, new Dictionary<string, object?>
+        {
+            ["retries"] = 2,
+            ["minDelay"] = 1,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)clock.Sleep,
+        }));
+        Assert.False(h.Op(new FhOpSpec { Op = "load" }).Ok, "expected failure");
+        return $"{code}: {n} sent, {rf.Retries.Count} records, {clock.T} ms";
+    }
+
+    [Fact]
     public void TheRecordMasksASecretItsErrorQuotes()
     {
         if (Fh.SkipWithout("retry")) return;

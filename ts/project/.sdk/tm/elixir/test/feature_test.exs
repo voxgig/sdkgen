@@ -376,6 +376,54 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "retry does not repeat a refusal of the SDK's own, but a failure" do
+    if has?("retry") do
+      once = [1, 0, 0]
+      thrice = [3, 2, 3]
+
+      for raised <- [true, false],
+          {code, want} <- %{
+            "fetch_getonly_block" => once,
+            "fetch_tls" => once,
+            "hmac_secret" => once,
+            "request_aborted" => once,
+            "timeout" => thrice,
+            "netsim_conn" => thrice,
+            "" => thrice
+          } do
+        clock = FH.make_clock()
+
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            failed = ProjectName.Error.new(code, "no answer")
+            if raised, do: raise(failed), else: {nil, failed}
+          end)
+
+        h =
+          harness([fspec("retry", %{"retries" => 2, "minDelay" => 1, "jitter" => false, "sleep" => FH.clock_sleep(clock)})],
+            %{server: server})
+
+        assert FH.op(h, %{}).ok == false
+        records = S.size(S.getprop(track(h, "_retry"), "retries"))
+        assert {code, [S.size(calls), records, FH.clock_time(clock)]} == {code, want}
+      end
+    end
+  end
+
+  test "retry refuses a fingerprint that is none once" do
+    if has?("retry") do
+      clock = FH.make_clock()
+
+      client =
+        ProjectName.new(ProjectName.Omni.at_path(
+          S.jm(["base", "https://127.0.0.1:1", "auth", ProjectName.Omni.auth_off(), "tls", S.jm(["fingerprint", "none"]),
+            "feature", S.jm(["retry", S.jm(["active", true, "sleep", FH.clock_sleep(clock)])])])))
+
+      res = ProjectName.direct(client, S.jm(["path", "/w"]))
+      assert {S.getprop(res, "err").code, FH.clock_time(clock)} == {"fetch_tls", 0}
+    end
+  end
+
   test "retry honours a server retry-after" do
     if has?("retry") and has?("netsim") do
       clock = FH.make_clock()

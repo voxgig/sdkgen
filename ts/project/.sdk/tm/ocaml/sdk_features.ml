@@ -234,12 +234,21 @@ let retry_feature () : feature =
   let statuses () = match getp !options "statuses" with
     | List r -> List.filter_map (function Num n -> Some (int_of_float n) | _ -> None) !r
     | _ -> [408; 425; 429; 500; 502; 503; 504] in
+  (* The SDK's own refusals: another attempt would be refused the same way. *)
+  let refused = [
+    "binary_redirect_refused"; "binary_source_refused"; "binary_source_spent";
+    "fetch_getonly_block"; "fetch_invalid"; "fetch_mode_block"; "fetch_no_transport";
+    "fetch_test_block"; "hmac_body"; "hmac_credential"; "hmac_digest"; "hmac_secret";
+    "request_aborted"] in
   let retryable res_v err raised =
-    if raised <> None || err <> None then true
-    else if is_noval res_v then true
-    else (match getp res_v "status" with
-        | Num n -> List.mem (int_of_float n) (statuses ())
-        | _ -> false) in
+    match raised, err with
+    | Some (Sdk_error_exc e | Body_error e), _ | None, Some e -> not (List.mem e.err_code refused)
+    | Some _, _ -> true
+    | None, None when is_noval res_v -> true
+    | None, None ->
+      (match getp res_v "status" with
+       | Num n -> List.mem (int_of_float n) (statuses ())
+       | _ -> false) in
   let backoff res_v attempt =
     let min_delay = opt_num !options "minDelay" ~default:50. in
     let max_delay = opt_num !options "maxDelay" ~default:2000. in

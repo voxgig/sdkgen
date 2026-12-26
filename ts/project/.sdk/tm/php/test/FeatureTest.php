@@ -722,6 +722,50 @@ class FeatureTest extends TestCase
         $this->assertSame('boom', self::code($res['err']));
     }
 
+    public function test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(): void
+    {
+        $this->needs('retry');
+        $once = [1, 0, 0.0];
+        $thrice = [3, 2, 3.0];
+        foreach ([
+            'fetch_getonly_block' => $once, 'fetch_tls' => $once, 'hmac_secret' => $once, 'request_aborted' => $once,
+            'timeout' => $thrice, 'netsim_conn' => $thrice, '' => $thrice,
+        ] as $code => $want) {
+            foreach ([true, false] as $thrown) {
+                $clock = new FtClock();
+                $calls = 0;
+                $server = function (ProjectNameContext $ctx, string $_url, array $_fd) use (&$calls, $code, $thrown): array {
+                    $calls++;
+                    $err = $code === '' ? new \RuntimeException('no answer') : $ctx->make_error($code, 'no answer');
+                    if ($thrown) {
+                        throw $err;
+                    }
+                    return [null, $err];
+                };
+                $h = new FtHarness([
+                    ['name' => 'retry', 'options' => [
+                        'retries' => 2, 'minDelay' => 1, 'jitter' => false, 'sleep' => $clock->sleep(),
+                    ]],
+                ], $server);
+                $this->assertFalse($h->op(['op' => 'load'])['ok']);
+                $records = $h->client->_retry['retries'] ?? [];
+                $this->assertSame($want, [$calls, count($records), $clock->t], $code);
+            }
+        }
+    }
+
+    public function test_retry_a_fingerprint_that_is_none_is_refused_once(): void
+    {
+        $this->needs('retry');
+        $clock = new FtClock();
+        $client = new ProjectNameSDK(Runner::atPath([
+            'base' => 'https://127.0.0.1:1', 'auth' => ['active' => false], 'tls' => ['fingerprint' => 'none'],
+            'feature' => ['retry' => ['active' => true, 'sleep' => $clock->sleep()]],
+        ]));
+        $res = $client->direct(['path' => '/w']);
+        $this->assertSame(['fetch_tls', 0.0], [$res['err']->sdk_code, $clock->t]);
+    }
+
     public function test_retry_honours_a_server_retry_after(): void
     {
         $this->needs('retry', 'netsim');

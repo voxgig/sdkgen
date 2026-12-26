@@ -529,6 +529,43 @@ test "feature retry: retries transport error then returns it" {
     try testing.expect(srv.n == 3);
 }
 
+// The code replyFailing fails with.
+var failing_code: []const u8 = "";
+
+fn replyFailing(_: i64, ctx: *sdk.Context, _: Value) fh.E!Value {
+    return ctx.fail(failing_code, "no answer");
+}
+
+test "feature retry: a refusal of the SDK's own is not repeated, a failure is" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    const cases = [_]struct { code: []const u8, sent: usize, records: usize, ms: i64 }{
+        .{ .code = "fetch_getonly_block", .sent = 1, .records = 0, .ms = 0 },
+        .{ .code = "fetch_invalid", .sent = 1, .records = 0, .ms = 0 },
+        .{ .code = "hmac_secret", .sent = 1, .records = 0, .ms = 0 },
+        .{ .code = "request_aborted", .sent = 1, .records = 0, .ms = 0 },
+        .{ .code = "timeout", .sent = 3, .records = 2, .ms = 3 },
+        .{ .code = "netsim_conn", .sent = 3, .records = 2, .ms = 3 },
+        .{ .code = "custom", .sent = 3, .records = 2, .ms = 3 },
+    };
+    for (cases) |c| {
+        failing_code = c.code;
+        const clock = fh.FhClock.new();
+        const rec = fh.Recorder.new(replyFailing);
+        const f = sdk.RetryFeature.make();
+        const rf: *sdk.RetryFeature = @ptrCast(@alignCast(f.ptr));
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
+            .{ "retries", h.vnum(2) },
+            .{ "minDelay", h.vnum(1) },
+            .{ "jitter", h.vbool(false) },
+            .{ "sleep", clock.sleep_fn() },
+        }) }});
+        try testing.expectEqualStrings(c.code, fh.fh_err_code(hh.op(.{ .op = "load" }).err));
+        try testing.expectEqual(c.sent, rec.count());
+        try testing.expectEqual(c.records, rf.track.retries.array.data.items.len);
+        try testing.expectEqual(c.ms, clock.t);
+    }
+}
+
 fn replyQuotesSecret(_: i64, ctx: *sdk.Context, _: Value) fh.E!Value {
     return ctx.fail("boom", "no answer from http://h.test/item?key=" ++ AK_SECRET);
 }

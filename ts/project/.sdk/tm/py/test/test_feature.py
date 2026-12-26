@@ -308,6 +308,39 @@ class TestRetryFeature:
         assert res["ok"] is False
         assert state["n"] == 3
 
+    @pytest.mark.parametrize("raised", [True, False])
+    @pytest.mark.parametrize("code, want", [
+        ("fetch_getonly_block", [1, 0, 0]), ("fetch_tls", [1, 0, 0]),
+        ("hmac_secret", [1, 0, 0]), ("request_aborted", [1, 0, 0]),
+        ("timeout", [3, 2, 3]), ("netsim_conn", [3, 2, 3]), (None, [3, 2, 3])])
+    def test_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(self, code, want, raised):
+        clock = make_clock()
+        calls = []
+
+        def server(ctx, _url, _fetchdef):
+            calls.append(code)
+            err = RuntimeError("no answer") if code is None else ctx.make_error(code, "no answer")
+            if raised:
+                raise err
+            return None, err
+
+        h = make_client([{"name": "retry",
+                          "options": {"retries": 2, "minDelay": 1,
+                                      "jitter": False, "sleep": clock.sleep}}],
+                        server=server)
+        assert h.op(op="load")["ok"] is False
+        records = getattr(h.client, "_retry", {"retries": []})["retries"]
+        assert [len(calls), len(records), clock.time] == want
+
+    def test_a_fingerprint_that_is_none_is_refused_once(self):
+        from projectname_sdk import ProjectNameSDK
+        clock = make_clock()
+        client = ProjectNameSDK(at_path({
+            "base": "https://127.0.0.1:1", "auth": {"active": False}, "tls": {"fingerprint": "none"},
+            "feature": {"retry": {"active": True, "sleep": clock.sleep}}}))
+        res = client.direct({"path": "/w"})
+        assert (res["err"].code, clock.time) == ("fetch_tls", 0)
+
     def test_retries_a_transport_error_result(self):
         state = {"n": 0}
 

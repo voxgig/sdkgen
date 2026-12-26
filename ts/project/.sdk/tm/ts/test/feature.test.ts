@@ -10,6 +10,7 @@ import { getEventListeners } from 'node:events'
 
 import { ProjectNameSDK, config } from '..'
 import { hasFeature, makeClient, makeClock, makeResponse, makeTexted } from './feature/harness'
+import { atPath } from './utility/index'
 
 
 function recordingServer(reply?: (n: number, fetchdef: any) => any) {
@@ -260,6 +261,40 @@ describe('feature', () => {
       const res = await h.op({ op: 'load' })
       strictEqual(res.ok, false)
       strictEqual(n, 3)
+    })
+
+    test('a refusal of the SDK\'s own is not repeated, a failure is', async () => {
+      const sent = async (code: string | undefined, threw: boolean) => {
+        const clock = makeClock()
+        let calls = 0
+        const h = makeClient({
+          features: [{ name: 'retry', options: { retries: 2, minDelay: 1, jitter: false, sleep: clock.sleep } }],
+          server: (ctx: any) => {
+            calls++
+            const err = ctx.error(code, 'no answer')
+            if (threw) { throw err }
+            return err
+          },
+        })
+        strictEqual((await h.op({ op: 'load' })).error.code, code)
+        return [calls, h.client._retry?.attempts, clock.time]
+      }
+      for (const threw of [true, false]) {
+        for (const code of ['fetch_getonly_block', 'fetch_tls', 'hmac_secret', 'request_aborted']) {
+          deepStrictEqual(await sent(code, threw), [1, undefined, 0], code)
+        }
+        for (const code of ['timeout', 'netsim_conn', undefined]) {
+          deepStrictEqual(await sent(code, threw), [3, 2, 3], String(code))
+        }
+      }
+    })
+
+    test('a fingerprint that is none is refused once', async () => {
+      const clock = makeClock()
+      const sdk = new ProjectNameSDK(atPath({ base: 'https://127.0.0.1:1', auth: { active: false },
+        tls: { fingerprint: 'none' }, feature: { retry: { active: true, sleep: clock.sleep } } }))
+      const res: any = await sdk.direct({ path: '/w' })
+      deepStrictEqual([res.err.code, clock.time], ['fetch_tls', 0])
     })
 
     test('honours a server Retry-After', { skip: skipWithout('netsim') }, async () => {

@@ -424,6 +424,46 @@ static void retry_retriesTransportErrorThenReturnsIt() {
   ASSERT_EQ(*n, 3, "expected 3 attempts");
 }
 
+static void retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+  if (!have({"retry"})) return;
+  struct Case { std::string code; int sent; int records; long long ms; };
+  const std::vector<Case> cases = {
+    {"fetch_getonly_block", 1, 0, 0}, {"fetch_invalid", 1, 0, 0}, {"hmac_secret", 1, 0, 0}, {"request_aborted", 1, 0, 0},
+    {"timeout", 3, 2, 3}, {"netsim_conn", 3, 2, 3}, {"custom", 3, 2, 3}};
+  for (const auto& c : cases) {
+    FhClock clock;
+    auto n = std::make_shared<int>(0);
+    const std::string code = c.code;
+    FetcherFn server = [n, code](CtxPtr ctx, const std::string&, const Value&) -> Value {
+      (*n)++;
+      throw ctx->makeError(code, "no answer");
+    };
+    auto rf = std::make_shared<RetryFeature>();
+    auto h = fhMake(server, {FF(rf, fhMap({{"retries", Value(2)}, {"minDelay", Value(1)}, {"jitter", Value(false)}, {"sleep", clock.sleepFn()}}))});
+    ASSERT_FALSE(h->op(fhOp("load")).ok, code + ": expected failure");
+    ASSERT_EQ(*n, c.sent, code + ": requests sent");
+    ASSERT_EQ((int)rf->retries.as_list()->size(), c.records, code + ": records");
+    ASSERT_EQ(clock.t, c.ms, code + ": ms waited");
+  }
+}
+
+static void retry_aClientWithNoTransportIsRefusedOnce() {
+  if (!have({"retry"})) return;
+  FhClock clock;
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(fhMap({{"base", Value("http://127.0.0.1:9")},
+    {"auth", fhMap({{"active", Value(false)}})},
+    {"feature", fhMap({{"retry", fhMap({{"active", Value(true)}, {"sleep", clock.sleepFn()}})}})}})));
+  std::string code = "answered";
+  try {
+    client->getUtility()->fetcher(client->getRootCtx(), "http://127.0.0.1:9/w",
+      fhMap({{"method", Value("GET")}, {"headers", vmap()}}));
+  } catch (const SdkErrorPtr& e) {
+    code = e->code;
+  }
+  ASSERT_TRUE(code == "fetch_no_transport", "expected fetch_no_transport, got " + code);
+  ASSERT_TRUE(0 == clock.t, "a refusal waits for nothing");
+}
+
 static void retry_theRecordMasksASecretItsErrorQuotes() {
   if (!have({"retry"})) return;
   const std::string secret = "sk-retry-secret-0123456789";
@@ -2349,6 +2389,8 @@ int main() {
   T_RUN(retry_givesUpAfterBudget);
   T_RUN(retry_doesNotRetryNonRetryableStatus);
   T_RUN(retry_retriesTransportErrorThenReturnsIt);
+  T_RUN(retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs);
+  T_RUN(retry_aClientWithNoTransportIsRefusedOnce);
   T_RUN(retry_theRecordMasksASecretItsErrorQuotes);
   T_RUN(retry_retriesNilTransportResult);
   T_RUN(retry_honoursServerRetryAfter);

@@ -242,6 +242,33 @@ let () =
         let server ctx _ _ = incr state; if !state < 2 then (Noval, Some (ctx_make_error ctx "conn" "connection lost")) else (make_response 200 (jo [("ok", Bool true)]), None) in
         let h = make_client ~server [("retry", jo [("retries", Num 3.); ("minDelay", Num 0.)])] in
         check "ok" (op h ~op:"load" ()).or_ok; check_int "n" !state 2);
+    test "retry.a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is" (fun () ->
+        let once = "1 sent, 0 records, 0 ms" and thrice = "3 sent, 2 records, 3 ms" in
+        List.iter (fun raised ->
+            List.iter (fun (code, want) ->
+                let c = make_clock () in
+                let sent = ref 0 in
+                let server ctx _ _ =
+                  incr sent;
+                  let failed = ctx_make_error ctx code "no answer" in
+                  if raised then raise (Sdk_error_exc failed) else (Noval, Some failed) in
+                let h = make_client ~server [("retry", jo [("retries", Num 2.); ("minDelay", Num 1.); ("jitter", Bool false); ("sleep", clock_sleep_fn c)])] in
+                check "failed" (not (op h ~op:"load" ()).or_ok);
+                let records = size (getp (track h "retry") "retries") in
+                check_str code (Printf.sprintf "%d sent, %d records, %.0f ms" !sent records (clock_now c)) want)
+              [("fetch_getonly_block", once); ("fetch_invalid", once); ("hmac_secret", once); ("request_aborted", once);
+               ("timeout", thrice); ("netsim_conn", thrice); ("", thrice)])
+          [true; false]);
+    test "retry.a_client_with_no_transport_is_refused_once" (fun () ->
+        let c = make_clock () in
+        let cl = Sdk_client.make (at_path (jo [
+            ("base", Str "http://127.0.0.1:9"); ("auth", auth_off ());
+            ("feature", jo [("retry", jo [("active", Bool true); ("sleep", clock_sleep_fn c)])])])) in
+        let def = jo [("method", Str "GET"); ("headers", empty_map ())] in
+        match cl.cl_utility.u_fetcher (Option.get cl.cl_rootctx) "http://127.0.0.1:9/w" def with
+        | (_, Some e) ->
+          check_str "refused" (Printf.sprintf "%s after %.0f ms" e.err_code (clock_now c)) "fetch_no_transport after 0 ms"
+        | _ -> failwith "expected a refusal");
     test "retry.honours_retry_after" (fun () ->
         let c = make_clock () in
         let h = make_client [

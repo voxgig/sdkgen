@@ -594,6 +594,24 @@ Anything else, including a `404` or a `422`, is returned to the caller
 immediately: retrying a request the server understood and rejected only
 wastes time.
 
+An error with which the SDK itself refuses the request is final too, because
+the next attempt would meet the same refusal. The call fails with it at once,
+and `client._retry` records nothing. `retry` knows such an error by its code:
+
+| Code | Why the SDK refuses |
+| --- | --- |
+| `fetch_getonly_block`, `fetch_mode_block`, `fetch_test_block` | The run the client is part of allows no such request. |
+| `fetch_tls` | The `tls` options cannot be honoured. |
+| `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing to send the request with. |
+| `binary_redirect_refused` | The file may not go where the server redirects it. |
+| `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
+| `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |
+| `request_aborted` | The caller cancelled the call. |
+
+An error with any other code, or with none, is retried. So is one that a
+transport or a feature of your own raises, unless it carries a code of this
+table.
+
 Backoff is `delay.min * factor ^ attempt`, plus a random jitter of up to
 `delay.min`, capped at `delay.max`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `delay.max`), so a server that

@@ -732,6 +732,36 @@ describe("feature", function()
       assert.are.equal(1, #rec.calls)
     end)
 
+    it("does not repeat a refusal of the SDK's own, but a failure", function()
+      local once, thrice = { 1, 0, 0 }, { 3, 2, 3 }
+      for code, want in pairs({
+        fetch_getonly_block = once, fetch_tls = once, hmac_secret = once, request_aborted = once,
+        timeout = thrice, netsim_conn = thrice, [""] = thrice,
+      }) do
+        local clock = make_clock()
+        local calls = 0
+        local h = make_client({ features = {
+          { name = "retry", options = {
+            retries = 2, minDelay = 1, jitter = false, sleep = clock.sleep } },
+        }, server = function()
+          calls = calls + 1
+          return nil, code == "" and "no answer" or make_err(code, "no answer")
+        end })
+        assert.is_false(h.op({ op = "load" }).ok)
+        local records = (h.client._retry or { retries = {} }).retries
+        assert.are.same(want, { calls, #records, clock.time() }, code)
+      end
+    end)
+
+    it("refuses a fingerprint that is none once", function()
+      local clock = make_clock()
+      local client = require("project-name-_sdk").new(runner.at_path({
+        base = "https://127.0.0.1:1", auth = { active = false }, tls = { fingerprint = "none" },
+        feature = { retry = { active = true, sleep = clock.sleep } } }))
+      local res = client:direct({ path = "/w" })
+      assert.are.same({ "fetch_tls", 0 }, { res.err.code, clock.time() })
+    end)
+
     it("retries a nil transport result", function()
       local n = 0
       local function server()

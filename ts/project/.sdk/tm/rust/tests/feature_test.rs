@@ -543,6 +543,70 @@ fn feature_retry_retries_transport_error_then_returns_it() {
 }
 
 #[test]
+fn feature_retry_a_fingerprint_that_is_none_is_refused_once() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let clock = FhClock::new();
+    let retry = jo(vec![("active", Value::Bool(true)), ("sleep", clock.sleep_fn())]);
+    let client = RUSTCRATE::ProjectNameSDK::new(at_path(&jo(vec![
+        ("base", Value::str("https://127.0.0.1:1")),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("tls", jo(vec![("fingerprint", Value::str("none"))])),
+        ("feature", jo(vec![("retry", retry)])),
+    ])))
+    .expect("the client");
+    let ctx = client.get_root_ctx();
+    let fetchdef = jo(vec![("method", Value::str("GET")), ("headers", Value::empty_map())]);
+    let err = client.get_utility().fetch(&ctx, "https://127.0.0.1:1/w", &fetchdef).err();
+    assert_eq!(err.map(|e| e.code), Some("fetch_tls".to_string()));
+    assert_eq!(clock.t(), 0);
+}
+
+#[test]
+fn feature_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let once = (1, 0, 0);
+    let thrice = (3, 2, 3);
+    for (code, want) in [
+        ("fetch_getonly_block", once),
+        ("fetch_tls", once),
+        ("hmac_secret", once),
+        ("request_aborted", once),
+        ("timeout", thrice),
+        ("netsim_conn", thrice),
+        ("custom", thrice),
+    ] {
+        let clock = FhClock::new();
+        let n = Rc::new(RefCell::new(0));
+        let nc = n.clone();
+        let server: RUSTCRATE::FetcherFn = Rc::new(move |ctx: &Rc<Context>, _u, _f| {
+            *nc.borrow_mut() += 1;
+            Err(ctx.make_error(code, "no answer"))
+        });
+        let rf = Rc::new(RefCell::new(RetryFeature::new()));
+        let h = fh_make(
+            Some(server),
+            vec![(
+                fr(&rf),
+                jo(vec![
+                    ("retries", Value::Num(2.0)),
+                    ("minDelay", Value::Num(1.0)),
+                    ("jitter", Value::Bool(false)),
+                    ("sleep", clock.sleep_fn()),
+                ]),
+            )],
+        );
+        assert!(!h.op(opspec("load")).ok, "{}: expected failure", code);
+        let track = rf.borrow().track.clone();
+        let records = track.borrow().retries.len();
+        assert_eq!(want, (*n.borrow(), records, clock.t()), "{}: sent, records, ms", code);
+    }
+}
+
+#[test]
 fn feature_retry_record_masks_a_secret_its_error_quotes() {
     if !fh_present(&["retry"]) {
         return;

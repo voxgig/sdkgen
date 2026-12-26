@@ -601,6 +601,34 @@ if (has_feature('retry')) {
     is(scalar @$calls, 3, 'retry exhausted: 3 calls');
   }
 
+  for (['fetch_getonly_block', 1, 0, 0], ['fetch_tls', 1, 0, 0], ['hmac_secret', 1, 0, 0],
+       ['request_aborted', 1, 0, 0], ['timeout', 3, 2, 3], ['netsim_conn', 3, 2, 3], ['', 3, 2, 3]) {
+    my ($code, @want) = @$_;
+    my $clock = HarnessClock->new;
+    my ($server, $calls) = recording_server(sub {
+      (undef, '' eq $code ? "no answer\n" : ProjectNameError->new($code, 'no answer'));
+    });
+    my $h = harness([fspec('retry',
+      'retries' => 2, 'minDelay' => 1, 'jitter' => 0, 'sleep' => $clock->sleeper)],
+      server => $server);
+    my (undef, $err) = $h->{utility}{fetcher}->($h->{rootctx}, 'http://api.test/w',
+      { 'method' => 'GET', 'headers' => {} });
+    ok(defined $err, "retry: a failure '$code' is the caller's");
+    my $track = $h->track('_retry') || { retries => [] };
+    is_deeply([scalar @$calls, scalar @{$track->{retries}}, $clock->time], \@want,
+      "retry: a failure '$code' is sent $want[0] time(s)");
+  }
+
+  {
+    my $clock = HarnessClock->new;
+    my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+      'base' => 'https://127.0.0.1:1', 'auth' => { 'active' => 0 }, 'tls' => { 'fingerprint' => 'none' },
+      'feature' => { 'retry' => { 'active' => 1, 'sleep' => $clock->sleeper } } }));
+    my $res = $client->direct({ 'path' => '/w' });
+    is_deeply([$res->{err}{code}, $clock->time], ['fetch_tls', 0],
+      'retry: a fingerprint that is none is refused once');
+  }
+
   if (has_feature('netsim')) {
     my $clock = HarnessClock->new;
     my $h = harness([
