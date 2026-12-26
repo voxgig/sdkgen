@@ -43,6 +43,17 @@ is not `none`: the definition did not say. Every target's generated config
 carries it, and no generated runtime reads it. The README quick starts read
 it through [`main.kit.fact.quick`](#what-a-quick-start-shows-of-the-credential).
 
+Optional `sv` lists the servers the operation declares for itself, or those
+its path item declares where it declares none, in declared order. Each has
+`url`, with every variable at its default, and may have `description` and
+`variables`. apidef writes `sv` from 10.2.0. `configDefinition` gives such a
+point `servers`, each with its `url` and, where it declares any, `variables`
+mapping each name to its default. Every target's generated config carries
+it, and only the `ts` and `js` clients read it. An operation is still sent
+to the client's base. In `ts` and `js` each server is one of the API's
+origins for that operation's requests, so a redirect between it and the
+base's origin keeps the credential.
+
 An operation itself takes `active: false` to leave it out of the SDK, as in
 `main: kit: entity: planet: op: remove: active: false`. Generation removes such
 an operation before anything reads the model, so no target's code, document or

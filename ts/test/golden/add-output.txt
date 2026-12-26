@@ -1063,7 +1063,7 @@ tm/js/jsconfig.json 7b533f0f7129
 tm/js/src/Context.js cd4162052fa0
 tm/js/src/Control.js 3f879ee15c25
 tm/js/src/Operation.js 6bfeaa721d05
-tm/js/src/Point.js b1fd0ebbb3f3
+tm/js/src/Point.js fe975e25159b
 tm/js/src/README.md 595588a11ce3
 tm/js/src/Response.js 1cf0e9aae9f7
 tm/js/src/Result.js 0cd509cec67d
@@ -1078,7 +1078,7 @@ tm/js/src/utility/DoneUtility.js de0123754d74
 tm/js/src/utility/FeatureAddUtility.js b55ddd4b1dbd
 tm/js/src/utility/FeatureHookUtility.js 7244239757cd
 tm/js/src/utility/FeatureInitUtility.js 410995651a29
-tm/js/src/utility/FetcherUtility.js 4fe8785f7c8a
+tm/js/src/utility/FetcherUtility.js 5534a1d8f4e9
 tm/js/src/utility/GraphqlUtility.js b09988a208ce
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
@@ -1093,6 +1093,7 @@ tm/js/src/utility/MakeUrlUtility.js 38e8052f590f
 tm/js/src/utility/MediaUtility.js bb72366c3cbc
 tm/js/src/utility/OpKeyUtility.js 675160be785a
 tm/js/src/utility/OptionUtility.js 0c8727ae125d
+tm/js/src/utility/OriginUtility.js fbe37b51c869
 tm/js/src/utility/ParamUtility.js cf25fdddc2e5
 tm/js/src/utility/PrepareBodyUtility.js 632e0d6d20fb
 tm/js/src/utility/PrepareHeadersUtility.js eecaaaa88709
@@ -2103,7 +2104,7 @@ tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc
 tm/rust/src/feature/test/.gitkeep e3b0c44298fc
 tm/rust/tests/client_lifetime_test.rs 108ba6f2cf2e
-tm/rust/tests/codec_test.rs 7270b9b98c25
+tm/rust/tests/codec_test.rs eb1bdc286c5d
 tm/rust/tests/common/mod.rs 8b4b0f74e862
 tm/rust/tests/construction_test.rs 195c1bd1ffa2
 tm/rust/tests/custom_utility_test.rs 4d8b6ad6db25
@@ -2144,12 +2145,12 @@ tm/rust/utility/make_response.rs 87ae886eda3b
 tm/rust/utility/make_result.rs 003c1e3d34fe
 tm/rust/utility/make_spec.rs 265f63c1cb2d
 tm/rust/utility/make_url.rs 642c9c809b32
-tm/rust/utility/media.rs 9630fd6c16b9
+tm/rust/utility/media.rs b02a9689f842
 tm/rust/utility/mod.rs 6b5eeb53c54e
 tm/rust/utility/op_key.rs 044aed1a7805
 tm/rust/utility/option.rs 5786a9819a12
 tm/rust/utility/param.rs 1f4db349c703
-tm/rust/utility/prepare_body.rs 51771c5764c2
+tm/rust/utility/prepare_body.rs fb70eb6a68bb
 tm/rust/utility/prepare_headers.rs 450b49567fdb
 tm/rust/utility/prepare_method.rs e5a08fa100d5
 tm/rust/utility/prepare_params.rs 367671e77ffa
@@ -2548,7 +2549,7 @@ tm/ts/Makefile 24256506e3b7
 tm/ts/src/Context.ts 025c550206a3
 tm/ts/src/Control.ts 2109de89d1e9
 tm/ts/src/Operation.ts ca7fe2dc17d6
-tm/ts/src/Point.ts 46fa62e63b95
+tm/ts/src/Point.ts 7ad011012483
 tm/ts/src/README.md 595588a11ce3
 tm/ts/src/Response.ts e29ca32157f6
 tm/ts/src/Result.ts 4f983fb0bf12
@@ -2564,7 +2565,7 @@ tm/ts/src/utility/DoneUtility.ts 40cf25c4ca9d
 tm/ts/src/utility/FeatureAddUtility.ts 24de716a8fcf
 tm/ts/src/utility/FeatureHookUtility.ts b344060023d3
 tm/ts/src/utility/FeatureInitUtility.ts 16fb4a0f427e
-tm/ts/src/utility/FetcherUtility.ts 5827b565ae3a
+tm/ts/src/utility/FetcherUtility.ts d5b5ed1721ad
 tm/ts/src/utility/GraphqlUtility.ts 21387434c5d4
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
@@ -2579,6 +2580,7 @@ tm/ts/src/utility/MakeUrlUtility.ts 55ae0707df2d
 tm/ts/src/utility/MediaUtility.ts 161c5bc23d16
 tm/ts/src/utility/OpKeyUtility.ts 7ec327b4367d
 tm/ts/src/utility/OptionUtility.ts c5722d7b803a
+tm/ts/src/utility/OriginUtility.ts e6f1f9d2b8de
 tm/ts/src/utility/ParamUtility.ts 06cf5bac06a6
 tm/ts/src/utility/PrepareBodyUtility.ts 01ae75211e4a
 tm/ts/src/utility/PrepareHeadersUtility.ts f71744accd1c
