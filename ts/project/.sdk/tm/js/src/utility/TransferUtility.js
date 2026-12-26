@@ -498,6 +498,53 @@ function ticking(source, moved, lapse, stopped, done, waiting) {
 }
 
 
+// A body read now, up to `max` bytes, as a stream that gives those chunks
+// again, then the end or the failure that came, or what is still unread. Once
+// `lapse` settles, the source is let go.
+/**
+ * @param {any} source
+ * @param {number} max
+ * @param {Promise<any>} lapse
+ * @returns {Promise<ReadableStream<Uint8Array>>}
+ */
+async function replayed(source, max, lapse) {
+  const reader = 'function' === typeof source.getReader ? source.getReader() :
+    source[Symbol.asyncIterator]()
+  const read = () => 'function' === typeof reader.read ? reader.read() : reader.next()
+  /** @param {any} [reason] */
+  const stop = (reason) =>
+    Promise.resolve().then(() => letGo(reader, reason)).catch(() => undefined)
+  lapse.then(stop)
+
+  /** @type {any[]} */
+  const steps = []
+  for (let count = 0, over = false; !over && count < max;) {
+    /** @type {any} */
+    let step
+    try {
+      step = await read()
+    }
+    catch (err) {
+      step = { done: true, failed: { err } }
+    }
+    steps.push(step)
+    over = step.done
+    count += step.value?.byteLength ?? step.value?.length ?? 0
+  }
+
+  return new ReadableStream({
+    async pull(controller) {
+      const { done, value, failed } = steps.shift() ?? await read()
+      if (null != failed) {
+        throw failed.err
+      }
+      done ? controller.close() : controller.enqueue(value)
+    },
+    cancel: stop,
+  }, { highWaterMark: 0 })
+}
+
+
 // Runs one exchange of a file transfer under its connect and idle limits:
 // connect until the first byte moves either way, then idle between bytes
 // sent and while a read of the response body waits on the network, never
@@ -763,6 +810,7 @@ module.exports = {
   redirectRefused,
   registerCapability,
   registerLocation,
+  replayed,
   resendBody,
   timedTransfer,
   transferHosts,

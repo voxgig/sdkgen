@@ -1,14 +1,15 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
+const { readAhead } = require('../../utility/ResultBodyUtility')
 const { cancelBody, timedTransfer, transferOf } = require('../../utility/TransferUtility')
 
 
-// Per-request timeout. Wraps the active transport and races each attempt
-// against a deadline; if the deadline wins, the request resolves to a
-// timeout error instead of hanging. The `AbortController` behind
-// `fetchdef.signal` cancels a live `fetch` at the deadline or at the caller's
-// own abort, while the mock transport simply loses the race.
+// Per-request timeout. Wraps the active transport and races each attempt,
+// its answer's body included, against a deadline; if the deadline wins, the
+// request resolves to a timeout error instead of hanging. The controller
+// behind `fetchdef.signal` cancels a live `fetch` at the deadline or at the
+// caller's own abort, while the mock transport simply loses the race.
 class TimeoutFeature extends BaseFeature {
   version = '0.0.1'
   name = 'timeout'
@@ -67,9 +68,11 @@ class TimeoutFeature extends BaseFeature {
     }
 
     let timer
+    let late
     const timeout = new Promise((resolve) => {
       const schedule = this._options.setTimer
-      const fn = () => resolve(ctx.error('timeout', 'Request exceeded timeout of ' + ms + 'ms'))
+      const fn = () =>
+        resolve(late = ctx.error('timeout', 'Request exceeded timeout of ' + ms + 'ms'))
       if ('function' === typeof schedule) {
         timer = schedule(fn, ms)
       }
@@ -80,6 +83,7 @@ class TimeoutFeature extends BaseFeature {
 
     try {
       const sent = Promise.resolve().then(() => inner(ctx, url, fetchdef))
+        .then((res) => null == late ? readAhead(ctx, res, timeout) : res)
       const res = await Promise.race([sent, timeout])
 
       if (res instanceof Error && res.code === 'timeout') {

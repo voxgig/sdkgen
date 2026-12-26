@@ -8,7 +8,7 @@ import { test, describe } from 'node:test'
 import { strictEqual, ok, deepStrictEqual } from 'node:assert'
 import { getEventListeners } from 'node:events'
 
-import { ProjectNameSDK, config } from '..'
+import { ProjectNameSDK, config, stdutil } from '..'
 import { hasFeature, makeClient, makeClock, makeResponse, makeTexted } from './feature/harness'
 import { atPath } from './utility/index'
 
@@ -1291,6 +1291,196 @@ describe('feature', () => {
     test('inactive timeout does not wrap', async () => {
       const h = makeClient({ features: [{ name: 'timeout', options: { active: false } }] })
       strictEqual((await h.op({ op: 'load' })).ok, true)
+    })
+  })
+
+  // An answer's headers come at once and its body later: the deadline and the
+  // caller's signal hold until the body has been read.
+  if (hasFeature('timeout')) describe('timeout-body', () => {
+
+    const FILL = 'x'.repeat(40)
+    const RAW = { kind: 'raw', media: 'text/csv' }
+    const KINDS: Record<string, any> = {
+      'a JSON body': { type: 'application/json', text: '{"id":"' + FILL + '"}', body: { id: FILL } },
+      'a declared text': { type: 'text/csv', text: FILL, declared: RAW, body: { $body: FILL } },
+      'an event stream': { type: 'text/event-stream', text: FILL, body: { $body: FILL } },
+      'a file point\'s error': { type: 'application/json', status: 500, text: '{"why":"' + FILL + '"}',
+        declared: { ...RAW, media: 'image/png', binary: true }, body: { why: FILL } },
+    }
+
+    // One byte at once and then one every `ms`, until it is let go or its signal aborts.
+    function slow(text: string, ms: number, seen: any, signal?: any): any {
+      let timer: any
+      let at = 0
+      return new ReadableStream({
+        start(controller) {
+          const next = () => {
+            controller.enqueue(new TextEncoder().encode(text[at++]))
+            at < text.length ? timer = setTimeout(next, ms) : controller.close()
+          }
+          next()
+          signal?.addEventListener('abort', () => {
+            clearTimeout(timer)
+            controller.error(signal.reason)
+          }, { once: true })
+        },
+        cancel() {
+          clearTimeout(timer)
+          seen.released = (seen.released ?? 0) + 1
+        },
+      })
+    }
+
+    const platform = (kind: any, body: any, more?: any) => new globalThis.Response(body,
+      { status: kind.status ?? 200, headers: { 'content-type': kind.type, ...more } })
+
+    // A transport whose answer reads its body late, and never in these tests.
+    const late = () => new Promise<any>((resolve) => { setTimeout(resolve, 5000).unref() })
+
+    function wrapped(reply: (fetchdef: any) => any, options: any, ...features: any[]): any {
+      const utility = Object.assign(Object.create(stdutil),
+        { fetcher: async (_ctx: any, _url: string, fetchdef: any) => reply(fetchdef) })
+      for (const [name, more] of [['timeout', options], ...features]) {
+        ;(config as any).makeFeature(name).init({ client: {}, utility }, { active: true, ...more })
+      }
+      return utility
+    }
+
+    // One request through the pipeline's own steps.
+    async function ran(kind: any, utility: any, over?: any): Promise<any> {
+      const ctx: any = {
+        utility, client: {}, ctrl: {}, out: {}, op: { name: 'load', entity: 'x' },
+        point: { response: kind.declared ?? { kind: 'json' }, transform: { res: '`body`' } },
+        spec: { method: 'GET', headers: {}, base: 'http://h', path: 'a' },
+        error: (code: string, msg: string) => Object.assign(new Error(msg), { code }), ...over,
+      }
+      await utility.makeRequest(ctx)
+      await utility.makeResponse(ctx)
+      return ctx.result
+    }
+
+    for (const name of Object.keys(KINDS)) {
+      const kind = KINDS[name]
+
+      test(name + ' that comes before the deadline is read as ever', async () => {
+        const result = await ran(kind, wrapped(() => platform(kind, slow(kind.text, 1, {})), { ms: 20000 }))
+        deepStrictEqual([result.err?.code, result.body],
+          [null == kind.status ? undefined : 'request_status', kind.body])
+      })
+
+      test(name + ' that stalls or trickles fails at the deadline, and is let go', async () => {
+        for (const ms of [5000, 20]) {
+          const seen: any = {}
+          const result = await ran(kind, wrapped(() => platform(kind, slow(kind.text, ms, seen)), { ms: 100 }))
+          deepStrictEqual([result.err?.code, seen.released], ['timeout', 1], 'a byte every ' + ms + 'ms')
+        }
+      })
+
+      test(name + ' under way ends at the caller\'s abort', async () => {
+        const ac = new AbortController()
+        const reason = new Error('stop')
+        setTimeout(() => ac.abort(reason), 20)
+        const { err } = await ran(kind, wrapped((fetchdef) =>
+          platform(kind, slow(kind.text, 5000, {}, fetchdef.signal)), { ms: 20000 }), { ctrl: { signal: ac.signal } })
+        deepStrictEqual([err?.code, err?.cause], ['request_aborted', reason])
+      })
+    }
+
+    test('a transport whose answer reads its body late is held to the deadline', async () => {
+      const { type } = KINDS['a JSON body']
+      const own = { status: 200, statusText: 'OK', headers: { 'content-type': type }, body: 'late' }
+      for (const read of [{ text: late }, { json: late }, { text: late, json: late }]) {
+        const { err } = await ran({}, wrapped(() => ({ ...own, ...read }), { ms: 20 }))
+        strictEqual(err?.code, 'timeout', Object.keys(read).join())
+      }
+      const { err } = await ran({ declared: RAW }, wrapped(() => ({ ...own, body: undefined, text: late }), { ms: 20 }))
+      strictEqual(err?.code, 'timeout', 'a declared text')
+    })
+
+    test('direct is held to the deadline', async () => {
+      const kind = KINDS['a JSON body']
+      const seen: any = {}
+      const client = new ProjectNameSDK(atPath({
+        base: 'http://h', auth: { active: false }, feature: { timeout: { active: true, ms: 100 } },
+        system: { fetch: async () => platform(kind, slow(kind.text, 5000, seen)) },
+      }))
+      const { ok: fine, err } = await client.direct({ path: '/a' }) as any
+      deepStrictEqual([fine, err?.code, seen.released], [false, 'timeout', 1])
+    })
+
+    test('a body that breaks off keeps its error', async () => {
+      const kind = KINDS['a JSON body']
+      const cut = new ReadableStream({
+        pull: (controller) => controller.error(new Error('cut')),
+      })
+      strictEqual((await ran(kind, wrapped(() => platform(kind, cut), { ms: 20000 }))).err?.code,
+        'response_body_read')
+    })
+
+    test('an answer read ahead looks as it came, and reads twice', async () => {
+      const kind = KINDS['a JSON body']
+      const sent = Object.defineProperty(new globalThis.Response(kind.text,
+        { status: 203, statusText: 'Fine', headers: { 'x-n': '7' } }), 'url', { value: 'http://h/b' })
+      const { fetcher } = wrapped(() => sent, { ms: 20000 })
+      const res = await fetcher({ utility: stdutil, out: {} }, 'http://h/a', {})
+      ok(res instanceof globalThis.Response)
+      deepStrictEqual([res.status, res.statusText, res.headers.get('x-n'), res.url],
+        [203, 'Fine', '7', 'http://h/b'])
+      deepStrictEqual([await res.clone().text(), await res.text()], [kind.text, kind.text])
+    })
+
+    // An endless text stops at the bound, and a file is not the pipeline's to read.
+    test('a body is read no further than the pipeline reads it', async () => {
+      const text = KINDS['a declared text']
+      const file = { type: 'image/png', declared: KINDS['a file point\'s error'].declared }
+      for (const [kind, more, most, code] of [
+        [text, {}, 6, 'response_too_large'],
+        [text, { 'content-length': '1000' }, 1, 'response_too_large'],
+        [file, {}, 1, undefined],
+      ] as any[]) {
+        let sent = 0
+        let released = 0
+        const body = new ReadableStream({
+          pull: (controller) => 1000 < ++sent ? controller.close() : controller.enqueue(new Uint8Array(16)),
+          cancel: () => { released++ },
+        })
+        const { err } = await ran(kind, wrapped(() => platform(kind, body, more), { ms: 20000 }),
+          { options: atPath({ limit: { buffer: 64 } }) })
+        strictEqual(err?.code, code)
+        ok(sent <= most && 1 === released, 'read ' + sent + ' chunk(s), let go ' + released + ' time(s)')
+      }
+    })
+
+    test('no timer and no listener is left once a body is read', async () => {
+      const timers = new Set<any>()
+      const ac = new AbortController()
+      const options = {
+        ms: 20000,
+        setTimer: (fn: any, ms: number) => {
+          const timer = setTimeout(fn, ms)
+          timers.add(timer)
+          return timer
+        },
+        clearTimer: (timer: any) => {
+          clearTimeout(timer)
+          timers.delete(timer)
+        },
+      }
+      for (let n = 0; n < 5; n++) {
+        for (const kind of Object.values(KINDS)) {
+          await ran(kind, wrapped(() => platform(kind, slow(kind.text, 0, {})), options), { ctrl: { signal: ac.signal } })
+        }
+      }
+      deepStrictEqual([timers.size, getEventListeners(ac.signal, 'abort').length], [0, 0])
+    })
+
+    test('retry tries an attempt again whose body stalls', { skip: skipWithout('retry') }, async () => {
+      const kind = KINDS['a JSON body']
+      let sent = 0
+      const utility = wrapped(() => platform(kind, 1 === ++sent ? slow(kind.text, 5000, {}) : kind.text),
+        { ms: 100 }, ['retry', { retries: 1, minDelay: 0 }])
+      const result = await ran(kind, utility)
+      deepStrictEqual([result.err, result.body, sent], [undefined, kind.body, 2])
     })
   })
 
