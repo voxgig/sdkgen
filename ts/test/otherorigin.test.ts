@@ -869,6 +869,33 @@ describe('otherorigin: the redirect loop asks apiOrigin', () => {
         assert.equal(s.client._cost.last.source, source, path + ' ' + JSON.stringify(pt))
       }
     })
+
+    test(lang + ': cost reads a price from an answer that names no origin, as one to a relative URL does', async () => {
+      const answer = async () => new Response('{}',
+        { status: 200, headers: { 'content-type': 'application/json', 'x-cost': '5' } })
+      for (const base of ['', apibase]) {
+        const s = stack(lang, { base: answer, options: { base },
+          features: [{ name: 'cost', options: { header: 'x-cost', unit: 1 } }] })
+        const res = await s.utility.fetcher(s.ctx(), '/planet/p01', { method: 'GET', headers: {} })
+        assert.equal(res.status, 200)
+        assert.equal(s.client._cost.last.source, 'header', JSON.stringify(base))
+      }
+    })
+
+    test(lang + ': behind the cache, cost still reads no price from an answer another origin gave', async () => {
+      const s = stack(lang, { features: [
+        { name: 'cache', options: { ttl: 10000 } },
+        { name: 'cost', options: { header: 'x-cost', unit: 1 } },
+      ] })
+      for (const round of ['stored', 'replayed']) {
+        const res = await s.utility.fetcher(s.ctx(point()), apibase + '/up-other',
+          { method: 'GET', headers: apiHeaders() })
+        assert.equal(res.status, 200, round)
+        assert.equal(res.url, otherhost + '/landed', round)
+        assert.equal(s.client._cost.last.source, 'unit', round)
+      }
+      assert.equal(s.feature('cache')._store.size, 1)
+    })
   }
 })
 
@@ -884,7 +911,9 @@ describe('otherorigin: what a generated client sends to another origin', () => {
   before(async () => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-otherorigin-'))
     const sv = `main: kit: entity: planet: op: load: points: [ { sv: [ { url: '${declared}' } ] } ]\n` +
-      `main: kit: entity: planet: op: update: points: [ { sv: [ { url: '${declared}/{ver}', variables: { ver: {} } } ] } ]\n`
+      `main: kit: entity: planet: op: update: points: [ { sv: [ { url: '${declared}/{ver}', variables: { ver: {} } } ] } ]\n` +
+      `main: kit: entity: planet: op: patch: points: [ { sv: [ { url: '${declared}/{zone}', variables: { zone: {} } } ] } ]\n` +
+      `main: kit: option: 'server.variable': default: { zone: 'z1' }\n`
     const model = makeModel(['ts', 'js'], undefined, BEARER_SCHEME + sv, ['test'], undefined,
       API_MODEL.replace('auth: false', 'auth: true'))
     const roots = await generateLoadable(model, tmp)
@@ -957,6 +986,24 @@ describe('otherorigin: what a generated client sends to another origin', () => {
       const unset = new SDK[lang]({ token: BEARER, headers: headers() })
       await assert.rejects(unset.Planet().update({ id: 'p01', title: 'Moved' }), (err: any) =>
         'server_var_required' === err.code && err.message.includes('\'ver\'') && err.message.includes('server.variable'))
+      assert.equal(arrivals.length, 0)
+    })
+
+    test(lang + ': the server variable option\'s own default fills a server, unless the caller sets the option', async () => {
+      const sent = () => at('other').map((a) => a.method + ' ' + a.origin + a.url)
+      arrivals.length = 0
+      await new SDK[lang]({ token: BEARER, headers: headers() }).Planet().patch({ id: 'p01', title: 'Moved' })
+      assert.deepEqual(sent(), ['PATCH ' + declared + '/z1/planet/p01'])
+
+      arrivals.length = 0
+      const zoned = new SDK[lang]({ token: BEARER, headers: headers(), server: { variable: { zone: 'z2' } } })
+      await zoned.Planet().patch({ id: 'p01', title: 'Moved' })
+      assert.deepEqual(sent(), ['PATCH ' + declared + '/z2/planet/p01'])
+
+      arrivals.length = 0
+      const versioned = new SDK[lang]({ token: BEARER, headers: headers(), server: { variable: { ver: 'v9' } } })
+      await assert.rejects(versioned.Planet().patch({ id: 'p01', title: 'Moved' }), (err: any) =>
+        'server_var_required' === err.code && err.message.includes('\'zone\''))
       assert.equal(arrivals.length, 0)
     })
 

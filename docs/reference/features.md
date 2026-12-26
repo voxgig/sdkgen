@@ -1068,9 +1068,10 @@ attributes the running total to the operation's
 The price of an attempt comes from the first source that answers:
 
 1. **A response header** — `header` names it, `price` converts the
-   reported figure to money. Read per attempt, and in `ts` and `js` only
-   from an answer on one of the [API's origins](#redirects-are-followed),
-   so a redirect elsewhere cannot set the price.
+   reported figure to money. Read per attempt, and in `ts` and `js` never
+   from an answer on another origin than the
+   [API's](#redirects-are-followed), so a redirect elsewhere cannot set the
+   price.
 2. **The rate table** — `rates`, looked up by the
    [operation keys](#operation-keys), most specific first, as
    [`rbac`](#rbac) looks up its rules.
@@ -1272,7 +1273,10 @@ cursors can start with `/`, and `'url'` reads every one as a link.
 A relative link is resolved against the URL of the request that returned
 it, by the rules of RFC 3986: `?page=2` keeps that request's path,
 `items?page=2` replaces its last segment, and the record holds the result
-as a path and query.
+as a path and query. In `ts` and `js`, where that request had followed a
+link to another of the API's servers than the one the operation is sent
+to, the record holds the whole URL, so the next page is asked of the same
+server.
 
 A link to another origin than the SDK's `base` is never followed: the
 record holds it as `foreign`, with `hasMore` false, so the walk ends there

@@ -52,6 +52,7 @@ class PagingFeature extends BaseFeature {
       spec.query[cursorParam] = paging.cursor
     }
     else if ('string' === typeof paging.next && !this._foreign(ctx, paging.next)) {
+      ctx.out.paging = { origin: originOf(String(spec.base || '')) }
       this._follow(spec, paging.next)
     }
     else if (null == spec.query[pageParam]) {
@@ -149,7 +150,7 @@ class PagingFeature extends BaseFeature {
     // A link to an origin that is not the API's is recorded, never followed,
     // and ends the walk.
     if (null != paging.next) {
-      paging.next = this._resolve(paging.next, ctx.spec?.url)
+      paging.next = this._resolve(paging.next, ctx.spec?.url, ctx.out.paging?.origin)
     }
     if (null != paging.next && this._foreign(ctx, paging.next)) {
       paging.foreign = paging.next
@@ -235,9 +236,10 @@ class PagingFeature extends BaseFeature {
 
 
   // RFC 3986 reference resolution against the URL of the request that
-  // returned the link. A link on that URL's origin comes back as its path and
-  // query; an absolute link is left as the server wrote it.
-  _resolve(this: any, link: string, url: any): string {
+  // returned the link. A link on the operation's own origin, which a followed
+  // request passes as own, comes back as its path and query, any other whole;
+  // an absolute link is left as the server wrote it.
+  _resolve(this: any, link: string, url: any, own?: string): string {
     if ('string' !== typeof url || '' === url || /^[a-z][a-z0-9+.-]*:/i.test(link)) {
       return link
     }
@@ -246,7 +248,7 @@ class PagingFeature extends BaseFeature {
     try {
       const from = new URL(bare ? holder + (url.startsWith('/') ? '' : '/') + url : url)
       const out = new URL(link, from)
-      return out.origin === from.origin ? out.pathname + out.search : out.href
+      return out.origin === (bare || !own ? from.origin : own) ? out.pathname + out.search : out.href
     }
     catch (_e) {
       return link

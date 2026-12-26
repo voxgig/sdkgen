@@ -1616,6 +1616,25 @@ describe('feature:paging', () => {
       strictEqual(alone.paging.foreign, 'https://files.api.test/v1/widget?after=b3')
       strictEqual(alone.paging.hasMore, false)
     })
+
+    test(lang + ': a path in a link from a declared server it followed stays on that server', async () => {
+      const point = { servers: [{ url: 'https://files.api.test/v1' }] }
+      const links = ['<https://files.api.test/v1/widget?after=b3>; rel="next"', '</v1/widget?after=c4>; rel="next"']
+      let calls = 0
+      const rec = recordingServer(() => {
+        const link = links[calls++]
+        return makeResponse(200, [calls], null == link ? {} : { link })
+      })
+      const h = makeClient({ features: [{ name: 'paging' }], server: rec.server, lang })
+      const ctrl: any = {}
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      strictEqual(ctrl.paging.next, 'https://files.api.test/v1/widget?after=c4')
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      deepStrictEqual(rec.calls.map((c: any) => c.url), ['http://api.test/widget?page=1',
+        'https://files.api.test/v1/widget?after=b3', 'https://files.api.test/v1/widget?after=c4'])
+      strictEqual(ctrl.paging.hasMore, false)
+    })
   }
 
   test('next: cursor sends a value starting with / as the cursor', async () => {

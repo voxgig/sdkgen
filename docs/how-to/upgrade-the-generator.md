@@ -6740,8 +6740,8 @@ origin of the URL it was given.
 
 ### Expect `cost` to read a price only from the API's answer
 
-The `cost` feature of a `ts` or `js` SDK reads the response header that
-`header` names only from an answer on one of the API's origins. Where a
+The `cost` feature of a `ts` or `js` SDK never reads the response header
+that `header` names from an answer on another origin than the API's. Where a
 redirect took the request to another origin, the attempt is priced as one
 without the header is: by the rate table, else by `unit`. Another origin
 cannot set the price of a call.

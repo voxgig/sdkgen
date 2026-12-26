@@ -282,7 +282,7 @@ function makeOptions(ctx: Context): Record<string, any> {
     allowmethod: allowSet(read(opts, 'allow.method')),
     allowop: allowSet(read(opts, 'allow.op')),
     server: { base: 'string' === typeof givenbase && '' !== givenbase,
-      variable: struct.clone(read(given, 'server.variable')) },
+      variable: struct.clone(ownVariables(given)) },
   })
 
   return opts
@@ -314,6 +314,14 @@ function schemeAuth(struct: any, cfgopts: any, auth: any): any {
     place(out, OPTION['auth.' + key].path, auth[key])
   }
   return out
+}
+
+
+// The caller's own variables, else the option's own default; never the base URL's.
+function ownVariables(given: any): any {
+  const own = read(given, 'server.variable')
+  const entry = OPTION['server.variable']
+  return undefined === own && true === entry?.active ? entry.default : own
 }
 
 

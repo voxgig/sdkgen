@@ -1083,7 +1083,7 @@ tm/js/src/utility/GraphqlUtility.js b09988a208ce
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
 tm/js/src/utility/MakeFetchDefUtility.js ef99f2655503
-tm/js/src/utility/MakeOptionsUtility.js 2aa77a294afd
+tm/js/src/utility/MakeOptionsUtility.js 0493584c8170
 tm/js/src/utility/MakePointUtility.js 0a25458ea9be
 tm/js/src/utility/MakeRequestUtility.js 2d307907a1ff
 tm/js/src/utility/MakeResponseUtility.js 643560d88b96
@@ -2570,7 +2570,7 @@ tm/ts/src/utility/GraphqlUtility.ts 21387434c5d4
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts adb2c50ef394
-tm/ts/src/utility/MakeOptionsUtility.ts 77e10830823f
+tm/ts/src/utility/MakeOptionsUtility.ts c30275cc04ce
 tm/ts/src/utility/MakePointUtility.ts c2d5eaa6b77e
 tm/ts/src/utility/MakeRequestUtility.ts 04b5e7e4bd1d
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1

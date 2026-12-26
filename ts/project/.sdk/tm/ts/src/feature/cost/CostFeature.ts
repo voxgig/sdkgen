@@ -4,7 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { opAction, opFileKey, opKeys } from '../../utility/OpKeyUtility'
-import { apiOrigin, bareOf } from '../../utility/OriginUtility'
+import { apiOrigin, bareOf, originOf } from '../../utility/OriginUtility'
 
 
 class CostFeature extends BaseFeature {
@@ -261,11 +261,13 @@ class CostFeature extends BaseFeature {
 
 
   // Price one attempt: a header figure the API reported, else the rate table,
-  // else the flat unit. A redirect can leave the answer with another origin.
+  // else the flat unit. A redirect can leave the answer with another origin;
+  // one with no origin, which a transport given relative URLs reports, is the API's.
   _price(this: any, ctx: any, res: any, url?: string): any {
     const header = this._options.header
     const answered = 'string' === typeof res?.url && '' !== res.url ? res.url : url
-    if ('string' === typeof header && '' !== header && (null == answered || apiOrigin(ctx, answered))) {
+    const foreign = null != answered && '' !== originOf(answered) && !apiOrigin(ctx, answered)
+    if ('string' === typeof header && '' !== header && !foreign) {
       const v = this._header(res, header)
       if (null != v) {
         return { amount: v * this._perUnit(), source: 'header' }

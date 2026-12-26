@@ -161,7 +161,8 @@ class CacheFeature extends BaseFeature {
     if (res.headers && 'function' === typeof res.headers.forEach) {
       res.headers.forEach((v: any, k: any) => headers[k] = v)
     }
-    return { status: res.status, statusText: res.statusText, data, headers, text, unread, failed }
+    return { status: res.status, statusText: res.statusText, data, headers, text, unread, failed,
+      url: res.url }
   }
 
 
@@ -170,6 +171,8 @@ class CacheFeature extends BaseFeature {
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
+      // Where the answer came from, which the cost feature checks before it reads a price.
+      ...('string' === typeof snapshot.url ? { url: snapshot.url } : {}),
       body: 'not-used',
       json: async () => snapshot.data,
       ...(null == snapshot.text && null == snapshot.unread ? {} : {

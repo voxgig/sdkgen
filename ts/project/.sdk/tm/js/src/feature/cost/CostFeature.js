@@ -2,7 +2,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { opAction, opFileKey, opKeys } = require('../../utility/OpKeyUtility')
-const { apiOrigin, bareOf } = require('../../utility/OriginUtility')
+const { apiOrigin, bareOf, originOf } = require('../../utility/OriginUtility')
 
 
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of
@@ -311,11 +311,13 @@ class CostFeature extends BaseFeature {
 
 
   // Price one attempt: a header figure the API reported, else the rate table,
-  // else the flat unit. A redirect can leave the answer with another origin.
+  // else the flat unit. A redirect can leave the answer with another origin;
+  // one with no origin, which a transport given relative URLs reports, is the API's.
   _price(ctx, res, url) {
     const header = this._options.header
     const answered = 'string' === typeof res?.url && '' !== res.url ? res.url : url
-    if ('string' === typeof header && '' !== header && (null == answered || apiOrigin(ctx, answered))) {
+    const foreign = null != answered && '' !== originOf(answered) && !apiOrigin(ctx, answered)
+    if ('string' === typeof header && '' !== header && !foreign) {
       const v = this._header(res, header)
       if (null != v) {
         return { amount: v * this._perUnit(), source: 'header' }
