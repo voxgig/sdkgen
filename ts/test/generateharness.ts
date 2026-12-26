@@ -2188,6 +2188,47 @@ function entityOnly(source: string, ...kept: string[]): string {
 }
 
 
+// Entities a data consumer reaches only by what the API requires: a list and a load beneath
+// a parent, a query argument whose name an accessor keeps for itself, one whose name is no
+// Python identifier, one name for a table and its record, and a number id found by a text.
+const ASKED_MODEL = [
+  { name: 'abode', list: '/org/{org_id}/abode', load: '/org/{org_id}/abode/{id}', query: ['limit', 'page[size]'] },
+  { name: 'pilot', load: '/pilot/{id}', id: '`$INTEGER`' },
+  { name: 'series', list: '/series', load: '/series/{id}' },
+].map(({ name, list, load, query, id }: Record<string, any>) => {
+  const Name = name[0].toUpperCase() + name.slice(1)
+  const op = (opname: string, path: string, asked: string[]) => {
+    const params = [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1])
+    return `
+  op: ${opname}: { name: "${opname}", points: [ {
+    g: {
+      params: [${params.map((n) => `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$STRING\`", ex: "x01" }`).join(', ')}]
+      query: [${asked.map((n) => `{ k: "query", n: "${n}", or: "${n}", r: true, t: "\`$STRING\`" }`).join(', ')}]
+    }
+    q: { exist: [${[...params, ...asked].map((n) => `"${n}"`).join(', ')}] }
+    m: "GET", o: "${path}"
+    s: [${path.slice(1).split('/').map((s) => s.startsWith('{') ? `{ var: "${s.slice(1, -1)}" }` : `{ lit: "${s}" }`).join(', ')}]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json" }
+  } ] }`
+  }
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+    "facts": { h: 'Facts', n: "facts", r: false, t: "\`$OBJECT\`" }
+    "id": { h: 'Id', n: "id", r: true, t: "${id ?? '`$STRING`'}" }
+    "ready": { h: 'Ready', n: "ready", r: false, t: "\`$BOOLEAN\`" }
+  }${null == list ? '' : op('list', list, query ?? [])}${op('load', load, [])}
+}
+
+main: kit: flow: Basic${Name}Flow: { entity: "${name}", kind: "basic", name: "Basic${Name}Flow", step: [] }
+`
+}).join('')
+
+
 // Calls the runtime refuses when made bare: moon lists and loads under its
 // planet, and every list route of signal is an action.
 const ROUTING_MODEL = `
@@ -3370,6 +3411,7 @@ export {
   rubyEnv,
   pythonEnv,
   API_MODEL,
+  ASKED_MODEL,
   CREATELESS_ENTITY,
   STEPLESS_ENTITY,
   ROUTING_MODEL,

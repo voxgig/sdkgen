@@ -31,7 +31,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 
 
 import {
-  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
+  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ASKED_MODEL, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
@@ -11608,6 +11608,77 @@ describe('SDKs generated from real definitions, built without their credential',
     }
   }
 
+})
+
+
+// What each accessor asks a server that answers any path with a record or, for a table, two.
+const ASKED_PROBE = `
+import json, sys, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+asked = []
+
+class Api(BaseHTTPRequestHandler):
+    def do_GET(self):
+        url = urlsplit(self.path)
+        asked.append([url.path, parse_qs(url.query)])
+        many = url.path.endswith(('/abode', '/series'))
+        body = json.dumps([{'id': 'a1'}, {'id': 'a2'}] if many else {'id': 'a1'}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+server = HTTPServer(('127.0.0.1', 0), Api)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+from demo_data import data
+ad = data(base_url='http://127.0.0.1:%d' % server.server_port)
+rows = [
+    len(ad.abodes(org_id='o1', params={'limit': '5', 'page[size]': '2'}, limit=1, quiet=True)),
+    ad.abode('a1', org_id='o1')['id'],
+    ad.pilot(7)['id'],
+    len(ad.all_series(quiet=True)),
+    ad.series('s1')['id'],
+]
+print('ASKED ' + json.dumps([rows, asked]))
+`
+
+describe('py-data finds what the API finds by an argument', () => {
+
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-asked-')) })
+  after(() => { if ('' !== tmp) removeTree(tmp) })
+
+  test('py-data: its suite and documents run where a list and a load need more than an id', async (t) => {
+    const cmd = pytest(['test', '-q', '-rA'])
+    if (null == cmd) return t.skip('no python with pytest here')
+    if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
+
+    await generateBeside(['py', 'py-data'], tmp, entityOnly(ASKED_MODEL), ['test', 'log'])
+    const dir = Path.join(tmp, 'py-data')
+    const ran = run(cmd.bin, cmd.args, dir, cmd.env)
+    ok(ran.ok, 'py-data: its suite FAILED:\n' + failedTail(ran.out))
+    const passed = [...ran.out.matchAll(/^PASSED \S+::test_an_accessor_finds_a_record\w*\[(\w+)\]/gm)].map((m) => m[1])
+    deepStrictEqual(passed.sort(), ['abode', 'abodes', 'all_series', 'pilot', 'series'])
+    const documents = [...ran.out.matchAll(/^PASSED \S+::test_a_document_runs_as_printed\[([\w.]+)\]/gm)].map((m) => m[1])
+    deepStrictEqual(documents.sort(), ['README.md', 'quickstart.ipynb'])
+
+    Fs.writeFileSync(Path.join(tmp, 'asked.py'), ASKED_PROBE)
+    const paths = [Path.join(tmp, 'py'), dir].join(Path.delimiter)
+    const probe = run(cmd.bin, [Path.join(tmp, 'asked.py')], tmp, { ...(cmd.env ?? process.env), PYTHONPATH: paths })
+    ok(probe.ok, 'py-data: the probe FAILED:\n' + tail(probe.out))
+    deepStrictEqual(JSON.parse(/^ASKED (.*)$/m.exec(probe.out)![1]), [[1, 'a1', 'a1', 2, 'a1'], [
+      ['/org/o1/abode', { limit: ['5'], 'page[size]': ['2'] }], ['/org/o1/abode/a1', {}],
+      ['/pilot/7', {}], ['/series', {}], ['/series/s1', {}],
+    ]])
+  })
 })
 
 
