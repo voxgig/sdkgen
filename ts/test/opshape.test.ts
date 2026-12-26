@@ -1934,6 +1934,14 @@ describe('a header or a cookie argument', () => {
     deepStrictEqual(names(requestExampleItems(order('create', {}, { header: [key] }), 'create')), ['note?'])
   })
 
+  test('an example shows a field ahead of an argument no call need give', () => {
+    const update = (...query: any[]) =>
+      names(requestExampleItems(order('update', { params: [id], query }), 'update'))
+    deepStrictEqual(update(arg('query', 'expand'), arg('query', 'mode', { r: true })),
+      ['id', 'mode', 'note?', 'expand?'])
+    deepStrictEqual(update(arg('query', 'expand'), arg('query', 'note')), ['id', 'note?', 'expand?'])
+  })
+
   test('an example still sends the data it did beside one', () => {
     strictEqual(dataArg(TS, order('create', { header: [key] }), 'create', 'id'),
       '{ note: "example", idempotency_key: "example" }')
