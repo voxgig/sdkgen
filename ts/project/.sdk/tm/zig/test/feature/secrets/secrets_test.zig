@@ -994,7 +994,9 @@ test "secrets exchange: a token bought on a refusal is re-placed as prepare_auth
         if (std.mem.eql(u8, fh.kind_of(scheme), "hmac")) continue;
         if (!std.mem.eql(u8, fh.placement(h.getp(scheme, "auth")), cred_in())) continue;
         if (!std.mem.eql(u8, h.get_str(h.getp(scheme, "auth"), "name") orelse "", own)) continue;
-        const auth = h.jo(&.{.{ "scheme", h.getp(scheme, "name") }});
+        // A lone scheme can have no name to choose it by.
+        const chosen = h.getp(scheme, "name");
+        const auth = if (h.veq(chosen, h.vstr(""))) h.omap() else h.jo(&.{.{ "scheme", chosen }});
         const w = Wire.new();
         w.apistatus = &.{ 401, 200 };
         const client = secrets_client(w, with_cred(h.jo(&.{.{ "auth", h.clone(auth) }}), null, "PASS01"), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));

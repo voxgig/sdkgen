@@ -2298,7 +2298,7 @@ tm/scala/feature/secrets/sekreto/plugins/Minivault.scala a25ac5dc4710
 tm/scala/feature/secrets/sekreto/plugins/Onepassword.scala f9782b608a38
 tm/scala/feature/secrets/sekreto/plugins/Secretspec.scala cb432ba2dfde
 tm/scala/feature/secrets/sekreto/plugins/Sigv4.scala 8c2ff827f092
-tm/scala/sdktest/CodecTest.scala 50c5cf396da4
+tm/scala/sdktest/CodecTest.scala a241acfb7c0f
 tm/scala/sdktest/ConcurrencyTest.scala a355cc25d435
 tm/scala/sdktest/ConstructionTest.scala b08d7552acf1
 tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
@@ -2784,7 +2784,7 @@ tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 231bba90afa4
 tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
-tm/zig/test/feature/secrets/secrets_test.zig f5cb17888aef
+tm/zig/test/feature/secrets/secrets_test.zig 3c69da24ee0c
 tm/zig/test/feature_test.zig b3ca21b75518
 tm/zig/test/fh.zig 93f972c898a8
 tm/zig/test/gotcha_test.zig 178e15e61c5b

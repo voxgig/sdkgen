@@ -11,7 +11,7 @@ import java.util.function.BiFunction
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
-import SCALAPACKAGE.core.{BinarySource, Config, Context, Helpers, ProjectNameSDK, SdkEntity, SdkError}
+import SCALAPACKAGE.core.{BinarySource, Config, Context, Helpers, Operation, ProjectNameSDK, SdkEntity, SdkError}
 
 object SdkCodecTestMain {
 
