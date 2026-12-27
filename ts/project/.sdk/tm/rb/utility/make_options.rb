@@ -569,8 +569,19 @@ module ProjectNameUtilities
       "set" => set.nil? || authoff ? nil : ProjectNameStruct.clone(set),
       "allowmethod" => allow_set(read(opts, "allow.method")),
       "allowop" => allow_set(read(opts, "allow.op")),
+      "server" => { "base" => givenbase.is_a?(String) && !givenbase.empty?,
+                    "variable" => ProjectNameStruct.clone(own_variables(given)) },
     })
 
     opts
   }
+
+  # The caller's own variables, else the option's own default; never the base URL's.
+  # @param given [Hash, nil]
+  # @return [Object]
+  def self.own_variables(given)
+    own = read(given, "server.variable")
+    entry = OPTION["server.variable"]
+    own.nil? && !entry.nil? && entry["active"] == true ? entry["default"] : own
+  end
 end

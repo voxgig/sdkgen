@@ -9,6 +9,7 @@ require 'securerandom'
 require_relative 'base_feature'
 require_relative '../utility/media'
 require_relative '../utility/transfer'
+require_relative '../utility/origin'
 
 class ProjectNameCacheFeature < ProjectNameBaseFeature
   SAFE_METHODS = ["GET", "HEAD"].freeze
@@ -43,6 +44,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     inner = utility.fetcher
 
     utility.fetcher = ->(fctx, fullurl, fetchdef) {
+      next inner.call(fctx, fullurl, fetchdef) unless ProjectNameUtilities.bare_of(fctx, fullurl, fetchdef).nil?
       feature.through(fctx, fullurl, fetchdef, inner)
     }
   end
@@ -181,6 +183,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       "data" => data,
       "headers" => headers,
       "text" => res["body"].is_a?(String) ? res["body"] : nil,
+      "url" => res["url"],
     }
   end
 
@@ -194,7 +197,10 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       "body" => snapshot["text"].nil? ? ["not-used"] : snapshot["text"],
       "json" => -> { data },
       "headers" => snapshot["headers"].is_a?(Hash) ? snapshot["headers"].dup : {},
-    }
+    }.tap do |res|
+      # Where the answer came from, which the cost feature checks before it reads a price.
+      res["url"] = snapshot["url"] if snapshot["url"].is_a?(String)
+    end
   end
 
   # Runs under the lock.

@@ -60,7 +60,7 @@ module ProjectNameBinarySession
       "a file) to resume.")
   end
 
-  def self.api_origin(ctx)
+  def self.base_origin(ctx)
     base = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"])
     uri = URI.parse(base.to_s)
     uri.host.nil? ? nil : ProjectNameUtilities.transfer_origin(uri)
@@ -327,7 +327,7 @@ class ProjectNameBinarySessions
         raise invalid.call("holds a session URL that is not http or https")
       end
       raise invalid.call("holds a session URL with credentials in it") unless url.userinfo.nil?
-      unless S.reachable?(ctx, S.api_origin(ctx), url)
+      unless S.reachable?(ctx, S.base_origin(ctx), url)
         raise invalid.call("holds a session URL on an origin this client does not reach")
       end
     end
@@ -341,7 +341,7 @@ class ProjectNameBinarySessions
     state["size"] = token["size"]
     state["sha256"] = sha
     state["location"] = url&.to_s
-    state["origin"] = S.api_origin(ctx)
+    state["origin"] = S.base_origin(ctx)
     state["resumed"] = true
     fresh
   end

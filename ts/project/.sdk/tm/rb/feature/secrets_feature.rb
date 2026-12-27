@@ -53,6 +53,7 @@ require_relative 'base_feature'
 require_relative '../utility/struct/voxgig_struct'
 require_relative '../utility/fetcher'
 require_relative '../utility/make_url'
+require_relative '../utility/origin'
 require_relative '../utility/option'
 require_relative '../utility/prepare_headers'
 require_relative 'secrets/voxgig_sekreto'
@@ -353,6 +354,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
   # transport wraps whatever transport was current at init.
   def transport(ctx, url, fetchdef, inner)
+    return inner.call(ctx, url, fetchdef) unless ProjectNameUtilities.bare_of(ctx, url, fetchdef).nil?
+
     # A call that passes the client's one credential itself needs nothing
     # resolved or bought for it.
     own = ProjectNameUtilities.own_names(ctx)

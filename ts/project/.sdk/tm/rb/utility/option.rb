@@ -41,6 +41,9 @@ module ProjectNameUtilities
                        "derive" => ->(options) { allow_set(given(options, OPTION["allow.method"])) } },
     "allowop" => { "slot" => OPTION_SIZE + 4,
                    "derive" => ->(options) { allow_set(given(options, OPTION["allow.op"])) } },
+    # A base the caller gave wins over a point's servers; its variables fill theirs.
+    "server" => { "slot" => OPTION_SIZE + 5,
+                  "derive" => ->(options) { { "base" => true, "variable" => given(options, OPTION["server.variable"]) } } },
   }.freeze
 
   # The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
@@ -194,7 +197,7 @@ module ProjectNameUtilities
       entry["active"] == true ? ProjectNameStruct.getpath(opts, entry["path"]) :
         ProjectNameStruct.clone(entry["default"])
     end
-    table.concat(derived.values_at("featureorder", "testmode", "set", "allowmethod", "allowop"))
+    table.concat(derived.values_at("featureorder", "testmode", "set", "allowmethod", "allowop", "server"))
   end
 
   # The refusal for the deepest path a caller set in a former form or path,
