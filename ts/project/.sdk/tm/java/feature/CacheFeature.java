@@ -19,6 +19,7 @@ import javax.crypto.spec.SecretKeySpec;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Media;
 
 // Response caching for safe (read) requests, per client: see the features
@@ -286,6 +287,9 @@ public class CacheFeature extends BaseFeature {
       }
       if (rm.get("body") instanceof String) {
         snap.text = (String) rm.get("body");
+      }
+      else if (!(jf instanceof Supplier)) {
+        Fetcher.release(res);
       }
       Object headers = rm.get("headers");
       if (headers instanceof Map) {

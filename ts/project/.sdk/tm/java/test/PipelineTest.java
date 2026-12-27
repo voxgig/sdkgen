@@ -279,6 +279,34 @@ public class PipelineTest {
     assertEquals(1, body.get("v"));
   }
 
+  // A failed call's answer that offers no json(): no step reads its body.
+  @Test
+  public void makeResponse_anUnreadAnswerToAFailedCallIsLetGoOnce() {
+    Map<String, Integer> shapes = new LinkedHashMap<>();
+    for (String shape : List.of("its own error", "a failed status", "read by its json")) {
+      ProjectNameSDK client = plClient(null);
+      Utility utility = client.getUtility();
+      Context ctx = plCtx(client, utility, null);
+      FhLetGo body = new FhLetGo();
+      Map<String, Object> answer = fhHeld("its own error".equals(shape) ? 200 : 503, body);
+      if (!"read by its json".equals(shape)) {
+        answer.remove("json");
+      }
+      if ("its own error".equals(shape)) {
+        answer.put("err", ctx.makeError("own", "own"));
+      }
+      utility.fetcher = (c, url, fetchdef) -> answer;
+      ctx.spec = reqSpec();
+      ctx.point = fhMap("response", fhMap("kind", "its own error".equals(shape) ? "raw" : "json"));
+      utility.makeRequest.apply(ctx);
+      utility.makeResponse.apply(ctx);
+      assertNotNull(ctx.result.err, shape + ": the call did not fail");
+      shapes.put(shape, body.count());
+    }
+    assertEquals(Map.of("its own error", 1, "a failed status", 1, "read by its json", 0), shapes,
+        "the answers were let go " + shapes + " time(s)");
+  }
+
   @Test
   public void makeResponse_recordsToCtrlExplain() {
     ProjectNameSDK client = plClient(null);
