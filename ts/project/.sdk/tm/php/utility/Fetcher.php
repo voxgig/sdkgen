@@ -7,6 +7,7 @@ require_once __DIR__ . '/../core/Error.php';
 require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Transfer.php';
 require_once __DIR__ . '/Option.php';
+require_once __DIR__ . '/Origin.php';
 
 
 // A response body as it arrives: each chunk taken from the connection when
@@ -287,8 +288,8 @@ class ProjectNameFetcher
     // each Location itself. A GET or HEAD follows one here, unless the fetch
     // definition says "manual", each hop passing the GET-only guard first;
     // past REDIRECT_MAX hops, or where a body would go to another origin, the
-    // 3xx is the answer. Another origin is not sent the request's
-    // credentials. A file transfer follows a hop of any method under its own
+    // 3xx is the answer. A credential crosses origins only between two of the
+    // API's own. A file transfer follows a hop of any method under its own
     // rule (ProjectNameTransfer::hopRefusal), its capability URL registered
     // as a secret before anything can record it.
     /**
@@ -311,8 +312,15 @@ class ProjectNameFetcher
         if (null !== $refused) {
             return [null, $refused];
         }
-        $own = fn (string $url, array $def): array =>
-            self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $trust, $limits);
+        // Each answer names the URL that gave it, which the cost feature checks
+        // before it reads a price.
+        $own = function (string $url, array $def) use ($trust, $limits): array {
+            [$res, $err] = self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $trust, $limits);
+            if (is_array($res)) {
+                $res['url'] = $url;
+            }
+            return [$res, $err];
+        };
         $follow = (self::governed($ctx, $fetchdef) || in_array($method_str, ['GET', 'HEAD'], true))
             && ($fetchdef['redirect'] ?? null) !== 'manual';
         return $follow ? self::followRedirects($ctx, $own, $fullurl, $fetchdef) : $own($fullurl, $fetchdef);
@@ -344,8 +352,8 @@ class ProjectNameFetcher
     // A GET or HEAD follows a redirect, unless the fetch definition says
     // "manual", each hop passing the GET-only guard first; past REDIRECT_MAX
     // hops, or where a body would go to another origin, the 3xx is the
-    // answer. Another origin is not sent the request's credentials. A file
-    // transfer, or a request that carries a file, decides each hop for
+    // answer. A credential crosses origins only between two of the API's own.
+    // A file transfer, or a request that carries a file, decides each hop for
     // itself, whatever its method and whatever fetch sends it: a supplied
     // fetch is asked not to follow, and one that followed anyway is refused.
     /**
@@ -359,7 +367,7 @@ class ProjectNameFetcher
         array $fetchdef): array
     {
         $governed = self::governed($ctx, $fetchdef);
-        $signer = $ctx?->client?->_signer ?? null;
+        $signer = ProjectNameOrigin::isBare($fetchdef) ? null : ($ctx?->client?->_signer ?? null);
         $url = $fullurl;
         $def = $governed ? array_merge($fetchdef, ['redirect' => 'manual']) : $fetchdef;
         $left = false;
@@ -371,7 +379,8 @@ class ProjectNameFetcher
             $status = (int)($res['status'] ?? 0);
 
             if ($governed && (true === ($res['redirected'] ?? null) ||
-                (is_string($res['url'] ?? null) && '' !== $res['url'] && self::origin($res['url']) !== self::origin($url)))) {
+                (is_string($res['url'] ?? null) && '' !== $res['url'] &&
+                ProjectNameOrigin::originOf($res['url']) !== ProjectNameOrigin::originOf($url)))) {
                 ProjectNameTransfer::cancelBody($res);
                 return [null, ProjectNameTransfer::redirectRefused($ctx, $status,
                     'the transport followed a redirect itself')];
@@ -399,7 +408,9 @@ class ProjectNameFetcher
             $method = strtoupper($def['method'] ?? 'GET');
             $toget = 303 === $status ? !in_array($method, ['GET', 'HEAD'], true) :
                 'POST' === $method && !in_array($status, [307, 308], true);
-            $cross = self::origin($next) !== self::origin($url);
+            $cross = ProjectNameOrigin::originOf($next) !== ProjectNameOrigin::originOf($url);
+            // A credential crosses origins only between two of the API's own.
+            $leaves = $cross && !(ProjectNameOrigin::apiOrigin($ctx, $url) && ProjectNameOrigin::apiOrigin($ctx, $next));
             $body = $toget ? null : ($def['body'] ?? null);
 
             if ($toget && 303 !== $status && self::carriesFile($ctx)) {
@@ -426,7 +437,7 @@ class ProjectNameFetcher
             $headers = [];
             foreach ($def['headers'] ?? [] as $name => $value) {
                 $dropped = ($toget && str_starts_with(strtolower((string)$name), 'content-')) ||
-                    ($cross && self::isCredential($ctx, (string)$name, $value));
+                    ($leaves && self::isCredential($ctx, (string)$name, $value));
                 if (!$dropped) {
                     $headers[$name] = $value;
                 }
@@ -444,8 +455,9 @@ class ProjectNameFetcher
             }
 
             // A signature covers one request, so a hop is signed afresh while
-            // the chain is on its first origin; once it has left, no hop is signed.
-            $left = $left || $cross;
+            // the chain stays on the API's origins; once it has left them, no
+            // hop is signed, and a bare request never is.
+            $left = $left || $leaves;
             if (!$left && is_callable($signer)) {
                 [$nextdef, $refused] = $signer($ctx, $next, $nextdef);
                 if (null !== $refused) {
@@ -503,13 +515,6 @@ class ProjectNameFetcher
             $out[] = '';
         }
         return $scheme . '://' . $auth . implode('/', $out) . ($lquery ?? '');
-    }
-
-    private static function origin(string $url): string
-    {
-        $p = parse_url(strtolower($url));
-        $scheme = $p['scheme'] ?? '';
-        return $scheme . '://' . ($p['host'] ?? '') . ':' . ($p['port'] ?? ('https' === $scheme ? 443 : 80));
     }
 
     // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted
@@ -617,7 +622,7 @@ class ProjectNameFetcher
                 $header_lines[] = "{$k}: {$v}";
             }
         }
-        if (!$has_ua) {
+        if (!$has_ua && !ProjectNameOrigin::isBare($fetchdef)) {
             $header_lines[] = 'User-Agent: ' . self::DEFAULT_USER_AGENT;
         }
         // A server may refuse a write that does not state its body's length.
@@ -998,6 +1003,13 @@ class ProjectNameFetcher
      */
     public static function call(ProjectNameContext $ctx, string $fullurl, array $fetchdef): array
     {
+        [$checked, $changed] = ProjectNameOrigin::bareChecked($ctx, $fullurl, $fetchdef);
+        if (null === $checked) {
+            return [null, $changed];
+        }
+        $fetchdef = $checked;
+        $bare = ProjectNameOrigin::isBare($fetchdef);
+
         if ($ctx->client->mode !== 'live') {
             return [null, $ctx->make_error('fetch_mode_block',
                 "Request blocked by mode: \"{$ctx->client->mode}\" (URL was: \"{$fullurl}\")")];
@@ -1011,7 +1023,7 @@ class ProjectNameFetcher
         $sys_fetch = self::fetchOption($ctx);
 
         if (self::usesDefault($ctx)) {
-            if (null !== $ctx->spec) {
+            if (!$bare && null !== $ctx->spec) {
                 $ctx->spec->headers = self::sentHeaders($ctx->spec->headers);
             }
             return self::defaultHttpFetch($fullurl, $fetchdef, $ctx);
@@ -1031,6 +1043,65 @@ class ProjectNameFetcher
 
         return [null, $ctx->make_error('fetch_invalid',
             ProjectNameOption::path('system.fetch') . ' is not a valid function')];
+    }
+
+    // The one way to send a request to another origin: bare, with the headers
+    // given and nothing of the client's. A credential among them is the link's
+    // own, sent as stated and masked from then on.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param string $fullurl
+     * @param array<string, mixed> $spec
+     * @return array{0: mixed, 1: mixed}
+     */
+    public static function bareRequest(ProjectNameContext $ctx, string $fullurl, array $spec = []): array
+    {
+        $headers = [];
+        foreach ($spec['headers'] ?? [] as $name => $value) {
+            $value = (string)$value;
+            $headers[strtolower((string)$name)] = $value;
+            if (self::isCredential($ctx, (string)$name, $value)) {
+                self::stated($ctx, $value);
+            }
+        }
+        $fetchdef = [
+            'method' => strtoupper((string)($spec['method'] ?? 'GET')),
+            'headers' => $headers,
+            'credentials' => 'omit',
+        ];
+        foreach (['body', 'signal', 'transfer'] as $key) {
+            if (null !== ($spec[$key] ?? null)) {
+                $fetchdef[$key] = $spec[$key];
+            }
+        }
+        $fetchdef = ProjectNameOrigin::markBare($fullurl, $fetchdef);
+        $record = $fetchdef['bare'];
+        $calls = is_array($ctx->out['bare'] ?? null) ? $ctx->out['bare'] : [];
+        $calls[] = $record;
+        $ctx->out['bare'] = $calls;
+        try {
+            return ($ctx->utility->fetcher)($ctx, $fullurl, $fetchdef);
+        } finally {
+            $calls = is_array($ctx->out['bare'] ?? null) ? $ctx->out['bare'] : [];
+            $at = array_search($record, $calls, true);
+            if (false !== $at) {
+                array_splice($calls, (int)$at, 1);
+                $ctx->out['bare'] = $calls;
+            }
+        }
+    }
+
+    // The whole value, and the token after a scheme word.
+    private static function stated(ProjectNameContext $ctx, string $value): void
+    {
+        $add = $ctx->utility?->clean_add;
+        if (!is_callable($add)) {
+            return;
+        }
+        $add($ctx, $value);
+        if (1 === preg_match('/^[A-Za-z][\w.+-]*\s+(\S+)$/', trim($value), $m)) {
+            $add($ctx, $m[1]);
+        }
     }
 
     // getpath answers a missing path with the struct port's UNDEF sentinel:

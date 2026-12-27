@@ -12,6 +12,7 @@ require_once __DIR__ . '/core/Helpers.php';
 require_once __DIR__ . '/utility/Register.php';
 require_once __DIR__ . '/utility/Option.php';
 require_once __DIR__ . '/utility/Binary.php';
+require_once __DIR__ . '/utility/Origin.php';
 
 // Load config and features
 require_once __DIR__ . '/config.php';
@@ -123,8 +124,9 @@ class ProjectNameSDK implements \JsonSerializable
             }
         }
 
-        // A signer wraps the base transport wherever it sits in the order: it
-        // inits after the last base feature and before every wrapping one.
+        // Base features init first, then the check of a bare request wraps
+        // their transport, then signers, wherever they sit in the order, then
+        // the rest.
         $role = fn ($f) => method_exists($f, 'get_name')
             ? Struct::getpath($config, ['feature', $f->get_name(), 'transport']) : null;
         $signers = array_values(array_filter($this->features, fn ($f) => 'sign' === $role($f)));
@@ -135,8 +137,11 @@ class ProjectNameSDK implements \JsonSerializable
                 $at = $i + 1;
             }
         }
-        array_splice($rest, $at, 0, $signers);
-        foreach ($rest as $f) {
+        foreach (array_slice($rest, 0, $at) as $f) {
+            ($utility->feature_init)($this->_rootctx, $f);
+        }
+        $utility->fetcher = ProjectNameOrigin::bareGuard($utility->fetcher);
+        foreach (array_merge($signers, array_slice($rest, $at)) as $f) {
             ($utility->feature_init)($this->_rootctx, $f);
         }
 

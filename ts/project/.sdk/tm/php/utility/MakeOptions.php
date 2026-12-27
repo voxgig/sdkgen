@@ -752,12 +752,22 @@ class ProjectNameMakeOptions
             'set' => null === $set || $authoff ? null : $set,
             'allowmethod' => ProjectNameOption::allowSet(self::read($opts, 'allow.method')),
             'allowop' => ProjectNameOption::allowSet(self::read($opts, 'allow.op')),
+            'server' => ['base' => is_string($givenbase) && '' !== $givenbase,
+                'variable' => self::to_array_deep(self::ownVariables($given))],
         ]);
         if (null !== $xentry && true === $xentry['active']) {
             $ctx->optable[$xentry['slot']] = $extend;
         }
 
         return $opts;
+    }
+
+    // The caller's own variables, else the option's own default; never the base URL's.
+    private static function ownVariables(mixed $given): mixed
+    {
+        $own = self::read($given, 'server.variable');
+        $entry = ProjectNameOption::entry('server.variable');
+        return null === $own && true === ($entry['active'] ?? null) ? ($entry['default'] ?? null) : $own;
     }
 
     // An option's value at its path in a map, by its id.

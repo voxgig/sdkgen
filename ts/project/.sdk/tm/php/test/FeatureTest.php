@@ -307,6 +307,7 @@ class FtHarness
             'entity' => new FtEntity($entity),
             'reqmatch' => $o['reqmatch'] ?? [],
             'reqdata' => $o['reqdata'] ?? [],
+            'point' => $o['point'] ?? null,
         ], $this->rootctx);
 
         $ctrl = new FtCtrl();
@@ -1780,6 +1781,49 @@ class FeatureTest extends TestCase
         $this->assertTrue($written['hasMore']);
         $res = $h->op(['op' => 'list', 'path' => '/w', 'ctrl' => ['paging' => $written]]);
         $this->assertStringContainsString('page=2', $rec->calls[1]['url']);
+        $this->assertFalse($res['ctx']->ctrl->paging['hasMore']);
+    }
+
+    public function test_paging_follows_a_link_to_a_server_the_operation_declares(): void
+    {
+        $this->needs('paging');
+        $point = ['servers' => [['url' => 'https://files.api.test/v1']]];
+        $link = 'https://files.api.test/v1/widget?after=b3';
+        $rec = new FtRecorder(fn (int $n) => 1 === $n
+            ? FtHarness::response(200, [1], ['link' => '<' . $link . '>; rel="next"'])
+            : FtHarness::response(200, [2]));
+        $h = new FtHarness([['name' => 'paging']], $rec->server());
+        $res = $h->op(['op' => 'list', 'path' => '/widget', 'ctrl' => ['paging' => []], 'point' => $point]);
+        $written = $res['ctx']->ctrl->paging;
+        $this->assertNull($written['foreign']);
+        $this->assertTrue($written['hasMore']);
+        $res = $h->op(['op' => 'list', 'path' => '/widget', 'ctrl' => ['paging' => $written], 'point' => $point]);
+        $this->assertSame(['http://api.test/widget?page=1', $link], array_column($rec->calls, 'url'));
+        $this->assertFalse($res['ctx']->ctrl->paging['hasMore']);
+
+        $other = new FtRecorder(fn (int $_n) => FtHarness::response(200, [1], ['link' => '<' . $link . '>; rel="next"']));
+        $without = new FtHarness([['name' => 'paging']], $other->server());
+        $res = $without->op(['op' => 'list', 'path' => '/widget', 'ctrl' => ['paging' => []]]);
+        $this->assertSame($link, $res['ctx']->ctrl->paging['foreign']);
+        $this->assertFalse($res['ctx']->ctrl->paging['hasMore']);
+    }
+
+    public function test_paging_keeps_a_path_from_a_declared_server_it_followed_on_that_server(): void
+    {
+        $this->needs('paging');
+        $point = ['servers' => [['url' => 'https://files.api.test/v1']]];
+        $links = ['<https://files.api.test/v1/widget?after=b3>; rel="next"', '</v1/widget?after=c4>; rel="next"'];
+        $rec = new FtRecorder(fn (int $n) => FtHarness::response(200, [$n],
+            isset($links[$n - 1]) ? ['link' => $links[$n - 1]] : []));
+        $h = new FtHarness([['name' => 'paging']], $rec->server());
+        $res = $h->op(['op' => 'list', 'path' => '/widget', 'ctrl' => ['paging' => []], 'point' => $point]);
+        $res = $h->op(['op' => 'list', 'path' => '/widget', 'ctrl' => ['paging' => $res['ctx']->ctrl->paging],
+            'point' => $point]);
+        $this->assertSame('https://files.api.test/v1/widget?after=c4', $res['ctx']->ctrl->paging['next']);
+        $res = $h->op(['op' => 'list', 'path' => '/widget', 'ctrl' => ['paging' => $res['ctx']->ctrl->paging],
+            'point' => $point]);
+        $this->assertSame(['http://api.test/widget?page=1', 'https://files.api.test/v1/widget?after=b3',
+            'https://files.api.test/v1/widget?after=c4'], array_column($rec->calls, 'url'));
         $this->assertFalse($res['ctx']->ctrl->paging['hasMore']);
     }
 

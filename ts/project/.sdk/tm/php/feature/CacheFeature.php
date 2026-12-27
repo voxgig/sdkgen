@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Media.php';
 require_once __DIR__ . '/../utility/Transfer.php';
+require_once __DIR__ . '/../utility/Origin.php';
 
 // Response caching for safe (read) requests, per client: see the features
 // reference for the key, the write invalidation and the Cache-Control rules.
@@ -47,8 +48,10 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         $utility = $ctx->utility;
         $inner = $utility->fetcher;
 
+        // A request to another origin is not the API's to keep.
         $utility->fetcher = function (ProjectNameContext $ctx2, string $url, array $fetchdef) use ($inner): array {
-            return $this->_through($ctx2, $url, $fetchdef, $inner);
+            return null !== ProjectNameOrigin::bareOf($ctx2, $url, $fetchdef) ? $inner($ctx2, $url, $fetchdef) :
+                $this->_through($ctx2, $url, $fetchdef, $inner);
         };
     }
 
@@ -214,6 +217,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
             'data' => $data,
             'headers' => $headers,
             'text' => is_string($body) ? $body : null,
+            'url' => $res['url'] ?? null,
         ];
     }
 
@@ -229,6 +233,8 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
             // Fresh closure per replay: the body is re-readable on every hit.
             'json' => function () use ($data) { return $data; },
             'headers' => $snapshot['headers'],
+            // Where the answer came from, which the cost feature checks before it reads a price.
+            'url' => $snapshot['url'],
         ];
     }
 
