@@ -586,6 +586,32 @@ class TestMakeRequest:
         assert err is None and response.err is boom
         assert 1 == body.released, "the answer was let go %d time(s)" % body.released
 
+    def test_an_answer_whose_stream_reads_its_body_closes_each_reader_once(self):
+        class Reading(LetGo):
+            def __init__(self, body):
+                super().__init__()
+                self.body = body
+
+            def read(self, size=-1):
+                return self.body.read(size)
+
+            def close(self):
+                super().close()
+                self.body.close()
+
+        body = LetGo()
+        stream = Reading(body)
+        client = _client()
+        ctx = _ctx(client)
+        boom = ctx.make_error("boom", "boom")
+        ctx.utility = self._util_with_fetcher(
+            client, lambda _c, _u, _fd: (dict(held(200, body), stream=stream), boom))
+        ctx.spec = _full_spec()
+        response, err = ctx.utility.make_request(ctx)
+        assert err is None and response.err is boom
+        got = {"stream": stream.released, "body": body.released}
+        assert {"stream": 1, "body": 1} == got, "the readers were closed %s time(s)" % got
+
     def test_an_answer_that_comes_as_the_signal_is_set_is_let_go_once(self):
         body = LetGo()
         signal = threading.Event()

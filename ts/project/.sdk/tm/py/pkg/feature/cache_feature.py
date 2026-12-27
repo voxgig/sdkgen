@@ -10,6 +10,7 @@ import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.media import header_value, is_json_media
+from projectname_sdk.utility.transfer import cancel_body
 
 
 SAFE_METHODS = ("GET", "HEAD")
@@ -141,6 +142,8 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
                 data = json_func()
             except Exception:
                 data = None
+        else:
+            cancel_body(res)
         headers = {}
         raw = res.get("headers")
         if isinstance(raw, dict):

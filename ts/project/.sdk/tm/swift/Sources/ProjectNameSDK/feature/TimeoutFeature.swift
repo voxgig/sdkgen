@@ -1,9 +1,8 @@
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
 // `timeout` error instead of hanging. The inner transport is left to finish
-// on its own background queue and its own copy of the call (its result is
-// discarded), matching how the ts feature lets the losing racer resolve
-// unobserved.
+// on its own background queue and its own copy of the call, and the answer
+// it still delivers is let go.
 
 import Foundation
 
@@ -40,21 +39,38 @@ public final class TimeoutFeature: BaseFeature {
   }
 
   // Captures the inner transport's outcome from the background queue. The
-  // caller may look, after the deadline, as the losing racer writes.
+  // caller may look, after the deadline, as the losing racer writes. An answer
+  // no one waits for any more is let go by whichever of landing and abandoning
+  // comes second.
   private final class Box: @unchecked Sendable {
     private let lock = NSLock()
+    private var gone = false
     private var landed: (result: Value, err: Error?, arrived: Int64)?
 
     func land(_ result: Value, _ err: Error?, _ arrived: Int64) {
       lock.lock()
       landed = (result, err, arrived)
+      let abandoned = gone
       lock.unlock()
+      if abandoned {
+        releaseBody(result)
+      }
     }
 
     func look() -> (result: Value, err: Error?, arrived: Int64)? {
       lock.lock()
       defer { lock.unlock() }
       return landed
+    }
+
+    func abandon() {
+      lock.lock()
+      gone = true
+      let held = landed?.result
+      lock.unlock()
+      if let held = held {
+        releaseBody(held)
+      }
     }
   }
 
@@ -120,7 +136,9 @@ public final class TimeoutFeature: BaseFeature {
     guard let run = attempt.take() else { return }
     do {
       let result = try run()
-      box?.land(result, nil, now())
+      // No box is left once the caller has gone, so no one takes the answer.
+      guard let box = box else { return releaseBody(result) }
+      box.land(result, nil, now())
     } catch {
       box?.land(.noval, error, now())
     }
@@ -158,9 +176,11 @@ public final class TimeoutFeature: BaseFeature {
 
     let remaining = max(Int64(0), Int64(msLimit) - (now() - start))
     if waitOrCancel(sem, remaining, fetchdef) {
+      box.abandon()
       throw ctx.makeError("request_aborted", "request aborted")
     }
     guard let landed = box.look(), landed.arrived - start <= Int64(msLimit) else {
+      box.abandon()
       throw timeout(ctx, msLimit)
     }
     apart.keep()

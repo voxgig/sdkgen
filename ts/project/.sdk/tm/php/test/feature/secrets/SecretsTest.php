@@ -1295,6 +1295,67 @@ class ProjectNameSecretsTest extends TestCase
         ], $got, 'the answers were let go ' . json_encode($got) . ' time(s)');
     }
 
+    // An exchange answer json() does not read is let go once, its token taken
+    // or not, and a body that is data is let go to no harm.
+    public function testAnExchangeAnswerJsonDoesNotReadIsLetGoOnce(): void
+    {
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        $answering = function (object $body, bool $withJson = false): ProjectNameSecretsWire {
+            $wire = new ProjectNameSecretsWire();
+            $fetch = function (string $url, array $fetchdef) use ($wire, $body, $withJson): array {
+                [$res, $err] = $wire->record($url, $fetchdef);
+                if (str_ends_with($url, '/auth/token')) {
+                    if (!$withJson) {
+                        unset($res['json']);
+                    }
+                    $res['body'] = $body;
+                }
+                return [$res, $err];
+            };
+            $client = $this->withSecrets(function (bool $adopt) use ($fetch) {
+                $opts = [
+                    'base' => 'http://exchange.test/api',
+                    'system' => ['fetch' => $fetch],
+                    'feature' => $this->secretsOpts(['name' => 'refresh_token', 'exchange' => ['active' => true]]),
+                ];
+                if ($adopt) {
+                    $opts['extend'] = [new ProjectNameSecretsFeature()];
+                }
+                return ProjectNameTestRunner::extendedClient(self::keyed($opts));
+            });
+            $client->direct(['path' => '/thing']);
+            return $wire;
+        };
+        $reader = fn (): object => new class {
+            public int $released = 0;
+
+            public function close(): void
+            {
+                $this->released++;
+            }
+        };
+        $data = new class {
+            public int $released = 0;
+            public string $access_token = 'ACCESS01';
+
+            public function close(): void
+            {
+                $this->released++;
+            }
+        };
+
+        $shapes = ['a reader' => $reader(), 'data' => $data, 'read by its json' => $reader()];
+        $wires = [];
+        foreach ($shapes as $shape => $body) {
+            $wires[$shape] = $answering($body, 'read by its json' === $shape);
+        }
+
+        $this->assertCredential($wires['data']->api()[0]['auth'] ?? null, 'ACCESS01');
+        $got = array_map(fn (object $b): int => $b->released, $shapes);
+        $this->assertSame(['a reader' => 1, 'data' => 1, 'read by its json' => 0], $got,
+            'the answers were let go ' . json_encode($got) . ' time(s)');
+    }
+
     // The client-credentials grant: a form body, the client's own Basic
     // credentials, and the token renewed on a refusal or once its life is spent.
     public function testTheClientCredentialsGrant(): void

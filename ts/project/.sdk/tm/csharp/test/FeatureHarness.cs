@@ -32,6 +32,23 @@ internal class FhClock
     public void Advance(int ms) => T += ms;
 }
 
+// FhLetGo is a body that counts the times it is let go.
+internal class FhLetGo : MemoryStream
+{
+    private int _released;
+
+    public int Count => Volatile.Read(ref _released);
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            Interlocked.Increment(ref _released);
+        }
+        base.Dispose(disposing);
+    }
+}
+
 // FhRecorder is a mock transport recording every call, replying via an
 // optional Reply func (default: 200 with a call counter).
 internal class FhRecorder
@@ -362,6 +379,14 @@ internal static class Fh
             ["json"] = (Func<object?>)(() => data),
             ["headers"] = h,
         };
+    }
+
+    // Held is Response with a body that counts the times it is let go.
+    public static Dictionary<string, object?> Held(int status, FhLetGo body)
+    {
+        var res = Response(status, new Dictionary<string, object?> { ["ok"] = status < 400 }, null);
+        res["body"] = body;
+        return res;
     }
 
     // Make constructs the harness: a real (test-mode) client, an isolated

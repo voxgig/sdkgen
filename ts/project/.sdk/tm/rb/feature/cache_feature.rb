@@ -8,6 +8,7 @@ require 'securerandom'
 
 require_relative 'base_feature'
 require_relative '../utility/media'
+require_relative '../utility/transfer'
 
 class ProjectNameCacheFeature < ProjectNameBaseFeature
   SAFE_METHODS = ["GET", "HEAD"].freeze
@@ -170,6 +171,8 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       rescue StandardError
         data = nil
       end
+    else
+      ProjectNameUtilities.cancel_body(res)
     end
     headers = res["headers"].is_a?(Hash) ? res["headers"].dup : {}
     {

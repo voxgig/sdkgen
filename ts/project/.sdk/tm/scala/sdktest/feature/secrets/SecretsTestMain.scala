@@ -1436,6 +1436,56 @@ object SecretsTestMain {
     eqi("exchange.sameorigin.looped", 6, looped)
   }
 
+  // An answer the exchange or its retry does not hand on is let go once: a
+  // refusal retried, a purchase refused, a hop followed. One read for its
+  // token is not. direct() hands on no reader, so it lets go of the answer
+  // the call ends with.
+  private def testExchangeLetsGo(): Unit = {
+    val retried = new Wire()
+    retried.apistatus = List(401, 200)
+    val refused = new Wire()
+    refused.apistatus = List(401)
+    refused.tokenstatus = List(200, 500)
+    val moved = new Wire()
+    val movedfetch: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) =>
+      if (url.endsWith("/auth/token")) jmap("status" -> java.lang.Integer.valueOf(307),
+        "statusText" -> "Temporary Redirect", "headers" -> jmap("location" -> "/api/moved/token"))
+      else moved.fetch.apply(url.replace("/moved/token", "/auth/token"), fetchdef)
+
+    eqs("exchange.letGo.retried",
+      "200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 1",
+      heldBy(retried.fetch))
+    eqs("exchange.letGo.refused", "200 /auth/token: 0, 401 /thing: 1, 500 /auth/token: 1",
+      heldBy(refused.fetch))
+    eqs("exchange.letGo.moved", "307 /auth/token: 1, 200 /moved/token: 0, 200 /thing: 1",
+      heldBy(movedfetch, "redirect" -> "same-origin"))
+  }
+
+  // Each answer a direct call came by, with the times it was let go. It is
+  // named by its path alone, since a query may carry the credential.
+  private def heldBy(fetch: BiFunction[String, JMap[String, Object], Object],
+      exchange: (String, Object)*): String = {
+    val held = ListBuffer.empty[(String, FhLetGo)]
+    val counting: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) =>
+      fetch.apply(url, fetchdef) match {
+        case answer: JMap[_, _] =>
+          val res = answer.asInstanceOf[JMap[String, Object]]
+          val body = new FhLetGo()
+          res.put("body", body)
+          val path = url.substring(BASE.length).takeWhile(_ != '?')
+          held += ((String.valueOf(res.get("status")) + " " + path, body))
+          res
+        case other => other
+      }
+    withSecrets { extend =>
+      val opts = keyed(jmap("base" -> BASE, "system" -> jmap("fetch" -> counting),
+        "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts(exchange*)))
+      if (extend) opts.put("extend", jlist(new SecretsFeature()))
+      SdkTestSupport.extendedClient(opts)
+    }.direct(jmap("path" -> "/thing"))
+    held.map { case (name, body) => name + ": " + body.count }.mkString(", ")
+  }
+
   // TEST MODE BUYS NOTHING and needs no token endpoint.
   private def testExchangeTestMode(): Unit = {
     val w = new Wire()
@@ -2408,6 +2458,7 @@ object SecretsTestMain {
       "exchangeNoRefresh" -> testExchangeNoRefresh,
       "exchangeRedirectRefused" -> testExchangeRedirectRefused,
       "exchangeRedirectSameOrigin" -> testExchangeRedirectSameOrigin,
+      "exchangeLetsGo" -> testExchangeLetsGo,
       "exchangeTestMode" -> testExchangeTestMode,
       "resolvedKeyPaired" -> testResolvedKeyPaired,
       "exchangeRetryPaired" -> testExchangeRetryPaired,

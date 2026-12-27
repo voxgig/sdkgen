@@ -788,6 +788,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         $token = is_array($payload) ? ($payload[$x['response']] ?? null) : null;
 
+        if (!is_callable($jf)) {
+            ProjectNameTransfer::cancelBody($res);
+        }
+
         if (!is_string($token) || '' === $token) {
             throw new \Voxgig\Sekreto\SekretoError(
                 "secrets: token exchange returned no '" . $x['response'] .

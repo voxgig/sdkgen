@@ -7,6 +7,7 @@ package KOTLINPACKAGE.sdktest
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Modifier
 import java.util.Base64
+import java.util.function.BiFunction
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -28,7 +29,9 @@ import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.feature.BaseFeature
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
+import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
+import KOTLINPACKAGE.sdktest.FeatureHarness.fhHeld
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhResponse
 
@@ -492,6 +495,35 @@ class PipelineTest {
     ctx.spec = reqSpec()
     utility.makeRequest(ctx)
     assertNotNull(ctx.ctrl.explain!!["fetchdef"], "expected explain.fetchdef recorded")
+  }
+
+  // A body direct() does not read is let go once, whether or not it is
+  // held as both the answer's stream and its body.
+  @Test
+  fun direct_anAnswerItDoesNotReadIsLetGoOnce() {
+    val shapes = linkedMapOf<String, Int>()
+    for (shape in listOf("no content", "a stream", "held as both")) {
+      val body = FhLetGo()
+      val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+        val res = fhHeld(if ("no content" == shape) 204 else 200, body)
+        if ("no content" != shape) {
+          res.remove("json")
+          res["headers"] = fhMap("content-type", "application/octet-stream")
+        }
+        if ("held as both" == shape) {
+          res["stream"] = body
+        }
+        res
+      }
+      val res = ProjectNameSDK(RunnerSupport.atPath(fhMap("auth", fhMap("active", false),
+        "base", "http://direct.test/api", "allow", fhMap("op", listOf("direct")),
+        "system", fhMap("fetch", fetch))))
+        .direct(fhMap("path", "/thing"))
+      assertEquals(true, res["ok"], "$shape: $res")
+      shapes[shape] = body.count()
+    }
+    assertEquals(mapOf("no content" to 1, "a stream" to 1, "held as both" to 1), shapes,
+      "the answers were let go $shapes time(s)")
   }
 
   // The point is what the generated config holds for an update whose definition

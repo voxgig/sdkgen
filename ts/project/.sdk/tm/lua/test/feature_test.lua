@@ -916,6 +916,25 @@ describe("feature", function()
       assert.are.equal(2, h.client._cache.bypass)
     end)
 
+    it("lets go once an answer the replay stands in for, its body unread", function()
+      local shapes = {}
+      for _, shape in ipairs({ { "no reader", false, nil }, { "read by its json", true, nil },
+          { "another type than json", false, "audio/wav" } }) do
+        local name, reads, mtype = shape[1], shape[2], shape[3]
+        local answer = held(200)
+        if not reads then
+          answer.json = nil
+        end
+        if mtype ~= nil then
+          answer.headers = { ["content-type"] = mtype }
+        end
+        local rec = recording_server(function() return answer end)
+        make_client({ features = { { name = "cache" } }, server = rec.server }).op({ op = "load", path = "/w/1" })
+        shapes[name] = answer.released
+      end
+      assert.are.same({ ["no reader"] = 1, ["read by its json"] = 0, ["another type than json"] = 0 }, shapes)
+    end)
+
     it("re-fetches after the ttl", function()
       local clock = make_clock()
       local rec = recording_server()

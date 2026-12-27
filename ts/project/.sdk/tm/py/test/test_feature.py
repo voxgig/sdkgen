@@ -547,6 +547,23 @@ class TestCacheFeature:
         assert b["ctx"].response is sent[1]
         assert h.client._cache["bypass"] == 2
 
+    def test_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once(self):
+        shapes = {}
+        for shape, reads, mtype in (("no reader", False, None), ("read by its json", True, None),
+                                    ("another type than json", False, "audio/wav")):
+            body = LetGo()
+            answer = held(200, body)
+            if not reads:
+                del answer["json"]
+            if mtype is not None:
+                answer["headers"] = {"content-type": mtype}
+            server, _calls = recording_server(lambda _n, _fd, answer=answer: answer)
+            h = make_client([{"name": "cache"}], server=server)
+            h.op(op="load", path="/w/1")
+            shapes[shape] = body.released
+        assert {"no reader": 1, "read by its json": 0, "another type than json": 0} == shapes, \
+            "the answers were let go %s time(s)" % shapes
+
     def test_keys_on_the_request_headers(self):
         server, calls = recording_server()
         h = make_client([{"name": "cache", "options": {"ttl": 10000}}],

@@ -555,6 +555,9 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         token = None if not isinstance(body, dict) else body.get(x["response"])
 
+        if not callable(jf):
+            cancel_body(res)
+
         if not isinstance(token, str) or "" == token:
             raise Exception(
                 "secrets: token exchange returned no '" + x["response"]

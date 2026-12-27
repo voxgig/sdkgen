@@ -713,6 +713,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     token = body.is_a?(Hash) ? body[x["response"]] : nil
 
+    ProjectNameUtilities.cancel_body(res) unless jf.is_a?(Proc)
+
     unless token.is_a?(String) && !token.empty?
       raise VoxgigSekreto::SekretoError,
         "secrets: token exchange returned no '#{x['response']}' field from #{url}"
