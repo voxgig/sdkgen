@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Media.php';
+require_once __DIR__ . '/../utility/Transfer.php';
 
 // Response caching for safe (read) requests, per client: see the features
 // reference for the key, the write invalidation and the Cache-Control rules.
@@ -202,6 +203,8 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
             } catch (\Throwable $_e) {
                 $data = null;
             }
+        } else {
+            ProjectNameTransfer::cancelBody($res);
         }
         $headers = is_array($res['headers'] ?? null) ? $res['headers'] : [];
         $body = $res['body'] ?? null;

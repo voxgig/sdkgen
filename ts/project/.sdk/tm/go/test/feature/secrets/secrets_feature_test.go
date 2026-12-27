@@ -1633,6 +1633,53 @@ func TestSecretsExchangeLetsGo(t *testing.T) {
 	}
 }
 
+// An exchange answer json() does not read is let go once, its token taken or
+// not, and a body that is data is let go to no harm.
+func TestSecretsExchangeLetsGoUnread(t *testing.T) {
+	skipWithoutAuth(t)
+	os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+	defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+
+	answering := func(body any, withJSON bool) *wire {
+		w := makewire()
+		fetch := func(url string, fetchdef map[string]any) (map[string]any, error) {
+			res, err := w.fetch(url, fetchdef)
+			if strings.HasSuffix(url, "/auth/token") {
+				if !withJSON {
+					delete(res, "json")
+				}
+				res["body"] = body
+			}
+			return res, err
+		}
+		secretsClient(w, map[string]any{
+			"allow":  map[string]any{"op": []any{"direct"}},
+			"system": map[string]any{"fetch": fetch},
+			"feature": secretsOpts(map[string]any{
+				"name":     "refresh_token",
+				"exchange": map[string]any{"active": true},
+			}),
+		}).Direct(map[string]any{"path": "/thing"})
+		return w
+	}
+
+	reader, read := &heldBody{}, &heldBody{}
+	answering(reader, false)
+	answering(read, true)
+	data := answering(map[string]any{"access_token": "ACCESS01"}, false)
+
+	if calls := data.api(); 1 != len(calls) {
+		t.Fatalf("a token in a body that is data bought no request: %d call(s)", len(calls))
+	} else {
+		credentialIs(t, calls[0].auth, "ACCESS01")
+	}
+	got := map[string]int{"a reader": reader.count(), "read by its json": read.count()}
+	want := map[string]int{"a reader": 1, "read by its json": 0}
+	if !reflect.DeepEqual(want, got) {
+		t.Fatalf("the answers were let go %v time(s), not %v", got, want)
+	}
+}
+
 func TestSecretsMalformedProviderEntry(t *testing.T) {
 	skipWithoutAuth(t)
 	// A kind NAME where a provider or spec belongs.

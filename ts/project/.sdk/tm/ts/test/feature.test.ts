@@ -439,6 +439,38 @@ describe('feature', () => {
       strictEqual(b.ctx.response, sent[1])
       strictEqual(h.client._cache.bypass, 2)
     })
+
+    test('an answer the replay stands in for, its body unread, is let go once', async () => {
+      const shapes: Record<string, (answers: any[]) => any> = {
+        'no reader': (answers) => {
+          const res = counting(answers, 200)
+          delete res.json
+          return res
+        },
+        'read by its json': (answers) => counting(answers, 200),
+        'read by its text': (answers) => {
+          const res = counting(answers, 200)
+          res.text = async () => '{"ok":true}'
+          return res
+        },
+        'another type than JSON': (answers) => {
+          const res = counting(answers, 200)
+          delete res.json
+          res.headers = makeResponse(200, undefined, { 'content-type': 'audio/wav' }).headers
+          return res
+        },
+      }
+      const released: Record<string, number[]> = {}
+      for (const [shape, answer] of Object.entries(shapes)) {
+        const answers: any[] = []
+        const h = makeClient({ features: [{ name: 'cache' }], server: () => answer(answers) })
+        await h.op({ op: 'load', path: '/w/1' })
+        released[shape] = releases(answers)
+      }
+      deepStrictEqual(released, {
+        'no reader': [1], 'read by its json': [0], 'read by its text': [0], 'another type than JSON': [0],
+      })
+    })
   })
 
 

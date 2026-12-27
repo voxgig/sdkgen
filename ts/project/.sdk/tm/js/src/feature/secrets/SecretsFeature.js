@@ -656,8 +656,13 @@ class SecretsFeature extends BaseFeature {
         'secrets: token exchange failed: ' + status + ' from ' + url)
     }
 
-    const body = 'function' === typeof res.json ? await res.json() : res.body
+    const read = 'function' === typeof res.json
+    const body = read ? await res.json() : res.body
     const token = null == body ? undefined : body[x.response]
+
+    if (!read) {
+      await cancelBody(res)
+    }
 
     if ('string' !== typeof token || '' === token) {
       throw new Error(

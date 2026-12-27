@@ -52,13 +52,12 @@ class ProjectNameResponse:
             self.err = e
 
 
-# The readers of an answer no one reads are closed; one reader held as both
-# its stream and its body is closed once.
+# The reader of an answer no one reads is closed: its stream, which stands for
+# its body, or else its body.
 def let_go(stream: Any, body: Any) -> None:
-    for held in (stream,) if body is stream else (stream, body):
-        close = getattr(held, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception:
-                pass
+    close = getattr(body if stream is None else stream, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass

@@ -3,6 +3,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { headerValue, isJsonMedia } = require('../../utility/MediaUtility')
 const { bareOf } = require('../../utility/OriginUtility')
+const { cancelBody } = require('../../utility/TransferUtility')
 
 
 // Response caching for safe (read) requests. Wraps the active transport and
@@ -158,6 +159,9 @@ class CacheFeature extends BaseFeature {
     }
     else if ('function' === typeof res.json) {
       try { data = await res.json() } catch (_e) { data = undefined }
+    }
+    else {
+      await cancelBody(res)
     }
     const headers = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {

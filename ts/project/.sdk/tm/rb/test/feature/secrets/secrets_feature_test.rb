@@ -1242,6 +1242,55 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
+  # An exchange answer json() does not read is let go once, its token taken
+  # or not, and a body that is data is let go to no harm.
+  def test_an_exchange_answer_json_does_not_read_is_let_go_once
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    held_data = Class.new(Hash) do
+      def released
+        @released || 0
+      end
+
+      def close
+        @released = released + 1
+      end
+    end
+    answering = lambda do |body, with_json|
+      wire = Wire.new
+      fetch = lambda do |url, fetchdef|
+        res, err = wire.record(url, fetchdef)
+        if url.end_with?("/auth/token")
+          res = res.reject { |k, _| "json" == k && !with_json }.merge("body" => body)
+        end
+        [res, err]
+      end
+      client = with_secrets do |extend_it|
+        o = {
+          "base" => "http://exchange.test/api",
+          "system" => { "fetch" => fetch },
+          "feature" => secrets_opts({ "name" => "refresh_token", "exchange" => { "active" => true } }),
+        }
+        o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
+        ProjectNameTestRunner.extended_client(keyed(o))
+      end
+      client.direct({ "path" => "/thing" })
+      wire
+    end
+
+    shapes = {
+      "a reader" => LetGo.new,
+      "data" => held_data.new.merge!("access_token" => "ACCESS01"),
+      "read by its json" => LetGo.new,
+    }
+    wires = shapes.to_h { |shape, body| [shape, answering.call(body, "read by its json" == shape)] }
+    assert_credential(wires["data"].api.first&.fetch("auth"), "ACCESS01")
+    got = shapes.transform_values(&:released)
+    assert_equal({ "a reader" => 1, "data" => 1, "read by its json" => 0 }, got,
+      "the answers were let go #{got} time(s)")
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
   # The exchange with NO system.fetch: the raw fallback transport carries
   # the purchase end to end over REAL HTTP, and the body is MARSHALLED - a
   # refresh token full of JSON-hostile characters must arrive as that

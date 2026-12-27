@@ -5,6 +5,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isJsonMedia } from '../../utility/MediaUtility'
 import { bareOf } from '../../utility/OriginUtility'
+import { cancelBody } from '../../utility/TransferUtility'
 
 
 class CacheFeature extends BaseFeature {
@@ -156,6 +157,9 @@ class CacheFeature extends BaseFeature {
     }
     else if ('function' === typeof res.json) {
       try { data = await res.json() } catch (_e) { data = undefined }
+    }
+    else {
+      await cancelBody(res)
     }
     const headers: any = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {
