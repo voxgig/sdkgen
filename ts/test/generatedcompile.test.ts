@@ -7224,7 +7224,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'csharp',
     runner: 'test/feature/hmac/HmacFeatureTest.cs',
-    tests: 15,
+    tests: 18,
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
     command: () => {

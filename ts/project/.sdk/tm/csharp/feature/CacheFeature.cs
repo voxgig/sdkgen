@@ -44,6 +44,7 @@ public class CacheFeature : BaseFeature
         public object? Data;
         public Dictionary<string, object?> Headers = new();
         public string? Text;
+        public string? Url;
     }
 
     public CacheFeature()
@@ -70,7 +71,9 @@ public class CacheFeature : BaseFeature
 
         var inner = ctx.Utility!.Fetcher;
 
-        ctx.Utility.Fetcher = (ctx2, url, fetchdef) => Through(ctx2, url, fetchdef, inner);
+        // A request to another origin is not the API's to keep.
+        ctx.Utility.Fetcher = (ctx2, url, fetchdef) => null != SdkUtility.BareOf(ctx2, url, fetchdef)
+            ? inner(ctx2, url, fetchdef) : Through(ctx2, url, fetchdef, inner);
     }
 
     private object? Through(Context ctx, string url, Dictionary<string, object?> fetchdef,
@@ -312,6 +315,10 @@ public class CacheFeature : BaseFeature
                     snap.Headers[kv.Key.ToLowerInvariant()] = kv.Value;
                 }
             }
+            if (rm.TryGetValue("url", out var landed) && landed is string url)
+            {
+                snap.Url = url;
+            }
         }
 
         return snap;
@@ -324,7 +331,7 @@ public class CacheFeature : BaseFeature
     {
         var data = snap.Data;
         var headers = new Dictionary<string, object?>(snap.Headers);
-        return new Dictionary<string, object?>
+        var replayed = new Dictionary<string, object?>
         {
             ["status"] = snap.Status,
             ["statusText"] = snap.StatusText,
@@ -332,6 +339,12 @@ public class CacheFeature : BaseFeature
             ["json"] = (Func<object?>)(() => data),
             ["headers"] = headers,
         };
+        // Where the answer came from, which the cost feature checks before it reads a price.
+        if (null != snap.Url)
+        {
+            replayed["url"] = snap.Url;
+        }
+        return replayed;
     }
 
     // Evict drops oldest entries (FIFO) until the store is under `max`.

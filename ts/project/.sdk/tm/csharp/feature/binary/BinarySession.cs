@@ -116,7 +116,7 @@ internal sealed class BinarySessions
 
     private static string OriginOf(Uri url) => url.Scheme + "://" + url.Authority;
 
-    private static string? ApiOrigin(Context ctx) =>
+    private static string? BaseOrigin(Context ctx) =>
         StructUtilsBase(ctx) is string base_ && Uri.TryCreate(base_, UriKind.Absolute, out var url) ? OriginOf(url) : null;
 
     private static object? StructUtilsBase(Context ctx) => SdkOption.Option(ctx, SdkOption.OPTION["base"]);
@@ -244,7 +244,7 @@ internal sealed class BinarySessions
             {
                 throw Invalid("holds a session URL with credentials in it");
             }
-            if (!Reachable(ctx, ApiOrigin(ctx), url))
+            if (!Reachable(ctx, BaseOrigin(ctx), url))
             {
                 throw Invalid("holds a session URL on an origin this client does not reach");
             }
@@ -260,7 +260,7 @@ internal sealed class BinarySessions
         state.Size = size;
         state.Sha256 = sha as string;
         state.Location = url?.AbsoluteUri;
-        state.Origin = ApiOrigin(ctx);
+        state.Origin = BaseOrigin(ctx);
         state.Resumed = true;
         return next;
     }

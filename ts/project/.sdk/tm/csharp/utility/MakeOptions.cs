@@ -544,11 +544,25 @@ public static partial class SdkUtility
         CleanAddOptions(cleanctx, opts);
 
         // Last, once the options are final: each is read here, once, by its path.
+        var server = new Dictionary<string, object?>
+        {
+            ["base"] = OptionRead(options, "base") is string callerBase && "" != callerBase,
+            ["variable"] = StructUtils.Clone(OwnVariables(options)),
+        };
         ctx.Optable = SdkOption.MakeOptionTable(opts, featureorder, testmode,
             null == set || authoff ? null : StructUtils.Clone(set),
-            SdkOption.AllowSet(OptionRead(opts, "allow.method")), SdkOption.AllowSet(OptionRead(opts, "allow.op")));
+            SdkOption.AllowSet(OptionRead(opts, "allow.method")), SdkOption.AllowSet(OptionRead(opts, "allow.op")),
+            server);
 
         return opts;
+    }
+
+    // The caller's own variables, else the option's own default; never the base URL's.
+    private static object? OwnVariables(Dictionary<string, object?> options)
+    {
+        var own = OptionRead(options, "server.variable");
+        var entry = SdkOption.OPTION["server.variable"];
+        return null == own && null != entry && entry.Active ? entry.Default : own;
     }
 
     // The over values on base, which it changes: maps merge at every depth, and

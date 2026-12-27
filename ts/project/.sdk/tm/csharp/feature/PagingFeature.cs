@@ -80,9 +80,10 @@ public class PagingFeature : BaseFeature
             spec.Query[cursorParam] = cursor;
         }
         else if (paging != null && paging.TryGetValue("next", out nextLink) && nextLink is string link &&
-            !Foreign(link, spec.Base))
+            !Foreign(ctx, link))
         {
-            Follow(spec, (string)nextLink!);
+            ctx.Out["paging"] = new Dictionary<string, object?> { ["origin"] = Util.SdkUtility.OriginOf(spec.Base ?? "") };
+            Follow(spec, link);
         }
         else if (!spec.Query.TryGetValue(pageParam, out var existing) || existing == null)
         {
@@ -296,13 +297,14 @@ public class PagingFeature : BaseFeature
             }
         }
 
-        // A link to another origin is recorded, never followed, and ends the walk.
-        var baseUrl = ctx.Spec?.Base ?? Util.SdkOption.Option(ctx, Util.SdkOption.OPTION["base"]) as string;
+        // A link to an origin that is not the API's is recorded, never followed,
+        // and ends the walk.
         if (paging.TryGetValue("next", out var rl) && rl is string rawNext && ctx.Spec != null)
         {
-            paging["next"] = Resolve(rawNext, ctx.Spec.Url);
+            paging["next"] = Resolve(rawNext, ctx.Spec.Url,
+                StructUtils.GetProp(ctx.Out.GetValueOrDefault("paging"), "origin") as string);
         }
-        if (paging.TryGetValue("next", out var nl) && nl is string nextUrl && Foreign(nextUrl, baseUrl))
+        if (paging.TryGetValue("next", out var nl) && nl is string nextUrl && Foreign(ctx, nextUrl))
         {
             paging["foreign"] = nextUrl;
             paging.Remove("next");
@@ -368,18 +370,16 @@ public class PagingFeature : BaseFeature
         return m.Success ? m.Value.ToLowerInvariant() : "";
     }
 
-    internal static bool Foreign(string link, string? baseUrl)
-    {
-        var origin = OriginOf(link);
-        return origin != "" && origin != OriginOf(baseUrl);
-    }
+    internal static bool Foreign(Context ctx, string link) =>
+        OriginOf(link) != "" && !Util.SdkUtility.ApiOrigin(ctx, link);
 
     private static readonly Regex Scheme = new Regex("^[a-z][a-z0-9+.-]*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // RFC 3986 reference resolution against the URL of the request that
-    // returned the link. A link on that URL's origin comes back as its path and
-    // query; an absolute link is left as the server wrote it.
-    internal static string Resolve(string link, string? url)
+    // returned the link. A link on the operation's own origin, which a followed
+    // request passes as own, comes back as its path and query, any other whole;
+    // an absolute link is left as the server wrote it.
+    internal static string Resolve(string link, string? url, string? own = null)
     {
         if (string.IsNullOrEmpty(url) || Scheme.IsMatch(link))
         {
@@ -392,14 +392,18 @@ public class PagingFeature : BaseFeature
         {
             return link;
         }
-        if (to.GetLeftPart(System.UriPartial.Authority) != from.GetLeftPart(System.UriPartial.Authority))
+        var mine = bare || string.IsNullOrEmpty(own)
+            ? to.GetLeftPart(System.UriPartial.Authority) == from.GetLeftPart(System.UriPartial.Authority)
+            : Util.SdkUtility.OriginOf(to.AbsoluteUri) == own;
+        if (!mine)
         {
             return to.GetComponents(System.UriComponents.HttpRequestUrl, System.UriFormat.UriEscaped);
         }
         return to.GetComponents(System.UriComponents.PathAndQuery, System.UriFormat.UriEscaped);
     }
 
-    // The request goes to the link's path and query, on the SDK's own origin.
+    // The request goes to the link's path and query, on its base's origin
+    // unless the link names another of the API's.
     internal static void Follow(Spec spec, string next)
     {
         var rest = Origin.Replace(next, "", 1);
@@ -430,7 +434,9 @@ public class PagingFeature : BaseFeature
         }
 
         var origin = Origin.Match(spec.Base ?? "");
-        spec.Base = origin.Success ? origin.Value : "";
+        var other = Util.SdkUtility.OriginOf(next);
+        spec.Base = other != "" && other != Util.SdkUtility.OriginOf(spec.Base ?? "") ? other
+            : origin.Success ? origin.Value : "";
         spec.Prefix = "";
         spec.Path = path;
         spec.Suffix = "";
