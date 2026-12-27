@@ -149,7 +149,12 @@ func fhMake(server sdk.FetcherFunc, features ...fhFeature) *fhHarness {
 
 // fhMakeWith is fhMake over a client built with the given SDK options.
 func fhMakeWith(sdkopts map[string]any, server sdk.FetcherFunc, features ...fhFeature) *fhHarness {
-	client := sdk.TestSDK(nil, atPath(sdkopts))
+	// The client's base is the origin its requests go to, as ts's harness has it.
+	opts := map[string]any{"base": "http://api.test"}
+	for k, v := range sdkopts {
+		opts[k] = v
+	}
+	client := sdk.TestSDK(nil, atPath(opts))
 	client.Features = []sdk.Feature{}
 
 	utility := client.GetUtility()
@@ -198,6 +203,8 @@ type fhOpSpec struct {
 	// definition carries beyond the request itself (transfer, reopen).
 	sources  map[string]any
 	fetchdef map[string]any
+	// The point the operation reaches, where a case needs its servers.
+	point map[string]any
 }
 
 type fhOpResult struct {
@@ -281,6 +288,9 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 	ctx.Op = sdk.NewOperation(map[string]any{
 		"entity": entity, "name": opname, "input": fhOpInput(opname)})
 	ctx.Sources = o.sources
+	if nil != o.point {
+		ctx.Point = o.point
+	}
 
 	h.utility.FeatureHook(ctx, "PostConstructEntity")
 

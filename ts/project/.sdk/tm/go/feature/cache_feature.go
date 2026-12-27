@@ -43,6 +43,7 @@ type cacheSnapshot struct {
 	data       any
 	headers    map[string]any
 	text       *string
+	url        string
 }
 
 func NewCacheFeature() *CacheFeature {
@@ -73,7 +74,11 @@ func (f *CacheFeature) Init(ctx *core.Context, options map[string]any) {
 
 	inner := ctx.Utility.Fetcher
 
+	// A request to another origin is not the API's to keep.
 	ctx.Utility.Fetcher = func(ctx2 *core.Context, url string, fetchdef map[string]any) (any, error) {
+		if nil != utility.BareOf(ctx2, url, fetchdef) {
+			return inner(ctx2, url, fetchdef)
+		}
 		return f.through(ctx2, url, fetchdef, inner)
 	}
 }
@@ -281,6 +286,7 @@ func (f *CacheFeature) snapshot(res any) *cacheSnapshot {
 	if st, ok := rm["statusText"].(string); ok {
 		snap.statusText = st
 	}
+	snap.url, _ = rm["url"].(string)
 	if jf, ok := rm["json"].(func() any); ok {
 		snap.data = jf()
 	} else {
@@ -311,13 +317,17 @@ func (f *CacheFeature) replay(snap *cacheSnapshot) map[string]any {
 	if snap.text != nil {
 		body = *snap.text
 	}
-	return map[string]any{
+	out := map[string]any{
 		"status":     snap.status,
 		"statusText": snap.statusText,
 		"body":       body,
 		"json":       (func() any)(func() any { return data }),
 		"headers":    headers,
 	}
+	if "" != snap.url {
+		out["url"] = snap.url
+	}
+	return out
 }
 
 // evict drops oldest entries (FIFO) until the store is under `max`.

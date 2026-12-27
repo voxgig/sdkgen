@@ -181,7 +181,7 @@ func originOf(u *url.URL) string {
 	return scheme + "://" + host
 }
 
-func apiOrigin(ctx *core.Context) string {
+func baseOrigin(ctx *core.Context) string {
 	base, _ := core.Option(ctx, core.OPTION["base"]).(string)
 	u, err := url.Parse(base)
 	if nil != err || "" == u.Host {
@@ -926,7 +926,7 @@ func (f *BinaryFeature) SessionResume(entity core.ProjectNameEntityBase, ctx *co
 		if nil != u.User {
 			return nil, invalid("holds a session URL with credentials in it")
 		}
-		if !f.reachable(apiOrigin(ctx), u) {
+		if !f.reachable(baseOrigin(ctx), u) {
 			return nil, invalid("holds a session URL on an origin this client does not reach")
 		}
 		location = u.String()
@@ -945,7 +945,7 @@ func (f *BinaryFeature) SessionResume(entity core.ProjectNameEntityBase, ctx *co
 	state.size, state.hasSize = size, sized
 	state.sha256 = digest
 	state.location = location
-	state.origin = apiOrigin(ctx)
+	state.origin = baseOrigin(ctx)
 	state.resumed = true
 	return next, nil
 }
