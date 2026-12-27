@@ -584,7 +584,6 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     if nexturl == nil then
       return res, err
     end
-    transfer.cancel_body(res)
     local crosses = origin(nexturl) ~= origin(url)
     left = left or crosses
     resign = not left and type(signer) == "function"
@@ -605,6 +604,7 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
       copy["headers"] = headers
       fetchdef = copy
     end
+    transfer.cancel_body(res)
     url = nexturl
     hops = hops + 1
   end

@@ -1091,6 +1091,10 @@ function SecretsFeature:_buy_once()
 
   local token = type(body) == "table" and body[x.response] or nil
 
+  if type(jf) ~= "function" then
+    transfer.cancel_body(res)
+  end
+
   if type(token) ~= "string" or token == "" then
     return nil, sekreto.SekretoError(
       "secrets: token exchange returned no '" .. x.response .. "' field from " .. url)
