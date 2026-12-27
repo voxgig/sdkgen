@@ -1477,13 +1477,49 @@ object SecretsTestMain {
           res
         case other => other
       }
+    exchangeClient(counting, exchange*).direct(jmap("path" -> "/thing"))
+    held.map { case (name, body) => name + ": " + body.count }.mkString(", ")
+  }
+
+  // A client that buys its token with a refresh token, through `fetch`.
+  private def exchangeClient(fetch: BiFunction[String, JMap[String, Object], Object],
+      exchange: (String, Object)*): ProjectNameSDK =
     withSecrets { extend =>
-      val opts = keyed(jmap("base" -> BASE, "system" -> jmap("fetch" -> counting),
+      val opts = keyed(jmap("base" -> BASE, "system" -> jmap("fetch" -> fetch),
         "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts(exchange*)))
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
       SdkTestSupport.extendedClient(opts)
-    }.direct(jmap("path" -> "/thing"))
-    held.map { case (name, body) => name + ": " + body.count }.mkString(", ")
+    }
+
+  // An exchange answer without json() is let go once its token is taken or
+  // found missing; one read by its json is not. Only a reader is let go, so
+  // the answer whose body is data carries the reader it came by as its stream.
+  private def testExchangeAnswerLetsGo(): Unit = {
+    val got = ListBuffer.empty[String]
+    var data: Wire = null
+    for (shape <- Seq("a reader", "data", "read by its json")) {
+      val wire = new Wire()
+      val held = ListBuffer.empty[FhLetGo]
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) => {
+        val res = wire.fetch.apply(url, fetchdef).asInstanceOf[JMap[String, Object]]
+        if (url.endsWith("/auth/token")) {
+          val reader = new FhLetGo()
+          if ("data" == shape) {
+            res.put("body", res.get("json").asInstanceOf[Supplier[Object]].get())
+            res.put("stream", reader)
+          }
+          else res.put("body", reader)
+          if ("read by its json" != shape) res.remove("json")
+          held += reader
+        }
+        res
+      }
+      exchangeClient(fetch).direct(jmap("path" -> "/thing"))
+      got += shape + ": " + held.map(_.count).mkString(" ")
+      if ("data" == shape) data = wire
+    }
+    credentialIs("exchange.letGo.unread.token", data.authof(data.api()(0)), "ACCESS01")
+    eqs("exchange.letGo.unread", "a reader: 1, data: 1, read by its json: 0", got.mkString(", "))
   }
 
   // TEST MODE BUYS NOTHING and needs no token endpoint.
@@ -2459,6 +2495,7 @@ object SecretsTestMain {
       "exchangeRedirectRefused" -> testExchangeRedirectRefused,
       "exchangeRedirectSameOrigin" -> testExchangeRedirectSameOrigin,
       "exchangeLetsGo" -> testExchangeLetsGo,
+      "exchangeAnswerLetsGo" -> testExchangeAnswerLetsGo,
       "exchangeTestMode" -> testExchangeTestMode,
       "resolvedKeyPaired" -> testResolvedKeyPaired,
       "exchangeRetryPaired" -> testExchangeRetryPaired,

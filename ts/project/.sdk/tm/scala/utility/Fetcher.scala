@@ -308,15 +308,18 @@ object Fetcher {
     followRedirects(ctx, next.toString, signed, hops + 1, supplied, gone)
   }
 
-  // An answer the SDK does not hand on lets its body go: a reader held as
-  // both its stream and its body is closed once.
+  // An answer the SDK does not hand on lets its body go, as the transport
+  // gave it or as a Response: a reader held as both its stream and its body
+  // is closed once.
   def closeBody(res: Object): Unit = res match {
-    case m: JMap[_, _] =>
-      val stream = m.get("stream")
-      val body = m.get("body")
-      close(stream)
-      if (!(body.asInstanceOf[AnyRef] eq stream.asInstanceOf[AnyRef])) close(body)
+    case m: JMap[_, _] => closeBoth(m.get("stream"), m.get("body"))
+    case r: Response => closeBoth(r.stream, r.body)
     case _ =>
+  }
+
+  private def closeBoth(stream: Object, body: Object): Unit = {
+    close(stream)
+    if (!(body eq stream)) close(body)
   }
 
   private def close(body: Any): Unit = body match {
