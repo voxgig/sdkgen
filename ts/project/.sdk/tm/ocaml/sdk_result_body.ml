@@ -96,7 +96,9 @@ let result_body_util (ctx : ctx) : unit =
     result.rt_text <- Str text
   | Some response, Some result ->
     if is_callable response.rs_json && not (is_noval response.rs_body) then
-      result.rt_body <- call_json response.rs_json;
+      result.rt_body <- call_json response.rs_json
+    else if result.rt_err <> None then
+      Sdk_binary.cancel_response response;
     (match response.rs_body with Str _ -> result.rt_text <- response.rs_body | _ -> ());
     if response.rs_unreadable then begin
       let sent = match ctx.c_spec with Some sp -> sp.sp_headers | None -> Noval in

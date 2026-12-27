@@ -43,6 +43,8 @@ SdkResult* result_body_util(Context* ctx) {
     voxgig_value* body = response->body;
     if (voxgig_is_func(json) && !v_is_noval(body) && !v_is_null(body)) {
       result->body = call_json(json);
+    } else if (NULL != result->err) {
+      response_body_cancel(response);
     }
     if (voxgig_is_string(body)) {
       result->text = v_share(body);

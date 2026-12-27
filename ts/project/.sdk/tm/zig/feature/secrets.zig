@@ -1180,9 +1180,13 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
     }
 
     const jf = h.getp(res, "json");
-    const payload: Value = if (jf == .function) h.call_json(jf) else h.getp(res, "body");
+    const read = jf == .function;
+    const payload: Value = if (read) h.call_json(jf) else h.getp(res, "body");
 
     const token = h.get_str(payload, x.response) orelse "";
+
+    if (!read) transfer.cancelBody(res);
+
     if (0 == token.len) {
         return ctx.fail(ERRCODE, std.fmt.allocPrint(
             h.A(),

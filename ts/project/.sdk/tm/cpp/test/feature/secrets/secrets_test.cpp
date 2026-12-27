@@ -1755,6 +1755,49 @@ static void t_exchange_answers_let_go() {
             "let go: the redirect the exchange follows, once");
 }
 
+// The exchange answers 2xx in one shape: a reader alone, data beside it, or
+// json. The times that answer is let go, and whether the call succeeds.
+static int unreadReleased(const std::string& shape, bool* ok) {
+  auto released = std::make_shared<int>(0);
+  vs::Injector fn = [released, shape](vs::Injection&, const Value& args, const std::string&,
+                                      const Value&) -> Value {
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    if (std::string::npos == url.find("/auth/token")) {
+      return fhResponse(200, vmap({{"ok", Value(true)}}), Value::undef());
+    }
+    Value token = vmap({{"access_token", Value(std::string("ACCESS01"))}});
+    Value res = "read by its json" == shape ? fhResponse(200, token, Value::undef())
+      : vmap({{"status", Value(200)}, {"statusText", Value(std::string("OK"))}, {"headers", vmap()}});
+    if ("data" == shape) map_put(res, "body", token);
+    map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
+                                                         const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+  Value secretsopts = secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                  vmap({{"exchange", exchangeOn()}}));
+  map_put(secretsopts, "active", Value(true));
+  Value opts = vmap({
+    {"base", Value(std::string("http://api.test"))},
+    {"system", vmap({{"fetch", Value(fn)}})},
+    {"feature", vmap({{"secrets", secretsopts}})}});
+  withCred(opts, Value::undef());
+  *ok = okOf(direct(std::make_shared<ProjectNameSDK>(keyedOr(sdktest::atPath(opts)))));
+  return *released;
+}
+
+static void t_exchange_unread_answer_let_go() {
+  bool ok[3];
+  std::string got = "a reader " + std::to_string(unreadReleased("a reader", &ok[0])) +
+    ", data " + std::to_string(unreadReleased("data", &ok[1])) +
+    ", read by its json " + std::to_string(unreadReleased("read by its json", &ok[2]));
+  ASSERT_TRUE(!ok[0] && ok[1] && ok[2], "let go: the token is taken from data or json, not a reader");
+  ASSERT_EQ(got, std::string("a reader 1, data 1, read by its json 0"),
+            "let go: an exchange answer json does not read, once");
+}
+
 // ---- beside a credential the caller set -------------------------------------------
 
 static const std::vector<std::string> STATES = {"option", "empty", "key", "token"};
@@ -2463,6 +2506,7 @@ int main() {
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_answers_let_go);
+    RUN(t_exchange_unread_answer_let_go);
     RUN(t_exchange_client_credentials);
     RUN(t_sets);
   }

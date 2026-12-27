@@ -1191,6 +1191,46 @@ static void t_exchange_answers_let_go(void) {
     "let go: the redirect the exchange follows, once");
 }
 
+// The exchange answers 2xx in one shape: a reader alone, data beside it, or json.
+typedef struct {
+  const char* shape;
+  int released;
+} Unread;
+
+static voxgig_value* unread_fetch(void* ud, voxgig_value* args) {
+  Unread* u = (Unread*)ud;
+  voxgig_value* urlv = voxgig_getelem(args, v_int(0), voxgig_new_undef());
+  const char* url = voxgig_is_string(urlv) ? voxgig_as_string(urlv) : "";
+  if (NULL == strstr(url, "/auth/token")) return respond(200, cmap(1, "ok", v_bool(true)));
+  voxgig_value* token = cmap(1, "access_token", v_str("ACCESS01"));
+  voxgig_value* res = 0 == strcmp(u->shape, "read by its json") ? respond(200, token)
+    : cmap(3, "status", v_num(200), "statusText", v_str("OK"), "headers", v_map());
+  if (0 == strcmp(u->shape, "data")) setp(res, "body", token);
+  setp(res, "stream", vfn(letgo_stream, &u->released));
+  return res;
+}
+
+static void t_exchange_unread_answer_let_go(void) {
+  Unread shapes[] = { { "a reader", 0 }, { "data", 0 }, { "read by its json", 0 } };
+  bool ok[3];
+  for (int i = 0; i < 3; i++) {
+    voxgig_value* secretsopts = exchange_opts(refresh_store(), v_undef());
+    setp(secretsopts, "active", v_bool(true));
+    voxgig_value* opts = cmap(3,
+      "base", v_str("http://api.test"),
+      "system", cmap(1, "fetch", vfn(unread_fetch, &shapes[i])),
+      "feature", cmap(1, "secrets", secretsopts));
+    with_cred(opts, v_map());
+    ok[i] = res_ok(direct(projectname_sdk_new(keyed_or(at_path(opts)), NULL)));
+  }
+  CHECK(!ok[0] && ok[1] && ok[2], "let go: the token is taken from data or json, not a reader");
+  char line[96];
+  snprintf(line, sizeof(line), "a reader %d, data %d, read by its json %d",
+    shapes[0].released, shapes[1].released, shapes[2].released);
+  CHECK_STR_EQ(line, "a reader 1, data 1, read by its json 0",
+    "let go: an exchange answer json does not read, once");
+}
+
 #if !defined(_WIN32)
 
 static int redirect_listener(int* port) {
@@ -2711,6 +2751,7 @@ int main(void) {
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_redirect_query_supplied);
     RUN(t_exchange_answers_let_go);
+    RUN(t_exchange_unread_answer_let_go);
     RUN(t_exchange_client_credentials);
     RUN(t_sets);
   }

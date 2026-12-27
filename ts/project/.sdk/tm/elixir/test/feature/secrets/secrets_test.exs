@@ -1556,6 +1556,60 @@ defmodule ProjectName.SecretsTest do
                ], "\n")
     end
 
+    test "an exchange answer json does not read is let go, once" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      run = fn shape ->
+        released = :counters.new(1, [])
+
+        fetch = fn url, _fetchdef ->
+          if String.contains?(url, "/auth/token") do
+            token = S.jm(["access_token", "ACCESS01"])
+
+            a = S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]),
+                      "cancel", fn -> :counters.add(released, 1, 1) end])
+
+            case shape do
+              "data" ->
+                S.setprop(a, "body", token)
+
+              "read by its json" ->
+                S.setprop(a, "body", "not-used")
+                S.setprop(a, "json", fn -> token end)
+
+              _ ->
+                S.setprop(a, "stream", Stream.map([""], & &1))
+            end
+
+            {a, nil}
+          else
+            {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "body", "not-used",
+                   "json", fn -> S.jm(["ok", true]) end]), nil}
+          end
+        end
+
+        fopts =
+          secrets([
+            {"name", "refresh_token"},
+            {"providers", providers([S.jm(["kind", "env", "prefix", @envprefix])])},
+            {"exchange", S.jm(["active", true])}
+          ])
+
+        res = ProjectName.direct(sdk(%{fetch: fetch}, [{"feature", fopts}]), S.jm(["path", "/thing"]))
+        {S.getprop(res, "ok") == true, :counters.get(released, 1)}
+      end
+
+      {reader_ok, reader} = run.("a reader")
+      {data_ok, data} = run.("data")
+      {json_ok, json} = run.("read by its json")
+
+      assert not reader_ok and data_ok and json_ok,
+             "the token is taken from data or json, not a reader"
+
+      assert "a reader #{reader}, data #{data}, read by its json #{json}" ==
+               "a reader 1, data 1, read by its json 0"
+    end
+
     test "auth switched off suppresses the credential, refusal or not" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 

@@ -336,13 +336,15 @@ static voxgig_value* snapshot(voxgig_value* res) {
   fres_status(res, &status); // unwrap_or(0)
   const char* stext = get_str(res, "statusText");
 
+  voxgig_value* jf = getp(res, "json");
   voxgig_value* snap = cmap(4,
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
-    "data", call_json(getp(res, "json")),
+    "data", call_json(jf),
     "headers", headers);
   voxgig_value* body = getp(res, "body");
   if (voxgig_is_string(body)) setp(snap, "text", v_share(body));
+  if (!voxgig_is_func(jf)) answer_body_cancel(res);
   return snap;
 }
 

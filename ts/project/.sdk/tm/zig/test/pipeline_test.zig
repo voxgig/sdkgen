@@ -164,6 +164,52 @@ test "pipeline direct: a body it does not read is let go" {
     try testing.expectEqualStrings("204 1, no json 1, read 0", got);
 }
 
+// An answer to a failed call with a cancel that counts the times it is let
+// go: 1 for one that offers no json, whose body no step reads, 0 for one read.
+const FailedHeld = struct {
+    json: bool,
+    released: usize = 0,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *FailedHeld = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        const self: *FailedHeld = @ptrCast(@alignCast(p));
+        const out = if (self.json) fh.fh_response(503, h.omap(), h.omap()) else h.jo(&.{
+            .{ "status", h.vnum(503) },
+            .{ "statusText", h.vstr("ERR") },
+            .{ "headers", h.omap() },
+        });
+        h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
+        return out;
+    }
+
+    fn released_by_response(json: bool) !usize {
+        const held = h.A().create(FailedHeld) catch unreachable;
+        held.* = .{ .json = json };
+        const client = sdk.test_sdk(vnull(), vnull());
+        const utility = client.get_utility();
+        utility.fetcher = .{ .ctx = @ptrCast(held), .call = call };
+        const ctx = plCtx(client, utility, null);
+        ctx.spec = reqSpec();
+        _ = utility.make_request(ctx) catch {};
+        _ = utility.make_response(ctx) catch {};
+        try testing.expect(ctx.result.?.err != null);
+        return held.released;
+    }
+};
+
+test "pipeline make_response: an unread answer to a failed call is let go once" {
+    const got = std.fmt.allocPrint(h.A(), "a failed status {d}, read by its json {d}", .{
+        try FailedHeld.released_by_response(false),
+        try FailedHeld.released_by_response(true),
+    }) catch "";
+    try testing.expectEqualStrings("a failed status 1, read by its json 0", got);
+}
+
 test "pipeline make_response: 4xx sets result err and copies headers" {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();

@@ -646,6 +646,52 @@ test "feature timeout: a late answer is let go, once" {
     try testing.expectEqualStrings("1", late.counts());
 }
 
+// An answer in one shape, with a cancel that counts its let-go: 1 for one
+// that offers no json, whose body the cache's snapshot does not read, 0 for
+// one it reads or passes by unread.
+const Cached = struct {
+    shape: []const u8,
+    released: usize = 0,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Cached = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        const self: *Cached = @ptrCast(@alignCast(p));
+        const headers = if (std.mem.eql(u8, self.shape, "another type than JSON"))
+            h.jo(&.{.{ "content-type", h.vstr("audio/wav") }})
+        else
+            h.omap();
+        const res = if (std.mem.eql(u8, self.shape, "read by its json"))
+            fh.fh_response(200, h.jo(&.{.{ "id", h.vstr("w1") }}), headers)
+        else
+            h.jo(&.{ .{ "status", h.vnum(200) }, .{ "statusText", h.vstr("OK") }, .{ "headers", headers } });
+        h.setp(res, "cancel", h.callable(@ptrCast(self), cancel));
+        return res;
+    }
+
+    fn released_by_cache(shape: []const u8) usize {
+        const c = h.A().create(Cached) catch unreachable;
+        c.* = .{ .shape = shape };
+        const hh = fh.fh_make(.{ .ctx = @ptrCast(c), .call = call }, &.{.{ .feat = sdk.CacheFeature.make(), .options = vnull() }});
+        _ = hh.op(.{ .op = "load", .path = "/w/1" });
+        return c.released;
+    }
+};
+
+test "feature cache: the answer a replay stands in for, its body unread, is let go once" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    const got = std.fmt.allocPrint(h.A(), "no reader {d}, read by its json {d}, another type than JSON {d}", .{
+        Cached.released_by_cache("no reader"),
+        Cached.released_by_cache("read by its json"),
+        Cached.released_by_cache("another type than JSON"),
+    }) catch "";
+    try testing.expectEqualStrings("no reader 1, read by its json 0, another type than JSON 0", got);
+}
+
 // =====================================================================
 // ratelimit
 // =====================================================================

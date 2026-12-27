@@ -434,6 +434,26 @@ let () =
         check "the second read was handed on as returned"
           (match !sent with _ :: s :: _ -> b.or_response == s | _ -> false);
         check_vnum "bypass" (getp (track h "cache") "bypass") 2.);
+    test "cache.lets_go_of_the_answer_a_replay_stands_in_for_its_body_unread" (fun () ->
+        let let_go shape =
+          let released = ref 0 in
+          let server _ _ _ =
+            let headers = if "another type than JSON" = shape then jo [("content-type", Str "audio/wav")]
+              else empty_map () in
+            let r = if "read by its json" = shape then make_response 200 (jo [("id", Str "w1")])
+              else jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", headers)] in
+            if "another type than JSON" = shape then setp r "headers" headers;
+            setp r "cancel" (vfunc0 (fun () -> incr released; Noval));
+            (r, None) in
+          let h = make_client ~server [("cache", empty_map ())] in
+          ignore (op h ~op:"load" ~path:"/w/1" ());
+          !released in
+        let unread = let_go "no reader" in
+        let read = let_go "read by its json" in
+        let other = let_go "another type than JSON" in
+        check_str "let go"
+          (Printf.sprintf "no reader %d, read by its json %d, another type than JSON %d" unread read other)
+          "no reader 1, read by its json 0, another type than JSON 0");
     test "cache.refetches_after_ttl" (fun () ->
         let c = make_clock () in
         let (srv, calls) = recording_server () in

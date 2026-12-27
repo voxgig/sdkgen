@@ -18,11 +18,13 @@ defmodule ProjectName.ResultBody do
          is_integer(status) and status < 400 do
       raw.(ctx)
     else
-      if is_integer(status) and status >= 400 and S.getprop(response, "stream") != nil and
-           Media.binary_response?(S.getprop(ctx, "point"), body_header(S.getprop(response, "headers"), "content-type")),
-         do: error_preview(response)
+      previewed =
+        is_integer(status) and status >= 400 and S.getprop(response, "stream") != nil and
+          Media.binary_response?(S.getprop(ctx, "point"), body_header(S.getprop(response, "headers"), "content-type"))
 
-      json_body(ctx, response, result)
+      if previewed, do: error_preview(response)
+
+      json_body(ctx, response, result, previewed)
     end
 
     result
@@ -60,11 +62,17 @@ defmodule ProjectName.ResultBody do
     end
   end
 
-  defp json_body(ctx, response, result) do
+  defp json_body(ctx, response, result, previewed) do
     if result != nil and response != nil do
       jf = S.getprop(response, "json_func")
       body = S.getprop(response, "body")
-      if jf != nil and body != nil and S.isfunc(jf), do: S.setprop(result, "body", jf.())
+
+      cond do
+        jf != nil and body != nil and S.isfunc(jf) -> S.setprop(result, "body", jf.())
+        not previewed and S.getprop(result, "err") != nil -> ProjectName.Transfer.cancel_body(response)
+        true -> :ok
+      end
+
       if is_binary(body), do: S.setprop(result, "text", body)
 
       if S.getprop(response, "unreadable") == true do

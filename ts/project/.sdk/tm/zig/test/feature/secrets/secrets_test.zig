@@ -1474,6 +1474,56 @@ test "secrets exchange: an answer the feature does not hand on is let go, once" 
     , got);
 }
 
+// The exchange answers 2xx in one shape: a reader alone, data beside it, or
+// json, with a cancel that counts the times that answer is let go.
+const Unread = struct {
+    shape: []const u8,
+    released: usize = 0,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Unread = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *Unread = @ptrCast(@alignCast(p));
+        const url: []const u8 = if (arg.array.data.items[0] == .string) arg.array.data.items[0].string else "";
+        if (std.mem.indexOf(u8, url, "/auth/token") == null) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
+        const token = h.jo(&.{.{ "access_token", h.vstr("ACCESS01") }});
+        const out = if (std.mem.eql(u8, self.shape, "read by its json")) response(200, token) else h.jo(&.{
+            .{ "status", h.vnum(200) },
+            .{ "statusText", h.vstr("OK") },
+            .{ "headers", h.omap() },
+        });
+        if (std.mem.eql(u8, self.shape, "data")) h.setp(out, "body", token);
+        h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
+        return out;
+    }
+
+    fn direct(self: *Unread) bool {
+        const opts = h.omap();
+        h.setp(opts, "base", h.vstr(BASE));
+        h.setp(opts, "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(self), call) }}));
+        h.setp(opts, "feature", h.jo(&.{.{ "secrets", exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()) }}));
+        const res = direct_probe(sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok);
+        return h.get_bool(res, "ok") orelse false;
+    }
+};
+
+test "secrets exchange: an answer json does not read is let go, once" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var reader: Unread = .{ .shape = "a reader" };
+    var data: Unread = .{ .shape = "data" };
+    var json: Unread = .{ .shape = "read by its json" };
+    const ok = [_]bool{ reader.direct(), data.direct(), json.direct() };
+    try testing.expect(!ok[0] and ok[1] and ok[2]);
+    const got = std.fmt.allocPrint(h.A(), "a reader {d}, data {d}, read by its json {d}", .{
+        reader.released, data.released, json.released,
+    }) catch "";
+    try testing.expectEqualStrings("a reader 1, data 1, read by its json 0", got);
+}
+
 // Through the caller's system.fetch: the exchange's own client reports no
 // Location, and the SDK has no live transport for the API call.
 test "secrets exchange: with the option, a redirect on the exchange's own origin is followed, and no other" {

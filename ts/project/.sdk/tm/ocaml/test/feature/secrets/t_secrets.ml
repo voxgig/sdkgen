@@ -1142,6 +1142,29 @@ let () =
             "refused: 200 /auth/token: 0, 401 /thing: 0, 500 /auth/token: 1";
             "moved: 307 /auth/token: 1, 200 /moved/token: 0, 200 /thing: 0"]));
 
+  test "exchange.an_answer_json_does_not_read_is_let_go_once" (fun () ->
+      let run shape =
+        let (r, fetch) = recorder () in
+        let released = ref 0 in
+        r.reply <- Some (fun _ url _ ->
+            if not (is_token url) then ok200 (jo [("ok", Bool true)])
+            else
+              let token = jo [("access_token", Str "ACCESS01")] in
+              jo ([("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
+                   ("cancel", vfunc0 (fun () -> incr released; Noval))]
+                  @ (match shape with
+                     | "data" -> [("body", token)]
+                     | "read by its json" -> [("body", Str "not-used"); ("json", json_thunk token)]
+                     | _ -> [("stream", vfunc0 (fun () -> Str ""))])));
+        let ok = res_ok (direct (live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []])) in
+        (ok, !released) in
+      let (reader_ok, reader) = run "a reader" in
+      let (data_ok, data) = run "data" in
+      let (json_ok, json) = run "read by its json" in
+      check "the token is taken from data or json, not a reader" (not reader_ok && data_ok && json_ok);
+      check_str "let go" (Printf.sprintf "a reader %d, data %d, read by its json %d" reader data json)
+        "a reader 1, data 1, read by its json 0");
+
   test "exchange.test_mode_buys_nothing" (fun () ->
       (* A non-live client: the credential becomes the deterministic
        * `test-<response>` and no purchase is attempted. Observed through

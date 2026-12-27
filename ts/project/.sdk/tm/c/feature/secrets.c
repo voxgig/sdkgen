@@ -821,8 +821,9 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   }
 
   voxgig_value* jf = getp(res, "json");
+  bool read = voxgig_is_func(jf);
   voxgig_value* parsed;
-  if (voxgig_is_func(jf)) {
+  if (read) {
     parsed = call_json(jf);
   } else {
     voxgig_value* raw = getp(res, "body");
@@ -830,6 +831,9 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   }
 
   const char* token = get_str(parsed, x->response);
+
+  if (!read) answer_body_cancel(res);
+
   if (NULL == token || '\0' == token[0]) {
     return sek_fmt(f->pool, "secrets: token exchange returned no '%s' field from %s",
                    x->response, url);

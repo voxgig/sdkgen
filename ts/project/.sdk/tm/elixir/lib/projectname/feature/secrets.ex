@@ -1060,6 +1060,8 @@ defmodule ProjectName.Feature.Secrets do
           else
             token = tostr(bodyfield(res, x.response))
 
+            if not S.isfunc(S.getprop(res, "json")), do: ProjectName.Transfer.cancel_body(res)
+
             if token == "" do
               {:error,
                err("secrets_exchange_failed",

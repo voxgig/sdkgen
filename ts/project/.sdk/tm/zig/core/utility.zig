@@ -1489,6 +1489,7 @@ fn boundErrorBody(ctx: *Context, r: *Response) void {
         out.appendSlice(h.A(), chunk.string[0..@min(room, chunk.string.len)]) catch {};
     }
     if (r.cancel == .function) _ = h.call_vfn(r.cancel, h.vnull());
+    r.cancel = h.vnull();
     r.stream = h.vnull();
     r.body = h.vstr(out.items);
 }
@@ -2723,6 +2724,9 @@ pub fn result_body_util(ctx: *Context) ?*SdkResult {
             const body = resp.body;
             if (json == .function and !h.is_noval(body)) {
                 res.body = h.call_json(json);
+            } else if (res.err != null and resp.cancel == .function) {
+                _ = h.call_vfn(resp.cancel, h.vnull());
+                resp.cancel = h.vnull();
             }
             if (body == .string) res.text = body;
             if (resp.unreadable) {

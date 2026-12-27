@@ -8,6 +8,7 @@ const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
 const media = @import("../core/utility.zig");
+const transfer = @import("../core/transfer.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -327,11 +328,14 @@ fn snapshot(res: Value) CacheSnapshot {
         }
     }
 
+    const jf = h.getp(res, "json");
+    if (jf != .function) transfer.cancelBody(res);
+
     const body = h.getp(res, "body");
     return .{
         .status = sup.fres_status(res) orelse 0,
         .status_text = h.get_str(res, "statusText") orelse "",
-        .data = h.call_json(h.getp(res, "json")),
+        .data = h.call_json(jf),
         .headers = headers,
         .text = if (body == .string) body.string else null,
     };
