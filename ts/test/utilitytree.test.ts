@@ -67,7 +67,7 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
   clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeOptions', 'MakeSpec', 'Media',
-    'Option', 'PrepareAuth', 'Transfer'),
+    'Option', 'Origin', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',

@@ -7,7 +7,7 @@ import java.util.function.Supplier
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, Media}
+import SCALAPACKAGE.utility.{Fetcher, Media, Origin}
 
 // Response caching for safe (read) requests, per client: see the features
 // reference for the key, the write invalidation and the Cache-Control rules.
@@ -38,6 +38,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     var data: Object = null
     var headers: JMap[String, Object] = new LinkedHashMap[String, Object]()
     var text: String = null
+    var url: String = null
   }
 
   override def init(ctx: Context, options: JMap[String, Object]): Unit = {
@@ -57,7 +58,9 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
 
     val inner: FetcherFn = ctx.utility.fetcher
 
-    ctx.utility.fetcher = (ctx2, url, fetchdef) => through(ctx2, url, fetchdef, inner)
+    // A request to another origin is not the API's to keep.
+    ctx.utility.fetcher = (ctx2, url, fetchdef) =>
+      if (Origin.bareOf(ctx2, url, fetchdef) != null) inner(ctx2, url, fetchdef) else through(ctx2, url, fetchdef, inner)
   }
 
   private def through(ctx: Context, url: String, fetchdef: JMap[String, Object],
@@ -245,6 +248,10 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
           }
         case _ =>
       }
+      rm.get("url") match {
+        case url: String => snap.url = url
+        case _ =>
+      }
     }
 
     snap
@@ -259,6 +266,8 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     val out = new LinkedHashMap[String, Object]()
     out.put("status", java.lang.Integer.valueOf(snap.status))
     out.put("statusText", snap.statusText)
+    // Where the answer came from, which the cost feature checks before it reads a price.
+    if (snap.url != null) out.put("url", snap.url)
     out.put("body", if (snap.text == null) "not-used".getBytes(StandardCharsets.UTF_8) else snap.text)
     val js: Supplier[Object] = () => data
     out.put("json", js)

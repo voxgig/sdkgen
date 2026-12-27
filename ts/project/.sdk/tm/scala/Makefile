@@ -36,7 +36,8 @@ main = $(JAVA) $(SCALA_TEST_JVM) -cp "$(CP)"
 # the canary sweep: no credential leaves the SDK in any form. SdkServerTestMain
 # checks how a templated base URL takes its server variables.
 # SdkConstructionTestMain builds a client without its credential.
-# SdkConcurrencyTestMain races first requests on one client. SdkCodecTestMain
+# SdkConcurrencyTestMain races first requests on one client. SdkOriginTestMain
+# keeps the API's credentials on the API's origins. SdkCodecTestMain
 # sends and reads every non-JSON body against a local listener, and ships
 # only where the model has such a body. SdkBinaryTestMain moves every binary
 # slot through the binary feature, and ships only with that feature.
@@ -49,6 +50,7 @@ test:
 	$(main) SdkServerTestMain
 	$(main) SdkConstructionTestMain
 	$(main) SdkConcurrencyTestMain
+	$(main) SdkOriginTestMain
 	$(main) SecretsTestMain
 	$(main) HmacTestMain
 ifneq ($(wildcard sdktest/CodecTest.scala),)

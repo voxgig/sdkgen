@@ -440,9 +440,13 @@ object MakeOptions {
     addSensitiveOptions(cleancfg, settings(opts))
 
     // Last, once the options are final: each is read here, once, by its path.
+    val server = new LinkedHashMap[String, Object]()
+    server.put("base", java.lang.Boolean.valueOf(filled(read(options, "base"))))
+    server.put("variable", Struct.clone(ownVariables(options)))
     ctx.optable = OptionUtility.makeOptionTable(opts, featureorder, testmode,
       if (set == null || authoff) null else Struct.clone(set).asInstanceOf[JMap[String, Object]],
-      OptionUtility.allowSet(read(opts, "allow.method")), OptionUtility.allowSet(read(opts, "allow.op")))
+      OptionUtility.allowSet(read(opts, "allow.method")), OptionUtility.allowSet(read(opts, "allow.op")),
+      server)
 
     opts
   }
@@ -467,6 +471,13 @@ object MakeOptions {
   private def filled(v: Object): Boolean = v match {
     case s: String => s.nonEmpty
     case _ => false
+  }
+
+  // The caller's own variables, else the option's own default; never the base URL's.
+  private def ownVariables(options: JMap[String, Object]): Object = {
+    val own = read(options, "server.variable")
+    val entry = OptionUtility.OPTION.get("server.variable")
+    if (own == null && entry != null && entry.active) entry.default else own
   }
 
   // The option ids, or paths, a list holds.
