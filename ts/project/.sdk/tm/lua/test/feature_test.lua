@@ -178,6 +178,7 @@ local function make_client(spec)
       entity = over.entity,
       reqdata = over.reqdata or {},
       reqmatch = over.reqmatch or {},
+      point = over.point,
       -- The clean registry make_options builds, beside the options.
       cleancfg = spec.cleancfg,
     }
@@ -302,6 +303,7 @@ local function make_client(spec)
       ctrl = o.ctrl or {},
       reqdata = o.reqdata,
       reqmatch = o.reqmatch,
+      point = o.point,
     })
 
     feature_hook(ctx, "PostConstructEntity")
@@ -2023,6 +2025,53 @@ describe("feature", function()
       local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end,
         { next = "cursor" })
       assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("follows a link to a server the operation declares", function()
+      local point = { servers = { { url = "https://files.api.test/v1" } } }
+      local link = "https://files.api.test/v1/widget?after=b3"
+      local rec = recording_server(function(n)
+        return make_response(200, { n }, n == 1 and { link = "<" .. link .. '>; rel="next"' } or {})
+      end)
+      local h = make_client({ features = { { name = "paging" } }, server = rec.server })
+      local paging = {}
+      h.op({ op = "list", path = "/widget", ctrl = { paging = paging }, point = point })
+      assert.is_nil(paging.foreign)
+      assert.is_true(paging.hasMore)
+      h.op({ op = "list", path = "/widget", ctrl = { paging = paging }, point = point })
+      local urls = {}
+      for i, call in ipairs(rec.calls) do urls[i] = call.url end
+      assert.are.same({ "http://api.test/widget?page=1", link }, urls)
+      assert.is_false(paging.hasMore)
+
+      local other = recording_server(function()
+        return make_response(200, { 1 }, { link = "<" .. link .. '>; rel="next"' })
+      end)
+      local without = make_client({ features = { { name = "paging" } }, server = other.server })
+      paging = {}
+      without.op({ op = "list", path = "/widget", ctrl = { paging = paging } })
+      assert.are.equal(link, paging.foreign)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("keeps a path from a declared server it followed on that server", function()
+      local point = { servers = { { url = "https://files.api.test/v1" } } }
+      local links = { '<https://files.api.test/v1/widget?after=b3>; rel="next"',
+        '</v1/widget?after=c4>; rel="next"' }
+      local rec = recording_server(function(n)
+        return make_response(200, { n }, links[n] and { link = links[n] } or {})
+      end)
+      local h = make_client({ features = { { name = "paging" } }, server = rec.server })
+      local paging = {}
+      h.op({ op = "list", path = "/widget", ctrl = { paging = paging }, point = point })
+      h.op({ op = "list", path = "/widget", ctrl = { paging = paging }, point = point })
+      assert.are.equal("https://files.api.test/v1/widget?after=c4", paging.next)
+      h.op({ op = "list", path = "/widget", ctrl = { paging = paging }, point = point })
+      local urls = {}
+      for i, call in ipairs(rec.calls) do urls[i] = call.url end
+      assert.are.same({ "http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+        "https://files.api.test/v1/widget?after=c4" }, urls)
       assert.is_false(paging.hasMore)
     end)
 

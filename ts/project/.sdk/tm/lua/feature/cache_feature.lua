@@ -12,6 +12,7 @@ local BaseFeature = require("feature.base_feature")
 local media = require("utility.media")
 local ascii = require("utility.ascii")
 local transfer = require("utility.transfer")
+local bare_of = require("utility.origin").bare_of
 
 local CacheFeature = {}
 CacheFeature.__index = CacheFeature
@@ -193,7 +194,11 @@ function CacheFeature:init(ctx, options)
   local utility = ctx.utility
   local inner = utility.fetcher
 
+  -- A request to another origin is not the API's to keep.
   utility.fetcher = function(fctx, fullurl, fetchdef)
+    if bare_of(fctx, fullurl, fetchdef) ~= nil then
+      return inner(fctx, fullurl, fetchdef)
+    end
     return cache_self:_through(fctx, fullurl, fetchdef, inner)
   end
 end
@@ -364,6 +369,7 @@ function CacheFeature:_snapshot(res)
     data = data,
     headers = headers,
     text = type(res["body"]) == "string" and res["body"] or nil,
+    url = res["url"],
   }
 end
 
@@ -378,6 +384,8 @@ function CacheFeature:_replay(snapshot)
   return {
     status = snapshot.status,
     statusText = snapshot.statusText,
+    -- Where the answer came from, which the cost feature checks before it reads a price.
+    url = type(snapshot.url) == "string" and snapshot.url or nil,
     body = snapshot.text or no_text_body(),
     json = function() return snapshot.data end,
     headers = headers,

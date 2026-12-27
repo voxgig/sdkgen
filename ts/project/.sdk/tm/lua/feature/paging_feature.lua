@@ -15,8 +15,8 @@
 
 local BaseFeature = require("feature.base_feature")
 local vs = require("utility.struct.struct")
-local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local api_origin = require("utility.origin").api_origin
 
 local PagingFeature = {}
 PagingFeature.__index = PagingFeature
@@ -62,9 +62,8 @@ local function origin_of(text)
 end
 
 
-local function foreign(link, base)
-  local origin = ascii.lower(origin_of(link))
-  return origin ~= "" and origin ~= ascii.lower(origin_of(base))
+local function foreign(ctx, link)
+  return origin_of(link) ~= "" and not api_origin(ctx, link)
 end
 
 
@@ -100,9 +99,10 @@ end
 
 
 -- RFC 3986 reference resolution against the URL of the request that returned
--- the link, by hand: Lua has no resolver. A link on that URL's origin comes
--- back as its path and query; an absolute link is left as it is.
-local function resolve(link, url)
+-- the link, by hand: Lua has no resolver. A link on the operation's own
+-- origin, which a followed request passes as own, comes back as its path and
+-- query, any other whole; an absolute link is left as it is.
+local function resolve(link, url, own)
   if type(url) ~= "string" or url == "" or string.match(link, "^%a[%w+.-]*:") then
     return link
   end
@@ -131,11 +131,16 @@ local function resolve(link, url)
   if string.sub(path, 1, 1) ~= "/" then
     path = "/" .. path
   end
-  return query == nil and path or (path .. "?" .. query)
+  local out = query == nil and path or (path .. "?" .. query)
+  if type(own) == "string" and own ~= "" and origin ~= "" and ascii.lower(origin) ~= own then
+    return origin .. out
+  end
+  return out
 end
 
 
--- The request goes to the link's path and query, on the SDK's own origin.
+-- The request goes to the link's path and query, on its base's origin
+-- unless the link names another of the API's.
 local function follow(spec, nxt)
   local link = string.sub(nxt, #origin_of(nxt) + 1)
   link = string.match(link, "^[^#]*")
@@ -150,7 +155,9 @@ local function follow(spec, nxt)
     query[key] = spec.query[key]
   end
 
-  spec.base = origin_of(spec.base)
+  local other = origin_of(nxt)
+  local base = origin_of(spec.base)
+  spec.base = (other ~= "" and ascii.lower(other) ~= ascii.lower(base)) and other or base
   spec.prefix = ""
   spec.path = path or ""
   spec.suffix = ""
@@ -218,7 +225,8 @@ function PagingFeature:PreRequest(ctx)
 
   if paging["cursor"] ~= nil then
     spec.query[cursor_param] = paging["cursor"]
-  elseif type(paging["next"]) == "string" and not foreign(paging["next"], spec.base) then
+  elseif type(paging["next"]) == "string" and not foreign(ctx, paging["next"]) then
+    ctx.out["paging"] = { origin = ascii.lower(origin_of(spec.base)) }
     follow(spec, paging["next"])
   elseif spec.query[page_param] == nil then
     -- A record written back by PreResult holds the page just fetched as
@@ -388,12 +396,13 @@ function PagingFeature:PreResult(ctx)
     end
   end
 
-  -- A link to another origin is recorded, never followed, and ends the walk.
-  local base = ctx.spec ~= nil and ctx.spec.base or optionmod.option(ctx, optionmod.OPTION.base)
+  -- A link to an origin that is not the API's is recorded, never followed,
+  -- and ends the walk.
   if type(paging.next) == "string" and ctx.spec ~= nil then
-    paging.next = resolve(paging.next, ctx.spec.url)
+    local followed = type(ctx.out["paging"]) == "table" and ctx.out["paging"].origin or nil
+    paging.next = resolve(paging.next, ctx.spec.url, followed)
   end
-  if paging.next ~= nil and foreign(paging.next, base) then
+  if paging.next ~= nil and foreign(ctx, paging.next) then
     paging.foreign = paging.next
     paging.next = nil
   end
