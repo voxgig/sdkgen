@@ -57,6 +57,19 @@ func (e *plEntity) Match(args ...any) any { return nil }
 func (e *plEntity) MarkDeleted() { e.deleted = true }
 func (e *plEntity) Deleted() bool { return e.deleted }
 
+// A stream that reads from its body, and closes it as it closes.
+type plReading struct {
+	fhLetGo
+	body *fhLetGo
+}
+
+func (s *plReading) Read(p []byte) (int, error) { return s.body.Read(p) }
+
+func (s *plReading) Close() error {
+	s.fhLetGo.Close()
+	return s.body.Close()
+}
+
 func TestPipelineMakeResponse(t *testing.T) {
 	client, utility := plClient(t, nil)
 
@@ -467,6 +480,26 @@ func TestPipelineMakeRequest(t *testing.T) {
 		}
 		if released := body.count(); 1 != released {
 			t.Errorf("the answer was let go %d time(s)", released)
+		}
+	})
+
+	t.Run("an-answer-whose-stream-reads-its-body-closes-each-reader-once", func(t *testing.T) {
+		body := &fhLetGo{}
+		stream := &plReading{body: body}
+		utility := utilWith(func(ctx *sdk.Context, _ string, _ map[string]any) (any, error) {
+			res := fhHeld(200, body)
+			res["stream"] = stream
+			return res, ctx.MakeError("boom", "boom")
+		})
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = reqSpec()
+		resp, err := utility.MakeRequest(ctx)
+		if err != nil || fhErrCode(resp.Err) != "boom" {
+			t.Fatalf("expected the transport error carried, got %v", err)
+		}
+		got := map[string]int{"stream": stream.count(), "body": body.count()}
+		if want := map[string]int{"stream": 1, "body": 1}; !reflect.DeepEqual(want, got) {
+			t.Errorf("the readers were closed %v time(s), not %v", got, want)
 		}
 	})
 

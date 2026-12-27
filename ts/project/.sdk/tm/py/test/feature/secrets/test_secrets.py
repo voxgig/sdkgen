@@ -1012,6 +1012,54 @@ class TestSecretsReviewPins(unittest.TestCase):
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
+    # An exchange answer json() does not read is let go once, its token taken
+    # or not, and a body that is data is let go to no harm.
+    def test_an_exchange_answer_json_does_not_read_is_let_go_once(self):
+        class HeldData(dict):
+            def __init__(self, *args, **kw):
+                super().__init__(*args, **kw)
+                self.released = 0
+
+            def close(self):
+                self.released += 1
+
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            def answering(body, with_json=False):
+                stub = StubFetch()
+
+                def fetch(url, fetchdef):
+                    res, err = stub(url, fetchdef)
+                    if url.endswith("/auth/token"):
+                        if not with_json:
+                            del res["json"]
+                        res["body"] = body
+                    return res, err
+
+                secrets_sdk({
+                    "base": "http://exchange.test/api",
+                    "system": {"fetch": fetch},
+                    "feature": {"secrets": {
+                        "active": True,
+                        "name": "refresh_token",
+                        "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                        "exchange": {"active": True},
+                    }},
+                }).direct({"path": "/thing"})
+                return stub, body
+
+            shapes = {
+                "a reader": answering(HeldBody()),
+                "data": answering(HeldData(access_token="ACCESS01")),
+                "read by its json": answering(HeldBody(), True),
+            }
+            self.assertEqual(credential("ACCESS01"), shapes["data"][0].api()[0]["auth"])
+            got = {shape: body.released for shape, (_stub, body) in shapes.items()}
+            self.assertEqual({"a reader": 1, "data": 1, "read by its json": 0}, got,
+                             "the answers were let go %s time(s)" % got)
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
     def test_uncached_miss_retracts_the_credential(self):
         # `cache: False` re-asks the chain per operation; when a provider
         # that answered once reports a MISS (a revoked secret), the value

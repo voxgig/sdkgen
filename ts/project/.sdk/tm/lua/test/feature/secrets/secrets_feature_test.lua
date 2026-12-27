@@ -1212,6 +1212,39 @@ describe("secrets", function()
       }, got, "the answers were let go { " .. table.concat(shown, "; ") .. " } time(s)")
     end)
 
+    -- An exchange answer json() does not read is let go once, its token taken
+    -- or not, and a body that is data is let go to no harm.
+    it("an exchange answer json() does not read is let go once", function()
+      local function answering(body, with_json)
+        local w = make_wire()
+        local entry = { released = 0 }
+        local function fetch(url, fetchdef)
+          local res, err = w.fetch(url, fetchdef)
+          if url:sub(-#"/auth/token") == "/auth/token" then
+            if not with_json then
+              res.json = nil
+            end
+            res.body = body
+            res.cancel = function() entry.released = entry.released + 1 end
+          end
+          return res, err
+        end
+        exchange_client({ fetch = fetch }):direct({ path = "/thing" })
+        return { wire = w, entry = entry }
+      end
+
+      local reader = function() return nil end
+      local shapes = {
+        ["a reader"] = answering(reader),
+        data = answering({ access_token = "ACCESS01" }),
+        ["read by its json"] = answering(reader, true),
+      }
+      assert_credential((shapes.data.wire.api()[1] or {}).auth, "ACCESS01")
+      local got = {}
+      for shape, s in pairs(shapes) do got[shape] = s.entry.released end
+      assert.are.same({ ["a reader"] = 1, data = 1, ["read by its json"] = 0 }, got)
+    end)
+
     it("a token bought on a refusal is placed as prepare_auth places it, the secret kept", function()
       local w = make_wire({ apistatus = { 401, 200 } })
       local client = exchange_client(w, nil, cred(nil, "PASS01"))

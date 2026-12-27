@@ -283,6 +283,8 @@ func (f *CacheFeature) snapshot(res any) *cacheSnapshot {
 	}
 	if jf, ok := rm["json"].(func() any); ok {
 		snap.data = jf()
+	} else {
+		utility.CancelBody(rm)
 	}
 	if text, ok := rm["body"].(string); ok {
 		snap.text = &text
