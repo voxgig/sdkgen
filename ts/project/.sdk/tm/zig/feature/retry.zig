@@ -106,10 +106,12 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
             if (streamed and !transfer.idempotent(ctx, fetchdef)) return res;
             if (streamed and reopen != .function) {
                 const status = sup.fres_status(res) orelse -1;
+                transfer.cancelBody(res);
                 return ctx.fail_err(spent(std.fmt.allocPrint(h.A(), "status {d}", .{status}) catch "", h.jo(&.{.{ "status", h.vnum(status) }})));
             }
             const wait = backoff(options, res, attempt, min_delay, max_delay, factor);
             track_attempt_ok(track, attempt + 1, res, wait);
+            transfer.cancelBody(res);
             if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         } else |e| {

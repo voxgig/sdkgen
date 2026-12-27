@@ -131,6 +131,7 @@ std::string headerValue(const Value& headers, const std::string& name);
 Value copied(const Value& val);
 Value directCtrl(const Value& fetchargs);
 bool isBinaryResponse(const Value& point, const std::string& declared);
+void cancelBody(const Value& answer);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
                            const Value& sent, SdkErrorPtr failed);
 }  // namespace util
@@ -1938,12 +1939,12 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
     bool noBody = status == 204 || status == 304 || contentLength == "0";
 
     Value jsonData = Value::undef();
-    if (!noBody) {
-      Value jf = mapget(fetched, "json");
-      if (jf.is_injector()) {
-        vs::Injection inj(Value::undef(), Value::undef());
-        jsonData = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
-      }
+    Value jf = noBody ? Value::undef() : mapget(fetched, "json");
+    if (jf.is_injector()) {
+      vs::Injection inj(Value::undef(), Value::undef());
+      jsonData = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+    } else {
+      util::cancelBody(fetched);
     }
 
     SdkErrorPtr bodyErr;

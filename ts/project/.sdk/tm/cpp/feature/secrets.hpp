@@ -118,6 +118,7 @@
 #include "../utility/prepare_headers.hpp"
 #include "base.hpp"
 #include "options.hpp"
+#include "../utility/transfer.hpp"
 
 // The vendored @voxgig/sekreto port (multi-TU; compiled by the Makefile into
 // libsdk.a through the generated kinds.mk). Its headers reach voxgig/plugin by explicit ../plugin/
@@ -960,12 +961,14 @@ private:
       std::string next = moved(url, at, res);
       if (next.empty()) break;
       at = next;
+      util::cancelBody(res);
       failed = send(at);
       if (!failed.empty()) return failed;
     }
 
     int status = fopt::fresStatus(res);
     if (200 > status || 300 <= status) {
+      util::cancelBody(res);
       return "secrets: token exchange failed: " + std::to_string(status) + " from " + url;
     }
 
@@ -1248,6 +1251,7 @@ private:
         }
         sent = reauth(sent, fetchdef);
       }
+      util::cancelBody(out);
       attempt++;
     }
   }

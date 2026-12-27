@@ -808,12 +808,14 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
     char* next = secrets_moved(f->pool, url, at, res);
     if (NULL == next) break;
     at = next;
+    answer_body_cancel(res);
     sent = secrets_send(f, ctx, at, fetchdef, &res);
     if (NULL != sent) return sent;
   }
 
   int64_t status = to_int(getp(res, "status"));
   if (200 > status || 300 <= status) {
+    answer_body_cancel(res);
     return sek_fmt(f->pool, "secrets: token exchange failed: %lld from %s",
                    (long long)status, url);
   }
@@ -1070,6 +1072,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
     }
     free(used);
 
+    answer_body_cancel(out);
     sent = secrets_reauth(f, sent, fetchdef, &owned);
     attempt++;
   }

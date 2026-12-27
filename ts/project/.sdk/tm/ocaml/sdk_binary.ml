@@ -282,6 +282,10 @@ let cut_utf8 (text : string) (max : int) : string =
 let cancel_response (response : response) : unit =
   match response.rs_cancel with Func _ as f -> (try ignore (call_vfn f Noval) with _ -> ()) | _ -> ()
 
+(* The same for a transport's answer the SDK does not hand on. *)
+let cancel_answer (answer : value) : unit =
+  match getp answer "cancel" with Func _ as f -> (try ignore (call_vfn f Noval) with _ -> ()) | _ -> ()
+
 (* The calls the fs plugin's sink writes and cuts its partial through, each
  * handed the platform's own: that call where None, replaced only by this
  * SDK's suite. *)
