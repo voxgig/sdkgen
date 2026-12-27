@@ -386,6 +386,35 @@ final class PipelineTest: XCTestCase {
     XCTAssertNotNil(ctx.ctrl.explain?.entries["fetchdef"])
   }
 
+  // An answer direct() does not read is let go once: one of no content, one of
+  // bytes.
+  func testDirectLetsGoAnAnswerItDoesNotReadOnce() throws {
+    var shapes: [String: Int] = [:]
+    for shape in ["no content", "a stream"] {
+      var released = 0
+      let fetcher: FetcherFunc = { _, _, _ in
+        let res = VMap()
+        res.entries["status"] = .int("no content" == shape ? 204 : 200)
+        res.entries["statusText"] = .string("OK")
+        res.entries["headers"] = .map(vm(("content-type", .string("application/octet-stream"))))
+        let reader: () throws -> Data? = { nil }
+        res.entries["stream"] = .nat(reader)
+        let cancel: () -> Void = { released += 1 }
+        res.entries["cancel"] = .nat(cancel)
+        return .map(res)
+      }
+      let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("auth", .map(vm(("active", .bool(false))))),
+        ("base", .string("http://direct.test/api")),
+        ("allow", .map(vm(("op", .list([.string("direct")]))))),
+        ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
+      let res = client.direct(vm(("path", .string("/thing"))))
+      XCTAssertEqual(res.entries["ok"], .bool(true), shape)
+      shapes[shape] = released
+    }
+    XCTAssertEqual(shapes, ["no content": 1, "a stream": 1])
+  }
+
   // --- prepareBody --------------------------------------------------------
 
   // The point is what the generated config holds for an update whose definition

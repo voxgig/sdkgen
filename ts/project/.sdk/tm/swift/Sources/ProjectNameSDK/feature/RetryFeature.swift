@@ -77,11 +77,13 @@ public final class RetryFeature: BaseFeature {
         return res
       }
       if streamed && !(gp(def, "reopen").asNative is () -> (() throws -> Data?)) {
+        releaseBody(res)
         throw spent(ctx, res, err)
       }
 
       let wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(ctx, attempt + 1, res, err, wait)
+      releaseBody(res)
       try sleepMs(ctx, fetchdef, wait)
       attempt += 1
 

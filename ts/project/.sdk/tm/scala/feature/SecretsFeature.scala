@@ -528,6 +528,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
       if (token == null) return res
 
+      Fetcher.closeBody(res)
       sendurl = reauth(sendurl, fetchdef, this.target, token)
       attempt += 1
     }
@@ -699,6 +700,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     var next = if ("same-origin" == this.xredirect) moved(url, at, res) else null
     while (next != null && hops < SecretsFeature.REDIRECT_MAX) {
       at = next
+      Fetcher.closeBody(res)
       res = exchangefetch(at, fetchdef)
       hops += 1
       next = moved(url, at, res)
@@ -712,6 +714,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       case _ => 0
     }
     if (200 > status || 300 <= status) {
+      Fetcher.closeBody(res)
       throw new SekretoError(
         "secrets: token exchange failed: " + status + " from " + url)
     }
