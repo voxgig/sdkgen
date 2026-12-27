@@ -974,6 +974,44 @@ public class FeatureCacheTest
         Assert.Equal(2, f.Bypass);
     }
 
+    // The answer a replay stands in for, its body unread, is let go once; one
+    // read by its json, or passed by unread for another type, is not.
+    [Fact]
+    public void AnAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "no reader", "read by its json", "another type than JSON" })
+        {
+            var body = new FhLetGo();
+            var rec = new FhRecorder
+            {
+                Reply = (_, _) =>
+                {
+                    var res = Fh.Held(200, body);
+                    if ("read by its json" != shape)
+                    {
+                        res.Remove("json");
+                    }
+                    if ("another type than JSON" == shape)
+                    {
+                        res["headers"] = new Dictionary<string, object?> { ["content-type"] = "audio/wav" };
+                    }
+                    return res;
+                },
+            };
+            var h = Fh.Make(rec.Fetch, (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }));
+            h.Op(new FhOpSpec { Op = "load", Path = "/w/1" });
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["no reader"] = 1,
+            ["read by its json"] = 0,
+            ["another type than JSON"] = 0,
+        }, shapes);
+    }
+
     [Fact]
     public void KeysOnRequestHeaders()
     {

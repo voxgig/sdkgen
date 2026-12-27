@@ -301,6 +301,10 @@ public class CacheFeature : BaseFeature
             {
                 snap.Text = text;
             }
+            else if (jf is not Func<object?>)
+            {
+                SdkUtility.Release(res);
+            }
             if (rm.TryGetValue("headers", out var hraw) && hraw is Dictionary<string, object?> headers)
             {
                 foreach (var kv in headers)
