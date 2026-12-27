@@ -43,6 +43,8 @@ fun resultBody(ctx: Context): KOTLINPACKAGE.core.Result {
     }
     if (response != null && response.jsonFunc != null && response.body != null) {
       result.body = response.jsonFunc!!.get()
+    } else if (response != null && result.err != null) {
+      release(response)
     }
     (response?.body as? String)?.let { result.text = it }
     if (response != null && response.unreadable) {

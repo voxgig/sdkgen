@@ -9,6 +9,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Media
+import KOTLINPACKAGE.utility.release
 
 // Response caching for safe (read) requests, per client: see the features
 // reference for the key, the write invalidation and the Cache-Control rules.
@@ -213,6 +214,9 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
         snap.data = (jf as Supplier<Any?>).get()
       }
       snap.text = rm["body"] as? String
+      if (jf !is Supplier<*> && snap.text == null) {
+        release(res)
+      }
       val headers = rm["headers"]
       if (headers is MutableMap<*, *>) {
         for (h in (headers as MutableMap<String, Any?>).entries) {

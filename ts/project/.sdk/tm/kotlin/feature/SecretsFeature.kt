@@ -985,12 +985,16 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
     val resmap = Helpers.toMapAny(res)
     var payload: Any? = null
+    val jf = resmap?.get("json")
     if (resmap != null) {
-      val jf = resmap["json"]
       payload = if (jf is Supplier<*>) (jf as Supplier<Any?>).get() else resmap["body"]
     }
 
     val token = Struct.getprop(payload, x.response, null)
+
+    if (jf !is Supplier<*>) {
+      release(res)
+    }
 
     if (token !is String || "" == token) {
       throw SekretoError(
