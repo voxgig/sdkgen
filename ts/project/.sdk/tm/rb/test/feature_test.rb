@@ -789,6 +789,23 @@ class FeatureTest < Minitest::Test
     assert_equal 2, h.track(:@_cache)["bypass"]
   end
 
+  def test_cache_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once
+    skip_unless_feature("cache")
+    shapes = {}
+    [["no reader", false, nil], ["read by its json", true, nil],
+     ["another type than json", false, "audio/wav"]].each do |shape, reads, mtype|
+      body = H::LetGo.new
+      answer = H.held(200, body)
+      answer.delete("json") unless reads
+      answer["headers"] = { "content-type" => mtype } unless mtype.nil?
+      server, _calls = H.recording_server { |_n, _fd| [answer, nil] }
+      harness([fspec("cache")], server: server).op(path: "/w/1")
+      shapes[shape] = body.released
+    end
+    assert_equal({ "no reader" => 1, "read by its json" => 0, "another type than json" => 0 }, shapes,
+      "the answers were let go #{shapes} time(s)")
+  end
+
   def test_cache_refetches_after_the_ttl
     skip_unless_feature("cache")
     clock = H::Clock.new
