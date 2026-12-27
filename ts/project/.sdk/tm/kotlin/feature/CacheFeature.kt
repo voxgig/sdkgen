@@ -9,6 +9,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Media
+import KOTLINPACKAGE.utility.bareOf
 import KOTLINPACKAGE.utility.release
 
 // Response caching for safe (read) requests, per client: see the features
@@ -41,6 +42,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     var data: Any? = null
     var headers: MutableMap<String, Any?> = linkedMapOf()
     var text: String? = null
+    var url: String? = null
   }
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
@@ -60,7 +62,11 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
 
     val inner: FetcherFn = ctx.utility!!.fetcher
 
-    ctx.utility!!.fetcher = { ctx2, url, fetchdef -> through(ctx2, url, fetchdef, inner) }
+    // A request to another origin is not the API's to keep.
+    ctx.utility!!.fetcher = { ctx2, url, fetchdef ->
+      if (null != bareOf(ctx2, url, fetchdef)) inner(ctx2, url, fetchdef)
+      else through(ctx2, url, fetchdef, inner)
+    }
   }
 
   private fun through(ctx: Context, url: String, fetchdef: MutableMap<String, Any?>, inner: FetcherFn): Any? {
@@ -223,6 +229,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
           snap.headers[h.key.lowercase()] = h.value
         }
       }
+      (rm["url"] as? String)?.let { snap.url = it }
     }
 
     return snap
@@ -237,6 +244,8 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     val out = linkedMapOf<String, Any?>()
     out["status"] = snap.status
     out["statusText"] = snap.statusText
+    // Where the answer came from, which the cost feature checks before it reads a price.
+    snap.url?.let { out["url"] = it }
     out["body"] = snap.text ?: "not-used".toByteArray()
     out["json"] = Supplier<Any?> { data }
     out["headers"] = headers

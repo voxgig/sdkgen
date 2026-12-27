@@ -3,6 +3,7 @@ package KOTLINPACKAGE.core
 import java.util.function.Supplier
 
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.bareGuard
 import KOTLINPACKAGE.utility.directCtrl
 import KOTLINPACKAGE.utility.directParams
 import KOTLINPACKAGE.utility.release
@@ -100,14 +101,18 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
       }
     }
 
-    // A signer wraps the base transport wherever it sits in the order: it
-    // inits after the last base feature and before every wrapping one.
+    // Base features init first, then the check of a bare request wraps their
+    // transport, then signers, wherever they sit in the order, then the rest.
     val cfgfeature = Helpers.toMapAny(config["feature"])
     fun role(f: Feature): Any? = Helpers.toMapAny(cfgfeature?.get(f.name))?.get("transport")
     val rest = this.features.filter { "sign" != role(it) }
     val at = rest.indexOfLast { "base" == role(it) } + 1
     val signers = this.features.filter { "sign" == role(it) }
-    for (f in rest.subList(0, at) + signers + rest.subList(at, rest.size)) {
+    for (f in rest.subList(0, at)) {
+      this.util.featureInit(this.rootctx, f)
+    }
+    this.util.fetcher = bareGuard(this.util.fetcher)
+    for (f in signers + rest.subList(at, rest.size)) {
       this.util.featureInit(this.rootctx, f)
     }
 

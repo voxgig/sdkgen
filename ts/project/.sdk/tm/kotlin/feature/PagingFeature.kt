@@ -4,7 +4,8 @@ import java.util.regex.Pattern
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkClient
-import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.apiOrigin
+import KOTLINPACKAGE.utility.originOf as urlOrigin
 import KOTLINPACKAGE.utility.struct.Struct
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -56,7 +57,8 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     val next = paging["next"]
     if (cursor != null) {
       spec.query[cursorParam] = cursor
-    } else if (next is String && !foreign(next, spec.base)) {
+    } else if (next is String && !foreign(ctx, next)) {
+      ctx.out["paging"] = linkedMapOf<String, Any?>("origin" to urlOrigin(spec.base))
       follow(spec, next)
     } else if (spec.query[pageParam] == null) {
       // A record written back by preResult holds the page just fetched as
@@ -211,15 +213,16 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       }
     }
 
-    // A link to another origin is recorded, never followed, and ends the walk.
-    val base = ctx.spec?.base ?: (Option.option(ctx, Option.OPTION["base"]) as? String) ?: ""
+    // A link to an origin that is not the API's is recorded, never followed,
+    // and ends the walk.
     val spec = ctx.spec
     var nextLink = paging["next"]
     if (nextLink is String && spec != null) {
-      nextLink = resolve(nextLink, spec.url)
+      val own = (ctx.out["paging"] as? Map<*, *>)?.get("origin") as? String
+      nextLink = resolve(nextLink, spec.url, own)
       paging["next"] = nextLink
     }
-    if (nextLink is String && foreign(nextLink, base)) {
+    if (nextLink is String && foreign(ctx, nextLink)) {
       paging["foreign"] = nextLink
       paging.remove("next")
     }
@@ -305,18 +308,17 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       next is String && (mode == "url" ||
         (mode != "cursor" && (originOf(next).isNotEmpty() || next.startsWith("/"))))
 
-    fun foreign(link: String, base: String?): Boolean {
-      val origin = originOf(link).lowercase()
-      return origin.isNotEmpty() && origin != originOf(base ?: "").lowercase()
-    }
+    fun foreign(ctx: Context, link: String): Boolean =
+      originOf(link).isNotEmpty() && !apiOrigin(ctx, link)
 
     private val SCHEME_RE: Pattern = Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE)
 
     // RFC 3986 reference resolution against the URL of the request that
     // returned the link, by hand: java.net.URI resolves a query-only reference
-    // by RFC 2396 and drops the last path segment. A link on that URL's origin
-    // comes back as its path and query; an absolute link is left as it is.
-    fun resolve(link0: String, url: String?): String {
+    // by RFC 2396 and drops the last path segment. A link on the operation's
+    // own origin, which a followed request passes as own, comes back as its
+    // path and query, any other whole; an absolute link is left as it is.
+    fun resolve(link0: String, url: String?, own: String?): String {
       if (url.isNullOrEmpty() || SCHEME_RE.matcher(link0).find()) return link0
       val link = link0.substringBefore('#')
       val origin = originOf(url)
@@ -339,7 +341,8 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
         path = removeDots(merged)
       }
       val rooted = if (path.startsWith("/")) path else "/$path"
-      return if (query == null) rooted else "$rooted?$query"
+      val out = if (query == null) rooted else "$rooted?$query"
+      return if (origin.isEmpty() || own.isNullOrEmpty() || own == urlOrigin(url)) out else origin + out
     }
 
     // RFC 3986 section 5.2.4.
@@ -359,7 +362,8 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       return (if (abs) "/" else "") + out.joinToString("/")
     }
 
-    // The request goes to the link's path and query, on the SDK's own origin.
+    // The request goes to the link's path and query, on its base's origin
+    // unless the link names another of the API's.
     fun follow(spec: KOTLINPACKAGE.core.Spec, next: String) {
       val link = next.substring(originOf(next).length).substringBefore('#')
       val path = link.substringBefore('?')
@@ -376,7 +380,8 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
         query[key] = spec.query[key]
       }
 
-      spec.base = originOf(spec.base)
+      val other = urlOrigin(next)
+      spec.base = if (other.isNotEmpty() && other != urlOrigin(spec.base)) other else originOf(spec.base)
       spec.prefix = ""
       spec.path = path
       spec.suffix = ""

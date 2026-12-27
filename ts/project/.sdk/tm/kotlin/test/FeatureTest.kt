@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 
+import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.feature.AuditFeature
 import KOTLINPACKAGE.feature.CacheFeature
 import KOTLINPACKAGE.feature.ClienttrackFeature
@@ -57,6 +58,8 @@ import KOTLINPACKAGE.sdktest.FeatureHarness.fhMakeWith
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhOp
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhResponse
+import KOTLINPACKAGE.utility.bareRequest
+import KOTLINPACKAGE.utility.isBare
 
 @Suppress("UNCHECKED_CAST")
 class FeatureTest {
@@ -1556,6 +1559,206 @@ class FeatureTest {
     val h = fhMake(rec::fetch, fhF(PagingFeature(), fhMap("active", false)))
     h.op(fhOp("list").path("/w"))
     assertFalse(rec.url(0).contains("page="), "inactive paging must not stamp: ${rec.url(0)}")
+  }
+
+  @Test
+  fun paging_aLinkToAServerTheOperationDeclaresIsFollowedThere() {
+    assumeFeatures("paging")
+    val point = fhMap("servers", listOf(fhMap("url", "https://files.api.test/v1")))
+    val rec = FhRecorder()
+    rec.reply = { n, _ ->
+      if (1 == n) fhResponse(200, listOf(1),
+        fhMap("link", "<https://files.api.test/v1/widget?after=b3>; rel=\"next\""))
+      else fhResponse(200, listOf(2), null)
+    }
+    val h = fhMake(rec::fetch, fhF(PagingFeature(), null))
+    val pg = linkedMapOf<String, Any?>()
+    val ctrl = fhMap("paging", pg)
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point))
+    assertNull(pg["foreign"], "a declared server's link was not followed")
+    assertEquals(true, pg["hasMore"])
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point))
+    assertEquals(listOf("http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3"),
+      listOf(rec.url(0), rec.url(1)))
+    assertEquals(false, pg["hasMore"])
+
+    val other = FhRecorder()
+    other.reply = { _, _ ->
+      fhResponse(200, listOf(1), fhMap("link", "<https://files.api.test/v1/widget?after=b3>; rel=\"next\""))
+    }
+    val without = fhMake(other::fetch, fhF(PagingFeature(), null))
+    val alone = linkedMapOf<String, Any?>()
+    without.op(fhOp("list").path("/widget").ctrl(fhMap("paging", alone)))
+    assertEquals("https://files.api.test/v1/widget?after=b3", alone["foreign"])
+    assertEquals(false, alone["hasMore"])
+  }
+
+  @Test
+  fun paging_aPathInALinkFromADeclaredServerItFollowedStaysOnThatServer() {
+    assumeFeatures("paging")
+    val point = fhMap("servers", listOf(fhMap("url", "https://files.api.test/v1")))
+    val links = listOf("<https://files.api.test/v1/widget?after=b3>; rel=\"next\"",
+      "</v1/widget?after=c4>; rel=\"next\"")
+    val rec = FhRecorder()
+    rec.reply = { n, _ -> fhResponse(200, listOf(n), if (n <= links.size) fhMap("link", links[n - 1]) else null) }
+    val h = fhMake(rec::fetch, fhF(PagingFeature(), null))
+    val pg = linkedMapOf<String, Any?>()
+    val ctrl = fhMap("paging", pg)
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point))
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point))
+    assertEquals("https://files.api.test/v1/widget?after=c4", pg["next"])
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point))
+    assertEquals(listOf("http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+      "https://files.api.test/v1/widget?after=c4"), listOf(rec.url(0), rec.url(1), rec.url(2)))
+    assertEquals(false, pg["hasMore"])
+  }
+
+  // --- requests to other origins -----------------------------------------------
+
+  private fun call(h: FhHarness, point: MutableMap<String, Any?>?): Context {
+    val ctx = h.utility.makeContext(fhMap("opname", "load"), h.rootctx)
+    ctx.point = point
+    return ctx
+  }
+
+  // As a transport that followed a redirect reports the answer: with the URL
+  // it came from.
+  private fun landed(url: String?, cost: Any?): MutableMap<String, Any?> {
+    val res = fhResponse(200, fhMap("ok", true), fhMap("x-cost", cost.toString()))
+    if (null != url) {
+      res["url"] = url
+    }
+    return res
+  }
+
+  private fun status(res: Any?): Any? = (res as Map<*, *>)["status"]
+
+  @Test
+  fun origin_costRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount() {
+    assumeFeatures("cost", "ratelimit", "cache")
+    val sent = Collections.synchronizedList(mutableListOf<String>())
+    val clock = FhClock()
+    val cost = CostFeature()
+    val ratelimit = RatelimitFeature()
+    val cache = CacheFeature()
+    val h = fhMake({ _, url, fetchdef ->
+      sent.add((if (isBare(fetchdef)) "bare " else "api ") + url)
+      landed(null, 5)
+    },
+      fhF(cost, fhMap("header", "x-cost")),
+      fhF(ratelimit, fhMap("rate", 1, "burst", 3, "now", nowFn(clock), "sleep", sleepFn(clock))),
+      fhF(cache, fhMap("ttl", 10000)))
+
+    repeat(4) {
+      assertEquals(200, status(bareRequest(call(h, null), "http://files.elsewhere.test/file", fhMap("method", "GET"))))
+    }
+    assertEquals(Collections.nCopies(4, "bare http://files.elsewhere.test/file"), sent.toList())
+    assertEquals(0, cost.total.attempts)
+    assertNull(cost.last)
+    assertEquals(0, ratelimit.throttled)
+    assertEquals(0, cache.hit + cache.miss)
+
+    repeat(4) {
+      h.utility.fetcher(call(h, null), "http://api.test/ok", fhMap("method", "GET", "headers", fhMap()))
+    }
+    assertEquals(listOf("api http://api.test/ok"), sent.toList().subList(4, sent.size))
+    assertEquals(1, cost.total.attempts)
+    assertEquals("header", cost.last!!.source)
+    assertEquals(3, cache.hit)
+    assertEquals(1, cache.miss)
+  }
+
+  @Test
+  fun origin_ratelimitPacesTheApisRequestsAlone() {
+    assumeFeatures("ratelimit")
+    val clock = FhClock()
+    val ratelimit = RatelimitFeature()
+    val h = fhMake({ _, _, _ -> landed(null, 0) },
+      fhF(ratelimit, fhMap("rate", 1, "burst", 3, "now", nowFn(clock), "sleep", sleepFn(clock))))
+    repeat(4) {
+      bareRequest(call(h, null), "http://files.elsewhere.test/file", fhMap("method", "GET"))
+    }
+    assertEquals(0, ratelimit.throttled)
+    repeat(4) {
+      h.utility.fetcher(call(h, null), "http://api.test/ok", fhMap("method", "GET", "headers", fhMap()))
+    }
+    assertEquals(1, ratelimit.throttled)
+  }
+
+  @Test
+  fun origin_everyFeatureThatWrapsTheTransportPassesABareRequestOnUntouched() {
+    val features = linkedMapOf<String, () -> FeatureHarness.FhFeature>(
+      "cache" to { fhF(CacheFeature(), null) },
+      "cost" to { fhF(CostFeature(), fhMap("header", "x-cost")) },
+      "netsim" to { fhF(NetsimFeature(), null) },
+      "proxy" to { fhF(ProxyFeature(), fhMap("url", "http://proxy.example.test:3128")) },
+      "ratelimit" to { fhF(RatelimitFeature(), fhMap("rate", 100)) },
+      "retry" to { fhF(RetryFeature(), null) },
+      "timeout" to { fhF(TimeoutFeature(), fhMap("ms", 5000)) },
+    )
+    for ((name, make) in features) {
+      assumeFeatures(name)
+      val sent = Collections.synchronizedList(mutableListOf<MutableMap<String, Any?>>())
+      val h = fhMake({ _, url, fetchdef ->
+        sent.add(fhMap("url", url, "def", fetchdef))
+        fhResponse(403, fhMap(), null)
+      }, make())
+      val stated = fhMap("content-type", "application/octet-stream", "range", "bytes=0-9")
+      val res = bareRequest(call(h, null), "http://files.elsewhere.test/denied",
+        fhMap("method", "GET", "headers", LinkedHashMap(stated)))
+      assertEquals(403, status(res), name)
+      assertEquals(1, sent.size, "$name: sent ${sent.size} times")
+      val def = sent[0]["def"] as Map<String, Any?>
+      assertEquals(stated, def["headers"], name)
+      assertTrue(isBare(def), name)
+    }
+  }
+
+  @Test
+  fun origin_costReadsAPriceOnlyFromAnAnswerOnTheApisOrigins() {
+    assumeFeatures("cost")
+    val point = fhMap("servers", listOf(fhMap("url", "https://files.api.test/v1")))
+    val cases = listOf(
+      Triple("http://api.test/landed", point, "header"),
+      Triple("https://files.api.test/landed", point, "header"),
+      Triple("https://elsewhere.test/landed", point, "unit"),
+      Triple("https://files.api.test/landed", fhMap(), "unit"),
+    )
+    for ((url, pointed, source) in cases) {
+      val cost = CostFeature()
+      val h = fhMake({ _, _, _ -> landed(url, 5) }, fhF(cost, fhMap("header", "x-cost", "unit", 1)))
+      h.utility.fetcher(call(h, pointed), "http://api.test/up", fhMap("method", "GET", "headers", fhMap()))
+      assertEquals(source, cost.last!!.source, "$url $pointed")
+    }
+  }
+
+  @Test
+  fun origin_costReadsAPriceFromAnAnswerThatNamesNoOrigin() {
+    assumeFeatures("cost")
+    for (base in listOf("", "http://api.test")) {
+      val cost = CostFeature()
+      val h = fhMakeWith(fhMap("base", base), { _, _, _ -> landed(null, 5) },
+        fhF(cost, fhMap("header", "x-cost", "unit", 1)))
+      h.utility.fetcher(call(h, null), "/widget/w1", fhMap("method", "GET", "headers", fhMap()))
+      assertEquals("header", cost.last!!.source, base)
+    }
+  }
+
+  @Test
+  fun origin_behindTheCacheCostStillReadsNoPriceFromAnAnswerAnotherOriginGave() {
+    assumeFeatures("cost", "cache")
+    val cost = CostFeature()
+    val cache = CacheFeature()
+    val h = fhMake({ _, _, _ -> landed("https://elsewhere.test/landed", 5) },
+      fhF(cache, fhMap("ttl", 10000)),
+      fhF(cost, fhMap("header", "x-cost", "unit", 1)))
+    for (round in listOf("stored", "replayed")) {
+      val res = h.utility.fetcher(call(h, null), "http://api.test/up-other", fhMap("method", "GET", "headers", fhMap()))
+      assertEquals(200, status(res), round)
+      assertEquals("https://elsewhere.test/landed", (res as Map<*, *>)["url"], round)
+      assertEquals("unit", cost.last!!.source, round)
+    }
+    assertEquals(1, cache.hit)
   }
 
   // --- streaming ------------------------------------------------------------------
