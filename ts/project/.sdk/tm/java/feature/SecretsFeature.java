@@ -1047,9 +1047,11 @@ public class SecretsFeature extends BaseFeature {
     }
 
     Object body = null;
+    boolean read = false;
     if (res instanceof Map) {
       Object jsonRaw = ((Map<String, Object>) res).get("json");
-      if (jsonRaw instanceof Supplier) {
+      read = jsonRaw instanceof Supplier;
+      if (read) {
         body = ((Supplier<Object>) jsonRaw).get();
       }
       else {
@@ -1062,6 +1064,10 @@ public class SecretsFeature extends BaseFeature {
     if (body instanceof Map) {
       Object t = ((Map<String, Object>) body).get(x.response);
       token = t instanceof String ? (String) t : "";
+    }
+
+    if (!read) {
+      Fetcher.release(res);
     }
 
     if ("".equals(token)) {

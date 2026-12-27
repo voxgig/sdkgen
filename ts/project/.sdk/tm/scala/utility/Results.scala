@@ -84,6 +84,9 @@ object ResultBody {
       if (response != null && response.jsonFunc != null && response.body != null) {
         result.body = response.jsonFunc.get()
       }
+      else if (response != null && result.err != null) {
+        Fetcher.closeBody(response)
+      }
       if (response != null) {
         response.body match { case text: String => result.text = text; case _ => }
       }

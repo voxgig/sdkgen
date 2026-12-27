@@ -217,6 +217,34 @@ class PipelineTest {
     assertEquals(1, body["v"])
   }
 
+  // A failed call's answer that offers no json(): no step reads its body.
+  @Test
+  fun makeResponse_anUnreadAnswerToAFailedCallIsLetGoOnce() {
+    val shapes = linkedMapOf<String, Int>()
+    for (shape in listOf("its own error", "a failed status", "read by its json")) {
+      val client = plClient(null)
+      val utility = client.getUtility()
+      val ctx = plCtx(client, utility, null)
+      val body = FhLetGo()
+      val answer = fhHeld(if ("its own error" == shape) 200 else 503, body)
+      if ("read by its json" != shape) {
+        answer.remove("json")
+      }
+      if ("its own error" == shape) {
+        answer["err"] = ctx.makeError("own", "own")
+      }
+      utility.fetcher = { _, _, _ -> answer }
+      ctx.spec = reqSpec()
+      ctx.point = fhMap("response", fhMap("kind", if ("its own error" == shape) "raw" else "json"))
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+      assertNotNull(ctx.result!!.err, "$shape: the call did not fail")
+      shapes[shape] = body.count()
+    }
+    assertEquals(mapOf("its own error" to 1, "a failed status" to 1, "read by its json" to 0), shapes,
+      "the answers were let go $shapes time(s)")
+  }
+
   @Test
   fun makeResponse_recordsToCtrlExplain() {
     val client = plClient(null)

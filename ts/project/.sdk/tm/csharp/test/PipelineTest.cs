@@ -337,6 +337,47 @@ public class PipelineTest
             $"expected parsed body, got {ctx.Result.Body}");
     }
 
+    // A failed call's answer that offers no json(): no step reads its body.
+    [Fact]
+    public void MakeResponseLetsGoAnUnreadAnswerToAFailedCallOnce()
+    {
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "its own error", "a failed status", "read by its json" })
+        {
+            var (client, utility) = PlClient(null);
+            var ctx = PlCtx(client, utility, null);
+            var body = new FhLetGo();
+            var answer = Fh.Held("its own error" == shape ? 200 : 503, body);
+            if ("read by its json" != shape)
+            {
+                answer.Remove("json");
+            }
+            if ("its own error" == shape)
+            {
+                answer["err"] = ctx.MakeError("own", "own");
+            }
+            utility.Fetcher = (_, _, _) => answer;
+            ctx.Spec = ReqSpec();
+            ctx.Point = new Dictionary<string, object?>
+            {
+                ["response"] = new Dictionary<string, object?>
+                {
+                    ["kind"] = "its own error" == shape ? "raw" : "json",
+                },
+            };
+            utility.MakeRequest(ctx);
+            utility.MakeResponse(ctx);
+            Assert.True(ctx.Result?.Err != null, shape + ": the call did not fail");
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["its own error"] = 1,
+            ["a failed status"] = 1,
+            ["read by its json"] = 0,
+        }, shapes);
+    }
+
     [Fact]
     public void MakeResponseRecordsToCtrlExplain()
     {

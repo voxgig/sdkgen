@@ -642,6 +642,33 @@ public class FeatureTest {
     assertEquals(2, f.bypass, "expected 2 bypasses");
   }
 
+  // The answer a replay stands in for, its body unread, is let go once; one
+  // read by its json, or passed by unread for another type, is not.
+  @Test
+  public void cache_anAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce() {
+    assumeFeatures("cache");
+    Map<String, Integer> shapes = new LinkedHashMap<>();
+    for (String shape : List.of("no reader", "read by its json", "another type than JSON")) {
+      FhLetGo body = new FhLetGo();
+      FhRecorder rec = new FhRecorder();
+      rec.reply = (n, fetchdef) -> {
+        Map<String, Object> res = fhHeld(200, body);
+        if (!"read by its json".equals(shape)) {
+          res.remove("json");
+        }
+        if ("another type than JSON".equals(shape)) {
+          res.put("headers", fhMap("content-type", "audio/wav"));
+        }
+        return res;
+      };
+      FhHarness h = fhMake(rec::fetch, fhF(new CacheFeature(), fhMap("ttl", 10000)));
+      h.op(fhOp("load").path("/w/1"));
+      shapes.put(shape, body.count());
+    }
+    assertEquals(Map.of("no reader", 1, "read by its json", 0, "another type than JSON", 0),
+        shapes, "the answers were let go " + shapes + " time(s)");
+  }
+
   @Test
   public void cache_refetchesAfterTtl() {
     assumeFeatures("cache");

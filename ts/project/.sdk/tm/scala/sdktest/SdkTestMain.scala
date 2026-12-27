@@ -651,6 +651,23 @@ object SdkTestMain {
       eqI("cache.insideMaxAge", 1, rec.calls.size())
       clk.advance(600); h.op(fhOp("load").withPath("/w"))
       eqI("cache.maxAge", 2, rec.calls.size()) }
+    // The answer a replay stands in for, its body unread, is let go once; one
+    // read by its json, or passed by unread for another type, is not.
+    { val shapes = new LinkedHashMap[String, Object]()
+      for (shape <- Seq("no reader", "read by its json", "another type than JSON")) {
+        val body = new FhLetGo(); val rec = new FhRecorder()
+        rec.reply = (n, fd) => {
+          val res = fhHeld(200, body)
+          if ("read by its json" != shape) res.remove("json")
+          if ("another type than JSON" == shape) res.put("headers", om("content-type" -> "audio/wav"))
+          res
+        }
+        val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))))
+        h.op(fhOp("load").withPath("/w/1"))
+        shapes.put(shape, I(body.count))
+      }
+      eq("cache.letGo", om("no reader" -> I(1), "read by its json" -> I(0), "another type than JSON" -> I(0)),
+        shapes) }
   }
 
   private def testIdempotency(): Unit = {
@@ -1213,6 +1230,32 @@ object SdkTestMain {
       eq("direct.letGo." + shape + ".ok", B(true), res.get("ok"))
       eqI("direct.letGo." + shape, 1, body.count)
     }
+  }
+
+  // A failed call's answer that offers no json(): no step reads its body.
+  private def testFailedAnswerLetsGo(): Unit = {
+    val shapes = new LinkedHashMap[String, Object]()
+    for (shape <- Seq("its own error", "a failed status", "read by its json")) {
+      val client = ProjectNameSDK.testSDK()
+      val utility = client.getUtility()
+      val ctxmap = new LinkedHashMap[String, Object]()
+      ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+      val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+      val body = new FhLetGo()
+      val answer = fhHeld(if ("its own error" == shape) 200 else 503, body)
+      if ("read by its json" != shape) answer.remove("json")
+      if ("its own error" == shape) answer.put("err", ctx.makeError("own", "own"))
+      utility.fetcher = (_, _, _) => answer
+      ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "GET",
+        "headers" -> om(), "step" -> "s"))
+      ctx.point = om("response" -> om("kind" -> (if ("its own error" == shape) "raw" else "json")))
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+      check("failedAnswer.letGo." + shape + ".err", ctx.result.err != null, "the call did not fail")
+      shapes.put(shape, I(body.count))
+    }
+    eq("failedAnswer.letGo", om("its own error" -> I(1), "a failed status" -> I(1), "read by its json" -> I(0)),
+      shapes)
   }
 
   private def testExplainBodySize(): Unit = {
@@ -1956,7 +1999,7 @@ object SdkTestMain {
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
-      "directLetsGo" -> testDirectLetsGo,
+      "directLetsGo" -> testDirectLetsGo, "failedAnswerLetsGo" -> testFailedAnswerLetsGo,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "makeUrlPathQuery" -> testMakeUrlPathQuery,

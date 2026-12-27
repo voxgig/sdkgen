@@ -1911,12 +1911,19 @@ class SecretsTest {
       }
       res
     }
+    exchangeClient(counting, exchange).direct(map("path" to "/thing"))
+    return names.indices.map { "${names[it]}: ${bodies[it].count()}" }
+  }
+
+  // A client that buys its token with a refresh token, through `fetch`.
+  private fun exchangeClient(fetch: BiFunction<String, MutableMap<String, Any?>, Any?>,
+    exchange: Map<String, Any?>): ProjectNameSDK {
     val x = map("active" to true)
     x.putAll(exchange)
     val opts = keyed(map(
       "base" to BASE,
       "allow" to map("op" to listOf("direct", "graphql")),
-      "system" to map("fetch" to counting),
+      "system" to map("fetch" to fetch),
       "feature" to map("secrets" to map(
         "active" to true,
         "name" to "refresh_token",
@@ -1925,14 +1932,59 @@ class SecretsTest {
         "exchange" to x,
       )),
     ))
-    withSecrets { extend ->
+    return withSecrets { extend ->
       val use = LinkedHashMap(opts)
       if (extend) {
         use["extend"] = mutableListOf<Any?>(SecretsFeature())
       }
       RunnerSupport.extendedClient(use)
-    }.direct(map("path" to "/thing"))
-    return names.indices.map { "${names[it]}: ${bodies[it].count()}" }
+    }
+  }
+
+  // A token answer's body that is already data, counting the times it is let go.
+  class HeldData : LinkedHashMap<String, Any?>(), java.io.Closeable {
+    var released = 0
+
+    override fun close() {
+      released++
+    }
+  }
+
+  // An exchange answer without json() is let go once its token is taken or
+  // found missing; one read by its json is not.
+  @Test
+  fun anExchangeAnswerItsJsonDoesNotReadIsLetGoOnceItsTokenTakenOrNot() {
+    val got = map()
+    var data: Wire? = null
+    for (shape in listOf("a reader", "data", "read by its json")) {
+      val wire = Wire()
+      val bodies = mutableListOf<Any>()
+      val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { url, fetchdef ->
+        val res = wire.fetch.apply(url, fetchdef) as MutableMap<String, Any?>
+        if (url.endsWith("/auth/token")) {
+          var body: Any = FhLetGo()
+          if ("data" == shape) {
+            val held = HeldData()
+            held.putAll((res["json"] as Supplier<Any?>).get() as Map<String, Any?>)
+            body = held
+          }
+          if ("read by its json" != shape) {
+            res.remove("json")
+          }
+          res["body"] = body
+          bodies.add(body)
+        }
+        res
+      }
+      exchangeClient(fetch, map()).direct(map("path" to "/thing"))
+      got[shape] = bodies.map { if (it is HeldData) it.released else (it as FhLetGo).count() }
+      if ("data" == shape) {
+        data = wire
+      }
+    }
+    credentialIs(data!!.api()[0].auth, "ACCESS01")
+    assertEquals(map("a reader" to listOf(1), "data" to listOf(1), "read by its json" to listOf(0)),
+      got, "the exchange answers were let go $got time(s)")
   }
 
   // -------------------------------------------------------------------

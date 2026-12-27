@@ -372,6 +372,27 @@
                     ((core/uget ctx :make-response) ctx)
                     (t/is-some (mget (core/oget (core/oget ctx :ctrl) :explain) "result") "explain result"))))
 
+      ;; A failed call's answer that offers no json: no step reads its body.
+      (chk "response-lets-go-once-an-unread-answer-to-a-failed-call"
+           (fn [] (let [shape (fn [status kind & [as]]
+                                (let [released (atom 0)
+                                      ctx (make-ctx sdk "load")
+                                      res (vs/jm "status" status "statusText" "X" "body" "body" "headers" (vs/jm)
+                                                 "cancel" (fn [] (swap! released inc)))]
+                                  (when (= :json as) (.put ^java.util.Map res "json" (fn [] (vs/jm))))
+                                  (when (= :err as) (.put ^java.util.Map res "err" (core/make-error-obj "own" "own")))
+                                  (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" kind)))
+                                  (core/oset! ctx :spec (spec-of)) (core/oset! ctx :response (core/make-response res))
+                                  (core/oset! ctx :result (core/make-result (vs/jm)))
+                                  ((core/uget ctx :make-response) ctx)
+                                  (t/is-some (core/oget (core/oget ctx :result) :err) (str status " " kind ": the call failed"))
+                                  @released))]
+                    (t/is-eq {"its own error" (shape 200 "raw" :err)
+                              "a failed status" (shape 503 "json")
+                              "read by its json" (shape 503 "json" :json)}
+                             {"its own error" 1 "a failed status" 1 "read by its json" 0}
+                             "the answers were let go"))))
+
       ;; ---- make-result ----
       (chk "result-guards-missing"
            (fn [] (let [ctx (make-ctx sdk "load")]

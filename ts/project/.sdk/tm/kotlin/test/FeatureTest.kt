@@ -634,6 +634,33 @@ class FeatureTest {
     assertEquals(2, f.bypass, "expected 2 bypasses")
   }
 
+  // The answer a replay stands in for, its body unread, is let go once; one
+  // read by its json, or passed by unread for another type, is not.
+  @Test
+  fun cache_anAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce() {
+    assumeFeatures("cache")
+    val shapes = linkedMapOf<String, Int>()
+    for (shape in listOf("no reader", "read by its json", "another type than JSON")) {
+      val body = FhLetGo()
+      val rec = FhRecorder()
+      rec.reply = { _, _ ->
+        val res = fhHeld(200, body)
+        if ("read by its json" != shape) {
+          res.remove("json")
+        }
+        if ("another type than JSON" == shape) {
+          res["headers"] = fhMap("content-type", "audio/wav")
+        }
+        res
+      }
+      val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000)))
+      h.op(fhOp("load").path("/w/1"))
+      shapes[shape] = body.count()
+    }
+    assertEquals(mapOf("no reader" to 1, "read by its json" to 0, "another type than JSON" to 0),
+      shapes, "the answers were let go $shapes time(s)")
+  }
+
   @Test
   fun cache_refetchesAfterTtl() {
     assumeFeatures("cache")

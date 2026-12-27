@@ -206,6 +206,33 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(ctx.result!.body.asMap?.entries["v"], .int(1))
   }
 
+  // A failed call's answer that offers no json(): no step reads its body.
+  func testMakeResponseLetsGoAnUnreadAnswerToAFailedCallOnce() {
+    var shapes: [String: Int] = [:]
+    for shape in ["its own error", "a failed status", "read by its json"] {
+      let (client, utility) = plClient(nil)
+      let ctx = plCtx(client, utility, nil)
+      var released = 0
+      let answer = plResponse("its own error" == shape ? 200 : 503, .noval, nil)
+      if "read by its json" != shape {
+        answer.entries.removeValue(forKey: "json")
+      }
+      if "its own error" == shape {
+        answer.entries["err"] = .nat(ctx.makeError("own", "own"))
+      }
+      let cancel: () -> Void = { released += 1 }
+      answer.entries["cancel"] = .nat(cancel)
+      ctx.spec = Spec(vm(("step", .string("s"))))
+      ctx.point = vm(("response", .map(vm(("kind", .string("its own error" == shape ? "raw" : "json"))))))
+      ctx.response = Response(answer)
+      ctx.result = Result(nil)
+      _ = try? utility.makeResponse(ctx)
+      XCTAssertNotNil(ctx.result?.err, shape + ": the call did not fail")
+      shapes[shape] = released
+    }
+    XCTAssertEqual(shapes, ["its own error": 1, "a failed status": 1, "read by its json": 0])
+  }
+
   func testMakeResponseRecordsToCtrlExplain() {
     let (client, utility) = plClient(nil)
     let ctx = plCtx(client, utility, vm(("explain", .map(VMap()))))

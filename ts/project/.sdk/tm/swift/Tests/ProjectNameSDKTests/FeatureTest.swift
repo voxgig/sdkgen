@@ -856,6 +856,41 @@ final class FeatureCacheTest: XCTestCase {
     XCTAssertEqual(f.bypass, 2)
   }
 
+  // The answer a replay stands in for, its body unread, is let go once; one
+  // read by its json or its text, or passed by unread for another type, is not.
+  func testAnAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce() {
+    if Fh.skipWithout("cache") { return }
+    var shapes: [String: Int] = [:]
+    for shape in ["no reader", "read by its json", "read by its text", "another type than JSON"] {
+      let held = FhLetGo()
+      let rec = FhRecorder()
+      rec.reply = { _, _ in
+        let res = held.held(200)
+        let m = res.asMap!
+        if "read by its json" != shape {
+          m.entries.removeValue(forKey: "json")
+        }
+        if "read by its text" == shape {
+          m.entries["body"] = .string("{}")
+        } else if "read by its json" != shape {
+          m.entries.removeValue(forKey: "body")
+          let reader: () throws -> Data? = { nil }
+          m.entries["stream"] = .nat(reader)
+        }
+        if "another type than JSON" == shape {
+          m.entries["headers"] = .map(vm(("content-type", .string("audio/wav"))))
+        }
+        return res
+      }
+      let h = Fh.make(rec.fetch, (CacheFeature(), vm(("ttl", .int(10000)))))
+      _ = h.op(FhOpSpec(op: "load", path: "/w/1"))
+      shapes[shape] = held.count
+    }
+    XCTAssertEqual(shapes, [
+      "no reader": 1, "read by its json": 0, "read by its text": 0, "another type than JSON": 0,
+    ])
+  }
+
   func testInactiveDoesNotWrap() {
     if Fh.skipWithout("cache") { return }
     let rec = FhRecorder()

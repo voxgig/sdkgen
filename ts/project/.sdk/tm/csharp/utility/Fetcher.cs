@@ -307,16 +307,27 @@ public static partial class SdkUtility
         }
     }
 
-    // A body that is not read is let go, whatever carries it: a reader held
-    // as both its stream and its body is disposed once.
+    // A body that is not read is let go, whatever carries it, from the answer
+    // the transport gave or a Response: a reader held as both its stream and
+    // its body is disposed once.
     internal static void Release(object? answer)
     {
-        if (answer is not Dictionary<string, object?> res)
+        object? stream;
+        object? body;
+        if (answer is Response response)
+        {
+            stream = response.Stream;
+            body = response.Body;
+        }
+        else if (answer is Dictionary<string, object?> res)
+        {
+            stream = res.GetValueOrDefault("stream");
+            body = res.GetValueOrDefault("body");
+        }
+        else
         {
             return;
         }
-        var stream = res.GetValueOrDefault("stream");
-        var body = res.GetValueOrDefault("body");
         LetGo(stream);
         if (!ReferenceEquals(body, stream))
         {

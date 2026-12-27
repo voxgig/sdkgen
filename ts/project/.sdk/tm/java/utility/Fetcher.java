@@ -41,6 +41,7 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -428,11 +429,14 @@ public final class Fetcher {
     }
   }
 
-  // An answer the SDK does not hand on lets its body go: a reader held as
-  // both its stream and its body is closed once.
+  // An answer the SDK does not hand on lets its body go, as the transport
+  // gave it or as a Response: a reader held as both its stream and its body
+  // is closed once.
   public static void release(Object res) {
-    Object stream = Struct.getprop(res, "stream", null);
-    Object body = Struct.getprop(res, "body", null);
+    Object stream = res instanceof Response ? ((Response) res).stream
+        : Struct.getprop(res, "stream", null);
+    Object body = res instanceof Response ? ((Response) res).body
+        : Struct.getprop(res, "body", null);
     close(stream);
     if (body != stream) {
       close(body);

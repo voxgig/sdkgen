@@ -1304,6 +1304,36 @@
                          "refused" ["200 /auth/token: 0" "401 /thing: 1" "500 /auth/token: 1"]
                          "moved" ["307 /auth/token: 1" "200 /moved/token: 0" "200 /thing: 1"]
                          "beside" ["200 /auth/token: 1"]}
+                        "the answers were let go"))))
+
+      ;; An exchange answer without json is let go once its token is taken or
+      ;; found missing; one read by its json is not.
+      (chk "secrets-exchange-an-answer-its-json-does-not-read-is-let-go-once-its-token-taken-or-not"
+           (fn []
+             (let [held (fn [shape]
+                          (let [seen (atom [])
+                                stub (counting-fetch
+                                      (fn [_n url _fd]
+                                        (if (str/ends-with? url tokenpath)
+                                          (let [released (atom 0)
+                                                res (response 200 (vs/jm "access_token" "ACCESS01"))]
+                                            (swap! seen conj released)
+                                            (.put ^java.util.Map res "stream"
+                                                  (proxy [java.io.ByteArrayInputStream] [(byte-array 0)]
+                                                    (close [] (swap! released inc))))
+                                            (case shape
+                                              "a reader" (doto ^java.util.Map res (.remove "json") (.remove "body"))
+                                              "data" (doto ^java.util.Map res (.put "body" ((vs/getprop res "json"))) (.remove "json"))
+                                              nil)
+                                            [res nil])
+                                          [(response 200 (vs/jm "ok" true)) nil])))]
+                            (client/direct (live-sdk stub :secrets (xsecrets)) (vs/jm "path" "/thing"))
+                            [stub (mapv deref @seen)]))
+                   [data-stub data] (held "data")]
+               (credential-is (:auth (first (api-calls data-stub))) "ACCESS01" "the token taken from data")
+               (t/is-eq {"a reader" (second (held "a reader")) "data" data
+                         "read by its json" (second (held "read by its json"))}
+                        {"a reader" [1] "data" [1] "read by its json" [0]}
                         "the answers were let go")))))
 
     (client-grant rec)
