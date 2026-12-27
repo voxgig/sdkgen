@@ -50,3 +50,15 @@ class ProjectNameResponse:
         e = vs.getprop(resmap, "err")
         if e is not None:
             self.err = e
+
+
+# The readers of an answer no one reads are closed; one reader held as both
+# its stream and its body is closed once.
+def let_go(stream: Any, body: Any) -> None:
+    for held in (stream,) if body is stream else (stream, body):
+        close = getattr(held, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass

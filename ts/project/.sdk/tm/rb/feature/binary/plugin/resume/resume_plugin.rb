@@ -253,8 +253,10 @@ module ProjectNameBinaryResume
       rescue StandardError => e
         next e
       end
-      next gerr if gerr.is_a?(Exception)
-      next RuntimeError.new(gerr.to_s) unless gerr.nil?
+      unless gerr.nil?
+        ProjectNameUtilities.cancel_body(got)
+        next gerr.is_a?(Exception) ? gerr : RuntimeError.new(gerr.to_s)
+      end
       got.is_a?(Hash) ? ProjectNameResponse.new(got) : nil
     end
 

@@ -167,6 +167,25 @@ class FtHarness
         ];
     }
 
+    // A body that counts the times it is let go.
+    public static function letGo(): object
+    {
+        return new class {
+            public int $released = 0;
+
+            public function close(): void
+            {
+                $this->released++;
+            }
+        };
+    }
+
+    // A response whose body counts the times it is let go.
+    public static function held(int $status, object $body): array
+    {
+        return array_merge(self::response($status, ['ok' => $status < 400]), ['body' => $body]);
+    }
+
     /**
      * @param array $features list of ['name' => ..., 'options' => [...]]
      */
@@ -699,6 +718,60 @@ class FeatureTest extends TestCase
         $this->assertCount(1, $rec->calls);
     }
 
+    public function test_retry_an_answer_it_tries_again_after_is_let_go_once(): void
+    {
+        $this->needs('retry');
+        $clock = new FtClock();
+        $bodies = [];
+        $rec = new FtRecorder(function (int $n) use (&$bodies) {
+            $bodies[] = FtHarness::letGo();
+            return FtHarness::held($n < 3 ? 503 : 200, $bodies[$n - 1]);
+        });
+        $h = new FtHarness([
+            ['name' => 'retry', 'options' => [
+                'retries' => 3, 'minDelay' => 1, 'jitter' => false, 'sleep' => $clock->sleep(),
+            ]],
+        ], $rec->server());
+        $this->assertTrue($h->op(['op' => 'load'])['ok']);
+        $released = array_map(fn (object $b): int => $b->released, $bodies);
+        $this->assertSame([1, 1, 0], $released, 'the answers were let go ' . json_encode($released) . ' time(s)');
+    }
+
+    public function test_retry_an_answer_a_spent_stream_is_not_sent_again_for_is_let_go_once(): void
+    {
+        $this->needs('retry');
+        $body = FtHarness::letGo();
+        [$fetch] = $this->retrying(fn (int $_n) => FtHarness::held(503, $body), ['retries' => 3]);
+        $err = $fetch(['method' => 'PUT', 'headers' => [], 'body' => self::stream('B')]);
+        $this->assertSame('binary_source_spent', self::code($err));
+        $this->assertSame(1, $body->released, "the answer was let go {$body->released} time(s)");
+    }
+
+    public function test_retry_an_answer_in_hand_as_the_wait_is_aborted_is_let_go_once(): void
+    {
+        $this->needs('retry');
+        $body = FtHarness::letGo();
+        $stopped = false;
+        $rec = new FtRecorder(fn (int $_n) => FtHarness::held(503, $body));
+        $h = new FtHarness([
+            ['name' => 'retry', 'options' => [
+                'retries' => 3, 'minDelay' => 1, 'jitter' => false,
+                'sleep' => function (mixed $_ms) use (&$stopped): void {
+                    $stopped = true;
+                },
+            ]],
+        ], $rec->server());
+        [$res, $err] = ($h->utility->fetcher)($h->rootctx, 'http://api.test/x', [
+            'method' => 'GET', 'headers' => [],
+            'signal' => function () use (&$stopped): bool {
+                return $stopped;
+            },
+        ]);
+        $this->assertNull($res);
+        $this->assertSame('request_aborted', self::code($err));
+        $this->assertSame(1, $body->released, "the answer was let go {$body->released} time(s)");
+    }
+
 
     // --- timeout ------------------------------------------------------------
 
@@ -745,6 +818,23 @@ class FeatureTest extends TestCase
             ['name' => 'timeout', 'options' => ['active' => false]],
         ]);
         $this->assertTrue($h->op(['op' => 'load'])['ok']);
+    }
+
+    public function test_timeout_an_answer_that_comes_after_the_deadline_is_let_go_once(): void
+    {
+        $this->needs('timeout');
+        $clock = new FtClock();
+        $body = FtHarness::letGo();
+        $rec = new FtRecorder(function (int $_n) use ($clock, $body) {
+            $clock->advance(80);
+            return FtHarness::held(200, $body);
+        });
+        $h = new FtHarness([
+            ['name' => 'timeout', 'options' => ['ms' => 10, 'now' => $clock->now()]],
+        ], $rec->server());
+        $res = $h->op(['op' => 'load']);
+        $this->assertSame('timeout', self::code($res['err']));
+        $this->assertSame(1, $body->released, "the late answer was let go {$body->released} time(s)");
     }
 
 

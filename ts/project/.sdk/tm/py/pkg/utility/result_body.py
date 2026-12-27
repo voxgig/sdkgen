@@ -8,6 +8,7 @@ import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
+from projectname_sdk.core.response import let_go
 from projectname_sdk.utility.media import header_value, is_binary_response
 
 if TYPE_CHECKING:
@@ -43,6 +44,8 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
         if response is not None and response.json_func is not None and response.body is not None:
             json_data = response.json_func()
             result.body = json_data
+        elif response is not None and result.err is not None:
+            let_go(response.stream, response.body)
         if response is not None and isinstance(response.body, str):
             result.text = response.body
         if response is not None and getattr(response, "unreadable", False):
@@ -108,11 +111,5 @@ def _bounded_text(response: Any, limit: int) -> str:
     except Exception:
         pass
     finally:
-        for body in (getattr(response, "stream", None), getattr(response, "body", None)):
-            close = getattr(body, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:
-                    pass
+        let_go(getattr(response, "stream", None), getattr(response, "body", None))
     return data.decode("utf-8", errors="replace")

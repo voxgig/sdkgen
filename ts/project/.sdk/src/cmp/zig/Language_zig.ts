@@ -54,8 +54,8 @@ const ZIG_SDK_NAMES = new Set<string>([
   'options_in', 'options_map', 'opts', 'params', 'path', 'placed', 'prepare',
   'present', 'query', 'raw_request', 'rawbody', 'rawtext', 'res', 'role',
   'rootctx', 's', 'sdk', 'self', 'shown', 'signers', 'snap', 'spec', 'spec_mod',
-  'specmap', 'status', 'std', 't', 'test_sdk', 'text', 'types', 'uh', 'unread',
-  'url', 'utility_mod', 'variables', 'vars', 'vs', 'x',
+  'specmap', 'status', 'std', 't', 'test_sdk', 'text', 'transfer_mod', 'types',
+  'uh', 'unread', 'url', 'utility_mod', 'variables', 'vars', 'vs', 'x',
 ])
 
 

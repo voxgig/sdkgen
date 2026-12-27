@@ -8,6 +8,7 @@ from projectname_sdk.utility.option import (
     DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
 from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
+from projectname_sdk.utility.transfer import cancel_body
 from projectname_sdk.utility.media import header_value, is_binary_response
 from projectname_sdk.utility.prepare_headers import direct_ctrl
 from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
@@ -260,6 +261,7 @@ class ProjectNameSDK:
         fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
 
         if fetch_err is not None:
+            cancel_body(fetched)
             return {"ok": False, "err": utility.clean(ctx, fetch_err)}
 
         if fetched is None:
@@ -281,8 +283,8 @@ class ProjectNameSDK:
 
             json_data = None
             body_err = None
+            jf = vs.getprop(fetched, "json")
             if not no_body:
-                jf = vs.getprop(fetched, "json")
                 if callable(jf):
                     try:
                         json_data = jf()
@@ -296,6 +298,10 @@ class ProjectNameSDK:
                         "request: " + str(status) + ": " + str(vs.getprop(fetched, "statusText")))
                     body_err = unreadable_body(ctx, status, headers, vs.getprop(fetched, "body"),
                                                fetchdef.get("headers"), failed)
+
+            # An answer whose body direct() does not read is let go.
+            if no_body or not callable(jf):
+                cancel_body(fetched)
 
             out = {
                 "ok": body_err is None and status >= 200 and status < 300,

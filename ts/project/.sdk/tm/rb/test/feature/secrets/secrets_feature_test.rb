@@ -207,6 +207,19 @@ class SecretsFeatureTest < Minitest::Test
     end
   end
 
+  # A body that counts the times it is let go.
+  class LetGo
+    attr_reader :released
+
+    def initialize
+      @released = 0
+    end
+
+    def close
+      @released += 1
+    end
+  end
+
   # A one-connection-at-a-time HTTP stand-in, in stdlib sockets alone: the
   # raw-fallback exchange has to be exercised over REAL HTTP (that is the
   # whole point of the lane), and webrick is a bundled gem a consumer's ruby
@@ -1165,6 +1178,68 @@ class SecretsFeatureTest < Minitest::Test
     refute res["ok"]
     assert_equal 401, res["status"]
     assert_equal 1, wire.api.length
+  end
+
+  # An answer the exchange or its retry does not hand on is let go once: a
+  # refusal retried, a purchase refused, a hop followed, an answer beside an
+  # error. One handed on, or read for its token, is not.
+  def test_an_answer_the_exchange_or_its_retry_does_not_hand_on_is_let_go_once
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    held = lambda do |fetch, exchange|
+      seen = []
+      counting = lambda do |url, fetchdef|
+        res, err = fetch.call(url, fetchdef)
+        if res.is_a?(Hash)
+          body = LetGo.new
+          res = res.merge("body" => body)
+          seen << ["#{res['status']} #{url.sub('http://exchange.test/api', '').split('?').first}", body]
+        end
+        [res, err]
+      end
+      client = with_secrets do |extend_it|
+        o = {
+          "base" => "http://exchange.test/api",
+          "system" => { "fetch" => counting },
+          "feature" => secrets_opts({ "name" => "refresh_token", "exchange" => exchange }),
+        }
+        o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
+        ProjectNameTestRunner.extended_client(keyed(o))
+      end
+      client.direct({ "path" => "/thing" })
+      seen.map { |what, body| "#{what}: #{body.released}" }
+    end
+
+    retried = Wire.new
+    retried.apistatus = [401, 200]
+    refused = Wire.new
+    refused.apistatus = [401]
+    refused.tokenok = 1
+    moved = Wire.new
+    beside = Wire.new
+
+    got = {
+      "retried" => held.call(retried.fetch, { "active" => true }),
+      "refused" => held.call(refused.fetch, { "active" => true }),
+      "moved" => held.call(lambda do |url, fetchdef|
+        if url.end_with?("/auth/token")
+          next [{ "status" => 307, "statusText" => "Temporary Redirect",
+                  "headers" => { "location" => "/api/moved/token" } }, nil]
+        end
+        moved.record(url.sub("/moved/token", "/auth/token"), fetchdef)
+      end, { "active" => true, "redirect" => "same-origin" }),
+      "beside" => held.call(lambda do |url, fetchdef|
+        res, err = beside.record(url, fetchdef)
+        url.end_with?("/auth/token") ? [res, "read: connection reset by peer"] : [res, err]
+      end, { "active" => true }),
+    }
+    assert_equal({
+      "retried" => ["200 /auth/token: 0", "401 /thing: 1", "200 /auth/token: 0", "200 /thing: 0"],
+      "refused" => ["200 /auth/token: 0", "401 /thing: 0", "500 /auth/token: 1"],
+      "moved" => ["307 /auth/token: 1", "200 /moved/token: 0", "200 /thing: 0"],
+      "beside" => ["200 /auth/token: 1"],
+    }, got, "the answers were let go #{got} time(s)")
+  ensure
+    clearenv("REFRESH_TOKEN")
   end
 
   # The exchange with NO system.fetch: the raw fallback transport carries

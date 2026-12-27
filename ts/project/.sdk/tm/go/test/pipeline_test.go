@@ -520,6 +520,39 @@ func TestPipelineDirectLetsGo(t *testing.T) {
 	}
 }
 
+func TestPipelineDirectLetsGoUnread(t *testing.T) {
+	shapes := map[string]int{}
+	for _, shape := range []string{"no content", "no reader", "read"} {
+		body := &fhLetGo{}
+		status := 200
+		if "no content" == shape {
+			status = 204
+		}
+		client := newClient(atPath(map[string]any{
+			"auth":  map[string]any{"active": false},
+			"base":  "http://direct.test/api",
+			"allow": map[string]any{"op": []any{"direct"}},
+			"system": map[string]any{
+				"fetch": func(string, map[string]any) (map[string]any, error) {
+					res := fhHeld(status, body)
+					if "no reader" == shape {
+						delete(res, "json")
+					}
+					return res, nil
+				},
+			},
+		}))
+		res, err := client.Direct(map[string]any{"path": "/thing"})
+		if nil != err || true != res["ok"] {
+			t.Fatalf("%s: expected the direct call to succeed, got %v (%v)", shape, res, err)
+		}
+		shapes[shape] = body.count()
+	}
+	if want := map[string]int{"no content": 1, "no reader": 1, "read": 0}; !reflect.DeepEqual(want, shapes) {
+		t.Errorf("the answers were let go %v time(s)", shapes)
+	}
+}
+
 func TestPipelinePrepareBody(t *testing.T) {
 	t.Run("a-fractional-limit-buffer-reads-a-bare-stream-within-the-default", func(t *testing.T) {
 		client, utility := plClient(t, map[string]any{"limit": map[string]any{"buffer": 2.5}})

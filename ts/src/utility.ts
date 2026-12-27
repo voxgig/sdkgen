@@ -348,8 +348,10 @@ function pathFields(opname: string, pt: any, kept: string[], alias?: Record<stri
 }
 
 
-// A point's own servers (apidef's `sv`), shaped as the config gives the client's.
-function pointServers(pt: any): { url: string, variables?: Record<string, string> }[] | undefined {
+// A point's own servers (apidef's `sv`), shaped as the config gives the
+// client's, with the URL as declared where its variables were filled.
+function pointServers(pt: any):
+  { url: string, template?: string, variables?: Record<string, string> }[] | undefined {
   const servers = (Array.isArray(pt.sv) ? pt.sv : [])
     .filter((server: any) => 'string' === typeof server?.url && '' !== server.url)
     .map((server: any) => {
@@ -357,6 +359,8 @@ function pointServers(pt: any): { url: string, variables?: Record<string, string
       const names = Object.keys(declared).filter((name) => !MODEL_META.includes(name))
       return {
         url: server.url,
+        ...('string' === typeof server.template && '' !== server.template ?
+          { template: server.template } : {}),
         ...(0 === names.length ? {} :
           { variables: Object.fromEntries(names.map((name) => [name, variableDefault(declared[name])])) }),
       }
