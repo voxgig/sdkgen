@@ -1144,6 +1144,41 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
+  test('an exchange answer json() does not read is let go once, its token taken or not', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    // The exchange answers 2xx with this body, beside json() only where `json` is set.
+    const answering = (extra, json) => {
+      const stub = stubfetch()
+      const body = { released: 0, ...extra }
+      body.cancel = () => { body.released++; return Promise.resolve() }
+      return {
+        stub,
+        body,
+        fetch: async (url, init) => {
+          const res = await stub.fetch(url, init)
+          return !url.endsWith('/auth/token') ? res :
+            json ? { ...res, body } : { status: res.status, body, headers: {} }
+        },
+      }
+    }
+
+    const shapes = {
+      'a reader': answering({}),
+      'data': answering({ access_token: 'ACCESS01' }),
+      'read by its json': answering({}, true),
+    }
+    for (const shape of Object.values(shapes)) {
+      await exchangeSdk(shape).direct({ path: '/thing' })
+    }
+
+    authIs(shapes.data.stub.api()[0], 'ACCESS01')
+    assert.deepEqual(
+      Object.fromEntries(Object.entries(shapes).map(([k, v]) => [k, v.body.released])),
+      { 'a reader': 1, 'data': 1, 'read by its json': 0 })
+  })
+
+
   // A teed body's cancel settles only once its twin is cancelled or read to the end.
   test('an answer whose clone is kept unread holds up neither the retry nor the refusal', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
