@@ -497,7 +497,9 @@ let cache_feature () : feature =
     | Str t -> "" = t || is_json_media t
     | _ -> true in
   let snapshot res =
-    let data = match getp res "json" with Func _ as fn -> (try call_json fn with _ -> Noval) | _ -> Noval in
+    let data = match getp res "json" with
+      | Func _ as fn -> (try call_json fn with _ -> Noval)
+      | _ -> Sdk_binary.cancel_answer res; Noval in
     let headers = empty_map () in
     (match getp res "headers" with Map _ as h -> List.iter (fun k -> setp headers (string_lower k) (getp h k)) (keysof h) | _ -> ());
     let text = match getp res "body" with Str _ as t -> t | _ -> Noval in

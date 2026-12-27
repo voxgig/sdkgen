@@ -522,12 +522,14 @@ let make ?(plugins : Defs.definition list = [])
                 Error ("secrets: token exchange failed: " ^ string_of_int status ^ " from " ^ url)
               end
               else begin
+                let read = match getp res "json" with Func _ -> true | _ -> false in
                 let body = match getp res "json" with
                   | Func _ as jf -> (try call_json jf with _ -> Noval)
                   | _ -> getp res "body" in
                 let body = match body with
                   | Str s -> (try Sdk_json.json_read s with _ -> Noval)
                   | b -> b in
+                if not read then Sdk_binary.cancel_answer res;
                 match getp body x.xresponse with
                 | Str t when "" <> t ->
                   let at = expiry (getp body "expires_in") in

@@ -294,6 +294,29 @@ let () =
       check_str "let go" (Printf.sprintf "beside an error %d, once cancelled %d" failed cancelled)
         "beside an error 1, once cancelled 1");
 
+  test "make_response.lets_go_of_an_unread_answer_to_a_failed_call" (fun () ->
+      let cl = client () in
+      let released = ref 0 in
+      let failed json =
+        released := 0;
+        let ctx = mk_ctx cl "load" in
+        let u = copy_utility cl.cl_utility in
+        u.u_fetcher <- (fun _ _ _ ->
+            (jo ([("status", Num 503.); ("statusText", Str "ERR"); ("headers", empty_map ());
+                  ("cancel", vfunc0 (fun () -> incr released; Noval))]
+                 @ (if json then [("json", json_thunk (empty_map ())); ("body", Str "body")] else [])),
+             None));
+        ctx.c_utility <- Some u;
+        ctx.c_spec <- Some (full_spec ());
+        ignore (u.u_make_request ctx);
+        ignore (u.u_make_response ctx);
+        check "failed" (match ctx.c_result with Some r -> r.rt_err <> None | None -> false);
+        !released in
+      let unread = failed false in
+      let read = failed true in
+      check_str "let go" (Printf.sprintf "a failed status %d, read by its json %d" unread read)
+        "a failed status 1, read by its json 0");
+
   test "done.explain_keeps_the_body_size_never_a_sensitive_field" (fun () ->
       let field = "CANARY-PW-j4k8m2n6p0" in
       let cl = client () in
