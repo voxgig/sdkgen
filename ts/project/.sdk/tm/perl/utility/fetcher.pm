@@ -211,7 +211,6 @@ our $DefaultHttpFetch = sub {
     my $next = $follow && defined $location && !ref $location && $hops < $REDIRECT_MAX
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
     return ($res, $err) unless defined $next;
-    cancel_body($res);
     my $crosses = _origin($next) ne _origin($url);
     if ($crosses) {
       return ($res, $err) if defined $fetchdef->{body};
@@ -219,6 +218,7 @@ our $DefaultHttpFetch = sub {
       $fetchdef = { %$fetchdef, headers => { map { $_ => $headers->{$_} }
         grep { !_is_credential($ctx, $_, $headers->{$_}) } keys %$headers } };
     }
+    cancel_body($res);
     $left ||= $crosses;
     $resign = !$left && defined $signer;
     $url = $next;

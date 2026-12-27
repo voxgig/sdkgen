@@ -17,6 +17,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 package ProjectNameCacheFeature;
 
@@ -225,6 +226,9 @@ sub _snapshot {
   my $jf = $res->{json};
   if (ref $jf eq 'CODE') {
     $data = eval { $jf->() };
+  }
+  else {
+    ProjectNameUtilities::cancel_body($res);
   }
   my $headers = Voxgig::Struct::ismap($res->{headers}) ? { %{ $res->{headers} } } : {};
   my $body = $res->{body};

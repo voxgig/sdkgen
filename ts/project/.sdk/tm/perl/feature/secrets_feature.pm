@@ -947,6 +947,8 @@ sub _buy_once {
 
   my $token = Voxgig::Struct::ismap($data) ? $data->{ $x->{response} } : undef;
 
+  ProjectNameUtilities::cancel_body($res) if 'CODE' ne (ref($jf) || '');
+
   return (undef,
     "secrets: token exchange returned no '" . $x->{response} . "' field from $url")
     if !(defined $token && !ref $token && '' ne "$token");

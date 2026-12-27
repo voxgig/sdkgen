@@ -794,6 +794,23 @@ if (has_feature('cache')) {
   }
 
   {
+    my %shapes;
+    for my $shape (['no reader', 0, undef], ['read by its json', 1, undef],
+      ['another type than json', 0, 'audio/wav']) {
+      my ($name, $reads, $mtype) = @$shape;
+      my ($res, $let) = held(200);
+      delete $res->{json} unless $reads;
+      $res->{headers} = { 'content-type' => $mtype } if defined $mtype;
+      my ($server) = recording_server(sub { ($res, undef) });
+      harness([fspec('cache')], server => $server)->op('path' => '/w/1');
+      $shapes{$name} = $let->{released};
+    }
+    is_deeply(\%shapes, { 'no reader' => 1, 'read by its json' => 0, 'another type than json' => 0 },
+      'cache: an answer the replay stands in for, its body unread, is let go once: '
+      . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes));
+  }
+
+  {
     my $clock = HarnessClock->new;
     my ($server, $calls) = recording_server();
     my $h = harness([fspec('cache', 'ttl' => 1000, 'now' => $clock->now)],
