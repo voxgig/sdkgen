@@ -1067,6 +1067,29 @@ static void test_letgo_direct(void) {
     "let go: an answer direct() does not read, once");
 }
 
+// A failed call's answer that offers no json: no step reads it.
+static void test_letgo_an_unread_answer_to_a_failed_call(void) {
+  int released[3];
+  for (int i = 0; i < 3; i++) {
+    pl_client(v_undef());
+    Context* ctx = pl_ctx(NULL);
+    ctx->spec = spec_new(cmap(1, "step", v_str("s")));
+    ctx->response = response_new(pl_held(0 == i ? 200 : 503, 2 == i));
+    if (0 == i) ctx->response->err = context_make_error(ctx, "own", "own");
+    ctx->result = result_new(v_map());
+    PL_RELEASED = 0;
+    PNError* err = NULL;
+    make_response_util(ctx, &err);
+    CHECK(NULL != ctx->result->err, "let go: the call failed");
+    released[i] = PL_RELEASED;
+  }
+  char got[96];
+  snprintf(got, sizeof(got), "its own error %d, a failed status %d, read by its json %d",
+    released[0], released[1], released[2]);
+  CHECK_STR_EQ(got, "its own error 1, a failed status 1, read by its json 0",
+    "let go: an unread answer to a failed call, once");
+}
+
 int main(void) {
   RUN(test_make_response_guards_missing_spec_response_result);
   RUN(test_make_response_4xx_sets_result_err_and_copies_headers);
@@ -1125,6 +1148,7 @@ int main(void) {
   RUN(test_make_point_allow_entry_may_name_an_action);
   RUN(test_letgo_make_request_beside_an_error);
   RUN(test_letgo_direct);
+  RUN(test_letgo_an_unread_answer_to_a_failed_call);
 
   printf("pipeline: %d unit tests run\n", TESTS);
   TEST_SUMMARY("pipeline");

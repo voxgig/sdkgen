@@ -2390,6 +2390,41 @@ static void test_letgo_timeout(void) {
   CHECK_STR_EQ(got, "late 1, beside an error 1", "let go: the answer timeout refuses, once");
 }
 
+typedef struct {
+  const char* shape;
+  int released;
+} LgCached;
+
+static voxgig_value* lg_cached(void* ud, int64_t n, voxgig_value* fetchdef, Context* ctx,
+                               PNError** err) {
+  (void)n; (void)fetchdef; (void)ctx;
+  LgCached* c = (LgCached*)ud;
+  voxgig_value* res = 0 == strcmp(c->shape, "read by its json")
+    ? fh_response(200, cmap(1, "id", v_str("w1")), v_undef())
+    : cmap(3, "status", v_num(200), "statusText", v_str("OK"), "headers",
+        0 == strcmp(c->shape, "another type than JSON")
+          ? cmap(1, "content-type", v_str("audio/wav")) : v_map());
+  setp(res, "stream", vfn(lg_stream, &c->released));
+  *err = NULL;
+  return res;
+}
+
+static void test_letgo_cache(void) {
+  if (!fh_present("cache")) return;
+  LgCached shapes[] = { { "no reader", 0 }, { "read by its json", 0 },
+    { "another type than JSON", 0 } };
+  for (int i = 0; i < 3; i++) {
+    FhFeat feats[] = {{feature_cache_new(), v_undef()}};
+    FhHarness h = fh_make(fh_recorder(lg_cached, &shapes[i], NULL), feats, 1);
+    fh_op(&h, op_load_path("/w/1"));
+  }
+  char got[96];
+  snprintf(got, sizeof(got), "no reader %d, read by its json %d, another type than JSON %d",
+    shapes[0].released, shapes[1].released, shapes[2].released);
+  CHECK_STR_EQ(got, "no reader 1, read by its json 0, another type than JSON 0",
+    "let go: the answer a replay stands in for, its body unread, once");
+}
+
 static voxgig_value* ft_transfer(const char* direction, const char* key, voxgig_value* value) {
   voxgig_value* t = cmap(2, "slot", v_str("audio"), "direction", v_str(direction));
   if (NULL != key) setp(t, key, value);
@@ -2674,6 +2709,7 @@ int main(void) {
   RUN(test_retry_download_body_not_retried);
   RUN(test_letgo_retry);
   RUN(test_letgo_timeout);
+  RUN(test_letgo_cache);
   RUN(test_metrics_audit_bytes_moved);
   RUN(test_validate_binary_content);
 
