@@ -78,7 +78,7 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
   go: { missing: ['Option', 'Origin'],
     reason: 'the accessors are in core/option.go, where templates call them; ' +
       'moving them waits for 5.0.0; and ' + ORIGIN },
-  ...Object.fromEntries(['c', 'cpp', 'csharp', 'elixir', 'java', 'kotlin', 'lua', 'ocaml',
+  ...Object.fromEntries(['c', 'cpp', 'csharp', 'elixir', 'kotlin', 'lua', 'ocaml',
     'perl', 'php', 'py', 'rb', 'rust'].map((target) =>
     [target, { missing: ['Origin'], reason: ORIGIN }])),
 }

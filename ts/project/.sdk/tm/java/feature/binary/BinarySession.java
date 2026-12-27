@@ -182,7 +182,7 @@ public final class BinarySession {
     return !signals || !Boolean.FALSE.equals(confirms);
   }
 
-  private static String apiOrigin(Context ctx) {
+  private static String baseOrigin(Context ctx) {
     Object base = Option.option(ctx, Option.OPTION.get("base"));
     try {
       URI uri = new URI(String.valueOf(base));
@@ -294,7 +294,7 @@ public final class BinarySession {
       if (url.getRawUserInfo() != null) {
         throw invalid(ctx, "holds a session URL with credentials in it");
       }
-      if (!reachable(ctx, apiOrigin(ctx), url)) {
+      if (!reachable(ctx, baseOrigin(ctx), url)) {
         throw invalid(ctx, "holds a session URL on an origin this client does not reach");
       }
     }
@@ -308,7 +308,7 @@ public final class BinarySession {
     state.size = size == null ? null : ((Number) size).longValue();
     state.sha256 = (String) sha;
     state.location = url == null ? null : url.toString();
-    state.origin = apiOrigin(ctx);
+    state.origin = baseOrigin(ctx);
     state.resumed = true;
     return next;
   }

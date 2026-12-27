@@ -7131,7 +7131,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'java',
     needs: 'java and maven',
-    tests: 15,
+    tests: 18,
     command: () => maven(['-Dtest=HmacFeatureTest']),
     tally: (out) => {
       const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m

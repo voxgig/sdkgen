@@ -42,6 +42,13 @@ public final class Option {
         (options) -> allowSet(given(options, OPTION.get("allow.method"))));
     public final Slot allowop = new Slot(SIZE + 4,
         (options) -> allowSet(given(options, OPTION.get("allow.op"))));
+    // A base the caller gave wins over a point's servers; its variables fill theirs.
+    public final Slot server = new Slot(SIZE + 5, (options) -> {
+      Map<String, Object> derived = new LinkedHashMap<>();
+      derived.put("base", true);
+      derived.put("variable", given(options, OPTION.get("server.variable")));
+      return derived;
+    });
 
     private Derived() {}
   }
@@ -228,8 +235,8 @@ public final class Option {
   // Each option read once at its path, or its default where it is off, then the derived values.
   static Object[] makeOptionTable(Map<String, Object> opts, List<String> featureorder,
       boolean testmode, Map<String, Object> set, Set<String> allowmethod,
-      Set<String> allowop) {
-    Object[] table = new Object[SIZE + 5];
+      Set<String> allowop, Map<String, Object> server) {
+    Object[] table = new Object[SIZE + 6];
     for (OptionEntry entry : ENTRIES) {
       table[entry.slot()] = entry.active() ? walk(opts, entry.path()) : Struct.clone(entry.dflt());
     }
@@ -238,6 +245,7 @@ public final class Option {
     table[DERIVED.set.slot()] = set;
     table[DERIVED.allowmethod.slot()] = allowmethod;
     table[DERIVED.allowop.slot()] = allowop;
+    table[DERIVED.server.slot()] = server;
     return table;
   }
 

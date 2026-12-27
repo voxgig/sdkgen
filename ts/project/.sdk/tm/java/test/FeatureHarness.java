@@ -175,6 +175,7 @@ public final class FeatureHarness {
     public Map<String, Object> ctrl;
     public Map<String, Object> reqmatch;
     public Map<String, Object> reqdata;
+    public Map<String, Object> point;
 
     public FhOpSpec op(String op) {
       this.op = op;
@@ -223,6 +224,11 @@ public final class FeatureHarness {
 
     public FhOpSpec reqdata(Map<String, Object> reqdata) {
       this.reqdata = reqdata;
+      return this;
+    }
+
+    public FhOpSpec point(Map<String, Object> point) {
+      this.point = point;
       return this;
     }
   }
@@ -310,6 +316,7 @@ public final class FeatureHarness {
       opdef.put("name", opname);
       opdef.put("input", fhOpInput(opname));
       ctx.op = new Operation(opdef);
+      ctx.point = o.point;
 
       utility.featureHook.apply(ctx, "PostConstructEntity");
 
@@ -418,7 +425,13 @@ public final class FeatureHarness {
   // test can reach the SDK's real clean with a registered secret.
   public static FhHarness fhMakeWith(Map<String, Object> sdkopts, Utility.FetcherFn server,
       FhFeature... features) {
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(sdkopts));
+    // The client's base is the harness's own, the origin its requests go to.
+    Map<String, Object> opts = new LinkedHashMap<>();
+    opts.put("base", "http://api.test");
+    if (sdkopts != null) {
+      opts.putAll(sdkopts);
+    }
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(opts));
     client.features = new ArrayList<>();
 
     Utility utility = client.getUtility();

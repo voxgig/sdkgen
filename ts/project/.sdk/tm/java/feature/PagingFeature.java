@@ -15,7 +15,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Spec;
-import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -86,8 +86,10 @@ public class PagingFeature extends BaseFeature {
     if (cursor != null) {
       spec.query.put(cursorParam, cursor);
     }
-    else if (paging.get("next") instanceof String
-        && !foreign((String) paging.get("next"), spec.base)) {
+    else if (paging.get("next") instanceof String && !foreign(ctx, (String) paging.get("next"))) {
+      Map<String, Object> followed = new LinkedHashMap<>();
+      followed.put("origin", Origin.originOf(spec.base == null ? "" : spec.base));
+      ctx.out.put("paging", followed);
       follow(spec, (String) paging.get("next"));
     }
     else if (spec.query.get(pageParam) == null) {
@@ -262,13 +264,15 @@ public class PagingFeature extends BaseFeature {
       }
     }
 
-    // A link to another origin is recorded, never followed, and ends the walk.
-    Object given = ctx.spec != null ? ctx.spec.base : Option.option(ctx, Option.OPTION.get("base"));
-    String base = given instanceof String ? (String) given : "";
+    // A link to an origin that is not the API's is recorded, never followed,
+    // and ends the walk.
     if (paging.get("next") instanceof String && ctx.spec != null) {
-      paging.put("next", resolve((String) paging.get("next"), ctx.spec.url));
+      Object followed = ctx.out.get("paging");
+      Object own = followed instanceof Map ? ((Map<String, Object>) followed).get("origin") : null;
+      paging.put("next", resolve((String) paging.get("next"), ctx.spec.url,
+          own instanceof String ? (String) own : null));
     }
-    if (paging.get("next") instanceof String && foreign((String) paging.get("next"), base)) {
+    if (paging.get("next") instanceof String && foreign(ctx, (String) paging.get("next"))) {
       paging.put("foreign", paging.remove("next"));
     }
 
@@ -330,9 +334,8 @@ public class PagingFeature extends BaseFeature {
     return m.find() ? m.group().toLowerCase(java.util.Locale.ROOT) : "";
   }
 
-  static boolean foreign(String link, String base) {
-    String origin = origin(link);
-    return !origin.isEmpty() && !origin.equals(origin(base));
+  static boolean foreign(Context ctx, String link) {
+    return !origin(link).isEmpty() && !Origin.apiOrigin(ctx, link);
   }
 
   private static final Pattern SCHEME =
@@ -340,9 +343,10 @@ public class PagingFeature extends BaseFeature {
 
   // RFC 3986 reference resolution against the URL of the request that
   // returned the link, by hand: java.net.URI resolves a query-only reference
-  // by RFC 2396 and drops the last path segment. A link on that URL's origin
-  // comes back as its path and query; an absolute link is left as it is.
-  static String resolve(String link, String url) {
+  // by RFC 2396 and drops the last path segment. A link on the operation's
+  // own origin, which a followed request passes as own, comes back as its
+  // path and query, any other whole; an absolute link is left as it is.
+  static String resolve(String link, String url, String own) {
     if (url == null || url.isEmpty() || SCHEME.matcher(link).find()) {
       return link;
     }
@@ -371,7 +375,9 @@ public class PagingFeature extends BaseFeature {
     if (!path.startsWith("/")) {
       path = "/" + path;
     }
-    return query == null ? path : path + "?" + query;
+    String out = query == null ? path : path + "?" + query;
+    return origin.isEmpty() || null == own || own.isEmpty() || own.equals(Origin.originOf(url))
+        ? out : origin + out;
   }
 
   // RFC 3986 section 5.2.4.
@@ -395,7 +401,8 @@ public class PagingFeature extends BaseFeature {
     return (abs ? "/" : "") + String.join("/", out);
   }
 
-  // The request goes to the link's path and query, on the SDK's own origin.
+  // The request goes to the link's path and query, on its base's origin
+  // unless the link names another of the API's.
   static void follow(Spec spec, String next) {
     String rest = ORIGIN.matcher(next).replaceFirst("");
     int hash = rest.indexOf('#');
@@ -422,8 +429,11 @@ public class PagingFeature extends BaseFeature {
       }
     }
 
-    Matcher origin = ORIGIN.matcher(spec.base == null ? "" : spec.base);
-    spec.base = origin.find() ? origin.group() : "";
+    String base = spec.base == null ? "" : spec.base;
+    String other = Origin.originOf(next);
+    Matcher origin = ORIGIN.matcher(base);
+    spec.base = !other.isEmpty() && !other.equals(Origin.originOf(base)) ? other
+        : origin.find() ? origin.group() : "";
     spec.prefix = "";
     spec.path = path;
     spec.suffix = "";
