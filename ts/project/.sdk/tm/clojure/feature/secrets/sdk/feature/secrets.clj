@@ -379,6 +379,8 @@
         (let [jf (vs/getprop res "json")
               parsed (if (vs/isfunc jf) (jf) (vs/getprop res "body"))
               token (when (vs/ismap parsed) (vs/getprop parsed (:response x)))]
+          (when-not (vs/isfunc jf)
+            (core/cancel-body res))
           (when-not (and (string? token) (seq token))
             (throw (sekreto/sekretoerror
                     (str "secrets: token exchange returned no '" (:response x)

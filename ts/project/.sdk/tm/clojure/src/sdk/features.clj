@@ -956,6 +956,8 @@
                    (let [jf (vs/getprop res "json")
                          data (when (fn? jf) (try (jf) (catch Throwable _ nil)))
                          headers (if (vs/ismap (vs/getprop res "headers")) (vs/clone (vs/getprop res "headers")) (vs/jm))]
+                     (when-not (or (fn? jf) (string? (vs/getprop res "body")))
+                       (core/cancel-body res))
                      (vs/jm "status" (vs/getprop res "status") "statusText" (vs/getprop res "statusText")
                             "data" data "headers" headers
                             "text" (let [body (vs/getprop res "body")] (when (string? body) body)))))

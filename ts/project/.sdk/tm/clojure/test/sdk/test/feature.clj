@@ -765,6 +765,29 @@
                     (t/is-true (handed a 0) "the cache handed on a copy it had read")
                     (t/is-true (handed b 1) "the second read was handed on as returned")
                     (t/is-eq (mget (h-track h "_cache") "bypass") 2 "bypass"))))
+    ;; The answer a replay stands in for, its body unread, is let go once; one
+    ;; read by its json or its text, or passed by unread for another type, is not.
+    (check "cache-lets-go-once-an-answer-the-replay-stands-in-for-its-body-unread" "cache"
+           (fn [] (let [shape (fn [as]
+                                (let [released (atom 0)
+                                      [server _] (recording-server
+                                                  (fn [_n _fd]
+                                                    (let [res (held 200 released)]
+                                                      (when-not (= :json as) (.remove ^java.util.Map res "json"))
+                                                      (case as
+                                                        :json nil
+                                                        :text (.put ^java.util.Map res "body" "{}")
+                                                        (.remove ^java.util.Map res "body"))
+                                                      (when (= :wav as)
+                                                        (.put ^java.util.Map res "headers" (vs/jm "content-type" "audio/wav")))
+                                                      [res nil])))
+                                      h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
+                                  (h-op h :path "/w/1")
+                                  @released))]
+                    (t/is-eq {"no reader" (shape :none) "read by its json" (shape :json)
+                              "read by its text" (shape :text) "another type than JSON" (shape :wav)}
+                             {"no reader" 1 "read by its json" 0 "read by its text" 0 "another type than JSON" 0}
+                             "the answers were let go"))))
     (check "cache-refetches-after-ttl" "cache"
            (fn [] (let [c (make-clock)
                         [server calls] (recording-server nil)
