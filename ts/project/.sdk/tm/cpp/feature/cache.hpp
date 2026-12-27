@@ -344,6 +344,8 @@ private:
       if (jf.is_injector()) {
         vs::Injection inj(Value::undef(), Value::undef());
         snap.data = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+      } else {
+        util::cancelBody(res);
       }
 
       Value headers = getp(res, "headers");

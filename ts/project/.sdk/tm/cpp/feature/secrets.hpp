@@ -974,7 +974,8 @@ private:
 
     Value parsed = Value::undef();
     Value jf = mapget(res, "json");
-    if (jf.is_injector()) {
+    bool read = jf.is_injector();
+    if (read) {
       vs::Injection inj(Value::undef(), Value::undef());
       parsed = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
     } else {
@@ -983,6 +984,9 @@ private:
     }
 
     Value token = getp(parsed, x.response);
+
+    if (!read) util::cancelBody(res);
+
     if (!token.is_string() || token.as_string().empty()) {
       return "secrets: token exchange returned no '" + x.response + "' field from " + url;
     }

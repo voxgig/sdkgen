@@ -2043,6 +2043,37 @@ static void letGo_timeout() {
             "let go: an answer the timeout gave up on, once");
 }
 
+// The times the answer a cache replay stands in for is let go: 1 for one
+// that offers no json, whose body the snapshot does not read, 0 for one it
+// reads or passes by unread.
+static int cachedReleased(const std::string& shape) {
+  auto count = std::make_shared<std::atomic<int>>(0);
+  FetcherFn server = [count, shape](CtxPtr, const std::string&, const Value&) -> Value {
+    Value headers = "another type than JSON" == shape
+      ? vmap({{"content-type", Value(std::string("audio/wav"))}}) : vmap();
+    Value res = "read by its json" == shape ? fhResponse(200, vmap({{"id", Value("w1")}}), headers)
+      : vmap({{"status", Value(200)}, {"statusText", Value("OK")}, {"headers", headers}});
+    map_put(res, "stream", Value(vs::Injector([count](vs::Injection&, const Value& arg,
+                                                      const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*count)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+  auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(), Value::undef())});
+  h->op(fhOp("load").setPath("/w/1"));
+  return count->load();
+}
+
+static void letGo_cache() {
+  if (!have({"cache"})) return;
+  std::string got = "no reader " + std::to_string(cachedReleased("no reader")) +
+    ", read by its json " + std::to_string(cachedReleased("read by its json")) +
+    ", another type than JSON " + std::to_string(cachedReleased("another type than JSON"));
+  ASSERT_EQ(got, std::string("no reader 1, read by its json 0, another type than JSON 0"),
+            "let go: the answer a replay stands in for, its body unread, once");
+}
+
 int main() {
   T_RUN(transfer_retryStreamReopened);
   T_RUN(transfer_retryStreamSpent);
@@ -2052,6 +2083,7 @@ int main() {
   T_RUN(transfer_retryDownloadBodyNotRetried);
   T_RUN(letGo_retry);
   T_RUN(letGo_timeout);
+  T_RUN(letGo_cache);
   T_RUN(transfer_metricsAuditBytesMoved);
   T_RUN(transfer_validateBinaryContent);
   T_RUN(transfer_liftRefusesASourceInAPlainField);
