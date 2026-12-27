@@ -244,6 +244,7 @@ defmodule ProjectName.Feature.Cache do
           _ -> nil
         end
       else
+        ProjectName.Transfer.cancel_body(res)
         nil
       end
 

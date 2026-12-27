@@ -689,6 +689,38 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "cache lets go of the answer a replay stands in for, its body unread, once" do
+    if has?("cache") do
+      let_go = fn shape ->
+        released = :counters.new(1, [])
+
+        server = fn _fctx, _u, _fd ->
+          headers =
+            if shape == "another type than JSON", do: S.jm(["content-type", "audio/wav"]), else: S.jm([])
+
+          res =
+            if shape == "read by its json",
+              do: FH.make_response(200, H.deep(%{"id" => "w1"}), headers),
+              else: S.jm(["status", 200, "statusText", "OK", "headers", headers])
+
+          S.setprop(res, "cancel", fn -> :counters.add(released, 1, 1) end)
+          {res, nil}
+        end
+
+        h = harness([fspec("cache")], %{server: server})
+        FH.op(h, %{path: "/w/1"})
+        :counters.get(released, 1)
+      end
+
+      unread = let_go.("no reader")
+      read = let_go.("read by its json")
+      other = let_go.("another type than JSON")
+
+      assert "no reader #{unread}, read by its json #{read}, another type than JSON #{other}" ==
+               "no reader 1, read by its json 0, another type than JSON 0"
+    end
+  end
+
   test "cache refetches after the ttl" do
     if has?("cache") do
       clock = FH.make_clock()
