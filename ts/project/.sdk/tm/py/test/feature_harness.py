@@ -304,10 +304,11 @@ class Harness:
     # Run one operation through the mini pipeline (mirrors the generated
     # entity _run_op: hook, short-circuit, make*, hook, ...).
     # `sources` are binary field values as the lift leaves them; `fetchdef`
-    # is what a fetch definition carries beyond the request (transfer, reopen).
+    # is what a fetch definition carries beyond the request (transfer, reopen);
+    # `point` is the point the operation reaches, where a case needs its servers.
     def op(self, op="load", entity="widget", method=None, path=None,
            query=None, headers=None, body=None, ctrl=None,
-           reqmatch=None, reqdata=None, sources=None, fetchdef=None):
+           reqmatch=None, reqdata=None, sources=None, fetchdef=None, point=None):
         opname = op
         method = method or default_method(opname)
 
@@ -319,6 +320,8 @@ class Harness:
         if self.cleancfg is not None:
             ctx.cleancfg = self.cleancfg
         ctx.sources = sources
+        if point is not None:
+            ctx.point = point
 
         self.feature_hook(ctx, "PostConstructEntity")
 

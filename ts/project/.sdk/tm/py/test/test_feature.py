@@ -1297,6 +1297,46 @@ class TestPagingFeature:
         h.op(op="list", path="/w")
         assert not re.search(r"[?&]page=", calls[0]["url"])
 
+    def test_a_link_to_a_server_the_operation_declares_is_followed_there(self):
+        point = {"servers": [{"url": "https://files.api.test/v1"}]}
+        link = '<https://files.api.test/v1/widget?after=b3>; rel="next"'
+        server, calls = recording_server(lambda n, _fd: make_response(
+            200, [1], {"link": link}) if 1 == n else make_response(200, [2]))
+        h = make_client([{"name": "paging"}], server=server)
+        pg = {}
+        ctrl = {"paging": pg}
+        h.op(op="list", path="/widget", ctrl=ctrl, point=point)
+        assert pg["foreign"] is None and pg["hasMore"] is True, pg
+        h.op(op="list", path="/widget", ctrl=ctrl, point=point)
+        assert [call["url"] for call in calls] == [
+            "http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3"]
+        assert pg["hasMore"] is False
+
+        other, _calls = recording_server(lambda _n, _fd: make_response(200, [1], {"link": link}))
+        alone = {}
+        make_client([{"name": "paging"}], server=other).op(
+            op="list", path="/widget", ctrl={"paging": alone})
+        assert alone["foreign"] == "https://files.api.test/v1/widget?after=b3"
+        assert alone["hasMore"] is False
+
+    def test_a_path_in_a_link_from_a_declared_server_it_followed_stays_on_that_server(self):
+        point = {"servers": [{"url": "https://files.api.test/v1"}]}
+        links = ['<https://files.api.test/v1/widget?after=b3>; rel="next"',
+                 '</v1/widget?after=c4>; rel="next"']
+        server, calls = recording_server(lambda n, _fd: make_response(
+            200, [n], {"link": links[n - 1]}) if n <= len(links) else make_response(200, [n]))
+        h = make_client([{"name": "paging"}], server=server)
+        pg = {}
+        ctrl = {"paging": pg}
+        h.op(op="list", path="/widget", ctrl=ctrl, point=point)
+        h.op(op="list", path="/widget", ctrl=ctrl, point=point)
+        assert pg["next"] == "https://files.api.test/v1/widget?after=c4"
+        h.op(op="list", path="/widget", ctrl=ctrl, point=point)
+        assert [call["url"] for call in calls] == [
+            "http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+            "https://files.api.test/v1/widget?after=c4"]
+        assert pg["hasMore"] is False
+
 
 # --- streaming --------------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("streaming"),

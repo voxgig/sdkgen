@@ -10,6 +10,7 @@ import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.media import header_value, is_json_media
+from projectname_sdk.utility.origin import bare_of
 from projectname_sdk.utility.transfer import cancel_body
 
 
@@ -52,7 +53,10 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         utility = ctx.utility
         inner = utility.fetcher
 
+        # A request to another origin is not the API's to keep.
         def cache_fetcher(fctx, fullurl, fetchdef):
+            if bare_of(fctx, fullurl, fetchdef) is not None:
+                return inner(fctx, fullurl, fetchdef)
             return self._through(fctx, fullurl, fetchdef, inner)
 
         utility.fetcher = cache_fetcher
@@ -156,6 +160,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
             "data": data,
             "headers": headers,
             "text": body if isinstance(body, str) else None,
+            "url": res.get("url"),
         }
 
     # The text the transport read, or bytes when it read none: a replay offers
@@ -163,13 +168,17 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
     def _replay(self, snapshot):
         data = snapshot.get("data")
         text = snapshot.get("text")
-        return {
+        replay = {
             "status": snapshot.get("status"),
             "statusText": snapshot.get("statusText"),
             "body": b"not-used" if text is None else text,
             "json": lambda: data,
             "headers": dict(snapshot.get("headers") or {}),
         }
+        # Where the answer came from, which the cost feature checks before it reads a price.
+        if isinstance(snapshot.get("url"), str):
+            replay["url"] = snapshot["url"]
+        return replay
 
     # Runs under the lock.
     def _evict(self):
