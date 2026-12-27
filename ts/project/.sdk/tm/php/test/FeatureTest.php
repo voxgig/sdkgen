@@ -937,6 +937,31 @@ class FeatureTest extends TestCase
         $this->assertSame(2, $h->client->_cache['bypass']);
     }
 
+    public function test_cache_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once(): void
+    {
+        $this->needs('cache');
+        $shapes = [];
+        foreach ([['no reader', false, null], ['read by its json', true, null],
+            ['another type than json', false, 'audio/wav']] as [$shape, $reads, $mtype]) {
+            $body = FtHarness::letGo();
+            $answer = FtHarness::held(200, $body);
+            if (!$reads) {
+                unset($answer['json']);
+            }
+            if (null !== $mtype) {
+                $answer['headers'] = ['content-type' => $mtype];
+            }
+            $rec = new FtRecorder(fn (int $_n) => $answer);
+            $h = new FtHarness([
+                ['name' => 'cache'],
+            ], $rec->server());
+            $h->op(['op' => 'load', 'path' => '/w/1']);
+            $shapes[$shape] = $body->released;
+        }
+        $this->assertSame(['no reader' => 1, 'read by its json' => 0, 'another type than json' => 0], $shapes,
+            'the answers were let go ' . json_encode($shapes) . ' time(s)');
+    }
+
     public function test_cache_refetches_after_the_ttl(): void
     {
         $this->needs('cache');
