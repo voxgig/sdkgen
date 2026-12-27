@@ -1593,18 +1593,61 @@ final class SecretsFeatureTest: XCTestCase {
       }
       return res
     }
-    _ = withSecrets { extend in
+    _ = exchangeClient(counting, exchange).direct(vm(("path", .string("/thing"))))
+    return seen.map { "\($0.0): \($0.1.count)" }
+  }
+
+  // A client whose chain resolves REFRESH01 and whose `exchange` buys the
+  // token, through `fetch`.
+  private func exchangeClient(_ fetch: @escaping SystemFetch, _ exchange: (String, Value)) -> ProjectNameSDK {
+    return withSecrets { extend in
       let opts = VMap()
       opts.entries["base"] = .string(SecretsFeatureTest.BASE)
       opts.entries["allow"] = .map(vm(("op", .list([.string("direct")]))))
-      opts.entries["system"] = .map(vm(("fetch", .nat(counting))))
+      opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
       opts.entries["feature"] = chainOpts(working("REFRESH01"), [exchange])
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
       return try! SdkRunner.extendedClient(keyed(opts))
-    }.direct(vm(("path", .string("/thing"))))
-    return seen.map { "\($0.0): \($0.1.count)" }
+    }
+  }
+
+  // An exchange answer without json() is let go once its token is taken or
+  // found missing; one read by its json is not.
+  func testAnExchangeAnswerItsJsonDoesNotReadIsLetGoOnceItsTokenTakenOrNot() {
+    var got: [String: [Int]] = [:]
+    var data: SecretsWire?
+    for shape in ["a reader", "data", "read by its json"] {
+      let wire = SecretsWire()
+      var held: [LetGo] = []
+      let fetch: SystemFetch = { url, fetchdef in
+        let res = wire.fetch(url, fetchdef)
+        guard url.hasSuffix("/auth/token"), let m = res.asMap else { return res }
+        let answer = LetGo()
+        held.append(answer)
+        let cancel: () -> Void = { answer.count += 1 }
+        m.entries["cancel"] = .nat(cancel)
+        if "a reader" == shape {
+          let reader: () throws -> Data? = { nil }
+          m.entries["stream"] = .nat(reader)
+        }
+        if "data" == shape, let jf = m.entries["json"]?.asNative as? NativeCall0 {
+          m.entries["body"] = jf()
+        }
+        if "read by its json" != shape {
+          m.entries.removeValue(forKey: "json")
+        }
+        return res
+      }
+      _ = exchangeClient(fetch, exchangeOn()).direct(vm(("path", .string("/thing"))))
+      got[shape] = held.map { $0.count }
+      if "data" == shape {
+        data = wire
+      }
+    }
+    credentialIs(data?.api().first?.auth ?? "", "ACCESS01")
+    XCTAssertEqual(got, ["a reader": [1], "data": [1], "read by its json": [0]])
   }
 
   // ===================================================================

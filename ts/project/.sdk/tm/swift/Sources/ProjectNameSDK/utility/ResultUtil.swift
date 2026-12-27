@@ -73,9 +73,11 @@ func resultBodyUtil(_ ctx: Context) -> Result {
     }
     // An answer still unread, a file point's error among them, is read to a
     // bound for its preview, and the rest let go.
+    var previewed = false
     if let resp = response, let reader = resp.stream,
       400 <= result.status || gpath(ctx.point, "response", "kind").asString == "raw"
     {
+      previewed = true
       let preview = boundedText(reader, errorBodyMax)
       resp.cancel?()
       resp.stream = nil
@@ -86,6 +88,8 @@ func resultBodyUtil(_ ctx: Context) -> Result {
     }
     if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) {
       result.body = jf()
+    } else if let resp = response, result.err != nil, !previewed {
+      resp.cancel?()
     }
     if let text = response?.body.asString { result.text = text }
     if let resp = response, resp.unreadable {
