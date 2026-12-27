@@ -3,7 +3,6 @@ package core
 import (
 	"fmt"
 	"io"
-	"reflect"
 	"regexp"
 	"strings"
 
@@ -73,16 +72,15 @@ func NewResponse(resmap map[string]any) *Response {
 	}
 }
 
-// LetGo closes the readers of an answer no one reads; one reader held as both
-// its stream and its body is closed once.
+// LetGo closes the reader of an answer no one reads: its stream, which stands
+// for its body, or else its body.
 func LetGo(stream any, body any) {
-	first, _ := stream.(io.Closer)
-	if nil != first {
-		first.Close()
+	held := body
+	if nil != stream {
+		held = stream
 	}
-	second, _ := body.(io.Closer)
-	if nil != second && !(nil != first && reflect.ValueOf(first).Comparable() && first == second) {
-		second.Close()
+	if closer, is := held.(io.Closer); is {
+		closer.Close()
 	}
 }
 
