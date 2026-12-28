@@ -649,7 +649,7 @@ local function send_once(fullurl, fetchdef, trust, most)
     status = code,
     statusText = status_text,
     headers = resp_headers,
-    json = function() return json_body end,
+    json = media.text_json(not cut and body or nil, json_body),
     body = body,
     unreadable = unreadable,
   }, nil

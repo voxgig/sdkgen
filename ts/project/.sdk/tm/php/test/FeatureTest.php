@@ -171,8 +171,8 @@ class FtHarness
     // values it parsed from it.
     public static function texted(string $text, array $headers = []): array
     {
-        return array_merge(self::response(200, json_decode($text, true), $headers),
-            ['body' => $text, 'unreadable' => false]);
+        return array_merge(self::response(200, null, $headers), ['body' => $text,
+            'json' => ProjectNameMedia::textJson($text, json_decode($text, true)), 'unreadable' => false]);
     }
 
     // A body that counts the times it is let go.
@@ -1076,6 +1076,17 @@ class FeatureTest extends TestCase
             $this->assertSame($ours, $h->op(['path' => '/w/1'])['data'], $how);
             $this->assertCount(1, $rec->calls, $how);
         }
+    }
+
+    // No JSON, so that a reading of it shows.
+    public function test_cache_a_miss_takes_the_value_the_transport_read_and_reads_no_text(): void
+    {
+        $this->needs('cache');
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000]]],
+            fn (): array => [array_merge(FtHarness::response(200),
+                ['body' => 'unread', 'json' => ProjectNameMedia::textJson('unread', ['id' => 'w1'])]), null]);
+        $this->assertSame(['id' => 'w1'], $h->op(['path' => '/w/1'])['data']);
+        $this->assertSame([6], array_column(self::held($h, 'store'), 'size'));
     }
 
     public function test_cache_hands_on_unread_what_it_will_not_store(): void

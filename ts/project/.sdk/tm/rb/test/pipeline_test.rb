@@ -442,8 +442,9 @@ class PipelineTest < Minitest::Test
 
   ITEMS = [{ "id" => "item0" }, { "id" => "item1" }, { "id" => "item2" }].freeze
 
-  # The first entity the client makes, whatever this API names it.
-  def an_entity(client)
+  # The first entity the client makes that has an operation, whatever this API
+  # names it.
+  def an_entity(client, op = :make)
     client.public_methods(false).sort.each do |m|
       next unless m.to_s.match?(/\A[A-Z]/)
       ent = begin
@@ -451,9 +452,9 @@ class PipelineTest < Minitest::Test
       rescue StandardError, ArgumentError
         next
       end
-      return ent if ent.respond_to?(:make)
+      return ent if ent.respond_to?(op)
     end
-    skip("this SDK has no entity")
+    skip("this SDK has no entity with a #{op}")
   end
 
   # A hook that records each name it fires, in front of the client's own.
@@ -1258,6 +1259,138 @@ class PipelineTest < Minitest::Test
                    read_answer(more, json, { "cache" => { "active" => true, "ttl" => 10000 } })
     end
   end
+
+  # Spaced, so that no copy of the body is this text again.
+  RECORD_TEXT = '{ "items": { "id": "item0", "b": [1, { "x": null }], "a": 2.5 } }'
+  RECORD = JSON.parse(RECORD_TEXT)["items"]
+  ONE_PATH = { "req" => "`reqdata`", "res" => "`body.items`" }.freeze
+  SINGLE = { "load" => "GET", "create" => "POST", "update" => "PUT", "patch" => "PATCH", "remove" => "DELETE" }.freeze
+
+  # A client whose every operation takes the test's transform and answer. Its
+  # hooks are the test's alone, so that no feature of the project takes a part.
+  class Driven
+    attr_reader :client, :sent, :hooks, :ctx
+
+    def initialize(transform, options = {})
+      @sent = []
+      @hooks = {}
+      off = { "retry" => { "active" => false }, "cache" => { "active" => false } }
+      given = { "base" => "http://h", "auth" => { "active" => false },
+                "system" => { "fetch" => ->(_url, fetchdef) { answer(fetchdef) } } }.merge(options)
+      given["feature"] = off.merge(options["feature"] || {})
+      @client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(given))
+      @client.get_root_ctx.utility.feature_hook = lambda do |ctx, name|
+        if "PrePoint" == name
+          @ctx = ctx
+          ctx.out["point"] = { "method" => SINGLE[ctx.op.name], "parts" => ["a"], "params" => [], "args" => {},
+                               "transform" => transform }
+        end
+        @hooks[name]&.call(ctx)
+      end
+    end
+
+    def answer(fetchdef)
+      @sent << fetchdef["body"]
+      [{ "status" => 200, "statusText" => "OK", "headers" => {}, "body" => RECORD_TEXT.dup,
+         "json" => -> { JSON.parse(RECORD_TEXT) } }, nil]
+    end
+  end
+
+  # What a module's function was called with while the block ran.
+  def called(mod, name)
+    real = mod.method(name)
+    calls = []
+    mod.define_singleton_method(name) { |*args| calls << args.first; real.call(*args) }
+    yield calls
+    calls
+  ensure
+    mod.define_singleton_method(name, real)
+  end
+
+  def changed(record)
+    record["id"] = record["b"][1]["x"] = "changed"
+  end
+
+  SINGLE.each_key do |op|
+    define_method("test_one_path_an_entity_holds_the_value_itself_and_hands_out_copies_#{op}") do
+      sdk = Driven.new(ONE_PATH)
+      ent = an_entity(sdk.client, op)
+      shaped = called(ProjectNameStruct, :transform) { ent.public_send(op, {}) }
+      assert_equal RECORD, sdk.ctx.result.resdata
+      assert_same sdk.ctx.result.body["items"], ent.instance_variable_get(:@_data), "the record was copied"
+      changed(ent.data_get)
+      assert_equal RECORD, ent.data_get, "a change to what data_get gave reached the entity"
+      assert_empty shaped
+    end
+  end
+
+  def test_one_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped
+    [["`body.nope`", nil], ["`body.items.b.1.x`", nil], ["`body.items.id`", "item0"],
+     [{ "id" => "`body.items.id`", "none" => "`body.nope`" }, { "id" => "item0" }]].each do |res, want|
+      sdk = Driven.new({ "req" => "`reqdata`", "res" => res })
+      ent = an_entity(sdk.client, "load")
+      shaped = called(ProjectNameStruct, :transform) { ent.load }
+      assert_equal [want], [sdk.ctx.result.resdata], res.to_s
+      assert_equal res.is_a?(Hash), !shaped.empty?, res.to_s
+    end
+  end
+
+  %w[create update patch].each do |op|
+    define_method("test_one_path_a_body_is_a_copy_of_the_callers_data_which_a_hook_may_write_into_#{op}") do
+      make = -> { { "name" => "n", "list" => [{ "n" => 1.5 }], "none" => nil } }
+      sdk = Driven.new(ONE_PATH)
+      ent = an_entity(sdk.client, op)
+      data = make.call
+      shaped = called(ProjectNameStruct, :transform) do
+        ent.public_send(op, data)
+        sdk.hooks["PreRequest"] = ->(ctx) { ctx.spec.body["name"] = ctx.spec.body["list"][0]["n"] = "hook" }
+        ent.public_send(op, data)
+      end
+      assert_equal ['{"name":"n","list":[{"n":1.5}],"none":null}',
+                    '{"name":"hook","list":[{"n":"hook"}],"none":null}'], sdk.sent
+      assert_equal make.call, data, "a hook changed the data of the caller"
+      assert_empty shaped
+    end
+  end
+
+  def test_one_path_an_explain_record_holds_data_of_its_own_with_clean_off_too
+    [true, false].each do |active|
+      ctrl = { "explain" => {} }
+      ent = an_entity(Driven.new(ONE_PATH, { "clean" => { "active" => active } }).client, "load")
+      ent.load(nil, ctrl)
+      held = ctrl["explain"]["result"]
+      held = { "body" => held.body, "resdata" => held.resdata } unless held.is_a?(Hash)
+      [held["resdata"], held["body"]["items"]].each do |record|
+        assert_equal RECORD, record
+        changed(record)
+      end
+      assert_equal RECORD, ent.data_get, "a change to the record reached the entity"
+    end
+  end
+
+  def test_an_answer_is_parsed_once_from_the_server_as_a_miss_and_as_a_hit
+    known = ProjectNameConfig.shared_config["feature"]
+    (["", "cache", "timeout"] & ["", *known.keys]).each do |wrapped|
+      cached = "" != wrapped && known.key?("cache")
+      ProjectNameEventStreamTest.serving(200, "application/json", RECORD_TEXT) do |base|
+        sdk = Driven.new(ONE_PATH, {
+          "base" => base, "system" => {},
+          "feature" => { "cache" => { "active" => cached, "ttl" => 10000 }, "timeout" => { "active" => "timeout" == wrapped } }
+        })
+        ent = an_entity(sdk.client, "load")
+        [-> { sdk.client.direct({ "path" => "b" })["data"]["items"] },
+         -> { ent.load.instance_variable_get(:@_data) }].each do |read|
+          3.times do
+            record = nil
+            texts = called(JSON, :parse) { record = read.call }
+            assert_equal 1, texts.count(RECORD_TEXT), "under #{wrapped.inspect}"
+            assert_equal RECORD, record, "a change made to an answer before it is here"
+            changed(record)
+          end
+        end
+      end
+    end
+  end
 end
 
 
@@ -1348,7 +1481,7 @@ class ProjectNameEventStreamTest < Minitest::Test
   EVENTS = "text/event-stream"
 
   # Yields the base URL of a server that answers each request so.
-  def serving(status, ctype, text)
+  def self.serving(status, ctype, text)
     server = TCPServer.new("127.0.0.1", 0)
     thread = Thread.new do
       loop do
@@ -1375,7 +1508,7 @@ class ProjectNameEventStreamTest < Minitest::Test
     ctx = utility.make_context.call({ "opname" => opname, "client" => sdk, "utility" => utility }, sdk.get_root_ctx)
     ctx.point = { "response" => { "kind" => "json", "media" => "application/json" },
                   "transform" => { "res" => "`body.item`" } }
-    serving(status, ctype, text) do |base|
+    self.class.serving(status, ctype, text) do |base|
       ctx.spec = ProjectNameSpec.new({ "base" => base, "path" => "thing", "method" => "POST",
                                        "headers" => {}, "step" => "s" })
       [utility.make_request, utility.make_response, utility.make_result].each do |step|
@@ -1475,7 +1608,7 @@ class ProjectNameEventStreamTest < Minitest::Test
 
   def test_direct_answers_its_text_as_the_data
     direct = lambda do |status, ctype, text|
-      serving(status, ctype, text) do |base|
+      self.class.serving(status, ctype, text) do |base|
         client({ "base" => base }).direct({ "method" => "POST", "path" => "thing", "body" => { "stream" => true } })
       end
     end

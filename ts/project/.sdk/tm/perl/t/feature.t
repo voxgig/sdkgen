@@ -57,8 +57,9 @@ sub make_response {
 # values it parsed from it.
 sub make_texted {
   my ($text, $headers) = @_;
-  my $res = make_response(200, Voxgig::Struct::parse_json($text), $headers);
+  my $res = make_response(200, undef, $headers);
   $res->{body} = $text;
+  $res->{json} = ProjectNameUtilities::text_json($text, Voxgig::Struct::parse_json($text));
   $res->{unreadable} = 0;
   return $res;
 }
@@ -921,6 +922,10 @@ if (has_feature('cache')) {
   for my $case (
     ['in place', sub { $_[0]{json}->()->{name} = 'ours' }],
     ['its own json', sub { $_[0]{json} = sub { Voxgig::Struct::jm('id' => 'w1', 'name' => 'ours') } }],
+    ['in place, once read', sub {
+      my $read = $_[0]{json};
+      $_[0]{json} = sub { my $data = $read->(); $data->{name} = 'ours'; return $data };
+    }],
   ) {
     my ($how, $change) = @$case;
     my ($server, $calls) = recording_server(sub {
@@ -932,6 +937,19 @@ if (has_feature('cache')) {
     is($written->($h->op('path' => '/w/1')->{data}), '{"id":"w1","name":"ours"}',
       "cache keeps what a wrapper beneath it changed, $how: answer $_") for 1, 2;
     is(scalar @$calls, 1, "cache keeps what a wrapper beneath it changed, $how: 1 call");
+  }
+
+  # No JSON, so that a reading of it shows.
+  {
+    my $value = { 'id' => 'w1' };
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => sub {
+      my $res = make_response(200);
+      $res->{body} = 'unread';
+      $res->{json} = ProjectNameUtilities::text_json('unread', $value);
+      return ($res, undef);
+    });
+    is($h->op('path' => '/w/1')->{data}, $value, 'cache: a miss takes the value the transport read');
+    is_deeply([map { $_->{size} } values %{ $h->feature('cache')->{store} }], [6], 'cache: a miss reads no text');
   }
 
   for my $case (

@@ -262,7 +262,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
             'data' => null,
         ];
         if ($snapshot['text'] !== null) {
-            $data = self::body($snapshot);
+            $data = ProjectNameMedia::givesText($res['json'] ?? null, $body) ? $given : self::body($snapshot);
             if ($data === $given) {
                 return [$snapshot, $data];
             }

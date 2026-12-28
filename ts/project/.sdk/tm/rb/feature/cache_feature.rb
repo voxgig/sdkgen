@@ -88,9 +88,11 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
 
     if ttl > 0
       given = nil
-      if res["json"].is_a?(Proc) && ProjectNameUtilities.body?(res)
+      json = res["json"]
+      told = json.is_a?(ProjectNameUtilities::TextJson) && json.reads?(res["body"])
+      if json.is_a?(Proc) && ProjectNameUtilities.body?(res)
         begin
-          given = res["json"].call
+          given = json.call
         rescue StandardError => failed
           # Not stored: the operation meets the failure.
           _track("bypass")
@@ -99,7 +101,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       else
         ProjectNameUtilities.cancel_body(res)
       end
-      snapshot, data = _snapshot(res, given)
+      snapshot, data = _snapshot(res, given, told)
       size = self.class.size(snapshot)
       if size > _size_max
         _track("bypass")
@@ -211,7 +213,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
   # What the store keeps of a response, and the body of this answer. It keeps
   # the text where reading it gives what the answer's json gave, else a copy of
   # those values.
-  def _snapshot(res, given)
+  def _snapshot(res, given, told)
     snapshot = {
       "status" => res["status"],
       "statusText" => res["statusText"],
@@ -222,8 +224,8 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       "data" => nil,
     }
     unless snapshot["text"].nil?
-      data = _body(snapshot)
-      return snapshot, data if self.class.same(data, given)
+      data = told ? given : _body(snapshot)
+      return snapshot, data if told || self.class.same(data, given)
     end
     snapshot["valued"] = true
     snapshot["data"] = self.class.copy(given)

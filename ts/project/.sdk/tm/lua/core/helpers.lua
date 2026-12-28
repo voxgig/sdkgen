@@ -15,6 +15,36 @@ function helpers.to_map(v)
 end
 
 
+-- A copy of a body's values, each table marked as a list or an object where it
+-- was. A table with another metatable is handed on as it is.
+---@param val any
+---@return any
+function helpers.copy_value(val)
+  local meta = getmetatable(val)
+  if type(val) ~= "table" or (meta ~= nil and (type(meta) ~= "table" or meta.__jsontype == nil)) then
+    return val
+  end
+  local out = {}
+  for k, v in pairs(val) do
+    out[k] = helpers.copy_value(v)
+  end
+  return setmetatable(out, meta)
+end
+
+
+-- The path of a transform that is one plain path: it reads a value and shapes
+-- none, so its reader takes the value as it stands.
+---@param form any
+---@return string?
+function helpers.form_path(form)
+  local path = type(form) == "string" and string.match(form, "^`([^`$]+)`$") or nil
+  if path == nil or string.find("." .. path .. ".", "..", 1, true) then
+    return nil
+  end
+  return path
+end
+
+
 function helpers.to_int(v)
   if type(v) == "number" then
     return math.floor(v)

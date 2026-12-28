@@ -16,6 +16,33 @@ module ProjectNameUtilities
     "\xEF\xBB\xBF".b == text.byteslice(0, 3).b ? text.byteslice(3..) : text
   end
 
+  # The json of an answer whose text its transport has read already. It is
+  # unread until the value is taken, which its taker may write into.
+  class TextJson < Proc
+    # The block sets the mark, as every way to call a proc runs it.
+    # @param text [String, nil]
+    # @return [TextJson]
+    def self.new(text, &value)
+      unread = [true]
+      super(text, unread) { unread.clear; value.call }
+    end
+
+    # @param text [String, nil]
+    # @param unread [Array<Boolean>]
+    def initialize(text, unread)
+      super()
+      @text = text.dup
+      @unread = unread
+    end
+
+    # Whether to read this text would give what a call gives.
+    # @param text [Object]
+    # @return [Boolean]
+    def reads?(text)
+      @unread.any? && text == @text
+    end
+  end
+
   # @param media [String, nil]
   # @return [Boolean]
   def self.json_media?(media)

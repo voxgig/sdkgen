@@ -1,4 +1,3 @@
-local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
 
 local entityUpdateOp = {}
@@ -25,7 +24,7 @@ function EntyClass:update(reqdata, ctrl)
         self._match = ctx.result.resmatch
       end
       if ctx.result.resdata ~= nil then
-        self._data = helpers.to_map(vs.clone(ctx.result.resdata)) or {}
+        self._data = helpers.to_map(ctx.result.resdata) or {}
       end
     end
   end)

@@ -488,8 +488,9 @@ class PipelineTest extends TestCase
 
     private const ITEMS = [['id' => 'item0'], ['id' => 'item1'], ['id' => 'item2']];
 
-    // The first entity the client makes, whatever this API names it.
-    private function an_entity(object $client): object
+    // The first entity the client makes that has an operation, whatever this
+    // API names it.
+    private function an_entity(object $client, string $op = 'make'): object
     {
         $methods = get_class_methods($client);
         sort($methods);
@@ -502,11 +503,11 @@ class PipelineTest extends TestCase
             } catch (\Throwable $e) {
                 continue;
             }
-            if (is_object($ent) && method_exists($ent, 'make')) {
+            if (is_object($ent) && method_exists($ent, $op)) {
                 return $ent;
             }
         }
-        $this->markTestSkipped('this SDK has no entity');
+        $this->markTestSkipped('this SDK has no entity with a ' . $op);
     }
 
     // A hook that records each name it fires, in front of the client's own.
@@ -1748,6 +1749,154 @@ class PipelineTest extends TestCase
         foreach (self::answers() as $name => [$more, $json, $operation, $direct, , $calls]) {
             $this->assertSame([[$operation, $operation], [$direct, $direct], $calls],
                 $this->readAnswer($more, $json, ['cache' => ['active' => true, 'ttl' => 10000]]), $name);
+        }
+    }
+
+
+    // --- a transform that is one path ------------------------------------------------
+
+    private const RECORD_TEXT = '{"items":{"id":"item0","b":[1,{"x":null}],"a":2.5}}';
+    private const ONE_PATH = ['req' => '`reqdata`', 'res' => '`body.items`'];
+    private const SINGLE = ['load' => 'GET', 'create' => 'POST', 'update' => 'PUT', 'patch' => 'PATCH',
+        'remove' => 'DELETE'];
+
+    public static function singles(): array
+    {
+        return array_map(fn (string $op): array => [$op], array_keys(self::SINGLE));
+    }
+
+    // A client whose every operation takes the test's transform and answer. Its
+    // hooks are the test's alone, so that no feature of the project takes a part.
+    private static function driven(array $transform, array $options = [], string $path = 'a'): object
+    {
+        $sdk = (object)['sent' => [], 'hooks' => [], 'ctx' => null, 'body' => json_decode(self::RECORD_TEXT, true)];
+        $options['feature'] = ($options['feature'] ?? []) +
+            ['retry' => ['active' => false], 'cache' => ['active' => false]];
+        $answer = function (string $_url, array $init) use ($sdk): array {
+            $sdk->sent[] = $init['body'] ?? null;
+            return [['status' => 200, 'statusText' => 'OK', 'headers' => [], 'body' => self::RECORD_TEXT,
+                'json' => fn () => $sdk->body], null];
+        };
+        $sdk->client = new ProjectNameSDK(Runner::atPath($options + ['base' => 'http://h',
+            'auth' => ['active' => false], 'system' => ['fetch' => $answer]]));
+        $sdk->client->get_root_ctx()->utility->feature_hook = function ($ctx, $name) use ($sdk, $transform, $path) {
+            if ('PrePoint' === $name) {
+                $sdk->ctx = $ctx;
+                $ctx->out['point'] = ['method' => self::SINGLE[$ctx->op->name], 'parts' => [$path], 'params' => [],
+                    'args' => [], 'transform' => $transform];
+            }
+            if (isset($sdk->hooks[$name])) {
+                $sdk->hooks[$name]($ctx);
+            }
+        };
+        return $sdk;
+    }
+
+    /** @dataProvider singles */
+    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
+    public function test_one_path_an_entity_holds_the_value_itself_and_hands_out_copies(string $op): void
+    {
+        $sdk = self::driven(self::ONE_PATH);
+        $ent = $this->an_entity($sdk->client, $op);
+        $ent->$op([]);
+        $want = json_decode(self::RECORD_TEXT, true)['items'];
+        $this->assertSame($want, $sdk->ctx->result->resdata);
+        $given = $ent->data_get();
+        $given['id'] = $given['b'][1]['x'] = 'changed';
+        $this->assertSame($want, $ent->data_get(), 'a change to what data_get gave reached the entity');
+
+        // An array has no identity, so what the call takes tells that none was copied.
+        $sdk->body['items']['many'] = array_map(fn (int $n): array => ['id' => "m{$n}"], range(1, 5000));
+        $copy = self::taken(fn () => \Voxgig\Struct\Struct::clone($sdk->body['items']));
+        $this->assertLessThan($copy / 2, self::taken(fn () => $ent->$op([])), 'the record was copied');
+        $this->assertSame($sdk->body['items'], self::held($ent, '_data'));
+    }
+
+    // The most memory a call takes beyond what is held before it.
+    private static function taken(callable $call): int
+    {
+        gc_collect_cycles();
+        memory_reset_peak_usage();
+        $from = memory_get_usage();
+        $call();
+        return memory_get_peak_usage() - $from;
+    }
+
+    public function test_one_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped(): void
+    {
+        foreach ([['`body.nope`', null], ['`body.items.b.1.x`', null], ['`body.items.id`', 'item0'],
+            [['id' => '`body.items.id`', 'none' => '`body.nope`'], ['id' => 'item0']]] as [$res, $want]) {
+            $sdk = self::driven(['req' => '`reqdata`', 'res' => $res]);
+            $this->an_entity($sdk->client, 'load')->load();
+            $this->assertSame($want, $sdk->ctx->result->resdata, (string)json_encode($res));
+        }
+    }
+
+    // As transform() gives them, whatever a transport or a hook of the caller made.
+    public function test_one_path_gives_every_map_as_an_array(): void
+    {
+        $sdk = self::driven(self::ONE_PATH);
+        $made = json_decode(self::RECORD_TEXT);
+        foreach ([$made, ['items' => $made->items], ['items' => (array)$made->items]] as $body) {
+            $sdk->body = $body;
+            $ent = $this->an_entity($sdk->client, 'load')->load();
+            $this->assertSame(json_decode(self::RECORD_TEXT, true)['items'], self::held($ent, '_data'));
+        }
+        $this->assertEquals(json_decode(self::RECORD_TEXT), $made, "the transport's own value changed");
+    }
+
+    public function test_one_path_a_body_is_a_copy_of_the_callers_data_which_a_hook_may_write_into(): void
+    {
+        foreach (['create', 'update', 'patch'] as $op) {
+            $sdk = self::driven(self::ONE_PATH);
+            $ent = $this->an_entity($sdk->client, $op);
+            $name = 'n';
+            $item = (object)['n' => 1.5];
+            $data = ['name' => &$name, 'list' => [$item], 'none' => null];
+            $ent->$op($data);
+            $sdk->hooks['PreRequest'] = function ($ctx) {
+                $ctx->spec->body['name'] = $ctx->spec->body['list'][0]['n'] = 'hook';
+            };
+            $ent->$op($data);
+            $this->assertSame(['{"name":"n","list":[{"n":1.5}],"none":null}',
+                '{"name":"hook","list":[{"n":"hook"}],"none":null}'], $sdk->sent, $op);
+            $this->assertSame(['n', 1.5], [$name, $item->n], 'a hook changed the data of the caller');
+        }
+    }
+
+    public function test_one_path_an_explain_record_holds_data_of_its_own_with_clean_off_too(): void
+    {
+        $want = json_decode(self::RECORD_TEXT, true)['items'];
+        foreach ([true, false] as $active) {
+            $sdk = self::driven(self::ONE_PATH, ['clean' => ['active' => $active]]);
+            $ent = $this->an_entity($sdk->client, 'load')->load(null, ['explain' => ['on' => true]]);
+            $held = $sdk->ctx->ctrl->explain['result'];
+            $held = is_array($held) ? (object)$held : $held;
+            $this->assertSame([$want, $want], [$held->resdata, $held->body['items']]);
+            $held->resdata['id'] = $held->resdata['b'][1]['x'] = $held->body['items']['id'] = 'changed';
+            $this->assertSame($want, $ent->data_get(), 'a change to the record reached the entity');
+        }
+    }
+
+    public function test_the_sdks_own_transport_reads_a_text_once_for_a_miss_too(): void
+    {
+        $known = ProjectNameConfig::shared_config()['feature'];
+        foreach (array_intersect(['', 'cache', 'timeout'], ['', ...array_keys($known)]) as $wrapped) {
+            [$served, $path] = $this->events_client([], 200, 'application/json', self::RECORD_TEXT);
+            $sdk = self::driven(self::ONE_PATH, ['base' => self::$events_base, 'system' => [],
+                'feature' => ['cache' => ['active' => '' !== $wrapped && isset($known['cache']), 'ttl' => 10000],
+                    'timeout' => ['active' => 'timeout' === $wrapped]]], $path);
+            $want = json_decode(self::RECORD_TEXT, true)['items'];
+            for ($n = 0; $n < 3; $n++) {
+                $record = $this->an_entity($sdk->client, 'load')->load();
+                $this->assertSame($want, self::held($record, '_data'), $wrapped);
+                $record->data_set(['id' => 'changed']);
+            }
+            [$res] = ($served->get_utility()->fetcher)($served->get_root_ctx(), self::$events_base . '/' . $path,
+                ['method' => 'GET', 'headers' => []]);
+            $this->assertTrue(ProjectNameMedia::givesText($res['json'], $res['body']));
+            $this->assertFalse(ProjectNameMedia::givesText($res['json'], ' ' . $res['body']));
+            $this->assertFalse(ProjectNameMedia::givesText(fn () => $res['json'](), $res['body']));
         }
     }
 

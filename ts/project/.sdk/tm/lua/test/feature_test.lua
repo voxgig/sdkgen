@@ -89,8 +89,9 @@ end
 -- make_response as the SDK's own transport answers: the text it read, and the
 -- values it parsed from it.
 local function make_texted(text, headers)
-  local res = make_response(200, media.read_json(text), headers)
+  local res = make_response(200, nil, headers)
   res.body = text
+  res.json = media.text_json(text, (media.read_json(text)))
   res.unreadable = false
   return res
 end
@@ -1179,6 +1180,14 @@ describe("feature", function()
         ["its own json"] = function(res)
           res.json = function() return { id = "w1", name = "ours" } end
         end,
+        ["in place, once read"] = function(res)
+          local read = res.json
+          res.json = function()
+            local data = read()
+            data.name = "ours"
+            return data
+          end
+        end,
       }) do
         local rec = recording_server(function()
           local res = make_texted('{"id":"w1","name":"theirs"}')
@@ -1193,6 +1202,20 @@ describe("feature", function()
         end
         assert.are.equal(1, #rec.calls, how)
       end
+    end)
+
+    -- No JSON, so that a reading of it shows.
+    it("takes, for a miss, the value the transport read, and reads no text", function()
+      local value = { id = "w1" }
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = function()
+        local res = make_response(200)
+        res.body, res.json = "unread", media.text_json("unread", value)
+        return res
+      end })
+      assert.are.equal(value, h.op({ op = "load", path = "/w/1" }).data)
+      assert.are.equal(6, h.feature("cache").size)
     end)
 
     it("hands on unread what it will not store", function()

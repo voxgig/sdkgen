@@ -13,6 +13,7 @@ local vs = require("utility.struct.struct")
 local BaseFeature = require("feature.base_feature")
 local media = require("utility.media")
 local ascii = require("utility.ascii")
+local helpers = require("core.helpers")
 local transfer = require("utility.transfer")
 
 local CacheFeature = {}
@@ -160,21 +161,6 @@ local function scope_under(scope, prefix)
 end
 
 
--- A copy of a body's values, each table marked as a list or an object where it
--- was. A table with another metatable is handed on as it is.
-local function copy_value(val)
-  local meta = getmetatable(val)
-  if type(val) ~= "table" or (meta ~= nil and (type(meta) ~= "table" or meta.__jsontype == nil)) then
-    return val
-  end
-  local out = {}
-  for k, v in pairs(val) do
-    out[k] = copy_value(v)
-  end
-  return setmetatable(out, meta)
-end
-
-
 -- Whether two bodies are the same in kind and in value. What the reader never
 -- makes is not the same.
 local function same_value(a, b)
@@ -205,7 +191,7 @@ end
 -- A body of one answer's own.
 local function snapshot_body(snapshot)
   if snapshot.valued then
-    return copy_value(snapshot.data)
+    return helpers.copy_value(snapshot.data)
   end
   local ok, data = pcall(media.read_json, snapshot.text)
   if ok then
@@ -316,6 +302,7 @@ function CacheFeature:_through(ctx, fullurl, fetchdef, inner)
   end
 
   local given = nil
+  local told = media.gives_text(res)
   if type(res["json"]) == "function" and media.has_body(res) then
     local ok, value = pcall(res["json"])
     if not ok then
@@ -333,7 +320,7 @@ function CacheFeature:_through(ctx, fullurl, fetchdef, inner)
     transfer.cancel_body(res)
   end
 
-  local snapshot, data = self:_snapshot(res, given)
+  local snapshot, data = self:_snapshot(res, given, told)
   local size = snapshot_size(snapshot)
   if size > self:_size_max() then
     self:_track("bypass")
@@ -457,7 +444,7 @@ end
 -- What the store keeps of a response, and the body of this answer. It keeps the
 -- text where reading it gives what the answer's json gave, else a copy of those
 -- values.
-function CacheFeature:_snapshot(res, given)
+function CacheFeature:_snapshot(res, given, told)
   local headers = {}
   if type(res["headers"]) == "table" then
     for k, v in pairs(res["headers"]) do
@@ -474,6 +461,9 @@ function CacheFeature:_snapshot(res, given)
     empty = not media.has_body(res),
     valued = false,
   }
+  if told then
+    return snapshot, given
+  end
   if snapshot.text ~= nil then
     local data = snapshot_body(snapshot)
     if same_value(data, given) then
@@ -481,7 +471,7 @@ function CacheFeature:_snapshot(res, given)
     end
   end
   snapshot.valued = true
-  snapshot.data = copy_value(given)
+  snapshot.data = helpers.copy_value(given)
   return snapshot, snapshot_body(snapshot)
 end
 

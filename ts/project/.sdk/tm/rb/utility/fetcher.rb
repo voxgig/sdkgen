@@ -584,7 +584,7 @@ module ProjectNameUtilities
       headers.delete("content-encoding")
       return {
         "status" => status, "statusText" => resp.message, "headers" => headers,
-        "json" => -> { json_body }, "body" => body, "unreadable" => unreadable,
+        "json" => TextJson.new(body) { json_body }, "body" => body, "unreadable" => unreadable,
       }, nil
     end
 
@@ -749,7 +749,7 @@ module ProjectNameUtilities
         "status" => resp.code.to_i,
         "statusText" => resp.message,
         "headers" => resp_headers,
-        "json" => -> { json_body },
+        "json" => ProjectNameUtilities::TextJson.new(body) { json_body },
         "body" => body,
         "unreadable" => unreadable,
       }, nil

@@ -58,6 +58,25 @@ local function transport_resp(status, data, headers)
 end
 
 
+-- The first entity the client makes that has an operation, whatever this API
+-- names it.
+local function an_entity(client, op)
+  local names = {}
+  for name in pairs(client:get_root_ctx().config.entity or {}) do
+    table.insert(names, name)
+  end
+  table.sort(names, ascii.less)
+  for _, name in ipairs(names) do
+    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
+    local ok, ent = pcall(function() return client[accessor](client) end)
+    if ok and type(ent) == "table" and type(ent[op or "make"]) == "function" then
+      return ent
+    end
+  end
+  return nil
+end
+
+
 -- A transport's answer that counts the times it is let go; `reads` keeps its json().
 local function counted(status, reads)
   local answer = transport_resp(status, { ok = status < 400 })
@@ -382,23 +401,6 @@ describe("pipeline", function()
 
     local function items()
       return { { id = "item0" }, { id = "item1" }, { id = "item2" } }
-    end
-
-    -- The first entity the client makes, whatever this API names it.
-    local function an_entity(client)
-      local names = {}
-      for name in pairs(client:get_root_ctx().config.entity or {}) do
-        table.insert(names, name)
-      end
-      table.sort(names, ascii.less)
-      for _, name in ipairs(names) do
-        local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
-        local ok, ent = pcall(function() return client[accessor](client) end)
-        if ok and type(ent) == "table" and type(ent.make) == "function" then
-          return ent
-        end
-      end
-      return nil
     end
 
     -- A hook that records each name it fires, in front of the client's own.
@@ -1290,6 +1292,176 @@ describe("pipeline", function()
         end)
       end
     end
+  end)
+
+
+  describe("a transform that is one path", function()
+    local sdk = require("project-name-_sdk")
+    -- Spaced, so that no copy of the body is this text again.
+    local TEXT = '{ "items": { "id": "item0", "b": [1, { "x": true }], "a": 2.5 } }'
+    local ONE_PATH = { req = "`reqdata`", res = "`body.items`" }
+    local SINGLE = { load = "GET", create = "POST", update = "PUT", patch = "PATCH", remove = "DELETE" }
+
+    local function record()
+      return json.decode(TEXT).items
+    end
+
+    local function change(data)
+      data.id, data.b[2].x = "changed", "changed"
+    end
+
+    -- A client whose every operation takes the test's transform and answer. Its
+    -- hooks are the test's alone, so that no feature of the project takes a part.
+    local function driven(transform, options)
+      local out = { sent = {}, hooks = {} }
+      local given = {
+        base = "http://h",
+        auth = { active = false },
+        feature = { retry = { active = false }, cache = { active = false } },
+        system = { fetch = function(_, fetchdef)
+          table.insert(out.sent, fetchdef.body or "")
+          return { status = 200, statusText = "OK", headers = {}, body = TEXT,
+            json = function() return json.decode(TEXT) end }, nil
+        end },
+      }
+      for key, val in pairs(options or {}) do
+        given[key] = val
+      end
+      out.client = sdk.new(runner.at_path(given))
+      out.client:get_root_ctx().utility.feature_hook = function(ctx, name)
+        if name == "PrePoint" then
+          out.ctx = ctx
+          ctx.out["point"] = { method = SINGLE[ctx.op.name], parts = { "a" }, params = {}, args = {},
+            transform = transform }
+        end
+        if out.hooks[name] ~= nil then
+          out.hooks[name](ctx)
+        end
+      end
+      return out
+    end
+
+    -- Runs the code with another function in a module's place.
+    local function replaced(mod, name, stand_in, run)
+      local real = mod[name]
+      mod[name] = stand_in(real)
+      local ok, err = pcall(run)
+      mod[name] = real
+      if not ok then error(err, 0) end
+    end
+
+    -- What a module's function was called with while the code ran.
+    local function called(mod, name, run)
+      local calls = {}
+      replaced(mod, name, function(real)
+        return function(...)
+          table.insert(calls, (...) or "")
+          return real(...)
+        end
+      end, run)
+      return calls
+    end
+
+    for _, op in ipairs({ "load", "create", "update", "patch", "remove" }) do
+      it("a " .. op .. " holds the value itself and hands out copies", function()
+        local run = driven(ONE_PATH)
+        local ent = an_entity(run.client, op)
+        if ent == nil then return pending("this SDK has no entity with a " .. op) end
+        local shaped = called(vs, "transform", function()
+          local _, err = ent[op](ent, {})
+          assert.is_nil(err)
+        end)
+        assert.are.same(record(), run.ctx.result.resdata)
+        assert.are.equal(run.ctx.result.body.items, ent._data, "the record was copied")
+        change(ent:data_get())
+        assert.are.same(record(), ent:data_get(), "a change to what data_get gave reached the entity")
+        assert.are.equal(0, #shaped)
+      end)
+    end
+
+    it("a path that leads nowhere gives nothing, and a map is shaped", function()
+      for _, case in ipairs({
+        { "`body.nope`" }, { "`body.items.b.1.x.y`" }, { "`body.items.id`", "item0" },
+        { { id = "`body.items.id`", none = "`body.nope`" }, { id = "item0" } },
+      }) do
+        local res, want = case[1], case[2]
+        local run = driven({ req = "`reqdata`", res = res })
+        local ent = an_entity(run.client, "load")
+        if ent == nil then return pending("this SDK has no entity with a load") end
+        local shaped = called(vs, "transform", function() ent:load() end)
+        assert.are.same(want, run.ctx.result.resdata)
+        assert.are.equal(type(res) == "table", 0 < #shaped)
+      end
+    end)
+
+    for _, op in ipairs({ "create", "update", "patch" }) do
+      it("the body of a " .. op .. " is a copy, which a hook may write into", function()
+        local function made() return { name = "n", list = { { n = 1.5 } } } end
+        local run, data = driven(ONE_PATH), made()
+        local ent = an_entity(run.client, op)
+        if ent == nil then return pending("this SDK has no entity with a " .. op) end
+        local shaped = called(vs, "transform", function()
+          ent[op](ent, data)
+          run.hooks.PreRequest = function(ctx)
+            ctx.spec.body.name, ctx.spec.body.list[1].n = "hook", "hook"
+          end
+          ent[op](ent, data)
+        end)
+        assert.are.equal(2, #run.sent)
+        assert.are.same(made(), json.decode(run.sent[1]))
+        assert.are.same({ name = "hook", list = { { n = "hook" } } }, json.decode(run.sent[2]))
+        assert.are.same(made(), data, "a hook changed the data of the caller")
+        assert.are.equal(0, #shaped)
+      end)
+    end
+
+    it("an explain record holds data of its own, with clean off too", function()
+      for _, active in ipairs({ true, false }) do
+        local ctrl = { explain = {} }
+        local ent = an_entity(driven(ONE_PATH, { clean = { active = active } }).client, "load")
+        if ent == nil then return pending("this SDK has no entity with a load") end
+        ent:load(nil, ctrl)
+        local held = ctrl.explain.result
+        for _, data in ipairs({ held.resdata, held.body.items }) do
+          assert.are.same(record(), data)
+          change(data)
+        end
+        assert.are.same(record(), ent:data_get(), "a change to the record reached the entity")
+      end
+    end)
+
+    local has_socket, http = pcall(require, "socket.http")
+    ;(has_socket and it or pending)("an answer is parsed once, from the server, as a miss and as a hit", function()
+      local function answered(sent)
+        sent.sink(TEXT)
+        return 1, 200, { ["content-type"] = "application/json" }
+      end
+      for _, wrapped in ipairs({ "", "cache", "timeout" }) do
+        if wrapped == "" or CONFIG.feature[wrapped] ~= nil then
+          local run = driven(ONE_PATH, { system = {}, feature = {
+            retry = { active = false },
+            cache = { active = wrapped ~= "" and CONFIG.feature.cache ~= nil, ttl = 10000 },
+            timeout = { active = wrapped == "timeout" },
+          } })
+          local ent = an_entity(run.client, "load")
+          if ent == nil then return pending("this SDK has no entity with a load") end
+          for _, read in ipairs({
+            function() return run.client:direct({ path = "b" }).data.items end,
+            function() ent:load() return ent._data end,
+          }) do
+            for _ = 1, 3 do
+              local data, texts
+              replaced(http, "request", function() return answered end, function()
+                texts = called(json, "decode", function() data = read() end)
+              end)
+              assert.are.same({ TEXT }, texts, "under " .. wrapped)
+              assert.are.same(record(), data, "a change made to an answer before it is here")
+              change(data)
+            end
+          end
+        end
+      end
+    end)
   end)
 
 

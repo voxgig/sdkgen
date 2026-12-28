@@ -22,6 +22,34 @@ class ProjectNameMedia
         return str_starts_with($text, "\u{FEFF}") ? substr($text, 3) : $text;
     }
 
+    // The text that each json of the SDK's own transport was read from.
+    private static ?\WeakMap $texts = null;
+
+    // The json of an answer whose text its transport has read already.
+    /**
+     * @param string|null $text null where the value is not what the text gives
+     * @param mixed $value
+     * @return \Closure
+     */
+    public static function textJson(?string $text, mixed $value): \Closure
+    {
+        $json = static fn (): mixed => $value;
+        self::$texts ??= new \WeakMap();
+        self::$texts[$json] = $text;
+        return $json;
+    }
+
+    // Whether to read a text would give what a json gives.
+    /**
+     * @param mixed $json
+     * @param mixed $text
+     * @return bool
+     */
+    public static function givesText(mixed $json, mixed $text): bool
+    {
+        return is_string($text) && $json instanceof \Closure && $text === (self::$texts[$json] ?? null);
+    }
+
     /**
      * @param mixed $media
      * @return bool

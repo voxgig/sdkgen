@@ -200,6 +200,12 @@ local function transform_request_util(ctx)
     return strip_action(data)
   end
 
+  local path = helpers.form_path(reqform)
+  if path ~= nil then
+    -- A copy, since a step or a hook may write into the body.
+    return strip_action(vs.clone(vs.getpath({ reqdata = data }, path)))
+  end
+
   local fields = body_fields(reqform)
 
   local reqdata = vs.transform({

@@ -2,6 +2,7 @@
 require_relative 'struct/voxgig_struct'
 require_relative '../core/helpers'
 require_relative 'param'
+require_relative 'transform_response'
 module ProjectNameUtilities
   # `$action` selects the point (see MakePoint); it is never an API field, so
   # the body is a copy without it. The caller's hash is left untouched.
@@ -129,6 +130,11 @@ module ProjectNameUtilities
     return ProjectNameUtilities.strip_action(data) unless transform
     reqform = ProjectNameStruct.getprop(transform, "req")
     return ProjectNameUtilities.strip_action(data) unless reqform
+    path = ProjectNameUtilities.form_path(reqform)
+    unless path.nil?
+      # A copy, since a step or a hook may write into the body.
+      return ProjectNameUtilities.strip_action(ProjectNameStruct.clone(ProjectNameStruct.getpath({ "reqdata" => data }, path)))
+    end
     fields = ProjectNameUtilities.body_fields(reqform)
     body = ProjectNameStruct.transform({ "reqdata" => ProjectNameUtilities.canonical_data(data, fields) }, reqform)
     ProjectNameUtilities.strip_action(ProjectNameUtilities.pass_through(ctx, data, body, fields))

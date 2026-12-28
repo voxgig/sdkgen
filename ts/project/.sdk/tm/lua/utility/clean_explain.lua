@@ -1,5 +1,7 @@
 -- ProjectName SDK utility: clean_explain
 
+local helpers = require("core.helpers")
+
 -- The body is serialised here, where clean cannot mask a field by its name,
 -- so only its size is kept; explain.spec.body holds the payload. A record
 -- cleaned before has no body left, and keeps the size it was given.
@@ -19,8 +21,8 @@ local function sent_fetchdef(cleaned, live)
 end
 
 -- In place: the caller may hold the record, and a stream copies only its
--- ctrl. With clean off explain.result is the live result make_error reads,
--- so err is pruned from a copy of it.
+-- ctrl. With clean off explain.result is the live result make_error reads, and
+-- its data are the entity's own, so err is pruned from a copy of it.
 ---@param ctx ProjectNameContext
 local function clean_explain_util(ctx)
   local explain = ctx.ctrl.explain
@@ -48,6 +50,10 @@ local function clean_explain_util(ctx)
       if k ~= "err" then
         pruned[k] = v
       end
+    end
+    if result == ctx.result then
+      pruned.body = helpers.copy_value(result.body)
+      pruned.resdata = helpers.copy_value(result.resdata)
     end
     explain["result"] = pruned
   end

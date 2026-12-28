@@ -11,6 +11,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/param.pm"));
+require(Cwd::abs_path("$__dir/transform_response.pm"));
 
 package ProjectNameUtilities;
 
@@ -146,6 +147,10 @@ $REGISTRY{transform_request} = sub {
   return $strip_action->($data) unless $transform;
   my $reqform = ProjectNameHelpers::gp($transform, 'req');
   return $strip_action->($data) unless ProjectNameHelpers::rb_truthy($reqform);
+  my $path = form_path($reqform);
+  # A copy, since a step or a hook may write into the body.
+  return $strip_action->(Voxgig::Struct::clone(Voxgig::Struct::getpath({ 'reqdata' => $data }, $path)))
+    if defined $path;
   my $fields = $body_fields->($reqform);
   my $body = Voxgig::Struct::transform({ 'reqdata' => $canonical->($data, $fields) }, $reqform);
   return $strip_action->($pass_through->($ctx, $data, $body, $fields));

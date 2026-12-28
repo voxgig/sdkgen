@@ -454,13 +454,12 @@ sub _send_once {
     my $parsed = eval { local $SIG{__WARN__} = sub { }; $json_body = Voxgig::Struct::parse_json($text); 1 };
     $unreadable = 1 unless $parsed;
   }
-  my $captured = $json_body;
 
   return ({
     'status' => int($res->{status} || 0),
     'statusText' => (defined $res->{reason} ? "$res->{reason}" : ''),
     'headers' => $resp_headers,
-    'json' => sub { $captured },
+    'json' => text_json($cut ? undef : $content, $json_body),
     'body' => $content,
     'unreadable' => $unreadable,
   }, undef);

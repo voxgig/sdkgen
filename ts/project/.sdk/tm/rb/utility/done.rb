@@ -1,4 +1,5 @@
 # ProjectName SDK utility: done
+require_relative 'struct/voxgig_struct'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Object]
@@ -29,9 +30,16 @@ module ProjectNameUtilities
       end
       explain.replace(cleaned)
     end
-    # With clean off, explain.result is the live result object, not a Hash.
+    # With clean off, explain.result is the live result object, whose data the
+    # entity holds, so the record gets one with data of its own.
     er = explain["result"]
-    explain["result"] = er.reject { |k, _| k == "err" } if er.is_a?(Hash)
+    if er.is_a?(Hash)
+      explain["result"] = er.reject { |k, _| k == "err" }
+    elsif er.is_a?(ProjectNameResult)
+      explain["result"] = own = er.dup
+      own.body = ProjectNameStruct.clone(er.body)
+      own.resdata = ProjectNameStruct.clone(er.resdata)
+    end
   }
 
   # The body is serialised here, where clean cannot mask a field by its name,

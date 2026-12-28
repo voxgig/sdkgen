@@ -39,6 +39,34 @@ function M.read_json(text)
   return decoded, false
 end
 
+-- Whether a json is still to give what its text holds, by the json.
+local GIVES = setmetatable({}, { __mode = "k" })
+
+-- The json of an answer whose text its transport has read already.
+---@param text string?
+---@param value any
+---@return fun(): any
+function M.text_json(text, value)
+  local unread = text ~= nil
+  local function read()
+    unread = false
+    return value
+  end
+  GIVES[read] = function(body)
+    return unread and body == text
+  end
+  return read
+end
+
+-- Whether a reading of an answer's text would give what its json is to give.
+-- One who took that value may have changed it, so not once it is taken.
+---@param res table
+---@return boolean
+function M.gives_text(res)
+  local gives = GIVES[res["json"]]
+  return gives ~= nil and gives(res["body"])
+end
+
 local TEXT_MEDIA = { "json", "xml", "html", "javascript", "ecmascript", "yaml", "urlencoded", "graphql" }
 
 -- A type whose body is text: none declared, text/*, or a structured text

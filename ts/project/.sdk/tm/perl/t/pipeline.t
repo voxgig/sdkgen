@@ -441,16 +441,17 @@ sub sent_headers {
   is($out, $preset, 'make_result short-circuits a preset result');
 }
 
-# The first entity the client makes, whatever this API names it.
+# The first entity the client makes that has an operation, whatever this API
+# names it.
 sub an_entity {
-  my ($sdk) = @_;
+  my ($sdk, $op) = @_;
   my $pkg = ref $sdk;
   no strict 'refs';
   for my $sym (sort keys %{"${pkg}::"}) {
     next unless $sym =~ /^[A-Z]/ && $sym ne 'TO_JSON';
     next unless defined &{"${pkg}::${sym}"};
     my $ent = eval { $sdk->$sym() };
-    return $ent if Scalar::Util::blessed($ent) && $ent->can('make');
+    return $ent if Scalar::Util::blessed($ent) && $ent->can($op // 'make');
   }
   return undef;
 }
@@ -1249,6 +1250,152 @@ SKIP: {
           [[$operation, $operation], [$direct, $direct], $calls[$cached], { $more->{status} // 200 => 2 }],
           "$name is read by its json unless it says it has none"
             . ($cached ? ', the same through the cache' : ''));
+      }
+    }
+  }
+}
+
+
+# === a transform that is one path ===
+
+# Spaced, so that no copy of the body is this text again.
+my $RECORD_TEXT = '{ "items": { "id": "item0", "b": [1, { "x": null }], "a": 2.5 } }';
+my $WANT = Voxgig::Struct::parse_json($RECORD_TEXT)->{items};
+my %ONE_PATH = ('req' => '`reqdata`', 'res' => '`body.items`');
+my %SINGLE = ('load' => 'GET', 'create' => 'POST', 'update' => 'PUT', 'patch' => 'PATCH', 'remove' => 'DELETE');
+
+# A client whose every operation takes the test's transform and answer. Its
+# hooks are the test's alone, so that no feature of the project takes a part.
+sub driven {
+  my ($transform, %options) = @_;
+  my $sdk = { 'sent' => [], 'hooks' => {} };
+  my $answer = sub {
+    push @{ $sdk->{sent} }, $_[1]{body};
+    return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {}, 'body' => $RECORD_TEXT,
+      'json' => sub { Voxgig::Struct::parse_json($RECORD_TEXT) } }, undef);
+  };
+  my %feature = ('retry' => { 'active' => 0 }, 'cache' => { 'active' => 0 }, %{ delete $options{feature} || {} });
+  $sdk->{client} = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'http://h',
+    'auth' => { 'active' => 0 }, 'system' => { 'fetch' => $answer }, 'feature' => \%feature, %options }));
+  $sdk->{client}->get_root_ctx->{utility}{feature_hook} = sub {
+    my ($ctx, $name) = @_;
+    if ('PrePoint' eq $name) {
+      $sdk->{ctx} = $ctx;
+      $ctx->{out}{point} = { 'method' => $SINGLE{$ctx->{op}{name}}, 'parts' => ['a'], 'params' => [],
+        'args' => {}, 'transform' => $transform };
+    }
+    $sdk->{hooks}{$name}->($ctx) if $sdk->{hooks}{$name};
+    return;
+  };
+  return $sdk;
+}
+
+# What a function of the struct library was called with while the code ran.
+sub struct_calls {
+  my ($name, $run) = @_;
+  no strict 'refs';
+  no warnings 'redefine';
+  my $real = \&{"Voxgig::Struct::$name"};
+  my @calls;
+  local *{"Voxgig::Struct::$name"} = sub { push @calls, $_[0]; return $real->(@_) };
+  $run->();
+  return \@calls;
+}
+
+sub changed {
+  my ($record) = @_;
+  $record->{id} = $record->{b}[1]{x} = 'changed';
+  return;
+}
+
+for my $op (sort keys %SINGLE) {
+  SKIP: {
+    my $sdk = driven(\%ONE_PATH);
+    my $ent = an_entity($sdk->{client}, $op);
+    skip "this SDK has no entity with a $op", 4 unless defined $ent;
+    my $shaped = struct_calls('transform', sub { $ent->$op({}) });
+    is_deeply($sdk->{ctx}{result}{resdata}, $WANT, "one path, $op: the value at it is the record");
+    is(Scalar::Util::refaddr($ent->{_data}), Scalar::Util::refaddr($sdk->{ctx}{result}{body}{items}),
+      "one path, $op: the record is not copied");
+    changed($ent->data_get);
+    is_deeply($ent->data_get, $WANT, "one path, $op: a change to what data_get gave does not reach the entity");
+    is(scalar @$shaped, 0, "one path, $op: no transform is called");
+  }
+}
+
+for my $case (['`body.nope`', undef], ['`body.items.b.1.x`', undef], ['`body.items.id`', 'item0'],
+  [{ 'id' => '`body.items.id`', 'none' => '`body.nope`' }, { 'id' => 'item0' }]) {
+  SKIP: {
+    my ($res, $want) = @$case;
+    my $sdk = driven({ 'req' => '`reqdata`', 'res' => $res });
+    my $ent = an_entity($sdk->{client}, 'load');
+    skip 'this SDK has no entity with a load', 2 unless defined $ent;
+    my $shaped = struct_calls('transform', sub { $ent->load });
+    my $name = ref $res ? 'a map' : $res;
+    is_deeply($sdk->{ctx}{result}{resdata}, $want, "one path: $name gives what it did");
+    is(scalar @$shaped ? 1 : 0, ref $res ? 1 : 0, "one path: transform shapes $name: " . (ref $res ? 'yes' : 'no'));
+  }
+}
+
+for my $op (qw(create update patch)) {
+  SKIP: {
+    my $made = sub { return { 'name' => 'n', 'list' => [{ 'n' => 1.5 }], 'none' => undef } };
+    my $sdk = driven(\%ONE_PATH);
+    my $ent = an_entity($sdk->{client}, $op);
+    skip "this SDK has no entity with a $op", 3 unless defined $ent;
+    my $data = $made->();
+    my $shaped = struct_calls('transform', sub {
+      $ent->$op($data);
+      $sdk->{hooks}{PreRequest} = sub { $_[0]{spec}{body}{name} = $_[0]{spec}{body}{list}[0]{n} = 'hook' };
+      $ent->$op($data);
+    });
+    is_deeply($sdk->{sent}, ['{"list":[{"n":1.5}],"name":"n","none":null}',
+      '{"list":[{"n":"hook"}],"name":"hook","none":null}'], "one path, $op: the body, and what a hook writes into it");
+    is_deeply($data, $made->(), "one path, $op: a hook leaves the data of the caller as it was");
+    is(scalar @$shaped, 0, "one path, $op: the body calls no transform");
+  }
+}
+
+for my $active (1, 0) {
+  SKIP: {
+    my $explain = { 'on' => 1 };
+    my $ent = an_entity(driven(\%ONE_PATH, 'clean' => { 'active' => $active })->{client}, 'load');
+    skip 'this SDK has no entity with a load', 3 unless defined $ent;
+    $ent->load(undef, { 'explain' => $explain });
+    my $result = $explain->{result};
+    is_deeply([$result->{resdata}, $result->{body}{items}], [$WANT, $WANT], "one path: explain holds the record, clean: $active");
+    changed($_) for $result->{resdata}, $result->{body}{items};
+    is_deeply($ent->data_get, $WANT, "one path: a change to an explain record does not reach the entity, clean: $active");
+  }
+}
+
+{
+  my $has = ProjectNameConfig::shared_config()->{feature};
+  for my $wrapped (grep { '' eq $_ || defined $has->{$_} } '', 'cache', 'timeout') {
+    my $cached = '' ne $wrapped && defined $has->{cache};
+    my %feature = ('cache' => { 'active' => $cached ? Voxgig::Struct::JTRUE() : 0, 'ttl' => 10000 },
+      'timeout' => { 'active' => 'timeout' eq $wrapped ? Voxgig::Struct::JTRUE() : 0 });
+    my %reads = (
+      'direct' => sub { $_[0]->direct({ 'path' => 'b' })->{data}{items} },
+      'load' => sub { my $ent = an_entity($_[0], 'load'); $ent ? $ent->load->{_data} : undef },
+    );
+    for my $name (sort keys %reads) {
+      SKIP: {
+        skip 'this SDK has no entity with a load', 1
+          if 'load' eq $name && !defined an_entity(driven(\%ONE_PATH)->{client}, 'load');
+        # The server answers one request, so the cache gives every later answer.
+        my @seen = @{ serving(200, 'application/json', $RECORD_TEXT, sub {
+          my $sdk = driven(\%ONE_PATH, 'base' => $_[0], 'system' => {}, 'feature' => \%feature);
+          return [map {
+            my $record;
+            my $texts = struct_calls('parse_json', sub { $record = $reads{$name}->($sdk->{client}) });
+            my $same = Voxgig::Struct::jsonify($record) eq Voxgig::Struct::jsonify($WANT) ? 1 : 0;
+            changed($record);
+            [$same, scalar grep { $_ eq $RECORD_TEXT } @$texts];
+          } 1 .. ($cached ? 3 : 1)];
+        }) };
+        is_deeply(\@seen, [map { [1, 1] } @seen],
+          "a $name parses an answer once and shares it with no other" . ('' eq $wrapped ? '' : ", under $wrapped"));
       }
     }
   }

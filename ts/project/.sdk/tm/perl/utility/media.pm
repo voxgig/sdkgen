@@ -5,6 +5,7 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use Hash::Util::FieldHash ();
 use Scalar::Util ();
 
 my $__dir;
@@ -27,6 +28,28 @@ sub json_text {
   my ($text) = @_;
   $text =~ s/\A(?:\xEF\xBB\xBF|\x{FEFF})//;
   return $text;
+}
+
+# Whether a json is still to give what its text holds, by the json.
+Hash::Util::FieldHash::fieldhash(my %GIVES);
+
+# The json of an answer whose text its transport has read already.
+# (Str|undef $text, Any $value) -> CodeRef
+sub text_json {
+  my ($text, $value) = @_;
+  my $unread = defined $text;
+  my $json = sub { $unread = 0; return $value };
+  $GIVES{$json} = sub { return $unread && $text eq $_[0] };
+  return $json;
+}
+
+# Whether a reading of an answer's text would give what its json is to give.
+# One who took that value may have changed it, so not once it is taken.
+# (HashRef $res) -> Bool
+sub gives_text {
+  my ($res) = @_;
+  my $gives = ref $res->{json} ? $GIVES{$res->{json}} : undef;
+  return $gives && defined $res->{body} && !ref $res->{body} && $gives->($res->{body}) ? 1 : 0;
 }
 
 # (Any $media) -> Bool

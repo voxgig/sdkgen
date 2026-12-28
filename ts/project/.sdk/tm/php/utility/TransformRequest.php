@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/Param.php';
+require_once __DIR__ . '/TransformResponse.php';
 
 class ProjectNameTransformRequest
 {
@@ -27,6 +28,13 @@ class ProjectNameTransformRequest
         $reqform = \Voxgig\Struct\Struct::getprop($transform, 'req');
         if (!$reqform) {
             return self::strip_action($data);
+        }
+        $path = ProjectNameTransformResponse::form_path($reqform);
+        if (null !== $path) {
+            // A copy, which holds none of the caller's references: a step or a
+            // hook may write into the body.
+            return self::strip_action(\Voxgig\Struct\Struct::clone(
+                ProjectNameTransformResponse::read(['reqdata' => $data], $path)));
         }
         $fields = self::body_fields($reqform);
         $body = \Voxgig\Struct\Struct::transform(['reqdata' => self::canonical($data, $fields)], $reqform);

@@ -46,7 +46,9 @@ module ProjectNameFeatureHarness
   # make_response as the SDK's own transport answers: the text it read, and
   # the values it parsed from it.
   def self.make_texted(text, headers = nil)
-    make_response(200, JSON.parse(text), headers).merge("body" => text, "unreadable" => false)
+    data = JSON.parse(text)
+    make_response(200, nil, headers).merge(
+      "body" => text, "json" => ProjectNameUtilities::TextJson.new(text) { data }, "unreadable" => false)
   end
 
   # A body that counts the times it is let go.
@@ -900,7 +902,17 @@ class FeatureTest < Minitest::Test
     skip_unless_feature("cache")
     changes = {
       "in place" => ->(res) { res["json"].call["name"] = "ours" },
+      "in place, by []" => ->(res) { res["json"][]["name"] = "ours" },
+      "in place, as a block" => ->(res) { nil.then(&res["json"])["name"] = "ours" },
       "its own json" => ->(res) { res["json"] = -> { { "id" => "w1", "name" => "ours" } } },
+      "in place, once read" => ->(res) {
+        read = res["json"]
+        res["json"] = -> { read.call.merge!("name" => "ours") }
+      },
+      "in its text and its json" => ->(res) {
+        res["body"].sub!("theirs", "ours")
+        res["json"] = -> { JSON.parse(res["body"]) }
+      },
     }
     changes.each do |how, change|
       server, calls = H.recording_server do |_n, _fd|
@@ -912,6 +924,20 @@ class FeatureTest < Minitest::Test
       2.times { assert_equal({ "id" => "w1", "name" => "ours" }, h.op(path: "/w/1")["data"], how) }
       assert_equal 1, calls.length, how
     end
+  end
+
+  # No JSON, so that a reading of it shows.
+  def test_cache_a_miss_takes_the_value_the_transport_read_and_reads_no_text
+    skip_unless_feature("cache")
+    value = { "id" => "w1" }
+    server = lambda do |*_args|
+      json = ProjectNameUtilities::TextJson.new("unread") { value }
+      [H.make_response(200).merge("body" => "unread", "json" => json), nil]
+    end
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    assert_same value, h.op(path: "/w/1")["data"]
+    entries = h.feature("cache").instance_variable_get(:@store).values
+    assert_equal [6], entries.map { |entry| entry["size"] }
   end
 
   def test_cache_hands_on_unread_what_it_will_not_store
