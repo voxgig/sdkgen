@@ -2570,9 +2570,14 @@ object SdkTestMain {
 
   private def testTimeoutBodyLetGo(): Unit = if (takesOption("feature.timeout.ms")) {
     for (kind <- Seq(A_JSON, A_FAILURE)) {
-      val json: Supplier[Object] = () => { Thread.sleep(1000L); null }
-      eq("timeout.lateJson." + kind.name, "timeout",
-        codeOf(kind.read(20, "http://h", null, kind.answers("body" -> "late", "json" -> json))))
+      // Let go after the call: a worker that waits holds a thread of the common
+      // pool, and the attempt of the next check would find none.
+      val body = new java.util.concurrent.CompletableFuture[Object]()
+        .completeOnTimeout(null, 3L, java.util.concurrent.TimeUnit.SECONDS)
+      val json: Supplier[Object] = () => body.join()
+      val result = kind.read(20, "http://h", null, kind.answers("body" -> "late", "json" -> json))
+      body.complete(null)
+      eq("timeout.lateJson." + kind.name, "timeout", codeOf(result))
     }
 
     for (kind <- (if (readsText) Seq(A_TEXT) else Nil) ++ Seq(A_STREAM, A_FAILURE); late <- Seq(true, false)) {
@@ -2580,7 +2585,7 @@ object SdkTestMain {
       val body = new Source(if (late) kind.text.take(5) else kind.text, null, late)
       val result = kind.read(if (late) 20 else 20000, "http://h", null, kind.answers("body" -> body, "stream" -> body))
       var i = 0
-      while (i < 200 && 0 == body.released.get()) { Thread.sleep(1L); i += 1 }
+      while (i < 200 && 0 == body.released.get()) { Thread.sleep(5L); i += 1 }
       Thread.sleep(10L)
       eq(name + ".code", if (late) "timeout" else if (400 <= kind.status) "request_status" else "", codeOf(result))
       eqI(name, 1, body.released.get())

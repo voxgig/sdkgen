@@ -650,13 +650,13 @@ class FeatureTest {
   @Test
   fun timeout_aTransportWhoseAnswerReadsItsBodyLateIsHeldToTheDeadline() {
     assumeFeatures("timeout")
-    val late = Supplier<Any?> {
-      Thread.sleep(1000)
-      null
-    }
     for (kind in listOf(aJson, aFailure)) {
+      // Let go after the call: a worker that waits holds a thread of the common pool.
+      val body = CompletableFuture<Any?>().completeOnTimeout(null, 3, TimeUnit.SECONDS)
+      val late = Supplier<Any?> { body.join() }
       val result = kind.read(20, "http://h",
         "system", fhMap("fetch", kind.answers("body", "late", "json", late)))
+      body.complete(null)
       assertEquals("timeout", codeOf(result), "${kind.name}: ${result.err}")
     }
   }
@@ -671,7 +671,7 @@ class FeatureTest {
           "system", fhMap("fetch", kind.answers("body", body, "stream", body)))
         var i = 0
         while (i++ < 200 && 0 == body.released.get()) {
-          Thread.sleep(1)
+          Thread.sleep(5)
         }
         Thread.sleep(10)
         assertEquals(if (late) "timeout" else if (400 <= kind.status) "request_status" else "",

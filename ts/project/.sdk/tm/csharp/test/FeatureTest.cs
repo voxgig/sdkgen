@@ -884,6 +884,11 @@ public class FeatureTimeoutBodyTest
 {
     private static readonly string Fill = new('x', 20);
 
+    // A worker whose attempt the deadline gave up keeps its thread until the
+    // transport returns. The pool adds one at a time beyond its minimum, too
+    // slowly for the deadlines here.
+    static FeatureTimeoutBodyTest() => ThreadPool.SetMinThreads(64, 64);
+
     private static Dictionary<string, object?> Map(params (string Name, object? Value)[] entries) =>
         entries.ToDictionary(entry => entry.Name, entry => entry.Value);
 
@@ -1175,12 +1180,11 @@ public class FeatureTimeoutBodyTest
         using var server = new SlowServer(sent => (text, 1 == sent ? 2 : 1, 1 == sent ? 3000 : 0));
         var result = text.Read(0, server.Url, default, ("feature", new List<object?>
         {
-            Map(("name", "timeout"), ("active", true), ("ms", 200)),
+            Map(("name", "timeout"), ("active", true), ("ms", 500)),
             Map(("name", "retry"), ("active", true), ("count", 1), ("delay", Map(("min", 0)))),
         }));
-        Assert.Null(result.Err);
+        Assert.True(null == result.Err && 2 == server.Sent, $"after {server.Sent} request(s): {result.Err}");
         Assert.Equal(Fill, result.Text);
-        Assert.Equal(2, server.Sent);
     }
 }
 

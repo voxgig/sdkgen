@@ -738,18 +738,14 @@ public class FeatureTest {
   @Test
   public void timeout_aTransportWhoseAnswerReadsItsBodyLateIsHeldToTheDeadline() {
     assumeFeatures("timeout");
-    Supplier<Object> late = () -> {
-      try {
-        Thread.sleep(1000);
-      }
-      catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
-      return null;
-    };
     for (Kind kind : List.of(JSON, FAILED)) {
+      // Let go after the call: a worker that waits holds a thread of the common pool.
+      CompletableFuture<Object> body = new CompletableFuture<Object>()
+          .completeOnTimeout(null, 3, TimeUnit.SECONDS);
+      Supplier<Object> late = body::join;
       Result result = kind.read(20, "http://h", kind.answers(fhMap("body", "late", "json", late)),
           null, fhMap());
+      body.complete(null);
       assertEquals("timeout", fhErrCode(result.err), kind.name() + ": " + result.err);
     }
   }
@@ -764,7 +760,7 @@ public class FeatureTest {
         Result result = kind.read(late ? 20 : 20000, "http://h",
             kind.answers(fhMap("body", body, "stream", body)), null, fhMap());
         for (int i = 0; i < 200 && 0 == body.released.get(); i++) {
-          Thread.sleep(1);
+          Thread.sleep(5);
         }
         Thread.sleep(10);
         assertEquals(late ? "timeout" : 400 <= kind.status() ? "request_status" : "",
