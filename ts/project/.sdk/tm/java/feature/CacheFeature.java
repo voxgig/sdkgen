@@ -16,6 +16,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Json;
@@ -56,6 +57,7 @@ public class CacheFeature extends BaseFeature {
     String statusText = "";
     Map<String, Object> headers = new LinkedHashMap<>();
     String text;
+    boolean empty;
     // Whether the body is these values rather than the text.
     boolean valued;
     Object data;
@@ -153,8 +155,22 @@ public class CacheFeature extends BaseFeature {
     }
 
     if (0 < ttl) {
-      CacheSnapshot snapshot = snapshot((Map<String, Object>) res);
-      Object data = keep(snapshot, (Map<String, Object>) res);
+      Map<String, Object> answer = (Map<String, Object>) res;
+      Object given;
+      try {
+        given = answer.get("json") instanceof Supplier<?> json && Response.hasBody(answer) ? json.get() : null;
+      }
+      catch (RuntimeException failed) {
+        // Not stored: the operation meets the failure.
+        bypassed();
+        Map<String, Object> failing = new LinkedHashMap<>(answer);
+        failing.put("json", (Supplier<Object>) () -> {
+          throw failed;
+        });
+        return failing;
+      }
+      CacheSnapshot snapshot = snapshot(answer);
+      Object data = keep(snapshot, given);
       CacheEntry entry = new CacheEntry();
       entry.expiry = now + ttl;
       entry.scope = scope(url);
@@ -297,6 +313,7 @@ public class CacheFeature extends BaseFeature {
     if (res.get("body") instanceof String text) {
       snap.text = text;
     }
+    snap.empty = !Response.hasBody(res);
     if (res.get("headers") instanceof Map<?, ?> headers) {
       for (Map.Entry<?, ?> h : headers.entrySet()) {
         snap.headers.put(String.valueOf(h.getKey()).toLowerCase(Locale.ROOT), h.getValue());
@@ -308,8 +325,7 @@ public class CacheFeature extends BaseFeature {
   // The body of this answer, once the snapshot has it too. It keeps the text
   // where reading it gives what the answer's json gave, else a copy of those
   // values.
-  private static Object keep(CacheSnapshot snap, Map<String, Object> res) {
-    Object given = res.get("json") instanceof Supplier<?> json ? json.get() : null;
+  private static Object keep(CacheSnapshot snap, Object given) {
     if (null != snap.text) {
       Object data = body(snap);
       if (same(data, given)) {
@@ -365,7 +381,8 @@ public class CacheFeature extends BaseFeature {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("status", snap.status);
     out.put("statusText", snap.statusText);
-    out.put("body", null == snap.text ? "not-used".getBytes(StandardCharsets.UTF_8) : snap.text);
+    out.put("body", snap.empty ? null
+        : null == snap.text ? "not-used".getBytes(StandardCharsets.UTF_8) : snap.text);
     out.put("json", (Supplier<Object>) () -> data);
     out.put("headers", headers);
     return out;

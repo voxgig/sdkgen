@@ -274,7 +274,7 @@ class ProjectNameSDK
       body_err = nil
       unless no_body
         jf = ProjectNameStruct.getprop(fetched, "json")
-        if jf.is_a?(Proc)
+        if jf.is_a?(Proc) && ProjectNameUtilities.body?(fetched)
           begin
             json_data = jf.call
           rescue StandardError

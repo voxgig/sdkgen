@@ -6829,6 +6829,22 @@ transport hands over values that its text does not give, as the mock of the
 A C or Zig SDK never frees the values of a call. There, each answer from the
 cache now adds its parsed body to the memory the program holds.
 
+### Give a transport's answer a `body` only where it has one
+
+A function given as `system.fetch` answers `status`, `headers`, `json` and
+`body`. Where it left out `body`, as the example in most generated README files
+does, an operation returned an empty record and no error, while `direct()`
+returned the data. An answer that names no `body` is now read by its `json` in
+both.
+
+A program that passed a `body` of its own making to get its records needs no
+change. One that leaves `body` out to say there is nothing to read, and still
+answers a `json`, passes a null `body` instead. A status of `204` or `304`, or a
+`Content-Length` of `0`, says the same.
+
+An answer whose `body` is null has no content anywhere now: `direct()` and the
+`cache` feature called its `json` before.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

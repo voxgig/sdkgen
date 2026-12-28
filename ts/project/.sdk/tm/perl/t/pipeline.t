@@ -1048,7 +1048,67 @@ SKIP: {
   });
   $ctx->{result} = ProjectNameResult->new({});
   $utility->{result_body}->($ctx);
-  ok(!defined $ctx->{result}{body}, 'result_body skips parsing when the body is absent');
+  ok(!defined $ctx->{result}{body}, 'result_body skips parsing when the body is undef');
+}
+
+
+# === an answer and its body ===
+# A transport may answer with its json alone, as the README's does.
+
+{
+  my $record = { 'id' => 'mock01' };
+  my $item = sub { return { %$record } };
+  my $nojson = sub { die "no json\n" };
+
+  # An answer, its json, what an operation and a raw request make of it, and the
+  # calls of json in two of each, without the cache and with it.
+  my @answers = (
+    ['one that names no body', {}, $item, [1, $record, undef], [1, $record, undef], 4, 2],
+    ['an undef body', { 'body' => undef }, $item, [1, undef, undef], [1, undef, undef], 0, 0],
+    ['a 204', { 'status' => 204 }, $item, [1, undef, undef], [1, undef, undef], 0, 0],
+    ['no length', { 'headers' => { 'Content-Length' => '0' } }, $item,
+      [1, undef, undef], [1, undef, undef], 0, 0],
+    ['a json that fails', {}, $nojson, [0, undef, "no json\n"], [1, undef, undef], 4, 4],
+    ['an HTTP failure', { 'status' => 500 }, $nojson,
+      [0, undef, 'request_status'], [0, undef, undef], 4, 4],
+  );
+
+  my $operate = sub {
+    my ($c) = @_;
+    my $u = $c->get_utility;
+    my $ctx = make_ctx('client' => $c, 'utility' => $u);
+    $ctx->{spec} = spec_of('base' => 'http://h', 'prefix' => '', 'suffix' => '', 'path' => 'a');
+    my $done = eval { $u->{make_request}->($ctx); $u->{make_response}->($ctx); 1 };
+    return [0, undef, "$@"] unless $done;
+    my $result = $ctx->{result};
+    return [$result->{ok} ? 1 : 0, $result->{body}, $result->{err} && $result->{err}{code}];
+  };
+
+  my $has = ProjectNameConfig::shared_config()->{feature};
+  for my $cached (0, 1) {
+    SKIP: {
+      skip('no cache in this SDK', scalar @answers) if $cached && !defined $has->{cache};
+      for my $answer (@answers) {
+        my ($name, $more, $json, $operation, $direct, @calls) = @$answer;
+        my $calls = 0;
+        my $own = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+          'feature' => $cached
+            ? { 'cache' => { 'active' => Voxgig::Struct::JTRUE(), 'ttl' => 10000 } } : {},
+          'system' => { 'fetch' => sub {
+            return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {},
+              'json' => sub { $calls++; return $json->() }, %$more }, undef);
+          } },
+        }));
+        my @operated = map { $operate->($own) } 1 .. 2;
+        my @asked = map { my $res = $own->direct({ 'path' => 'b' });
+          [$res->{ok}, $res->{data}, $res->{err}] } 1 .. 2;
+        is_deeply([\@operated, \@asked, $calls],
+          [[$operation, $operation], [$direct, $direct], $calls[$cached]],
+          "$name is read by its json unless it says it has none"
+            . ($cached ? ', the same through the cache' : ''));
+      }
+    }
+  }
 }
 
 done_testing();

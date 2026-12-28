@@ -49,6 +49,16 @@ sub is_binary_response {
   return is_text_media($type) ? 0 : 1;
 }
 
+# Whether an answer has a body to read. An undef one is no content; one left out
+# is read by the answer's json, unless its status or its length says none.
+# (HashRef $res) -> Bool
+sub has_body {
+  my ($res) = @_;
+  return ProjectNameHelpers::rb_truthy($res->{body}) if exists $res->{body};
+  return 0 if ($res->{status} // '') =~ /\A(?:204|304)\z/;
+  return '0' ne header_value($res->{headers}, 'content-length') ? 1 : 0;
+}
+
 # A header's value, from a map in any spelling.
 # (HashRef|undef $headers, Str $name) -> Str
 sub header_value {

@@ -31,11 +31,11 @@ pub fn result_body_util(ctx: &Rc<Context>) -> Option<Rc<RefCell<SdkResult>>> {
             }
         }
         if let Some(response) = &response {
-            let (json, body, unreadable) = {
+            let (json, body, json_only, unreadable) = {
                 let r = response.borrow();
-                (r.json.clone(), r.body.clone(), r.unreadable)
+                (r.json.clone(), r.body.clone(), r.json_only, r.unreadable)
             };
-            if matches!(json, Value::Func(_)) && !body.is_noval() && !body.is_null() {
+            if matches!(json, Value::Func(_)) && ((!body.is_noval() && !body.is_null()) || json_only) {
                 result.borrow_mut().body = call_json(&json);
             }
             if let Value::Str(_) = body {

@@ -34,7 +34,7 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 			}
 			return result
 		}
-		if response != nil && response.JsonFunc != nil && response.Body != nil {
+		if response != nil && response.JsonFunc != nil && (response.Body != nil || response.JsonOnly) {
 			json := response.JsonFunc()
 			result.Body = json
 		} else if response != nil && nil != result.Err {

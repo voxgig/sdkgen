@@ -64,7 +64,8 @@ defmodule ProjectName.ResultBody do
     if result != nil and response != nil do
       jf = S.getprop(response, "json_func")
       body = S.getprop(response, "body")
-      if jf != nil and body != nil and S.isfunc(jf), do: S.setprop(result, "body", jf.())
+      read = body != nil or S.getprop(response, "json_only") == true
+      if read and S.isfunc(jf), do: S.setprop(result, "body", jf.())
       if is_binary(body), do: S.setprop(result, "text", body)
 
       if S.getprop(response, "unreadable") == true do

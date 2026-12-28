@@ -347,7 +347,7 @@ pub const ProjectNameSDK = struct {
             };
             const no_body = status == 204 or status == 304 or std.mem.eql(u8, content_length, "0");
 
-            const json_data: Value = if (no_body) h.vnull() else blk: {
+            const json_data: Value = if (no_body or !utility_mod.has_body(fetched)) h.vnull() else blk: {
                 const jf = h.getp(fetched, "json");
                 break :blk if (jf == .function) h.call_json(jf) else h.vnull();
             };

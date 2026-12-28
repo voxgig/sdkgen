@@ -386,6 +386,76 @@ final class PipelineTest: XCTestCase {
     XCTAssertNotNil(ctx.ctrl.explain?.entries["fetchdef"])
   }
 
+  // --- an answer and its body ---------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  private func plOutcome(_ ok: Bool, _ body: Value, _ code: String) -> Value {
+    return .list([.bool(ok), isNil(body) ? .null : body, .string(code)])
+  }
+
+  // What an operation and a raw request make of an answer, twice each, and the
+  // calls of its json.
+  private func readAnswer(_ more: VMap, _ feature: VMap) throws -> ([Value], Int) {
+    var calls = 0
+    let fetch: SystemFetch = { _, _ in
+      let res = vm(("status", .int(200)), ("statusText", .string("OK")), ("headers", .map(VMap())))
+      res.entries["json"] = .nat({ () -> Value in
+        calls += 1
+        return .map(vm(("id", .string("mock01"))))
+      } as NativeCall0)
+      for (k, v) in more.entries { res.entries[k] = v }
+      return .map(res)
+    }
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("feature", .map(feature)), ("system", .map(vm(("fetch", .nat(fetch))))))))
+    let utility = client.getUtility()
+    var out: [Value] = []
+    for _ in 0..<2 {
+      let ctx = plCtx(client, utility, nil)
+      ctx.spec = reqSpec()
+      _ = try utility.makeRequest(ctx)
+      _ = try utility.makeResponse(ctx)
+      let result = try XCTUnwrap(ctx.result)
+      out.append(plOutcome(result.ok, result.body, SdkRunner.errCode(result.err)))
+      let res = client.direct(vm(("path", .string("b"))))
+      out.append(plOutcome(gp(res, "ok") == .bool(true), gp(res, "data"), ""))
+      XCTAssertTrue(isNil(gp(res, "err")), "direct: \(gp(res, "err"))")
+    }
+    return (out, calls)
+  }
+
+  private func readAnswers(_ cached: Bool) throws {
+    let record: Value = .map(vm(("id", .string("mock01"))))
+    let feature = VMap()
+    if cached {
+      feature.entries["cache"] = .map(vm(("active", .bool(true)), ("ttl", .int(10000))))
+    }
+    // An answer, what is made of it, and the calls of its json without the
+    // cache and with it.
+    let answers: [(name: String, more: VMap, ok: Bool, body: Value, code: String, calls: Int, cached: Int)] = [
+      ("one that names no body", VMap(), true, record, "", 4, 2),
+      ("a null body", vm(("body", .null)), true, .null, "", 0, 0),
+      ("a 204", vm(("status", .int(204))), true, .null, "", 0, 0),
+      ("no length", vm(("headers", .map(vm(("Content-Length", .string("0")))))), true, .null, "", 0, 0),
+      ("an HTTP failure", vm(("status", .int(500))), false, record, "request_status", 4, 4),
+    ]
+    for answer in answers {
+      let once = [plOutcome(answer.ok, answer.body, answer.code), plOutcome(answer.ok, answer.body, "")]
+      let (read, calls) = try readAnswer(answer.more, feature)
+      XCTAssertEqual(read, once + once, answer.name)
+      XCTAssertEqual(calls, cached ? answer.cached : answer.calls, answer.name)
+    }
+  }
+
+  func testAnAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() throws {
+    try readAnswers(false)
+  }
+
+  func testAnAnswerReadsTheSameThroughTheCache() throws {
+    if Fh.skipWithout("cache") { return }
+    try readAnswers(true)
+  }
+
   // --- prepareBody --------------------------------------------------------
 
   // The point is what the generated config holds for an update whose definition

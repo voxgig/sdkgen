@@ -64,6 +64,17 @@ function M.is_binary_response(point, ctype)
   return vs.getprop(vs.getprop(point, "response"), "binary") == true or not M.is_text_media(ctype)
 end
 
+-- Whether an answer has a body to read. A json.null one is no content; one left
+-- out is read by the answer's json, unless its status or its length says none.
+---@param res table
+---@return boolean
+function M.has_body(res)
+  if res.body ~= nil then
+    return res.body ~= json.null
+  end
+  return res.status ~= 204 and res.status ~= 304 and M.header_value(res.headers, "content-length") ~= "0"
+end
+
 -- A header's value, whatever the spelling of its name.
 ---@param headers table?
 ---@param name string

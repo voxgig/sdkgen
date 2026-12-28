@@ -402,6 +402,51 @@
                             (t/is-eq (vs/jsonify ((:data-get e))) (vs/jsonify (vs/getelem (items) i))
                                      (str "listed record " i)))))))))
 
+      ;; ---- an answer and its body ----
+      ;; A transport may answer with its json alone, as the README's does.
+      (let [item (fn [] (vs/jm "id" "mock01"))
+            fails (fn [] (throw (IllegalStateException. "no json")))
+            outcome (fn [ok body err] (vs/jt ok body (when err (or (:code err) (ex-message err)))))
+            ;; What an operation and a raw request make of an answer, twice each,
+            ;; and the calls of its json.
+            answered (fn [more json feature]
+                       (let [calls (atom 0)
+                             fetch (fn [_url _fetchdef]
+                                     [(doto ^java.util.Map (vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)
+                                                                  "json" (fn [] (swap! calls inc) (json)))
+                                        (.putAll ^java.util.Map more))
+                                      nil])
+                             live (client/make-sdk (t/at-path (vs/jm "feature" feature "system" (vs/jm "fetch" fetch))))
+                             operate (fn []
+                                       (let [ctx (make-ctx live "load")]
+                                         (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
+                                         ((core/uget ctx :make-request) ctx)
+                                         ((core/uget ctx :make-response) ctx)
+                                         (let [result (core/oget ctx :result)]
+                                           (outcome (core/oget result :ok) (core/oget result :body) (core/oget result :err)))))
+                             ask (fn []
+                                   (let [res (client/direct live (vs/jm "path" "b"))]
+                                     (outcome (mget res "ok") (mget res "data") (mget res "err"))))]
+                         [(vs/jt (operate) (ask) (operate) (ask)) @calls]))
+            read (vs/jt true (item) nil)
+            none (vs/jt true nil nil)
+            carried (some? (vs/getprop (vs/getprop (config/shared-config) "feature") "cache"))]
+        ;; The calls are those without the cache and with it.
+        (doseq [[name more json operation direct calls cached]
+                [["names-no-body" (vs/jm) item read read 4 2]
+                 ["nil-body" (vs/jm "body" nil) item none none 0 0]
+                 ["status-204" (vs/jm "status" 204) item none none 0 0]
+                 ["no-length" (vs/jm "headers" (vs/jm "Content-Length" "0")) item none none 0 0]
+                 ["json-fails" (vs/jm) fails (vs/jt false nil "no json") none 4 4]
+                 ["http-failure" (vs/jm "status" 500) fails (vs/jt false nil "request_status") (vs/jt false nil nil) 4 4]]
+                through [false true]
+                :when (or carried (not through))]
+          (chk (str "answer-" name (when through "-through-the-cache"))
+               (fn [] (let [feature (if through (vs/jm "cache" (vs/jm "active" true "ttl" 10000)) (vs/jm))
+                            [got count] (answered more json feature)]
+                        (t/is-deep got (vs/jt operation direct operation direct) name)
+                        (t/is-eq count (if through cached calls) "calls of json"))))))
+
       ;; ---- make-request ----
       (chk "request-guards-missing-spec"
            (fn [] (let [ctx (make-ctx sdk "load")]
@@ -782,7 +827,7 @@
                     (core/oset! ctx :result (core/make-result (vs/jm)))
                     ((core/uget ctx :result-headers) ctx)
                     (t/is-eq (vs/size (core/oget (core/oget ctx :result) :headers)) 0 "empty"))))
-      (chk "result-body-skips-when-absent"
+      (chk "result-body-skips-a-nil-body"
            (fn [] (let [ctx (make-ctx sdk "load")]
                     (core/oset! ctx :response (core/make-response (vs/jm "status" 200 "json" (fn [] (vs/jm "a" 1)) "body" nil)))
                     (core/oset! ctx :result (core/make-result (vs/jm)))

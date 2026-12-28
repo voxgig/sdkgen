@@ -41,7 +41,7 @@ fun resultBody(ctx: Context): KOTLINPACKAGE.core.Result {
       true == Struct.getprop(Struct.getprop(ctx.point, "response", null), "binary", null)) {
       boundedError(response)
     }
-    if (response != null && response.jsonFunc != null && response.body != null) {
+    if (response != null && response.jsonFunc != null && (response.body != null || response.jsonOnly)) {
       result.body = response.jsonFunc!!.get()
     }
     (response?.body as? String)?.let { result.text = it }

@@ -2,6 +2,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { headerValue, isJsonMedia } = require('../../utility/MediaUtility')
+const { hasBody } = require('../../utility/ResultBodyUtility')
 const { jsonify } = require('../../utility/StructUtility')
 
 
@@ -160,8 +161,14 @@ class CacheFeature extends BaseFeature {
         unread = null == text ? err : undefined
       }
     }
-    else {
-      try { data = await res.json?.() } catch (_e) { }
+    else if (hasBody(res)) {
+      try {
+        data = await res.json?.()
+      }
+      catch (err) {
+        failed = true
+        unread = err
+      }
     }
     const headers = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {
@@ -169,7 +176,7 @@ class CacheFeature extends BaseFeature {
     }
     const snapshot = {
       status: res.status, statusText: res.statusText, headers, reads, text, unread, failed,
-      data: reads ? undefined : copyValue(data),
+      body: null === res.body ? null : 'not-used', data: reads ? undefined : copyValue(data),
     }
     return { snapshot, data: reads ? data : copyValue(data) }
   }
@@ -186,19 +193,18 @@ class CacheFeature extends BaseFeature {
   // one made of the entry when first asked for.
   _replay(snapshot, data) {
     const headers = snapshot.headers || {}
+    const read = () => {
+      if (null != snapshot.unread) {
+        throw snapshot.unread
+      }
+      return snapshot
+    }
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
-      body: 'not-used',
-      json: async () => data ??= this._body(snapshot),
-      ...(!snapshot.reads ? {} : {
-        text: async () => {
-          if (null != snapshot.unread) {
-            throw snapshot.unread
-          }
-          return snapshot.text
-        },
-      }),
+      body: snapshot.body,
+      json: async () => data ??= this._body(read()),
+      ...(!snapshot.reads ? {} : { text: async () => read().text }),
       headers: {
         get(key) { return headers[String(key).toLowerCase()] },
         forEach(callback) {

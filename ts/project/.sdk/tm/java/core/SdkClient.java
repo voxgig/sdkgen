@@ -400,7 +400,7 @@ public abstract class SdkClient {
       RuntimeException bodyErr = null;
       if (!noBody) {
         Object jf = Struct.getprop(fm, "json");
-        if (jf instanceof Supplier) {
+        if (jf instanceof Supplier && Response.hasBody(fm)) {
           // The supplier returns null on parse error in our fetcher.
           jsonData = ((Supplier<Object>) jf).get();
         }

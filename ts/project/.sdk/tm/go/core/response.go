@@ -15,7 +15,9 @@ type Response struct {
 	StatusText string
 	Headers    any
 	JsonFunc   func() any
-	Body       any
+	// An answer that names no body is read by its json alone.
+	JsonOnly bool
+	Body     any
 	// A reader of the body, its headers readable before the first byte.
 	Stream io.Reader
 	Err    error
@@ -66,6 +68,7 @@ func NewResponse(resmap map[string]any) *Response {
 		StatusText: statusText,
 		Headers:    headers,
 		JsonFunc:   jsonFunc,
+		JsonOnly:   nil == body && HasBody(resmap),
 		Body:       body,
 		Stream:     stream,
 		Err:        err,
@@ -134,6 +137,17 @@ func IsBinaryResponse(point map[string]any, ctype string) bool {
 	}
 	media := strings.ToLower(strings.TrimSpace(strings.SplitN(ctype, ";", 2)[0]))
 	return media != "" && !strings.HasPrefix(media, "text/") && !textMedia.MatchString(media)
+}
+
+// HasBody tells whether an answer has a body to read. A nil one is no content;
+// one left out is read by the answer's json, unless its status or its length
+// says none.
+func HasBody(res map[string]any) bool {
+	if body, named := res["body"]; named {
+		return nil != body
+	}
+	status := ToInt(res["status"])
+	return 204 != status && 304 != status && "0" != HeaderValue(res["headers"], "content-length")
 }
 
 func HeaderValue(headers any, name string) string {

@@ -53,7 +53,7 @@ $REGISTRY{result_body} = sub {
     return $result;
   }
   if ($result && $response && $response->{json_func}
-    && ProjectNameHelpers::rb_truthy($response->{body})) {
+    && ($response->{json_only} || ProjectNameHelpers::rb_truthy($response->{body}))) {
     $result->{body} = $response->{json_func}->();
   }
   if ($result && $response && defined $response->{body} && !ref $response->{body}) {

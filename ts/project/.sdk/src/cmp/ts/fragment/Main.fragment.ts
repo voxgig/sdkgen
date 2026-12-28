@@ -6,7 +6,7 @@ import type { Context, Feature } from './types'
 import { config } from './Config'
 import { ProjectNameEntityBase } from './ProjectNameEntityBase'
 import { Utility } from './utility/Utility'
-import { noBody, unreadableBody } from './utility/ResultBodyUtility'
+import { hasBody, noBody, unreadableBody } from './utility/ResultBodyUtility'
 import { headerValue, isBinaryResponse } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { DERIVED, OPTION, allows, featureOption, featurePath, option } from './utility/OptionUtility'
@@ -263,7 +263,7 @@ class ProjectNameSDK {
             text = await raw.text()
             json = '' === text.trim() ? undefined : JSON.parse(text)
           }
-          else {
+          else if (hasBody(raw)) {
             json = 'function' === typeof fetched.json ? await fetched.json() : fetched.json
           }
         }

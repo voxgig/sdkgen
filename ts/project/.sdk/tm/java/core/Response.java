@@ -13,6 +13,8 @@ public class Response {
   public String statusText = "";
   public Object headers;
   public Supplier<Object> jsonFunc;
+  // An answer that names no body is read by its json alone.
+  public boolean jsonOnly;
   public Object body;
   public RuntimeException err;
   // A reader of the body, its headers readable before the first byte.
@@ -41,6 +43,10 @@ public class Response {
     }
 
     this.body = Struct.getprop(resmap, "body", null);
+    this.jsonOnly = this.body == null && resmap != null && hasBody(resmap);
+    if (this.jsonOnly && this.jsonFunc != null && 400 <= this.status) {
+      this.jsonFunc = quiet(this.jsonFunc);
+    }
     Object rs = Struct.getprop(resmap, "stream", null);
     this.stream = rs != null ? rs : this.body instanceof java.io.InputStream ? this.body : null;
 
@@ -83,6 +89,29 @@ public class Response {
     }
     return ctx.makeError("response_content_type",
         "response: expected JSON, got " + type + " (" + detail + ")");
+  }
+
+  // Whether an answer has a body to read. A null one is no content; one left
+  // out is read by the answer's json, unless its status or its length says none.
+  public static boolean hasBody(Map<String, Object> res) {
+    if (res.containsKey("body")) {
+      return res.get("body") != null;
+    }
+    int status = Helpers.toInt(res.get("status"));
+    return 204 != status && 304 != status
+        && !"0".equals(headerValue(res.get("headers"), "content-length"));
+  }
+
+  // An HTTP failure stays the error where its json throws.
+  private static Supplier<Object> quiet(Supplier<Object> json) {
+    return () -> {
+      try {
+        return json.get();
+      }
+      catch (RuntimeException e) {
+        return null;
+      }
+    };
   }
 
   public static String headerValue(Object headers, String name) {

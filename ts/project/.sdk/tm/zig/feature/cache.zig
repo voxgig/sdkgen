@@ -21,6 +21,7 @@ pub const CacheSnapshot = struct {
     status_text: []const u8,
     headers: Value,
     text: ?[]const u8 = null,
+    empty: bool = false,
     // The body, where it is these values rather than the text.
     data: ?Value = null,
 };
@@ -370,6 +371,7 @@ fn snapshot(res: Value) CacheSnapshot {
         .status_text = h.get_str(res, "statusText") orelse "",
         .headers = headers,
         .text = if (body == .string) body.string else null,
+        .empty = !media.has_body(res),
     };
 }
 
@@ -377,7 +379,7 @@ fn snapshot(res: Value) CacheSnapshot {
 // where reading it gives what the answer's json gave, else a copy of those
 // values.
 fn keep(snap: *CacheSnapshot, res: Value) Value {
-    const given = h.call_json(h.getp(res, "json"));
+    const given = if (snap.empty) h.vnull() else h.call_json(h.getp(res, "json"));
     if (snap.text != null) {
         const data = bodyOf(snap);
         if (same(data, given)) return data;
@@ -445,10 +447,11 @@ fn replay(snap: *const CacheSnapshot, data: Value) Value {
             h.setp(headers, kv.key_ptr.*, kv.value_ptr.*);
         }
     }
+    const unread = if (snap.empty) h.vnull() else h.ja(&.{h.vstr("not-used")});
     return h.jo(&.{
         .{ "status", h.vnum(snap.status) },
         .{ "statusText", h.vstr(snap.status_text) },
-        .{ "body", if (snap.text) |text| h.vstr(text) else h.ja(&.{h.vstr("not-used")}) },
+        .{ "body", if (snap.text) |text| h.vstr(text) else unread },
         .{ "json", h.json_thunk(data) },
         .{ "headers", headers },
     });

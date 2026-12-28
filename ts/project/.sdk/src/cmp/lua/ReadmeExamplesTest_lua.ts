@@ -1,10 +1,14 @@
-import { cmp, Content, File, fact, featureDocs, entitySession, optionPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, File, fact, featureDocs, entitySession, optionPairs, optionPath,
+  ownFetchLoad, primaryOpCall, entityName,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
+import { LANG } from './Language_lua'
 import { fileSeed, luaLiteral } from './fileexample_lua'
 import { luaObject, luaPackage } from './utility_lua'
 
@@ -52,6 +56,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
+  // The call on a client that a block gives a transport of its own.
+  const ownFetch = ownFetchLoad(model)
+  const ownLoad = null == ownFetch ? 'nil' :
+    primaryOpCall(LANG, entityName(ownFetch.ent), '', 'load', ownFetch.idF, ownFetch.ent).expr
   const sessions = active.filter((e: any) => null != entitySession(e)).map((e: any) => e.Name).sort()
 
   File({ name: 'readme_examples_test.lua' }, () => {
@@ -83,6 +91,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 --      construction whose arguments are all names the block never assigns is a
 --      signature, and runs seeded only; one whose arguments cannot be
 --      evaluated here, or that fails with any other error, is not judged.
+--      Where the options give the client a transport of the block's own, an
+--      operation on that client must read the record that direct reads, or the
+--      block FAILS.
 --   3. Completeness: total == executed + session + illustration per doc. A
 --      block that is none of these FAILS the gate, so no runnable example
 --      can be silently skipped.
@@ -217,12 +228,39 @@ local CREDENTIALS = { ${credentials.map((c: string) => JSON.stringify(c)).join('
 local PLACEHOLDER = "readme-placeholder"
 
 -- What became of each client the running block built as written: true, the
--- SDK error that refused it, or UNJUDGED.
+-- SDK error that refused it, or UNJUDGED; and of an operation on one with a
+-- transport of the block's own: READ, or the record it missed.
 local made = {}
 local UNJUDGED = {}
+local READ = {}
 
 -- What the runs built as written, over every document, for the summary line.
-local tally = { built = 0, signatures = 0, unjudged = 0 }
+local tally = { built = 0, signatures = 0, unjudged = 0, read = 0 }
+
+-- Where the options hold a transport of the block's own.
+local FETCH_AT = { ${(ownFetch?.at ?? []).map((key) => JSON.stringify(key)).join(', ')} }
+
+-- A client on a transport of the block's own reads by an operation the record
+-- that direct reads.
+local function read_own(client, options)
+  local fetch = options
+  for _, name in ipairs(FETCH_AT) do
+    fetch = type(fetch) == "table" and fetch[name] or nil
+  end
+  if #FETCH_AT == 0 or fetch == nil then return end
+  local said = client:direct({ path = "/", method = "GET" }).data
+  if type(said) ~= "table" or next(said) == nil then return end
+  local ok, record, err = pcall(function() return ${ownLoad} end)
+  if not ok or record == nil or err ~= nil then
+    made[#made + 1] = UNJUDGED
+    return
+  end
+  local stringify = require("${luaPackage(model)}.utility.struct.struct").stringify
+  local data, read = record:data_get(), {}
+  for name in pairs(said) do read[name] = data[name] end
+  made[#made + 1] = stringify(said) == stringify(read) and READ or
+    { missed = "answered " .. stringify(said) .. ", read " .. stringify(read) }
+end
 
 -- Builds the client as the block wrote it, outside test mode, and answers the
 -- seeded client in its place. A table cannot hold nil, so the block's own
@@ -245,11 +283,12 @@ _G.readme_as_written = function(named, seeded, thunk)
     end
     args[1] = given
   end
-  local ok, err = pcall(require(SDK_MODULE).new, table.unpack(args, 1, args.n))
+  local ok, res = pcall(require(SDK_MODULE).new, table.unpack(args, 1, args.n))
   if ok then
     made[#made + 1] = true
-  elseif type(err) == "table" and err.is_sdk_error == true and type(err.code) == "string" and err.code ~= "" then
-    made[#made + 1] = err
+    read_own(res, args[1])
+  elseif type(res) == "table" and res.is_sdk_error == true and type(res.code) == "string" and res.code ~= "" then
+    made[#made + 1] = res
   else
     made[#made + 1] = UNJUDGED
   end
@@ -428,6 +467,12 @@ for _, doc in ipairs(DOCS) do
           for _, result in ipairs(made) do
             if result == UNJUDGED then
               tally.unjudged = tally.unjudged + 1
+            elseif result == READ then
+              tally.read = tally.read + 1
+            elseif type(result) == "table" and result.missed ~= nil then
+              refused[#refused + 1] = doc.label .. " lua block #" .. i .. " gives its client a transport of its " ..
+                "own, and an operation on that client misses the record:\\n    " .. result.missed ..
+                "\\n----\\n" .. block .. "\\n----"
             else
               tally.built = tally.built + 1
               if result ~= true then
@@ -515,6 +560,7 @@ describe("lua doc examples", function()
   it("report what the runs built as written", function()
     print(string.format("\\nreadme: built %d as written, %d signatures, %d not evaluable",
       tally.built, tally.signatures, tally.unjudged))
+    print(string.format("readme: read %d records through a transport of a block's own", tally.read))
   end)
 end)
 `)

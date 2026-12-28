@@ -581,6 +581,12 @@ What a target's language and wording modules build an example from:
 - **`exampleValue(grammar, type, placeholder?) → string`** — the literal the
   `grammar` of a `call` part writes for a value of the canonical `type`; a
   string holds `placeholder`, which defaults to `example`.
+- **`ownFetchLoad(model) → { at, ent, idF } | null`** — what a README's test
+  calls on a client that a block gives a transport of its own: `ent`, the
+  first active entity whose `load` keeps the JSON of its answer whole as its
+  record, with its id field, and `at`, the path of the `system.fetch` option,
+  in keys. `null` where the SDK has no such `load`, or the project retired the
+  option.
 - **`introCall(lang, x) → PrimaryCall | null`** — the call the root README's
   first example makes on the entity `x.entity`, as `{ expr, resultVar,
   isVoid }`, or `null` where `x.op` is not `list`, `load`, `create`,

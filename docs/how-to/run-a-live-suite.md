@@ -280,10 +280,10 @@ holds the error's message alone. The C++ SDK also returns a plain value, but
 its `err` is a map holding the message under `message`, as every other
 failure of its `direct()` returns.
 
-The C, C++, Zig and OCaml SDKs have no transport of their own. The function
-given as `system.fetch` reports a body it could not read as JSON by setting
-`unreadable: true` on the response it returns, and the SDK then raises the
-same errors.
+The C++, Zig and OCaml SDKs have no transport of their own. The function given
+as `system.fetch`, in these or in C, reports a body it could not read as JSON by
+setting `unreadable: true` on the response it returns, and the SDK then raises
+the same errors.
 
 Unless the client configures one, the SDKs of most targets send a
 browser-shaped `User-Agent`; the TS and JS SDKs do so under Node and leave the

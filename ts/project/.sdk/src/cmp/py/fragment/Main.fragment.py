@@ -8,7 +8,7 @@ from projectname_sdk.utility.option import (
     DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
 from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
-from projectname_sdk.utility.media import header_value, is_binary_response
+from projectname_sdk.utility.media import has_body, header_value, is_binary_response
 from projectname_sdk.utility.prepare_headers import direct_ctrl
 from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
@@ -283,7 +283,7 @@ class ProjectNameSDK:
             body_err = None
             if not no_body:
                 jf = vs.getprop(fetched, "json")
-                if callable(jf):
+                if callable(jf) and has_body(fetched):
                     try:
                         json_data = jf()
                     except Exception:

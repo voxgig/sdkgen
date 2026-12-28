@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -107,6 +108,7 @@ private:
     std::string statusText = "";
     Value headers = vmap();
     Value text = Value::undef();
+    bool empty = false;
     // Whether the body is these values rather than the text.
     bool valued = false;
     Value data = Value::undef();
@@ -191,8 +193,17 @@ private:
       ttl = lifetime(getp(res, "headers"), fopt::foptInt(options, "ttl", 5000));
     }
     if (ttl > 0) {
+      Value given = Value::undef();
+      try {
+        if (Response::hasBody(res)) given = jsonOf(res);
+      } catch (...) {
+        // Not stored: the operation meets the failure.
+        std::lock_guard<std::mutex> hold(lock);
+        bypass++;
+        return failing(res, std::current_exception());
+      }
       auto snap = std::make_shared<CacheSnapshot>(snapshot(res));
-      Value data = keep(*snap, res);
+      Value data = keep(*snap, given);
       CacheEntry entry;
       entry.expiry = now + ttl;
       entry.scope = urlScope(url);
@@ -369,6 +380,7 @@ private:
 
     Value text = getp(res, "body");
     if (text.is_string()) snap.text = text;
+    snap.empty = !Response::hasBody(res);
 
     Value headers = getp(res, "headers");
     if (headers.is_map()) {
@@ -377,16 +389,28 @@ private:
     return snap;
   }
 
+  static Value jsonOf(const Value& res) {
+    Value jf = mapget(res, "json");
+    if (!jf.is_injector()) return Value::undef();
+    vs::Injection inj(Value::undef(), Value::undef());
+    return jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+  }
+
+  // The answer with a json that fails as its own did.
+  static Value failing(const Value& res, std::exception_ptr failed) {
+    Value out = vmap();
+    for (const auto& kv : *res.as_map()) map_put(out, kv.first, kv.second);
+    vs::Injector json = [failed](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      std::rethrow_exception(failed);
+    };
+    map_put(out, "json", Value(json));
+    return out;
+  }
+
   // The body of this answer, once the snapshot has it too. It keeps the text
   // where reading it gives what the answer's json gave, else a copy of those
   // values.
-  static Value keep(CacheSnapshot& snap, const Value& res) {
-    Value given = Value::undef();
-    Value jf = mapget(res, "json");
-    if (jf.is_injector()) {
-      vs::Injection inj(Value::undef(), Value::undef());
-      given = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
-    }
+  static Value keep(CacheSnapshot& snap, const Value& given) {
     if (snap.text.is_string()) {
       Value data = bodyOf(snap);
       if (same(data, given)) return data;
@@ -438,7 +462,8 @@ private:
     Value out = vmap();
     map_put(out, "status", Value(snap.status));
     map_put(out, "statusText", Value(snap.statusText));
-    map_put(out, "body", snap.text.is_string() ? snap.text : vlist({ Value("not-used") }));
+    map_put(out, "body", snap.empty ? Value(nullptr) :
+      snap.text.is_string() ? snap.text : vlist({ Value("not-used") }));
     map_put(out, "json", json_thunk(data));
     map_put(out, "headers", Struct::clone(snap.headers));
     return out;

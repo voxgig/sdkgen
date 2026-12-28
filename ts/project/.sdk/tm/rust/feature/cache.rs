@@ -8,6 +8,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_json, get_str, getp, jo, json_thunk, setp};
+use crate::core::response::has_body;
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::jsonparse::json_parse;
@@ -20,6 +21,7 @@ pub struct CacheSnapshot {
     status_text: String,
     headers: Value,
     text: Option<String>,
+    empty: bool,
     // The body, where it is these values rather than the text.
     data: Option<Value>,
 }
@@ -333,10 +335,11 @@ fn snapshot(res: &Value) -> (CacheSnapshot, Value) {
             Value::Str(text) => Some(text),
             _ => None,
         },
+        empty: !has_body(res),
         data: None,
     };
 
-    let given = call_json(&getp(res, "json"));
+    let given = if snap.empty { Value::Noval } else { call_json(&getp(res, "json")) };
     if snap.text.is_some() {
         let data = body(&snap);
         if same(&data, &given) {
@@ -398,6 +401,7 @@ fn replay(snap: &CacheSnapshot, data: Value) -> Value {
             "body",
             match &snap.text {
                 Some(text) => Value::str(text.clone()),
+                None if snap.empty => Value::Null,
                 None => bytes_value(b"not-used"),
             },
         ),

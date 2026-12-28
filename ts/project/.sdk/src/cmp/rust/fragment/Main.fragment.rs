@@ -314,7 +314,7 @@ impl ProjectNameSDK {
             };
             let no_body = status == 204 || status == 304 || content_length == "0";
 
-            let json_data = if no_body {
+            let json_data = if no_body || !crate::core::response::has_body(&fetched) {
                 Value::Noval
             } else {
                 let jf = getp(&fetched, "json");

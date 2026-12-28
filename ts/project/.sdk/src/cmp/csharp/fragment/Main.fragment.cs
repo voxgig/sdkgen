@@ -326,7 +326,8 @@ public class ProjectNameSDK
             var noBody = status == 204 || status == 304 || contentLength == "0";
 
             object? jsonData = null;
-            if (!noBody && global::Voxgig.Struct.StructUtils.GetProp(fm, "json") is Func<object?> jf)
+            if (!noBody && global::ProjectNameSdk.Response.HasBody(fm) &&
+                global::Voxgig.Struct.StructUtils.GetProp(fm, "json") is Func<object?> jf)
             {
                 // jf() returns null on parse error in our fetcher.
                 jsonData = jf();

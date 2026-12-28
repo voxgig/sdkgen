@@ -40,7 +40,8 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
             except ValueError:
                 pass
             return result
-        if response is not None and response.json_func is not None and response.body is not None:
+        if response is not None and response.json_func is not None and \
+                (response.body is not None or getattr(response, "json_only", False)):
             json_data = response.json_func()
             result.body = json_data
         if response is not None and isinstance(response.body, str):

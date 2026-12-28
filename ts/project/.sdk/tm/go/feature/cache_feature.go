@@ -49,6 +49,7 @@ type cacheSnapshot struct {
 	statusText string
 	headers    map[string]any
 	text       *string
+	empty      bool
 	valued     bool
 	data       any
 }
@@ -306,7 +307,7 @@ func (f *CacheFeature) sizeMax() int {
 func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	rm, _ := res.(map[string]any)
 
-	snap := &cacheSnapshot{headers: map[string]any{}}
+	snap := &cacheSnapshot{headers: map[string]any{}, empty: !core.HasBody(rm)}
 
 	if status, ok := fresStatus(res); ok {
 		snap.status = status
@@ -321,7 +322,7 @@ func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	}
 
 	var given any
-	if jf, ok := rm["json"].(func() any); ok {
+	if jf, ok := rm["json"].(func() any); ok && !snap.empty {
 		given = jf()
 	}
 	if text, ok := rm["body"].(string); ok {
@@ -367,6 +368,8 @@ func (f *CacheFeature) replay(snap *cacheSnapshot, data any) map[string]any {
 	var body any = []byte("not-used")
 	if snap.text != nil {
 		body = *snap.text
+	} else if snap.empty {
+		body = nil
 	}
 	return map[string]any{
 		"status":     snap.status,

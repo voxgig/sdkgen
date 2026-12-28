@@ -1014,17 +1014,21 @@
         snapshot (fn [res]
                    (let [headers (vs/getprop res "headers")]
                      {:status (vs/getprop res "status") :status-text (vs/getprop res "statusText")
-                      :headers (if (vs/ismap headers) (vs/clone headers) (vs/jm)) :text (text-of res)}))
+                      :headers (if (vs/ismap headers) (vs/clone headers) (vs/jm)) :text (text-of res)
+                      :empty (not (core/has-body? res))}))
+        ;; What the answer's json gave, and what it threw.
+        read-of (fn [res]
+                  (let [jf (vs/getprop res "json")]
+                    (try [(when (and (fn? jf) (core/has-body? res)) (jf)) nil]
+                         (catch Throwable failed [nil failed]))))
         ;; A body of one answer's own.
         body (fn [{:keys [text valued data]}]
                (if valued (cache-copy data) (try (core/read-json text) (catch Exception _ nil))))
         ;; The snapshot with its body, and the body of this answer. It keeps the text
         ;; where reading it gives what the answer's json gave, else a copy of those
         ;; values.
-        hold (fn [{:keys [text] :as snap} res]
-               (let [jf (vs/getprop res "json")
-                     given (when (fn? jf) (try (jf) (catch Throwable _ nil)))
-                     data (when text (body snap))]
+        hold (fn [{:keys [text] :as snap} given]
+               (let [data (when text (body snap))]
                  (if (and text (cache-same? data given))
                    [snap data]
                    (let [snap (assoc snap :valued true :data (cache-copy given))]
@@ -1035,7 +1039,8 @@
         ;; offers no text the original did not.
         replay (fn [snap data]
                  (vs/jm "status" (:status snap) "statusText" (:status-text snap)
-                        "body" (or (:text snap) (.getBytes "not-used" "UTF-8")) "json" (fn [] data)
+                        "body" (when-not (:empty snap) (or (:text snap) (.getBytes "not-used" "UTF-8")))
+                        "json" (fn [] data)
                         "headers" (vs/clone (:headers snap))))
         ;; put! and drop! run under the lock. The oldest entries go first.
         drop! (fn [key]
@@ -1075,9 +1080,16 @@
                           (let [[res err] (inner ctx url fetchdef)
                                 ttl (if (and (nil? err) (storable? res))
                                       (cache-lifetime (vs/getprop res "headers") (opt fa "ttl" 5000))
-                                      0)]
-                            (if (pos? ttl)
-                              (let [[snap data] (hold (snapshot res) res)
+                                      0)
+                                [given failed] (when (pos? ttl) (read-of res))]
+                            (cond
+                              ;; Not stored: the operation meets the failure.
+                              failed (do (track! "bypass")
+                                         [(doto (java.util.LinkedHashMap. ^java.util.Map res)
+                                            (.put "json" (fn [] (throw failed))))
+                                          nil])
+                              (pos? ttl)
+                              (let [[snap data] (hold (snapshot res) given)
                                     entry {:expiry (+ now ttl) :scope (cache-scope url)
                                            :size (size-of snap) :snapshot snap}]
                                 (locking fa
@@ -1085,7 +1097,7 @@
                                     (track! "bypass")
                                     (do (put! key entry) (track! "miss"))))
                                 [(replay snap data) nil])
-                              (do (track! "bypass") [res err])))))
+                              :else (do (track! "bypass") [res err])))))
 
                       (contains? #{"GET" "HEAD"} method)
                       (inner ctx url fetchdef)

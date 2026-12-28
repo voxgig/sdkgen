@@ -130,8 +130,8 @@ import {
   idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems,
 } from './helpers/opExample'
 import type { PrimaryCall, ArgItem, MockExample, MockItem } from './helpers/opExample'
-import type { ExampleInput, ExampleParts, Grammar } from './helpers/exampleCall'
-import { entityName, exampleValue } from './helpers/exampleCall'
+import type { ExampleInput, ExampleParts, Grammar, OwnFetchLoad } from './helpers/exampleCall'
+import { entityName, exampleValue, ownFetchLoad } from './helpers/exampleCall'
 import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
@@ -1081,6 +1081,7 @@ export type {
   ExampleInput,
   ExampleParts,
   Grammar,
+  OwnFetchLoad,
   MockExample,
   MockItem,
   PrimaryCall,
@@ -1412,6 +1413,7 @@ export {
   mockExample,
   entityName,
   exampleValue,
+  ownFetchLoad,
   requiredItems,
   requestExampleItems,
   sendsId,

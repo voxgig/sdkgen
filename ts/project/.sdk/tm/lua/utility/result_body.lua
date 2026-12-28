@@ -50,7 +50,7 @@ local function result_body_util(ctx)
   end
 
   if result ~= nil then
-    if response ~= nil and response.json_func ~= nil and response.body ~= nil then
+    if response ~= nil and response.json_func ~= nil and (response.body ~= nil or response.json_only) then
       local json_data = response.json_func()
       result.body = json_data
     end

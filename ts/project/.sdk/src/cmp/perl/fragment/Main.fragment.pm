@@ -338,7 +338,7 @@ sub _raw_request {
     my $body_err;
     unless ($no_body) {
       my $jf = ProjectNameHelpers::gp($fetched, 'json');
-      if (ref $jf eq 'CODE') {
+      if (ref $jf eq 'CODE' && ProjectNameUtilities::has_body($fetched)) {
         # Non-JSON body - leave data undef, keep status/headers.
         $json_data = eval { $jf->() };
       }

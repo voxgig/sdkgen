@@ -1451,7 +1451,7 @@ class PipelineTest extends TestCase
         $this->assertSame([], $ctx->result->headers);
     }
 
-    public function test_result_body_skips_parsing_when_the_body_is_absent(): void
+    public function test_result_body_skips_parsing_when_the_body_is_null(): void
     {
         $ctx = self::ctx([
             'response' => new ProjectNameResponse([
@@ -1476,5 +1476,78 @@ class PipelineTest extends TestCase
         ProjectNameResultBody::call($ctx);
         $this->assertSame(0, $ctx->result->body);
         $this->assertSame('0', $ctx->result->text);
+    }
+
+
+    // --- an answer and its body ----------------------------------------------------
+    // A transport may answer with its json alone, as the README's does.
+
+    // An answer, its json, what an operation and a raw request make of it, and the
+    // calls of json in two of each, without the cache and with it.
+    private static function answers(): array
+    {
+        $record = ['id' => 'mock01'];
+        $item = fn () => $record;
+        $nojson = fn () => throw new \RuntimeException('no json');
+        return [
+            'one that names no body' => [[], $item, [true, $record, null], [true, $record, null], 4, 2],
+            'a null body' => [['body' => null], $item, [true, null, null], [true, null, null], 0, 0],
+            'a 204' => [['status' => 204], $item, [true, null, null], [true, null, null], 0, 0],
+            'no length' => [['headers' => ['Content-Length' => ['0']]], $item,
+                [true, null, null], [true, null, null], 0, 0],
+            'a json that fails' => [[], $nojson, [false, null, 'no json'], [true, null, null], 4, 4],
+            'an HTTP failure' => [['status' => 500], $nojson,
+                [false, null, 'request_status'], [false, null, null], 4, 4],
+        ];
+    }
+
+    private static function readAnswer(array $more, callable $json, array $feature): array
+    {
+        $calls = 0;
+        $read = function () use (&$calls, $json) {
+            $calls++;
+            return $json();
+        };
+        $client = new ProjectNameSDK(Runner::atPath(['feature' => $feature, 'system' => ['fetch' =>
+            fn ($url, $init) => [$more + ['status' => 200, 'statusText' => 'OK', 'headers' => [], 'json' => $read], null],
+        ]]));
+        $utility = $client->get_utility();
+        $operated = $asked = [];
+        for ($i = 0; $i < 2; $i++) {
+            $ctx = self::ctx(['client' => $client, 'utility' => $utility, 'spec' => new ProjectNameSpec([
+                'base' => 'http://h', 'prefix' => '', 'suffix' => '', 'path' => 'a',
+                'method' => 'GET', 'headers' => [], 'step' => 's',
+            ])]);
+            try {
+                ($utility->make_request)($ctx);
+                ($utility->make_response)($ctx);
+                $err = $ctx->result->err;
+                $operated[] = [$ctx->result->ok, $ctx->result->body, null === $err ? null : self::code($err)];
+            } catch (\RuntimeException $failed) {
+                $operated[] = [false, null, $failed->getMessage()];
+            }
+            $res = $client->direct(['path' => 'b']);
+            $asked[] = [$res['ok'], $res['data'], $res['err'] ?? null];
+        }
+        return [$operated, $asked, $calls];
+    }
+
+    public function test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body(): void
+    {
+        foreach (self::answers() as $name => [$more, $json, $operation, $direct, $calls]) {
+            $this->assertSame([[$operation, $operation], [$direct, $direct], $calls],
+                self::readAnswer($more, $json, []), $name);
+        }
+    }
+
+    public function test_an_answer_reads_the_same_through_the_cache(): void
+    {
+        if (!isset(ProjectNameConfig::shared_config()['feature']['cache'])) {
+            $this->markTestSkipped('no cache in this SDK');
+        }
+        foreach (self::answers() as $name => [$more, $json, $operation, $direct, , $calls]) {
+            $this->assertSame([[$operation, $operation], [$direct, $direct], $calls],
+                self::readAnswer($more, $json, ['cache' => ['active' => true, 'ttl' => 10000]]), $name);
+        }
     }
 }

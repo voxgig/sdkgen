@@ -280,7 +280,7 @@ defmodule ProjectName do
             no_body = status in [204, 304] or to_string(content_length) == "0"
 
             json_data =
-              if no_body do
+              if no_body or not ProjectName.Response.has_body?(fetched) do
                 nil
               else
                 jf = S.getprop(fetched, "json")

@@ -1011,14 +1011,76 @@ class TestResultHelpers:
         client._utility.result_headers(ctx)
         assert ctx.result.headers == {}
 
-    def test_result_body_skips_parsing_when_the_body_is_absent(self):
+    def test_result_body_skips_parsing_when_the_body_is_none(self):
         client = _client()
         ctx = _ctx(client)
-        ctx.response = ProjectNameResponse({"status": 200,
+        ctx.response = ProjectNameResponse({"status": 200, "body": None,
                                             "json": lambda: {"a": 1}})
         ctx.result = ProjectNameResult({})
         client._utility.result_body(ctx)
         assert ctx.result.body is None
+
+
+ITEM = {"id": "mock01"}
+
+
+def _no_json():
+    raise ValueError("no json")
+
+
+# An answer, its json, what an operation and a raw request make of it, and the
+# calls of json in two of each, without the cache and with it.
+ANSWERS = {
+    "names-no-body": ({}, lambda: ITEM, (True, ITEM, None), (True, ITEM, None), 4, 2),
+    "null-body": ({"body": None}, lambda: ITEM, (True, None, None), (True, None, None), 0, 0),
+    "status-204": ({"status": 204}, lambda: ITEM, (True, None, None), (True, None, None), 0, 0),
+    "no-length": ({"headers": {"Content-Length": "0"}}, lambda: ITEM,
+                  (True, None, None), (True, None, None), 0, 0),
+    "json-fails": ({}, _no_json, (False, None, "no json"), (True, None, None), 4, 4),
+    "http-failure": ({"status": 500}, _no_json,
+                     (False, None, "request_status"), (False, None, None), 4, 4),
+}
+
+
+# A transport may answer with its json alone, as the README's does.
+class TestAnAnswerAndItsBody:
+
+    def _read(self, more, json_func, feature):
+        calls = []
+
+        def fetch(url, fetchdef):
+            def read():
+                calls.append(url)
+                return json_func()
+            return {"status": 200, "statusText": "OK", "headers": {}, "json": read, **more}, None
+
+        client = ProjectNameSDK(at_path({"feature": feature, "system": {"fetch": fetch}}))
+        utility = client._utility
+        operated, asked = [], []
+        for _ in range(2):
+            ctx = _ctx(client)
+            ctx.spec = _full_spec()
+            utility.make_request(ctx)
+            utility.make_response(ctx)
+            err = ctx.result.err
+            operated.append((ctx.result.ok, ctx.result.body,
+                             None if err is None else getattr(err, "code", str(err))))
+        for _ in range(2):
+            res = client.direct({"path": "b"})
+            asked.append((res["ok"], res["data"], res.get("err")))
+        return operated, asked, len(calls)
+
+    @pytest.mark.parametrize("name", ANSWERS)
+    def test_is_read_by_its_json_unless_it_says_it_has_none(self, name):
+        more, json_func, operation, direct, calls, _ = ANSWERS[name]
+        assert self._read(more, json_func, {}) == ([operation] * 2, [direct] * 2, calls)
+
+    @pytest.mark.skipif("cache" not in shared_config()["feature"], reason="no cache in this SDK")
+    @pytest.mark.parametrize("name", ANSWERS)
+    def test_reads_the_same_through_the_cache(self, name):
+        more, json_func, operation, direct, _, calls = ANSWERS[name]
+        assert self._read(more, json_func, {"cache": {"active": True, "ttl": 10000}}) == \
+            ([operation] * 2, [direct] * 2, calls)
 
 
 class TestFeatureOrder:

@@ -34,7 +34,7 @@ public static partial class SdkUtility
                 }
                 return result;
             }
-            if (response?.JsonFunc != null && response.Body != null)
+            if (response?.JsonFunc != null && (response.Body != null || response.JsonOnly))
             {
                 result.Body = response.JsonFunc();
             }

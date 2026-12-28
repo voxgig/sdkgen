@@ -41,7 +41,7 @@ SdkResult* result_body_util(Context* ctx) {
     }
     voxgig_value* json = response->json;
     voxgig_value* body = response->body;
-    if (voxgig_is_func(json) && !v_is_noval(body) && !v_is_null(body)) {
+    if (voxgig_is_func(json) && ((!v_is_noval(body) && !v_is_null(body)) || response->json_only)) {
       result->body = call_json(json);
     }
     if (voxgig_is_string(body)) {

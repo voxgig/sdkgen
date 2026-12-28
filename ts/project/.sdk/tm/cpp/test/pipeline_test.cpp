@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -807,6 +808,97 @@ static void makePoint_allowEntryMayNameAnAction() {
   ASSERT_TRUE(msg.find("Operation \"load:audio\"") != std::string::npos, "allow refusal names load:audio");
 }
 
+// --- an answer and its body --------------------------------------------------
+// A transport may answer with its json alone, as one that parses by itself does.
+
+struct PlAnswer {
+  std::string name;
+  Value more;
+  std::function<Value()> json;
+  // What an operation and a raw request make of it.
+  std::string operation;
+  std::string direct;
+  // The calls of its json in two of each, without the cache and with it.
+  int calls;
+  int cached;
+};
+
+static std::string plOutcome(bool ok, const Value& body, const std::string& error) {
+  return std::string(ok ? "ok " : "failed ") +
+         (is_nullish(body) ? std::string("nothing") : vs::jsonify(body, 0)) + " " + error;
+}
+
+static std::string plOperate(std::shared_ptr<ProjectNameSDK> client) {
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->spec = reqSpec();
+  try {
+    utility->makeRequest(ctx);
+    utility->makeResponse(ctx);
+  } catch (const std::exception& e) {
+    return plOutcome(false, Value::undef(), e.what());
+  }
+  return plOutcome(ctx->result->ok, ctx->result->body, fhErrCode(ctx->result->err));
+}
+
+static std::string plAsk(std::shared_ptr<ProjectNameSDK> client) {
+  try {
+    Value res = client->direct(vmap({{"path", Value("b")}}));
+    return plOutcome(Value(true) == getp(res, "ok"), getp(res, "data"), as_str(getp(getp(res, "err"), "message")));
+  } catch (const std::exception& e) {
+    return plOutcome(false, Value::undef(), e.what());
+  }
+}
+
+static void readAnswers(bool cached) {
+  Value record = fhMap({{"id", Value("mock01")}});
+  std::function<Value()> item = [record]() { return record; };
+  std::function<Value()> fails = []() -> Value { throw std::runtime_error("no json"); };
+  std::string read = plOutcome(true, record, "");
+  std::string none = plOutcome(true, Value::undef(), "");
+  std::string failed = plOutcome(false, Value::undef(), "no json");
+  std::vector<PlAnswer> answers = {
+    {"one that names no body", vmap(), item, read, read, 4, 2},
+    {"a null body", vmap({{"body", Value(nullptr)}}), item, none, none, 0, 0},
+    {"a 204", vmap({{"status", Value(204)}}), item, none, none, 0, 0},
+    {"no length", vmap({{"headers", vmap({{"Content-Length", Value("0")}})}}), item, none, none, 0, 0},
+    {"a json that fails", vmap(), fails, failed, failed, 4, 4},
+    {"an HTTP failure", vmap({{"status", Value(500)}}), fails,
+      plOutcome(false, Value::undef(), "request_status"), failed, 4, 4},
+  };
+  for (const PlAnswer& answer : answers) {
+    auto calls = std::make_shared<int>(0);
+    vs::Injector json = [calls, answer](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      (*calls)++;
+      return answer.json();
+    };
+    vs::Injector fetch = [json, answer](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      Value res = vmap({{"status", Value(200)}, {"statusText", Value("OK")}, {"headers", vmap()}, {"json", Value(json)}});
+      for (const auto& kv : *answer.more.as_map()) map_put(res, kv.first, kv.second);
+      return res;
+    };
+    Value feature = vmap();
+    if (cached) map_put(feature, "cache", vmap({{"active", Value(true)}, {"ttl", Value(10000)}}));
+    auto client = std::make_shared<ProjectNameSDK>(
+      sdktest::atPath(vmap({{"feature", feature}, {"system", vmap({{"fetch", Value(fetch)}})}})));
+    for (int i = 0; i < 2; i++) {
+      ASSERT_EQ(plOperate(client), answer.operation, answer.name + ", an operation");
+      ASSERT_EQ(plAsk(client), answer.direct, answer.name + ", a raw request");
+    }
+    ASSERT_EQ(*calls, cached ? answer.cached : answer.calls, answer.name + ", the calls of its json");
+  }
+}
+
+static void anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() { readAnswers(false); }
+
+static void anAnswerReadsTheSameThroughTheCache() {
+  if (!fhHasFeature("cache")) {
+    std::cout << "  SKIP [anAnswerReadsTheSameThroughTheCache]: no cache in this SDK\n";
+    return;
+  }
+  readAnswers(true);
+}
+
 int main() {
   T_RUN(makeResponse_guardsMissingSpecResponseResult);
   T_RUN(makePoint_allowEntryMayNameAnAction);
@@ -839,6 +931,8 @@ int main() {
   T_RUN(featureOrder_mapIsTestFirst);
   T_RUN(featureOrder_arrayIsExplicit);
   T_RUN(featureOrder_mapNoTestSorted);
+  T_RUN(anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody);
+  T_RUN(anAnswerReadsTheSameThroughTheCache);
   // A first set of several schemes places each where the API declares it, and
   // takes no auth.prefix.
   std::vector<Value> sets = sdktest::sets();

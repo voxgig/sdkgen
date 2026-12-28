@@ -324,6 +324,13 @@ goes through that function and the SDK opens no connection of its own. The
 is expected to honour the same way the default one does. It also carries
 the caller's `signal`, described next.
 
+An answer is read as JSON by calling its `json`. Its `body` says whether there
+is anything to read, and may be left out: an answer that names no `body` is
+read by its `json`, unless its status (`204` or `304`) or a `Content-Length` of
+`0` says it is empty. An answer whose `body` is null has no content, and its
+`json` is not called. In Lua, where a table holds no nil, that null is the
+`null` of `dkjson`.
+
 ### Redirects are followed
 
 A default transport follows a `301`, `302`, `303`, `307` or `308` answer to

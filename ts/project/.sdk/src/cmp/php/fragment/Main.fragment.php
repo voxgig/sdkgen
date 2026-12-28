@@ -322,7 +322,7 @@ class ProjectNameSDK implements \JsonSerializable
             $body_err = null;
             if (!$no_body) {
                 $jf = Struct::getprop($fetched, "json");
-                if (is_callable($jf)) {
+                if (is_callable($jf) && ProjectNameMedia::hasBody($fetched)) {
                     try {
                         $json_data = $jf();
                     } catch (\Throwable $e) {

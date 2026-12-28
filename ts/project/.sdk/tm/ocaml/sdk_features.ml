@@ -501,6 +501,7 @@ type cache_snapshot = {
   cn_status_text : value;
   cn_headers : value;
   cn_text : string option;
+  cn_empty : bool;
   cn_values : value option;
 }
 
@@ -564,12 +565,16 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
      | Map _ as h -> List.iter (fun k -> setp headers (string_lower k) (getp h k)) (keysof h)
      | _ -> ());
     { cn_status = getp res "status"; cn_status_text = getp res "statusText"; cn_headers = headers;
-      cn_text = (match getp res "body" with Str t -> Some t | _ -> None); cn_values = None } in
+      cn_text = (match getp res "body" with Str t -> Some t | _ -> None);
+      cn_empty = not (has_body res); cn_values = None } in
+  (* What the answer's json gave, or what it raised. *)
+  let read res = match getp res "json" with
+    | Func _ as fn when has_body res -> (try Ok (call_json fn) with e -> Error e)
+    | _ -> Ok Noval in
   (* The snapshot with its body, and the body of this answer. It keeps the text
      where reading it gives what the answer's json gave, else a copy of those
      values. *)
-  let hold snap res =
-    let given = match getp res "json" with Func _ as fn -> (try call_json fn with _ -> Noval) | _ -> Noval in
+  let hold snap given =
     let data = cache_body snap in
     if cache_same data given then (snap, data)
     else begin
@@ -579,7 +584,8 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
   (* The text the transport read, or chunks when it read none: a replay offers
    * no text the original did not. *)
   let replay snap data =
-    let body = match snap.cn_text with Some t -> Str t | None -> ja [Str "not-used"] in
+    let body = if snap.cn_empty then Null
+      else match snap.cn_text with Some t -> Str t | None -> ja [Str "not-used"] in
     jo [("status", snap.cn_status); ("statusText", snap.cn_status_text); ("body", body);
         ("json", json_thunk data); ("headers", clone snap.cn_headers)] in
   (* put and drop run under the lock. The oldest entries go first. *)
@@ -625,9 +631,15 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
         let (res, err) = inner ctx url fetchdef in
         let ttl = if err = None && storable res
           then cache_lifetime (getp res "headers") (opt_num !options "ttl" ~default:5000.) else 0. in
-        if ttl <= 0. then (track ctx "bypass"; (res, err))
-        else begin
-          let (snap, data) = hold (snapshot res) res in
+        match (if ttl <= 0. then None else Some (read res)) with
+        | None -> track ctx "bypass"; (res, err)
+        (* Not stored: the operation meets the failure. *)
+        | Some (Error failed) ->
+          track ctx "bypass";
+          let fields = List.map (fun k -> (k, getprop_raw res k)) (keysof res) in
+          (jo (fields @ [("json", vfunc0 (fun () -> raise failed))]), None)
+        | Some (Ok given) ->
+          let (snap, data) = hold (snapshot res) given in
           let entry = { ce_expiry = now +. ttl; ce_scope = cache_scope url; ce_size = cache_size snap; ce_snapshot = snap } in
           if over entry.ce_size then track ctx "bypass"
           else begin
@@ -635,7 +647,6 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
             track ctx "miss"
           end;
           (replay snap data, None)
-        end
     end in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
@@ -2958,7 +2969,7 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
            let headers = match getp fetched "headers" with Map _ as m -> m | _ -> empty_map () in
            let content_length = match getp headers "content-length" with Str s -> s | Num n -> num_to_string n | _ -> "" in
            let no_body = status = 204 || status = 304 || content_length = "0" in
-           let json_data = if no_body then Noval
+           let json_data = if no_body || not (has_body fetched) then Noval
              else (match getp fetched "json" with Func _ as jf -> (try call_json jf with _ -> Noval) | _ -> Noval) in
            let body_err =
              if not no_body && getp fetched "unreadable" = Bool true then begin

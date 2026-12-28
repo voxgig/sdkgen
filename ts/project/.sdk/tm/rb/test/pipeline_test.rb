@@ -1047,7 +1047,7 @@ class PipelineTest < Minitest::Test
     assert_equal({}, ctx.result.headers)
   end
 
-  def test_result_body_skips_parsing_when_the_body_is_absent
+  def test_result_body_skips_parsing_when_the_body_is_nil
     ctx = make_ctx
     ctx.response = ProjectNameResponse.new({
       "status" => 200, "json" => -> { { "a" => 1 } }, "body" => nil,
@@ -1055,6 +1055,65 @@ class PipelineTest < Minitest::Test
     ctx.result = ProjectNameResult.new({})
     @utility.result_body.call(ctx)
     assert_nil ctx.result.body
+  end
+
+  # === an answer and its body ===
+  # A transport may answer with its json alone, as the README's does.
+
+  ITEM = { "id" => "mock01" }.freeze
+  NO_JSON = -> { raise ArgumentError, "no json" }
+
+  # An answer, its json, what an operation and a raw request make of it, and the
+  # calls of json in two of each, without the cache and with it.
+  ANSWERS = {
+    "names_no_body" => [{}, -> { ITEM.dup }, [true, ITEM, nil], [true, ITEM, nil], 4, 2],
+    "nil_body" => [{ "body" => nil }, -> { ITEM.dup }, [true, nil, nil], [true, nil, nil], 0, 0],
+    "status_204" => [{ "status" => 204 }, -> { ITEM.dup }, [true, nil, nil], [true, nil, nil], 0, 0],
+    "no_length" => [{ "headers" => { "Content-Length" => "0" } }, -> { ITEM.dup },
+                    [true, nil, nil], [true, nil, nil], 0, 0],
+    "json_fails" => [{}, NO_JSON, [false, nil, "no json"], [true, nil, nil], 4, 4],
+    "http_failure" => [{ "status" => 500 }, NO_JSON,
+                       [false, nil, "request_status"], [false, nil, nil], 4, 4],
+  }.freeze
+
+  def read_answer(more, json, feature)
+    calls = 0
+    fetch = ->(_url, _fetchdef) {
+      [{ "status" => 200, "statusText" => "OK", "headers" => {},
+         "json" => -> { calls += 1; json.call } }.merge(more), nil]
+    }
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(
+      { "feature" => feature, "system" => { "fetch" => fetch } }))
+    utility = client.get_utility
+    operated = Array.new(2) { operate(client, utility) }
+    asked = Array.new(2) do
+      res = client.direct({ "path" => "b" })
+      [res["ok"], res["data"], res["err"]]
+    end
+    [operated, asked, calls]
+  end
+
+  def operate(client, utility)
+    ctx = make_ctx(client: client, utility: utility)
+    ctx.spec = spec_of({ "base" => "http://h", "prefix" => "", "suffix" => "", "path" => "a" })
+    utility.make_request.call(ctx)
+    utility.make_response.call(ctx)
+    err = ctx.result.err
+    [ctx.result.ok, ctx.result.body, err && err.code]
+  rescue ArgumentError => e
+    [false, nil, e.message]
+  end
+
+  ANSWERS.each do |name, (more, json, operation, direct, calls, cached)|
+    define_method("test_an_answer_and_its_body_#{name}") do
+      assert_equal [[operation] * 2, [direct] * 2, calls], read_answer(more, json, {})
+    end
+
+    define_method("test_an_answer_and_its_body_#{name}_through_the_cache") do
+      skip "no cache in this SDK" if ProjectNameConfig.shared_config["feature"]["cache"].nil?
+      assert_equal [[operation] * 2, [direct] * 2, cached],
+                   read_answer(more, json, { "cache" => { "active" => true, "ttl" => 10000 } })
+    end
   end
 end
 

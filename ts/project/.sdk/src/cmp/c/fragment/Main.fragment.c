@@ -244,7 +244,7 @@ static voxgig_value* sdk_raw_request(
     bool no_body = (status == 204 || status == 304 || strcmp(clbuf, "0") == 0);
 
     voxgig_value* json_data;
-    if (no_body) {
+    if (no_body || !response_has_body(fetched)) {
       json_data = voxgig_new_undef();
     } else {
       voxgig_value* jf = getp(fetched, "json");

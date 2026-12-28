@@ -7,6 +7,8 @@ package KOTLINPACKAGE.sdktest
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Modifier
 import java.util.Base64
+import java.util.function.BiFunction
+import java.util.function.Supplier
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -29,6 +31,7 @@ import KOTLINPACKAGE.feature.BaseFeature
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
+import KOTLINPACKAGE.sdktest.FeatureHarness.fhHasFeature
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhResponse
 
@@ -977,5 +980,93 @@ class PipelineTest {
     assertTrue(audio === plPoint("load", action, points))
     assertTrue(plain === plPoint("load", record, points))
     assertEquals("point_op_allow", plPoint("list", record, points))
+  }
+
+  // --- an answer and its body --------------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  // An answer, its json, what an operation and a raw request make of it, and
+  // the calls of json in two of each, without the cache and with it.
+  private class Answer(val name: String, val more: Map<String, Any?>, val json: () -> Any?,
+    val operation: List<Any?>, val direct: List<Any?>, val calls: Int, val cached: Int)
+
+  private fun answers(): List<Answer> {
+    val item = { fhMap("id", "mock01") }
+    val noJson = { throw IllegalStateException("no json") }
+    val read = listOf(true, item(), null)
+    val none = listOf(true, null, null)
+    val failed = listOf(false, null, "no json")
+    return listOf(
+      Answer("one that names no body", fhMap(), item, read, read, 4, 2),
+      Answer("a null body", fhMap("body", null), item, none, none, 0, 0),
+      Answer("a 204", fhMap("status", 204), item, none, none, 0, 0),
+      Answer("no length", fhMap("headers", fhMap("Content-Length", "0")), item, none, none, 0, 0),
+      Answer("a json that fails", fhMap(), noJson, failed, failed, 4, 4),
+      Answer("an HTTP failure", fhMap("status", 500), noJson,
+        listOf(false, null, "request_status"), failed, 4, 4),
+    )
+  }
+
+  private fun readAnswer(answer: Answer, feature: MutableMap<String, Any?>): List<Any?> {
+    var calls = 0
+    val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+      val res = fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
+        "json", Supplier<Any?> {
+          calls++
+          answer.json()
+        })
+      res.putAll(answer.more)
+      res
+    }
+    val client = ProjectNameSDK(RunnerSupport.atPath(
+      fhMap("feature", feature, "system", fhMap("fetch", fetch))))
+    val out = mutableListOf<Any?>()
+    repeat(2) {
+      out.add(operate(client))
+      out.add(ask(client))
+    }
+    out.add(calls)
+    return out
+  }
+
+  private fun operate(client: ProjectNameSDK): List<Any?> {
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.spec = Spec(fhMap("base", "http://h", "prefix", "", "suffix", "", "path", "a",
+      "method", "GET", "headers", fhMap(), "step", "s"))
+    try {
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+    } catch (e: IllegalStateException) {
+      return listOf(false, null, e.message)
+    }
+    val result = ctx.result!!
+    return listOf(result.ok, result.body, result.err?.let { fhErrCode(it) })
+  }
+
+  private fun ask(client: ProjectNameSDK): List<Any?> {
+    try {
+      val res = client.direct(fhMap("path", "b"))
+      return listOf(res["ok"], res["data"], res["err"])
+    } catch (e: IllegalStateException) {
+      return listOf(false, null, e.message)
+    }
+  }
+
+  @Test
+  fun anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() {
+    for (answer in answers()) {
+      assertEquals(listOf(answer.operation, answer.direct, answer.operation, answer.direct, answer.calls),
+        readAnswer(answer, fhMap()), answer.name)
+    }
+  }
+
+  @Test
+  fun anAnswerReadsTheSameThroughTheCache() {
+    Assumptions.assumeTrue(fhHasFeature("cache"), "no cache in this SDK")
+    for (answer in answers()) {
+      assertEquals(listOf(answer.operation, answer.direct, answer.operation, answer.direct, answer.cached),
+        readAnswer(answer, fhMap("cache", fhMap("active", true, "ttl", 10000))), answer.name)
+    }
   }
 }
