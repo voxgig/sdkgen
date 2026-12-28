@@ -361,7 +361,7 @@ tm/cpp/test/netsim_test.cpp 98dce09eb736
 tm/cpp/test/omni_resolver.hpp 814a1a233959
 tm/cpp/test/omni_smoke_test.cpp dacc9e1b8327
 tm/cpp/test/pipeline_test.cpp 5467a2314a0c
-tm/cpp/test/primary_utility_test.cpp 17e48184c0a9
+tm/cpp/test/primary_utility_test.cpp 9c7bf3249840
 tm/cpp/test/runner_support.hpp 1e6720a8a6cb
 tm/cpp/test/sdk-test-control.json acadc87764f6
 tm/cpp/test/server_variable_test.cpp 46b76d3ba135
@@ -1696,7 +1696,7 @@ tm/php/core/Result.php 6ab290d44d40
 tm/php/core/Spec.php 9f301a1f11fd
 tm/php/core/UtilityType.php 1c7a7c322a4e
 tm/php/feature/BaseFeature.php 99c2018327b3
-tm/php/feature/TestFeature.php da0ecb676999
+tm/php/feature/TestFeature.php 1227d4b6f10b
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc

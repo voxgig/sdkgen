@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "../core/schema.hpp"
 #include "omni_resolver.hpp"
 #include "harness.hpp"
 #include "auth_credential.hpp"
