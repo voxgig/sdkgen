@@ -7381,6 +7381,30 @@ entity's own name, such as `entyvar_data`, calls it by the shared one,
 `entity_data`. One that calls an operation the file defines further down calls it
 through `e->vt`.
 
+### Expect an entity to hold its answer's own record
+
+An operation copied the body of its answer two or three times on its way to the
+entity, in every target but TypeScript and JavaScript, so a long answer took
+several times its size in memory. A C or Zig SDK, which never frees the values
+of a call, kept each of those copies. Where the model gives a plain path to the
+record, such as `` `body` `` or `` `body.item` ``, a `load`, `create`, `update`,
+`patch` or `remove` now takes the record as it was read, and a `list` copies
+each record once. In Zig, each of them copies its record once. The data of a
+request is copied once as well, where it was copied twice. With the SDK's own
+transport, the `cache` feature no longer parses an answer a second time before
+it stores it.
+
+What a program gets is the same, and `data()` still gives it a copy. Two kinds
+of code of your own can tell the difference, as they could in TypeScript and
+JavaScript before:
+
+- A hook or a feature that writes into `ctx.result.resdata` writes into the
+  record inside `ctx.result.body` too, since the two are one value. PHP keeps
+  them apart, as its arrays are values.
+- A function given as `system.fetch` whose `json` gives one value to several
+  answers shares it between the entities those answers become. Let it give each
+  answer a value of its own.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

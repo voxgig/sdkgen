@@ -47,6 +47,11 @@ steps built and nothing of its own step yet.
 | `PreDone` | Returning to the caller | The result, or the error the call failed with. Runs once on every exit. |
 | `PreUnexpected` | (on a failed operation) | The error, in `ctx.ctrl.err`. Fired once per failed operation: for the SDK's own error, and when an exception or panic escapes the pipeline. |
 
+Where the model gives a plain path to the record, `result.resdata` is the
+record inside `result.body` itself, not a copy of it. A hook that writes into
+one writes into the other, except in PHP, whose arrays are values. What it
+writes reaches the entity.
+
 A `PreRequest` hook that writes a header whose value is new for each call adds
 the header's name to the list in `ctx.out.percall`, as `clienttrack` and
 `telemetry` do. The `cache` feature then leaves that header out of

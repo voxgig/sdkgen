@@ -334,7 +334,8 @@ lists. An answer of status `400` or more is that HTTP failure even where its
 `json` fails. Where the `json` of any other answer fails, an operation and
 `direct()` report the error that
 [Responses that are not JSON](../how-to/run-a-live-suite.md#responses-that-are-not-json)
-lists.
+lists. An entity can keep the value that `json` gives rather than a copy of it,
+so give each answer a value of its own.
 
 ### Answers that break off
 
