@@ -29,6 +29,11 @@ func transformRequestUtil(ctx *core.Context) any {
 		return stripAction(data)
 	}
 
+	if path, is := formPath(reqform); is {
+		// A copy, since a step or a hook may write into the body.
+		return stripAction(vs.Clone(vs.GetPath(map[string]any{"reqdata": data}, path)))
+	}
+
 	fields := bodyFields(reqform)
 
 	reqdata, terr := vs.Transform(map[string]any{

@@ -331,6 +331,7 @@ func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	}
 
 	var given any
+	unread := utility.UnreadText(rm)
 	if jf, ok := rm["json"].(func() any); ok && !snap.empty {
 		given = jf()
 	} else {
@@ -338,6 +339,9 @@ func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	}
 	if text, ok := rm["body"].(string); ok {
 		snap.text = &text
+		if unread {
+			return snap, given
+		}
 		if data := snap.body(); reflect.DeepEqual(data, given) {
 			return snap, data
 		}

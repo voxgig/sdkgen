@@ -426,7 +426,7 @@ func (e *entityBase) storeMatch(ctx *core.Context) {
 func (e *entityBase) storeData(ctx *core.Context) {
 	if ctx.Result != nil && ctx.Result.Resdata != nil {
 		e.data = map[string]any{}
-		if data := core.ToMapAny(vs.Clone(ctx.Result.Resdata)); data != nil {
+		if data := core.ToMapAny(ctx.Result.Resdata); data != nil {
 			e.data = data
 		}
 	}

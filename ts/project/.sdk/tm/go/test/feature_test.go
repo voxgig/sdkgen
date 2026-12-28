@@ -22,6 +22,7 @@ import (
 	sdk "GOMODULE"
 	"GOMODULE/core"
 	feat "GOMODULE/feature"
+	"GOMODULE/utility"
 )
 
 // fhWorkerClock is a clock standing at 0 until the transport has run and at
@@ -1304,6 +1305,14 @@ func TestFeatureCache(t *testing.T) {
 			"its own json": func(res map[string]any) {
 				res["json"] = func() any { return map[string]any{"id": "w1", "name": "ours"} }
 			},
+			"in place, once read": func(res map[string]any) {
+				read := res["json"].(func() any)
+				res["json"] = func() any {
+					data := read()
+					data.(map[string]any)["name"] = "ours"
+					return data
+				}
+			},
 		} {
 			rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
 				res := fhTexted(`{"id":"w1","name":"theirs"}`)
@@ -1319,6 +1328,30 @@ func TestFeatureCache(t *testing.T) {
 			}
 			if len(rec.calls) != 1 {
 				t.Errorf("%s: expected 1 call, got %d", name, len(rec.calls))
+			}
+		}
+	})
+
+	t.Run("a-miss-takes-the-value-the-transport-read-and-reads-no-text", func(t *testing.T) {
+		for beneath, features := range map[string][]fhFeature{
+			"nothing": nil, "timeout": {fhF(feat.NewTimeoutFeature(), map[string]any{"ms": 1000})},
+		} {
+			// No JSON, so that a reading of it shows.
+			text, value := "unread", map[string]any{"id": "w1"}
+			f := feat.NewCacheFeature()
+			h := fhMake(func(*sdk.Context, string, map[string]any) (any, error) {
+				res := fhResponse(200, nil, nil)
+				utility.SetText(res, text, value)
+				return res, nil
+			}, append(features, fhF(f, map[string]any{"ttl": 10000}))...)
+			data := h.op(fhOpSpec{op: "load", path: "/w/1"}).data
+			if reflect.ValueOf(data).Pointer() != reflect.ValueOf(value).Pointer() {
+				t.Errorf("over %s: the miss gave a copy, %v", beneath, data)
+			}
+			for _, entry := range fhCacheEntries(f) {
+				if size := entry.FieldByName("size").Int(); size != int64(len(text)) {
+					t.Errorf("over %s: the entry counts %d, want its text's %d", beneath, size, len(text))
+				}
 			}
 		}
 	})

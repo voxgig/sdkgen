@@ -13,6 +13,7 @@ import (
 	"time"
 
 	sdk "GOMODULE"
+	"GOMODULE/utility"
 )
 
 // --- harness ----------------------------------------------------------------
@@ -68,8 +69,9 @@ func fhResponse(status int, data any, headers map[string]any) map[string]any {
 func fhTexted(text string) map[string]any {
 	var data any
 	_ = json.Unmarshal([]byte(text), &data)
-	res := fhResponse(200, data, nil)
-	res["body"], res["unreadable"] = text, false
+	res := fhResponse(200, nil, nil)
+	res["unreadable"] = false
+	utility.SetText(res, text, data)
 	return res
 }
 
