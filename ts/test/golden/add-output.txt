@@ -53,13 +53,13 @@ tm/c/core/ascii.h 43584bed44d4
 tm/c/core/context.c 91a1a177641f
 tm/c/core/control.c fb507fc93657
 tm/c/core/error.c bf61f5c2c13d
-tm/c/core/helpers.c 3281ccb6f5b7
+tm/c/core/helpers.c 919c9a82dc39
 tm/c/core/operation.c fb16ed309ed9
 tm/c/core/point.c 4506270208a4
 tm/c/core/response.c 59a999f9d9b8
 tm/c/core/result.c f5dab9470adb
 tm/c/core/resume_token.c 76d3bf3f46f2
-tm/c/core/sdk.h 7a6299e4e7d4
+tm/c/core/sdk.h 028daa4b6238
 tm/c/core/spec.c a01dad0c15f5
 tm/c/core/utility.c 66b33f26ecb3
 tm/c/feature/base.c bb9766d14bfc
@@ -1579,7 +1579,7 @@ tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
 tm/perl/t/codec_test.t 2dffeb9dafdc
 tm/perl/t/construction.t 9915be452851
-tm/perl/t/feature.t 554256aab8b5
+tm/perl/t/feature.t cd85560a38b6
 tm/perl/t/feature_corpus.t 1d322800b59d
 tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t f037bc9ef11b
@@ -1701,7 +1701,7 @@ tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php 6f08268c8c68
 tm/php/test/ConstructionTest.php 82ba5cd84d64
 tm/php/test/FeatureCorpusTest.php dcc97fe287fd
-tm/php/test/FeatureTest.php 68ed5ec993a8
+tm/php/test/FeatureTest.php c8de04242d61
 tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php 5fac5c3737cc
 tm/php/test/Omni.php d7f82c29bdf2
@@ -1978,7 +1978,7 @@ tm/rb/test/codec_test.rb 3150efa8815b
 tm/rb/test/concurrency_test.rb c10bc290bc9b
 tm/rb/test/construction_test.rb 74cdc9c85c54
 tm/rb/test/feature_corpus_test.rb 90ec136f66fb
-tm/rb/test/feature_test.rb e823e3580719
+tm/rb/test/feature_test.rb c1dbca4ac12e
 tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb 120f49b89dab
 tm/rb/test/omni.rb 048321855200
