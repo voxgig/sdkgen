@@ -127,18 +127,26 @@ function rustOptions(pairs: OptionPairs, indent?: string): string {
 }
 
 
-// The constructor refuses a templated URL it has no value for, and a client
-// without an option the model requires.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const env = (name: string) => `Value::str(std::env::var("${envName(model)}_${name}").unwrap_or_default())`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `Value::str(${JSON.stringify('<' + v.name + '>')})`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return `${model.const.Name}SDK::new(` + (0 === pairs.length ? 'Value::Noval' : rustOptions(pairs, '')) +
     ').expect("valid client options")'
 }
@@ -183,6 +191,7 @@ export {
   clean,
   crateIdent,
   quickClient,
+  quickOptions,
   rustOptions,
   rustVarName,
   testExample,

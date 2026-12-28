@@ -1,12 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { csLit, csOptionMap, csStringLiteral } from './utility_csharp'
+import { KIT } from '@voxgig/apidef'
+
+import { csLit, csOptionMap, csStringLiteral, quickOptions } from './utility_csharp'
 
 import { slotConsts } from './Entity_csharp'
 
@@ -56,9 +58,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const digest = plugins.includes('digest')
 
   const imports = 'using ' + Name + 'Sdk;\nusing ' + Name + 'Sdk.Entity;\n\n'
-  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']) : []
-  const opened = feature ? 'var client = new ' + Name + 'SDK(' + (0 === switched.length ? '' :
-    csOptionMap(switched, 0, (block) => block.every(([, v]) => !Array.isArray(v)))) + ');\n' : ''
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'true']]
+  const passed = quickOptions(model, target, showKey, showSecret, own, ['binary'])
+  const opened = feature ? 'var client = new ' + Name + 'SDK(' + (0 === passed.length ? '' :
+    csOptionMap(passed, 0, (block) => block.every(([, v]) => !Array.isArray(v)))) + ');\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = 'var ' + eVar + ' = (' + cls + ')client.' + ent.Name + '();\n'

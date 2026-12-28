@@ -1,11 +1,13 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  entityClassName, entityCollection, fileMethods, entitySession, clientPairs, optionPath,
+  entityClassName, entityCollection, fileMethods, entitySession, fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { swiftClient, swiftString, swiftVarName } from './utility_swift'
+import { KIT } from '@voxgig/apidef'
+
+import { quickClient, quickOptions, swiftClient, swiftString, swiftVarName } from './utility_swift'
 
 import { LANG } from './Language_swift'
 
@@ -60,9 +62,14 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const file = swiftString(ent.name + '.bin')
 
   const imports = 'import Foundation\nimport ' + Name + 'Sdk\n\n'
-  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', '.bool(true)']], ['binary']) : []
-  const opened = swiftClient(Name, switched,
-    ['client', eVar, 'handle', 'range', 'head', 'info', 'content', 'token'])
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = feature ? [['feature.binary.active', '.bool(true)']] : []
+  const options = quickOptions(model, target, showKey, showSecret, own, feature ? ['binary'] : [])
+  const taken = ['client', eVar, 'handle', 'range', 'head', 'info', 'content', 'token']
+  const opened = own.length < options.length ? quickClient(model, options, taken) + '\n' :
+    swiftClient(Name, options, taken)
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = 'let ' + eVar + ' = client.' + ent.Name + '() as! ' + cls + '\n'

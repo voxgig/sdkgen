@@ -1,12 +1,14 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { kotlinOptions, kotlinPackage, kotlinString, kotlinVarName } from './utility_kotlin'
+import { KIT } from '@voxgig/apidef'
+
+import { kotlinOptions, kotlinPackage, kotlinString, kotlinVarName, quickOptions } from './utility_kotlin'
 
 import { LANG } from './Language_kotlin'
 
@@ -70,9 +72,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.core.' + SDK + '\n' +
     (error ? 'import ' + pkg + '.core.SdkError\n' : '') +
     'import ' + pkg + '.entity.' + cls + '\n\n'
-  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']) : []
-  const opened = 'val client = ' + SDK + '(' +
-    (0 === switched.length ? 'null' : kotlinOptions(switched, 'mapOf(')) + ')\n'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = feature ? [['feature.binary.active', 'true']] : []
+  const options = quickOptions(model, target, showKey, showSecret, own, feature ? ['binary'] : [])
+  const opened = 'val client = ' + SDK + '(' + (0 === options.length ? 'null' :
+    kotlinOptions(options, 'mapOf(', own.length < options.length)) + ')\n'
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = 'val ' + eVar + ' = client.' + accessor + '(null) as ' + cls + '\n'

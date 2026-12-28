@@ -1,18 +1,20 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { javaLit, javaOptionMap, javaPackage, javaVarName } from './utility_java'
+import { KIT } from '@voxgig/apidef'
+
+import { javaLit, javaOptionMap, javaPackage, javaVarName, quickClient, quickOptions } from './utility_java'
 
 import { LANG, javaMapItems, javaMapOf } from './Language_java'
 
 
 // The names the file examples declare beside the entity's own variable.
-const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
+const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'options', 'token']
 
 
 type Item = { name: string, code: string }
@@ -57,9 +59,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.core.' + SDK + ';\n' +
     (error ? 'import ' + pkg + '.core.SdkError;\n' : '') +
     'import ' + pkg + '.entity.' + cls + ';\n\n'
-  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']) : []
-  const opened = SDK + ' client = new ' + SDK + '(' +
-    (0 === switched.length ? '' : javaOptionMap(switched)) + ');\n'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = feature ? [['feature.binary.active', 'true']] : []
+  const options = quickOptions(model, target, showKey, showSecret, own, feature ? ['binary'] : [])
+  const opened = own.length < options.length ? quickClient(model, options, [eVar, ...LOCALS]) :
+    SDK + ' client = new ' + SDK + '(' + (0 === options.length ? '' : javaOptionMap(options)) + ');\n'
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = cls + ' ' + eVar + ' = (' + cls + ') client.' + accessor + '(null);\n'

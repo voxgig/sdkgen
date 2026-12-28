@@ -1,14 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { perlObject, perlStringLiteral } from './utility_perl'
+import { perlObject, perlStringLiteral, quickOptions } from './utility_perl'
 
 import { LANG } from './Language_perl'
 
@@ -63,8 +63,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const accessor = '$client->' + ent.Name
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '->binary' + ('' === slot ? '' : '(' + perlStringLiteral(slot) + ')')
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', '1']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ? 'my $client = ' + model.const.Name + 'SDK->new(' +
-    perlObject(clientPairs(model, target, LANG, [['feature.binary.active', '1']], ['binary'])) + ');\n' : ''
+    perlObject(options, own.length < options.length ? '' : undefined) + ');\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

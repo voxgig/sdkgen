@@ -1,11 +1,13 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileExampleVarName,
-  entityCollection, fileMethods, entitySession, clientPairs, optionPath,
+  entityCollection, fileMethods, entitySession, fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { elixirLit, elixirOptions, elixirString } from './utility_elixir'
+import { KIT } from '@voxgig/apidef'
+
+import { elixirLit, elixirOptions, elixirString, quickOptions } from './utility_elixir'
 
 import { LANG, elixirAccessor } from './Language_elixir'
 
@@ -50,8 +52,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const accessor = Name + '.' + elixirAccessor(ent, entityCollection(model)) + '(sdk)'
   const handle = (slot: string) =>
     mod + '.binary(' + eVar + ('' === slot ? '' : ', ' + elixirString(slot)) + ')'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'true']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ? 'sdk = ' + Name + '.new(' + Name + '.Helpers.deep(' +
-    elixirOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + '))\n' : ''
+    elixirOptions(options, own.length < options.length ? '' : undefined) + '))\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

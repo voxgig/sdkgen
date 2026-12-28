@@ -1061,21 +1061,31 @@ const HQ_REFUSAL = new RegExp('auth_required: HqLiveSports: the API requires a c
   HQ_SHAPE.needs.join(' and ') + (1 < HQ_SHAPE.needs.length ? ' options' : ' option'))
 
 // An SDK of that definition with the test feature alone, every other feature
-// declared off, in a project that requires its credential or does not.
+// declared off, in a project that requires its credential or does not. With
+// `moves` it has an entity that moves files, and the binary feature.
 async function generateAsWritten(
-  target: string, sdkroot: string, required: boolean, api: string, ctor = /new HqLiveSportsSDK\(/,
+  target: string, sdkroot: string, required: boolean, api: string, ctor = /new HqLiveSportsSDK\(/, moves = false,
 ): Promise<Record<string, string>> {
-  const off = EVERY_FEATURE.filter((feature) => 'test' !== feature)
+  const on = moves ? ['test', 'binary'] : ['test']
+  const off = EVERY_FEATURE.filter((feature) => !on.includes(feature))
     .map((name) => `main: kit: feature: ${name}: { title: '${name}', active: false }\n`).join('')
-  const files = await generateTo(target, sdkroot, (required ? AUTH_REQUIRED : '') + off, ['test'],
-    { top: true, api })
+  const files = await generateTo(target, sdkroot,
+    (required ? AUTH_REQUIRED : '') + (moves ? CODEC_MODEL : '') + off, on, { top: true, api })
   deepStrictEqual(findFeatureSources(Fs, sdkroot, EVERY_FEATURE)
-    .map((source: { name: string }) => source.name).filter((name: string) => 'test' !== name), [],
-  target + ': the SDK carries the source of a feature other than test')
+    .map((source: { name: string }) => source.name).filter((name: string) => !on.includes(name)), [],
+  target + ': the SDK carries the source of a feature other than ' + on.join(' and '))
   ok(ctor.test(String(files['README.md'])),
     target + ': the README builds no HqLiveSportsSDK, so the blocks below test nothing')
   return files
 }
+
+// The projects whose own generated README passes: how a test names one, whether
+// it requires its credential, and whether it moves files.
+const README_PROJECTS: [string, boolean, boolean][] = [
+  ['requires its credential', true, false],
+  ['does not require its credential', false, false],
+  ['requires its credential and moves files', true, true],
+]
 
 // Blocks a README might hold, for that SDK: a client built with no credential,
 // one given its key from an environment variable read first or in the options,
@@ -2063,11 +2073,11 @@ pub fn main() void {
   // Each client a block constructs is built as written too, outside test mode,
   // where the project's credential refusal applies.
   let hqSource: Promise<string> | undefined
-  const asWrittenSuite = async (dir: string, required: boolean, blocks: string[]) => {
+  const asWrittenSuite = async (dir: string, required: boolean, blocks: string[], moves = false) => {
     ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
     hqSource = hqSource ?? apiSource(Path.join(tmp, 'def-hq'), HQ_SHAPE)
     const sdkroot = Path.join(tmp, dir, 'ts')
-    await generateAsWritten('ts', sdkroot, required, await hqSource)
+    await generateAsWritten('ts', sdkroot, required, await hqSource, undefined, moves)
     linkDeps(sdkroot)
     Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
       blocks.map((block) => '\n```ts\n' + block + '\n```\n').join(''))
@@ -2105,11 +2115,10 @@ pub fn main() void {
         'the README example tests did not build these blocks as written:\n' + tail(suite.out, 40))
     })
 
-  for (const [project, required] of [['requires', true], ['does not require', false]] as [string, boolean][]) {
-    test('typescript: the README example tests pass the generated README of a project that ' + project +
-      ' its credential', async (t) => {
-      const dir = 'ts-readme-generated-' + (required ? 'required' : 'open')
-      const suite = await asWrittenSuite(dir, required, [])
+  for (const [project, required, moves] of README_PROJECTS) {
+    test('typescript: the README example tests pass the generated README of a project that ' + project, async (t) => {
+      const dir = 'ts-readme-generated-' + (required ? 'required' : 'open') + (moves ? '-files' : '')
+      const suite = await asWrittenSuite(dir, required, [], moves)
       ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
       generatedSummary(t, suite.out, signaturesWritten(Path.join(tmp, dir, 'ts'), 'ts',
         /\bnew HqLiveSportsSDK\(\s*([A-Za-z_$][\w$]*)\s*\)/g), 'typescript')
@@ -17582,11 +17591,11 @@ describe('the README examples build each client as written', () => {
   // The target's README suite, run over its generated README with the blocks
   // appended, or null where the toolchain is missing.
   const asWrittenLane = async (t: any, lane: typeof AS_WRITTEN_LANES[number], dir: string,
-    required: boolean, blocks: ((readme: string) => string)[]) => {
+    required: boolean, blocks: ((readme: string) => string)[], moves = false) => {
     const readme = README_LANES.find((row) => row.target === lane.target)!
     hqSource = hqSource ?? apiSource(Path.join(tmp, 'def-hq'), HQ_SHAPE)
     const sdkroot = Path.join(tmp, dir, lane.target)
-    const files = await generateAsWritten(lane.target, sdkroot, required, await hqSource, lane.ctor)
+    const files = await generateAsWritten(lane.target, sdkroot, required, await hqSource, lane.ctor, moves)
     ok(null != files[readme.runner], lane.target + ': ' + readme.runner + ' was not generated')
     Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
       blocks.map((block) => '\n' + block(String(files['README.md'])) + '\n').join(''))
@@ -17636,11 +17645,11 @@ describe('the README examples build each client as written', () => {
         'blocks as written:\n' + tail(ran.out, 40))
     })
 
-    for (const [project, required] of [['requires', true], ['does not require', false]] as [string, boolean][]) {
+    for (const [project, required, moves] of README_PROJECTS) {
       test(lane.target + ': the README example tests pass the generated README of a project that ' +
-        project + ' its credential', async (t) => {
-        const dir = lane.target + '-generated-' + (required ? 'required' : 'open')
-        const ran = await asWrittenLane(t, lane, dir, required, [])
+        project, async (t) => {
+        const dir = lane.target + '-generated-' + (required ? 'required' : 'open') + (moves ? '-files' : '')
+        const ran = await asWrittenLane(t, lane, dir, required, [], moves)
         if (null == ran) return
         ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
         ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
@@ -18561,6 +18570,8 @@ function docFileBlocks(lane: typeof DOC_LANES[number], blocks: DocBlock[]): void
           block.line + ' (' + want.shows + ') reaches no slot handle ' + lane.handle)
         ok(null == want.code || want.code.test(block.code), lane.target + ': ' + doc + ':' + block.line +
           ' is not ' + want.shows + ': no ' + want.code)
+        ok(['APIKEY', 'SECRET', 'tenant'].every((word) => block.code.includes(word)), lane.target + ': ' + doc +
+          ':' + block.line + ' (' + want.shows + ') makes its client without the credential or the server variable')
       }
     }
   }
@@ -18636,10 +18647,12 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
   }
 
   // Binary slots, every plugin of the binary feature and both upload
-  // sessions: the pages show a slot's handle, a resume and a session.
+  // sessions, in a project that requires its credential: the pages show a
+  // slot's handle, a resume and a session, each with a client that holds it.
   for (const lane of DOC_LANES) {
     test(lane.target + ': every documented example compiles, files first', async (t) => {
-      await docLane(t, lane, 'files', binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true),
+      await docLane(t, lane, 'files',
+        binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true) + BASIC_TEMPLATED + AUTH_REQUIRED,
         ['test', 'log', 'binary'], (blocks) => docFileBlocks(lane, blocks))
     })
   }

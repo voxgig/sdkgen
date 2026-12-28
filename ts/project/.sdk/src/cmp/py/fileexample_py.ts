@@ -1,14 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { pyObject } from './utility_py'
+import { pyObject, quickOptions } from './utility_py'
 
 import { LANG } from './Language_py'
 
@@ -64,8 +64,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
-  const opened = feature ? 'client = ' + model.const.Name + 'SDK(' +
-    pyObject(clientPairs(model, target, LANG, [['feature.binary.active', 'True']], ['binary'])) + ')\n' : ''
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'True']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
+  const opened = feature ? (showKey ? 'import os\n\n' : '') + 'client = ' + model.const.Name + 'SDK(' +
+    pyObject(options, own.length < options.length ? '' : undefined) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

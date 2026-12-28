@@ -1,12 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { zigOptions } from './utility_zig'
+import { KIT } from '@voxgig/apidef'
+
+import { quickOptions, zigOptions } from './utility_zig'
 
 import { LANG, zigAccessor } from './Language_zig'
 
@@ -15,7 +17,7 @@ import { LANG, zigAccessor } from './Language_zig'
 // the imports and captures zig forbids a local to shadow.
 const LOCALS = [
   'again', 'b', 'c', 'client', 'content', 'created', 'e', 'failed', 'h', 'handle', 'head', 'i',
-  'info', 'resumed', 'sdk', 'source', 'std', 't', 'token',
+  'info', 'init', 'resumed', 'sdk', 'source', 'std', 't', 'token',
 ]
 
 
@@ -72,9 +74,14 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const cls = entityClassName(ent, entityCollection(model))
   const err = '*' + Name + 'Error'
   const handle = (slot: string) => eVar + '.binary(' + JSON.stringify(slot) + ')'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'h.vbool(true)']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ?
-    'const client = switch (sdk.' + Name + 'SDK.new(' +
-    zigOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'h.vbool(true)']], ['binary']), '', true) + ')) {\n' +
+    (showKey ? '// init is the std.process.Init that main receives.\n' : '') +
+    'const client = switch (sdk.' + Name + 'SDK.new(' + zigOptions(options, '', true) + ')) {\n' +
     '    .ok => |c| c,\n' +
     '    ' + PANIC +
     '};\n' : ''

@@ -37,7 +37,7 @@ src/cmp/c/TestDirect_c.ts 568691362005
 src/cmp/c/TestEntity_c.ts ecfa423afb49
 src/cmp/c/Test_c.ts f1a8a6c7a0c6
 src/cmp/c/Wording_c.ts 027f38137f35
-src/cmp/c/fileexample_c.ts 3e066c265507
+src/cmp/c/fileexample_c.ts 8e37787c7159
 src/cmp/c/fragment/Entity.fragment.c 074673adca7e
 src/cmp/c/fragment/EntityCreateOp.fragment.c 4b5df4c1391a
 src/cmp/c/fragment/EntityListOp.fragment.c ccad349ef185
@@ -47,7 +47,7 @@ src/cmp/c/fragment/EntityRemoveOp.fragment.c 191fbc397658
 src/cmp/c/fragment/EntityUpdateOp.fragment.c e9efa3ad9152
 src/cmp/c/fragment/Main.fragment.c 796971a89baf
 src/cmp/c/tsconfig.json 720a3f229019
-src/cmp/c/utility_c.ts 5d3c0eefceb5
+src/cmp/c/utility_c.ts c9e812f99e2c
 tm/c/Makefile f065dfefbcfe
 tm/c/core/ascii.h 43584bed44d4
 tm/c/core/context.c 91a1a177641f
@@ -178,7 +178,7 @@ src/cmp/clojure/TestEntity_clojure.ts e38a5ff6bee6
 src/cmp/clojure/Test_clojure.ts 578e6acd413e
 src/cmp/clojure/Wording_clojure.ts a959aa7fc788
 src/cmp/clojure/featureextra_clojure.ts 3f5a9057e134
-src/cmp/clojure/fileexample_clojure.ts e4df39275307
+src/cmp/clojure/fileexample_clojure.ts 08326068fdd3
 src/cmp/clojure/fragment/Entity.fragment.clj 7d10657e21f9
 src/cmp/clojure/fragment/EntityCreateOp.fragment.clj 726d7256199e
 src/cmp/clojure/fragment/EntityListOp.fragment.clj b5b091a61737
@@ -187,7 +187,7 @@ src/cmp/clojure/fragment/EntityPatchOp.fragment.clj 9529a1a015b3
 src/cmp/clojure/fragment/EntityRemoveOp.fragment.clj 9f59bc20fed0
 src/cmp/clojure/fragment/EntityUpdateOp.fragment.clj 0245cb72c0ee
 src/cmp/clojure/tsconfig.json 720a3f229019
-src/cmp/clojure/utility_clojure.ts e2d1bb7859c1
+src/cmp/clojure/utility_clojure.ts 52e880aa36fd
 tm/clojure/Makefile d3ac03fe6a52
 tm/clojure/feature/binary/sdk/feature/binary.clj f48184985f69
 tm/clojure/feature/binary/sdk/feature/binary/BinaryFeature.clj 77eb9a701925
@@ -315,10 +315,10 @@ src/cmp/cpp/ReadmeHowto_cpp.ts ef035361340a
 src/cmp/cpp/ReadmeInstall_cpp.ts b38e0b6a85c3
 src/cmp/cpp/ReadmeIntro_cpp.ts 251227014275
 src/cmp/cpp/ReadmeModel_cpp.ts db1983f6064d
-src/cmp/cpp/ReadmeQuick_cpp.ts 97bb819c0ef1
+src/cmp/cpp/ReadmeQuick_cpp.ts 1193dec81db2
 src/cmp/cpp/ReadmeRef_cpp.ts 9c3435140bdb
 src/cmp/cpp/ReadmeTopHowto_cpp.ts 8c2b80557967
-src/cmp/cpp/ReadmeTopQuick_cpp.ts 284bb470f6cb
+src/cmp/cpp/ReadmeTopQuick_cpp.ts fc6e611995e8
 src/cmp/cpp/ReadmeTopTest_cpp.ts 233a589fd0ad
 src/cmp/cpp/Schema_cpp.ts f20255a31cce
 src/cmp/cpp/TestClean_cpp.ts 28045f60e2c8
@@ -326,7 +326,7 @@ src/cmp/cpp/TestDirect_cpp.ts 905ae8153564
 src/cmp/cpp/TestEntity_cpp.ts 40500af306d0
 src/cmp/cpp/Test_cpp.ts 5cc9ed7dcac5
 src/cmp/cpp/Wording_cpp.ts 22762b011650
-src/cmp/cpp/fileexample_cpp.ts 1d53cf3e211d
+src/cmp/cpp/fileexample_cpp.ts 501380b84c12
 src/cmp/cpp/fragment/Entity.fragment.cpp 843d09fee0e3
 src/cmp/cpp/fragment/EntityCreateOp.fragment.cpp 49b4c7102662
 src/cmp/cpp/fragment/EntityListOp.fragment.cpp a5ec2c4b16bb
@@ -336,7 +336,7 @@ src/cmp/cpp/fragment/EntityRemoveOp.fragment.cpp fa20ea498a1e
 src/cmp/cpp/fragment/EntityUpdateOp.fragment.cpp 24d7280fb069
 src/cmp/cpp/fragment/Main.fragment.cpp 202d212074c2
 src/cmp/cpp/tsconfig.json 720a3f229019
-src/cmp/cpp/utility_cpp.ts 75024f4550ee
+src/cmp/cpp/utility_cpp.ts b93eb8a356e0
 tm/cpp/Makefile 23031b8939b1
 tm/cpp/core/ascii.hpp 5c1cb20e4293
 tm/cpp/core/sdk.hpp 29180a8846ed
@@ -487,7 +487,7 @@ src/cmp/csharp/TestDirect_csharp.ts adb7d34dd255
 src/cmp/csharp/TestEntity_csharp.ts 71562e11c3f8
 src/cmp/csharp/Test_csharp.ts 9d23015c6e02
 src/cmp/csharp/Wording_csharp.ts 96fe8cba0be6
-src/cmp/csharp/fileexample_csharp.ts ac3d2893fd06
+src/cmp/csharp/fileexample_csharp.ts 6433213e957c
 src/cmp/csharp/fragment/Entity.fragment.cs 9ff232a0d845
 src/cmp/csharp/fragment/EntityBase.fragment.cs e06701803ef9
 src/cmp/csharp/fragment/EntityCreateOp.fragment.cs 872a578961dc
@@ -499,7 +499,7 @@ src/cmp/csharp/fragment/EntityUpdateOp.fragment.cs bced8d6613a6
 src/cmp/csharp/fragment/Main.fragment.cs ebb77d83058a
 src/cmp/csharp/fragment/SdkError.fragment.cs 1df4cc69ab30
 src/cmp/csharp/tsconfig.json 720a3f229019
-src/cmp/csharp/utility_csharp.ts 4c46b064156e
+src/cmp/csharp/utility_csharp.ts d0744523c440
 tm/csharp/Makefile 59becc309702
 tm/csharp/core/BinarySource.cs 26c8bf815fea
 tm/csharp/core/Context.cs 987c93ad26ba
@@ -616,7 +616,7 @@ src/cmp/elixir/TestHeap_elixir.ts 4c2d36283fda
 src/cmp/elixir/Test_elixir.ts 040d2a29b389
 src/cmp/elixir/Wording_elixir.ts c063f7a496b1
 src/cmp/elixir/app_elixir.ts dd25f7267ad8
-src/cmp/elixir/fileexample_elixir.ts 3aebf3448090
+src/cmp/elixir/fileexample_elixir.ts 1ecf04894ee4
 src/cmp/elixir/fragment/Entity.fragment.ex 1451244928e2
 src/cmp/elixir/fragment/EntityCreateOp.fragment.ex 10e40c94d717
 src/cmp/elixir/fragment/EntityListOp.fragment.ex 33a59fa1d3f3
@@ -627,7 +627,7 @@ src/cmp/elixir/fragment/EntityUpdateOp.fragment.ex b5dccf7a3245
 src/cmp/elixir/fragment/Main.fragment.ex e982431486dd
 src/cmp/elixir/fragment/Pipeline.fragment.ex f1884d581956
 src/cmp/elixir/tsconfig.json 720a3f229019
-src/cmp/elixir/utility_elixir.ts 3d23bb6ac161
+src/cmp/elixir/utility_elixir.ts efe7dae16fd2
 tm/elixir/Makefile 411daea82111
 tm/elixir/lib/projectname/binary.ex 32412598d0a4
 tm/elixir/lib/projectname/clean.ex d3aa0d046b21
@@ -736,7 +736,7 @@ src/cmp/go/TestEntity_go.ts 9889883d4a25
 src/cmp/go/TestSetup_go.ts b2044000a9f3
 src/cmp/go/Test_go.ts fd0062cac206
 src/cmp/go/Wording_go.ts 527073f93d10
-src/cmp/go/fileexample_go.ts bacd6f3dd9b0
+src/cmp/go/fileexample_go.ts 182448b4c8a5
 src/cmp/go/fragment/Entity.fragment.go d4dafc972b94
 src/cmp/go/fragment/EntityCreateOp.fragment.go 29d941b06ad6
 src/cmp/go/fragment/EntityListOp.fragment.go e596b4b5f394
@@ -747,7 +747,7 @@ src/cmp/go/fragment/EntityUpdateOp.fragment.go e369a4687185
 src/cmp/go/fragment/Main.fragment.go 25f0df049583
 src/cmp/go/fragment/MainStation.fragment.go e616381f6804
 src/cmp/go/tsconfig.json 720a3f229019
-src/cmp/go/utility_go.ts 88ab5386f18b
+src/cmp/go/utility_go.ts 293cfc996f94
 tm/go/Makefile 0eccbc88c1ee
 tm/go/core/binary_source.go 7beb3ea6c092
 tm/go/core/context.go 534dc6ee4092
@@ -897,7 +897,7 @@ src/cmp/java/TestDirect_java.ts d949de62c28a
 src/cmp/java/TestEntity_java.ts 18ddee86d67f
 src/cmp/java/Test_java.ts 941460b7f312
 src/cmp/java/Wording_java.ts d404ef582aeb
-src/cmp/java/fileexample_java.ts e6d578c98432
+src/cmp/java/fileexample_java.ts cd83da70449b
 src/cmp/java/fragment/Entity.fragment.java fa23f61ec015
 src/cmp/java/fragment/EntityBase.fragment.java 47ec5795fad3
 src/cmp/java/fragment/EntityCreateOp.fragment.java f7b39a1af33e
@@ -909,7 +909,7 @@ src/cmp/java/fragment/EntityUpdateOp.fragment.java f25ffe51c7f5
 src/cmp/java/fragment/Main.fragment.java a2f2bdda49f5
 src/cmp/java/fragment/SdkError.fragment.java b138421f2402
 src/cmp/java/tsconfig.json 720a3f229019
-src/cmp/java/utility_java.ts 90f242f2c81d
+src/cmp/java/utility_java.ts 0238ad7b0af5
 tm/java/Makefile cce5cf53727c
 tm/java/core/BinaryDelegate.java 1d18089c97c5
 tm/java/core/BinarySource.java 99416d4847bd
@@ -1041,7 +1041,7 @@ src/cmp/js/TestLive_js.ts c6282b16f6fc
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
 src/cmp/js/Test_js.ts 212a62b03e50
 src/cmp/js/Wording_js.ts 493b253afc68
-src/cmp/js/fileexample_js.ts 2a874c88189a
+src/cmp/js/fileexample_js.ts 73bf811ad11c
 src/cmp/js/fragment/Config.data.fragment.js 538019a213dd
 src/cmp/js/fragment/Config.fragment.js 913fc90a06ca
 src/cmp/js/fragment/Direct.test.fragment.js dd18adf0ba10
@@ -1057,7 +1057,7 @@ src/cmp/js/fragment/EntityUpdateOp.fragment.js 57f24717d5ce
 src/cmp/js/fragment/Main.fragment.js 2603cdb42d28
 src/cmp/js/fragment/MainStation.fragment.js c19757d85e46
 src/cmp/js/fragment/SdkError.fragment.js 22b5a9cd3050
-src/cmp/js/utility_js.ts 52a9f58c2a49
+src/cmp/js/utility_js.ts dc942d2d20e3
 tm/js/Makefile ced14facc3b3
 tm/js/jsconfig.json 7b533f0f7129
 tm/js/src/Context.js cd4162052fa0
@@ -1179,7 +1179,7 @@ src/cmp/kotlin/TestDirect_kotlin.ts ba7996b344a3
 src/cmp/kotlin/TestEntity_kotlin.ts f672169b5a58
 src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
 src/cmp/kotlin/Wording_kotlin.ts 103694ac42a9
-src/cmp/kotlin/fileexample_kotlin.ts 00d2ee23e0a7
+src/cmp/kotlin/fileexample_kotlin.ts 49df5b6e6b44
 src/cmp/kotlin/fragment/Entity.fragment.kt ccdda50be280
 src/cmp/kotlin/fragment/EntityBase.fragment.kt bf2060414c01
 src/cmp/kotlin/fragment/EntityCreateOp.fragment.kt c09facf29596
@@ -1191,7 +1191,7 @@ src/cmp/kotlin/fragment/EntityUpdateOp.fragment.kt 0d106792f6c1
 src/cmp/kotlin/fragment/Main.fragment.kt da2bcd732d11
 src/cmp/kotlin/fragment/SdkError.fragment.kt fb77ed5434f3
 src/cmp/kotlin/tsconfig.json 720a3f229019
-src/cmp/kotlin/utility_kotlin.ts 01e5ab71fc10
+src/cmp/kotlin/utility_kotlin.ts 2bd094410b48
 tm/kotlin/Makefile cee247c08a4c
 tm/kotlin/core/BinaryDelegate.kt fcbb923b4183
 tm/kotlin/core/BinarySource.kt 295a2160a972
@@ -1316,7 +1316,7 @@ src/cmp/lua/TestDirect_lua.ts 70fb872c82f9
 src/cmp/lua/TestEntity_lua.ts 95023e41cc40
 src/cmp/lua/Test_lua.ts c206f43dff79
 src/cmp/lua/Wording_lua.ts 213ae481256f
-src/cmp/lua/fileexample_lua.ts ee5f133d159e
+src/cmp/lua/fileexample_lua.ts 4f731ac46866
 src/cmp/lua/fragment/Entity.fragment.lua a54788d6e175
 src/cmp/lua/fragment/EntityCreateOp.fragment.lua b9fbd8e72c85
 src/cmp/lua/fragment/EntityListOp.fragment.lua 50a7ca3835dd
@@ -1326,7 +1326,7 @@ src/cmp/lua/fragment/EntityRemoveOp.fragment.lua ca6f4cbc2f1d
 src/cmp/lua/fragment/EntityUpdateOp.fragment.lua e57920dc8776
 src/cmp/lua/fragment/Main.fragment.lua 8d069e98aca6
 src/cmp/lua/tsconfig.json 720a3f229019
-src/cmp/lua/utility_lua.ts 62bcfe2fa6c5
+src/cmp/lua/utility_lua.ts 41eddc9f6037
 tm/lua/.busted 9f30e13e3d42
 tm/lua/Makefile 4f9abe61d384
 tm/lua/core/context.lua 49e42019447c
@@ -1445,10 +1445,10 @@ src/cmp/ocaml/TestDirect_ocaml.ts d03232835473
 src/cmp/ocaml/TestEntity_ocaml.ts f7da1b2bc607
 src/cmp/ocaml/Test_ocaml.ts 97451223ef72
 src/cmp/ocaml/Wording_ocaml.ts 576f5734b6aa
-src/cmp/ocaml/fileexample_ocaml.ts 78b8d9bcae75
+src/cmp/ocaml/fileexample_ocaml.ts 51c3856fb485
 src/cmp/ocaml/fragment/RunOp.fragment.ml 33a6bf390644
 src/cmp/ocaml/tsconfig.json 720a3f229019
-src/cmp/ocaml/utility_ocaml.ts c837160a200f
+src/cmp/ocaml/utility_ocaml.ts 821ee3e3d47c
 tm/ocaml/Makefile fabc2f6a06ae
 tm/ocaml/codec/form_codec.ml 2bee82b460e6
 tm/ocaml/codec/handle_codec.ml 66fcd79eb3ec
@@ -1551,7 +1551,7 @@ src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
 src/cmp/perl/TestEntity_perl.ts 4bab53d53e41
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/Wording_perl.ts 51ea7fd54eeb
-src/cmp/perl/fileexample_perl.ts e1e0ff255c3f
+src/cmp/perl/fileexample_perl.ts 7897d8a8e7d7
 src/cmp/perl/fragment/Entity.fragment.pm 084e5d3dfd27
 src/cmp/perl/fragment/EntityCreateOp.fragment.pm 3248163ac139
 src/cmp/perl/fragment/EntityListOp.fragment.pm 4cf972ce75f3
@@ -1562,7 +1562,7 @@ src/cmp/perl/fragment/EntityUpdateOp.fragment.pm 93327e7772aa
 src/cmp/perl/fragment/Main.fragment.pm c86d595c6fb3
 src/cmp/perl/fragment/MainStation.fragment.pm 9b00f735b754
 src/cmp/perl/tsconfig.json 720a3f229019
-src/cmp/perl/utility_perl.ts fd91b072798e
+src/cmp/perl/utility_perl.ts ef1ef788bdc9
 tm/perl/Makefile db4bffbd4bb1
 tm/perl/core/context.pm 65f9efe2a34f
 tm/perl/core/control.pm 0dbf33a3e7d5
@@ -1673,7 +1673,7 @@ src/cmp/php/TestDirect_php.ts 4981e9037bd5
 src/cmp/php/TestEntity_php.ts 947aa238d376
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts c616355ff61f
-src/cmp/php/fileexample_php.ts 7613b88bb87c
+src/cmp/php/fileexample_php.ts 937a8cf67ffc
 src/cmp/php/fragment/Entity.fragment.php 6ecb6d0942fe
 src/cmp/php/fragment/EntityCreateOp.fragment.php 041ff22ba385
 src/cmp/php/fragment/EntityListOp.fragment.php 637b252a605f
@@ -1684,7 +1684,7 @@ src/cmp/php/fragment/EntityUpdateOp.fragment.php 41bb224ad3a1
 src/cmp/php/fragment/Main.fragment.php df69c209b0c0
 src/cmp/php/fragment/MainStation.fragment.php b26393055d95
 src/cmp/php/tsconfig.json 720a3f229019
-src/cmp/php/utility_php.ts 140215ba5879
+src/cmp/php/utility_php.ts 40c125e015d3
 tm/php/Makefile 8f40f7c1e571
 tm/php/core/Context.php edf155933f10
 tm/php/core/Control.php 71de88717c35
@@ -1792,7 +1792,7 @@ src/cmp/py/TestDirect_py.ts e6ce3249c86a
 src/cmp/py/TestEntity_py.ts 931bbac2a678
 src/cmp/py/Test_py.ts 637c586815a4
 src/cmp/py/Wording_py.ts 214aca1b15bd
-src/cmp/py/fileexample_py.ts 01472a1490e9
+src/cmp/py/fileexample_py.ts 5867dcbd1012
 src/cmp/py/fragment/Entity.fragment.py b4cf0c66dab2
 src/cmp/py/fragment/EntityCreateOp.fragment.py 52fe24fc2490
 src/cmp/py/fragment/EntityListOp.fragment.py f181126674f2
@@ -1803,7 +1803,7 @@ src/cmp/py/fragment/EntityUpdateOp.fragment.py 9fee208f42c0
 src/cmp/py/fragment/Main.fragment.py ad4c91f6e05e
 src/cmp/py/fragment/MainStation.fragment.py dd3c5107cccd
 src/cmp/py/tsconfig.json 720a3f229019
-src/cmp/py/utility_py.ts 1a36ddfb10d8
+src/cmp/py/utility_py.ts 08e354ca8378
 tm/py/Makefile a8b48c549aa3
 tm/py/pkg/core/__init__.py e3b0c44298fc
 tm/py/pkg/core/binary_source.py 79a9b2473fb5
@@ -1948,7 +1948,7 @@ src/cmp/rb/TestDirect_rb.ts 18b8894aec62
 src/cmp/rb/TestEntity_rb.ts d40c08c30ce6
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
 src/cmp/rb/Wording_rb.ts 01bee069ba14
-src/cmp/rb/fileexample_rb.ts 96633ac84263
+src/cmp/rb/fileexample_rb.ts f5fe8c17de08
 src/cmp/rb/fragment/Entity.fragment.rb b423b7d28e04
 src/cmp/rb/fragment/EntityCreateOp.fragment.rb 840cd7b4a2be
 src/cmp/rb/fragment/EntityListOp.fragment.rb 932618c88bfc
@@ -1959,7 +1959,7 @@ src/cmp/rb/fragment/EntityUpdateOp.fragment.rb 4666ec138ada
 src/cmp/rb/fragment/Main.fragment.rb 23ab911b8531
 src/cmp/rb/fragment/MainStation.fragment.rb ceb8d329209d
 src/cmp/rb/tsconfig.json 720a3f229019
-src/cmp/rb/utility_rb.ts 65e452054213
+src/cmp/rb/utility_rb.ts 47b62c0ef9e6
 tm/rb/Gemfile 17ca18b86591
 tm/rb/Makefile adbeec1e0b47
 tm/rb/core/context.rb f8ae802997f2
@@ -2073,7 +2073,7 @@ src/cmp/rust/TestDirect_rust.ts dd6a3f325388
 src/cmp/rust/TestEntity_rust.ts 39f074c28dc6
 src/cmp/rust/Test_rust.ts f505ec258e3b
 src/cmp/rust/Wording_rust.ts d4cdd285677c
-src/cmp/rust/fileexample_rust.ts 80a5c74b4967
+src/cmp/rust/fileexample_rust.ts 80e3e132e32a
 src/cmp/rust/fragment/Entity.fragment.rs d6440ebba9bd
 src/cmp/rust/fragment/EntityCreateOp.fragment.rs b26a25a2c7ce
 src/cmp/rust/fragment/EntityListOp.fragment.rs 527a1074770c
@@ -2084,7 +2084,7 @@ src/cmp/rust/fragment/EntityUpdateOp.fragment.rs 1ef11be1dac0
 src/cmp/rust/fragment/Main.fragment.rs 3e75e11cf3d2
 src/cmp/rust/fragment/SdkError.fragment.rs 98e98a48188d
 src/cmp/rust/tsconfig.json 720a3f229019
-src/cmp/rust/utility_rust.ts 32ad921dbec4
+src/cmp/rust/utility_rust.ts 0ffa08901a56
 tm/rust/Makefile e400efa0cd49
 tm/rust/core/context.rs 21e771a4433f
 tm/rust/core/control.rs b8927a31bf88
@@ -2207,7 +2207,7 @@ src/cmp/scala/TestDirect_scala.ts 15bd34ffaec3
 src/cmp/scala/TestEntity_scala.ts 0ccad637cb9e
 src/cmp/scala/Test_scala.ts d61c44d8daca
 src/cmp/scala/Wording_scala.ts 8339cd50670e
-src/cmp/scala/fileexample_scala.ts 4bc678706714
+src/cmp/scala/fileexample_scala.ts 4cfe014070e9
 src/cmp/scala/fragment/Entity.fragment.scala 99d6acc6fc57
 src/cmp/scala/fragment/EntityBase.fragment.scala 8715ec80c2f7
 src/cmp/scala/fragment/EntityCreateOp.fragment.scala e590dac67f21
@@ -2218,7 +2218,7 @@ src/cmp/scala/fragment/EntityRemoveOp.fragment.scala b2b382ba8af4
 src/cmp/scala/fragment/EntityUpdateOp.fragment.scala e7b5cdee3a50
 src/cmp/scala/fragment/Main.fragment.scala 48af9dfdab50
 src/cmp/scala/tsconfig.json 720a3f229019
-src/cmp/scala/utility_scala.ts 0dc5e615814f
+src/cmp/scala/utility_scala.ts 10ac2d8e2333
 tm/scala/Makefile 016522184cf3
 tm/scala/core/BinarySource.scala 21491120b997
 tm/scala/core/Context.scala 801030ae8b91
@@ -2404,7 +2404,7 @@ src/cmp/swift/TestDirect_swift.ts bf04792863cf
 src/cmp/swift/TestEntity_swift.ts ae54d9d3c4fb
 src/cmp/swift/Test_swift.ts 4d8e9b8155ce
 src/cmp/swift/Wording_swift.ts d8f4f814a0ce
-src/cmp/swift/fileexample_swift.ts cff40ded4241
+src/cmp/swift/fileexample_swift.ts a792bdb44499
 src/cmp/swift/fragment/Entity.fragment.swift 61e310574072
 src/cmp/swift/fragment/EntityBase.fragment.swift fa828a7215f0
 src/cmp/swift/fragment/EntityCreateOp.fragment.swift 04354aa2e20a
@@ -2416,7 +2416,7 @@ src/cmp/swift/fragment/EntityUpdateOp.fragment.swift a4e849adaa27
 src/cmp/swift/fragment/Main.fragment.swift c1e8575b5633
 src/cmp/swift/fragment/SdkError.fragment.swift e5e450dde396
 src/cmp/swift/tsconfig.json 720a3f229019
-src/cmp/swift/utility_swift.ts 1056b5981ce6
+src/cmp/swift/utility_swift.ts 47a8a7c05ce1
 tm/swift/Makefile 3304517b9ee6
 tm/swift/Sources/ProjectNameSDK/Struct/Condense.swift 851b833f7e15
 tm/swift/Sources/ProjectNameSDK/Struct/Constants.swift be7ebe43fc98
@@ -2528,7 +2528,7 @@ src/cmp/ts/TestLive_ts.ts c397a3ab3b8d
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd
 src/cmp/ts/Wording_ts.ts 9a3a41badc52
-src/cmp/ts/fileexample_ts.ts f19c6376e2cb
+src/cmp/ts/fileexample_ts.ts 3dd21098298a
 src/cmp/ts/fragment/Config.data.fragment.ts 074818a17765
 src/cmp/ts/fragment/Config.fragment.ts e74268151c6e
 src/cmp/ts/fragment/Direct.test.fragment.ts 67fdd13e5495
@@ -2545,7 +2545,7 @@ src/cmp/ts/fragment/Main.fragment.ts 01a5da959f83
 src/cmp/ts/fragment/MainStation.fragment.ts 87d629c6b32f
 src/cmp/ts/fragment/SdkError.fragment.ts cbfaeffafd6a
 src/cmp/ts/tsconfig.json 720a3f229019
-src/cmp/ts/utility_ts.ts 4a7d1d7d54b0
+src/cmp/ts/utility_ts.ts c33c09eb45c9
 tm/ts/Makefile 24256506e3b7
 tm/ts/src/Context.ts 025c550206a3
 tm/ts/src/Control.ts 2109de89d1e9
@@ -2667,7 +2667,7 @@ src/cmp/zig/TestDirect_zig.ts 17033f9704bc
 src/cmp/zig/TestEntity_zig.ts 3c7d87ac5d64
 src/cmp/zig/Test_zig.ts 532b76d1321a
 src/cmp/zig/Wording_zig.ts 893fa4bb2ee5
-src/cmp/zig/fileexample_zig.ts 966cf8ceb22b
+src/cmp/zig/fileexample_zig.ts a7d80e51f1ab
 src/cmp/zig/fragment/Build.fragment.zig decc2a756896
 src/cmp/zig/fragment/Entity.fragment.zig 93df66100d45
 src/cmp/zig/fragment/EntityCreateOp.fragment.zig f5b3847b29fa
@@ -2679,7 +2679,7 @@ src/cmp/zig/fragment/EntityUpdateOp.fragment.zig 09de061a261c
 src/cmp/zig/fragment/Main.fragment.zig bcb95909d156
 src/cmp/zig/fragment/Root.fragment.zig 6a3579f34ef4
 src/cmp/zig/tsconfig.json 720a3f229019
-src/cmp/zig/utility_zig.ts 15053df0e808
+src/cmp/zig/utility_zig.ts 5a2a38e9e40c
 tm/zig/Makefile 623289c8876a
 tm/zig/core/binary.zig 79aa9ac34546
 tm/zig/core/context.zig 07aad5924b01

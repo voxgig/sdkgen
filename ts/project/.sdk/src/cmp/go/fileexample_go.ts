@@ -1,14 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName, camelify,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { exampleValue, goObject } from './utility_go'
+import { exampleValue, goObject, quickOptions } from './utility_go'
 
 import { LANG, goModule } from './Language_go'
 
@@ -66,15 +66,21 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.Binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'true']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ? 'client, err := sdk.New' + Name + 'SDK(' +
-    goObject(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']), '', '    ', 1) + ')\n' + CHECK : ''
+    goObject(options, '', '    ', 1) + ')\n' + CHECK : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = eVar + ' := client.' + ent.Name + '(nil).(*entity.' + cls + ')\n'
   const gomodule = goModule(model, target.name)
   // An example's own standard packages, then the SDK's: go refuses one it does not use.
   const imports = (...std: string[]) => 'import (\n' +
-    [...std.map((name) => JSON.stringify(name)), ...(feature ? [`sdk "${gomodule}"`] : []),
+    [...[...std, ...(feature && showKey ? ['os'] : [])].sort().map((name) => JSON.stringify(name)),
+      ...(feature ? [`sdk "${gomodule}"`] : []),
       `"${gomodule}/entity"`].map((spec) => '    ' + spec + '\n').join('') + ')\n\n'
   const digest = plugins.includes('digest')
   const base = Name + 'EntityBase'
