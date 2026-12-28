@@ -785,7 +785,14 @@ public class CodecTest
                                     },
                                 },
                             },
-                        }, new Dictionary<string, object?> { ["headers"] = headers });
+                        }, new Dictionary<string, object?>
+                        {
+                            ["headers"] = headers,
+                            ["feature"] = new Dictionary<string, object?>
+                            {
+                                ["binary"] = new Dictionary<string, object?> { ["active"] = false },
+                            },
+                        });
                     ProjectNameEntityBase Seeded(Dictionary<string, object?> headers)
                     {
                         var ent = Entity(Store(headers));

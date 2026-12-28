@@ -478,7 +478,7 @@
        (let [stub (grant-fetch :expires 3600)
              sdk (grant-sdk stub {})]
          (client/direct sdk probe)
-         (client/direct sdk probe)
+         (client/direct sdk (vs/jm "path" "/next"))
          (t/is-eq (count (token-calls stub)) 1 "a token still in its life is not rebought")
          (swap! bought + (granted stub GRANTFORM CLIENTPAIR "without a scope"))
          (credential-is (:auth (second (api-calls stub))) "ACCESS01" "the token serves the next request"))

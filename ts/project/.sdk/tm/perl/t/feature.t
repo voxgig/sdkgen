@@ -1944,6 +1944,15 @@ if (has_feature('streaming')) {
   }
 
   {
+    my ($server, $calls) = recording_server(sub { (make_response(200, [1, 2]), undef) });
+    my $h = harness([fspec('streaming')], server => $server);
+    my $kept = $h->op('opname' => 'list', 'path' => '/w')->{result};
+    ok($kept->{streaming}, 'streaming: a result to let go is streamed');
+    Scalar::Util::weaken($kept);
+    ok(!defined $kept, 'streaming: a result the caller lets go is freed');
+  }
+
+  {
     my $h = harness([fspec('streaming')]);
     my $res = $h->op;
     ok(!defined $res->{result}{streaming}, 'streaming non-list op is not streamed');

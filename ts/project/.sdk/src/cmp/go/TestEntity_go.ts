@@ -928,7 +928,8 @@ function failureTests(model: Model, entity: ModelEntity): string {
 
 		if fhHasFeature("rbac") {
 			denied := sdk.TestSDK(nil, atPath(map[string]any{
-				"feature": map[string]any{"rbac": map[string]any{"active": true, "deny": true}},
+				"feature": map[string]any{"rbac": map[string]any{"active": true,
+					"rules": map[string]any{"${entity.name}.list": "nobody"}}},
 			}))
 			var denyerr error
 			for si := range denied.${Name}(nil).Stream("list", nil, nil) {

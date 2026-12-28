@@ -173,10 +173,11 @@ if ($NOSLOT && !sessions()) {
 my $ANY = $NOSLOT ? 'this SDK declares no binary slot, only upload sessions' : undef;
 my $READ = @{ $FOUND->{read} } ? undef : 'this SDK declares no binary slot to read';
 
+# The listener finds a file by its route, to which a project may add a prefix.
 sub client {
   my ($base, $opts, $sdkopts) = @_;
   return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => $base, auth => { active => 0 },
-    %{ $sdkopts || {} }, feature => { binary => { active => $JTRUE, %{ $opts || {} } } } }));
+    path => { prefix => '', suffix => '' }, %{ $sdkopts || {} }, feature => { binary => { active => $JTRUE, %{ $opts || {} } } } }));
 }
 
 sub handle {

@@ -1021,9 +1021,13 @@ defmodule ProjectName.TransferLimitsTest do
 
   # ---- helpers ----------------------------------------------------------------
 
+  # With retry off: another attempt would find an upload's stream spent.
   defp client(base, limits) do
+    binary = S.jm(Enum.flat_map(limits, fn {k, v} -> [k, v] end))
+
     ProjectName.new(ProjectName.Omni.at_path(
-      S.jm(["base", base, "auth", ProjectName.Omni.auth_off(), "feature", S.jm(["binary", S.jm(Enum.flat_map(limits, fn {k, v} -> [k, v] end))])])))
+      S.jm(["base", base, "auth", ProjectName.Omni.auth_off(),
+            "feature", S.jm(["binary", binary, "retry", S.jm(["active", false])])])))
   end
 
   defp call(base, limits, method, direction) do

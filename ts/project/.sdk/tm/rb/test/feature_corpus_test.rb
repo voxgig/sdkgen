@@ -113,14 +113,18 @@ class FeatureCorpusTest < Minitest::Test
     kase.merge("options" => options, "feature" => feature)
   end
 
-  # A case's features, with the mock transport off where the case names no
-  # test feature itself, so test mode answers from the case's script.
+  # A case's features, and off where the case does not name it: the mock
+  # transport, so test mode answers from the case's script, and each feature the
+  # project starts for every client.
   def scripted(feature)
-    carried = ProjectNameConfig.shared_config["feature"]
-    return feature unless carried.is_a?(Hash) && carried.key?("test")
-    return feature unless feature.nil? || feature.is_a?(Array)
-    return feature if (feature || []).any? { |item| item.is_a?(Hash) && item["name"] == "test" }
-    (feature || []) + [{ "name" => "test", "active" => false }]
+    listed = feature.nil? || feature.is_a?(Array)
+    named = listed ? (feature || []).map { |item| item.is_a?(Hash) ? item["name"] : nil } : feature.keys
+    off = (ProjectNameConfig.shared_config["feature"] || {}).select { |name, own|
+      !named.include?(name) && ("test" == name ? listed : true == (own["options"] || {})["active"])
+    }.keys
+    return feature if off.empty?
+    return (feature || []) + off.map { |name| { "name" => name, "active" => false } } if listed
+    feature.merge(off.to_h { |name| [name, { "active" => false }] })
   end
 
   # Build a client the way a caller would.

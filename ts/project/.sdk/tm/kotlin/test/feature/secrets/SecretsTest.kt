@@ -1545,7 +1545,7 @@ class SecretsTest {
     w.expires = 3600
     var client = grant(w)
     client.direct(probe)
-    client.direct(probe)
+    client.direct(map("path" to "/next"))
     assertEquals(1, w.token().size, "a token still in its life is not rebought")
     granted(w, GRANTFORM, CLIENTPAIR, "without a scope")
     credentialIs(w.api()[1].auth, "ACCESS01")

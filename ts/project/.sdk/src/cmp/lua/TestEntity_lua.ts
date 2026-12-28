@@ -347,6 +347,8 @@ ${liveExcludedLines(plan).map((line) => '      print(' + formatLuaValue(line) + 
     // The setup both flows share, the file flow's ids included.
     Content(`function ${entity.name}_basic_setup(extra)
   runner.load_env_local()
+  -- Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+  extra = extra or { feature = { rbac = { permissions = { "*" } }, validate = { active = false } } }
 
   local entity_data_file = _test_dir .. "../${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${entity.Name}TestData.json"
   local f = io.open(entity_data_file, "r")
@@ -1066,7 +1068,8 @@ function failureTests(model: any, entity: ModelEntity): string {
 
     local config = require("${luaPackage(model)}.config_shared")()
     if type(config.feature) == "table" and config.feature.rbac ~= nil then
-      local denied = sdk.test(nil, runner.at_path({ feature = { rbac = { active = true, deny = true } } }))
+      local denied = sdk.test(nil, runner.at_path({ feature = { rbac = { active = true,
+        rules = { ["${entity.name}.list"] = "nobody" } } } }))
       local dok, derr = pcall(function()
         for _ in denied:${Entity}(nil):stream("list", nil, nil) do end
       end)

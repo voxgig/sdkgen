@@ -757,8 +757,10 @@
                         [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}"
                                 "json" (fn [] (vs/jm)))
                          nil]))
+            ;; A project may start cache for every client, which would answer the repeats.
             c (client/make-sdk (t/at-path (vs/jm "base" keyless-base "auth" (vs/jm "active" false)
                                                  "headers" (vs/jm "x-probe-a" "1")
+                                                 "feature" (vs/jm "cache" (vs/jm "active" false))
                                                  "utility" (vs/jm "fetcher" fetcher))))
             call (fn [] (let [res (client/direct c (vs/jm "path" "/probe" "method" "GET"))]
                           (t/is-eq (vs/getprop res "ok") true

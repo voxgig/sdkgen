@@ -1331,12 +1331,15 @@ class ProjectNameTransferTest < Minitest::Test
     end
   end
 
+  # With retry off: another attempt would find the stream spent.
   def test_l4_an_upload_the_server_never_reads_fails_idle
     endless = Object.new
     def endless.read(n = 65536, _buf = nil)
       ("\0" * (n || 65536)).b
     end
-    res, err = limited({ "idle" => 100 }, "PUT", "/stall-upload", { "direction" => "write" }, endless)
+    ctx, utility = ctx_for({}, { "feature" => { "binary" => { "idle" => 100 }, "retry" => { "active" => false } } })
+    res, err = utility.fetcher.call(ctx, self.class.bases["limits"] + "/stall-upload",
+      fetchdef("PUT", { "direction" => "write" }, endless))
     assert_nil res
     assert_timeout(err, "idle", 100)
   end

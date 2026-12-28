@@ -929,11 +929,13 @@ public class ConstructionTest
             sent.Add(string.Join(" ", line));
             return (object?)Answered();
         };
+        // A project may start cache for every client, which would answer the repeats.
         var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["base"] = KeylessBase,
             ["auth"] = Off(),
             ["headers"] = new Dictionary<string, object?> { ["x-probe-a"] = "1" },
+            ["feature"] = new Dictionary<string, object?> { ["cache"] = Off() },
             ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
         }));
         void Call()

@@ -1286,7 +1286,8 @@ fn binary_limits_at_the_transport() {
         assert_eq!(kind(&err), ("timeout".to_string(), "idle".to_string(), Value::Num(1000.0)), "{}", path);
     }
 
-    // L4: an endless upload to a server that never reads it.
+    // L4: an endless upload to a server that never reads it. With retry off:
+    // another attempt would find the stream spent.
     struct Endless;
     impl Read for Endless {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -1310,7 +1311,12 @@ fn binary_limits_at_the_transport() {
         }
     }
     use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
-    let client = limited(&base, 10000.0, 100.0, vec![]);
+    let client = limited(&base, 10000.0, 100.0, vec![
+        ("feature", jo(vec![
+            ("binary", jo(vec![("connect", Value::Num(10000.0)), ("idle", Value::Num(100.0))])),
+            ("retry", jo(vec![("active", Value::Bool(false))])),
+        ])),
+    ]);
     let src = BinarySource::from_content(Rc::new(Forever), None, None);
     let ctx = transfer_ctx(&client, Some("write"), Some(Rc::new(BodyPlan::new(vec![PlanPart::Source(src)], None))));
     let err = fetch(&client, &ctx, &format!("{}/stall-upload", base), "PUT", None).err().expect("L4");

@@ -13,6 +13,11 @@ import (
 	sdk "GOMODULE"
 )
 
+// A project may start retry for every client, whose next attempt would succeed.
+func netsimOnce() map[string]any {
+	return atPath(map[string]any{"feature": map[string]any{"retry": map[string]any{"active": false}}})
+}
+
 func TestNetsim(t *testing.T) {
 
 	t.Run("offline-simulation-fails-request", func(t *testing.T) {
@@ -31,7 +36,7 @@ func TestNetsim(t *testing.T) {
 	t.Run("a-simulated-failure-surfaces-its-status", func(t *testing.T) {
 		client := sdk.TestSDK(map[string]any{
 			"net": map[string]any{"fail": map[string]any{"times": 1, "status": 503}},
-		}, nil)
+		}, netsimOnce())
 		res, err := client.Direct(map[string]any{"path": "/ping"})
 		if err != nil {
 			t.Fatalf("Direct itself should not error: %v", err)
@@ -49,7 +54,7 @@ func TestNetsim(t *testing.T) {
 			nil,
 			{"net": map[string]any{"fail": map[string]any{"times": 1, "status": 503}}},
 		} {
-			res, err := sdk.TestSDK(opts, nil).Direct(map[string]any{"path": "/ping"})
+			res, err := sdk.TestSDK(opts, netsimOnce()).Direct(map[string]any{"path": "/ping"})
 			if err != nil {
 				t.Fatalf("Direct itself should not error: %v", err)
 			}

@@ -624,7 +624,8 @@ public class TransferTest {
 
   @Test
   public void aDownloadThatNeverStartsFailsItsConnectLimit() {
-    ProjectNameSDK client = client(map("connect", 60));
+    ProjectNameSDK client = clientWith(
+        map("binary", map("connect", 60), "retry", map("active", false)));
     timesOut("connect", 60, () -> fetch(ctx(client, true, null), limitbase + "/silent",
         fetchdef("GET", null, "read")));
   }
@@ -669,9 +670,11 @@ public class TransferTest {
     together(runs);
   }
 
+  // With retry off: another attempt would find the stream spent.
   @Test
   public void anUploadTheServerDoesNotReadFailsItsIdleLimit() {
-    ProjectNameSDK client = client(map("idle", 100));
+    ProjectNameSDK client = clientWith(
+        map("binary", map("idle", 100), "retry", map("active", false)));
     AtomicInteger pulled = new AtomicInteger();
     timesOut("idle", 100, () -> fetch(ctx(client, false, null), limitbase + "/stall-upload",
         fetchdef("PUT", endless(pulled), "write")));

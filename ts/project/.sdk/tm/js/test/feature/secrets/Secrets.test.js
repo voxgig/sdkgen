@@ -1118,21 +1118,23 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       }
     }
 
+    // The project may give every client a prefix, which the paths below leave out.
+    const unprefixed = { path: { prefix: '' } }
     const shapes = {}
 
     const retried = counting(stubfetch({ apiStatus: [401, 200] }).fetch)
-    await exchangeSdk(retried).direct({ path: '/thing' })
+    await exchangeSdk(retried, {}, unprefixed).direct({ path: '/thing' })
     shapes.retried = retried.released()
 
     const refused = counting(stubfetch({ apiStatus: [401], tokenok: 1 }).fetch)
-    await exchangeSdk(refused).direct({ path: '/thing' })
+    await exchangeSdk(refused, {}, unprefixed).direct({ path: '/thing' })
     shapes.refused = refused.released()
 
     const stub = stubfetch()
     const moved = counting(async (url, init) => url.endsWith('/auth/token') ?
       { status: 307, json: async () => ({}), headers: { location: '/api/moved/token' } } :
       stub.fetch(url.replace('/moved/token', '/auth/token'), init))
-    await exchangeSdk(moved, { exchange: { active: true, redirect: 'same-origin' } })
+    await exchangeSdk(moved, { exchange: { active: true, redirect: 'same-origin' } }, unprefixed)
       .direct({ path: '/thing' })
     shapes.moved = moved.released()
 
@@ -1493,6 +1495,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       const url = o.base + '/auth/token'
       const sdk = () => keyedSdk({
         base: o.away.replace(/\/auth\/token$/, ''),
+        path: { prefix: '' },
         refresh: REFRESH,
         feature: {
           secrets: {

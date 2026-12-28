@@ -30,6 +30,14 @@ public class ConcurrencyTest
         };
     }
 
+    // A project may start these for every client: a cache would answer some of
+    // these requests, and a rate limit would hold them.
+    private static Dictionary<string, object?> Bare() => new()
+    {
+        ["cache"] = new Dictionary<string, object?> { ["active"] = false },
+        ["ratelimit"] = new Dictionary<string, object?> { ["active"] = false },
+    };
+
     // A live client whose transport answers at once.
     private static ProjectNameSDK LiveClient()
     {
@@ -38,6 +46,7 @@ public class ConcurrencyTest
             ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["base"] = "http://concurrency.test/api",
             ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
+            ["feature"] = Bare(),
             ["system"] = new Dictionary<string, object?>
             {
                 ["fetch"] = (Func<string, Dictionary<string, object?>,
@@ -297,16 +306,18 @@ public class ConcurrencyTest
     private static ProjectNameSDK FeatureClient(string name,
         Dictionary<string, object?> options, string answer)
     {
+        var features = Bare();
         var opts = new Dictionary<string, object?>
         {
             ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["base"] = "http://concurrency.test/api",
             ["system"] = new Dictionary<string, object?> { ["fetch"] = ListAnswer(answer) },
+            ["feature"] = features,
         };
         if ("" != name)
         {
             options["active"] = true;
-            opts["feature"] = new Dictionary<string, object?> { [name] = options };
+            features[name] = options;
         }
         return new ProjectNameSDK(TestRunner.AtPath(opts));
     }
@@ -521,6 +532,7 @@ public class ConcurrencyTest
     }
 
     // Lists once on a new client whose attempt held holds, and returns the client.
+    // A project may start retry, which would send another.
     private static ProjectNameSDK HeldList(HeldFeature held, MethodInfo accessor, int ms,
         Dictionary<string, object?>? cost = null)
     {
@@ -528,6 +540,7 @@ public class ConcurrencyTest
         {
             new Dictionary<string, object?> { ["name"] = "held", ["active"] = true },
             new Dictionary<string, object?> { ["name"] = "timeout", ["active"] = true, ["ms"] = ms },
+            new Dictionary<string, object?> { ["name"] = "retry", ["active"] = false },
         };
         if (null != cost)
         {

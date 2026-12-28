@@ -344,13 +344,26 @@ class ProjectNameTestRunner
      */
     public static function atPath(mixed $opts): mixed
     {
-        return self::filled(self::asGiven($opts));
+        return self::filled(self::cleared(self::asGiven($opts)));
     }
 
     /** The same with nothing added: for a test whose subject is an option left out. */
     public static function asGiven(mixed $opts): mixed
     {
         return self::moved($opts, self::moves(false));
+    }
+
+    // Options less each retired one they only clear, which this SDK refuses in any form.
+    private static function cleared(mixed $opts): mixed
+    {
+        $retired = array_filter(ProjectNameSchema::option(), fn (array $entry): bool => isset($entry['retired']));
+        return [] === $retired ? $opts : self::changed($opts, function (array &$out) use ($retired): void {
+            foreach ($retired as $entry) {
+                if (in_array(self::walk($out, $entry['path']), [false, ''], true)) {
+                    self::take($out, explode('.', $entry['path']));
+                }
+            }
+        });
     }
 
     /** Options this SDK hands back, where the generator sets them. */

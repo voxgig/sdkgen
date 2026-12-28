@@ -111,13 +111,15 @@ type kase struct {
 	run  func(t *testing.T, net *listener)
 }
 
+// The listener finds a file by its route, to which a project may add a prefix.
 func newClient(t *testing.T, base string, opts map[string]any, sdkopts map[string]any) *sdk.ProjectNameSDK {
 	t.Helper()
 	binary := map[string]any{"active": true}
 	for k, v := range opts {
 		binary[k] = v
 	}
-	options := map[string]any{"base": base, "auth": map[string]any{"active": false}, "feature": map[string]any{"binary": binary}}
+	options := map[string]any{"base": base, "auth": map[string]any{"active": false}, "feature": map[string]any{"binary": binary},
+		"path": map[string]any{"prefix": "", "suffix": ""}}
 	for k, v := range sdkopts {
 		options[k] = v
 	}

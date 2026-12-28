@@ -921,8 +921,8 @@ object SdkConstructionTestMain {
       ("a new map assigned", base, after))
     rep.scope("written") {
       for (((label, at, value), i) <- cases.zipWithIndex) {
-        val sdk = client(om("auth" -> authOff(), "base" -> before, "headers" -> om("x-kept" -> "kept"),
-          "utility" -> om("fetcher" -> recording(sent))))
+        val sdk = client(om("auth" -> authOff(), "base" -> before, "path" -> om("prefix" -> "", "suffix" -> ""),
+          "headers" -> om("x-kept" -> "kept"), "utility" -> om("fetcher" -> recording(sent))))
         val root = sdk.getRootCtx()
         if (2 == i) {
           root.options = SdkTestSupport.atPath(om("base" -> after, "headers" -> om("x-written" -> "written")))

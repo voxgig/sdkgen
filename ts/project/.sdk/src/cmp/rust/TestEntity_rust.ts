@@ -361,6 +361,14 @@ ${liveExcludedLines(plan).map((line) => '        println!("{}", ' + JSON.stringi
     // Setup function.
     Content(`fn ${evar}_basic_setup(extra: Value) -> EntityTestSetup {
     load_env_local();
+    // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+    let extra = match extra {
+        Value::Map(_) => extra,
+        _ => jo(vec![("feature", jo(vec![
+            ("rbac", jo(vec![("permissions", ja(vec![Value::str("*")]))])),
+            ("validate", jo(vec![("active", Value::Bool(false))])),
+        ]))]),
+    };
 
     let mut entity_data_file = manifest_dir();
     entity_data_file.push("${ctx$.stdrep.SDKREL}");
@@ -1141,7 +1149,10 @@ fn ${evar}_entity_stream_error() {
     if !${feature('rbac')} {
         let denied = test_sdk(Value::Noval, at_path(&jo(vec![(
             "feature",
-            jo(vec![("rbac", jo(vec![("active", Value::Bool(true)), ("deny", Value::Bool(true))]))]),
+            jo(vec![("rbac", jo(vec![
+                ("active", Value::Bool(true)),
+                ("rules", jo(vec![("${entity.name}.list", Value::str("nobody"))])),
+            ]))]),
         )])));
         let denyerr = denied
             .${method}(Value::Noval)

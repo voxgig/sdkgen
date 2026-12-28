@@ -13,6 +13,7 @@
 import voxgig.struct.{clone as sclone, *}
 import voxgig.omni.Json as OJson
 import SCALAPACKAGE.core.*
+import SCALAPACKAGE.utility.OptionUtility
 
 import java.util.{ArrayList, LinkedHashMap, List as JList, Map as JMap}
 import scala.collection.mutable.{ArrayBuffer, LinkedHashMap as MLinkedHashMap}
@@ -394,6 +395,14 @@ object PrimaryCorpus {
     }
   }
 
+  // What a case that gives no option expects: this SDK's own defaults, which
+  // its project may set.
+  private def ownDefaults(out: OJson, spec: Object): OJson = out match {
+    case OJson.JMap(xs) => OJson.JMap(xs.map { case (key, value) =>
+      (key, ownDefaults(value, OptionUtility.walk(spec, key))) })
+    case _ => OmniResolver.toomni(toValue(spec))
+  }
+
   // The options a case gives, by id or by an earlier path, where this SDK sets
   // them, with what makeOptions returns; an error naming an option by an
   // earlier name names it by today's.
@@ -412,7 +421,12 @@ object PrimaryCorpus {
       var out = at(node, "ctx")(at(_, "options")(opts))
       out = at(out, "in")(at(_, "options")(opts))
       out = at(out, "in")(at(_, "config")(at(_, "options")(opts)))
-      if ("makeOptions" == name) out = at(out, "match")(at(_, "out")(opts))
+      def gives(keys: String*): Boolean = keys.foldLeft(Option(node)) { (held, key) =>
+        held.collect { case OJson.JMap(xs) if xs.contains(key) => xs(key) }
+      }.exists { case OJson.JMap(xs) => xs.nonEmpty; case _ => false }
+      val sets = gives("in", "options") || gives("in", "config", "options")
+      if ("makeOptions" == name) out = at(out, "match")(at(_, "out")(expected =>
+        if (sets) opts(expected) else ownDefaults(opts(expected), Schema.optspec)))
       at(out, "err") {
         case OJson.Str(text) => OJson.Str(SdkTestSupport.renamedText(text))
         case other => other

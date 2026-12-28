@@ -2608,7 +2608,7 @@ public class SecretsFeatureTest
         w = new Wire { Expires = 3600 };
         var client = GrantClient(w);
         client.Direct(probe);
-        client.Direct(probe);
+        client.Direct(new Dictionary<string, object?> { ["path"] = "/next" });
         Assert.Single(w.Token());
         bought += Granted(w, GrantForm, ClientPair);
         CredentialIs(w.Api()[1].Auth, "ACCESS01");

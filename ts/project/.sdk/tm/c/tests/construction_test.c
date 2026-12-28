@@ -1530,9 +1530,10 @@ static void written(void) {
   char msg[512];
   for (int c = 0; c < 3; c++) {
     PNError* err = NULL;
-    ProjectNameSDK* client = projectname_sdk_new(at_path(cmap(4,
+    ProjectNameSDK* client = projectname_sdk_new(at_path(cmap(5,
       "auth", cmap(1, "active", v_bool(false)),
       "base", v_str(before),
+      "path", cmap(2, "prefix", v_str(""), "suffix", v_str("")),
       "headers", cmap(1, "x-kept", v_str("kept")),
       "system", cmap(1, "fetch", vfn(written_fetch, NULL)))), &err);
     snprintf(msg, sizeof(msg), "options written: %s, the client is created", labels[c]);

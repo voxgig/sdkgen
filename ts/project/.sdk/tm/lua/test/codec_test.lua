@@ -1215,8 +1215,10 @@ describe("binary: limits", function()
 
   teardown(function() net.stop() end)
 
+  -- With cache off: it would read a body that declares no type.
   local function fetch(binary, path, def, extra)
-    local client = sdk.new(runner.at_path({ base = net.base, auth = { active = false }, feature = merge({ binary = binary }, extra or {}) }))
+    local client = sdk.new(runner.at_path({ base = net.base, auth = { active = false },
+      feature = merge({ binary = binary, cache = { active = false } }, extra or {}) }))
     local ctx = client:get_root_ctx()
     return ctx.utility.fetcher(ctx, net.base .. path, merge({ method = "GET" }, def))
   end
@@ -1245,10 +1247,12 @@ describe("binary: limits", function()
     end)
   end
 
+  -- With retry off: another attempt would find the stream spent.
   it("L4: an upload the server never reads fails its idle limit", function()
     local started = require("socket").gettime()
     local _, err = fetch({ idle = 100 }, "/stall-upload", { method = "PUT",
-      body = function() return string.rep("u", 65536) end, transfer = { direction = "write" } })
+      body = function() return string.rep("u", 65536) end, transfer = { direction = "write" } },
+      { retry = { active = false } })
     timeout(err, "idle", 100)
     assert.is_true(require("socket").gettime() - started < 10)
   end)

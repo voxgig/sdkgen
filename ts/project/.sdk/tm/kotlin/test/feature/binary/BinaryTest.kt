@@ -98,11 +98,13 @@ class BinaryTest {
 
   internal fun has(plugin: String) = plugins.contains(plugin)
 
+  // The listener finds a file by its route, to which a project may add a prefix.
   internal fun client(opts: Map<String, Any?> = mapOf(), sdkopts: Map<String, Any?> = mapOf()):
     ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    val options = linkedMapOf<String, Any?>("auth" to mapOf("active" to false))
+    val options = linkedMapOf<String, Any?>("auth" to mapOf("active" to false),
+      "path" to mapOf("prefix" to "", "suffix" to ""))
     options.putAll(sdkopts)
     options["base"] = if ("" == base) "http://127.0.0.1:1" else base
     options["feature"] = linkedMapOf<String, Any?>("binary" to binary)

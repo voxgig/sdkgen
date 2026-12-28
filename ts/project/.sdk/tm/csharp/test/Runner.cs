@@ -708,7 +708,7 @@ public static class TestRunner
     [return: NotNullIfNotNull(nameof(opts))]
     public static Dictionary<string, object?>? AtPath(Dictionary<string, object?>? opts)
     {
-        return Filled(AsGiven(opts));
+        return Filled(Cleared(AsGiven(opts)));
     }
 
     // The same with nothing added: for a test whose subject is an option left out.
@@ -1018,6 +1018,25 @@ public static class TestRunner
                 if (Take(out_, from.Split('.'), out var val))
                 {
                     Put(out_, to.Split('.'), val);
+                }
+            }
+        });
+    }
+
+    private static readonly List<string> Retired = SdkSchema.Option.Values
+        .Where(entry => null != entry.Retired).Select(entry => entry.Path).ToList();
+
+    // Options less each retired one they only clear, which this SDK refuses in any form.
+    [return: NotNullIfNotNull(nameof(opts))]
+    private static Dictionary<string, object?>? Cleared(Dictionary<string, object?>? opts)
+    {
+        return 0 == Retired.Count || null == opts ? opts : Changed(opts, out_ =>
+        {
+            foreach (var path in Retired)
+            {
+                if (SdkOption.Walk(out_, path) is false or "")
+                {
+                    Take(out_, path.Split('.'), out _);
                 }
             }
         });

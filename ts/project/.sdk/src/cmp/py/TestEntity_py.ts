@@ -308,6 +308,8 @@ ${liveExcludedLines(plan).map((line) => '            print(' + pyLit(line) + ')\
 
 def _${entity.name}_basic_setup(extra):
     runner.load_env_local()
+    # Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+    extra = extra or {"feature": {"rbac": {"permissions": ["*"]}, "validate": {"active": False}}}
 
     entity_data_file = os.path.join(_TEST_DIR, "../${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${entity.Name}TestData.json")
     with open(entity_data_file, "r", encoding="utf-8") as f:
@@ -833,7 +835,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 
         if "rbac" in (shared_config().get("feature") or {}):
             denied = ${Name}SDK.test(
-                None, runner.at_path({"feature": {"rbac": {"active": True, "deny": True}}}))
+                None, runner.at_path({"feature": {"rbac": {"active": True, "rules": {"${entity.name}.list": "nobody"}}}}))
             with pytest.raises(Exception) as err:
                 list(denied.${Entity}(None).stream("list", None, None))
             assert "rbac_denied" == getattr(err.value, "code", None)

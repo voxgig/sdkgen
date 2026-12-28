@@ -338,6 +338,10 @@ ${liveExcludedLines(plan).map((line) => '      println(' + kotlinLit(line) + ')\
     Content(`  companion object {
     fun ${accessor}BasicSetup(extra: MutableMap<String, Any?>?): RunnerSupport.EntityTestSetup {
       RunnerSupport.loadEnvLocal()
+      // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+      val held = extra ?: linkedMapOf<String, Any?>("feature" to linkedMapOf<String, Any?>(
+        "rbac" to linkedMapOf<String, Any?>("permissions" to mutableListOf<Any?>("*")),
+        "validate" to linkedMapOf<String, Any?>("active" to false)))
 
       val entityData: MutableMap<String, Any?>
       try {
@@ -351,7 +355,7 @@ ${fixtureIdentity(entity)}
       val options = linkedMapOf<String, Any?>()
       options["entity"] = entityData["existing"]
 
-      var client = ${SDK}.testSDK(options, extra?.let { RunnerSupport.atPath(it) })
+      var client = ${SDK}.testSDK(options, RunnerSupport.atPath(held))
 
       // Generate idmap via transform, matching TS pattern.
       val idnames = mutableListOf<Any?>()
@@ -399,7 +403,7 @@ ${authActive ? `      envm[${lit(ENVVAR.apikey)}] = ""\n` : ''}${authSecret ? ` 
         // client; the generated fields below overwrite anything they name.
         val liveOpts = RunnerSupport.liveClientOptions()
 ${authActive ? `        liveOpts.putAll(RunnerSupport.credential(env[${lit(ENVVAR.apikey)}]${authSecret ? `, env[${lit(ENVVAR.secret)}]` : ''}))\n` : ''}${serverLiveField}        // An empty map, not null: merge answers null when its last entry is null.
-        val mergedOpts = Struct.merge(Struct.jt(liveOpts, extra ?: linkedMapOf<String, Any?>()))
+        val mergedOpts = Struct.merge(Struct.jt(liveOpts, held))
         client = ${SDK}(Helpers.toMapAny(mergedOpts)?.let { RunnerSupport.atPath(it) })
       }
 
@@ -1038,7 +1042,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string): strin
     if (hasFeature("rbac")) {
       val denied = ${SDK}.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>(
         "feature" to linkedMapOf<String, Any?>(
-          "rbac" to linkedMapOf<String, Any?>("active" to true, "deny" to true)))))
+          "rbac" to linkedMapOf<String, Any?>("active" to true,
+            "rules" to linkedMapOf<String, Any?>("${entity.name}.list" to "nobody"))))))
       val denyerr = assertThrows(SdkError::class.java) {
         denied.${accessor}(null).stream("list", null, null).toList()
       }

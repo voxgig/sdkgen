@@ -383,7 +383,9 @@ defmodule ProjectName.PipelineTest do
 
     spawn(fn -> serve.(serve, 4) end)
     base = "http://127.0.0.1:#{port}"
-    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off()]))), "load")
+    # A project may start cache for every client, which would answer the second.
+    uncached = S.jm(["cache", S.jm(["active", false])])
+    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off(), "feature", uncached]))), "load")
     fetchdef = fn extra -> S.jm(["method", "GET", "headers", S.jm([])] ++ extra) end
 
     try do

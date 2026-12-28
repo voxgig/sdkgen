@@ -1615,7 +1615,7 @@ final class SecretsFeatureTest: XCTestCase {
     w.expires = 3600
     var client = grant(w)
     _ = client.direct(probe)
-    _ = client.direct(probe)
+    _ = client.direct(vm(("path", .string("/next"))))
     XCTAssertEqual(1, w.token().count, "a token still in its life is not rebought")
     granted(w, grantform, clientpair, "without a scope")
     credentialIs(w.api()[1].auth, "ACCESS01")

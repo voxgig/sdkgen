@@ -334,6 +334,8 @@ end
     // Generate setup function
     Content(`def ${entity.name}_basic_setup(extra)
   Runner.load_env_local
+  # Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+  extra ||= { "feature" => { "rbac" => { "permissions" => ["*"] }, "validate" => { "active" => false } } }
 
   entity_data_file = File.join(__dir__, "..", "${ctx$.stdrep.SDKREL}", ".sdk", "test", "entity", "${entity.name}", "${entity.Name}TestData.json")
   entity_data_source = File.read(entity_data_file, encoding: "UTF-8")
@@ -999,7 +1001,8 @@ function failureTests(model: Model, entity: ModelEntity): string {
 
     cfg = ${Name}Config.shared_config
     if cfg["feature"].is_a?(Hash) && cfg["feature"].key?("rbac")
-      denied = ${Name}SDK.test(nil, Runner.at_path({ "feature" => { "rbac" => { "active" => true, "deny" => true } } }))
+      denied = ${Name}SDK.test(nil, Runner.at_path({ "feature" => { "rbac" => { "active" => true,
+        "rules" => { "${entity.name}.list" => "nobody" } } } }))
       err = assert_raises(StandardError) do
         denied.${Entity}(nil).stream("list", nil, nil).to_a
       end

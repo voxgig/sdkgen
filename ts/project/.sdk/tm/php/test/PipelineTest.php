@@ -698,7 +698,9 @@ class PipelineTest extends TestCase
         $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
-            $client = new ProjectNameSDK(Runner::atPath(['base' => $base, 'auth' => ['active' => false]]));
+            // A project may start cache for every client, which would answer the second.
+            $client = new ProjectNameSDK(Runner::atPath(['base' => $base, 'auth' => ['active' => false],
+                'feature' => ['cache' => ['active' => false]]]));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client,
                 'utility' => $utility], null);

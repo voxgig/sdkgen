@@ -229,20 +229,44 @@ func fcServerVariables(opts map[string]any) {
 	}
 }
 
-// A case's features, with the mock transport off where the case names no
-// test feature itself, so test mode answers from the case's script.
+// A case's features, and off where the case does not name it: the mock
+// transport, so test mode answers from the case's script, and each feature the
+// project starts for every client.
 func fcScripted(feature any) any {
 	carried, _ := sdk.MakeConfig()["feature"].(map[string]any)
-	list, listed := feature.([]any)
-	if _, has := carried["test"]; !has || (nil != feature && !listed) {
-		return feature
-	}
+	list, _ := feature.([]any)
+	byName, mapped := feature.(map[string]any)
+	named := map[string]bool{}
 	for _, item := range list {
-		if entry, _ := item.(map[string]any); "test" == entry["name"] {
-			return feature
+		entry, _ := item.(map[string]any)
+		name, _ := entry["name"].(string)
+		named[name] = true
+	}
+	outList := append([]any{}, list...)
+	outMap := map[string]any{}
+	for name, own := range byName {
+		named[name] = true
+		outMap[name] = own
+	}
+	for name, own := range carried {
+		entry, _ := own.(map[string]any)
+		options, _ := entry["options"].(map[string]any)
+		on := true == options["active"]
+		if "test" == name {
+			on = !mapped
+		}
+		if on && !named[name] {
+			outList = append(outList, map[string]any{"name": name, "active": false})
+			outMap[name] = map[string]any{"active": false}
 		}
 	}
-	return append(append([]any{}, list...), map[string]any{"name": "test", "active": false})
+	if mapped {
+		return outMap
+	}
+	if 0 == len(outList) {
+		return feature
+	}
+	return outList
 }
 
 // An `extend` entry a case names becomes a feature of that name whose stages

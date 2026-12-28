@@ -976,8 +976,10 @@ describe("construction", function()
       return { status = 200, statusText = "OK", headers = {},
         json = function() return {} end, body = "{}" }, nil
     end
+    -- A project may start cache for every client, which would answer the repeats.
     local client = sdk.new(runner.at_path(with(off(), { base = KEYLESS_BASE,
-      headers = { ["x-probe-a"] = "1" }, utility = { fetcher = fetcher } })))
+      headers = { ["x-probe-a"] = "1" }, feature = { cache = { active = false } },
+      utility = { fetcher = fetcher } })))
     local function call()
       local res = client:direct({ path = "/probe", method = "GET" })
       assert.is_true(res.ok == true, "the request failed: " .. tostring(res.err))

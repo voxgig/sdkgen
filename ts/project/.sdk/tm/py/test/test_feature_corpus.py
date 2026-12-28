@@ -142,13 +142,20 @@ def _translated(kase):
 
 
 def _scripted(feature):
-    """A case's features, with the mock transport off where the case names no
-    test feature itself, so test mode answers from the case's script."""
-    if "test" not in (shared_config().get("feature") or {}) or \
-            (feature is not None and not isinstance(feature, list)) or \
-            any(isinstance(item, dict) and "test" == item.get("name") for item in feature or []):
+    """A case's features, and off where the case does not name it: the mock
+    transport, so test mode answers from the case's script, and each feature the
+    project starts for every client."""
+    listed = feature is None or isinstance(feature, list)
+    named = [item.get("name") for item in feature or [] if isinstance(item, dict)] if listed \
+        else list(feature)
+    off = [name for name, own in (shared_config().get("feature") or {}).items()
+           if name not in named and
+           (listed if "test" == name else True is (own.get("options") or {}).get("active"))]
+    if not off:
         return feature
-    return list(feature or []) + [{"name": "test", "active": False}]
+    if listed:
+        return list(feature or []) + [{"name": name, "active": False} for name in off]
+    return {**feature, **{name: {"active": False} for name in off}}
 
 
 def _client(kase, sent=None, at=None, got=None):

@@ -277,8 +277,8 @@ static std::string expectAuth(SdkClient* client, const std::string& token,
   return prefix.empty() ? value : prefix + " " + value;
 }
 
-static Value direct(std::shared_ptr<ProjectNameSDK> client) {
-  return client->direct(vmap({{"path", Value(std::string("/thing"))},
+static Value direct(std::shared_ptr<ProjectNameSDK> client, const std::string& path = "/thing") {
+  return client->direct(vmap({{"path", Value(path)},
                               {"method", Value(std::string("GET"))}}));
 }
 
@@ -813,7 +813,7 @@ static void t_exchange_renews_on_expiry() {
   auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   direct(client);
-  direct(client);
+  direct(client, "/next");
   ASSERT_EQ(rec->token, 1, "expiry: a token still in its life is not rebought");
 
   rec = std::make_shared<Rec>();
@@ -1404,7 +1404,7 @@ static void t_exchange_client_credentials() {
   rec->expires = 3600;
   client = liveClient(rec, grantOpts());
   direct(client);
-  direct(client);
+  direct(client, "/next");
   ASSERT_EQ(rec->token, 1, "grant: a token still in its life is not rebought");
   bought += granted(*rec, GRANT, pair, "grant: without a scope");
   ASSERT_EQ(rec->auth(2), expectAuth(client.get(), "ACCESS01"), "grant: the token serves the next request");

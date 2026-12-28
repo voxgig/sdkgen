@@ -268,9 +268,29 @@ static inline voxgig_value* as_given(voxgig_value* opts) {
   return ct_moved(opts, CT_TO_PATH);
 }
 
+static inline void ct_clear(voxgig_value* out, const void* given) {
+  (void)given;
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    const OptionEntry* e = &OPTION_ENTRIES[i];
+    voxgig_value* val = NULL;
+    if (NULL == e->retired || !option_lookup(out, e->path, &val)) continue;
+    bool off = voxgig_is_bool(val) && !voxgig_as_bool(val);
+    bool empty = voxgig_is_string(val) && '\0' == *voxgig_as_string(val);
+    if ((off || empty) && ct_take(out, e->path, &val)) voxgig_release(val);
+  }
+}
+
+// Options less each retired one they only clear, which this SDK refuses in any form.
+static inline voxgig_value* ct_cleared(voxgig_value* opts) {
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    if (NULL != OPTION_ENTRIES[i].retired) return ct_changed(opts, ct_clear, NULL);
+  }
+  return opts;
+}
+
 // The same, with each option this SDK requires that the test leaves out.
 static inline voxgig_value* at_path(voxgig_value* opts) {
-  return filled(as_given(opts), NULL);
+  return filled(ct_cleared(as_given(opts)), NULL);
 }
 
 // Options this SDK hands back, where the generator sets them.

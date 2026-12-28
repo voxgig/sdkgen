@@ -164,7 +164,8 @@ public class FeatureTest {
     JAVAPACKAGE.core.ProjectNameSDK client =
         new JAVAPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap(
         "base", "http://api.test", "auth", fhMap("active", false), "system", fhMap("fetch", fetch),
-        "feature", fhMap("netsim", fhMap("active", true,
+        // With cache off: it would read a body that declares no type.
+        "feature", fhMap("cache", fhMap("active", false), "netsim", fhMap("active", true,
             "body", fhMap("cut", fhMap("after", 4)))))));
     Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "load"),
         client.getRootCtx());

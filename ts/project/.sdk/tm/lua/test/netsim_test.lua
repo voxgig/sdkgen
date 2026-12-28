@@ -8,6 +8,12 @@
 -- shape.
 
 local sdk = require("project-name-_sdk")
+local runner = require("test.runner")
+
+-- A project may start retry for every client, whose next attempt would succeed.
+local function once()
+  return runner.at_path({ feature = { retry = { active = false } } })
+end
 
 
 describe("netsim", function()
@@ -19,7 +25,7 @@ describe("netsim", function()
   end)
 
   it("a simulated failure surfaces its status", function()
-    local client = sdk.test({ net = { fail = { times = 1, status = 503 } } }, nil)
+    local client = sdk.test({ net = { fail = { times = 1, status = 503 } } }, once())
     local res = client:direct({ path = "/ping" })
     assert.are.equal(false, res.ok)
     assert.are.equal(503, res.status, "simulated failure status is surfaced")
@@ -27,7 +33,7 @@ describe("netsim", function()
 
   it("the mock offers no text", function()
     for _, opts in ipairs({ {}, { net = { fail = { times = 1, status = 503 } } } }) do
-      local res = sdk.test(opts, nil):direct({ path = "/ping" })
+      local res = sdk.test(opts, once()):direct({ path = "/ping" })
       assert.is_nil(res.text, "a test-mode result has no text")
     end
   end)
@@ -55,7 +61,7 @@ describe("netsim", function()
   end)
 
   it("connection errors are simulated first-N", function()
-    local client = sdk.test({ net = { error = { times = 1 } } }, nil)
+    local client = sdk.test({ net = { error = { times = 1 } } }, once())
     local res = client:direct({ path = "/ping" })
     assert.are.equal(false, res.ok)
     assert.are.equal("netsim_conn", res.err.code)

@@ -247,8 +247,8 @@ let inactive ?(sdkopts : (string * value) list = []) (fetch : value) : sdk_clien
       off ();
     ] @ sdkopts))))
 
-let direct (client : sdk_client) : value =
-  Sdk_client.direct client (jo [("path", Str "/thing"); ("method", Str "GET")])
+let direct ?(path = "/thing") (client : sdk_client) : value =
+  Sdk_client.direct client (jo [("path", Str path); ("method", Str "GET")])
 
 let graphql (client : sdk_client) : value =
   Sdk_client.graphql client "{ thing { id } }" Noval Noval
@@ -640,7 +640,7 @@ let () =
       let (fn, asked) = custom (fun _ -> Str "C01") in
       let client = live fetch [("providers", ja [fn])] in
       check "ok 1" (res_ok (direct client));
-      check "ok 2" (res_ok (direct client));
+      check "ok 2" (res_ok (direct ~path:"/next" client));
       check_int "two calls" (List.length (api_calls r)) 2;
       check_int "asked once" !asked 1;
       check "both carry C01" (credential_is (auth_of r 0) "C01" && credential_is (auth_of r 1) "C01"));
@@ -650,7 +650,7 @@ let () =
       let (fn, asked) = custom (fun _ -> Str "C01") in
       let client = live fetch [("providers", ja [fn]); ("cache", Bool false)] in
       check "ok 1" (res_ok (direct client));
-      check "ok 2" (res_ok (direct client));
+      check "ok 2" (res_ok (direct ~path:"/next" client));
       check_int "two calls" (List.length (api_calls r)) 2;
       check_int "asked twice" !asked 2);
 
@@ -785,7 +785,7 @@ let () =
       expiring r 3600.;
       let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
       ignore (direct client);
-      ignore (direct client);
+      ignore (direct ~path:"/next" client);
       check_int "a token still in its life is not rebought" (List.length (token_calls r)) 1;
       let (r, fetch) = recorder () in
       expiring r 1.;
@@ -1055,7 +1055,7 @@ let () =
       let url_of c = match getp c "url" with Str u -> u | _ -> "" in
       let on_origin u = String.starts_with ~prefix:"http://secrets.test/" u in
       (* The API call, compared without the query a credential may ride in. *)
-      let api u = base ^ "/thing" = List.hd (String.split_on_char '?' u) in
+      let api u = String.ends_with ~suffix:"/thing" (List.hd (String.split_on_char '?' u)) in
       (* Each case: the status, the Location, and the url the exchange is asked
        * again at; a Location of a query alone keeps the path that answered. *)
       let cases = [(307, "/api/moved/token", Some moved); (308, moved, Some moved);
@@ -1206,7 +1206,7 @@ let () =
       serve ~expires:3600. r (fun _ -> 200);
       let client = live fetch (grant_opts ()) in
       ignore (direct client);
-      ignore (direct client);
+      ignore (direct ~path:"/next" client);
       check_int "grant: a token still in its life is not rebought" (List.length (token_calls r)) 1;
       granted r grant pair "grant: without a scope";
       check "grant: the token serves the next request" (credential_is (auth_of r 1) "ACCESS01");

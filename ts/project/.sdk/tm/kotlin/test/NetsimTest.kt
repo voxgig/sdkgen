@@ -16,6 +16,9 @@ import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
 
 class NetsimTest {
 
+  // A project may start retry for every client, whose next attempt would succeed.
+  private fun once() = RunnerSupport.atPath(fhMap("feature", fhMap("retry", fhMap("active", false))))
+
   @Test
   fun offlineSimulationFailsRequest() {
     val client = ProjectNameSDK.testSDK(fhMap("net", fhMap("offline", true)), null)
@@ -25,7 +28,7 @@ class NetsimTest {
 
   @Test
   fun aSimulatedFailureSurfacesItsStatus() {
-    val client = ProjectNameSDK.testSDK(fhMap("net", fhMap("fail", fhMap("times", 1, "status", 503))), null)
+    val client = ProjectNameSDK.testSDK(fhMap("net", fhMap("fail", fhMap("times", 1, "status", 503))), once())
     val res = client.direct(fhMap("path", "/ping"))
     assertEquals(false, res["ok"], "expected failed call: $res")
     assertEquals(503, res["status"], "expected simulated 503")
@@ -52,7 +55,7 @@ class NetsimTest {
   fun mockOffersNoText() {
     val clients = listOf(
       ProjectNameSDK.testSDK(),
-      ProjectNameSDK.testSDK(fhMap("net", fhMap("fail", fhMap("times", 1, "status", 503))), null),
+      ProjectNameSDK.testSDK(fhMap("net", fhMap("fail", fhMap("times", 1, "status", 503))), once()),
     )
     for (client in clients) {
       val res = client.direct(fhMap("path", "/ping"))

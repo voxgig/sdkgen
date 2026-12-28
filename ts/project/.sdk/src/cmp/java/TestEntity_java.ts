@@ -365,6 +365,11 @@ ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(li
     // Generate setup function
     Content(`  static RunnerSupport.EntityTestSetup ${accessor}BasicSetup(Map<String, Object> extra) {
     RunnerSupport.loadEnvLocal();
+    // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+    if (null == extra) {
+      extra = Struct.jm("feature", Struct.jm(
+          "rbac", Struct.jm("permissions", Struct.jt("*")), "validate", Struct.jm("active", false)));
+    }
 
     Map<String, Object> entityData;
     try {
@@ -1129,7 +1134,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
 
     if (hasFeature("rbac")) {
       ${SDK} denied = ${SDK}.testSDK(null, RunnerSupport.atPath(
-          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true, "deny", true)))));
+          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true,
+              "rules", Struct.jm("${entity.name}.list", "nobody"))))));
       SdkError denyerr = assertThrows(SdkError.class, () ->
           denied.${accessor}(null).stream("list", null, null).collect(Collectors.toList()));
       assertEquals("rbac_denied", denyerr.code);

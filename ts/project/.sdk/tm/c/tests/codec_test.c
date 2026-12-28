@@ -907,7 +907,8 @@ static voxgig_value* core_fetch(void* ud, voxgig_value* args) {
 static void core_case(const char* ename, voxgig_value* point, const char* label,
                       const char* code, const char* says) {
 #if CODEC_HAS_HANDLE
-  ProjectNameSDK* sdk = built(cmap(3, "base", v_str("http://api.test"), "auth", cmap(1, "active", v_bool(false)),
+  ProjectNameSDK* sdk = built(cmap(4, "base", v_str("http://api.test"), "auth", cmap(1, "active", v_bool(false)),
+    "feature", cmap(1, "binary", cmap(1, "active", v_bool(false))),
     "system", cmap(1, "fetch", vfn(core_fetch, NULL))));
   Entity* e = sdk_entity(sdk, ename, NULL);
   e->vt->data(e, params(point));

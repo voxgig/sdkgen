@@ -1614,7 +1614,7 @@ defmodule ProjectName.SecretsTest do
       r = recorder(%{expires: 3600})
       client = grant_sdk(r)
       ProjectName.direct(client, path)
-      ProjectName.direct(client, path)
+      ProjectName.direct(client, S.jm(["path", "/next"]))
       assert length(token(r)) == 1, "a token still in its life is not rebought"
       bought = bought + granted(r, @grantform, @clientpair, "without a scope")
       auth_is(Enum.at(api(r), 1), "ACCESS01")

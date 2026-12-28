@@ -127,7 +127,9 @@ class FeatureTest {
     }
     val client = KOTLINPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://api.test", "auth", mapOf("active" to false),
       "system", fhMap("fetch", fetch),
-      "feature", fhMap("netsim", fhMap("active", true, "body", fhMap("cut", fhMap("after", 4)))))))
+      // With cache off: it would read a body that declares no type.
+      "feature", fhMap("cache", fhMap("active", false),
+        "netsim", fhMap("active", true, "body", fhMap("cut", fhMap("after", 4)))))))
     val ctx = client.getUtility().makeContext(fhMap("opname", "load"), client.getRootCtx())
     val read = { url: String, def: MutableMap<String, Any?> ->
       val body = (ctx.utility!!.fetcher(ctx, url, def) as Map<String, Any?>)["body"] as java.io.InputStream

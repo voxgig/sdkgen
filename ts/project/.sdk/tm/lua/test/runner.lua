@@ -507,10 +507,25 @@ local function moved(opts, moves)
   end)
 end
 
+-- Options less each retired one they only clear, which this SDK refuses in any form.
+local function cleared(opts)
+  local paths = {}
+  for _, entry in pairs(OPTION) do
+    if entry.retired ~= nil then paths[#paths + 1] = entry.path end
+  end
+  if #paths == 0 then return opts end
+  return changed(opts, function(out)
+    for _, path in ipairs(paths) do
+      local val = runner.walk(out, path)
+      if val == false or val == "" then take(out, keys_of(path)) end
+    end
+  end)
+end
+
 -- Options a test writes at the generator's paths, at this SDK's model paths,
 -- with each one this SDK requires that the test leaves out.
 function runner.at_path(opts)
-  return runner.filled(runner.as_given(opts))
+  return runner.filled(cleared(runner.as_given(opts)))
 end
 
 -- The same with nothing added: for a test whose subject is an option left out.

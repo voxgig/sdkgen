@@ -404,7 +404,7 @@ def _names():
 def at_path(opts):
     """Options a test writes at the generator's paths, at this SDK's model
     paths, with each one this SDK requires that the test leaves out."""
-    return filled(as_given(opts))
+    return filled(_cleared(as_given(opts)))
 
 
 def as_given(opts):
@@ -450,6 +450,18 @@ def _moved(opts, moves):
 
 # The options the model requires, each with the value a test that leaves it out gives.
 _ASKED = [dict(entry, id=id) for id, entry in OPTION.items() if entry.get("example") is not None]
+
+_RETIRED = [entry["path"] for entry in OPTION.values() if entry.get("retired") is not None]
+
+
+def _cleared(opts):
+    """Options less each retired one they only clear, which this SDK refuses in
+    any form."""
+    def change(out):
+        for path in _RETIRED:
+            if walk(out, path) in (False, ""):
+                _take(out, path.split("."))
+    return _changed(opts, change) if _RETIRED else opts
 
 
 def filled(opts, *left):

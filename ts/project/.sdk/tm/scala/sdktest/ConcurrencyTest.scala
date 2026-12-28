@@ -20,6 +20,12 @@ object SdkConcurrencyTestMain {
 
   private def om(kv: (String, Object)*): JMap[String, Object] = SdkTestSupport.om(kv*)
 
+  // A project may start these for every client: a cache would answer some of
+  // these requests, and a rate limit would hold them.
+  private def bare(): JMap[String, Object] =
+    om("cache" -> om("active" -> SdkTestSupport.B(false)),
+      "ratelimit" -> om("active" -> SdkTestSupport.B(false)))
+
   // A live client whose transport answers at once.
   private def liveClient(): ProjectNameSDK = {
     val json: Supplier[Object] = () => om("ok" -> SdkTestSupport.B(true))
@@ -29,6 +35,7 @@ object SdkConcurrencyTestMain {
       "auth" -> om("active" -> SdkTestSupport.B(false)),
       "base" -> "http://concurrency.test/api",
       "allow" -> om("op" -> SdkTestSupport.jl("direct")),
+      "feature" -> bare(),
       "system" -> om("fetch" -> fetch))))
   }
 
@@ -160,14 +167,16 @@ object SdkConcurrencyTestMain {
   // A live client with the named feature active, or with none where name is
   // null.
   private def concurrentFeatureClient(name: String, run: ConcurrentFeature): ProjectNameSDK = {
+    val features = bare()
     val opts = om(
       "auth" -> om("active" -> SdkTestSupport.B(false)),
       "base" -> "http://concurrency.test/api",
-      "system" -> om("fetch" -> concurrentFetch(run.answer)))
+      "system" -> om("fetch" -> concurrentFetch(run.answer)),
+      "feature" -> features)
     if (name != null) {
       val options = om("active" -> SdkTestSupport.B(true))
       if (run.options != null) options.putAll(run.options)
-      opts.put("feature", om(name -> options))
+      features.put(name, options)
     }
     new ProjectNameSDK(SdkTestSupport.atPath(opts))
   }
@@ -257,6 +266,7 @@ object SdkConcurrencyTestMain {
   }
 
   // Lists once on a new client whose attempt held holds, and returns the client.
+  // A project may start retry, which would send another.
   private def heldList(held: HeldFeature, accessor: String, ms: Int,
       cost: JMap[String, Object] = null): ProjectNameSDK = {
     val on = SdkTestSupport.B(true)
@@ -266,7 +276,8 @@ object SdkConcurrencyTestMain {
       concurrentFetch("").apply(url, fetchdef)
     }
     val features = List(cost, om("name" -> "held", "active" -> on),
-      om("name" -> "timeout", "active" -> on, "ms" -> SdkTestSupport.I(ms))).filter(_ != null)
+      om("name" -> "timeout", "active" -> on, "ms" -> SdkTestSupport.I(ms)),
+      om("name" -> "retry", "active" -> SdkTestSupport.B(false))).filter(_ != null)
     val client = new ProjectNameSDK(SdkTestSupport.atPath(om(
       "auth" -> om("active" -> SdkTestSupport.B(false)),
       "base" -> "http://concurrency.test/api",
@@ -441,7 +452,8 @@ object SdkConcurrencyTestMain {
     rep.scope("concurrency.testmode") {
       val plain = ProjectNameSDK.testSDK()
       val seed = om(accessors().map(a => entity(plain, a).getName() -> om("c1" -> om("id" -> "c1")))*)
-      val client = ProjectNameSDK.testSDK(om("entity" -> seed), null)
+      val client = ProjectNameSDK.testSDK(om("entity" -> seed),
+        SdkTestSupport.atPath(om("feature" -> bare())))
       accessors().find(a => null == concurrentLoad(client, a)) match {
         case None => println("testmode: skipped, no entity of this SDK loads a seeded record")
         case Some(accessor) =>

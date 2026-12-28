@@ -649,7 +649,9 @@ final class CodecTest: XCTestCase {
         if let binary = binary {
           testopts.entries["binary"] = .map(binary)
         }
-        let sdkopts = headers.map { vm(("headers", .map($0))) }
+        let sdkopts = headers.map {
+          vm(("headers", .map($0)), ("feature", .map(vm(("binary", .map(vm(("active", .bool(false)))))))))
+        }
         let ent = make(try! ProjectNameSDK.testSDK(testopts, SdkRunner.atPath(sdkopts)))
         _ = ent.data(.map(needs(point)))
         _ = ent.matchv(.map(needs(point)))

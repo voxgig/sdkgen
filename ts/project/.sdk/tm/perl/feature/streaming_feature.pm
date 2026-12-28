@@ -15,6 +15,7 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use Scalar::Util ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -81,6 +82,8 @@ sub PreResult {
     $feature->_sleep($chunk_delay) if $chunk_delay > 0;
     return shift @$queue;
   };
+  # Weak: the iterator lives on the result, whose entities it would keep.
+  Scalar::Util::weaken($result);
 
   my $track = $self->{client}{_streaming};
   if (!$track) {

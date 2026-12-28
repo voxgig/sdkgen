@@ -117,8 +117,10 @@ test "pipeline make_response: guards missing spec/response/result" {
 
 test "pipeline test mode: the mock offers no text" {
     const failing = h.jo(&.{.{ "net", h.jo(&.{.{ "fail", h.jo(&.{ .{ "times", h.vnum(1) }, .{ "status", h.vnum(503) } }) }}) }});
+    // A project may start retry for every client, whose next attempt would succeed.
+    const once = fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "retry", h.jo(&.{.{ "active", h.vbool(false) }}) }}) }}));
     for ([_]Value{ vnull(), failing }) |testopts| {
-        const client = sdk.test_sdk(testopts, vnull());
+        const client = sdk.test_sdk(testopts, once);
         const res = client.direct(h.jo(&.{.{ "path", h.vstr("/ping") }}));
         try testing.expect(h.is_noval(h.getp(res, "text")));
     }
@@ -2563,6 +2565,7 @@ test "construction: a write into the options changes no request" {
         const client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
             .{ "auth", fh.auth_off() },
             .{ "base", h.vstr(before) },
+            .{ "path", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "suffix", h.vstr("") } }) },
             .{ "headers", h.jo(&.{.{ "x-kept", h.vstr("kept") }}) },
             .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&rec), WrittenFetch.call) }}) },
         })))) {
