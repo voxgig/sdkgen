@@ -1692,8 +1692,6 @@ fn via(fetch: Value, opts: Value, sdkopts: Value) *sdk.SDK {
 var hr: ?Slot = null;
 var hw: ?Slot = null;
 var hm: ?Slot = null;
-// A read slot with an operation of its own beside it, which H38's
-// untouched JSON call needs.
 var hnamed: ?Slot = null;
 var hmedia: []const u8 = "application/octet-stream";
 const HFILE = "FILE-" ++ "x" ** 995;
@@ -3861,7 +3859,8 @@ fn tH23Resume() !void {
     try eqStr(sha("sha-256", readFile(path)), sha("sha-256", file(s.urls.items[0])), "the file");
 }
 
-// H38: a simulated body fault touches a transfer and nothing else.
+// H38: a simulated body fault touches a transfer and nothing else, such as
+// the entity's own load where it has one.
 fn tH38() !void {
     const s = hnamed.?;
     const seed = A().alloc(u8, STORE) catch unreachable;
@@ -3872,8 +3871,11 @@ fn tH38() !void {
         .{ "net", h.jo(&.{.{ "body", h.jo(&.{ .{ "cut", h.jo(&.{.{ "after", h.vnum(10) }}) }, .{ "corrupt", h.jo(&.{.{ "at", h.vnum(2) }}) } }) }}) },
     });
     const cl = sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
-    const record = try ent(cl, s);
-    _ = try okOf(record.op(record.ptr, "load", params(s.point), h.vnull(), .{}));
+    const beside = recordLoad(s.entity);
+    if (beside != .null) {
+        const record = try ent(cl, s);
+        _ = try okOf(record.op(record.ptr, "load", params(beside), h.vnull(), .{}));
+    }
     const e = try ent(cl, s);
     try expectCode(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{}), "binary_truncated", "the slot's first read");
     try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{})), seed), "the next read is not whole");
@@ -3924,6 +3926,14 @@ fn entityPoints(ename: []const u8, opname: []const u8) []const Value {
 
 fn actionOf(point: Value) []const u8 {
     return h.get_str(h.getp(point, "select"), "$action") orelse "";
+}
+
+// The entity's own load, null where it has none.
+fn recordLoad(ename: []const u8) Value {
+    for (entityPoints(ename, "load")) |point| {
+        if (0 == actionOf(point).len and !isTrue(h.getp(h.getp(point, "response"), "binary"))) return point;
+    }
+    return h.vnull();
 }
 
 fn declaredOf(point: Value, kind: []const u8) []const Value {
@@ -4160,17 +4170,9 @@ const Argued = struct {
         return out.items;
     }
 
-    // The entity's own load, null where it has none.
-    fn load(self: Argued) Value {
-        for (entityPoints(self.slot.entity, "load")) |point| {
-            if (0 == actionOf(point).len and !isTrue(h.getp(h.getp(point, "response"), "binary"))) return point;
-        }
-        return h.vnull();
-    }
-
     // What that load takes too, and does not require.
     fn shared(self: Argued) []const Arg {
-        const point = self.load();
+        const point = recordLoad(self.slot.entity);
         var out: std.ArrayList(Arg) = .empty;
         for (self.args) |arg| {
             if (among(existOf(point), arg.name)) continue;
@@ -4348,7 +4350,7 @@ fn argLoad(at: Argued) !void {
     const loaded: Argued = .{ .slot = at.slot, .args = at.shared() };
     const call = try ArgCall.make(loaded, at.matching(at.args), .{ .record = true });
     for ([_][]const Arg{ &.{}, at.shared() }) |given| {
-        _ = try okOf(call.e.op(call.e.ptr, "load", naming(params(at.load()), given), h.vnull(), .{}));
+        _ = try okOf(call.e.op(call.e.ptr, "load", naming(params(recordLoad(at.slot.entity)), given), h.vnull(), .{}));
     }
     try call.carried(&.{ &.{}, at.shared() });
 }
