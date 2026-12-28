@@ -4,7 +4,9 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isJsonMedia } from '../../utility/MediaUtility'
+import { bareOf } from '../../utility/OriginUtility'
 import { jsonify } from '../../utility/StructUtility'
+import { cancelBody } from '../../utility/TransferUtility'
 
 
 class CacheFeature extends BaseFeature {
@@ -36,8 +38,10 @@ class CacheFeature extends BaseFeature {
     const utility = ctx.utility
     const inner = utility.fetcher
 
+    // A request to another origin is not the API's to keep.
     utility.fetcher = async function (ctx2: any, url: string, fetchdef: any) {
-      return self._through(ctx2, url, fetchdef, inner)
+      return null != bareOf(ctx2, url, fetchdef) ? inner(ctx2, url, fetchdef) :
+        self._through(ctx2, url, fetchdef, inner)
     }
   }
 
@@ -58,7 +62,7 @@ class CacheFeature extends BaseFeature {
       }
     }
 
-    const key = method + ' ' + url + ' ' + await this._digest(fetchdef && fetchdef.headers)
+    const key = method + ' ' + url + ' ' + await this._digest(ctx, fetchdef && fetchdef.headers)
     const now = this._now()
     const hit = this._store.get(key)
 
@@ -104,10 +108,11 @@ class CacheFeature extends BaseFeature {
   }
 
 
-  async _digest(this: any, headers: any): Promise<string> {
+  // A header that a feature writes anew for each call is no part of the request.
+  async _digest(this: any, ctx: any, headers: any): Promise<string> {
     const subtle = globalThis.crypto.subtle
     const mac = await subtle.sign('HMAC', await this._key,
-      new TextEncoder().encode(headerText(headers)))
+      new TextEncoder().encode(headerText(headers, ctx?.out?.percall || [])))
     return Array.from(new Uint8Array(mac), (b: number) => b.toString(16).padStart(2, '0')).join('')
   }
 
@@ -158,8 +163,11 @@ class CacheFeature extends BaseFeature {
         unread = null == text ? err : undefined
       }
     }
+    else if ('function' === typeof res.json) {
+      try { data = await res.json() } catch (_e) { }
+    }
     else {
-      try { data = await res.json?.() } catch (_e) { }
+      await cancelBody(res)
     }
     const headers: any = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {
@@ -167,6 +175,7 @@ class CacheFeature extends BaseFeature {
     }
     const snapshot = {
       status: res.status, statusText: res.statusText, headers, reads, text, unread, failed,
+      url: res.url,
       data: reads ? undefined : copyValue(data),
     }
     return { snapshot, data: reads ? data : copyValue(data) }
@@ -187,6 +196,8 @@ class CacheFeature extends BaseFeature {
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
+      // Where the answer came from, which the cost feature checks before it reads a price.
+      ...('string' === typeof snapshot.url ? { url: snapshot.url } : {}),
       body: 'not-used',
       json: async () => data ??= this._body(snapshot),
       ...(!snapshot.reads ? {} : {
@@ -266,10 +277,10 @@ function cacheKey(): Promise<any> {
 }
 
 
-function headerText(headers: any): string {
+function headerText(headers: any, percall: string[]): string {
   const pairs: string[][] = []
   for (const name of Object.keys(headers || {})) {
-    if (null != headers[name]) {
+    if (null != headers[name] && !percall.includes(name)) {
       pairs.push([name.toLowerCase(), String(headers[name])])
     }
   }

@@ -49,6 +49,24 @@ module ProjectNameFeatureHarness
     make_response(200, JSON.parse(text), headers).merge("body" => text, "unreadable" => false)
   end
 
+  # A body that counts the times it is let go.
+  class LetGo
+    attr_reader :released
+
+    def initialize
+      @released = 0
+    end
+
+    def close
+      @released += 1
+    end
+  end
+
+  # A response whose body counts the times it is let go.
+  def self.held(status, body)
+    make_response(status, { "ok" => status < 400 }).merge("body" => body)
+  end
+
   def self.default_server
     ->(_fctx, _fullurl, fetchdef) {
       method = (fetchdef["method"] || "GET").to_s.upcase
@@ -566,6 +584,36 @@ class FeatureTest < Minitest::Test
     assert_equal 3, calls.length
   end
 
+  def test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is
+    skip_unless_feature("retry")
+    once = [1, 0, 0]
+    thrice = [3, 2, 3]
+    { "fetch_getonly_block" => once, "fetch_tls" => once, "hmac_secret" => once, "request_aborted" => once,
+      "timeout" => thrice, "netsim_conn" => thrice, nil => thrice }.each do |code, want|
+      clock = H::Clock.new
+      server, calls = H.recording_server { |_n, _fd|
+        [nil, code.nil? ? RuntimeError.new("no answer") : ProjectNameError.new("no answer", code: code)]
+      }
+      h = harness([fspec("retry",
+        "retries" => 2, "minDelay" => 1, "jitter" => false, "sleep" => clock.sleeper)],
+        server: server)
+      _, err = h.utility.fetcher.call(h.rootctx, "http://api.test/w", { "method" => "GET", "headers" => {} })
+      refute_nil err, code.inspect
+      records = (h.track(:@_retry) || { "retries" => [] })["retries"]
+      assert_equal want, [calls.length, records.length, clock.time], code.inspect
+    end
+  end
+
+  def test_retry_a_fingerprint_that_is_none_is_refused_once
+    skip_unless_feature("retry")
+    clock = H::Clock.new
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
+      "base" => "https://127.0.0.1:1", "auth" => { "active" => false }, "tls" => { "fingerprint" => "none" },
+      "feature" => { "retry" => { "active" => true, "sleep" => clock.sleeper } } }))
+    res = client.direct({ "path" => "/w" })
+    assert_equal ["fetch_tls", 0], [res["err"].code, clock.time]
+  end
+
   def test_retry_honours_a_server_retry_after
     skip_unless_feature("retry")
     skip_unless_feature("netsim")
@@ -585,6 +633,44 @@ class FeatureTest < Minitest::Test
     h = harness([fspec("retry", "active" => false)], server: server)
     h.op
     assert_equal 1, calls.length
+  end
+
+  def test_retry_an_answer_it_tries_again_after_is_let_go_once
+    skip_unless_feature("retry")
+    clock = H::Clock.new
+    bodies = []
+    server, _calls = H.recording_server { |n, _fd|
+      bodies << H::LetGo.new
+      [H.held(n < 3 ? 503 : 200, bodies.last), nil]
+    }
+    h = harness([fspec("retry", "retries" => 3, "minDelay" => 1, "jitter" => false,
+      "sleep" => clock.sleeper)], server: server)
+    assert_equal true, h.op["ok"]
+    released = bodies.map(&:released)
+    assert_equal [1, 1, 0], released, "the answers were let go #{released} time(s)"
+  end
+
+  def test_retry_an_answer_a_spent_stream_is_not_sent_again_for_is_let_go_once
+    skip_unless_feature("retry")
+    body = H::LetGo.new
+    fetch, _calls = retrying("retries" => 3) { |_n, _fd| [H.held(503, body), nil] }
+    err = fetch.call({ "method" => "PUT", "headers" => {}, "body" => StringIO.new("B") })
+    assert_equal "binary_source_spent", err.code
+    assert_equal 1, body.released, "the answer was let go #{body.released} time(s)"
+  end
+
+  def test_retry_an_answer_in_hand_as_the_wait_is_aborted_is_let_go_once
+    skip_unless_feature("retry")
+    body = H::LetGo.new
+    stopped = false
+    server, _calls = H.recording_server { |_n, _fd| [H.held(503, body), nil] }
+    h = harness([fspec("retry", "retries" => 3, "minDelay" => 1, "jitter" => false,
+      "sleep" => ->(_ms) { stopped = true })], server: server)
+    res, err = h.utility.fetcher.call(h.rootctx, "http://api.test/x",
+      { "method" => "GET", "headers" => {}, "signal" => -> { stopped } })
+    assert_nil res
+    assert_equal "request_aborted", err.code
+    assert_equal 1, body.released, "the answer was let go #{body.released} time(s)"
   end
 
 
@@ -667,6 +753,19 @@ class FeatureTest < Minitest::Test
     skip_unless_feature("timeout")
     h = harness([fspec("timeout", "active" => false)])
     assert_equal true, h.op["ok"]
+  end
+
+  def test_timeout_an_answer_that_comes_after_the_deadline_is_let_go_once
+    skip_unless_feature("timeout")
+    clock = H::Clock.new
+    body = H::LetGo.new
+    server = ->(_fctx, _u, _fd) {
+      clock.advance(80)
+      [H.held(200, body), nil]
+    }
+    h = harness([fspec("timeout", "ms" => 10, "now" => clock.now)], server: server)
+    assert_equal "timeout", h.op["error"].code
+    assert_equal 1, body.released, "the late answer was let go #{body.released} time(s)"
   end
 
 
@@ -887,6 +986,23 @@ class FeatureTest < Minitest::Test
     assert_equal 2, h.track(:@_cache)["bypass"]
   end
 
+  def test_cache_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once
+    skip_unless_feature("cache")
+    shapes = {}
+    [["no reader", false, nil], ["read by its json", true, nil],
+     ["another type than json", false, "audio/wav"]].each do |shape, reads, mtype|
+      body = H::LetGo.new
+      answer = H.held(200, body)
+      answer.delete("json") unless reads
+      answer["headers"] = { "content-type" => mtype } unless mtype.nil?
+      server, _calls = H.recording_server { |_n, _fd| [answer, nil] }
+      harness([fspec("cache")], server: server).op(path: "/w/1")
+      shapes[shape] = body.released
+    end
+    assert_equal({ "no reader" => 1, "read by its json" => 0, "another type than json" => 0 }, shapes,
+      "the answers were let go #{shapes} time(s)")
+  end
+
   def test_cache_refetches_after_the_ttl
     skip_unless_feature("cache")
     clock = H::Clock.new
@@ -916,6 +1032,34 @@ class FeatureTest < Minitest::Test
     h.op(path: "/w/1", headers: { "X-Tenant" => "tenant-b" })
     assert_equal 2, calls.length
     h.op(path: "/w/1", headers: { "x-tenant" => "tenant-b" })
+    assert_equal 2, calls.length
+  end
+
+  def test_cache_a_header_written_anew_for_each_call_stays_out_of_the_key
+    ["cache", "clienttrack", "telemetry"].each { |name| skip_unless_feature(name) }
+    # A feature, the names it gives its headers, and a header of the caller's.
+    [
+      ["clienttrack", {}, "X-Client-Id"],
+      ["clienttrack", { "request" => "X-Call" }, "X-Request-Id"],
+      ["telemetry", {}, "X-Mine"],
+      ["telemetry", { "trace" => "X-A", "span" => "X-B", "parent" => "X-C" }, "traceparent"],
+    ].each do |name, headers, own|
+      server, calls = H.recording_server
+      h = harness([fspec("cache", "ttl" => 10000), fspec(name, "headers" => headers)], server: server)
+      sent = [{}, {}, { own => "a" }, { own => "b" }, { own => "b" }].map do |mine|
+        h.op(path: "/w/1", headers: mine)
+        calls.length
+      end
+      assert_equal [1, 1, 2, 3, 3], sent, "#{name} beside #{own}"
+    end
+  end
+
+  def test_cache_idempotency_keys_keep_two_equal_writes_apart
+    ["cache", "idempotency"].each { |name| skip_unless_feature(name) }
+    server, calls = H.recording_server
+    h = harness([fspec("cache", "methods" => ["GET", "POST"]), fspec("idempotency")], server: server)
+    h.op(opname: "create", path: "/w")
+    h.op(opname: "create", path: "/w")
     assert_equal 2, calls.length
   end
 

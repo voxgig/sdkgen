@@ -18,6 +18,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 package ProjectNameCacheFeature;
 
@@ -82,7 +83,7 @@ sub through {
   }
 
   my $headers = Voxgig::Struct::ismap($fetchdef) ? $fetchdef->{headers} : undef;
-  my $key = "$method $url " . $self->_digest($headers);
+  my $key = "$method $url " . $self->_digest($ctx, $headers);
   my $now = $self->_now;
   $self->_drop($key) if exists $self->{store}{$key} && $self->{store}{$key}{expiry} <= $now;
   my $hit = $self->{store}{$key};
@@ -118,12 +119,14 @@ sub through {
   return ($res, $err);
 }
 
+# A header that a feature writes anew for each call is no part of the request.
 sub _digest {
-  my ($self, $headers) = @_;
+  my ($self, $ctx, $headers) = @_;
+  my %percall = map { $_ => 1 } @{ $ctx->{out}{percall} || [] };
   my @pairs;
   if (Voxgig::Struct::ismap($headers)) {
     for my $name (keys %$headers) {
-      next unless defined $headers->{$name};
+      next if !defined $headers->{$name} || $percall{$name};
       push @pairs, [lc($name), "$headers->{$name}"];
     }
   }
@@ -289,6 +292,9 @@ sub _snapshot {
   my $jf = $res->{json};
   if (ref $jf eq 'CODE') {
     $given = eval { $jf->() };
+  }
+  else {
+    ProjectNameUtilities::cancel_body($res);
   }
   my $body = $res->{body};
   my $snapshot = {

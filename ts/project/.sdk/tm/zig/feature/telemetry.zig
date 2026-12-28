@@ -112,9 +112,13 @@ pub const TelemetryFeature = struct {
         const hmap = sup.fopt_map(self.options, "headers");
         const trace_id = h.get_str(span, "traceId") orelse "";
         const span_id = h.get_str(span, "spanId") orelse "";
-        h.setp(headers, sup.fopt_str(hmap, "trace", "X-Trace-Id"), h.vstr(trace_id));
-        h.setp(headers, sup.fopt_str(hmap, "span", "X-Span-Id"), h.vstr(span_id));
-        h.setp(headers, sup.fopt_str(hmap, "parent", "traceparent"), h.vstr(std.fmt.allocPrint(h.A(), "00-{s}-{s}-01", .{ trace_id, span_id }) catch ""));
+        const trace = sup.fopt_str(hmap, "trace", "X-Trace-Id");
+        const own = sup.fopt_str(hmap, "span", "X-Span-Id");
+        const parent = sup.fopt_str(hmap, "parent", "traceparent");
+        h.setp(headers, trace, h.vstr(trace_id));
+        h.setp(headers, own, h.vstr(span_id));
+        h.setp(headers, parent, h.vstr(std.fmt.allocPrint(h.A(), "00-{s}-{s}-01", .{ trace_id, span_id }) catch ""));
+        sup.fpercall(ctx, &.{ trace, own, parent });
     }
 
     fn pre_done(self: *TelemetryFeature, ctx: *Context) void {

@@ -1,5 +1,6 @@
 #include "media.hpp"
 
+#include "transfer.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -48,6 +49,11 @@ bool isBinaryResponse(const Value& point, const std::string& declared) {
 
 bool isRawResponse(const Value& point) {
   return "raw" == as_str(getp(getp(point, "response"), "kind"));
+}
+
+bool isEventStream(int status, const Value& headers) {
+  return status < 400 && 204 != status && 304 != status &&
+    "text/event-stream" == essence(headerValue(headers, "content-type"));
 }
 
 // A header's value under its name in any case; empty when it has none.

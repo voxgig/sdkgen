@@ -676,10 +676,15 @@ def _serve(handler):
 
 
 # A live client, and a context to call its fetcher with directly.
-def _live(base, binary=None):
-    options = {"base": base, "auth": {"active": False}, "clean": {"values": [ORIGIN_SECRET]}}
+# Retry, where this SDK carries it: it repeats no refusal.
+RETRY = {"retry": {"active": True, "delay": {"min": 1}}} if "retry" in (CONFIG.get("feature") or {}) else {}
+
+
+def _live(base, binary=None, feature=None):
+    options = {"base": base, "auth": {"active": False}, "clean": {"values": [ORIGIN_SECRET]},
+               "feature": dict(feature or {})}
     if binary is not None:
-        options["feature"] = {"binary": binary}
+        options["feature"]["binary"] = binary
     client = ProjectNameSDK(at_path(options))
 
     def at(raw=True):
@@ -808,7 +813,7 @@ def _fetcher_origins(origins, api, counts):
     assert err is None and 307 == res["status"], (res, err)
 
     # O3 an upload never follows to another origin.
-    _client, at = _live(api)
+    _client, at = _live(api, feature=RETRY)
     for body, transfer in ((b"UP", _write()), (io.BytesIO(b"UP"), _write()), (b"UP", _read())):
         origins.arrivals.clear()
         _res, err = _fetch(at(), api + "/up-out", "PUT", body, transfer)
@@ -900,7 +905,8 @@ def _handle_origins(origins, api, counts, slots):
                                                 **credential(ORIGIN_SECRET, ORIGIN_SECRET),
                                                 "clean": {"values": [ORIGIN_SECRET]},
                                                 "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
-                                                            "x-want": want}})))
+                                                            "x-want": want},
+                                                "feature": RETRY})))
         ent = getattr(client, accessor)()
         ent.data_set(_params(point))
         ent.match_set(_params(point))

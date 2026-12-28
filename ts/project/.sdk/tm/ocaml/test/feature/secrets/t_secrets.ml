@@ -1110,6 +1110,61 @@ let () =
       (* A redirect to itself stops at the hop limit. *)
       check_int "the loop's exchange count" looped 6);
 
+  (* An answer read for its token or handed on is kept; each other one is let
+   * go once. *)
+  test "exchange.an_answer_the_feature_does_not_hand_on_is_let_go_once" (fun () ->
+      let base = "http://secrets.test/api" in
+      let run extra (reply : string -> int -> int * string) =
+        let (r, fetch) = recorder () in
+        let seen = ref [] and asked = Hashtbl.create 4 in
+        r.reply <- Some (fun _ url _ ->
+            let path = String.sub url (String.length base) (String.length url - String.length base) in
+            let path = match String.index_opt path '?' with Some i -> String.sub path 0 i | None -> path in
+            let n = 1 + Option.value (Hashtbl.find_opt asked path) ~default:0 in
+            Hashtbl.replace asked path n;
+            let (status, location) = reply path n in
+            let released = ref 0 in
+            seen := !seen @ [(string_of_int status ^ " " ^ path, released)];
+            jo [("status", vint_of status); ("statusText", Str "X");
+                ("headers", if "" = location then empty_map () else jo [("location", Str location)]);
+                ("json", json_thunk (jo [("access_token", Str ("ACCESS" ^ string_of_int n)); ("id", Str "r01")]));
+                ("cancel", vfunc0 (fun () -> incr released; Noval))]);
+        ignore (direct (live ~base fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg extra]));
+        String.concat ", " (List.map (fun (label, n) -> label ^ ": " ^ string_of_int !n) !seen) in
+      let retried = run [] (fun path n -> ((if "/thing" = path && 1 = n then 401 else 200), "")) in
+      let refused = run [] (fun path n -> ((if "/thing" = path then 401 else if 1 = n then 200 else 500), "")) in
+      let moved = run [("redirect", Str "same-origin")] (fun path _ ->
+          if "/auth/token" = path then (307, "/api/moved/token") else (200, "")) in
+      check_str "let go"
+        (String.concat "\n" ["retried: " ^ retried; "refused: " ^ refused; "moved: " ^ moved])
+        (String.concat "\n" [
+            "retried: 200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 0";
+            "refused: 200 /auth/token: 0, 401 /thing: 0, 500 /auth/token: 1";
+            "moved: 307 /auth/token: 1, 200 /moved/token: 0, 200 /thing: 0"]));
+
+  test "exchange.an_answer_json_does_not_read_is_let_go_once" (fun () ->
+      let run shape =
+        let (r, fetch) = recorder () in
+        let released = ref 0 in
+        r.reply <- Some (fun _ url _ ->
+            if not (is_token url) then ok200 (jo [("ok", Bool true)])
+            else
+              let token = jo [("access_token", Str "ACCESS01")] in
+              jo ([("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
+                   ("cancel", vfunc0 (fun () -> incr released; Noval))]
+                  @ (match shape with
+                     | "data" -> [("body", token)]
+                     | "read by its json" -> [("body", Str "not-used"); ("json", json_thunk token)]
+                     | _ -> [("stream", vfunc0 (fun () -> Str ""))])));
+        let ok = res_ok (direct (live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []])) in
+        (ok, !released) in
+      let (reader_ok, reader) = run "a reader" in
+      let (data_ok, data) = run "data" in
+      let (json_ok, json) = run "read by its json" in
+      check "the token is taken from data or json, not a reader" (not reader_ok && data_ok && json_ok);
+      check_str "let go" (Printf.sprintf "a reader %d, data %d, read by its json %d" reader data json)
+        "a reader 1, data 1, read by its json 0");
+
   test "exchange.test_mode_buys_nothing" (fun () ->
       (* A non-live client: the credential becomes the deterministic
        * `test-<response>` and no purchase is attempted. Observed through

@@ -177,12 +177,6 @@ sub _signer {
   return ref $client && ref $client->{_signer} eq 'CODE' ? $client->{_signer} : undef;
 }
 
-sub _release {
-  my ($res) = @_;
-  eval { $res->{cancel}->(); 1 } if ref $res eq 'HASH' && ref $res->{cancel} eq 'CODE';
-  return;
-}
-
 # HTTP::Tiny cannot resolve a relative-path Location, so it follows none here.
 # A GET or HEAD follows a redirect, unless the fetch definition says "manual",
 # each hop passing the GET-only guard first; past $REDIRECT_MAX hops, or where
@@ -193,7 +187,7 @@ our $DefaultHttpFetch = sub {
   my ($fullurl, $fetchdef, $ctx) = @_;
   $fetchdef = {} unless defined $fetchdef;
   my ($trust, $untrusted) = _tls_trust($ctx);
-  return (undef, $untrusted) if defined $untrusted;
+  return (undef, $ctx->make_error('fetch_tls', $untrusted)) if defined $untrusted;
 
   my $method = uc(defined $fetchdef->{method} ? "$fetchdef->{method}" : 'GET');
   my $manual = defined $fetchdef->{redirect} && !ref $fetchdef->{redirect}
@@ -217,7 +211,6 @@ our $DefaultHttpFetch = sub {
     my $next = $follow && defined $location && !ref $location && $hops < $REDIRECT_MAX
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
     return ($res, $err) unless defined $next;
-    _release($res);
     my $crosses = _origin($next) ne _origin($url);
     if ($crosses) {
       return ($res, $err) if defined $fetchdef->{body};
@@ -225,6 +218,7 @@ our $DefaultHttpFetch = sub {
       $fetchdef = { %$fetchdef, headers => { map { $_ => $headers->{$_} }
         grep { !_is_credential($ctx, $_, $headers->{$_}) } keys %$headers } };
     }
+    cancel_body($res);
     $left ||= $crosses;
     $resign = !$left && defined $signer;
     $url = $next;
@@ -245,7 +239,7 @@ sub follow_redirects {
     return ($res, $err) if defined $err || ref $res ne 'HASH';
     my $status = $res->{status} // 0;
     my $unfollowed = sub {
-      _release($res);
+      cancel_body($res);
       return (undef, redirect_refused($ctx, $status, $_[0]));
     };
 
@@ -313,12 +307,12 @@ sub follow_redirects {
     if (!$left && $signer) {
       ($nextdef, $refused) = $signer->($ctx, $next, $nextdef);
       if (defined $refused) {
-        _release($res);
+        cancel_body($res);
         return (undef, $refused);
       }
     }
 
-    _release($res);
+    cancel_body($res);
     $url = $next;
     $def = $nextdef;
   }
@@ -431,7 +425,7 @@ sub _send_once {
   my $json_body;
   my $unreadable = 0;
   if (defined $content && $content =~ /\S/) {
-    my $parsed = eval { $json_body = Voxgig::Struct::parse_json($content); 1 };
+    my $parsed = eval { local $SIG{__WARN__} = sub { }; $json_body = Voxgig::Struct::parse_json($content); 1 };
     $unreadable = 1 unless $parsed;
   }
   my $captured = $json_body;

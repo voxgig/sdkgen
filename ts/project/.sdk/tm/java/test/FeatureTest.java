@@ -18,12 +18,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhClock;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhFeature;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhHarness;
+import static JAVAPACKAGE.sdktest.FeatureHarness.FhLetGo;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhOpResult;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhOpSpec;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhRecorder;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhF;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhHasFeature;
+import static JAVAPACKAGE.sdktest.FeatureHarness.fhHeld;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMake;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMakeWith;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
@@ -42,7 +44,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -351,6 +355,48 @@ public class FeatureTest {
   }
 
   @Test
+  public void retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+    assumeFeatures("retry");
+    for (String code : new String[] { "fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted" }) {
+      assertEquals(code + ": 1 sent, 0 records, 0 ms", retried(code));
+    }
+    for (String code : new String[] { "timeout", "netsim_conn", null }) {
+      assertEquals(code + ": 3 sent, 2 records, 3 ms", retried(code));
+    }
+  }
+
+  // What a call with retry on does where the transport fails with `code`.
+  private static String retried(String code) {
+    FhClock clock = new FhClock();
+    RetryFeature rf = new RetryFeature();
+    final int[] n = { 0 };
+    FhHarness h = fhMake(
+        (ctx, url, fetchdef) -> {
+          n[0]++;
+          throw null == code ? new IllegalStateException("no answer") : ctx.makeError(code, "no answer");
+        },
+        fhF(rf, fhMap("retries", 2, "minDelay", 1, "jitter", false,
+            "sleep", (IntConsumer) clock::sleep)));
+    assertFalse(h.op(fhOp("load")).ok, "expected failure");
+    return code + ": " + n[0] + " sent, " + rf.retries.size() + " records, " + clock.t + " ms";
+  }
+
+  @Test
+  public void retry_aFingerprintThatIsNoneIsRefusedOnce() {
+    assumeFeatures("retry");
+    FhClock clock = new FhClock();
+    JAVAPACKAGE.core.ProjectNameSDK client =
+        new JAVAPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap(
+        "base", "https://127.0.0.1:1", "auth", fhMap("active", false), "tls", fhMap("fingerprint", "none"),
+        "feature", fhMap("retry", fhMap("active", true, "sleep", (IntConsumer) clock::sleep)))));
+    Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "load"), client.getRootCtx());
+    JAVAPACKAGE.core.SdkError err = org.junit.jupiter.api.Assertions.assertThrows(
+        JAVAPACKAGE.core.SdkError.class, () -> ctx.utility.fetcher.fetch(ctx, "https://127.0.0.1:1/w",
+            fhMap("method", "GET", "headers", fhMap())));
+    assertEquals("fetch_tls after 0 ms", err.code + " after " + clock.t + " ms");
+  }
+
+  @Test
   public void retry_retriesNilTransportResult() {
     assumeFeatures("retry");
     final int[] n = { 0 };
@@ -453,6 +499,54 @@ public class FeatureTest {
     FhOpResult res = h.op(fhOp("load"));
     assertEquals("timeout", fhErrCode(res.err), "expected timeout error, got " + res.err);
     assertEquals(1, f.count, "expected 1 timeout");
+  }
+
+  // An answer no one waits for any more is let go, now or when it lands: one
+  // late by the clock, one after the deadline, one after the caller's cancel,
+  // each from a transport that does not heed the cancel.
+  @Test
+  public void timeout_anAnswerThatComesTooLateIsLetGoOnce() throws InterruptedException {
+    assumeFeatures("timeout");
+    Map<String, Integer> shapes = new LinkedHashMap<>();
+    for (String shape : List.of("late by the clock", "after the deadline", "after the cancel")) {
+      FhLetGo body = new FhLetGo();
+      CompletableFuture<Object> caller = new CompletableFuture<>();
+      CountDownLatch returned = new CountDownLatch(1);
+      Map<String, Object> opts = "late by the clock".equals(shape)
+          ? fhMap("ms", 20, "now", workerClock(300L))
+          : fhMap("ms", "after the deadline".equals(shape) ? 10 : 2000);
+      FhHarness h = fhMake((ctx, url, fetchdef) -> {
+        if ("after the cancel".equals(shape)) {
+          caller.complete(null);
+        }
+        if (!"late by the clock".equals(shape)) {
+          try {
+            returned.await(5, TimeUnit.SECONDS);
+          }
+          catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        }
+        return fhHeld(200, body);
+      }, fhF(new TimeoutFeature(), opts));
+      RuntimeException err = null;
+      try {
+        h.utility.fetcher.fetch(h.rootctx, "http://api.test/widget",
+            fhMap("method", "GET", "signal", caller));
+      }
+      catch (RuntimeException e) {
+        err = e;
+      }
+      returned.countDown();
+      assertEquals("after the cancel".equals(shape) ? "request_aborted" : "timeout",
+          fhErrCode(err), shape + ": " + err);
+      for (int i = 0; i < 200 && 0 == body.count(); i++) {
+        Thread.sleep(5);
+      }
+      shapes.put(shape, body.count());
+    }
+    assertEquals(Map.of("late by the clock", 1, "after the deadline", 1, "after the cancel", 1),
+        shapes, "the answers were let go " + shapes + " time(s)");
   }
 
   // A clock standing at 0 for the calling thread and at `later` for any other.
@@ -818,6 +912,33 @@ public class FeatureTest {
     assertEquals(2, f.bypass, "expected 2 bypasses");
   }
 
+  // The answer a replay stands in for, its body unread, is let go once; one
+  // read by its json, or passed by unread for another type, is not.
+  @Test
+  public void cache_anAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce() {
+    assumeFeatures("cache");
+    Map<String, Integer> shapes = new LinkedHashMap<>();
+    for (String shape : List.of("no reader", "read by its json", "another type than JSON")) {
+      FhLetGo body = new FhLetGo();
+      FhRecorder rec = new FhRecorder();
+      rec.reply = (n, fetchdef) -> {
+        Map<String, Object> res = fhHeld(200, body);
+        if (!"read by its json".equals(shape)) {
+          res.remove("json");
+        }
+        if ("another type than JSON".equals(shape)) {
+          res.put("headers", fhMap("content-type", "audio/wav"));
+        }
+        return res;
+      };
+      FhHarness h = fhMake(rec::fetch, fhF(new CacheFeature(), fhMap("ttl", 10000)));
+      h.op(fhOp("load").path("/w/1"));
+      shapes.put(shape, body.count());
+    }
+    assertEquals(Map.of("no reader", 1, "read by its json", 0, "another type than JSON", 0),
+        shapes, "the answers were let go " + shapes + " time(s)");
+  }
+
   @Test
   public void cache_refetchesAfterTtl() {
     assumeFeatures("cache");
@@ -853,6 +974,42 @@ public class FeatureTest {
     assertEquals(2, rec.calls.size(), "a second tenant was served the first tenant's entry");
     h.op(fhOp("load").path("/w/1").headers(fhMap("x-tenant", "tenant-b")));
     assertEquals(2, rec.calls.size(), "the same headers did not share an entry");
+  }
+
+  @Test
+  public void cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+    assumeFeatures("cache", "clienttrack", "telemetry");
+    // Each writer, under names of its own as well, and a header of the caller's.
+    FhFeature[] writers = {
+      fhF(new ClienttrackFeature(), fhMap()),
+      fhF(new ClienttrackFeature(), fhMap("headers", fhMap("request", "X-Call"))),
+      fhF(new TelemetryFeature(), fhMap()),
+      fhF(new TelemetryFeature(),
+          fhMap("headers", fhMap("trace", "X-A", "span", "X-B", "parent", "X-C"))),
+    };
+    String[] own = {"X-Client-Id", "X-Request-Id", "X-Mine", "traceparent"};
+    for (int i = 0; i < own.length; i++) {
+      FhRecorder rec = new FhRecorder();
+      FhHarness h = fhMake(rec::fetch, fhF(new CacheFeature(), fhMap("ttl", 10000)), writers[i]);
+      List<Integer> sent = new ArrayList<>();
+      for (String mine : new String[] {null, null, "a", "b", "b"}) {
+        h.op(fhOp("load").path("/w/1").headers(mine == null ? fhMap() : fhMap(own[i], mine)));
+        sent.add(rec.calls.size());
+      }
+      assertEquals(Arrays.asList(1, 1, 2, 3, 3), sent, "case " + i + ", beside " + own[i]);
+    }
+  }
+
+  @Test
+  public void cache_idempotencyKeysKeepTwoEqualWritesApart() {
+    assumeFeatures("cache", "idempotency");
+    FhRecorder rec = new FhRecorder();
+    FhHarness h = fhMake(rec::fetch,
+        fhF(new CacheFeature(), fhMap("methods", Arrays.asList("GET", "POST"))),
+        fhF(new IdempotencyFeature(), null));
+    h.op(fhOp("create").path("/w"));
+    h.op(fhOp("create").path("/w"));
+    assertEquals(2, rec.calls.size(), "the second write was served from the cache");
   }
 
   @Test
@@ -2298,6 +2455,60 @@ public class FeatureTest {
     assertTrue(err.getMessage().contains("cannot be sent again"), err.getMessage());
     assertEquals(503, ((JAVAPACKAGE.core.SdkError) err.getCause()).status);
     assertEquals(1, rec.calls.size());
+  }
+
+  @Test
+  public void retry_anAnswerRetryTriesAgainAfterIsLetGoOnce() {
+    assumeFeatures("retry");
+    List<FhLetGo> bodies = new ArrayList<>();
+    FhClock clock = new FhClock();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> {
+          bodies.add(new FhLetGo());
+          return fhHeld(bodies.size() < 3 ? 503 : 200, bodies.get(bodies.size() - 1));
+        },
+        fhF(new RetryFeature(), fhMap("retries", 3, "minDelay", 1, "jitter", false,
+            "sleep", (IntConsumer) clock::sleep)));
+    FhOpResult res = h.op(fhOp("load"));
+    assertTrue(res.ok, "expected success after retries: " + res.err);
+    List<Integer> released = new ArrayList<>();
+    bodies.forEach((body) -> released.add(body.count()));
+    assertEquals(List.of(1, 1, 0), released, "the answers were let go " + released + " time(s)");
+  }
+
+  @Test
+  public void retry_anAnswerASpentStreamIsNotSentAgainForIsLetGoOnce() {
+    assumeFeatures("retry");
+    FhLetGo body = new FhLetGo();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> fhHeld(503, body),
+        fhF(new RetryFeature(), fhMap("retries", 3, "minDelay", 0)));
+    RuntimeException err = null;
+    try {
+      send(h, transferDef("PUT", new ByteArrayInputStream(new byte[] {1}), "write"));
+    }
+    catch (RuntimeException e) {
+      err = e;
+    }
+    assertEquals("binary_source_spent", fhErrCode(err), String.valueOf(err));
+    assertEquals(1, body.count(), "the answer was let go " + body.count() + " time(s)");
+  }
+
+  @Test
+  public void retry_anAnswerInHandWhenTheWaitIsAbortedIsLetGoOnce() {
+    assumeFeatures("retry");
+    FhLetGo body = new FhLetGo();
+    CompletableFuture<Object> signal = new CompletableFuture<>();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> fhHeld(503, body),
+        fhF(new RetryFeature(), fhMap("retries", 3, "minDelay", 1, "jitter", false,
+            "sleep", (IntConsumer) (ms) -> signal.complete(null))));
+    RuntimeException err = null;
+    try {
+      send(h, fhMap("method", "GET", "signal", signal));
+    }
+    catch (RuntimeException e) {
+      err = e;
+    }
+    assertEquals("request_aborted", fhErrCode(err), String.valueOf(err));
+    assertEquals(1, body.count(), "the answer was let go " + body.count() + " time(s)");
   }
 
   @Test

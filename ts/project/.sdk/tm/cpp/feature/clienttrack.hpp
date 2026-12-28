@@ -75,7 +75,9 @@ public:
     Value h = fopt::foptMap(options, "headers");
     fopt::fheaderSetDefault(spec->headers, fopt::foptStr(h, "agent", "User-Agent"), name());
     fopt::fheaderSetDefault(spec->headers, fopt::foptStr(h, "client", "X-Client-Id"), current);
-    map_put(spec->headers, fopt::foptStr(h, "request", "X-Request-Id"), Value(requestId));
+    std::string request = fopt::foptStr(h, "request", "X-Request-Id");
+    map_put(spec->headers, request, Value(requestId));
+    fopt::fpercall(ctx, {request});
   }
 
 private:

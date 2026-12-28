@@ -894,16 +894,19 @@ func (f *SecretsFeature) buyonce() (string, error) {
 			"secrets: token exchange failed: " + strconv.Itoa(status) + " from " + url)
 	}
 
-	var body any
-	if jf, is := res["json"].(func() any); is {
+	jf, read := res["json"].(func() any)
+	body := res["body"]
+	if read {
 		body = jf()
-	} else {
-		body = res["body"]
 	}
 
 	token := ""
 	if bodymap, is := body.(map[string]any); is {
 		token, _ = bodymap[x.response].(string)
+	}
+
+	if !read {
+		utility.CancelBody(res)
 	}
 
 	if "" == token {

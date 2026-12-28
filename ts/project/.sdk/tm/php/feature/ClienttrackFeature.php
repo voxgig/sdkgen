@@ -80,7 +80,9 @@ class ProjectNameClienttrackFeature extends ProjectNameBaseFeature
 
         $this->_set($spec->headers, $h['agent'] ?? 'User-Agent', $this->_name());
         $this->_set($spec->headers, $h['client'] ?? 'X-Client-Id', $this->session);
-        $spec->headers[$h['request'] ?? 'X-Request-Id'] = $request_id;
+        $request = $h['request'] ?? 'X-Request-Id';
+        $spec->headers[$request] = $request_id;
+        $ctx->out['percall'][] = $request;
 
         $client = $this->client;
         if (!isset($client->_clienttrack)) {

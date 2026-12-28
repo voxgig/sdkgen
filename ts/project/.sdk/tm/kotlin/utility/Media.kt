@@ -17,6 +17,11 @@ object Media {
     return "application/json" == m || "text/json" == m || m.endsWith("+json")
   }
 
+  // A server's event stream: text, and no record. A 204 or a 304 has no body.
+  fun isEventStream(status: Int, headers: Any?): Boolean =
+    status < 400 && 204 != status && 304 != status && "text/event-stream" ==
+      Transfer.essence(KOTLINPACKAGE.core.Response.headerValue(headers, "content-type"))
+
   // Every response type a point declares, in model order.
   fun declaredMedia(point: Any?): List<String> {
     val res = Struct.getprop(point, "response", null)

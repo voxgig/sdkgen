@@ -1,7 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
-const { OPTION, option } = require('../../utility/OptionUtility')
+const { apiOrigin, originOf } = require('../../utility/OriginUtility')
 
 
 // What the next page can be asked for with, best first.
@@ -64,13 +64,14 @@ class PagingFeature extends BaseFeature {
       return this._graphqlPreRequest(ctx, paging)
     }
 
-    const linked = 'string' === typeof paging.next && !this._foreign(paging.next, spec.base)
+    const linked = 'string' === typeof paging.next && !this._foreign(ctx, paging.next)
     const part = this._order(point).find((part) => 'next' === part ? linked : null != paging[part])
 
     if ('cursor' === part) {
       this._place(ctx, cursorParam)[cursorParam] = paging.cursor
     }
     else if ('next' === part) {
+      ctx.out.paging = { origin: originOf(String(spec.base || '')) }
       this._follow(spec, paging.next)
     }
     else {
@@ -139,7 +140,6 @@ class PagingFeature extends BaseFeature {
       }
     }
 
-    // A relay connection holds its cursor at the path the model recorded.
     const page = null == point ? undefined : (point.graphql || {}).page
 
     if (null != page && body && 'object' === typeof body) {
@@ -178,12 +178,11 @@ class PagingFeature extends BaseFeature {
       if (null == form.more) { [body.has_more, body.hasMore].forEach(flag) }
     }
 
-    // A link to another origin is recorded, never followed, and ends the walk.
-    const base = null == ctx.spec ? option(ctx, OPTION.base) : ctx.spec.base
+    // A link to an origin that is not the API's is recorded, never followed.
     if (null != paging.next) {
-      paging.next = this._resolve(paging.next, ctx.spec?.url)
+      paging.next = this._resolve(paging.next, ctx.spec?.url, ctx.out.paging?.origin)
     }
-    if (null != paging.next && this._foreign(paging.next, base)) {
+    if (null != paging.next && this._foreign(ctx, paging.next)) {
       paging.foreign = paging.next
       paging.next = undefined
     }
@@ -327,7 +326,6 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // The page after the one asked for, on a route that takes a page number.
   _pageAfter(ctx) {
     const point = ctx.point
     if ('graphql' === point?.kind || !this._declares(point, this._name(point, 'nextPage'))) { return undefined }
@@ -361,19 +359,21 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // Whether following a link would send the request just answered once more,
-  // with the credential and the page size a followed link is given.
+  // Whether following a link would send the request just answered once more. One
+  // that names no origin is on the base's own.
   _repeats(ctx, link) {
     const url = ctx.spec?.url
     if ('string' !== typeof url || '' === url) { return false }
     const limitParam = this._options.limitParam || 'limit'
+    const home = ctx.out.paging?.origin || originOf(url)
     const [sent, next] = [url, link].map((text) => {
       const { path, query } = this._split(text)
       if (null != this._options.limit && !query.some(([key]) => limitParam === key)) {
         query.push([limitParam, String(this._options.limit)])
       }
       const own = query.filter(([key]) => !(ctx.spec.authquery || []).includes(key))
-      return JSON.stringify([path.replace(/^\/+/, ''), ...own.map((pair) => pair.join('=')).sort()])
+      return JSON.stringify([originOf(text) || home, path.replace(/^\/+/, ''),
+        ...own.map((pair) => pair.join('=')).sort()])
     })
     return sent === next
   }
@@ -463,16 +463,16 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  _foreign(link, base) {
-    const origin = this._origin(link)
-    return '' !== origin && origin !== this._origin(base)
+  _foreign(ctx, link) {
+    return '' !== this._origin(link) && !apiOrigin(ctx, link)
   }
 
 
   // RFC 3986 reference resolution against the URL of the request that
-  // returned the link. A link on that URL's origin comes back as its path and
-  // query; an absolute link is left as the server wrote it.
-  _resolve(link, url) {
+  // returned the link. A link on the operation's own origin, which a followed
+  // request passes as own, comes back as its path and query, any other whole;
+  // an absolute link is left as the server wrote it.
+  _resolve(link, url, own) {
     if ('string' !== typeof url || '' === url || /^[a-z][a-z0-9+.-]*:/i.test(link)) {
       return link
     }
@@ -481,7 +481,7 @@ class PagingFeature extends BaseFeature {
     try {
       const from = new URL(bare ? holder + (url.startsWith('/') ? '' : '/') + url : url)
       const out = new URL(link, from)
-      return out.origin === from.origin ? out.pathname + out.search : out.href
+      return out.origin === (bare || !own ? from.origin : own) ? out.pathname + out.search : out.href
     }
     catch (_e) {
       return link
@@ -489,10 +489,12 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // The request goes to the link's path and query, on the SDK's own origin.
+  // The request goes to the link's path and query, on its base's origin
+  // unless the link names another of the API's.
   _follow(spec, next) {
     const link = this._split(next)
     const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(String(spec.base || ''))
+    const other = originOf(next)
 
     const query = {}
     for (const [key, val] of link.query) {
@@ -502,7 +504,8 @@ class PagingFeature extends BaseFeature {
       query[key] = spec.query[key]
     }
 
-    spec.base = null == origin ? '' : origin[0]
+    spec.base = '' !== other && other !== originOf(String(spec.base || '')) ? other :
+      null == origin ? '' : origin[0]
     spec.prefix = ''
     spec.path = link.path
     spec.suffix = ''

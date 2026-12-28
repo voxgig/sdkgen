@@ -58,7 +58,9 @@ class ClienttrackFeature extends BaseFeature {
 
     this._set(spec.headers, h.agent || 'User-Agent', this._name())
     this._set(spec.headers, h.client || 'X-Client-Id', this._session)
-    spec.headers[h.request || 'X-Request-Id'] = requestId
+    const request = h.request || 'X-Request-Id'
+    spec.headers[request] = requestId
+    ctx.out.percall = [...(ctx.out.percall || []), request]
 
     const client = this._client
     if (null == client._clienttrack) {

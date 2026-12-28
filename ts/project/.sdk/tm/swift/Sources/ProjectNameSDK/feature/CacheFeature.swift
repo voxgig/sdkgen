@@ -86,7 +86,7 @@ public final class CacheFeature: BaseFeature {
       return try inner(ctx, url, fetchdef)
     }
 
-    let key = method + " " + url + " " + digest(fetchdef.entries["headers"])
+    let key = method + " " + url + " " + digest(ctx, fetchdef.entries["headers"])
     let now = foptNow(options)()
 
     lock.lock()
@@ -135,11 +135,13 @@ public final class CacheFeature: BaseFeature {
     return res
   }
 
-  private func digest(_ headers: Value?) -> String {
+  // A header that a feature writes anew for each call is no part of the request.
+  private func digest(_ ctx: Context, _ headers: Value?) -> String {
+    let percall = ctx.out["percall"] as? [String] ?? []
     var pairs: [(String, String)] = []
     if let hm = headers?.asMap {
       for (k, v) in hm.entries {
-        if let text = CacheFeature.headerText(v) {
+        if !percall.contains(k), let text = CacheFeature.headerText(v) {
           pairs.append((k.lowercased(), text))
         }
       }
@@ -291,6 +293,10 @@ public final class CacheFeature: BaseFeature {
         snap.statusText = st
       }
       snap.text = rm.entries["body"]?.asString
+      let json = rm.entries["json"]?.asNative as? NativeCall0
+      if json == nil && snap.text == nil {
+        releaseBody(res)
+      }
       if let headers = rm.entries["headers"]?.asMap {
         for (k, v) in headers.entries {
           snap.headers.entries[k.lowercased()] = v

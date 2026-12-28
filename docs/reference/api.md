@@ -193,6 +193,19 @@ The servers section of a target's `REFERENCE.md`, which each per-language
 API declares, by the name the `server.name` option takes and with its URL, from the
 `servers` fact. Where the model declares one server or none, it writes nothing.
 
+#### `ReadmeRefEvents`
+
+```ts
+ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+```
+
+The section of a target's `REFERENCE.md` that says what a call gives when the
+server answers it with an event stream, a body of the type `text/event-stream`,
+where the API declares JSON. Each bundled `ReadmeRef` writes it before the
+entities' sections, and the component of a target whose SDK does not read such
+an answer as text leaves it out. `data` says how the target reads an entity's
+data and `direct` names its `direct()` call, both as the Markdown to print.
+
 #### `TargetLicense` and `TargetVersion`
 
 A port's own `LICENSE` and `VERSION` files, which a per-language `Main` writes

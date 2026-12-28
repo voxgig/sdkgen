@@ -305,8 +305,7 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
       free(url);
       return res;
     }
-    voxgig_value* stream = getp(res, "stream");
-    if (voxgig_is_func(stream)) call_vfn(stream, v_str("cancel"));
+    answer_body_cancel(res);
     if (HOP_REFUSE == h.kind) {
       *err = transfer_redirect_refused(ctx, to_int(getp(res, "status")), h.why);
       free(url);

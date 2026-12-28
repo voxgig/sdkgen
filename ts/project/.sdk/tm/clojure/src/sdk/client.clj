@@ -205,30 +205,37 @@
             url (or (vs/getprop fetchdef "url") "")
             [fetched fetch-err] ((core/uget ctx :fetcher) ctx url fetchdef)]
         (cond
-          fetch-err (vs/jm "ok" false "err" (core/ucall ctx :clean fetch-err))
+          ;; A transport may return an answer beside its error.
+          fetch-err (do (core/cancel-body fetched)
+                        (vs/jm "ok" false "err" (core/ucall ctx :clean fetch-err)))
           (nil? fetched) (vs/jm "ok" false "err" (core/ctx-error ctx "direct_no_response" "response: undefined"))
           (vs/ismap fetched)
           (let [status (core/to-int (vs/getprop fetched "status"))
                 headers (or (vs/getprop fetched "headers") (vs/jm))
                 content-length (when (vs/ismap headers) (vs/getprop headers "content-length"))
                 no-body (or (= status 204) (= status 304) (= (str content-length) "0"))
+                events (core/event-stream? status headers)
                 json-data (when-not no-body
                             (let [jf (vs/getprop fetched "json")]
                               (when (fn? jf) (try (jf) (catch Throwable _ nil)))))
-                body-err (when (and (not no-body) (true? (vs/getprop fetched "unreadable")))
+                body-err (when (and (not no-body) (not events) (true? (vs/getprop fetched "unreadable")))
                            (core/unreadable-body
                              ctx status headers (vs/getprop fetched "body") (vs/getprop fetchdef "headers")
                              (when-not (and (>= status 200) (< status 300))
                                (core/ctx-error ctx "request_status"
                                                (str "request: " status ": " (or (vs/getprop fetched "statusText") ""))))))
-                out (vs/jm "ok" (and (nil? body-err) (>= status 200) (< status 300))
-                           "status" status "headers" headers "data" json-data)
+                body (if no-body "" (vs/getprop fetched "body"))
                 ;; Bytes are not text: decoding them would invent characters.
-                text (if no-body "" (vs/getprop fetched "body"))]
-            (when (and (string? text)
-                       (not (core/binary-response? nil (core/header-value headers "content-type"))))
-              (vs/setprop out "text" text))
+                text (when (and (string? body)
+                                (not (core/binary-response? nil (core/header-value headers "content-type"))))
+                       body)
+                out (vs/jm "ok" (and (nil? body-err) (>= status 200) (< status 300))
+                           "status" status "headers" headers
+                           "data" (if (and events (nil? json-data)) text json-data))]
+            (when text (vs/setprop out "text" text))
             (when body-err (vs/setprop out "err" (core/ucall ctx :clean body-err)))
+            ;; No reader is handed on: a body direct did not read is let go.
+            (core/cancel-body fetched)
             out)
           :else (vs/jm "ok" false "err" (core/ctx-error ctx "direct_invalid" "invalid response type")))))))
 

@@ -727,8 +727,10 @@ object CodecJoins {
     hs.values.exists(_.contains(CREDENTIAL)) || hs.contains("authorization") || hs.contains("cookie")
   }
 
-  private def live(binary: (String, Object)*): ProjectNameSDK =
-    new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> api.base, "auth" -> om("active" -> java.lang.Boolean.FALSE), "feature" -> om("binary" -> om(binary*)))))
+  private def live(binary: (String, Object)*): ProjectNameSDK = liveWith(om("binary" -> om(binary*)))
+
+  private def liveWith(feature: JMap[String, Object]): ProjectNameSDK =
+    new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> api.base, "auth" -> om("active" -> java.lang.Boolean.FALSE), "feature" -> feature)))
 
   private def fetch(client: ProjectNameSDK, url: String, fetchdef: JMap[String, Object], point: JMap[String, Object] = null): (Context, Object) = {
     val ctx = ctxOf(client, "load")
@@ -769,8 +771,11 @@ object CodecJoins {
         same("put", I(307), I(status(put)))
         followedCount += 1
       },
+      // With retry on, where this SDK carries it: it repeats no refusal.
       add("O3 an upload never follows to another origin") {
-        val client = live()
+        val carried = Helpers.toMapAny(Config.sharedConfig().get("feature"))
+        val client = liveWith(if (carried == null || carried.get("retry") == null) om()
+          else om("retry" -> om("active" -> java.lang.Boolean.TRUE, "delay" -> om("min" -> I(1)))))
         for (fetchdef <- Seq(
             om("method" -> "PUT", "body" -> "abc".getBytes, "transfer" -> om("direction" -> "write")),
             om("method" -> "PUT", "body" -> stream("abc".getBytes), "transfer" -> om("direction" -> "write")),
@@ -780,6 +785,7 @@ object CodecJoins {
           check(err.msg.contains("an upload never follows a redirect to another origin"), err.msg)
           refusedCount += 1
         }
+        same("arrivals", Seq("/up-out", "/up-out", "/up-out"), api.paths)
         same("other", Nil, other.paths)
       },
       add("O4 an allow-listed host takes the upload, without the credential") {

@@ -792,6 +792,37 @@ describe("PrimaryUtility", function()
     end)
   end
 
+  -- A 3xx is let go once its hop is taken; one whose hop would carry a body to
+  -- another origin is the answer, handed on whole.
+  ;(has_socket and it or pending)("fetcher-redirect-lets-go-only-a-hop-it-takes", function()
+    local transfer = require("utility.transfer")
+    local cancel_body = transfer.cancel_body
+    local function counted(path, fetchdef)
+      local released = {}
+      transfer.cancel_body = function(res)
+        released[#released + 1] = res
+        return cancel_body(res)
+      end
+      local ok, res = pcall(redirect_fetch, {}, path, fetchdef)
+      transfer.cancel_body = cancel_body
+      assert(ok, res)
+      local handed = 0
+      for _, let in ipairs(released) do
+        if let == res then
+          handed = handed + 1
+        end
+      end
+      return { status = res and res.status, released = #released - handed, handed = handed }
+    end
+    assert.are.same({
+      moved = { status = 307, released = 0, handed = 0 },
+      landed = { status = 200, released = 1, handed = 0 },
+    }, {
+      moved = counted("/out307", { method = "GET", headers = {}, body = "B" }),
+      landed = counted("/in", { method = "GET", headers = {} }),
+    })
+  end)
+
 
   -- Nothing listens on port 9: a request the guard let through fails there.
   -- Lua cannot set its own environment, so the test answers for os.getenv.

@@ -5,6 +5,12 @@ const { isStream } = require('../../utility/MediaUtility')
 const { cancelBody, idempotent, resendBody } = require('../../utility/TransferUtility')
 
 
+// The SDK's own refusals: another attempt would be refused the same way.
+const REFUSED = ['binary_redirect_refused', 'binary_source_refused', 'binary_source_spent',
+  'fetch_getonly_block', 'fetch_mode_block', 'fetch_test_block', 'fetch_tls',
+  'hmac_body', 'hmac_credential', 'hmac_secret', 'request_aborted']
+
+
 // Automatic retry of transient failures with exponential backoff and
 // jitter. Wraps the active transport so a single operation call may make
 // several HTTP attempts. A failure is retryable when the transport throws
@@ -71,9 +77,9 @@ class RetryFeature extends BaseFeature {
 
       const retryable = this._retryable(res)
       if (!retryable || attempt >= max) {
-        // Out of attempts: rethrow a thrown error to preserve pipeline
-        // semantics, otherwise return the last response/error.
-        if (threw && attempt >= max) {
+        // Rethrow a thrown error to preserve pipeline semantics, otherwise
+        // return the last response/error.
+        if (threw) {
           throw res
         }
         return res
@@ -125,7 +131,7 @@ class RetryFeature extends BaseFeature {
       return true
     }
     if (res instanceof Error) {
-      return true
+      return !REFUSED.includes(res.code)
     }
     const status = res.status
     if ('number' !== typeof status) {

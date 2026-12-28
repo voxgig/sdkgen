@@ -121,7 +121,12 @@ fn through(
         return out;
     }
 
-    let key = format!("{} {} {}", method, url, digest(&track.borrow().secret, &getp(fetchdef, "headers")));
+    let key = format!(
+        "{} {} {}",
+        method,
+        url,
+        digest(&track.borrow().secret, ctx, &getp(fetchdef, "headers"))
+    );
     let now = fopt_now(options)();
 
     let hit = {
@@ -188,10 +193,15 @@ fn header_text(v: &Value) -> Option<String> {
     }
 }
 
-fn digest(secret: &RandomState, headers: &Value) -> String {
+// A header that a feature writes anew for each call is no part of the request.
+fn digest(secret: &RandomState, ctx: &Rc<Context>, headers: &Value) -> String {
+    let percall = percall(ctx);
     let mut pairs: Vec<(String, String)> = Vec::new();
     if let Value::Map(hm) = headers {
         for (k, v) in hm.borrow().iter() {
+            if percall.iter().any(|name| name.as_str() == Some(k.as_str())) {
+                continue;
+            }
             if let Some(text) = header_text(v) {
                 pairs.push((k.to_lowercase(), text));
             }

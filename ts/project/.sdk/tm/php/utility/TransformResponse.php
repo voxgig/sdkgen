@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: transform_response
 
 require_once __DIR__ . '/../core/Helpers.php';
+require_once __DIR__ . '/ResultBody.php';
 
 class ProjectNameTransformResponse
 {
@@ -21,6 +22,9 @@ class ProjectNameTransformResponse
         }
         if ($result === null || !$result->ok) {
             return null;
+        }
+        if (ProjectNameResultBody::isEventRecord($ctx)) {
+            return $result->resdata = $result->body;
         }
         $transform = ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($point, 'transform'));
         if (!$transform) {

@@ -10,6 +10,7 @@ require 'securerandom'
 require_relative 'base_feature'
 require_relative '../utility/media'
 require_relative '../utility/struct/voxgig_struct'
+require_relative '../utility/transfer'
 
 class ProjectNameCacheFeature < ProjectNameBaseFeature
   SAFE_METHODS = ["GET", "HEAD"].freeze
@@ -65,7 +66,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     end
 
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : nil
-    key = "#{method} #{url} #{_digest(headers)}"
+    key = "#{method} #{url} #{_digest(ctx, headers)}"
     now = _now
     hit = @lock.synchronize do
       found = @store[key]
@@ -102,10 +103,12 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     return res, err
   end
 
-  def _digest(headers)
+  # A header that a feature writes anew for each call is no part of the request.
+  def _digest(ctx, headers)
+    percall = ctx.out["percall"] || []
     pairs = []
     if headers.is_a?(Hash)
-      headers.each { |k, v| pairs << [k.to_s.downcase, v.to_s] unless v.nil? }
+      headers.each { |k, v| pairs << [k.to_s.downcase, v.to_s] unless v.nil? || percall.include?(k) }
     end
     text = pairs.sort.map { |k, v| "#{k}:#{v}\n" }.join
     OpenSSL::HMAC.hexdigest("SHA256", @secret, text)
@@ -205,6 +208,8 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       rescue StandardError
         given = nil
       end
+    else
+      ProjectNameUtilities.cancel_body(res)
     end
     snapshot = {
       "status" => res["status"],

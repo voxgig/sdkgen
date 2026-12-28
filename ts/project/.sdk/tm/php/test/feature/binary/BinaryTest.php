@@ -1825,7 +1825,8 @@ class BinaryTest extends TestCase
                 if (self::has('resume')) {
                     array_push($names, 'H24 continuation', 'H24 final', 'H40 continuation checked',
                         'H25 kept partial', 'H25 swapped partial', 'H26 token on error', self::H44_PARTWAY,
-                        self::H44_UNCUT, self::H44_RESTART, self::H45_COMMIT, self::LETGO);
+                        self::H44_UNCUT, self::H44_RESTART, self::H45_COMMIT, self::LETGO, self::H46_CONTINUATION,
+                        self::H46_FIRST);
                     if (self::has('digest')) {
                         $names[] = 'H41 resumed digest';
                     }
@@ -1938,6 +1939,9 @@ class BinaryTest extends TestCase
     private const KSIZE = 20000;
 
     private const LETGO = 'every answer the loop leaves is let go once, a broken one before the rest is asked for';
+
+    private const H46_CONTINUATION = 'H46: an answer returned beside an error is let go';
+    private const H46_FIRST = "H46: an answer returned beside an error to a save's first request is let go";
 
     private const H44_PARTWAY = 'H44: a write that fails partway through a chunk keeps the partial its token resumes';
     private const H44_UNCUT = 'H44: a partial that cannot be rolled back is not kept';
@@ -2582,6 +2586,40 @@ class BinaryTest extends TestCase
                 $expect([1] === $shortSeen && 1 === $s1->released && 1 === $s2->released,
                     'short: at ask ' . $asked($shortSeen) . ", released {$s1->released}, {$s2->released}");
                 $this->assertSame([], $problems, implode('; ', $problems));
+                return;
+            case self::H46_CONTINUATION:
+            case self::H46_FIRST:
+                // A transport of the caller's may return an answer and an error at once.
+                $first = self::H46_FIRST === $name;
+                $full = self::kfull();
+                $besideError = function (?object $body) use ($read, $first): array {
+                    $asked = 0;
+                    $fetch = function (string $_u, array $_d) use ($body, $first, &$asked): array {
+                        $asked++;
+                        if (!$first && 1 === $asked) {
+                            return [self::kcut(5000), null];
+                        }
+                        $answer = null === $body ? null : ($first ? self::answer(200,
+                            self::typed(['etag' => '"k1"', 'content-length' => (string)self::KSIZE]), $body) :
+                            array_merge(self::krest(5000), ['stream' => $body]));
+                        return [$answer, new \RuntimeException('read: connection reset by peer')];
+                    };
+                    try {
+                        self::h(self::via($fetch, ['attempts' => 2]), $read)->save(self::tmpdir() . '/e.bin');
+                    } catch (\Throwable $err) {
+                        return [$asked, $err];
+                    }
+                    throw new \RuntimeException('expected a refusal');
+                };
+                $failure = fn (\Throwable $err): array => [get_class($err),
+                    $err instanceof ProjectNameError ? $err->sdk_code : '', $err->getMessage()];
+                [, $alone] = $besideError(null);
+                $beside = self::let($first ? $full : substr($full, 5000));
+                [$asked, $err] = $besideError($beside);
+                $this->assertSame($first ? 1 : 2, $asked, "{$asked} request(s)");
+                $this->assertSame($failure($alone), $failure($err), 'the save failed otherwise than with the error alone');
+                $this->assertSame(1, $beside->released,
+                    "the answer returned beside the error was let go {$beside->released} time(s)");
                 return;
             case 'H17 weak':
                 $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);

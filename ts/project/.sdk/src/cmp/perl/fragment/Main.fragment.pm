@@ -309,6 +309,7 @@ sub _raw_request {
   my ($fetched, $fetch_err) = $utility->{fetcher}->($ctx, $url, $fetchdef);
 
   if ($fetch_err) {
+    ProjectNameUtilities::cancel_body($fetched);
     # An error object of another class is the fetcher's own, and is handed
     # back as it is: clean would hand back a copy of it.
     my $own = Scalar::Util::blessed($fetch_err) && !$fetch_err->isa('ProjectNameError');
@@ -334,15 +335,16 @@ sub _raw_request {
     my $no_body = (204 == $status || 304 == $status
       || (defined $content_length && '0' eq "$content_length")) ? 1 : 0;
 
+    my $events = ProjectNameUtilities::is_event_stream($status, $headers);
     my $json_data;
     my $body_err;
+    my $jf = ProjectNameHelpers::gp($fetched, 'json');
     unless ($no_body) {
-      my $jf = ProjectNameHelpers::gp($fetched, 'json');
       if (ref $jf eq 'CODE') {
         # Non-JSON body - leave data undef, keep status/headers.
         $json_data = eval { $jf->() };
       }
-      if (ProjectNameHelpers::gp($fetched, 'unreadable')) {
+      if (ProjectNameHelpers::gp($fetched, 'unreadable') && !$events) {
         my $reason = ProjectNameHelpers::gp($fetched, 'statusText');
         my $failed = ($status >= 200 && $status < 300) ? undef
           : $ctx->make_error('request_status',
@@ -351,6 +353,8 @@ sub _raw_request {
           ProjectNameHelpers::gp($fetched, 'body'), $fetchdef->{headers}, $failed);
       }
     }
+    # An answer whose body direct() does not read is let go.
+    ProjectNameUtilities::cancel_body($fetched) if $no_body || ref $jf ne 'CODE';
 
     my $out = {
       'ok' => (!defined $body_err && $status >= 200 && $status < 300) ? 1 : 0,
@@ -363,6 +367,8 @@ sub _raw_request {
     $out->{text} = $text
       if defined $text && !ref $text && !ProjectNameUtilities::is_binary_response(undef,
         ProjectNameUtilities::header_value($headers, 'content-type'));
+    $out->{data} = ProjectNameUtilities::body_text($text)
+      if $events && defined $out->{text} && (!defined $json_data || Voxgig::Struct::is_jnull($json_data));
     $out->{err} = $utility->{clean}->($ctx, $body_err) if defined $body_err;
     return $out;
   }

@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -18,6 +19,7 @@ import javax.crypto.spec.SecretKeySpec;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -119,7 +121,7 @@ public class CacheFeature extends BaseFeature {
       }
     }
 
-    String key = method + " " + url + " " + digest(fetchdef.get("headers"));
+    String key = method + " " + url + " " + digest(ctx, fetchdef.get("headers"));
     long now = FeatureOptions.foptNow(this.options).getAsLong();
 
     CacheEntry hitEntry;
@@ -182,11 +184,13 @@ public class CacheFeature extends BaseFeature {
     }
   }
 
-  private String digest(Object headers) {
+  // A header that a feature writes anew for each call is no part of the request.
+  private String digest(Context ctx, Object headers) {
+    List<?> percall = (List<?>) ctx.out.getOrDefault("percall", Collections.emptyList());
     List<String[]> pairs = new ArrayList<>();
     if (headers instanceof Map) {
       for (Map.Entry<?, ?> h : ((Map<?, ?>) headers).entrySet()) {
-        if (h.getValue() != null) {
+        if (h.getValue() != null && !percall.contains(h.getKey())) {
           pairs.add(new String[] {String.valueOf(h.getKey()).toLowerCase(Locale.ROOT), String.valueOf(h.getValue())});
         }
       }
@@ -296,6 +300,9 @@ public class CacheFeature extends BaseFeature {
     }
     if (res.get("body") instanceof String text) {
       snap.text = text;
+    }
+    else if (!(res.get("json") instanceof Supplier)) {
+      Fetcher.release(res);
     }
     if (res.get("headers") instanceof Map<?, ?> headers) {
       for (Map.Entry<?, ?> h : headers.entrySet()) {

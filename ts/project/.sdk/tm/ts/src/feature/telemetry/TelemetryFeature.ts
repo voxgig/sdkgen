@@ -65,10 +65,11 @@ class TelemetryFeature extends BaseFeature {
       spec.headers = {}
     }
     const h = this._options.headers || {}
-    spec.headers[h.trace || 'X-Trace-Id'] = span.traceId
-    spec.headers[h.span || 'X-Span-Id'] = span.spanId
-    spec.headers[h.parent || 'traceparent'] =
-      '00-' + span.traceId + '-' + span.spanId + '-01'
+    const names = [h.trace || 'X-Trace-Id', h.span || 'X-Span-Id', h.parent || 'traceparent']
+    spec.headers[names[0]] = span.traceId
+    spec.headers[names[1]] = span.spanId
+    spec.headers[names[2]] = '00-' + span.traceId + '-' + span.spanId + '-01'
+    ctx.out.percall = [...(ctx.out.percall || []), ...names]
   }
 
 

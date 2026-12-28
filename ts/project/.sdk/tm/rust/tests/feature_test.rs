@@ -543,6 +543,70 @@ fn feature_retry_retries_transport_error_then_returns_it() {
 }
 
 #[test]
+fn feature_retry_a_fingerprint_that_is_none_is_refused_once() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let clock = FhClock::new();
+    let retry = jo(vec![("active", Value::Bool(true)), ("sleep", clock.sleep_fn())]);
+    let client = RUSTCRATE::ProjectNameSDK::new(at_path(&jo(vec![
+        ("base", Value::str("https://127.0.0.1:1")),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("tls", jo(vec![("fingerprint", Value::str("none"))])),
+        ("feature", jo(vec![("retry", retry)])),
+    ])))
+    .expect("the client");
+    let ctx = client.get_root_ctx();
+    let fetchdef = jo(vec![("method", Value::str("GET")), ("headers", Value::empty_map())]);
+    let err = client.get_utility().fetch(&ctx, "https://127.0.0.1:1/w", &fetchdef).err();
+    assert_eq!(err.map(|e| e.code), Some("fetch_tls".to_string()));
+    assert_eq!(clock.t(), 0);
+}
+
+#[test]
+fn feature_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let once = (1, 0, 0);
+    let thrice = (3, 2, 3);
+    for (code, want) in [
+        ("fetch_getonly_block", once),
+        ("fetch_tls", once),
+        ("hmac_secret", once),
+        ("request_aborted", once),
+        ("timeout", thrice),
+        ("netsim_conn", thrice),
+        ("custom", thrice),
+    ] {
+        let clock = FhClock::new();
+        let n = Rc::new(RefCell::new(0));
+        let nc = n.clone();
+        let server: RUSTCRATE::FetcherFn = Rc::new(move |ctx: &Rc<Context>, _u, _f| {
+            *nc.borrow_mut() += 1;
+            Err(ctx.make_error(code, "no answer"))
+        });
+        let rf = Rc::new(RefCell::new(RetryFeature::new()));
+        let h = fh_make(
+            Some(server),
+            vec![(
+                fr(&rf),
+                jo(vec![
+                    ("retries", Value::Num(2.0)),
+                    ("minDelay", Value::Num(1.0)),
+                    ("jitter", Value::Bool(false)),
+                    ("sleep", clock.sleep_fn()),
+                ]),
+            )],
+        );
+        assert!(!h.op(opspec("load")).ok, "{}: expected failure", code);
+        let track = rf.borrow().track.clone();
+        let records = track.borrow().retries.len();
+        assert_eq!(want, (*n.borrow(), records, clock.t()), "{}: sent, records, ms", code);
+    }
+}
+
+#[test]
 fn feature_retry_record_masks_a_secret_its_error_quotes() {
     if !fh_present(&["retry"]) {
         return;
@@ -1328,6 +1392,67 @@ fn feature_cache_keys_on_request_headers() {
     assert_eq!(calls.borrow().len(), 2, "a second tenant was served the first tenant's entry");
     fh_cache_load(&h, "/w/1", jo(vec![("x-tenant", Value::str("tenant-b"))]));
     assert_eq!(calls.borrow().len(), 2, "the same headers did not share an entry");
+}
+
+#[test]
+fn feature_cache_keeps_a_header_written_anew_for_each_call_out_of_the_key() {
+    if !fh_present(&["cache", "clienttrack", "telemetry"]) {
+        return;
+    }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    let tracker = || fr(&Rc::new(RefCell::new(ClienttrackFeature::new())));
+    let tracer = || fr(&Rc::new(RefCell::new(TelemetryFeature::new())));
+    let cases = vec![
+        (tracker(), jo(vec![]), "X-Client-Id"),
+        (tracker(), jo(vec![("request", Value::str("X-Call"))]), "X-Request-Id"),
+        (tracer(), jo(vec![]), "X-Mine"),
+        (
+            tracer(),
+            jo(vec![
+                ("trace", Value::str("X-A")),
+                ("span", Value::str("X-B")),
+                ("parent", Value::str("X-C")),
+            ]),
+            "traceparent",
+        ),
+    ];
+    for (writer, names, own) in cases {
+        let (server, calls) = fh_recorder(None);
+        let cache = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(
+            Some(server),
+            vec![
+                (fr(&cache), jo(vec![("ttl", Value::Num(10000.0))])),
+                (writer, jo(vec![("headers", names)])),
+            ],
+        );
+        let mut sent = Vec::new();
+        for mine in [None, None, Some("a"), Some("b"), Some("b")] {
+            let headers = mine.map_or(jo(vec![]), |v| jo(vec![(own, Value::str(v))]));
+            fh_cache_load(&h, "/w/1", headers);
+            sent.push(calls.borrow().len());
+        }
+        assert_eq!(sent, [1, 1, 2, 3, 3], "beside {}", own);
+    }
+}
+
+#[test]
+fn feature_cache_idempotency_keys_keep_two_equal_writes_apart() {
+    if !fh_present(&["cache", "idempotency"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(None);
+    let cache = Rc::new(RefCell::new(CacheFeature::new()));
+    let keys = Rc::new(RefCell::new(IdempotencyFeature::new()));
+    let methods = Value::list(vec![Value::str("GET"), Value::str("POST")]);
+    let h = fh_make(
+        Some(server),
+        vec![(fr(&cache), jo(vec![("methods", methods)])), (fr(&keys), Value::Noval)],
+    );
+    for _ in 0..2 {
+        h.op(FhOpSpec { op: "create".to_string(), path: "/w".to_string(), ..Default::default() });
+    }
+    assert_eq!(calls.borrow().len(), 2, "the second write was served from the cache");
 }
 
 #[test]
@@ -4058,6 +4183,82 @@ fn feature_retry_never_asks_again_for_a_body_that_fails_inside() {
     let mut rest = Vec::new();
     let body = res.ctx.stream_in.borrow_mut().take();
     assert!(body.expect("the body").read_to_end(&mut rest).is_err(), "reading the body fails");
+}
+
+// A body the server leaves for the pipeline, counting the times it is let go.
+struct LetGo(Rc<RefCell<Vec<usize>>>, usize);
+
+impl std::io::Read for LetGo {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.borrow_mut()[self.1] += 1;
+    }
+}
+
+// Answers by the statuses given, the last repeating, each with a body.
+fn letgo_server(statuses: Vec<i64>) -> (FetcherFn, Rc<RefCell<Vec<usize>>>) {
+    let released = Rc::new(RefCell::new(Vec::new()));
+    let held = released.clone();
+    let server: FetcherFn = Rc::new(move |ctx, _url, _fetchdef| {
+        let n = held.borrow().len();
+        held.borrow_mut().push(0);
+        *ctx.stream_in.borrow_mut() = Some(Box::new(LetGo(held.clone(), n)));
+        Ok(fh_response(statuses[n.min(statuses.len() - 1)], Value::Noval, Value::Noval))
+    });
+    (server, released)
+}
+
+#[test]
+fn feature_retry_lets_go_of_an_answer_before_it_waits() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let (server, retried) = letgo_server(vec![503, 503, 200]);
+    let waits = Rc::new(RefCell::new(Vec::new()));
+    let (seen, at) = (retried.clone(), waits.clone());
+    let sleep = Value::func(move |_i, _v, _r, _s| {
+        at.borrow_mut().push(seen.borrow().clone());
+        Value::Noval
+    });
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&rf), jo(vec![
+        ("retries", Value::Num(3.0)),
+        ("minDelay", Value::Num(10.0)),
+        ("jitter", Value::Bool(false)),
+        ("sleep", sleep),
+    ]))]);
+    let res = h.op(opspec("load"));
+    assert!(res.ok, "{:?}", res.err.map(|e| e.msg));
+
+    let (server, spent) = letgo_server(vec![503]);
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&rf), jo(vec![("minDelay", Value::Num(0.0))]))]);
+    let (plan, _) = counted_plan(false);
+    let res = h.op(FhOpSpec { op: "update".into(), method: "PUT".into(), plan: Some(plan), ..Default::default() });
+    assert_eq!(fh_err_code(&res.err), "binary_source_spent");
+
+    let (server, aborted) = letgo_server(vec![503]);
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&rf), jo(vec![
+        ("minDelay", Value::Num(20000.0)),
+        ("maxDelay", Value::Num(20000.0)),
+        ("jitter", Value::Bool(false)),
+    ]))]);
+    let started = std::time::Instant::now();
+    let res = h.op(cancelled_op());
+    assert_aborted(&res, started);
+
+    assert_eq!(
+        format!("waits {:?}, retried {:?}, spent {:?}, aborted {:?}",
+            waits.borrow(), retried.borrow(), spent.borrow(), aborted.borrow()),
+        "waits [[1], [1, 1]], retried [1, 1, 0], spent [1], aborted [1]",
+        "the body of each answer retry does not hand on is let go before its wait"
+    );
 }
 
 #[test]

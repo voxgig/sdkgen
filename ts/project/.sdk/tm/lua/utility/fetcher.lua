@@ -522,13 +522,6 @@ local function governed(ctx, fetchdef)
 end
 
 
-local function release(res)
-  if type(res) == "table" and type(res.cancel) == "function" then
-    pcall(res.cancel)
-  end
-end
-
-
 local function resolve(url, location)
   local ok, out = pcall(require("socket.url").absolute, url, (string.gsub(location, "%s", "")))
   if not ok or type(out) ~= "string" then
@@ -548,7 +541,7 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
   local trust, untrusted = tls.trust(option(ctx, OPTION["tls.fingerprint"]),
     option(ctx, OPTION["tls.ca"]))
   if untrusted ~= nil then
-    return nil, untrusted
+    return nil, ctx:make_error("fetch_tls", untrusted)
   end
   local method = ascii.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
@@ -581,7 +574,6 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     if nexturl == nil then
       return res, err
     end
-    release(res)
     local crosses = origin(nexturl) ~= origin(url)
     left = left or crosses
     resign = not left and type(signer) == "function"
@@ -602,6 +594,7 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
       copy["headers"] = headers
       fetchdef = copy
     end
+    transfer.cancel_body(res)
     url = nexturl
     hops = hops + 1
   end
@@ -634,7 +627,7 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
     end
     local status = res.status
     local function unfollowed(why)
-      release(res)
+      transfer.cancel_body(res)
       return nil, transfer.redirect_refused(ctx, status, why)
     end
 
@@ -719,14 +712,14 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
     if not left and type(signer) == "function" then
       local signed, serr = signer(ctx, nexturl, nextdef)
       if serr ~= nil then
-        release(res)
+        transfer.cancel_body(res)
         return nil, serr
       end
       nextdef = signed
       transfer.carry_limits(def, nextdef)
     end
 
-    release(res)
+    transfer.cancel_body(res)
     url = nexturl
     def = nextdef
     hops = hops + 1

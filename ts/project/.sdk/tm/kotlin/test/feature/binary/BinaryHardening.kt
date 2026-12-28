@@ -117,6 +117,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
   class Counted(private val chunks: Int, private val size: Int) : InputStream() {
     val pulls = AtomicInteger()
     val closed = AtomicBoolean()
+    val closes = AtomicInteger()
 
     override fun read(): Int {
       val one = ByteArray(1)
@@ -136,6 +137,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
 
     override fun close() {
       closed.set(true)
+      closes.incrementAndGet()
     }
   }
 
@@ -163,6 +165,29 @@ internal class BinaryHardening(private val t: BinaryTest) {
 
   internal fun via(s: Scripted, opts: Map<String, Any?> = mapOf()): ProjectNameSDK =
     at("http://api.test", opts, map("system", map("fetch", s.fetch)))
+
+  // A supplied fetch that answers when the transfer timer interrupts it, or
+  // 150 ms on, deaf to the interrupt.
+  private fun hold(woken: Boolean) {
+    val end = System.nanoTime() + (if (woken) 5000L else 150L) * 1_000_000L
+    while (System.nanoTime() < end) {
+      try {
+        Thread.sleep(maxOf(1L, (end - System.nanoTime()) / 1_000_000L))
+      } catch (e: InterruptedException) {
+        if (woken) {
+          return
+        }
+      }
+    }
+  }
+
+  private fun settle(until: () -> Boolean) {
+    var i = 0
+    while (i < 200 && !until()) {
+      Thread.sleep(5)
+      i++
+    }
+  }
 
   private fun text(err: SdkError): String {
     val trace = java.io.StringWriter()
@@ -390,6 +415,22 @@ internal class BinaryHardening(private val t: BinaryTest) {
           i++
         }
         assertNull(gone.get(), "the feature kept an entity alive")
+      }
+
+      add("H47: an answer that comes once the transfer timer has lapsed is let go") {
+        val shapes = linkedMapOf<String, Int>()
+        for (shape in listOf("after the lapse", "at the lapse")) {
+          val body = Counted(10, 100)
+          val s = Scripted { _, _, _ ->
+            hold("at the lapse" == shape)
+            answer(200, typed(read), body)
+          }
+          assertEquals("timeout", t.refused { t.H(via(s, map("connect", 20)), read).bytes() }.code)
+          settle { 0 < body.closes.get() }
+          shapes[shape] = body.closes.get()
+        }
+        assertEquals(map("after the lapse", 1, "at the lapse", 1), shapes,
+          "the answers were let go $shapes time(s)")
       }
 
       if (t.has("stream")) {

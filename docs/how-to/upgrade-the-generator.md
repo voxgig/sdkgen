@@ -6684,7 +6684,86 @@ program in another language, for example with `-Duser.language=en` for
 
 ## Upgrade to 5.7.0
 
-Most projects need do nothing beyond [the safe path](#the-safe-path).
+5.7.0 sends a `ts` or `js` operation to the servers its definition declares
+for it, treats those servers as the API's own, and changes one `rust` call.
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read
+the part that names your project:
+
+| Your project | Read |
+| --- | --- |
+| has a `ts` or `js` SDK of an API whose definition declares servers for an operation | [Expect a `ts` or `js` operation to go to the server it declares](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares) |
+| has a `ts` or `js` SDK of an API that redirects between its servers | [Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server) |
+| prices calls by a response header with the `cost` feature of a `ts` or `js` SDK | [Expect `cost` to read a price only from the API's answer](#expect-cost-to-read-a-price-only-from-the-apis-answer) |
+| sends a raw body from a `rust` SDK | [Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused) |
+
+### Expect a `ts` or `js` operation to go to the server it declares
+
+An operation's definition can declare servers of its own, and apidef records
+them from 11.0.0. The generated config of every SDK target now carries them
+on the operation's point, as `servers`, each with its `url` and the defaults
+of its variables.
+
+A `ts` or `js` client sends such an operation to the first of those servers,
+where it used to send it to the client's base. A client that sets `base`
+still sends every operation there. A variable of the server's URL takes the
+value of the `server.variable` option under its name, as a variable of the
+base URL does, else the default its definition gives. A model that carries
+the server's `template` lets the option set every variable; one without it
+lets the option set only those its definition gives no default. A call that
+leaves one without a value fails with `server_var_required`, naming the
+variable, and a client in test mode puts `test-` and the variable's name in
+its place.
+
+The `paging` feature follows a link to one of those servers, where the walk
+used to end with the link recorded as `foreign`. A model that an apidef
+older than 11.0.0 built declares no such servers, and the client generated
+from it behaves as before. The other targets still send every operation to
+the client's base.
+
+### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
+
+A `ts` or `js` client follows a redirect itself. A hop that changes origin
+goes without the `authorization`, `cookie` and `proxy-authorization` headers
+and without any header the SDK holds as a secret, such as the header an
+`hmac` scheme signs into, so a redirect from the client's base to another
+server of the same API arrived there without the credential.
+
+In `ts` and `js` the servers an operation declares are origins of the API
+for that operation's requests: a hop from the client's base to one of them,
+from one of them to the base, or between two of them keeps those headers.
+The `hmac` feature signs such a hop again, as it signs a hop on one origin,
+while the chain stays on the API's origins; once a hop leaves them, no later
+hop is signed, even one that comes back. A hop to any other origin goes
+without the credential as before. A `direct()` call, which has no
+operation, counts the client's base, or, on a client without one, the
+origin of the URL it was given.
+
+### Expect `cost` to read a price only from the API's answer
+
+The `cost` feature of a `ts` or `js` SDK never reads the response header
+that `header` names from an answer on another origin than the API's. Where a
+redirect took the request to another origin, the attempt is priced as one
+without the header is: by the rate table, else by `unit`. Another origin
+cannot set the price of a call.
+
+### Expect a `rust` raw body that is not bytes to be refused
+
+A `rust` SDK carries bytes as a list of byte values, the whole numbers from
+0 to 255 that `bytes_value` makes, since its `Value` has no type of its own
+for bytes. Before 5.7.0, a raw body given as a list that held any other
+value, such as `256`, `-1` or `1.5`, went out as a request with no body,
+and the call answered as if the body had gone. From 5.7.0 the call fails
+before anything is sent, with the code `binary_source_refused` and a
+message that names the first such item and its index: `The raw body is a
+list, which is sent as bytes, but it holds 256 at index 1, which is not a
+byte (a whole number from 0 to 255).`
+
+The `hmac` feature hashes a body as the transport reads it. Before 5.7.0 a
+`rust` client hashed such a list, or a number or boolean its transport sends
+as nothing, as JSON text. From 5.7.0 it hashes the body the transport sends.
+
+A string, or bytes made with `bytes_value(&[u8])`, goes as before. So does a
+raw body in every other target, which sends a list as its JSON text.
 
 ### Expect the config of a Rust or C# SDK as JSON text
 
@@ -6907,6 +6986,76 @@ transport hands over values that its text does not give, as the mock of the
 
 A C or Zig SDK never frees the values of a call. There, each answer from the
 cache now adds its parsed body to the memory the program holds.
+
+### Expect `retry` to give up at once on what the SDK refuses
+
+`retry` took every error for a passing failure. A write that the GET-only guard
+blocks, an upload that is redirected to another origin, or a request under a
+`tls.fingerprint` that is no fingerprint was refused three times, with two waits
+between and two records in `client._retry`. The first refusal is now final: the
+call fails at once, with the same error, and leaves no record. The
+[`retry` reference](../reference/features.md#retry) lists the codes it goes by.
+A connection that fails, a timeout and a failure that `netsim` simulates are
+retried as before.
+
+A `tls.fingerprint` that is no fingerprint now fails with the code `fetch_tls`
+in every language whose SDK opens its own connections. In C the code was
+`fetch_transport`, and in Go, Python, Ruby, PHP, Perl and Lua the error had none:
+`direct()` gave a plain string for it in the last five. Its text is the same. A
+`tls.ca` that holds no certificate has the code `fetch_tls` in Go, Java, Kotlin
+and Scala too.
+
+### Expect the cache to answer beside `clienttrack` and `telemetry`
+
+Each of these two features writes headers whose values are new for each call,
+and the key of the `cache` feature covered them. So a client with `cache` on
+beside either of them never got an answer from its cache. The key now leaves
+those headers out, and two equal calls send one request, as they do without the
+two features.
+
+An answer from the cache sends no request, so the request id or the trace of
+that call is in no log of the server. A program that needs each call to reach
+the server leaves `cache` off.
+
+A feature of your own that writes such a header adds the header's name to the
+list in `ctx.out.percall`, as
+[the hooks reference](../reference/hooks.md#operation-pipeline-in-order)
+describes.
+
+### Expect the text of an event stream where a call failed
+
+A server can answer with an event stream, a body of the type
+`text/event-stream`, where the API declares JSON. A chat API does so when a
+request sets its `stream` field, for example. Such an answer made every call
+fail with the code `response_content_type`. Where its status is below 400, the
+call now returns, and the entity's data holds the text of the whole stream
+under `$body`:
+
+```ts
+const chat = await client.Chat().create({ model: 'm1', stream: true })
+const text = (chat.data() as any).$body
+```
+
+`direct()` and `graphql()` answer with `ok: true` and the text as their `data`.
+A program that caught the error to handle such an answer must now take the text
+from what the call returns. In `go`, read it from the entity's `Data()`, because
+the struct that a `...Typed` variant returns has no field for it.
+
+A `list` still fails with that code, because a stream is no list of records,
+and so does any call whose answer is of another type that is not JSON, such as
+an HTML page. A body that is one JSON value is still read as JSON, whatever its
+type says.
+
+An operation holds the text in memory, so a stream longer than the
+`limit.buffer` option, which is 16 MiB unless the client sets it, fails it with
+the code `response_too_large`. In `ts`, `js`, `go`, `py`, `java`, `kotlin`,
+`scala`, `rust` and `c`, that bound now holds for JSON sent under this type too.
+
+A call still returns only when the server has ended the stream. What ends a call
+to a server that goes on sending depends on the target, as
+[Event streams](../reference/model.md#event-streams) says. A program that needs
+the events one by one still reads them in a transport of its own, given as
+`system.fetch`.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

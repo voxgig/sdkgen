@@ -465,7 +465,7 @@ describe('codec: core opens no file', () => {
   test('no perl codec utility opens a file', () => {
     for (const rel of ['utility/binary.pm', 'utility/prepare_body.pm', 'utility/make_point.pm',
       'utility/codec/form.pm', 'utility/codec/multipart.pm', 'utility/codec/raw.pm',
-      'utility/codec/handle.pm']) {
+      'utility/codec/handle.pm', 'utility/result_body.pm']) {
       const src = readFileSync(Path.join(TM, 'perl', rel), 'utf8')
         .replace(/open\(my \$fh, '<:raw', '\/dev\/urandom'\)/g, '')
       ok(!/(?<!->)\b(sys)?open(dir)?\s*\(|\bopen\s+my\b|IO::File|File::Slurp|Path::Tiny|-[ef]\s+\$/
@@ -476,7 +476,7 @@ describe('codec: core opens no file', () => {
   test('no lua codec utility opens a file', () => {
     for (const rel of ['utility/binary.lua', 'utility/prepare_body.lua', 'utility/make_point.lua',
       'utility/codec/form.lua', 'utility/codec/multipart.lua', 'utility/codec/raw.lua',
-      'utility/codec/handle.lua']) {
+      'utility/codec/handle.lua', 'utility/response_body.lua']) {
       const src = readFileSync(Path.join(TM, 'lua', rel), 'utf8')
         .replace(/io\.open\("\/dev\/urandom", "rb"\)/g, '')
       ok(!/\bio\.(open|lines|input)\b|\bos\.(remove|rename)\b|require\(?\s*["']lfs["']/.test(src),
@@ -487,7 +487,7 @@ describe('codec: core opens no file', () => {
   test('no ts or js utility imports fs', () => {
     for (const lang of LANGS) {
       for (const rel of ['BinaryUtility', 'PrepareBodyUtility', 'MakePointUtility',
-        'codec/FormCodec', 'codec/MultipartCodec', 'codec/RawCodec', 'codec/HandleCodec']) {
+        'ResultBodyUtility', 'codec/FormCodec', 'codec/MultipartCodec', 'codec/RawCodec', 'codec/HandleCodec']) {
         const src = readFileSync(Path.join(TM, lang, 'src', 'utility', rel + '.' + lang), 'utf8')
         ok(!/['"](node:)?fs(\/promises)?['"]/.test(src), lang + ' ' + rel + ' imports fs')
       }
@@ -497,8 +497,8 @@ describe('codec: core opens no file', () => {
   // C# has no import to scan: System.IO is implicit, and Stream lives in it.
   test('no csharp codec source touches a file', () => {
     for (const rel of ['core/BinarySource.cs', 'utility/Binary.cs', 'utility/PrepareBody.cs',
-      'utility/MakePoint.cs', 'utility/codec/FormCodec.cs', 'utility/codec/MultipartCodec.cs',
-      'utility/codec/RawCodec.cs', 'utility/codec/HandleCodec.cs']) {
+      'utility/MakePoint.cs', 'utility/ResultBody.cs', 'utility/codec/FormCodec.cs',
+      'utility/codec/MultipartCodec.cs', 'utility/codec/RawCodec.cs', 'utility/codec/HandleCodec.cs']) {
       const src = readFileSync(Path.join(TM, 'csharp', rel), 'utf8')
       ok(!/\b(File|FileInfo|FileStream|Directory|DirectoryInfo)\s*[.(]/.test(src) &&
         !/\bnew\s+(FileStream|FileInfo|StreamReader)\b/.test(src), 'csharp ' + rel + ' touches a file')
@@ -507,8 +507,9 @@ describe('codec: core opens no file', () => {
 
   test('no swift codec source touches a file', () => {
     for (const rel of ['core/BinarySource.swift', 'utility/Binary.swift', 'utility/Prepare.swift',
-      'utility/Make.swift', 'utility/codec/FormCodec.swift', 'utility/codec/MultipartCodec.swift',
-      'utility/codec/RawCodec.swift', 'utility/codec/HandleCodec.swift']) {
+      'utility/Make.swift', 'utility/ResultUtil.swift', 'utility/codec/FormCodec.swift',
+      'utility/codec/MultipartCodec.swift', 'utility/codec/RawCodec.swift',
+      'utility/codec/HandleCodec.swift']) {
       const src = readFileSync(Path.join(TM, 'swift', 'Sources', 'ProjectNameSDK', rel), 'utf8')
       ok(!/\b(FileManager|FileHandle|InputStream)\b|contentsOfFile|fileURLWithPath|(Data|String)\(contentsOf/.test(src),
         'swift ' + rel + ' touches a file')
@@ -516,7 +517,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no rb codec, lift or handle source reaches the filesystem', () => {
-    for (const rel of ['binary', 'prepare_body', 'make_point', 'codec/form_codec',
+    for (const rel of ['binary', 'prepare_body', 'make_point', 'result_body', 'codec/form_codec',
       'codec/multipart_codec', 'codec/raw_codec', 'codec/handle_codec']) {
       const src = readFileSync(Path.join(TM, 'rb', 'utility', rel + '.rb'), 'utf8')
       ok(!/(^|[^.\w])(File|IO|Dir|Pathname|Kernel|URI)\.(open|read|new|binread|foreach)\b|require\s+['"](fileutils|pathname|open-uri)['"]/m
@@ -525,7 +526,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no php codec, lift or handle source reaches the filesystem', () => {
-    for (const rel of ['Binary', 'PrepareBody', 'MakePoint', 'codec/FormCodec',
+    for (const rel of ['Binary', 'PrepareBody', 'MakePoint', 'ResultBody', 'codec/FormCodec',
       'codec/MultipartCodec', 'codec/RawCodec', 'codec/HandleCodec']) {
       const src = readFileSync(Path.join(TM, 'php', 'utility', rel + '.php'), 'utf8')
       ok(!/\b(fopen|file_get_contents|file_put_contents|readfile|file|opendir|scandir|tmpfile|tempnam|SplFileObject|SplFileInfo)\s*\(/
@@ -534,7 +535,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no ocaml codec, lift or handle source reaches the filesystem', () => {
-    for (const rel of ['sdk_binary', 'codec/form_codec', 'codec/multipart_codec',
+    for (const rel of ['sdk_binary', 'sdk_result_body', 'codec/form_codec', 'codec/multipart_codec',
       'codec/raw_codec', 'codec/handle_codec']) {
       const src = readFileSync(Path.join(TM, 'ocaml', rel + '.ml'), 'utf8')
       ok(!/\b(open_in\w*|open_out\w*|In_channel|Out_channel|Unix|Filename|Sys\.(file_exists|readdir|is_directory|remove|rename))\b/
@@ -543,7 +544,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no rust codec, lift or body step reaches the filesystem', () => {
-    for (const rel of ['binary', 'prepare_body', 'make_point', 'codec/form', 'codec/multipart',
+    for (const rel of ['binary', 'prepare_body', 'make_point', 'result_body', 'codec/form', 'codec/multipart',
       'codec/raw', 'codec/handle']) {
       const src = readFileSync(Path.join(TM, 'rust', 'utility', rel + '.rs'), 'utf8')
       ok(!/\bstd::fs\b|\bfs::|File::(open|create)|OpenOptions/.test(src), 'rust ' + rel + ' opens a file')
@@ -551,7 +552,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no zig codec, lift or body step reaches the filesystem', () => {
-    for (const rel of ['core/binary', 'utility/codec/form', 'utility/codec/multipart',
+    for (const rel of ['core/binary', 'core/utility', 'utility/codec/form', 'utility/codec/multipart',
       'utility/codec/raw', 'utility/codec/handle']) {
       const src = readFileSync(Path.join(TM, 'zig', rel + '.zig'), 'utf8')
       ok(!/\bstd\.fs\b|\bIo\.Dir\b|\bopenFile\b|\bcreateFile\b/.test(src), 'zig ' + rel + ' opens a file')
@@ -560,11 +561,11 @@ describe('codec: core opens no file', () => {
 
   test('no elixir or clojure codec source names the filesystem', () => {
     const scans: [string, string[], RegExp][] = [
-      ['elixir', ['lib/projectname/binary.ex', 'lib/projectname/codec/form.ex',
-        'lib/projectname/codec/multipart.ex', 'lib/projectname/codec/raw.ex',
-        'lib/projectname/codec/handle.ex'], /\bFile\.(?!Stream\b)|:file\.|\bPath\./],
-      ['clojure', ['src/sdk/binary.clj', 'src/sdk/codec/form.clj', 'src/sdk/codec/multipart.clj',
-        'src/sdk/codec/raw.clj', 'src/sdk/codec/handle.clj'],
+      ['elixir', ['lib/projectname/binary.ex', 'lib/projectname/result_body.ex',
+        'lib/projectname/codec/form.ex', 'lib/projectname/codec/multipart.ex',
+        'lib/projectname/codec/raw.ex', 'lib/projectname/codec/handle.ex'], /\bFile\.(?!Stream\b)|:file\.|\bPath\./],
+      ['clojure', ['src/sdk/core.clj', 'src/sdk/binary.clj', 'src/sdk/codec/form.clj',
+        'src/sdk/codec/multipart.clj', 'src/sdk/codec/raw.clj', 'src/sdk/codec/handle.clj'],
       /clojure\.java\.io|java\.io\.File\b|java\.nio\.file|\bslurp\b|FileInputStream/],
     ]
     for (const [lang, files, fsre] of scans) {
@@ -577,8 +578,9 @@ describe('codec: core opens no file', () => {
 
   test('no scala codec source touches a file', () => {
     for (const rel of ['core/BinarySource.scala', 'utility/Binary.scala', 'utility/Prepare.scala',
-      'utility/Make.scala', 'utility/codec/FormCodec.scala', 'utility/codec/MultipartCodec.scala',
-      'utility/codec/RawCodec.scala', 'utility/codec/HandleCodec.scala']) {
+      'utility/Make.scala', 'utility/Results.scala', 'utility/codec/FormCodec.scala',
+      'utility/codec/MultipartCodec.scala', 'utility/codec/RawCodec.scala',
+      'utility/codec/HandleCodec.scala']) {
       const src = readFileSync(Path.join(TM, 'scala', rel), 'utf8')
       ok(!/\bjava\.nio\.file\b|\bjava\.io\.(File|RandomAccessFile)|\b(FileInputStream|FileReader|Files|Paths)\b|\bscala\.io\.Source\b|fromFile/.test(src),
         'scala ' + rel + ' touches a file')
@@ -588,9 +590,9 @@ describe('codec: core opens no file', () => {
   test('no java or kotlin core source, lift or codec reaches the filesystem', () => {
     const files: [string, string[]][] = [
       ['java', ['core/BinarySources', 'core/BinarySource', 'utility/Binary', 'utility/PrepareBody',
-        'utility/MakePoint']],
+        'utility/MakePoint', 'utility/ResultBody']],
       ['kotlin', ['core/BinarySources', 'core/BinarySource', 'utility/Binary', 'utility/PrepareBody',
-        'utility/MakePoint']],
+        'utility/MakePoint', 'utility/ResultBody']],
     ]
     for (const [lang, rels] of files) {
       const ext = 'java' === lang ? '.java' : '.kt'
@@ -611,7 +613,7 @@ describe('codec: core opens no file, in go', () => {
   test('no go codec, lift or prepareBody source imports a filesystem package', () => {
     const files = ['core/binary_source.go', 'utility/binary.go', 'utility/prepare_body.go',
       'utility/make_point.go', 'utility/codec/form_codec.go', 'utility/codec/multipart_codec.go',
-      'utility/codec/raw_codec.go', 'utility/codec/handle_codec.go']
+      'utility/codec/raw_codec.go', 'utility/codec/handle_codec.go', 'core/response.go']
     for (const rel of files) {
       const src = readFileSync(Path.join(TM, 'go', rel), 'utf8')
       ok(!/^\s*(\w+\s+)?"(os|io\/fs|io\/ioutil|path\/filepath)"\s*$/m.test(src),
@@ -627,7 +629,7 @@ describe('codec: core opens no file, in py', () => {
   test('no py codec, lift or prepare_body source opens a file', () => {
     const files = ['core/binary_source.py', 'utility/binary.py', 'utility/prepare_body.py',
       'utility/make_point.py', 'utility/codec/form_codec.py', 'utility/codec/multipart_codec.py',
-      'utility/codec/raw_codec.py', 'utility/codec/handle_codec.py']
+      'utility/codec/raw_codec.py', 'utility/codec/handle_codec.py', 'utility/result_body.py']
     for (const rel of files) {
       const src = readFileSync(Path.join(TM, 'py', 'pkg', rel), 'utf8')
       ok(!/^\s*(import|from)\s+(os|io|pathlib|shutil)\b/m.test(src),
@@ -644,11 +646,11 @@ describe('codec: core opens no file, in the closed-union targets', () => {
 
   const SOURCES: Record<string, string[]> = {
     c: ['utility/binary.c', 'utility/prepare_body.c', 'utility/make_point.c',
-      'utility/codec/form.c', 'utility/codec/multipart.c', 'utility/codec/raw.c',
-      'utility/codec/handle.c'],
+      'utility/result_body.c', 'utility/codec/form.c', 'utility/codec/multipart.c',
+      'utility/codec/raw.c', 'utility/codec/handle.c'],
     cpp: ['utility/binary.hpp', 'utility/binary.cpp', 'utility/prepare_body.cpp',
-      'utility/make_point.cpp', 'utility/codec/form.hpp', 'utility/codec/multipart.hpp',
-      'utility/codec/raw.hpp', 'utility/codec/handle.hpp'],
+      'utility/make_point.cpp', 'utility/result_body.cpp', 'utility/codec/form.hpp',
+      'utility/codec/multipart.hpp', 'utility/codec/raw.hpp', 'utility/codec/handle.hpp'],
   }
 
   for (const [lang, files] of Object.entries(SOURCES)) {

@@ -209,11 +209,12 @@ public class TransferTest {
   }
 
   private static ProjectNameSDK client(Map<String, Object> binary) {
-    Map<String, Object> opts = map("base", apibase, "auth", map("active", false), "clean", map("values", List.of(SECRET)));
-    if (binary != null) {
-      opts.put("feature", map("binary", binary));
-    }
-    return new ProjectNameSDK(RunnerSupport.atPath(opts));
+    return clientWith(binary == null ? map() : map("binary", binary));
+  }
+
+  private static ProjectNameSDK clientWith(Map<String, Object> feature) {
+    return new ProjectNameSDK(RunnerSupport.atPath(map("base", apibase, "auth", map("active", false),
+        "clean", map("values", List.of(SECRET)), "feature", feature)));
   }
 
   // A call context: a raw response read as a stream, the caller's signal.
@@ -507,9 +508,12 @@ public class TransferTest {
         fetchdef("PUT", "UP".getBytes(StandardCharsets.UTF_8), null))));
   }
 
+  // With retry on, where this SDK carries it: it repeats no refusal.
   @Test
   public void anUploadNeverFollowsToAnotherOrigin() {
-    ProjectNameSDK client = client(null);
+    Map<?, ?> carried = (Map<?, ?>) Config.sharedConfig().get("feature");
+    ProjectNameSDK client = clientWith(null == carried || null == carried.get("retry") ? map()
+        : map("retry", map("active", true, "delay", map("min", 1))));
     List<Map<String, Object>> defs = List.of(
         fetchdef("PUT", "UP".getBytes(StandardCharsets.UTF_8), "write"),
         fetchdef("PUT", new ByteArrayInputStream(new byte[] {1, 2}), "write"),

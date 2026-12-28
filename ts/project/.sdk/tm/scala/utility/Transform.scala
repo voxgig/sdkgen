@@ -155,6 +155,11 @@ object TransformResponse {
 
     if (result == null || !result.ok) return null
 
+    if (ResultBody.isEventRecord(ctx)) {
+      result.resdata = result.body
+      return result.resdata
+    }
+
     val transform = Helpers.toMapAny(Struct.getprop(ctx.point, "transform"))
     if (transform == null) return null
 

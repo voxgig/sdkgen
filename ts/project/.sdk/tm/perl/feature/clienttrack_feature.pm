@@ -78,7 +78,9 @@ sub PreRequest {
 
   $self->_set($spec->{headers}, $h->{agent} || 'User-Agent', $self->_client_name);
   $self->_set($spec->{headers}, $h->{client} || 'X-Client-Id', $self->{session});
-  $spec->{headers}{ $h->{request} || 'X-Request-Id' } = $request_id;
+  my $request = $h->{request} || 'X-Request-Id';
+  $spec->{headers}{$request} = $request_id;
+  push @{ $ctx->{out}{percall} }, $request;
 
   my $track = $self->{client}{_clienttrack};
   if (!$track) {

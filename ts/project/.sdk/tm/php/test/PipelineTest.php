@@ -113,6 +113,25 @@ class PipelineTest extends TestCase
         return ($err instanceof ProjectNameError) ? $err->sdk_code : '';
     }
 
+    // A body that counts the times it is let go.
+    private static function letGo(): object
+    {
+        return new class {
+            public int $released = 0;
+
+            public function close(): void
+            {
+                $this->released++;
+            }
+        };
+    }
+
+    // A response whose body counts the times it is let go.
+    private static function counted(int $status, object $body): array
+    {
+        return array_merge(self::resp($status, ['ok' => $status < 400]), ['body' => $body]);
+    }
+
     // An object is a map to the struct port, so it is a map to a cookie
     // argument: its properties go out as pairs, read through the port.
     public function test_prepare_headers_cookie_object(): void
@@ -378,6 +397,34 @@ class PipelineTest extends TestCase
         [$got, $err] = ProjectNameMakeResponse::call($ctx);
         $this->assertNull($err);
         $this->assertSame($preset, $got);
+    }
+
+    // A failed call's answer that offers no json(): no step reads its body.
+    public function test_make_response_an_unread_answer_to_a_failed_call_is_let_go_once(): void
+    {
+        $shapes = [];
+        foreach ([['its own error', 200, false], ['a failed status', 503, false], ['read by its json', 503, true]]
+            as [$shape, $status, $reads]) {
+            $body = self::letGo();
+            $answer = self::counted($status, $body);
+            if (!$reads) {
+                unset($answer['json']);
+            }
+            if (200 === $status) {
+                $answer['err'] = new ProjectNameError('own', 'own');
+            }
+            $ctx = self::ctx([
+                'spec' => new ProjectNameSpec(['step' => 's']),
+                'response' => new ProjectNameResponse($answer),
+                'result' => new ProjectNameResult([]),
+            ]);
+            [, $err] = ProjectNameMakeResponse::call($ctx);
+            $this->assertNull($err, $shape);
+            $this->assertNotNull($ctx->result->err, $shape);
+            $shapes[$shape] = $body->released;
+        }
+        $this->assertSame(['its own error' => 1, 'a failed status' => 1, 'read by its json' => 0], $shapes,
+            'the answers were let go ' . json_encode($shapes) . ' time(s)');
     }
 
 
@@ -660,6 +707,87 @@ class PipelineTest extends TestCase
         [$got, $err] = ProjectNameMakeRequest::call($ctx);
         $this->assertNull($err);
         $this->assertSame($preset, $got);
+    }
+
+    public function test_make_request_an_answer_beside_an_error_held_as_stream_and_body_is_let_go_once(): void
+    {
+        $utility = self::utility();
+        $body = self::letGo();
+        $boom = new ProjectNameError('boom', 'boom');
+        $answer = array_merge(self::counted(200, $body), ['stream' => $body]);
+        $utility->fetcher = function (ProjectNameContext $_c, string $_u, array $_f) use ($answer, $boom): array {
+            return [$answer, $boom];
+        };
+        $ctx = self::ctx([
+            'utility' => $utility,
+            'spec' => new ProjectNameSpec(['step' => 's', 'method' => 'GET', 'base' => 'http://h', 'parts' => ['a']]),
+        ]);
+        [$response, $err] = ProjectNameMakeRequest::call($ctx);
+        $this->assertNull($err);
+        $this->assertSame($boom, $response->err);
+        $this->assertSame(1, $body->released, "the answer was let go {$body->released} time(s)");
+    }
+
+    public function test_make_request_an_answer_that_comes_as_the_signal_is_set_is_let_go_once(): void
+    {
+        $utility = self::utility();
+        $body = self::letGo();
+        $stopped = false;
+        $answer = self::counted(200, $body);
+        $utility->fetcher = function (ProjectNameContext $_c, string $_u, array $_f) use ($answer, &$stopped): array {
+            $stopped = true;
+            return [$answer, null];
+        };
+        $ctx = self::ctx([
+            'utility' => $utility,
+            'spec' => new ProjectNameSpec(['step' => 's', 'method' => 'GET', 'base' => 'http://h', 'parts' => ['a']]),
+        ]);
+        $ctx->ctrl->signal = function () use (&$stopped): bool {
+            return $stopped;
+        };
+        [$response, $err] = ProjectNameMakeRequest::call($ctx);
+        $this->assertNull($err);
+        $this->assertSame('request_aborted', self::code($response->err));
+        $this->assertSame(1, $body->released, "the answer was let go {$body->released} time(s)");
+    }
+
+
+    // --- direct -------------------------------------------------------------
+
+    private static function direct(callable $fetch): array
+    {
+        $client = new ProjectNameSDK(Runner::atPath(['auth' => ['active' => false],
+            'base' => 'http://direct.test/api', 'system' => ['fetch' => $fetch]]));
+        return $client->direct(['path' => '/thing']);
+    }
+
+    public function test_direct_an_answer_returned_beside_an_error_is_let_go_once(): void
+    {
+        $body = self::letGo();
+        $answer = self::counted(200, $body);
+        $res = self::direct(fn (string $_u, array $_d): array => [$answer, 'read: connection reset by peer']);
+        $this->assertFalse($res['ok']);
+        $this->assertNotNull($res['err'] ?? null);
+        $this->assertSame(1, $body->released,
+            "the answer returned beside the error was let go {$body->released} time(s)");
+    }
+
+    public function test_direct_an_answer_whose_body_direct_does_not_read_is_let_go_once(): void
+    {
+        $shapes = [];
+        foreach ([['no content', 204, true], ['no reader', 200, false], ['read', 200, true]]
+            as [$shape, $status, $reads]) {
+            $body = self::letGo();
+            $answer = self::counted($status, $body);
+            if (!$reads) {
+                unset($answer['json']);
+            }
+            $res = self::direct(fn (string $_u, array $_d): array => [$answer, null]);
+            $this->assertTrue($res['ok'], $shape);
+            $shapes[$shape] = $body->released;
+        }
+        $this->assertSame(['no content' => 1, 'no reader' => 1, 'read' => 0], $shapes,
+            'the answers were let go ' . json_encode($shapes) . ' time(s)');
     }
 
     // Public wrapper so closures above can build responses.
@@ -1476,5 +1604,157 @@ class PipelineTest extends TestCase
         ProjectNameResultBody::call($ctx);
         $this->assertSame(0, $ctx->result->body);
         $this->assertSame('0', $ctx->result->text);
+    }
+
+
+    // --- event stream --------------------------------------------------------------
+
+    // A server that answers with an event stream where the model gives JSON: its
+    // text is the record. One child process answers each request as its path asks.
+
+    private const EVENTS = 'text/event-stream';
+    private const EVENTS_TEXT = "event: ping\ndata: {\"id\": \"\u{e9}1\"}\n\ndata: [DONE]\n\n";
+    private const EVENTS_SERVER = <<<'SERVER'
+        $srv = stream_socket_server('tcp://127.0.0.1:0');
+        fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
+        fflush(STDOUT);
+        while ($sock = @stream_socket_accept($srv, 60)) {
+            $path = explode(' ', (string)fgets($sock))[1] ?? '';
+            $length = 0;
+            while (!in_array($line = fgets($sock), ["\r\n", "\n", false], true)) {
+                if (1 === preg_match('/^content-length:\s*(\d+)/i', $line, $m)) {
+                    $length = (int)$m[1];
+                }
+            }
+            if (0 < $length) {
+                stream_get_contents($sock, $length);
+            }
+            [$status, $type, $text] = json_decode((string)hex2bin(basename($path)), true);
+            fwrite($sock, "HTTP/1.1 {$status} X\r\nContent-Type: {$type}\r\nConnection: close\r\n\r\n{$text}");
+            fclose($sock);
+        }
+        SERVER;
+    private static mixed $events_proc = null;
+    private static array $events_pipes = [];
+    private static string $events_base = '';
+
+    public static function tearDownAfterClass(): void
+    {
+        if (null !== self::$events_proc) {
+            proc_terminate(self::$events_proc);
+            proc_close(self::$events_proc);
+            self::$events_proc = null;
+        }
+    }
+
+    // A client of the server, and the path that asks for an answer.
+    private function events_client(array $options, int $status, string $type, string $text): array
+    {
+        if (!function_exists('proc_open')) {
+            $this->markTestSkipped('the server runs in a child process');
+        }
+        if (null === self::$events_proc) {
+            self::$events_proc = proc_open([PHP_BINARY, '-r', self::EVENTS_SERVER], [1 => ['pipe', 'w']],
+                self::$events_pipes);
+            self::$events_base = 'http://127.0.0.1:' . trim((string)fgets(self::$events_pipes[1]));
+        }
+        return [new ProjectNameSDK(Runner::atPath($options + ['base' => self::$events_base,
+            'auth' => ['active' => false]])), bin2hex((string)json_encode([$status, $type, $text]))];
+    }
+
+    private function events_ran(string $opname, int $status, string $type, string $text,
+        array $options = []): ProjectNameContext
+    {
+        [$client, $path] = $this->events_client($options, $status, $type, $text);
+        $utility = $client->get_utility();
+        $ctx = ($utility->make_context)(['opname' => $opname, 'client' => $client, 'utility' => $utility],
+            $client->get_root_ctx());
+        $ctx->point = ['response' => ['kind' => 'json', 'media' => 'application/json'],
+            'transform' => ['res' => '`body.item`']];
+        $ctx->spec = new ProjectNameSpec(['base' => self::$events_base, 'path' => $path, 'method' => 'POST',
+            'headers' => [], 'step' => 's']);
+        foreach (['make_request', 'make_response', 'make_result'] as $step) {
+            $this->assertNull(($utility->$step)($ctx)[1]);
+        }
+        return $ctx;
+    }
+
+    public function test_an_event_stream_is_its_text_which_no_response_transform_reads(): void
+    {
+        foreach (['load', 'create', 'update', 'patch', 'remove'] as $opname) {
+            $result = $this->events_ran($opname, 200, self::EVENTS, self::EVENTS_TEXT)->result;
+            $this->assertNull($result->err);
+            $this->assertSame([true, self::EVENTS_TEXT, ['$body' => self::EVENTS_TEXT]],
+                [$result->ok, $result->text, $result->resdata]);
+        }
+    }
+
+    public function test_an_event_streams_type_counts_in_any_case_and_with_parameters(): void
+    {
+        foreach ([self::EVENTS . '; charset=utf-8', 'TEXT/Event-Stream', self::EVENTS . ';x=y'] as $type) {
+            $this->assertSame(['$body' => self::EVENTS_TEXT],
+                $this->events_ran('create', 200, $type, self::EVENTS_TEXT)->result->resdata);
+        }
+    }
+
+    public function test_an_empty_event_stream_is_an_empty_text_and_a_204_has_none(): void
+    {
+        $result = $this->events_ran('load', 200, self::EVENTS, '')->result;
+        $this->assertSame([true, ['$body' => '']], [$result->ok, $result->resdata]);
+        $result = $this->events_ran('load', 204, self::EVENTS, '')->result;
+        $this->assertSame([true, null], [$result->ok, $result->resdata]);
+    }
+
+    // A server may send plain JSON under this type, which has always given its record.
+    public function test_an_event_stream_that_is_one_json_value_is_its_record_not_a_text(): void
+    {
+        $this->assertSame(['id' => 'e1'],
+            $this->events_ran('load', 200, self::EVENTS, '{"item": {"id": "e1"}}')->result->resdata);
+    }
+
+    public function test_an_event_stream_for_a_list_another_type_and_a_failed_status_keep_their_errors(): void
+    {
+        foreach ([['list', 200, self::EVENTS, 'response_content_type'],
+            ['load', 200, 'text/html', 'response_content_type'], ['load', 200, 'text/plain', 'response_content_type'],
+            ['load', 401, self::EVENTS, 'request_status']] as [$opname, $status, $type, $code]) {
+            $result = $this->events_ran($opname, $status, $type, self::EVENTS_TEXT)->result;
+            $this->assertSame([false, $code], [$result->ok, self::code($result->err)]);
+            $this->assertStringContainsString('body: event: ping', $result->err->getMessage());
+        }
+    }
+
+    public function test_an_event_stream_is_held_to_limit_buffer(): void
+    {
+        $options = ['limit' => ['buffer' => 64]];
+        $kept = $this->events_ran('load', 200, self::EVENTS, str_repeat('x', 64), $options)->result;
+        $this->assertSame(['$body' => str_repeat('x', 64)], $kept->resdata);
+        $refused = $this->events_ran('load', 200, self::EVENTS, str_repeat('x', 65), $options)->result;
+        $this->assertSame('response_too_large', self::code($refused->err));
+    }
+
+    public function test_a_cleaned_copy_masks_a_secret_in_an_event_stream_and_calls_it_no_file(): void
+    {
+        $secret = 'PIPELINE-STREAM-a1b2c3d4e5f6';
+        $ctx = $this->events_ran('load', 200, self::EVENTS, "data: {$secret}\n\n",
+            ['clean' => ['values' => [$secret], 'mask' => '[redacted]']]);
+        $this->assertSame(['$body' => "data: [redacted]\n\n"], ($ctx->utility->clean)($ctx, $ctx->result->body));
+    }
+
+    public function test_direct_answers_an_event_streams_text_as_the_data(): void
+    {
+        $direct = function (int $status, string $type, string $text): array {
+            [$client, $path] = $this->events_client([], $status, $type, $text);
+            return $client->direct(['method' => 'POST', 'path' => $path, 'body' => ['stream' => true]]);
+        };
+        foreach ([self::EVENTS_TEXT, ''] as $text) {
+            $res = $direct(200, self::EVENTS . '; charset=utf-8', $text);
+            $this->assertSame([true, $text, $text, null], [$res['ok'], $res['data'], $res['text'], $res['err'] ?? null]);
+        }
+        $this->assertSame(['id' => 'e1'], $direct(200, self::EVENTS, '{"id": "e1"}')['data']);
+        foreach ([[200, 'text/html', 'response_content_type'], [401, self::EVENTS, 'request_status']]
+            as [$status, $type, $code]) {
+            $res = $direct($status, $type, self::EVENTS_TEXT);
+            $this->assertSame([false, $code], [$res['ok'], self::code($res['err'])]);
+        }
     }
 }

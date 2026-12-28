@@ -152,14 +152,20 @@ static void telemetry_pre_request(TelemetryFeature* tf, Context* ctx) {
   const char* span_id = get_str(span, "spanId");
   if (!span_id) span_id = "";
 
-  setp(headers, fopt_str(h, "trace", "X-Trace-Id"), v_str(trace_id));
-  setp(headers, fopt_str(h, "span", "X-Span-Id"), v_str(span_id));
+  const char* trace = fopt_str(h, "trace", "X-Trace-Id");
+  const char* own = fopt_str(h, "span", "X-Span-Id");
+  const char* parent = fopt_str(h, "parent", "traceparent");
+  setp(headers, trace, v_str(trace_id));
+  setp(headers, own, v_str(span_id));
 
   size_t tl = strlen(trace_id) + strlen(span_id) + 8; // "00-" "-" "-01" + '\0'
   char* tp = (char*)malloc(tl);
   snprintf(tp, tl, "00-%s-%s-01", trace_id, span_id);
-  setp(headers, fopt_str(h, "parent", "traceparent"), v_str(tp));
+  setp(headers, parent, v_str(tp));
   free(tp);
+  fpercall(ctx, trace);
+  fpercall(ctx, own);
+  fpercall(ctx, parent);
 }
 
 static void telemetry_pre_done(TelemetryFeature* tf, Context* ctx) {

@@ -32,6 +32,13 @@ function isBinaryResponse(point: Point | undefined, type: unknown): boolean {
 }
 
 
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+function isEventStream(status: any, headers: any): boolean {
+  return status < 400 && 204 !== status && 304 !== status && 'text/event-stream' ===
+    headerValue(headers, 'content-type').split(';')[0].trim().toLowerCase()
+}
+
+
 // A header's value, from a map in any spelling or from a Headers object.
 function headerValue(headers: any, name: string): string {
   if ('function' === typeof headers?.get) {
@@ -210,6 +217,7 @@ export {
   declaredMedia,
   headerValue,
   isBinaryResponse,
+  isEventStream,
   isJsonMedia,
   isJsonRequest,
   isRawRequest,

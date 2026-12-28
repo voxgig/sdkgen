@@ -1,7 +1,7 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -176,6 +176,9 @@ Make a direct HTTP request to any API endpoint. Returns a result \`Value\` with 
 Prepare a fetch definition without sending. Returns the \`fetchdef\` and throws on error.
 
 `)
+
+
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
 
 
     // Entity reference sections

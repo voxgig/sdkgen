@@ -91,6 +91,12 @@ def is_binary_response(point: Any, ctype: Any) -> bool:
                 or any(part in media for part in _TEXT_MEDIA))
 
 
+# A server's event stream: text, and no record. A 204 or a 304 has no body.
+def is_event_stream(status: int, headers: Any) -> bool:
+    return status < 400 and status not in (204, 304) and \
+        "text/event-stream" == header_value(headers, "content-type").split(";")[0].strip().lower()
+
+
 def is_raw_request(point: dict[str, Any] | None) -> bool:
     return bool(vs.getpath(point, "body.kind") == "raw")
 

@@ -90,10 +90,13 @@ public class TelemetryFeature extends BaseFeature {
         ? (String) span.get("traceId") : "";
     String spanId = span.get("spanId") instanceof String
         ? (String) span.get("spanId") : "";
-    spec.headers.put(FeatureOptions.foptStr(h, "trace", "X-Trace-Id"), traceId);
-    spec.headers.put(FeatureOptions.foptStr(h, "span", "X-Span-Id"), spanId);
-    spec.headers.put(FeatureOptions.foptStr(h, "parent", "traceparent"),
-        "00-" + traceId + "-" + spanId + "-01");
+    String trace = FeatureOptions.foptStr(h, "trace", "X-Trace-Id");
+    String own = FeatureOptions.foptStr(h, "span", "X-Span-Id");
+    String parent = FeatureOptions.foptStr(h, "parent", "traceparent");
+    spec.headers.put(trace, traceId);
+    spec.headers.put(own, spanId);
+    spec.headers.put(parent, "00-" + traceId + "-" + spanId + "-01");
+    FeatureOptions.fpercall(ctx, trace, own, parent);
   }
 
   @Override
