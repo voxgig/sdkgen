@@ -518,6 +518,15 @@ let () =
            ("no lifetime", make_texted ~headers:[("cache-control", Str "no-store")] {|"x"|}, 0);
            (* How long values are shows only once they are read. *)
            ("values over the bound", make_response 200 (Str (String.make 99 'x')), 1)]);
+    test "cache.a_max_of_zero_or_below_stores_nothing" (fun () ->
+        List.iter (fun bound ->
+            let (srv, _) = recording_server ~reply:(fun n _ -> (make_texted (Printf.sprintf "\"%d\"" n), None)) () in
+            let (h, store) = cached srv [("max", Num bound)] in
+            check_vstr "the first read" (op h ~op:"load" ()).or_data "1";
+            check_vstr "the second read" (op h ~op:"load" ()).or_data "2";
+            List.iter (fun (key, want) -> check_vnum key (getp (track h "cache") key) want)
+              [("hit", 0.); ("miss", 0.); ("bypass", 2.)];
+            check_int "total" store.Sdk_features.ca_size 0) [0.; -1.]);
     test "cache.bounds_the_text_of_the_store" (fun () ->
         let sizes = [("/a", 40); ("/b", 40); ("/c", 40); ("/large", 90); ("/over", 101)] in
         let (srv, calls) = recording_server ~reply:(fun _ fd ->
@@ -922,6 +931,14 @@ let () =
 
   (* ---------------- debug ---------------- *)
   if fh_present "debug" then begin
+    test "debug.a_max_of_zero_or_below_keeps_nothing" (fun () ->
+        List.iter (fun bound ->
+            let seen = ref 0 in
+            let h = make_client [("debug", jo [("max", Num bound); ("onEntry", vfunc1 (fun _ -> incr seen; Noval))])] in
+            ignore (op h ~op:"load" ());
+            ignore (op h ~op:"list" ());
+            check_int "entries" (size (getp (track h "debug") "entries")) 0;
+            check_int "seen" !seen 2) [0.; -1.]);
     test "debug.redacted_trace_max_onentry" (fun () ->
         let seen = ref [] in
         let h = make_client [("debug", jo [("max", Num 1.); ("onEntry", vfunc1 (fun e -> seen := !seen @ [e]; Noval))])] in
@@ -997,6 +1014,14 @@ let () =
 
   (* ---------------- audit ---------------- *)
   if fh_present "audit" then begin
+    test "audit.a_max_of_zero_or_below_keeps_nothing" (fun () ->
+        List.iter (fun bound ->
+            let sunk = ref 0 in
+            let h = make_client [("audit", jo [("max", Num bound); ("sink", vfunc1 (fun _ -> incr sunk; Noval))])] in
+            ignore (op h ~op:"load" ());
+            ignore (op h ~op:"list" ());
+            check_int "records" (size (getp (track h "audit") "records")) 0;
+            check_int "sunk" !sunk 2) [0.; -1.]);
     test "audit.one_record_per_op" (fun () ->
         let sink = ref [] in
         let h = make_client [("netsim", jo [("failTimes", Num 1.); ("failStatus", Num 500.)]); ("audit", jo [("actor", Str "svc"); ("sink", vfunc1 (fun r -> sink := !sink @ [r]; Noval)); ("max", Num 5.)])] in

@@ -148,7 +148,12 @@ fn through(
     let out = inner(ctx, url, fetchdef);
 
     if let Ok(res) = &out {
-        let size_max = fopt_num(&fopt_map(options, "size"), "max", 33554432.0);
+        // No text where the store may hold no entry.
+        let size_max = if fopt_int(options, "max", 256) < 1 {
+            -1.0
+        } else {
+            fopt_num(&fopt_map(options, "size"), "max", 33554432.0)
+        };
         let ttl = if storable(res, size_max) {
             lifetime(&getp(res, "headers"), fopt_int(options, "ttl", 5000))
         } else {

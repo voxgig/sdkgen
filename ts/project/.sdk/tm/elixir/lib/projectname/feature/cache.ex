@@ -164,7 +164,12 @@ defmodule ProjectName.Feature.Cache do
     end
   end
 
-  defp size_max(opts), do: option(S.getprop(opts, "size"), "max", 33_554_432)
+  # No text where the store may hold no entry.
+  defp size_max(opts) do
+    if option(opts, "max", 256) < 1,
+      do: -1,
+      else: option(S.getprop(opts, "size"), "max", 33_554_432)
+  end
 
   defp header_text(nil), do: nil
   defp header_text(v) when is_binary(v), do: v

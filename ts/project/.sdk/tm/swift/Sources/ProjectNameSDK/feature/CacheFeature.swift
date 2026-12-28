@@ -201,8 +201,9 @@ public final class CacheFeature: BaseFeature {
     }
   }
 
+  // No text where the store may hold no entry.
   private func sizeMax() -> Double {
-    return foptNum(foptMap(options, "size"), "max", 33554432)
+    return foptInt(options, "max", 256) < 1 ? -1 : foptNum(foptMap(options, "size"), "max", 33554432)
   }
 
   // The configured ttl capped by the response's Cache-Control; zero when the

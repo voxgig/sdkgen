@@ -706,6 +706,19 @@ class FeatureTest {
   }
 
   @Test
+  fun cache_aMaxOfZeroOrBelowStoresNothing() {
+    assumeFeatures("cache")
+    for (max in listOf(0, -1)) {
+      var calls = 0
+      val f = CacheFeature()
+      val h = fhMake({ _, _, _ -> fhTexted("\"" + ++calls + "\"") }, fhF(f, fhMap("max", max)))
+      assertEquals(listOf<Any?>("1", "2"), List(2) { h.op(fhOp("load")).data }, "max $max")
+      assertEquals(listOf(0, 0, 2), listOf(f.hit, f.miss, f.bypass), "max $max")
+      assertEquals(0L, held(f, "size"), "max $max")
+    }
+  }
+
+  @Test
   fun cache_boundsTheTextOfTheStore() {
     assumeFeatures("cache")
     val sizes = mapOf("/a" to 40, "/b" to 40, "/c" to 40, "/large" to 90, "/over" to 101)
@@ -1335,6 +1348,19 @@ class FeatureTest {
   // --- debug ----------------------------------------------------------------------
 
   @Test
+  fun debug_aMaxOfZeroOrBelowKeepsNothing() {
+    assumeFeatures("debug")
+    for (max in listOf(0, -1)) {
+      var seen = 0
+      val f = DebugFeature()
+      val h = fhMake(null, fhF(f, fhMap("max", max, "onEntry", Consumer<MutableMap<String, Any?>> { seen++ })))
+      h.op(fhOp("load"))
+      h.op(fhOp("list"))
+      assertEquals(listOf(0, 2), listOf(f.entries.size, seen), "max $max")
+    }
+  }
+
+  @Test
   fun debug_redactsAndHonoursOnEntryMax() {
     assumeFeatures("debug")
     val seen = mutableListOf<MutableMap<String, Any?>>()
@@ -1438,6 +1464,19 @@ class FeatureTest {
   }
 
   // --- audit ----------------------------------------------------------------------
+
+  @Test
+  fun audit_aMaxOfZeroOrBelowKeepsNothing() {
+    assumeFeatures("audit")
+    for (max in listOf(0, -1)) {
+      var sunk = 0
+      val f = AuditFeature()
+      val h = fhMake(null, fhF(f, fhMap("max", max, "sink", Consumer<MutableMap<String, Any?>> { sunk++ })))
+      h.op(fhOp("load"))
+      h.op(fhOp("list"))
+      assertEquals(listOf(0, 2), listOf(f.records.size, sunk), "max $max")
+    }
+  }
 
   @Test
   fun audit_oneRecordPerOpSinkActor() {

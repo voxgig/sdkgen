@@ -407,7 +407,11 @@ public class CacheFeature extends BaseFeature {
     }
   }
 
+  // No text where the store may hold no entry.
   private long sizeMax() {
+    if (FeatureOptions.foptInt(this.options, "max", 256) < 1) {
+      return -1;
+    }
     return (long) FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432);
   }
 }

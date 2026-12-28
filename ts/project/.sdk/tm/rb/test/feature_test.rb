@@ -822,6 +822,17 @@ class FeatureTest < Minitest::Test
     end
   end
 
+  def test_cache_a_max_of_zero_or_below_stores_nothing
+    skip_unless_feature("cache")
+    [0, -1].each do |max|
+      server, = H.recording_server { |n, _fd| [H.make_texted("\"#{n}\""), nil] }
+      h = harness([fspec("cache", "max" => max)], server: server)
+      assert_equal %w[1 2], [h.op["data"], h.op["data"]], "max #{max}"
+      assert_equal({ "hit" => 0, "miss" => 0, "bypass" => 2 }, h.track(:@_cache), "max #{max}")
+      assert_equal 0, h.feature("cache").instance_variable_get(:@store).size
+    end
+  end
+
   def test_cache_bounds_the_text_of_the_store
     skip_unless_feature("cache")
     sizes = { "/a" => 40, "/b" => 40, "/c" => 40, "/large" => 90, "/over" => 101 }
@@ -1177,6 +1188,17 @@ class FeatureTest < Minitest::Test
 
   # === debug ===
 
+  def test_debug_a_max_of_zero_or_below_keeps_nothing
+    skip_unless_feature("debug")
+    [0, -1].each do |max|
+      seen = []
+      h = harness([fspec("debug", "max" => max, "onEntry" => ->(e) { seen << e })])
+      h.op
+      h.op(opname: "list")
+      assert_equal [0, 2], [h.track(:@_debug)["entries"].length, seen.length], "max #{max}"
+    end
+  end
+
   def test_debug_captures_a_redacted_trace_and_honours_on_entry_and_max
     skip_unless_feature("debug")
     seen = []
@@ -1283,6 +1305,17 @@ class FeatureTest < Minitest::Test
     rec = h.track(:@_audit)["records"][0]
     assert_equal "anonymous", rec["actor"]
     assert_equal 42, rec["ts"]
+  end
+
+  def test_audit_a_max_of_zero_or_below_keeps_nothing
+    skip_unless_feature("audit")
+    [0, -1].each do |max|
+      sink = []
+      h = harness([fspec("audit", "max" => max, "sink" => ->(r) { sink << r })])
+      h.op
+      h.op(opname: "list")
+      assert_equal [0, 2], [h.track(:@_audit)["records"].length, sink.length], "max #{max}"
+    end
   end
 
   def test_audit_bounds_the_record_list

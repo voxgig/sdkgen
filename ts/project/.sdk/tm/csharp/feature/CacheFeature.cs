@@ -258,9 +258,10 @@ public class CacheFeature : BaseFeature
         }
     }
 
+    // No text where the store may hold no entry.
     private double SizeMax()
     {
-        return FoptNum(FoptMap(_options, "size"), "max", 33554432);
+        return FoptInt(_options, "max", 256) < 1 ? -1 : FoptNum(FoptMap(_options, "size"), "max", 33554432);
     }
 
     // The configured ttl capped by the response's Cache-Control; zero when the

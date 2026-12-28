@@ -87,7 +87,7 @@ class AuditFeature extends BaseFeature {
     const recs = client._audit.records
     recs.push(record)
     const max = null == this._options.max ? 1000 : this._options.max
-    while (recs.length > max) {
+    while (0 < recs.length && max < recs.length) {
       recs.shift()
     }
 

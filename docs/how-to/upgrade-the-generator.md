@@ -6808,6 +6808,10 @@ count every record, and the `exporter` of `telemetry` is still given every span.
 A program that reads more than 1000 records from one of these lists sets `max`
 higher, or takes its spans from `exporter`.
 
+A `max` below zero reads as zero, which keeps no record. With `audit` or
+`debug`, a client that had one failed on its first call, or never returned from
+it.
+
 ### Expect the cache to hold at most 32 MiB of text
 
 The `cache` feature bounded its store by the number of entries alone, so 256
@@ -6815,7 +6819,8 @@ large answers could take any amount of memory. A new option, `size.max`, also
 bounds the length of the stored bodies together, at 33554432 unless you set
 it. The oldest entry goes first. A body longer than that by itself is not
 stored, and counts as a `bypass`. A program that caches larger answers sets
-`size.max` higher.
+`size.max` higher. With a `max` of zero or below the cache now stores nothing;
+at zero it kept one entry.
 
 An entry now keeps the text of a body and no parsed value beside it, and each
 answer from the cache is parsed from that text. So each call gets a value of its

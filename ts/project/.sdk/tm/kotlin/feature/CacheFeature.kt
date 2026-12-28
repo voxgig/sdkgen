@@ -260,8 +260,10 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     }
   }
 
+  // No text where the store may hold no entry.
   private fun sizeMax(): Long =
-    FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432.0).toLong()
+    if (FeatureOptions.foptInt(this.options, "max", 256) < 1) -1L
+    else FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432.0).toLong()
 
   companion object {
     private val SAFE_METHODS = listOf("GET", "HEAD")

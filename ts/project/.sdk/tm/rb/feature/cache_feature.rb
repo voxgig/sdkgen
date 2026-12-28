@@ -259,7 +259,9 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     @size -= entry["size"] unless entry.nil?
   end
 
+  # No text where the store may hold no entry.
   def _size_max
+    return -1 if !@options["max"].nil? && @options["max"] < 1
     size = @options["size"]
     max = size["max"] if size.is_a?(Hash)
     max.nil? ? 33554432 : max

@@ -720,6 +720,13 @@ object SdkTestMain {
 
   // The bound on the text the whole store holds, and what gives it back.
   private def testCacheSizes(): Unit = {
+    for (max <- Seq(0, -1)) {
+      var calls = 0; val f = new CacheFeature()
+      val srv: FetcherFn = (c, u, fd) => { calls += 1; fhTexted("\"" + calls + "\"", null) }
+      val h = fhMake(srv, fhF(f, om("max" -> I(max))))
+      for (read <- Seq("1", "2")) eq("cache.max" + max + ".read" + read, read, h.op(fhOp("load")).data)
+      eqI("cache.max" + max + ".hit", 0, f.hit); eqI("cache.max" + max + ".miss", 0, f.miss)
+      eqI("cache.max" + max + ".bypass", 2, f.bypass); eqL("cache.max" + max + ".size", 0, f.size) }
     { val sizes = Map("/a" -> 40, "/b" -> 40, "/c" -> 40, "/large" -> 90, "/over" -> 101)
       var calls = 0; val f = new CacheFeature()
       val srv: FetcherFn = (c, u, fd) => {
@@ -1003,6 +1010,12 @@ object SdkTestMain {
   }
 
   private def testDebug(): Unit = {
+    for (max <- Seq(0, -1)) {
+      var seen = 0; val f = new DebugFeature()
+      val oe: Consumer[JMap[String, Object]] = (m) => seen += 1
+      val h = fhMake(null, fhF(f, om("max" -> I(max), "onEntry" -> oe)))
+      h.op(fhOp("load")); h.op(fhOp("list"))
+      eqI("debug.max" + max + ".kept", 0, f.entries.size()); eqI("debug.max" + max + ".onEntry", 2, seen) }
     { val seen = new ArrayList[JMap[String, Object]](); val f = new DebugFeature()
       val oe: Consumer[JMap[String, Object]] = (m) => seen.add(m)
       val h = fhMake(null, fhF(f, om("max" -> I(1), "onEntry" -> oe)))
@@ -1060,6 +1073,12 @@ object SdkTestMain {
   }
 
   private def testAudit(): Unit = {
+    for (max <- Seq(0, -1)) {
+      var sunk = 0; val f = new AuditFeature()
+      val sink: Consumer[JMap[String, Object]] = (m) => sunk += 1
+      val h = fhMake(null, fhF(f, om("max" -> I(max), "sink" -> sink)))
+      h.op(fhOp("load")); h.op(fhOp("list"))
+      eqI("audit.max" + max + ".kept", 0, f.records.size()); eqI("audit.max" + max + ".sunk", 2, sunk) }
     { val sunk = new ArrayList[JMap[String, Object]](); val f = new AuditFeature()
       val sink: Consumer[JMap[String, Object]] = (m) => sunk.add(m)
       val h = fhMake(null, fhF(new NetsimFeature(), om("failTimes" -> I(1), "failStatus" -> I(500))), fhF(f, om("actor" -> "svc", "max" -> I(5), "sink" -> sink)))

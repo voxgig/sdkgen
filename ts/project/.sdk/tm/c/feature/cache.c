@@ -499,7 +499,9 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   PNError* e = NULL;
   voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
 
-  double size_max = fopt_num(fopt_map(options, "size"), "max", 33554432);
+  // No text where the store may hold no entry.
+  double size_max = fopt_int(options, "max", 256) < 1
+                        ? -1 : fopt_num(fopt_map(options, "size"), "max", 33554432);
   int64_t ttl = 0;
   if (!e && storable(out, size_max)) {
     ttl = lifetime(getp(out, "headers"), fopt_int(options, "ttl", 5000));

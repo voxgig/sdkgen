@@ -1088,6 +1088,27 @@ fn feature_cache_hands_on_unread_what_it_will_not_store() {
 }
 
 #[test]
+fn feature_cache_a_max_of_zero_or_below_stores_nothing() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    for max in [0.0, -1.0] {
+        let (server, _calls) = fh_recorder(Some(Rc::new(|n, _fd| {
+            Ok(fh_texted(&format!("\"{}\"", n), Value::Noval))
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let options = jo(vec![("max", Value::Num(max))]);
+        let h = fh_make(Some(server), vec![(fr(&f), options)]);
+        for read in ["1", "2"] {
+            assert_eq!(Value::str(read), h.op(opspec("load")).data, "max {}", max);
+        }
+        let track = f.borrow().track.clone();
+        let t = track.borrow();
+        assert_eq!((0, 0, 2, 0), (t.hit, t.miss, t.bypass, t.size), "max {}", max);
+    }
+}
+
+#[test]
 fn feature_cache_bounds_the_text_of_the_store() {
     if !fh_present(&["cache"]) {
         return;
@@ -1923,6 +1944,32 @@ fn feature_telemetry_inactive_records_nothing() {
 // --- debug ----------------------------------------------------------------------
 
 #[test]
+fn feature_debug_a_max_of_zero_or_below_keeps_nothing() {
+    if !fh_present(&["debug"]) {
+        return;
+    }
+    for max in [0.0, -1.0] {
+        let seen = Rc::new(RefCell::new(0));
+        let count = seen.clone();
+        let on_entry = vfn(move |_e| {
+            *count.borrow_mut() += 1;
+            Value::Noval
+        });
+        let f = Rc::new(RefCell::new(DebugFeature::new()));
+        let options = jo(vec![("max", Value::Num(max)), ("onEntry", on_entry)]);
+        let h = fh_make(None, vec![(fr(&f), options)]);
+        h.op(opspec("load"));
+        h.op(opspec("list"));
+        assert_eq!(
+            (0, 2),
+            (f.borrow().entries.len(), *seen.borrow()),
+            "max {}",
+            max
+        );
+    }
+}
+
+#[test]
 fn feature_debug_redacts_and_honours_onentry_max() {
     if !fh_present(&["debug"]) {
         return;
@@ -2116,6 +2163,32 @@ fn feature_debug_trace_keeps_the_body_size_never_a_sensitive_field() {
 }
 
 // --- audit ----------------------------------------------------------------------
+
+#[test]
+fn feature_audit_a_max_of_zero_or_below_keeps_nothing() {
+    if !fh_present(&["audit"]) {
+        return;
+    }
+    for max in [0.0, -1.0] {
+        let sunk = Rc::new(RefCell::new(0));
+        let count = sunk.clone();
+        let sink = vfn(move |_r| {
+            *count.borrow_mut() += 1;
+            Value::Noval
+        });
+        let f = Rc::new(RefCell::new(AuditFeature::new()));
+        let options = jo(vec![("max", Value::Num(max)), ("sink", sink)]);
+        let h = fh_make(None, vec![(fr(&f), options)]);
+        h.op(opspec("load"));
+        h.op(opspec("list"));
+        assert_eq!(
+            (0, 2),
+            (f.borrow().records.len(), *sunk.borrow()),
+            "max {}",
+            max
+        );
+    }
+}
 
 #[test]
 fn feature_audit_one_record_per_op_sink_actor() {

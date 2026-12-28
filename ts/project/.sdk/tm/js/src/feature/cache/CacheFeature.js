@@ -236,8 +236,9 @@ class CacheFeature extends BaseFeature {
   }
 
 
+  // No text where the store may hold no entry.
   _sizeMax() {
-    return this._options.size?.max ?? 33554432
+    return (this._options.max ?? 256) < 1 ? -1 : this._options.size?.max ?? 33554432
   }
 
 

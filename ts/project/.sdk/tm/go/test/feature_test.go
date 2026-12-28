@@ -990,6 +990,24 @@ func TestFeatureCache(t *testing.T) {
 		}
 	})
 
+	t.Run("a-max-of-zero-or-below-stores-nothing", func(t *testing.T) {
+		for _, max := range []int{0, -1} {
+			f := feat.NewCacheFeature()
+			rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+				return fhTexted(fmt.Sprintf("\"%d\"", n)), nil
+			}}
+			h := fhMake(rec.fetch, fhF(f, map[string]any{"max": max}))
+			for _, want := range []string{"1", "2"} {
+				if res := h.op(fhOpSpec{op: "load"}); res.data != want {
+					t.Fatalf("max %d: read %v, want %s", max, res.data, want)
+				}
+			}
+			if f.Hit != 0 || f.Miss != 0 || f.Bypass != 2 || fhCacheTotal(f) != 0 {
+				t.Errorf("max %d: %d hits, %d misses, %d passed by, %d of text", max, f.Hit, f.Miss, f.Bypass, fhCacheTotal(f))
+			}
+		}
+	})
+
 	t.Run("bounds-the-text-of-the-store", func(t *testing.T) {
 		sizes := map[string]int{"/a": 40, "/b": 40, "/c": 40, "/large": 90, "/over": 101}
 		f := feat.NewCacheFeature()
@@ -1527,6 +1545,22 @@ func TestFeatureDebug(t *testing.T) {
 		}
 	})
 
+	t.Run("a-max-of-zero-or-below-keeps-nothing", func(t *testing.T) {
+		for _, max := range []int{0, -1} {
+			seen := 0
+			f := feat.NewDebugFeature()
+			h := fhMake(nil, fhF(f, map[string]any{
+				"max":     max,
+				"onEntry": (func(map[string]any))(func(map[string]any) { seen++ }),
+			}))
+			h.op(fhOpSpec{op: "load"})
+			h.op(fhOpSpec{op: "list"})
+			if len(f.Entries) != 0 || seen != 2 {
+				t.Errorf("max %d: %d entries kept and %d handed on, want 0 and 2", max, len(f.Entries), seen)
+			}
+		}
+	})
+
 	t.Run("captures-failures", func(t *testing.T) {
 		fhSkipWithout(t, "netsim")
 		f := feat.NewDebugFeature()
@@ -1635,6 +1669,22 @@ func TestFeatureDebug(t *testing.T) {
 
 func TestFeatureAudit(t *testing.T) {
 	fhSkipWithout(t, "audit")
+
+	t.Run("a-max-of-zero-or-below-keeps-nothing", func(t *testing.T) {
+		for _, max := range []int{0, -1} {
+			sunk := 0
+			f := feat.NewAuditFeature()
+			h := fhMake(nil, fhF(f, map[string]any{
+				"max":  max,
+				"sink": (func(map[string]any))(func(map[string]any) { sunk++ }),
+			}))
+			h.op(fhOpSpec{op: "load"})
+			h.op(fhOpSpec{op: "list"})
+			if len(f.Records) != 0 || sunk != 2 {
+				t.Errorf("max %d: %d records kept and %d handed on, want 0 and 2", max, len(f.Records), sunk)
+			}
+		}
+	})
 
 	t.Run("one-record-per-op-sink-actor", func(t *testing.T) {
 		fhSkipWithout(t, "netsim")

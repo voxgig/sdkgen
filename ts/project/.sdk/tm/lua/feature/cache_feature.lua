@@ -409,7 +409,9 @@ function CacheFeature:_drop(key)
 end
 
 
+-- No text where the store may hold no entry.
 function CacheFeature:_size_max()
+  if self.options["max"] ~= nil and self.options["max"] < 1 then return -1 end
   local size = self.options["size"]
   local max = type(size) == "table" and size["max"] or nil
   return max == nil and 33554432 or max

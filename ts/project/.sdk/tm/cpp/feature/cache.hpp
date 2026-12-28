@@ -187,7 +187,9 @@ private:
       throw err;
     }
 
-    double sizeMax = fopt::foptNum(getp(options, "size"), "max", 33554432);
+    // No text where the store may hold no entry.
+    double sizeMax = fopt::foptInt(options, "max", 256) < 1
+                         ? -1 : fopt::foptNum(getp(options, "size"), "max", 33554432);
     long long ttl = 0;
     if (storable(res, sizeMax)) {
       ttl = lifetime(getp(res, "headers"), fopt::foptInt(options, "ttl", 5000));

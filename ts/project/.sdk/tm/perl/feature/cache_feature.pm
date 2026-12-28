@@ -178,8 +178,10 @@ sub _drop {
   return;
 }
 
+# No text where the store may hold no entry.
 sub _size_max {
   my ($self) = @_;
+  return -1 if defined $self->{options}{max} && $self->{options}{max} < 1;
   my $size = $self->{options}{size};
   my $max = Voxgig::Struct::ismap($size) ? $size->{max} : undef;
   return defined $max ? $max : 33554432;

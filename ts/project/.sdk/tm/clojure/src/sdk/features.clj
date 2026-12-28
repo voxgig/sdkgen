@@ -994,7 +994,8 @@
                  (locking fa
                    (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
                      (.put ^java.util.Map t kind (inc (long (mget t kind)))))))
-        size-max (fn [] (mget (opt fa "size") "max" 33554432))
+        ;; No text where the store may hold no entry.
+        size-max (fn [] (if (< (opt fa "max" 256) 1) -1 (mget (opt fa "size") "max" 33554432)))
         text-of (fn [res] (let [body (vs/getprop res "body")] (when (string? body) body)))
         json? (fn [res]
                 (let [h (vs/getprop res "headers")
@@ -1976,7 +1977,7 @@
                              max (opt fa "max" 100)]
                          (locking fa
                            (.add ^java.util.List buf entry)
-                           (while (> (.size ^java.util.List buf) max) (.remove ^java.util.List buf 0)))
+                           (while (and (seq buf) (> (.size ^java.util.List buf) max)) (.remove ^java.util.List buf 0)))
                          (let [on-entry (opt fa "onEntry")]
                            (when (fn? on-entry) (try (on-entry entry) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :entries {})
@@ -2087,7 +2088,7 @@
                                 (let [record (core/ucall ctx :clean entry)
                                       recs (mget (track-ensure! fa "_audit" (vs/jm "records" (vs/jt))) "records")]
                                   (.add ^java.util.List recs record)
-                                  (while (> (.size ^java.util.List recs) max) (.remove ^java.util.List recs 0))
+                                  (while (and (seq recs) (> (.size ^java.util.List recs) max)) (.remove ^java.util.List recs 0))
                                   record))]
                    (let [sink (opt fa "sink")] (when (fn? sink) (try (sink record) (catch Throwable _ nil)))))))]
     (swap! fa assoc :seq 0)

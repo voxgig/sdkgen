@@ -545,7 +545,9 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
     let cl = cc ctx in
     let bucket = track_bucket cl "cache" (fun () -> jo [("hit", Num 0.); ("miss", Num 0.); ("bypass", Num 0.)]) in
     locked lock (fun () -> bump_num bucket kind 1.) in
-  let over size = opt_num (getp !options "size") "max" ~default:33554432. < float_of_int size in
+  (* Any text is over the bound where the store may hold no entry. *)
+  let over size = opt_int !options "max" ~default:256 < 1
+    || opt_num (getp !options "size") "max" ~default:33554432. < float_of_int size in
   let json res =
     match header_ci (getp res "headers") "content-type" with
     | Str t -> "" = t || is_json_media t
@@ -1176,7 +1178,7 @@ let debug_feature () : feature =
          never saw. *)
       let entry = (cu ctx).u_clean ctx entry in
       let buf = getp (debug ctx) "entries" in
-      let mx = opt_int !options "max" ~default:100 in
+      let mx = max 0 (opt_int !options "max" ~default:100) in
       locked lock (fun () ->
           match buf with
           | List r ->
@@ -1281,7 +1283,7 @@ let audit_feature () : feature =
             | Some (slot, _, None) -> [("slot", Str slot); ("streamed", Bool true)]
             | None -> []) in
       let records = getp (audit ctx) "records" in
-      let mx = opt_int !options "max" ~default:1000 in
+      let mx = max 0 (opt_int !options "max" ~default:1000) in
       (* The sequence number is taken with the append, so the records keep
          its order. *)
       let record = locked lock (fun () ->

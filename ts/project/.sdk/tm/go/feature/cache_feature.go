@@ -299,7 +299,11 @@ func (f *CacheFeature) json(rm map[string]any) bool {
 	return true
 }
 
+// No text where the store may hold no entry.
 func (f *CacheFeature) sizeMax() int {
+	if foptInt(f.options, "max", 256) < 1 {
+		return -1
+	}
 	return foptInt(foptMap(f.options, "size"), "max", 33554432)
 }
 

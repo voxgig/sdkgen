@@ -740,6 +740,21 @@ public class FeatureTest {
   }
 
   @Test
+  public void cache_aMaxOfZeroOrBelowStoresNothing() {
+    assumeFeatures("cache");
+    for (int max : new int[] {0, -1}) {
+      AtomicInteger calls = new AtomicInteger();
+      CacheFeature f = new CacheFeature();
+      FhHarness h = fhMake((ctx, url, fetchdef) -> fhTexted("\"" + calls.incrementAndGet() + "\"", null),
+          fhF(f, fhMap("max", max)));
+      assertEquals("1", h.op(fhOp("load")).data, "max " + max);
+      assertEquals("2", h.op(fhOp("load")).data, "max " + max);
+      assertEquals(List.of(0, 0, 2), List.of(f.hit, f.miss, f.bypass), "max " + max);
+      assertEquals(0L, held(f, "size"), "max " + max);
+    }
+  }
+
+  @Test
   public void cache_boundsTheTextOfTheStore() {
     assumeFeatures("cache");
     Map<String, Integer> sizes = Map.of("/a", 40, "/b", 40, "/c", 40, "/large", 90, "/over", 101);
@@ -1426,6 +1441,20 @@ public class FeatureTest {
   // --- debug ----------------------------------------------------------------------
 
   @Test
+  public void debug_aMaxOfZeroOrBelowKeepsNothing() {
+    assumeFeatures("debug");
+    for (int max : new int[] {0, -1}) {
+      List<Map<String, Object>> seen = new ArrayList<>();
+      DebugFeature f = new DebugFeature();
+      FhHarness h = fhMake(null, fhF(f, fhMap(
+          "max", max, "onEntry", (Consumer<Map<String, Object>>) seen::add)));
+      h.op(fhOp("load"));
+      h.op(fhOp("list"));
+      assertEquals(List.of(0, 2), List.of(f.entries.size(), seen.size()), "max " + max);
+    }
+  }
+
+  @Test
   public void debug_redactsAndHonoursOnEntryMax() {
     assumeFeatures("debug");
     List<Map<String, Object>> seen = new ArrayList<>();
@@ -1535,6 +1564,20 @@ public class FeatureTest {
   }
 
   // --- audit ----------------------------------------------------------------------
+
+  @Test
+  public void audit_aMaxOfZeroOrBelowKeepsNothing() {
+    assumeFeatures("audit");
+    for (int max : new int[] {0, -1}) {
+      List<Map<String, Object>> sunk = new ArrayList<>();
+      AuditFeature f = new AuditFeature();
+      FhHarness h = fhMake(null, fhF(f, fhMap(
+          "max", max, "sink", (Consumer<Map<String, Object>>) sunk::add)));
+      h.op(fhOp("load"));
+      h.op(fhOp("list"));
+      assertEquals(List.of(0, 2), List.of(f.records.size(), sunk.size()), "max " + max);
+    }
+  }
 
   @Test
   public void audit_oneRecordPerOpSinkActor() {

@@ -955,6 +955,18 @@ class FeatureTest extends TestCase
         }
     }
 
+    public function test_cache_a_max_of_zero_or_below_stores_nothing(): void
+    {
+        $this->needs('cache');
+        foreach ([0, -1] as $max) {
+            $rec = new FtRecorder(fn (int $n) => FtHarness::texted('"' . $n . '"'));
+            $h = new FtHarness([['name' => 'cache', 'options' => ['max' => $max]]], $rec->server());
+            $this->assertSame(['1', '2'], [$h->op()['data'], $h->op()['data']], "max {$max}");
+            $this->assertSame(['hit' => 0, 'miss' => 0, 'bypass' => 2], $h->client->_cache, "max {$max}");
+            $this->assertCount(0, self::held($h, 'store'));
+        }
+    }
+
     public function test_cache_bounds_the_text_of_the_store(): void
     {
         $this->needs('cache');
@@ -1389,6 +1401,20 @@ class FeatureTest extends TestCase
 
     // --- debug ----------------------------------------------------------------
 
+    public function test_debug_a_max_of_zero_or_below_keeps_nothing(): void
+    {
+        $this->needs('debug');
+        foreach ([0, -1] as $max) {
+            $seen = 0;
+            $h = new FtHarness([['name' => 'debug', 'options' => [
+                'max' => $max, 'onEntry' => function () use (&$seen) { $seen++; },
+            ]]]);
+            $h->op(['op' => 'load']);
+            $h->op(['op' => 'list']);
+            $this->assertSame([0, 2], [count($h->client->_debug['entries']), $seen], "max {$max}");
+        }
+    }
+
     public function test_debug_captures_redacted_trace_and_honours_on_entry_and_max(): void
     {
         $this->needs('debug');
@@ -1478,6 +1504,20 @@ class FeatureTest extends TestCase
 
 
     // --- audit ----------------------------------------------------------------
+
+    public function test_audit_a_max_of_zero_or_below_keeps_nothing(): void
+    {
+        $this->needs('audit');
+        foreach ([0, -1] as $max) {
+            $sunk = 0;
+            $h = new FtHarness([['name' => 'audit', 'options' => [
+                'max' => $max, 'sink' => function () use (&$sunk) { $sunk++; },
+            ]]]);
+            $h->op(['op' => 'load']);
+            $h->op(['op' => 'list']);
+            $this->assertSame([0, 2], [count($h->client->_audit['records']), $sunk], "max {$max}");
+        }
+    }
 
     public function test_audit_one_record_per_op_with_sink_and_actor(): void
     {

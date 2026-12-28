@@ -765,6 +765,24 @@ static void cache_handsOnUnreadWhatItWillNotStore() {
   }
 }
 
+static void cache_aMaxOfZeroOrBelowStoresNothing() {
+  if (!have({"cache"})) return;
+  for (int max : {0, -1}) {
+    int calls = 0;
+    auto f = std::make_shared<CacheFeature>();
+    auto h = fhMake([&](CtxPtr, const std::string&, const Value&) {
+      return fhTexted("\"" + std::to_string(++calls) + "\"", Value::undef());
+    }, {FF(f, fhMap({{"max", Value(max)}}))});
+    const std::string at = " at a max of " + std::to_string(max);
+    ASSERT_EQ_VAL(h->op(fhOp("load")).data, Value("1"), "the first read" + at);
+    ASSERT_EQ_VAL(h->op(fhOp("load")).data, Value("2"), "the second read" + at);
+    ASSERT_EQ(f->hit, 0, "hits" + at);
+    ASSERT_EQ(f->miss, 0, "misses" + at);
+    ASSERT_EQ(f->bypass, 2, "passed by" + at);
+    ASSERT_EQ((int)f->size, 0, "total" + at);
+  }
+}
+
 static void cache_boundsTheTextOfTheStore() {
   if (!have({"cache"})) return;
   auto sized = [](const std::string& path) { return "/large" == path ? 90 : "/over" == path ? 101 : 40; };
@@ -1187,6 +1205,19 @@ static void telemetry_inactiveRecordsNothing() {
 
 // ============================ debug ====================================
 
+static void debug_aMaxOfZeroOrBelowKeepsNothing() {
+  if (!have({"debug"})) return;
+  for (int max : {0, -1}) {
+    Value seen = vlist();
+    auto f = std::make_shared<DebugFeature>();
+    auto h = fhMake(nullptr, {FF(f, fhMap({{"max", Value(max)}, {"onEntry", collectFn(seen)}}))});
+    h->op(fhOp("load"));
+    h->op(fhOp("list"));
+    ASSERT_EQ((int)f->entries.as_list()->size(), 0, "entries kept at a max of " + std::to_string(max));
+    ASSERT_EQ((int)seen.as_list()->size(), 2, "entries handed on at a max of " + std::to_string(max));
+  }
+}
+
 static void debug_redactsAndHonoursOnEntryMax() {
   if (!have({"debug"})) return;
   Value seen = vlist();
@@ -1476,6 +1507,19 @@ static void actionKeys_costActionFallsBackToOperationRate() {
 }
 
 // ============================ audit ====================================
+
+static void audit_aMaxOfZeroOrBelowKeepsNothing() {
+  if (!have({"audit"})) return;
+  for (int max : {0, -1}) {
+    Value sunk = vlist();
+    auto f = std::make_shared<AuditFeature>();
+    auto h = fhMake(nullptr, {FF(f, fhMap({{"max", Value(max)}, {"sink", collectFn(sunk)}}))});
+    h->op(fhOp("load"));
+    h->op(fhOp("list"));
+    ASSERT_EQ((int)f->records.as_list()->size(), 0, "records kept at a max of " + std::to_string(max));
+    ASSERT_EQ((int)sunk.as_list()->size(), 2, "records handed on at a max of " + std::to_string(max));
+  }
+}
 
 static void audit_oneRecordPerOpSinkActor() {
   if (!have({"audit", "netsim"})) return;
@@ -2341,6 +2385,7 @@ int main() {
   T_RUN(cache_valuesComeBackAsTheTransportGaveThem);
   T_RUN(cache_keepsWhatAWrapperBeneathItChanged);
   T_RUN(cache_handsOnUnreadWhatItWillNotStore);
+  T_RUN(cache_aMaxOfZeroOrBelowStoresNothing);
   T_RUN(cache_boundsTheTextOfTheStore);
   T_RUN(cache_anEntryGivesItsTextBack);
   T_RUN(cache_passesOtherThanJsonByUnread);
@@ -2378,6 +2423,7 @@ int main() {
   T_RUN(telemetry_keepsTheLastMaxSpans);
   T_RUN(telemetry_inactiveRecordsNothing);
 
+  T_RUN(debug_aMaxOfZeroOrBelowKeepsNothing);
   T_RUN(debug_redactsAndHonoursOnEntryMax);
   T_RUN(debug_capturesFailures);
   T_RUN(debug_injectedClockAndCustomRedact);
@@ -2397,6 +2443,7 @@ int main() {
   T_RUN(actionKeys_metricsBucketCleansTheAction);
   T_RUN(actionKeys_costBucketCleansTheAction);
   T_RUN(actionKeys_sensitiveKeyMasksTheAction);
+  T_RUN(audit_aMaxOfZeroOrBelowKeepsNothing);
   T_RUN(audit_oneRecordPerOpSinkActor);
   T_RUN(audit_defaultActorAnonymous);
   T_RUN(audit_injectedClock);

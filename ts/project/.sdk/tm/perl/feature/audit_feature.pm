@@ -109,7 +109,7 @@ sub _emit {
   my $recs = $track->{records};
   push @$recs, $record;
   my $max = defined $self->{options}{max} ? $self->{options}{max} : 1000;
-  shift @$recs while @$recs > $max;
+  shift @$recs while @$recs && @$recs > $max;
 
   my $sink = $self->{options}{sink};
   if (ref $sink eq 'CODE') {

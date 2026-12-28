@@ -1092,6 +1092,20 @@ describe("feature", function()
       end
     end)
 
+    it("stores nothing at a max of zero or below", function()
+      for _, max in ipairs({ 0, -1 }) do
+        local rec = recording_server(function(n) return make_texted('"' .. n .. '"') end)
+        local h = make_client({ features = {
+          { name = "cache", options = { max = max } },
+        }, server = rec.server })
+        assert.are.equal("1", h.op({ op = "load" }).data, max)
+        assert.are.equal("2", h.op({ op = "load" }).data, max)
+        local track = h.client._cache
+        assert.are.same({ 0, 0, 2 }, { track.hit, track.miss, track.bypass }, max)
+        assert.are.equal(0, #h.feature("cache").order, max)
+      end
+    end)
+
     it("bounds the text of the store", function()
       local sizes = { ["/a"] = 40, ["/b"] = 40, ["/c"] = 40, ["/large"] = 90, ["/over"] = 101 }
       local rec = recording_server(function(_, fetchdef)
@@ -1498,6 +1512,19 @@ describe("feature", function()
   -- debug -----------------------------------------------------------------
   if has_feature("debug") then describe("debug", function()
 
+    it("keeps nothing at a max of zero or below", function()
+      for _, max in ipairs({ 0, -1 }) do
+        local seen = 0
+        local h = make_client({ features = {
+          { name = "debug", options = { max = max, onEntry = function() seen = seen + 1 end } },
+        } })
+        h.op({ op = "load" })
+        h.op({ op = "list" })
+        assert.are.equal(0, #h.client._debug.entries, max)
+        assert.are.equal(2, seen, max)
+      end
+    end)
+
     it("captures a redacted trace and honours onEntry + max", function()
       local seen = {}
       local h = make_client({ features = {
@@ -1587,6 +1614,19 @@ describe("feature", function()
 
   -- audit -----------------------------------------------------------------
   if has_feature("audit") then describe("audit", function()
+
+    it("keeps nothing at a max of zero or below", function()
+      for _, max in ipairs({ 0, -1 }) do
+        local sunk = 0
+        local h = make_client({ features = {
+          { name = "audit", options = { max = max, sink = function() sunk = sunk + 1 end } },
+        } })
+        h.op({ op = "load" })
+        h.op({ op = "list" })
+        assert.are.equal(0, #h.client._audit.records, max)
+        assert.are.equal(2, sunk, max)
+      end
+    end)
 
     if has_feature("netsim") then it("one record per op with sink + actor", function()
       local sink = {}

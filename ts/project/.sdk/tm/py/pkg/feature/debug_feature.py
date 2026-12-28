@@ -170,7 +170,7 @@ class ProjectNameDebugFeature(ProjectNameBaseFeature):
         with self._lock:
             buf = self.client._debug["entries"]
             buf.append(entry)
-            while len(buf) > mx:
+            while buf and mx < len(buf):
                 buf.pop(0)
 
         on_entry = self.options.get("onEntry")

@@ -1046,6 +1046,21 @@ public class FeatureCacheTest
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AMaxOfZeroOrBelowStoresNothing(int max)
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var calls = 0;
+        var f = new CacheFeature();
+        var h = Fh.Make((_, _, _) => Fh.Texted("\"" + ++calls + "\""),
+            (f, new Dictionary<string, object?> { ["max"] = max }));
+        Assert.Equal("1", h.Op(new FhOpSpec { Op = "load" }).Data);
+        Assert.Equal("2", h.Op(new FhOpSpec { Op = "load" }).Data);
+        Assert.Equal((0, 0, 2, 0L), (f.Hit, f.Miss, f.Bypass, f.Size));
+    }
+
     [Fact]
     public void BoundsTheTextOfTheStore()
     {
@@ -1604,6 +1619,24 @@ public class FeatureTelemetryTest
 
 public class FeatureDebugTest
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AMaxOfZeroOrBelowKeepsNothing(int max)
+    {
+        if (Fh.SkipWithout("debug")) return;
+        var seen = 0;
+        var f = new DebugFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["max"] = max,
+            ["onEntry"] = (Action<Dictionary<string, object?>>)(_ => seen++),
+        }));
+        h.Op(new FhOpSpec { Op = "load" });
+        h.Op(new FhOpSpec { Op = "list" });
+        Assert.Equal((0, 2), (f.Entries.Count, seen));
+    }
+
     [Fact]
     public void RedactsAndHonoursOnentryMax()
     {
@@ -1753,6 +1786,24 @@ public class FeatureDebugTest
 
 public class FeatureAuditTest
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AMaxOfZeroOrBelowKeepsNothing(int max)
+    {
+        if (Fh.SkipWithout("audit")) return;
+        var sunk = 0;
+        var f = new AuditFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["max"] = max,
+            ["sink"] = (Action<Dictionary<string, object?>>)(_ => sunk++),
+        }));
+        h.Op(new FhOpSpec { Op = "load" });
+        h.Op(new FhOpSpec { Op = "list" });
+        Assert.Equal((0, 2), (f.Records.Count, sunk));
+    }
+
     [Fact]
     public void OneRecordPerOpSinkActor()
     {

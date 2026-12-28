@@ -904,6 +904,23 @@ final class FeatureCacheTest: XCTestCase {
     }
   }
 
+  func testAMaxOfZeroOrBelowStoresNothing() {
+    if Fh.skipWithout("cache") { return }
+    for max in [0, -1] {
+      var calls = 0
+      let server: FetcherFunc = { _, _, _ in
+        calls += 1
+        return Fh.texted("\"\(calls)\"")
+      }
+      let f = CacheFeature()
+      let h = Fh.make(server, (f, vm(("max", .int(Int64(max))))))
+      for read in ["1", "2"] {
+        XCTAssertEqual(h.op(FhOpSpec(op: "load")).data, .string(read), "max \(max)")
+      }
+      XCTAssertEqual([f.hit, f.miss, f.bypass, f.size], [0, 0, 2, 0], "max \(max)")
+    }
+  }
+
   func testBoundsTheTextOfTheStore() {
     if Fh.skipWithout("cache") { return }
     let sizes = ["/a": 40, "/b": 40, "/c": 40, "/large": 90, "/over": 101]
@@ -1260,6 +1277,19 @@ final class FeatureTelemetryTest: XCTestCase {
 // --- debug -------------------------------------------------------------------
 
 final class FeatureDebugTest: XCTestCase {
+  func testAMaxOfZeroOrBelowKeepsNothing() {
+    if Fh.skipWithout("debug") { return }
+    for max in [0, -1] {
+      var seen = 0
+      let onEntry: (VMap) -> Void = { _ in seen += 1 }
+      let f = DebugFeature()
+      let h = Fh.make(nil, (f, vm(("max", .int(Int64(max))), ("onEntry", .nat(onEntry)))))
+      _ = h.op(FhOpSpec(op: "load"))
+      _ = h.op(FhOpSpec(op: "list"))
+      XCTAssertEqual([f.entries.count, seen], [0, 2], "max \(max)")
+    }
+  }
+
   func testRedactsAndHonoursOnentryMax() {
     if Fh.skipWithout("debug") { return }
     var seen: [VMap] = []
@@ -1356,6 +1386,19 @@ final class FeatureDebugTest: XCTestCase {
 // --- audit -------------------------------------------------------------------
 
 final class FeatureAuditTest: XCTestCase {
+  func testAMaxOfZeroOrBelowKeepsNothing() {
+    if Fh.skipWithout("audit") { return }
+    for max in [0, -1] {
+      var sunk = 0
+      let sink: (VMap) -> Void = { _ in sunk += 1 }
+      let f = AuditFeature()
+      let h = Fh.make(nil, (f, vm(("max", .int(Int64(max))), ("sink", .nat(sink)))))
+      _ = h.op(FhOpSpec(op: "load"))
+      _ = h.op(FhOpSpec(op: "list"))
+      XCTAssertEqual([f.records.count, sunk], [0, 2], "max \(max)")
+    }
+  }
+
   func testOneRecordPerOpSinkActor() {
     if Fh.skipWithout("audit", "netsim") { return }
     var sunk: [VMap] = []

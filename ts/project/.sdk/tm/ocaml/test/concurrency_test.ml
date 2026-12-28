@@ -331,8 +331,7 @@ let generates (name : string) : bool =
   | Map _ -> true
   | _ -> false
 
-(* A cache that keeps nothing passes each request by, and its eviction ends
- * at an empty store, which it does holding the cache's lock. *)
+(* A cache that keeps nothing passes each request by. *)
 let () = test "requests pass a cache that keeps nothing" (fun () ->
     match first_lister () with
     | _ when not (generates "cache") -> print_endline "cache: skipped, this SDK lacks the cache feature"

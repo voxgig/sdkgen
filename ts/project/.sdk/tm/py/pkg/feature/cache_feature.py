@@ -213,7 +213,10 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         if entry is not None:
             self._size -= entry["size"]
 
+    # No text where the store may hold no entry.
     def _size_max(self):
+        if self.options.get("max") is not None and self.options.get("max") < 1:
+            return -1
         size = self.options.get("size")
         mx = size.get("max") if isinstance(size, dict) else None
         return 33554432 if mx is None else mx

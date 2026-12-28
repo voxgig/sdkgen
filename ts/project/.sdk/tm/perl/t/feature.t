@@ -845,6 +845,15 @@ if (has_feature('cache')) {
     is(scalar keys %{ $h->feature('cache')->{store} }, 0, "cache does not store $what");
   }
 
+  for my $max (0, -1) {
+    my ($server) = recording_server(sub { (make_texted('"' . $_[0] . '"'), undef) });
+    my $h = harness([fspec('cache', 'max' => $max)], server => $server);
+    is_deeply([$h->op->{data}, $h->op->{data}], ['1', '2'], "cache with a max of $max reads each time");
+    is_deeply($h->track('_cache'), { 'hit' => 0, 'miss' => 0, 'bypass' => 2 },
+      "cache with a max of $max passes each by");
+    is(scalar keys %{ $h->feature('cache')->{store} }, 0, "cache stores nothing at a max of $max");
+  }
+
   {
     my %sizes = ('/a' => 40, '/b' => 40, '/c' => 40, '/large' => 90, '/over' => 101);
     my $calls = 0;
@@ -1221,6 +1230,15 @@ if (has_feature('debug')) {
     is($seen->[0]{headers}{authorization}, '[redacted]', 'debug redacts authorization');
   }
 
+  for my $max (0, -1) {
+    my $seen = [];
+    my $h = harness([fspec('debug', 'max' => $max, 'onEntry' => sub { push @$seen, $_[0] })]);
+    $h->op;
+    $h->op('opname' => 'list');
+    is_deeply([scalar @{ $h->track('_debug')->{entries} }, scalar @$seen], [0, 2],
+      "debug keeps nothing at a max of $max");
+  }
+
   if (has_feature('netsim')) {
     my $h = harness([
       fspec('netsim', 'failTimes' => 1, 'failStatus' => 500),
@@ -1311,6 +1329,15 @@ if (has_feature('audit')) {
     my $rec = $h->track('_audit')->{records}[0];
     is($rec->{actor}, 'anonymous', 'audit default actor');
     is($rec->{ts}, 42, 'audit injected clock');
+  }
+
+  for my $max (0, -1) {
+    my $sink = [];
+    my $h = harness([fspec('audit', 'max' => $max, 'sink' => sub { push @$sink, $_[0] })]);
+    $h->op;
+    $h->op('opname' => 'list');
+    is_deeply([scalar @{ $h->track('_audit')->{records} }, scalar @$sink], [0, 2],
+      "audit keeps nothing at a max of $max");
   }
 
   {

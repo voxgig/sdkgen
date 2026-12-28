@@ -828,6 +828,22 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "cache stores nothing at a max of zero or below" do
+    if has?("cache") do
+      for max <- [0, -1] do
+        {server, _calls} = FH.recording_server(fn n, _fd -> {FH.make_texted("\"#{n}\""), nil} end)
+        h = harness([fspec("cache", %{"max" => max})], %{server: server})
+        assert {FH.op(h, %{}).data, FH.op(h, %{}).data} == {"1", "2"}, "max #{max}"
+        counts = track(h, "_cache")
+
+        assert Enum.map(["hit", "miss", "bypass"], &S.getprop(counts, &1)) == [0, 0, 2],
+               "max #{max}"
+
+        assert S.getprop(FH.feature(h, "cache"), "size") == 0
+      end
+    end
+  end
+
   test "cache bounds the text of the store" do
     if has?("cache") do
       sizes = %{"/a" => 40, "/b" => 40, "/c" => 40, "/large" => 90, "/over" => 101}
@@ -1193,6 +1209,20 @@ defmodule ProjectName.FeatureTest do
 
   # === debug ===
 
+  test "debug keeps nothing at a max of zero or below" do
+    if has?("debug") do
+      for max <- [0, -1] do
+        me = self()
+        h = harness([fspec("debug", %{"max" => max, "onEntry" => fn _ -> send(me, :entry) end})])
+        FH.op(h, %{})
+        FH.op(h, %{op: "list"})
+        assert S.size(S.getprop(track(h, "_debug"), "entries")) == 0, "max #{max}"
+        assert_received :entry
+        assert_received :entry
+      end
+    end
+  end
+
   test "debug captures a redacted trace and honours onEntry and max" do
     if has?("debug") do
       seen = S.jt([])
@@ -1324,6 +1354,20 @@ defmodule ProjectName.FeatureTest do
       rec = S.getelem(S.getprop(track(h, "_audit"), "records"), 0)
       assert S.getprop(rec, "actor") == "anonymous"
       assert S.getprop(rec, "ts") == 42
+    end
+  end
+
+  test "audit keeps nothing at a max of zero or below" do
+    if has?("audit") do
+      for max <- [0, -1] do
+        me = self()
+        h = harness([fspec("audit", %{"max" => max, "sink" => fn _ -> send(me, :record) end})])
+        FH.op(h, %{})
+        FH.op(h, %{op: "list"})
+        assert S.size(S.getprop(track(h, "_audit"), "records")) == 0, "max #{max}"
+        assert_received :record
+        assert_received :record
+      end
     end
   end
 

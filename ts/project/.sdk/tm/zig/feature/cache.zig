@@ -265,8 +265,9 @@ fn full(track: *CacheTrack, options: Value, more: usize) bool {
     return track.store.count() >= max or over(options, track.size + more);
 }
 
-// Whether this much text is over the bound.
+// Whether this much text is over the bound, as any is where the store may hold no entry.
 fn over(options: Value, size: usize) bool {
+    if (sup.fopt_int(options, "max", 256) < 1) return true;
     return sup.fopt_num(sup.fopt_map(options, "size"), "max", 33554432) < @as(f64, @floatFromInt(size));
 }
 

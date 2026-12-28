@@ -210,8 +210,10 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     }
   }
 
+  // No text where the store may hold no entry.
   private def sizeMax(): Long =
-    FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432).toLong
+    if (FeatureOptions.foptInt(this.options, "max", 256) < 1) -1L
+    else FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432).toLong
 
   // A body the transport could not read as JSON passes through, for the operation to report.
   // A body that declares another type than JSON, or is too long, passes by unread.

@@ -586,6 +586,14 @@ class TestCacheFeature:
         assert h.client._cache["bypass"] == 1
         assert len(h.feature("cache").store) == 0
 
+    @pytest.mark.parametrize("bound", [0, -1])
+    def test_a_max_of_zero_or_below_stores_nothing(self, bound):
+        server, _calls = recording_server(lambda n, _fd: make_texted('"' + str(n) + '"'))
+        h = make_client([{"name": "cache", "options": {"max": bound}}], server=server)
+        assert [h.op(op="load")["data"] for _ in range(2)] == ["1", "2"]
+        assert h.client._cache == {"hit": 0, "miss": 0, "bypass": 2}
+        assert len(h.feature("cache").store) == 0
+
     def test_bounds_the_text_of_the_store(self):
         sizes = {"/a": 40, "/b": 40, "/c": 40, "/large": 90, "/over": 101}
         calls = []
@@ -983,6 +991,14 @@ class TestDebugFeature:
         assert len(seen) == 2
         assert seen[0]["headers"]["authorization"] == "[redacted]"
 
+    @pytest.mark.parametrize("bound", [0, -1])
+    def test_a_max_of_zero_or_below_keeps_nothing(self, bound):
+        seen = []
+        h = make_client([{"name": "debug", "options": {"max": bound, "onEntry": seen.append}}])
+        h.op(op="load")
+        h.op(op="list")
+        assert (len(h.client._debug["entries"]), len(seen)) == (0, 2)
+
     # Drives netsim as the simulated network: runnable only when this
     # SDK was generated with it (the harness skips absent features).
     @pytest.mark.skipif(not has_feature("netsim"),
@@ -1052,6 +1068,14 @@ class TestDebugFeature:
 # --- audit ---------------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("audit"), reason="audit not in this SDK")
 class TestAuditFeature:
+
+    @pytest.mark.parametrize("bound", [0, -1])
+    def test_a_max_of_zero_or_below_keeps_nothing(self, bound):
+        sink = []
+        h = make_client([{"name": "audit", "options": {"max": bound, "sink": sink.append}}])
+        h.op(op="load")
+        h.op(op="list")
+        assert (len(h.client._audit["records"]), len(sink)) == (0, 2)
 
     # Drives netsim as the simulated network: runnable only when this
     # SDK was generated with it (the harness skips absent features).

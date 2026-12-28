@@ -205,7 +205,7 @@ class ProjectNameDebugFeature extends ProjectNameBaseFeature
 
         $client = $this->client;
         $client->_debug['entries'][] = $entry;
-        $max = is_numeric($this->options['max'] ?? null) ? (int)$this->options['max'] : 100;
+        $max = is_numeric($this->options['max'] ?? null) ? max(0, (int)$this->options['max']) : 100;
         while (count($client->_debug['entries']) > $max) {
             array_shift($client->_debug['entries']);
         }

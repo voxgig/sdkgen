@@ -980,6 +980,21 @@ static voxgig_value* rep_numbered(void* ud, int64_t n, voxgig_value* fd, Context
   return 9 == n ? fh_response(500, v_undef(), v_undef()) : fh_texted(text, v_undef());
 }
 
+static void test_cache_a_max_of_zero_or_below_stores_nothing(void) {
+  if (!fh_present("cache")) return;
+  for (int max = 0; -1 <= max; max--) {
+    Feature* f = feature_cache_new();
+    FhFeat feats[] = {{f, cmap(1, "max", v_num(max))}};
+    FhHarness h = fh_make(fh_recorder(rep_numbered, NULL, NULL), feats, 1);
+    CHECK_STR_EQ(compact(fh_op(&h, op_load()).data), "\"1\"", "cache max 0 or below: the first read");
+    CHECK_STR_EQ(compact(fh_op(&h, op_load()).data), "\"2\"", "cache max 0 or below: the second read");
+    CHECK_INT_EQ(fh_track_int(f, "hit"), 0, "cache max 0 or below: hits");
+    CHECK_INT_EQ(fh_track_int(f, "miss"), 0, "cache max 0 or below: misses");
+    CHECK_INT_EQ(fh_track_int(f, "bypass"), 2, "cache max 0 or below: passed by");
+    CHECK_INT_EQ(fh_track_int(f, "size"), 0, "cache max 0 or below: total");
+  }
+}
+
 static void test_cache_an_entry_gives_its_text_back(void) {
   if (!fh_present("cache")) return;
   static const struct {
@@ -1536,6 +1551,20 @@ static void test_telemetry_inactive_records_nothing(void) {
 // debug
 // =============================================================================
 
+static void test_debug_a_max_of_zero_or_below_keeps_nothing(void) {
+  if (!fh_present("debug")) return;
+  for (int max = 0; -1 <= max; max--) {
+    voxgig_value* seen = v_list();
+    Feature* f = feature_debug_new();
+    FhFeat feats[] = {{f, cmap(2, "max", v_num(max), "onEntry", vfn(collect_fn, seen))}};
+    FhHarness h = fh_make(NULL, feats, 1);
+    fh_op(&h, op_load());
+    fh_op(&h, op_load());
+    CHECK_INT_EQ(fh_track_int(f, "entries"), 0, "debug: max 0 or below keeps nothing");
+    CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(seen)), 2, "debug: max 0 or below hands both on");
+  }
+}
+
 static void test_debug_redacts_and_honours_onentry_max(void) {
   if (!fh_present("debug")) return;
   voxgig_value* seen = v_list();
@@ -1663,6 +1692,20 @@ static void test_debug_trace_keeps_the_body_size_never_a_sensitive_field(void) {
 // =============================================================================
 // audit
 // =============================================================================
+
+static void test_audit_a_max_of_zero_or_below_keeps_nothing(void) {
+  if (!fh_present("audit")) return;
+  for (int max = 0; -1 <= max; max--) {
+    voxgig_value* sunk = v_list();
+    Feature* f = feature_audit_new();
+    FhFeat feats[] = {{f, cmap(2, "max", v_num(max), "sink", vfn(collect_fn, sunk))}};
+    FhHarness h = fh_make(NULL, feats, 1);
+    fh_op(&h, op_load());
+    fh_op(&h, op_load());
+    CHECK_INT_EQ(fh_track_int(f, "records"), 0, "audit: max 0 or below keeps nothing");
+    CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(sunk)), 2, "audit: max 0 or below hands both on");
+  }
+}
 
 static void test_audit_one_record_per_op_sink_actor(void) {
   if (!fh_present("audit,netsim")) return;
@@ -2921,6 +2964,7 @@ int main(void) {
   RUN(test_cache_values_come_back_as_the_transport_gave_them);
   RUN(test_cache_keeps_what_a_wrapper_beneath_it_changed);
   RUN(test_cache_hands_on_unread_what_it_will_not_store);
+  RUN(test_cache_a_max_of_zero_or_below_stores_nothing);
   RUN(test_cache_bounds_the_text_of_the_store);
   RUN(test_cache_an_entry_gives_its_text_back);
   RUN(test_cache_passes_other_than_json_by_unread);
@@ -2959,6 +3003,7 @@ int main(void) {
   RUN(test_telemetry_keeps_the_last_max_spans);
   RUN(test_telemetry_inactive_records_nothing);
   // debug
+  RUN(test_debug_a_max_of_zero_or_below_keeps_nothing);
   RUN(test_debug_redacts_and_honours_onentry_max);
   RUN(test_debug_captures_failures);
   RUN(test_debug_injected_clock_and_custom_redact);
@@ -2966,6 +3011,7 @@ int main(void) {
   RUN(test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef);
   RUN(test_debug_trace_keeps_the_body_size_never_a_sensitive_field);
   // audit
+  RUN(test_audit_a_max_of_zero_or_below_keeps_nothing);
   RUN(test_audit_one_record_per_op_sink_actor);
   RUN(test_audit_default_actor_anonymous);
   RUN(test_audit_injected_clock);

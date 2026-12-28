@@ -578,6 +578,18 @@ describe('feature', () => {
       strictEqual(rec.calls.length, 1)
     })
 
+    test('a max of zero or below stores nothing', async () => {
+      for (const max of [0, -1]) {
+        const rec = recordingServer((n: number) => makeTexted('"' + n + '"'))
+        const h = makeClient({ features: [{ name: 'cache', options: { max } }], server: rec.server })
+        for (const read of ['1', '2']) {
+          strictEqual((await h.op({ op: 'load' })).data, read)
+        }
+        deepStrictEqual(h.client._cache, { hit: 0, miss: 0, bypass: 2 }, 'max ' + max)
+        strictEqual(h.feature('cache')._store.size, 0)
+      }
+    })
+
     test('size.max bounds the text of the whole store', async () => {
       const sizes: any = { '/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101 }
       let calls = 0
@@ -779,6 +791,16 @@ describe('feature', () => {
       strictEqual(seen[0].headers.authorization, '[redacted]')
     })
 
+    test('a max of zero or below keeps nothing', async () => {
+      for (const max of [0, -1]) {
+        const seen: any[] = []
+        const h = makeClient({ features: [{ name: 'debug', options: { max, onEntry: (e: any) => seen.push(e) } }] })
+        await h.op({ op: 'load' })
+        await h.op({ op: 'list' })
+        deepStrictEqual([h.client._debug.entries.length, seen.length], [0, 2], 'max ' + max)
+      }
+    })
+
     test('captures failures', { skip: skipWithout('netsim') }, async () => {
       const h = makeClient({ features: [
         { name: 'netsim', options: { failTimes: 1, failStatus: 500 } },
@@ -849,6 +871,16 @@ describe('feature', () => {
       strictEqual(recs[0].actor, 'svc')
       strictEqual(recs[1].actor, 'per-call')
       strictEqual(sink.length, 2)
+    })
+
+    test('a max of zero or below keeps nothing', async () => {
+      for (const max of [0, -1]) {
+        const seen: any[] = []
+        const h = makeClient({ features: [{ name: 'audit', options: { max, sink: (r: any) => seen.push(r) } }] })
+        await h.op({ op: 'load' })
+        await h.op({ op: 'list' })
+        deepStrictEqual([h.client._audit.records.length, seen.length], [0, 2], 'max ' + max)
+      }
     })
   })
 

@@ -995,6 +995,21 @@ fn replyNumbered(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
     return fh.fh_texted(std.fmt.allocPrint(h.A(), "\"{d}\"", .{n}) catch unreachable, vnull());
 }
 
+test "feature cache: a max of zero or below stores nothing" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    for ([_]i64{ 0, -1 }) |bound| {
+        const f = sdk.CacheFeature.make();
+        const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
+        const rec = fh.Recorder.new(replyNumbered);
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "max", h.vnum(bound) }}) }});
+        for ([_][]const u8{ "1", "2" }) |read| {
+            try testing.expect(h.veq(hh.op(.{ .op = "load" }).data, h.vstr(read)));
+        }
+        try testing.expect(cf.track.hit == 0 and cf.track.miss == 0 and cf.track.bypass == 2);
+        try testing.expect(cf.track.size == 0);
+    }
+}
+
 test "feature cache: an entry gives its text back" {
     if (!fh.fh_present(&.{"cache"})) return;
     const clock = fh.FhClock.new();
@@ -1375,6 +1390,23 @@ test "feature telemetry: inactive records nothing" {
 // debug
 // =====================================================================
 
+test "feature debug: a max of zero or below keeps nothing" {
+    if (!fh.fh_present(&.{"debug"})) return;
+    for ([_]i64{ 0, -1 }) |bound| {
+        const seen = fh.Collector.new();
+        const f = sdk.DebugFeature.make();
+        const df: *sdk.DebugFeature = @ptrCast(@alignCast(f.ptr));
+        const hh = fh.fh_make(null, &.{.{ .feat = f, .options = h.jo(&.{
+            .{ "max", h.vnum(bound) },
+            .{ "onEntry", seen.fn_val() },
+        }) }});
+        _ = hh.op(.{ .op = "load" });
+        _ = hh.op(.{ .op = "list" });
+        try testing.expect(df.entries.items.len == 0);
+        try testing.expect(seen.len() == 2);
+    }
+}
+
 test "feature debug: redacts and honours onentry max" {
     if (!fh.fh_present(&.{"debug"})) return;
     const seen = fh.Collector.new();
@@ -1497,6 +1529,23 @@ test "feature debug: trace keeps the size of the body sent, never a field under 
 // =====================================================================
 // audit
 // =====================================================================
+
+test "feature audit: a max of zero or below keeps nothing" {
+    if (!fh.fh_present(&.{"audit"})) return;
+    for ([_]i64{ 0, -1 }) |bound| {
+        const sunk = fh.Collector.new();
+        const f = sdk.AuditFeature.make();
+        const af: *sdk.AuditFeature = @ptrCast(@alignCast(f.ptr));
+        const hh = fh.fh_make(null, &.{.{ .feat = f, .options = h.jo(&.{
+            .{ "max", h.vnum(bound) },
+            .{ "sink", sunk.fn_val() },
+        }) }});
+        _ = hh.op(.{ .op = "load" });
+        _ = hh.op(.{ .op = "list" });
+        try testing.expect(af.records.items.len == 0);
+        try testing.expect(sunk.len() == 2);
+    }
+}
 
 test "feature audit: one record per op sink actor" {
     if (!fh.fh_present(&.{ "audit", "netsim" })) return;

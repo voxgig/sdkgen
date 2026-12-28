@@ -165,8 +165,12 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         unset($this->store[$key]);
     }
 
+    // No text where the store may hold no entry.
     private function _sizeMax(): int
     {
+        if (is_numeric($this->options['max'] ?? null) && (int)$this->options['max'] < 1) {
+            return -1;
+        }
         $size = $this->options['size'] ?? null;
         $max = is_array($size) ? $size['max'] ?? null : null;
         return is_numeric($max) ? (int)$max : 33554432;
