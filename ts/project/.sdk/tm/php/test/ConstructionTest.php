@@ -1015,6 +1015,21 @@ class ConstructionTest extends TestCase
         }
     }
 
+    // An option's type alone says whether an empty array is a map, at any depth.
+    public function test_construction_an_empty_array_is_the_map_its_type_asks_for(): void
+    {
+        $either = ['`$NOF`', ['min' => 1], '`$MAP`', '`$NIL`'];
+        $spec = ['plain' => '`$MAP`', 'maybe' => $either, 'list' => '`$LIST`', 'names' => ['`$CHILD`', '`$STRING`'],
+            'deep' => ['inner' => new \stdClass(), 'items' => ['`$CHILD`', ['when' => $either, 'tags' => '`$LIST`']]],
+            'open' => ['`$CHILD`' => '`$MAP`']];
+        $given = ['plain' => [], 'maybe' => [], 'list' => [], 'names' => [], 'open' => ['any' => []],
+            'deep' => ['inner' => [], 'items' => [['when' => [], 'tags' => []]]]];
+        $this->assertSame('{"plain":{},"maybe":{},"list":[],"names":[],"open":{"any":{}},' .
+            '"deep":{"inner":{},"items":[{"when":{},"tags":[]}]}}',
+            json_encode(ProjectNameHelpers::empty_maps($given, $spec)));
+        $this->assertSame('{}', json_encode(ProjectNameHelpers::empty_maps([], $spec)));
+    }
+
     // Each map an option with a default sits in: an empty one is filled, and a
     // value of another kind is refused, never replaced by the defaults. So is one
     // in place of the feature map that test mode switches the mock on in.

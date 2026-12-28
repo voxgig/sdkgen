@@ -7686,11 +7686,11 @@ main: kit: option: {
 }
 `
 
-// What the project of the moved lanes requires as well: an option of the project
-// or the base model for each kind of value, the choice of a scheme, and options
-// of features. A credential a declared scheme takes is the auth switch's to
-// require, so it is not one. The model starts clienttrack, rbac and retry, which
-// a suite allows for wherever it counts requests or scripts an answer.
+// What the project of the moved lanes requires as well: an option for each kind
+// of value, the choice of a scheme, and options of features; its credential is
+// the auth switch's to require. The model starts clienttrack, rbac and retry,
+// which a suite allows for wherever it counts requests or scripts an answer, and
+// gives options of its own an empty map as a default, at the top and in a map.
 const MOVED_REQUIRED = REQUIRED_OPTIONS + `
 main: kit: option: {
   'auth.scheme': required: true
@@ -7698,6 +7698,8 @@ main: kit: option: {
   'feature.log.level': required: true
   'feature.rbac.realm': required: true
   'feature.retry.jitter': required: true
+  widgets: { type: '\`$MAP\`', default: {}, desc: 'Widgets, by name.' }
+  panel: { default: { size: 2, marks: {} }, desc: 'How a panel is drawn.' }
 }
 main: kit: feature: clienttrack: config: options: active: true
 main: kit: feature: rbac: {

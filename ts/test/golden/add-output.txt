@@ -1689,7 +1689,7 @@ tm/php/Makefile 8f40f7c1e571
 tm/php/core/Context.php edf155933f10
 tm/php/core/Control.php 71de88717c35
 tm/php/core/Error.php f2d7140be9dc
-tm/php/core/Helpers.php 354fdb076279
+tm/php/core/Helpers.php a24c7c9e1aba
 tm/php/core/Operation.php dde7df1447a3
 tm/php/core/Response.php 747e2f3792b7
 tm/php/core/Result.php 6ab290d44d40
@@ -1701,7 +1701,7 @@ tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php 6f08268c8c68
-tm/php/test/ConstructionTest.php 1639c54d00c2
+tm/php/test/ConstructionTest.php a41c05cd408e
 tm/php/test/FeatureCorpusTest.php 386dc43b2f51
 tm/php/test/FeatureTest.php c42b871fcf29
 tm/php/test/FileContentTest.php dc06f07d556f
@@ -1727,7 +1727,7 @@ tm/php/utility/Graphql.php d5b9f6cc8b3b
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
 tm/php/utility/MakeFetchDef.php 3c83e0ef9867
-tm/php/utility/MakeOptions.php 93f3b5bf47da
+tm/php/utility/MakeOptions.php e82c6b50268a
 tm/php/utility/MakePoint.php d6f822dfc4dc
 tm/php/utility/MakeRequest.php 9c38e355d6d9
 tm/php/utility/MakeResponse.php df7020149617
