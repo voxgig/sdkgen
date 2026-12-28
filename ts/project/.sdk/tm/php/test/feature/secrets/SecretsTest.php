@@ -1252,6 +1252,8 @@ class ProjectNameSecretsTest extends TestCase
             $client = $this->withSecrets(function (bool $adopt) use ($counting, $exchange) {
                 $opts = [
                     'base' => 'http://exchange.test/api',
+                    // The project may give every client a prefix, which the paths below leave out.
+                    'path' => ['prefix' => ''],
                     'system' => ['fetch' => $counting],
                     'feature' => $this->secretsOpts(['name' => 'refresh_token', 'exchange' => $exchange]),
                 ];

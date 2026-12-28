@@ -769,6 +769,8 @@ func TestPipelineDirectLetsGoUnread(t *testing.T) {
 					return res, nil
 				},
 			},
+			// A cache would read the answer itself.
+			"feature": map[string]any{"cache": map[string]any{"active": false}},
 		}))
 		res, err := client.Direct(map[string]any{"path": "/thing"})
 		if nil != err || true != res["ok"] {

@@ -1604,6 +1604,8 @@ final class SecretsFeatureTest: XCTestCase {
       let opts = VMap()
       opts.entries["base"] = .string(SecretsFeatureTest.BASE)
       opts.entries["allow"] = .map(vm(("op", .list([.string("direct")]))))
+      // The project may give every client a prefix, which the paths a test names leave out.
+      opts.entries["path"] = .map(vm(("prefix", .string(""))))
       opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
       opts.entries["feature"] = chainOpts(working("REFRESH01"), [exchange])
       if extend {

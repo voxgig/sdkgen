@@ -1923,6 +1923,8 @@ class SecretsTest {
     val opts = keyed(map(
       "base" to BASE,
       "allow" to map("op" to listOf("direct", "graphql")),
+      // The project may give every client a prefix, which the paths a test names leave out.
+      "path" to map("prefix" to ""),
       "system" to map("fetch" to fetch),
       "feature" to map("secrets" to map(
         "active" to true,

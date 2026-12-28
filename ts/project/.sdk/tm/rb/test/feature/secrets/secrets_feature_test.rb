@@ -1199,6 +1199,8 @@ class SecretsFeatureTest < Minitest::Test
       client = with_secrets do |extend_it|
         o = {
           "base" => "http://exchange.test/api",
+          # The project may give every client a prefix, which the paths below leave out.
+          "path" => { "prefix" => "" },
           "system" => { "fetch" => counting },
           "feature" => secrets_opts({ "name" => "refresh_token", "exchange" => exchange }),
         }

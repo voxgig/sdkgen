@@ -1174,7 +1174,9 @@ describe("secrets", function()
         end
         local xopts = { active = true, path = "auth/token" }
         for k, v in pairs(exchange or {}) do xopts[k] = v end
-        exchange_client({ fetch = counting }, { exchange = xopts }):direct({ path = "/thing" })
+        -- The project may give every client a prefix, which the paths below leave out.
+        exchange_client({ fetch = counting }, { exchange = xopts }, { path = { prefix = "" } })
+          :direct({ path = "/thing" })
         local out = {}
         for i, entry in ipairs(seen) do out[i] = entry.what .. ": " .. entry.released end
         return out

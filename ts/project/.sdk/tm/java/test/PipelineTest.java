@@ -635,9 +635,10 @@ public class PipelineTest {
         }
         return res;
       };
+      // A cache would read the answer itself.
       Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
           "auth", fhMap("active", false), "base", "http://direct.test/api",
-          "allow", fhMap("op", List.of("direct")),
+          "allow", fhMap("op", List.of("direct")), "feature", fhMap("cache", fhMap("active", false)),
           "system", fhMap("fetch", fetch)))).direct(fhMap("path", "/thing"));
       assertEquals(true, res.get("ok"), shape + ": " + res);
       shapes.put(shape, body.count());

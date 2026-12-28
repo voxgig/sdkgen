@@ -626,8 +626,10 @@ describe("pipeline", function()
 
     local function direct(fetch)
       local sdk = require("project-name-_sdk")
+      -- A cache would read the answer itself, and retry ask for another.
       local client = sdk.new(runner.at_path({ auth = { active = false },
-        base = "http://direct.test/api", system = { fetch = fetch } }))
+        base = "http://direct.test/api", system = { fetch = fetch },
+        feature = { cache = { active = false }, retry = { active = false } } }))
       return client:direct({ path = "/thing" })
     end
 

@@ -636,8 +636,11 @@ class TestDirect:
 
     @staticmethod
     def _direct(fetch):
+        # A cache would read the answer itself, and retry ask for another.
         client = ProjectNameSDK(at_path({"auth": {"active": False},
                                          "base": "http://direct.test/api",
+                                         "feature": {"cache": {"active": False},
+                                                     "retry": {"active": False}},
                                          "system": {"fetch": fetch}}))
         return client.direct({"path": "/thing"})
 

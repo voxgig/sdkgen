@@ -1164,8 +1164,10 @@ static const char* letgo_line(Letgo* g, char* out, size_t size) {
 
 static void letgo_direct(Letgo* g, voxgig_value* secretsopts, voxgig_value* extra) {
   setp(secretsopts, "active", v_bool(true));
-  voxgig_value* opts = cmap(3,
+  /* The project may give every client a prefix, which the paths below leave out. */
+  voxgig_value* opts = cmap(4,
     "base", v_str("http://api.test"),
+    "path", cmap(1, "prefix", v_str("")),
     "system", cmap(1, "fetch", vfn(letgo_fetch, g)),
     "feature", cmap(1, "secrets", secretsopts));
   with_cred(opts, extra);

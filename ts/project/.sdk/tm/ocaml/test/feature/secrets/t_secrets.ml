@@ -1129,7 +1129,9 @@ let () =
                 ("headers", if "" = location then empty_map () else jo [("location", Str location)]);
                 ("json", json_thunk (jo [("access_token", Str ("ACCESS" ^ string_of_int n)); ("id", Str "r01")]));
                 ("cancel", vfunc0 (fun () -> incr released; Noval))]);
-        ignore (direct (live ~base fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg extra]));
+        (* The project may give every client a prefix, which the paths below leave out. *)
+        let sdkopts = [("path", jo [("prefix", Str "")])] in
+        ignore (direct (live ~sdkopts ~base fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg extra]));
         String.concat ", " (List.map (fun (label, n) -> label ^ ": " ^ string_of_int !n) !seen) in
       let retried = run [] (fun path n -> ((if "/thing" = path && 1 = n then 401 else 200), "")) in
       let refused = run [] (fun path n -> ((if "/thing" = path then 401 else if 1 = n then 200 else 500), "")) in

@@ -2514,6 +2514,8 @@ public class SecretsFeatureTest
             {
                 ["base"] = SecretsBase,
                 ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
+                // The project may give every client a prefix, which the paths a test names leave out.
+                ["path"] = new Dictionary<string, object?> { ["prefix"] = "" },
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
                 ["feature"] = feature,
             };

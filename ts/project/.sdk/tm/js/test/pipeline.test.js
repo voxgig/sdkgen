@@ -159,6 +159,8 @@ describe('pipeline:direct', () => {
       const fetch = async () => answer
       const sdk = new ProjectNameSDK(atPath({
         auth: { active: false }, base: 'http://direct.test/api', system: { fetch },
+        // A cache would read the answer itself.
+        feature: { cache: { active: false } },
       }))
       const res = await sdk.direct({ path: '/thing' })
       strictEqual(res.ok, true, shape + ': ' + res.err?.message)

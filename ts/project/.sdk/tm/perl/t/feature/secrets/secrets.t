@@ -1308,7 +1308,9 @@ sub exchange_sdk {
       }
       return ($res, $err);
     };
-    exchange_sdk({ 'fetch' => $counting }, $x)->direct({ 'path' => '/thing' });
+    # The project may give every client a prefix, which the paths below leave out.
+    exchange_sdk({ 'fetch' => $counting }, $x, { 'path' => { 'prefix' => '' } })
+      ->direct({ 'path' => '/thing' });
     return [map { "$_->[0]: $_->[1]{released}" } @seen];
   };
 

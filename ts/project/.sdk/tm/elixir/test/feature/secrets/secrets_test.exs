@@ -1518,7 +1518,9 @@ defmodule ProjectName.SecretsTest do
             {"exchange", x}
           ])
 
-        ProjectName.direct(sdk(%{fetch: fetch}, [{"feature", fopts}]), S.jm(["path", "/thing"]))
+        # The project may give every client a prefix, which the paths below leave out.
+        opts = [{"feature", fopts}, {"path", S.jm(["prefix", ""])}]
+        ProjectName.direct(sdk(%{fetch: fetch}, opts), S.jm(["path", "/thing"]))
 
         t
         |> :ets.tab2list()

@@ -634,8 +634,10 @@ sub request_spec {
 
 sub direct_via {
   my ($fetch) = @_;
+  # A cache would read the answer itself, and retry ask for another.
   my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => { 'active' => 0 },
-    'base' => 'http://direct.test/api', 'system' => { 'fetch' => $fetch } }));
+    'base' => 'http://direct.test/api', 'system' => { 'fetch' => $fetch },
+    'feature' => { 'cache' => { 'active' => 0 }, 'retry' => { 'active' => 0 } } }));
   return $sdk->direct({ 'path' => '/thing' });
 }
 

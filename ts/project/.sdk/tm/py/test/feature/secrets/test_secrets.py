@@ -970,6 +970,9 @@ class TestSecretsReviewPins(unittest.TestCase):
 
                 secrets_sdk({
                     "base": "http://exchange.test/api",
+                    # The project may give every client a prefix, which the
+                    # paths below leave out.
+                    "path": {"prefix": ""},
                     "system": {"fetch": counting},
                     "feature": {"secrets": {
                         "active": True,

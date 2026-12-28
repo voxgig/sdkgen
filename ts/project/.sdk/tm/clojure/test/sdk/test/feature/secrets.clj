@@ -1281,7 +1281,9 @@
                                           [res err])))
                                 secrets (doto (xsecrets)
                                           (vs/setprop "exchange" (doto (xopts) (vs/setprop "redirect" redirect))))]
-                            (client/direct (live-sdk stub :secrets secrets) (vs/jm "path" "/thing"))
+                            ;; The project may give every client a prefix, which the paths below leave out.
+                            (client/direct (live-sdk stub :secrets secrets :extra (vs/jm "path" (vs/jm "prefix" "")))
+                                           (vs/jm "path" "/thing"))
                             (mapv (fn [[nm released]] (str nm ": " @released)) @seen)))
                    moved (let [w (wire [] nil)]
                            (fn [n url fd]

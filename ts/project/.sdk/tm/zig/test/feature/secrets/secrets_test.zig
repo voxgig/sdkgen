@@ -1450,6 +1450,8 @@ const LetGo = struct {
     fn direct(self: *LetGo, feature_opts: Value, sdkopts: Value) []const u8 {
         const opts: Value = if (sdkopts == .object) sdkopts else h.omap();
         h.setp(opts, "base", h.vstr(BASE));
+        // The project may give every client a prefix, which the paths a test names leave out.
+        h.setp(opts, "path", h.jo(&.{.{ "prefix", h.vstr("") }}));
         h.setp(opts, "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(self), call) }}));
         h.setp(opts, "feature", h.jo(&.{.{ "secrets", feature_opts }}));
         _ = direct_probe(sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok);

@@ -1722,6 +1722,8 @@ static void letGoDirect(std::shared_ptr<LetGo> g, Value secretsopts, const Value
   map_put(secretsopts, "active", Value(true));
   Value opts = vmap({
     {"base", Value(std::string("http://api.test"))},
+    // The project may give every client a prefix, which the paths below leave out.
+    {"path", vmap({{"prefix", Value(std::string(""))}})},
     {"system", vmap({{"fetch", letGoFetch(g)}})},
     {"feature", vmap({{"secrets", secretsopts}})}});
   withCred(opts, extra);

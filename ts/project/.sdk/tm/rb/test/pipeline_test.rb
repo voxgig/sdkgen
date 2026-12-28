@@ -640,8 +640,10 @@ class PipelineTest < Minitest::Test
   # === direct ===
 
   def direct(fetch)
+    # A cache would read the answer itself, and retry ask for another.
     client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "auth" => { "active" => false },
-      "base" => "http://direct.test/api", "system" => { "fetch" => fetch } }))
+      "base" => "http://direct.test/api", "system" => { "fetch" => fetch },
+      "feature" => { "cache" => { "active" => false }, "retry" => { "active" => false } } }))
     client.direct({ "path" => "/thing" })
   end
 

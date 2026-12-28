@@ -551,8 +551,10 @@ class PipelineTest {
         }
         res
       }
+      // A cache would read the answer itself.
       val res = ProjectNameSDK(RunnerSupport.atPath(fhMap("auth", fhMap("active", false),
         "base", "http://direct.test/api", "allow", fhMap("op", listOf("direct")),
+        "feature", fhMap("cache", fhMap("active", false)),
         "system", fhMap("fetch", fetch))))
         .direct(fhMap("path", "/thing"))
       assertEquals(true, res["ok"], "$shape: $res")

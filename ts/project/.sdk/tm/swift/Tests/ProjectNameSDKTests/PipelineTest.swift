@@ -434,6 +434,8 @@ final class PipelineTest: XCTestCase {
         ("auth", .map(vm(("active", .bool(false))))),
         ("base", .string("http://direct.test/api")),
         ("allow", .map(vm(("op", .list([.string("direct")]))))),
+        // A cache would read the answer itself.
+        ("feature", .map(vm(("cache", .map(vm(("active", .bool(false)))))))),
         ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
       let res = client.direct(vm(("path", .string("/thing"))))
       XCTAssertEqual(res.entries["ok"], .bool(true), shape)

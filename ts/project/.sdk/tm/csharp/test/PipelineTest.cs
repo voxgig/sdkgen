@@ -711,6 +711,11 @@ public class PipelineTest
                 ["auth"] = new Dictionary<string, object?> { ["active"] = false },
                 ["base"] = "http://direct.test/api",
                 ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
+                // A cache would read the answer itself.
+                ["feature"] = new Dictionary<string, object?>
+                {
+                    ["cache"] = new Dictionary<string, object?> { ["active"] = false },
+                },
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
             })).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
             Assert.True(Equals(true, res["ok"]), shape + ": " + res.GetValueOrDefault("err"));

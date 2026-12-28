@@ -756,8 +756,10 @@ class PipelineTest extends TestCase
 
     private static function direct(callable $fetch): array
     {
+        // A cache would read the answer itself, and retry ask for another.
         $client = new ProjectNameSDK(Runner::atPath(['auth' => ['active' => false],
-            'base' => 'http://direct.test/api', 'system' => ['fetch' => $fetch]]));
+            'base' => 'http://direct.test/api', 'system' => ['fetch' => $fetch],
+            'feature' => ['cache' => ['active' => false], 'retry' => ['active' => false]]]));
         return $client->direct(['path' => '/thing']);
     }
 
