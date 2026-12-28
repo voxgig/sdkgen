@@ -1348,6 +1348,44 @@ class ProjectNameEventStreamTest < Minitest::Test
     assert_equal "response_too_large", ran("load", 200, EVENTS, "x" * 65, options).result.err&.code
   end
 
+  # A server that sends one byte past the bound, or a longer length alone, then
+  # waits for the client to go; it answers whether the client went.
+  def left?(more, sent)
+    server = TCPServer.new("127.0.0.1", 0)
+    waiting = Thread.new do
+      sock = server.accept
+      _, _, headers = ProjectNameTransferTest.request(sock)
+      ProjectNameTransferTest.body(sock, headers)
+      sock.write("HTTP/1.1 200 X\r\ncontent-type: #{EVENTS}\r\n#{more}\r\n#{sent}")
+      gone = !IO.select([sock], nil, nil, 5).nil?
+      sock.close
+      gone
+    end
+    yield "http://127.0.0.1:#{server.addr[1]}"
+    waiting.value
+  ensure
+    server&.close
+  end
+
+  def test_one_past_limit_buffer_is_refused_before_it_ends
+    packed = Zlib.gzip("x" * 65)
+    { "x" * 65 => "", "41\r\n#{"x" * 65}\r\n" => "transfer-encoding: chunked\r\n",
+      "" => "content-length: 65\r\n",
+      packed => "content-encoding: gzip\r\ncontent-length: #{packed.bytesize + 1}\r\n" }.each do |sent, more|
+      err = nil
+      went = left?(more, sent) do |base|
+        sdk = client({ "limit" => { "buffer" => 64 } })
+        utility = sdk.get_utility
+        ctx = utility.make_context.call({ "opname" => "load", "client" => sdk, "utility" => utility }, sdk.get_root_ctx)
+        ctx.point = { "response" => { "kind" => "json" } }
+        ctx.spec = ProjectNameSpec.new({ "base" => base, "path" => "thing", "method" => "GET", "headers" => {}, "step" => "s" })
+        [utility.make_request, utility.make_response].each { |step| step.call(ctx) }
+        err = ctx.result.err
+      end
+      assert_equal ["response_too_large", true], [err&.code, went], more
+    end
+  end
+
   def test_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file
     secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
     ctx = ran("load", 200, EVENTS, "data: #{secret}\n\n",

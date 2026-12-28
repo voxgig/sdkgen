@@ -311,8 +311,10 @@ class ProjectNameFetcher
         if (null !== $refused) {
             return [null, $refused];
         }
+        $most = null === $ctx ? null :
+            fn (int $status, array $headers): ?int => ProjectNameResultBody::textBound($ctx, $status, $headers);
         $own = fn (string $url, array $def): array =>
-            self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $trust, $limits);
+            self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $trust, $limits, $most);
         $follow = (self::governed($ctx, $fetchdef) || in_array($method_str, ['GET', 'HEAD'], true))
             && ($fetchdef['redirect'] ?? null) !== 'manual';
         return $follow ? self::followRedirects($ctx, $own, $fullurl, $fetchdef) : $own($fullurl, $fetchdef);
@@ -581,8 +583,10 @@ class ProjectNameFetcher
         return [$file, function () use ($file) { @unlink($file); }];
     }
 
+    // `$most` gives the most bytes to read of an answer that is text.
     private static function sendOnce(
-        string $fullurl, string $method_str, array $fetchdef, ?array $trust = null, ?array $limits = null
+        string $fullurl, string $method_str, array $fetchdef, ?array $trust = null, ?array $limits = null,
+        ?\Closure $most = null
     ): array
     {
         if (null !== $trust && 'https' === strtolower((string)parse_url($fullurl, PHP_URL_SCHEME))) {
@@ -645,7 +649,7 @@ class ProjectNameFetcher
                     return [null, $err];
                 }
             }
-            return self::curlFetch($fullurl, $method_str, $body_str, $header_lines, $bound, $trust);
+            return self::curlFetch($fullurl, $method_str, $body_str, $header_lines, $bound, $trust, $most);
         }
 
         $opts = [
@@ -673,16 +677,16 @@ class ProjectNameFetcher
 
         $context = stream_context_create($opts);
         error_clear_last();
-        $response_body = @file_get_contents($fullurl, false, $context);
+        $response_stream = @fopen($fullurl, 'rb', false, $context);
         if (null !== $drop) {
             $drop();
         }
 
         // A request that got no answer fails the operation. The stream
         // wrapper's warning names the URL, which is left out.
-        if ($response_body === false) {
+        if ($response_stream === false) {
             $warning = error_get_last()['message'] ?? 'request failed';
-            return [null, preg_replace('/^file_get_contents\(.*?\):\s*/', '', $warning)];
+            return [null, preg_replace('/^fopen\(.*?\):\s*/', '', $warning)];
         }
 
         $status = 0;
@@ -709,14 +713,20 @@ class ProjectNameFetcher
 
         // The stream wrapper does not decode a compressed body, which a
         // server may send whatever the request asked for.
-        [$response_body, $decode_err] = self::decodeBody($response_body, $resp_headers['content-encoding'] ?? '');
+        $encoding = $resp_headers['content-encoding'] ?? '';
+        $take = null === $most ? null : $most($status, $resp_headers);
+        [$response_body, $decode_err] = null === $take ?
+            self::decodeBody((string)stream_get_contents($response_stream), $encoding) :
+            self::bodyStart($response_stream, $encoding, $take);
+        fclose($response_stream);
         if (null !== $decode_err) {
             return [null, $decode_err];
         }
+        $cut = null !== $take && $take <= strlen($response_body);
 
         $json_body = null;
         $unreadable = false;
-        $text = ProjectNameMedia::jsonText($response_body);
+        $text = $cut ? '' : ProjectNameMedia::jsonText($response_body);
         if (trim($text) !== '') {
             $decoded = json_decode($text, true);
             if (json_last_error() === JSON_ERROR_NONE) {
@@ -770,6 +780,44 @@ class ProjectNameFetcher
         return [$decoded, null];
     }
 
+    // The start of a body, decoded as it arrives, `$most` bytes of it at the
+    // most.
+    private static function bodyStart(mixed $stream, string $encoding, int $most): array
+    {
+        $encoding = strtolower(trim($encoding));
+        $coded = in_array($encoding, ['gzip', 'x-gzip', 'deflate'], true);
+        if ($coded && !function_exists('inflate_init')) {
+            return self::decodeBody('-', $encoding);
+        }
+        $invalid = [null, "response body is not valid {$encoding} data"];
+        $out = $held = '';
+        $inflate = null;
+        while (strlen($out) < $most && '' !== ($piece = (string)fread($stream, 8192))) {
+            if (!$coded) {
+                $out .= $piece;
+                continue;
+            }
+            $held .= $piece;
+            if (null === $inflate && strlen($held) < 2) {
+                continue;
+            }
+            $inflate ??= inflate_init('deflate' !== $encoding ? ZLIB_ENCODING_GZIP :
+                ("\x78" === $held[0] && 0 === (0x7800 | ord($held[1])) % 31 ?
+                    ZLIB_ENCODING_DEFLATE : ZLIB_ENCODING_RAW));
+            $piece = @inflate_add($inflate, $held, ZLIB_SYNC_FLUSH);
+            $held = '';
+            if (false === $piece) {
+                return $invalid;
+            }
+            $out .= $piece;
+            if (ZLIB_STREAM_END === inflate_get_status($inflate)) {
+                return [substr($out, 0, $most), null];
+            }
+        }
+        $short = strlen($out) < $most && (null !== $inflate || '' !== $held);
+        return $short ? $invalid : [substr($out, 0, $most), null];
+    }
+
     // The anchor alone: no system bundle or directory beside it. Answers
     // what removes a file written for it, or null.
     private static function curlTrust(mixed $ch, ?array $trust): ?\Closure
@@ -793,11 +841,11 @@ class ProjectNameFetcher
     // A record request is held to a deadline on the whole exchange: the
     // timeout feature's, where it set one, else the transport's own.
     private static function curlFetch(
-        string $fullurl, string $method, $body_str, array $header_lines, int $bound, ?array $trust = null
+        string $fullurl, string $method, $body_str, array $header_lines, int $bound, ?array $trust = null,
+        ?\Closure $most = null
     ): array {
         $ch = self::curlHandle($fullurl);
         $drop = self::curlTrust($ch, $trust);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_HEADER, false);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
         curl_setopt($ch, CURLOPT_TIMEOUT_MS, $bound);
@@ -830,21 +878,43 @@ class ProjectNameFetcher
             }
         }
 
-        $resp_headers = [];
+        $status = 0;
+        $status_text = '';
+        $resp_kv = [];
+        $response_body = '';
+        $take = null;
+        $cut = false;
+        // A callback that takes less than it is given ends the transfer.
         curl_setopt($ch, CURLOPT_HEADERFUNCTION,
-            function ($_ch, $hdr) use (&$resp_headers) {
-                $trimmed = trim($hdr);
-                if ($trimmed !== '') {
-                    $resp_headers[] = $trimmed;
+            function ($_ch, $hdr) use ($most, &$status, &$status_text, &$resp_kv, &$take, &$cut) {
+                $line = trim($hdr);
+                if (preg_match('/^HTTP\/\S+\s+(\d+)\s*(.*)$/i', $line, $m)) {
+                    $status = (int)$m[1];
+                    $status_text = trim($m[2]);
+                    $resp_kv = [];
+                } elseif ('' !== $line) {
+                    $parts = explode(':', $line, 2);
+                    if (count($parts) === 2) {
+                        $resp_kv[strtolower(trim($parts[0]))] = trim($parts[1]);
+                    }
+                } elseif (null !== $most && 200 <= $status && 204 !== $status) {
+                    $take = $most($status, $resp_kv);
+                    $cut = 0 === $take;
                 }
-                return strlen($hdr);
+                return $cut ? 0 : strlen($hdr);
+            });
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION,
+            function ($_ch, $chunk) use (&$response_body, &$take, &$cut) {
+                $response_body .= $chunk;
+                $cut = null !== $take && $take <= strlen($response_body);
+                return $cut ? 0 : strlen($chunk);
             });
 
-        $response_body = curl_exec($ch);
+        $ended = curl_exec($ch);
         if (null !== $drop) {
             $drop();
         }
-        if ($response_body === false) {
+        if (!$ended && !$cut) {
             $err = curl_error($ch) ?: 'curl_exec failed';
             return [
                 [
@@ -858,24 +928,9 @@ class ProjectNameFetcher
             ];
         }
 
-        $status = 0;
-        $status_text = '';
-        $resp_kv = [];
-        foreach ($resp_headers as $h) {
-            if (preg_match('/^HTTP\/\S+\s+(\d+)\s*(.*)$/i', $h, $m)) {
-                $status = (int)$m[1];
-                $status_text = trim($m[2]);
-            } else {
-                $parts = explode(':', $h, 2);
-                if (count($parts) === 2) {
-                    $resp_kv[strtolower(trim($parts[0]))] = trim($parts[1]);
-                }
-            }
-        }
-
         $json_body = null;
         $unreadable = false;
-        $text = ProjectNameMedia::jsonText((string)$response_body);
+        $text = $cut ? '' : ProjectNameMedia::jsonText($response_body);
         if (trim($text) !== '') {
             $decoded = json_decode($text, true);
             if (json_last_error() === JSON_ERROR_NONE) {
@@ -891,7 +946,7 @@ class ProjectNameFetcher
                 'statusText' => $status_text,
                 'headers' => $resp_kv,
                 'json' => function () use ($json_body) { return $json_body; },
-                'body' => (string)$response_body,
+                'body' => $response_body,
                 'unreadable' => $unreadable,
             ],
             null,

@@ -149,6 +149,28 @@ class ProjectNameResultBody
             ProjectNameTransfer::numericOption($spec, self::DEFAULT_MAX));
     }
 
+    // The most bytes a transport reads of an answer that is text: one past the
+    // bound, by which it is refused, and none where it states a length past
+    // it. Null for an answer that is read whole, as each to a raw request is.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param int $status
+     * @param array<string, string> $headers
+     * @return ?int
+     */
+    public static function textBound(ProjectNameContext $ctx, int $status, array $headers): ?int
+    {
+        $text = 'raw' === \Voxgig\Struct\Struct::getpath($ctx->point, 'response.kind') ?
+            $status < 400 && true !== \Voxgig\Struct\Struct::getpath($ctx->point, 'response.binary') :
+            !isset($ctx->out['direct']) && self::isEventAnswer($ctx, $status, $headers);
+        if (!$text) {
+            return null;
+        }
+        $stated = ProjectNameTransfer::headerInteger($headers, 'content-length');
+        $max = self::maxBuffer($ctx);
+        return ProjectNameTransfer::UNFIT === $stated || (null !== $stated && $max < $stated) ? 0 : $max + 1;
+    }
+
     /**
      * @param mixed $body
      * @return void

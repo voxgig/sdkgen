@@ -265,7 +265,7 @@ tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
-tm/clojure/src/sdk/core.clj 44c700bd029e
+tm/clojure/src/sdk/core.clj 0ed80c8ebc26
 tm/clojure/src/sdk/features.clj cf21e563e962
 tm/clojure/src/sdk/make_options.clj 98273f781fa5
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
@@ -281,7 +281,7 @@ tm/clojure/test/sdk/test/feature/secrets.clj 294230dbaac2
 tm/clojure/test/sdk/test/netsim.clj 656d38e281f6
 tm/clojure/test/sdk/test/omni.clj 8a1062dba551
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
-tm/clojure/test/sdk/test/pipeline.clj d8083468567f
+tm/clojure/test/sdk/test/pipeline.clj 62a1cadc91a3
 tm/clojure/test/sdk/test/primary.clj 2061418e93f3
 tm/clojure/test/sdk/test/struct_corpus.clj 5ab1267b1745
 tm/clojure/test/sdk/test_runner.clj aba4d2639419
@@ -530,7 +530,7 @@ tm/csharp/test/FileContentTest.cs 42ac51579409
 tm/csharp/test/NetsimTest.cs 78caad9dd1e5
 tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
-tm/csharp/test/PipelineTest.cs b5d80325b7be
+tm/csharp/test/PipelineTest.cs 0cc6335d231d
 tm/csharp/test/PrimaryUtilityTest.cs 4adf7793d17c
 tm/csharp/test/Runner.cs c917898466a6
 tm/csharp/test/SharedConfigTest.cs 679dba883350
@@ -544,7 +544,7 @@ tm/csharp/utility/Done.cs a9fbd48d04d0
 tm/csharp/utility/FeatureAdd.cs 5a5f0fd34beb
 tm/csharp/utility/FeatureHook.cs 923e6654ee06
 tm/csharp/utility/FeatureInit.cs 1f1b0ba696f8
-tm/csharp/utility/Fetcher.cs 265d01ecbbda
+tm/csharp/utility/Fetcher.cs d05038b16ef9
 tm/csharp/utility/Graphql.cs 6b8bdb457f11
 tm/csharp/utility/MakeContext.cs d3279f4ed96d
 tm/csharp/utility/MakeError.cs fa4b230a859c
@@ -645,7 +645,7 @@ tm/elixir/lib/projectname/feature/test.ex 1baf654e0506
 tm/elixir/lib/projectname/feature_add.ex 5bba88fe2cee
 tm/elixir/lib/projectname/feature_hook.ex b18c4beead0c
 tm/elixir/lib/projectname/feature_init.ex 746826cceb1a
-tm/elixir/lib/projectname/fetcher.ex 6863a7455796
+tm/elixir/lib/projectname/fetcher.ex 04a736355374
 tm/elixir/lib/projectname/graphql.ex 6a28fd04af5c
 tm/elixir/lib/projectname/helpers.ex 4d8e5516e442
 tm/elixir/lib/projectname/json.ex 805a7bf46f60
@@ -670,7 +670,7 @@ tm/elixir/lib/projectname/prepare_params.ex 6d03f1b44205
 tm/elixir/lib/projectname/prepare_path.ex 01109a5b75cb
 tm/elixir/lib/projectname/prepare_query.ex d5d99dc6fea3
 tm/elixir/lib/projectname/result_basic.ex 54c596471dd3
-tm/elixir/lib/projectname/result_body.ex d8fdee986c7e
+tm/elixir/lib/projectname/result_body.ex f36445ab6ba6
 tm/elixir/lib/projectname/result_headers.ex 101a82d7f0d8
 tm/elixir/lib/projectname/transfer.ex b28497702881
 tm/elixir/lib/projectname/transform_request.ex bc1b0830eefe
@@ -683,11 +683,11 @@ tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 577efb84f293
 tm/elixir/test/concurrency_test.exs 7d4dae7a650b
 tm/elixir/test/construction_test.exs c3e56bc6aba3
-tm/elixir/test/feature_test.exs d47de1329f8d
+tm/elixir/test/feature_test.exs 653942043d66
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 9aa0529e2fb8
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
-tm/elixir/test/pipeline_test.exs ee7b716cb25b
+tm/elixir/test/pipeline_test.exs bd927b558bdb
 tm/elixir/test/primary_utility_test.exs 326fe55a36a2
 tm/elixir/test/shared_config_test.exs a5bf221da840
 tm/elixir/test/stream_test.exs 8fc821e59b95
@@ -1343,7 +1343,7 @@ tm/lua/feature/test_feature.lua 8f9e0c765d64
 tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
-tm/lua/test/codec_test.lua eae4975346b8
+tm/lua/test/codec_test.lua bcea232aaa5b
 tm/lua/test/construction_test.lua 5ae980822efd
 tm/lua/test/extend_test.lua ad5be9671326
 tm/lua/test/filecontent_test.lua 83c86f2157d5
@@ -1372,7 +1372,7 @@ tm/lua/utility/done.lua ce18eebd8efa
 tm/lua/utility/feature_add.lua 62698b02d140
 tm/lua/utility/feature_hook.lua 89800afb15a7
 tm/lua/utility/feature_init.lua 4778c7ccb8bf
-tm/lua/utility/fetcher.lua 072371aebb66
+tm/lua/utility/fetcher.lua ee534b8f93db
 tm/lua/utility/getonly.lua d6109bd6e738
 tm/lua/utility/graphql.lua a463d1e589d6
 tm/lua/utility/make_context.lua 453357de18e8
@@ -1396,7 +1396,7 @@ tm/lua/utility/prepare_params.lua aa89f97a8d7f
 tm/lua/utility/prepare_path.lua 4282a8ee922c
 tm/lua/utility/prepare_query.lua 247e05df2a6c
 tm/lua/utility/register.lua 8b15f766aad2
-tm/lua/utility/response_body.lua 82fce5330e1b
+tm/lua/utility/response_body.lua 1069ae51ef31
 tm/lua/utility/result_basic.lua 34f27687f4cb
 tm/lua/utility/result_body.lua 61ab6d824257
 tm/lua/utility/result_headers.lua 7f7b579db9ca
@@ -1405,7 +1405,7 @@ tm/lua/utility/sign_digest.lua 3a4f6ba0a927
 tm/lua/utility/struct/regex.lua e87855c7d5a6
 tm/lua/utility/struct/struct.lua fb87ee0458b8
 tm/lua/utility/tls.lua 7249d7ad15d5
-tm/lua/utility/transfer.lua 91fc4523fdbe
+tm/lua/utility/transfer.lua d1b5a4611209
 tm/lua/utility/transform_request.lua 948233c0175f
 tm/lua/utility/transform_response.lua dfafba1cd5dc
 tm/lua/utility/unreadable_body.lua 0d9ffa5d68de
@@ -1587,7 +1587,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/pipeline.t 81cfbed8846a
+tm/perl/t/pipeline.t c919f3672898
 tm/perl/t/primary_utility.t d01bee2fecf9
 tm/perl/t/runner.pm 0c697244c381
 tm/perl/t/sdk-test-control.json b75ea700c514
@@ -1608,7 +1608,7 @@ tm/perl/utility/done.pm 0cd9bd55f7e7
 tm/perl/utility/feature_add.pm 92734ba5a343
 tm/perl/utility/feature_hook.pm 1aa1d34b7656
 tm/perl/utility/feature_init.pm ce60d84069c4
-tm/perl/utility/fetcher.pm e94ff73d5891
+tm/perl/utility/fetcher.pm 642267b07be5
 tm/perl/utility/graphql.pm b36a79acd986
 tm/perl/utility/make_context.pm ac110e01d837
 tm/perl/utility/make_error.pm 8c42cee541e7
@@ -1632,7 +1632,7 @@ tm/perl/utility/prepare_path.pm c59966ad1aa5
 tm/perl/utility/prepare_query.pm 000c1736518d
 tm/perl/utility/register.pm d195619d2038
 tm/perl/utility/result_basic.pm f38ae6921562
-tm/perl/utility/result_body.pm 4384bb2ff370
+tm/perl/utility/result_body.pm f6d0c95c8e8c
 tm/perl/utility/result_headers.pm fad419a340ae
 tm/perl/utility/transfer.pm 74ebbad9a666
 tm/perl/utility/transform_request.pm b92866b10636
@@ -1708,7 +1708,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/PipelineTest.php 45a8809268cb
+tm/php/test/PipelineTest.php ddfee808f7c3
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php a3c08f79bbe7
 tm/php/test/StructUtilityTest.php cc1147675c82
@@ -1722,7 +1722,7 @@ tm/php/utility/Done.php e255bb022cd0
 tm/php/utility/FeatureAdd.php 56fa1de6b948
 tm/php/utility/FeatureHook.php f1202f793bd9
 tm/php/utility/FeatureInit.php c656d852ef4c
-tm/php/utility/Fetcher.php 0d93bc24a4bc
+tm/php/utility/Fetcher.php 0828555c860f
 tm/php/utility/Graphql.php 384b5f1e1b59
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
@@ -1746,7 +1746,7 @@ tm/php/utility/PreparePath.php 895f6c05c5de
 tm/php/utility/PrepareQuery.php 07640be0db7d
 tm/php/utility/Register.php a6482c27650b
 tm/php/utility/ResultBasic.php 8842f6ab138c
-tm/php/utility/ResultBody.php 295eeff1d800
+tm/php/utility/ResultBody.php b0253f5fe02d
 tm/php/utility/ResultHeaders.php a5ab7101e632
 tm/php/utility/Transfer.php 520898a96d8c
 tm/php/utility/TransformRequest.php 2ddf824ccf04
@@ -1985,7 +1985,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/pipeline_test.rb 9e1ee9809823
+tm/rb/test/pipeline_test.rb 23ac58544851
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb 656c1d5f0604
 tm/rb/test/sdk-test-control.json 9b96054952f6
@@ -2004,7 +2004,7 @@ tm/rb/utility/done.rb f4e0f878bd7e
 tm/rb/utility/feature_add.rb e47bc76b2e97
 tm/rb/utility/feature_hook.rb 7e4ac0c1d5c1
 tm/rb/utility/feature_init.rb 26ccfa7f93dc
-tm/rb/utility/fetcher.rb b89a5410244e
+tm/rb/utility/fetcher.rb 59ec0c8ec21d
 tm/rb/utility/graphql.rb 8a405ca79083
 tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb c6355085dd54
@@ -2028,7 +2028,7 @@ tm/rb/utility/prepare_path.rb 2f0530d63f29
 tm/rb/utility/prepare_query.rb efad28ca29b4
 tm/rb/utility/register.rb 226e21511928
 tm/rb/utility/result_basic.rb 8433f2d38a1b
-tm/rb/utility/result_body.rb a7c9cdb67681
+tm/rb/utility/result_body.rb 98fa421fdf2a
 tm/rb/utility/result_headers.rb bd5913cf803d
 tm/rb/utility/struct/voxgig_struct.rb 5e4046918149
 tm/rb/utility/transfer.rb 476d5b9349c5
@@ -2380,7 +2380,7 @@ src/cmp/swift/EntityOperation_swift.ts fbacfffd3076
 src/cmp/swift/EntityTypes_swift.ts 81d1268de1f9
 src/cmp/swift/Entity_swift.ts 9f5b217e7d24
 src/cmp/swift/Gitignore_swift.ts 335a862c06a8
-src/cmp/swift/Language_swift.ts 96e4f7c34b0b
+src/cmp/swift/Language_swift.ts 3368223e1735
 src/cmp/swift/MainEntity_swift.ts 15d125c97cb8
 src/cmp/swift/Main_swift.ts 319b795b5a11
 src/cmp/swift/Package_swift.ts 3867408088b4
@@ -2448,7 +2448,7 @@ tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift 8b6e2f6d3b62
 tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 5dffef273589
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift d4a3919b3f31
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
-tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift a90031c24147
+tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 9779329ee8b2
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 7a1b53755d05
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
 tm/swift/Sources/ProjectNameSDK/utility/Make.swift a99198447d34
@@ -2474,9 +2474,9 @@ tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift 1358a4214686
 tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift 7444e05fecf2
 tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 2f94c20b966e
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 17f74831eca6
-tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 644a9e421adf
-tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift 0e493631b68a
-tm/swift/Tests/ProjectNameSDKTests/Runner.swift 95c42501ea7e
+tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 1cf467f689c2
+tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift 69d73269f254
+tm/swift/Tests/ProjectNameSDKTests/Runner.swift 0869485891d5
 tm/swift/Tests/ProjectNameSDKTests/ServerVariableTest.swift f2f84cddb309
 tm/swift/Tests/ProjectNameSDKTests/SharedConfigTest.swift f84805e332ce
 tm/swift/Tests/ProjectNameSDKTests/StructUtilityTest.swift dc94692131d4

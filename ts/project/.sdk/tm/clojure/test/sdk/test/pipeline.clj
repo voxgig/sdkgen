@@ -278,6 +278,68 @@
 
 (defn- event-bound [] (vs/jm "limit" (vs/jm "buffer" 64)))
 
+;; A server that sends one answer and waits for its client to go: what `run`
+;; gives for its base URL, and whether the client went.
+(defn- held-open [head ^bytes sent run]
+  (with-open [ss (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))]
+    (let [left (future
+                 (with-open [sock (.accept ss)]
+                   (.setSoTimeout sock 5000)
+                   (let [in (.getInputStream sock) out (.getOutputStream sock)]
+                     (loop [asked ""]
+                       (when-not (clojure.string/ends-with? asked "\r\n\r\n")
+                         (let [b (.read in)] (when-not (neg? b) (recur (str asked (char b)))))))
+                     (.write out (.getBytes (str "HTTP/1.1 200 X\r\n" head "\r\n") "UTF-8"))
+                     (.write out sent)
+                     (.flush out)
+                     (try (neg? (.read in))
+                          (catch java.net.SocketTimeoutException _ false)
+                          (catch java.io.IOException _ true)))))
+          got (run (str "http://127.0.0.1:" (.getLocalPort ss)))]
+      [got (deref left 7000 false)])))
+
+;; What the SDK's own transport reads of one answer, text held to 64 bytes:
+;; read-text's [text err].
+(defn- text-read [base kind]
+  (let [sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false)
+                                               "feature" (vs/jm "cache" (vs/jm "active" false) "retry" (vs/jm "active" false))
+                                               "limit" (vs/jm "buffer" 64))))
+        ctx (make-ctx sdk "load")
+        _ (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" kind)))
+        [res err] ((core/uget ctx :fetcher) ctx base (vs/jm "method" "GET" "headers" (vs/jm)))]
+    (if err [nil err] (core/read-text ctx (core/make-response res)))))
+
+(defn- encoded ^bytes [encoding ^String text]
+  (let [out (java.io.ByteArrayOutputStream.)]
+    (with-open [to (case encoding
+                     "gzip" (java.util.zip.GZIPOutputStream. out)
+                     "deflate" (java.util.zip.DeflaterOutputStream. out)
+                     "raw" (java.util.zip.DeflaterOutputStream. out (java.util.zip.Deflater. 6 true))
+                     out)]
+      (.write ^java.io.OutputStream to (.getBytes text "UTF-8")))
+    (.toByteArray out)))
+
+(defn- text-checks [chk]
+  ;; The server sends one byte past the bound, or a longer length alone.
+  (chk "a-text-past-limit-buffer-is-let-go-before-its-server-ends-it"
+       (fn [] (let [long-text (apply str (repeat 65 "x"))
+                    packed (encoded "gzip" long-text)]
+                (doseq [[media kind] [[event-type "json"] ["text/vtt" "raw"]]
+                        [head sent] [["" (encoded "" long-text)]
+                                     ["Transfer-Encoding: chunked\r\n" (encoded "" (str "41\r\n" long-text "\r\n"))]
+                                     ["Content-Length: 65\r\n" (encoded "" "")]
+                                     [(str "Content-Encoding: gzip\r\nContent-Length: " (inc (alength packed)) "\r\n") packed]]]
+                  (let [[[_ err] left] (held-open (str "Content-Type: " media "\r\n" head) sent #(text-read % kind))]
+                    (t/is-eq [(:code err) left] ["response_too_large" true] (str media " " head)))))))
+  (chk "a-text-that-fits-limit-buffer-arrives-whole-plain-or-encoded"
+       (fn [] (let [fits (apply str (repeat 64 "y"))]
+                (doseq [[form encoding] [["" "identity"] ["gzip" "gzip"] ["deflate" "deflate"] ["raw" "deflate"]]]
+                  (let [sent (encoded form fits)
+                        head (str "Content-Type: text/vtt\r\nContent-Encoding: " encoding "\r\nContent-Length: "
+                                  (alength sent) "\r\nConnection: close\r\n")
+                        [got _] (held-open head sent #(text-read % "raw"))]
+                    (t/is-eq got [fits nil] form)))))))
+
 (defn- event-checks [chk]
   (chk "event-stream-its-text-is-the-record-which-no-response-transform-reads"
        (fn [] (doseq [opname ["load" "create" "update" "patch" "remove"]]
@@ -609,7 +671,7 @@
                                            (outcome (core/oget result :ok) (core/oget result :body) (core/oget result :err)))))
                              ask (fn []
                                    (let [res (client/direct live (vs/jm "path" "b"))]
-                                     (t/is-eq (mget res "status") (mget more "status" 200) "the status direct gives")
+                                     (t/is-eq (mget res "status") (or (mget more "status") 200) "the status direct gives")
                                      (outcome (mget res "ok") (mget res "data") (mget res "err"))))]
                          [(vs/jt (operate) (ask) (operate) (ask)) @calls]))
             read (vs/jt true (item) nil)
@@ -1035,4 +1097,5 @@
                     (t/is-eq (vs/getprop (core/oget (core/oget ctx :result) :body) "id") "e1"
                              "the record of the error"))))
       (event-checks chk)
+      (text-checks chk)
       nil)))

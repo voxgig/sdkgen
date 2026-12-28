@@ -2,7 +2,7 @@
 #
 # Per-request timeout. Wraps the active transport with a deadline of `ms`
 # milliseconds (default 30000; <= 0 disables). The fetch definition is
-# annotated with a `timeout` (in seconds, for transports that honour it) and
+# annotated with a `timeout` (in milliseconds, for a transport that takes it) and
 # the elapsed time of each attempt is checked against the deadline; when the
 # deadline is exceeded the request resolves to a `timeout` error instead of a
 # late response. The clock (`now`) is injectable for deterministic tests.
@@ -53,7 +53,7 @@ defmodule ProjectName.Feature.Timeout do
     # (Python-idiomatic analog of an abort signal). Copy so the caller's
     # fetchdef is not mutated.
     fetchdef = if S.ismap(fetchdef), do: S.clone(fetchdef), else: S.jm([])
-    S.setprop(fetchdef, "timeout", ms / 1000)
+    S.setprop(fetchdef, "timeout", ms)
 
     start = F.now(f)
 
@@ -79,7 +79,9 @@ defmodule ProjectName.Feature.Timeout do
       {:ok, {:raised, e, st}} ->
         reraise e, st
 
-      {:ok, {:ok, {res, err}}} when elapsed <= ms ->
+      # The transport holds to the same limit, so its error at the deadline
+      # is the deadline's.
+      {:ok, {:ok, {res, err}}} when elapsed < ms or (err == nil and elapsed <= ms) ->
         {res, err}
 
       _ ->

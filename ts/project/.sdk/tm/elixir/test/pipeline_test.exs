@@ -1557,6 +1557,94 @@ defmodule ProjectName.PipelineTest do
     assert S.getprop(refused, "err").code == "response_too_large"
   end
 
+  # A server that sends one answer and waits for its client to go: its base
+  # URL, and whether the client went.
+  defp held_open(head, sent) do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listen)
+    {parent, tag} = {self(), make_ref()}
+
+    spawn(fn ->
+      {:ok, sock} = :gen_tcp.accept(listen)
+      origin_read(sock, "")
+      :gen_tcp.send(sock, "HTTP/1.1 200 X\r\n" <> head <> "\r\n" <> sent)
+      send(parent, {tag, :sent})
+      send(parent, {tag, :gen_tcp.recv(sock, 0, 5000)})
+    end)
+
+    left = fn ->
+      receive do
+        {^tag, {_, said}} -> said == :closed
+      after
+        7000 -> false
+      end
+    end
+
+    {"http://127.0.0.1:#{port}", tag, left}
+  end
+
+  # One request over the SDK's own transport, whose text is held to 64 bytes.
+  defp text_call(base, kind) do
+    off = S.jm(["active", false])
+    given = ["base", base, "auth", Omni.auth_off(), "feature", S.jm(["cache", off, "retry", off])]
+    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(given ++ event_bound()))))
+    S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => kind}}))
+    {ctx, Utility.fetcher(ctx, base, S.jm(["method", "GET", "headers", S.jm([])]))}
+  end
+
+  # The server sends one byte past the bound, or a longer length alone.
+  test "a text past limit.buffer is let go before its server ends it" do
+    long = String.duplicate("x", 65)
+    packed = :zlib.gzip(long)
+
+    forms = [
+      {"no length", "", long},
+      {"chunks", "Transfer-Encoding: chunked\r\n", "41\r\n" <> long <> "\r\n"},
+      {"a longer length", "Content-Length: 65\r\n", ""},
+      {"gzip", "Content-Encoding: gzip\r\nContent-Length: #{byte_size(packed) + 1}\r\n", packed}
+    ]
+
+    for {type, kind} <- [{@event_type, "json"}, {"text/vtt", "raw"}], {form, head, sent} <- forms do
+      {base, _tag, left} = held_open("Content-Type: " <> type <> "\r\n" <> head, sent)
+      {ctx, {res, nil}} = text_call(base, kind)
+      {:error, err} = ProjectName.ResultBody.read_text(ctx, Response.new(res))
+      assert {kind, form, err.code, left.()} == {kind, form, "response_too_large", true}
+    end
+
+    refute_received {:http, _}
+  end
+
+  test "a text that fits limit.buffer arrives whole, plain or encoded" do
+    fits = String.duplicate("y", 64)
+    z = :zlib.open()
+    :ok = :zlib.deflateInit(z, :default, :deflated, -15, 8, :default)
+    unwrapped = IO.iodata_to_binary(:zlib.deflate(z, fits, :finish))
+    :zlib.close(z)
+
+    for {encoding, sent} <- [
+          {"identity", fits},
+          {"gzip", :zlib.gzip(fits)},
+          {"deflate", :zlib.compress(fits)},
+          {"deflate", unwrapped}
+        ] do
+      head = "Content-Type: text/vtt\r\nContent-Encoding: #{encoding}\r\nContent-Length: #{byte_size(sent)}\r\n"
+      {base, _tag, _left} = held_open(head, sent)
+      {ctx, {res, nil}} = text_call(base, "raw")
+      assert ProjectName.ResultBody.read_text(ctx, Response.new(res)) == {:ok, fits}
+    end
+  end
+
+  test "a caller that dies on a call ends its request" do
+    {base, tag, left} = held_open("Content-Type: application/json\r\nContent-Length: 99\r\n", ~s({"id":))
+    caller = spawn(fn -> text_call(base, "json") end)
+    assert_receive {^tag, :sent}, 5000
+    Process.sleep(200)
+    Process.exit(caller, :kill)
+    assert left.()
+  end
+
   test "event stream: a cleaned copy masks a secret in it, and calls it no file" do
     secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
     clean = S.jm(["values", S.jt([secret]), "mask", "[redacted]"])

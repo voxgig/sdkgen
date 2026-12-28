@@ -122,6 +122,29 @@ function M.is_event_answer(ctx, status, headers)
 end
 
 
+-- The most bytes a transport reads of an answer that is text: one past the
+-- bound, by which it is refused, and none where it states a length past it.
+-- nil for an answer that is read whole, as each one to a raw request is.
+---@param ctx ProjectNameContext
+---@param status integer
+---@param headers table
+---@return integer?
+function M.text_bound(ctx, status, headers)
+  local text
+  if vs.getpath(ctx.point, "response.kind") == "raw" then
+    text = status < 400 and vs.getpath(ctx.point, "response.binary") ~= true
+  else
+    text = not (type(ctx.out) == "table" and ctx.out.direct ~= nil) and M.is_event_answer(ctx, status, headers)
+  end
+  if not text then
+    return nil
+  end
+  local length, unfit = media.header_integer(headers, "content-length")
+  local max = M.max_buffer(ctx)
+  return (unfit or (length ~= nil and max < length)) and 0 or max + 1
+end
+
+
 -- An event stream's text as the record. JSON sent under this type is read as
 -- JSON. A stream is read once, so its text comes first. Answers the refusal.
 ---@param ctx ProjectNameContext

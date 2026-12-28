@@ -129,6 +129,26 @@ module ProjectNameUtilities
       numeric_option(ProjectNameStruct.getpath(ProjectNameSchema::OPTSPEC, entry["path"]), RAW_DEFAULT_MAX))
   end
 
+  # The most bytes a transport reads of an answer that is text: one past the
+  # bound, by which it is refused, and none where it states a length past it.
+  # Nil for an answer that is read whole, as each one to a raw request is.
+  # @param ctx [ProjectNameContext]
+  # @param status [Integer]
+  # @param headers [Hash]
+  # @return [Integer, nil]
+  def self.text_bound(ctx, status, headers)
+    declared = ProjectNameStruct.getprop(ctx.point, "response")
+    text = if ProjectNameStruct.getprop(declared, "kind") == "raw"
+             status < 400 && ProjectNameStruct.getprop(declared, "binary") != true
+           else
+             ctx.out["direct"].nil? && event_answer?(ctx, status, headers)
+           end
+    return nil unless text
+    stated = header_integer(headers, "content-length")
+    max = max_buffer(ctx)
+    stated == UNFIT || (!stated.nil? && max < stated) ? 0 : max + 1
+  end
+
   # @param body [Object]
   # @return [void]
   def self.raw_cancel(body)

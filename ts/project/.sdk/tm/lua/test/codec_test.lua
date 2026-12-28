@@ -59,8 +59,13 @@ local len = tonumber(headers["content-length"] or "0") or 0
 if 0 < len then body = conn:receive(len) or "" end
 local out = answer.body or ""
 conn:send("HTTP/1.1 " .. (answer.status or 200) .. " OK\r\nContent-Type: " ..
-  (answer.type or "application/json") .. "\r\nContent-Length: " .. #out ..
-  "\r\nConnection: close\r\n\r\n" .. out)
+  (answer.type or "application/json") .. "\r\n" ..
+  (answer.more or "Content-Length: " .. #out .. "\r\nConnection: close\r\n") .. "\r\n" .. out)
+-- With headers of the answer's own the body is no end: the client is to go.
+if answer.more ~= nil then
+  conn:settimeout(5)
+  conn:receive(1)
+end
 conn:close()
 local hex = function(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 io.write(hex(line or ""), "\n", hex(headers["content-type"] or ""), "\n", hex(body), "\n")
@@ -87,7 +92,8 @@ local function serve(answer)
   local afile = os.tmpname()
   f = assert(io.open(afile, "w"))
   f:write("return { status = ", tostring(answer.status or 200), ", type = ",
-    lua_string(answer.type or "application/json"), ", body = ", lua_string(answer.body or ""), " }")
+    lua_string(answer.type or "application/json"), ", body = ", lua_string(answer.body or ""),
+    ", more = ", answer.more ~= nil and lua_string(answer.more) or "nil", " }")
   f:close()
   local proc = assert(io.popen(interpreter() .. " " .. script .. " " .. afile, "r"))
   local port = proc:read("*l")
@@ -971,6 +977,49 @@ describe("codec", function()
         failed = failed + 1
         error(err, 0)
       end
+    end)
+  end
+end)
+
+
+-- An answer that is text is read to one byte past limit.buffer. The server
+-- has more to send, or says so, and waits for the client to go.
+describe("codec: a text answer past limit.buffer", function()
+  local BOUND = 5000
+  local LONG = string.rep("x", 8192)
+  -- 10,000 letters, in a body that is longer than they need.
+  local PACKED = unhex("1f8b08000000000002ffedc1010d000000c2a0da8f6f0e37a0000000000000000000e0df00a3a4550d10270000") .. string.rep("\0", 4096)
+
+  local function refused(point, media, body, more)
+    local server = serve({ type = media, body = body, more = more })
+    local client = sdk.new(runner.at_path({ base = server.base, auth = { active = false },
+      limit = { buffer = BOUND }, feature = { retry = { active = false }, cache = { active = false } } }))
+    local utility = client:get_utility()
+    if point.kind == "raw" and type((utility.codec or {}).raw) ~= "function" then
+      return
+    end
+    local ctx = utility.make_context({ opname = "load", client = client, utility = utility }, client:get_root_ctx())
+    ctx.point = { response = point }
+    ctx.spec = require("core.spec").new({ base = server.base, path = "thing", method = "GET", headers = {}, step = "s" })
+    local began = require("socket").gettime()
+    for _, step in ipairs({ "make_request", "make_response", "make_result" }) do
+      local _, err = utility[step](ctx)
+      assert.is_nil(err)
+    end
+    assert.is_true(require("socket").gettime() - began < 3, "it was read to its end")
+    assert.are.equal("response_too_large", code_of(ctx.result.err))
+    server.arrived()
+  end
+
+  for how, frame in pairs({
+    ["with no length"] = { LONG, "" },
+    ["in chunks"] = { "2000\r\n" .. LONG .. "\r\n", "Transfer-Encoding: chunked\r\n" },
+    ["with a length past it"] = { "", "Content-Length: " .. BOUND + 1 .. "\r\n" },
+    ["compressed"] = { PACKED, "Content-Encoding: gzip\r\nContent-Length: " .. #PACKED + 1 .. "\r\n" },
+  }) do
+    it(how .. " is refused before it ends", function()
+      refused({ kind = "json", media = "application/json" }, "text/event-stream", frame[1], frame[2])
+      refused({ kind = "raw", media = "text/vtt" }, "text/vtt", frame[1], frame[2])
     end)
   end
 end)

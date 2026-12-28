@@ -1523,6 +1523,131 @@ public class PipelineTest
         Assert.Equal("response_too_large", Fh.ErrCode(refused.Err));
     }
 
+    // A server that sends one answer and waits for its client to go: its base
+    // URL, and whether the client went.
+    private static (string Base, Task<bool> Left) HeldOpen(string head, byte[] sent)
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var left = Task.Run(() =>
+        {
+            using var conn = listener.AcceptTcpClient();
+            listener.Stop();
+            using var stream = conn.GetStream();
+            stream.ReadTimeout = 5000;
+            var asked = "";
+            while (!asked.EndsWith("\r\n\r\n", StringComparison.Ordinal) && stream.ReadByte() is var b && 0 <= b)
+            {
+                asked += (char)b;
+            }
+            stream.Write(System.Text.Encoding.UTF8.GetBytes("HTTP/1.1 200 X\r\n" + head + "\r\n"));
+            stream.Write(sent);
+            try
+            {
+                return stream.ReadByte() < 0;
+            }
+            catch (System.IO.IOException err)
+            {
+                return err.InnerException is not System.Net.Sockets.SocketException
+                {
+                    SocketErrorCode: System.Net.Sockets.SocketError.TimedOut,
+                };
+            }
+        });
+        return ("http://127.0.0.1:" + ((System.Net.IPEndPoint)listener.LocalEndpoint).Port, left);
+    }
+
+    // What the SDK's own transport and body step make of one answer, text
+    // held to 64 bytes.
+    private static Result TextRead(string bse, string kind)
+    {
+        var off = new Dictionary<string, object?> { ["active"] = false };
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = bse,
+            ["auth"] = off,
+            ["feature"] = new Dictionary<string, object?> { ["cache"] = off, ["retry"] = off },
+            ["limit"] = new Dictionary<string, object?> { ["buffer"] = 64 },
+        }));
+        var utility = client.GetUtility();
+        var ctx = PlCtx(client, utility, null);
+        ctx.Op = new Operation(new Dictionary<string, object?> { ["name"] = "load" });
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["response"] = new Dictionary<string, object?> { ["kind"] = kind },
+        };
+        ctx.Response = new Response((Dictionary<string, object?>)utility.Fetcher(ctx, bse,
+            new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = new Dictionary<string, object?>() })!);
+        ctx.Result = new Result(new Dictionary<string, object?> { ["status"] = 200 });
+        try
+        {
+            utility.ResultBody(ctx);
+        }
+        catch (ProjectNameError err)
+        {
+            ctx.Result.Err = err;
+        }
+        return ctx.Result;
+    }
+
+    private static byte[] Encoded(string form, string text)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        using var packed = new System.IO.MemoryStream();
+        using (System.IO.Stream to = form switch
+        {
+            "gzip" => new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionMode.Compress),
+            "deflate" => new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionMode.Compress),
+            _ => new System.IO.BufferedStream(packed),
+        })
+        {
+            to.Write(bytes);
+        }
+        return packed.ToArray();
+    }
+
+    // The server sends one byte past the bound, or a longer length alone.
+    [Fact]
+    public async Task ATextPastLimitBufferIsLetGoBeforeItsServerEndsIt()
+    {
+        var text = new string('x', 65);
+        var packed = Encoded("gzip", text);
+        var answers = new (string Head, byte[] Sent)[]
+        {
+            ("", Encoded("", text)),
+            ("Transfer-Encoding: chunked\r\n", Encoded("", "41\r\n" + text + "\r\n")),
+            ("Content-Length: 65\r\n", Array.Empty<byte>()),
+            ("Content-Encoding: gzip\r\nContent-Length: " + (packed.Length + 1) + "\r\n", packed),
+        };
+        await Task.WhenAll(from media in new[] { (Type: EventType, Kind: "json"), (Type: "text/vtt", Kind: "raw") }
+            from answer in answers
+            select Task.Run(async () =>
+            {
+                var (bse, left) = HeldOpen("Content-Type: " + media.Type + "\r\n" + answer.Head, answer.Sent);
+                Assert.Equal("response_too_large", Fh.ErrCode(TextRead(bse, media.Kind).Err));
+                Assert.True(await left, media.Type + " " + answer.Head);
+            }));
+    }
+
+    [Theory]
+    [InlineData("", "identity")]
+    [InlineData("gzip", "gzip")]
+    [InlineData("deflate", "deflate")]
+    public async Task ATextThatFitsLimitBufferArrivesWholePlainOrEncoded(string form, string encoding)
+    {
+        var fits = new string('y', 64);
+        var sent = Encoded(form, fits);
+        foreach (var (type, kind) in new[] { (EventType, "json"), ("text/vtt", "raw") })
+        {
+            var (bse, left) = HeldOpen("Content-Type: " + type + "\r\nContent-Encoding: " + encoding +
+                "\r\nContent-Length: " + sent.Length + "\r\nConnection: close\r\n", sent);
+            var result = TextRead(bse, kind);
+            Assert.Null(result.Err);
+            HasTextRecord(fits, result.Body);
+            await left;
+        }
+    }
+
     [Fact]
     public void EventStreamACleanedCopyMasksASecretInItAndCallsItNoFile()
     {

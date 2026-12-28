@@ -153,6 +153,22 @@ sub max_buffer {
     numeric_option(ProjectNameOption::walk(ProjectNameSchema::optspec(), $entry->{path}), 16777216));
 }
 
+# The most bytes a transport reads of an answer that is text: one past the
+# bound, by which it is refused, and none where it states a length past it.
+# Undef for an answer that is read whole, as each one to a raw request is.
+# (ProjectNameContext $ctx, Int $status, HashRef $headers) -> Int|undef
+sub text_bound {
+  my ($ctx, $status, $headers) = @_;
+  my $raw = 'raw' eq (ProjectNameHelpers::gpath($ctx->{point}, 'response.kind') // '');
+  my $text = $raw
+    ? $status < 400 && !ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($ctx->{point}, 'response.binary'))
+    : !$ctx->{out}{direct} && _is_event_answer($ctx, $status, $headers);
+  return undef unless $text;
+  my ($length, $unfit) = header_integer($headers, 'content-length');
+  my $max = max_buffer($ctx);
+  return $unfit || (defined $length && $max < $length) ? 0 : $max + 1;
+}
+
 sub _too_large {
   my ($ctx, $code, $max, $declared) = @_;
   return $ctx->make_error($code, 'response: body ' . (defined $declared

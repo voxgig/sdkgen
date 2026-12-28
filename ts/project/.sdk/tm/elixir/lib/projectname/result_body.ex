@@ -45,6 +45,25 @@ defmodule ProjectName.ResultBody do
       Media.event_stream?(status, headers)
   end
 
+  # The most bytes a transport reads of an answer that is text: one past the
+  # bound, by which it is refused, and none where it states a length past it.
+  # nil for an answer that is read whole, as each one to a raw request is.
+  @spec text_bound(Utility.vmap(), integer(), term()) :: non_neg_integer() | nil
+  def text_bound(ctx, status, headers) do
+    declared = S.getprop(S.getprop(ctx, "point"), "response")
+
+    text =
+      if S.getprop(declared, "kind") == "raw",
+        do: status < 400 and S.getprop(declared, "binary") != true,
+        else: S.getprop(S.getprop(ctx, "out"), "direct") == nil and event_answer?(ctx, status, headers)
+
+    if text do
+      stated = Transfer.header_integer(headers, "content-length")
+      max = Transfer.max_buffer(ctx)
+      if stated == :unfit or (stated != nil and stated > max), do: 0, else: max + 1
+    end
+  end
+
   # An event stream's text as the record. JSON sent under this type is read as
   # JSON. A stream is read once, so its text comes first.
   defp read_events(ctx, response, result) do
@@ -293,6 +312,7 @@ defmodule ProjectName.ResultBody do
     reason == :unexpected_end or match?({kind, _} when kind in [:invalid_byte, :unexpected_sequence], reason)
   end
 
+  defp json_failure?(%ProjectName.Error{}), do: false
   defp json_failure?(%name{}), do: inspect(name) =~ ~r/json|jason|poison/i
 
   # A body that stopped before its end, named by the failure's kind alone: its

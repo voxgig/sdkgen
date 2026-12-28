@@ -586,11 +586,19 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
-  test "timeout passes a fast request through" do
+  test "timeout passes a fast request through, and tells its transport the limit in ms" do
     if has?("timeout") do
       clock = FH.make_clock()
-      h = harness([fspec("timeout", %{"ms" => 1000, "now" => FH.clock_now(clock)})])
+      parent = self()
+
+      server = fn _fctx, _u, fd ->
+        send(parent, {:told, S.getprop(fd, "timeout")})
+        {FH.make_response(200, H.deep(%{"ok" => true})), nil}
+      end
+
+      h = harness([fspec("timeout", %{"ms" => 1000, "now" => FH.clock_now(clock)})], %{server: server})
       assert FH.op(h, %{}).ok == true
+      assert_received {:told, 1000}
     end
   end
 

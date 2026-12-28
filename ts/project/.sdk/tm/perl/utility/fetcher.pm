@@ -28,7 +28,35 @@ my %HTTP_CLIENTS;
 sub _http_client {
   my (%new_args) = @_;
   my $key = join "\n", map { "$_=$new_args{$_}" } sort keys %new_args;
-  return $HTTP_CLIENTS{$key} //= HTTP::Tiny->new(%new_args);
+  return $HTTP_CLIENTS{$key} //= ProjectNameHTTP->new(%new_args);
+}
+
+# HTTP::Tiny reads a body whole, or gives a callback 32 KB at a time once they
+# are in. An answer that is text is read here as it arrives, to its bound.
+{
+  package ProjectNameHTTP;
+  our @ISA = ('HTTP::Tiny');
+
+  sub _open_handle {
+    my $self = shift;
+    return bless $self->SUPER::_open_handle(@_), 'ProjectNameHTTPHandle';
+  }
+
+  package ProjectNameHTTPHandle;
+  our @ISA = ('HTTP::Tiny::Handle');
+  # The rule of the request that runs: the most bytes to read of an answer.
+  our $MOST;
+
+  # Answers whether the connection stands at the body's end, and can be kept.
+  sub read_body {
+    my ($self, $callback, $response) = @_;
+    my $headers = ProjectNameUtilities::_joined_headers($response->{headers});
+    my $most = $MOST ? $MOST->($response->{status}, $headers) : undef;
+    return $self->SUPER::read_body($callback, $response) unless defined $most;
+    $response->{most} = $most;
+    ($response->{content}, my $ended) = ProjectNameUtilities::_body_start($self, $headers, $most);
+    return $ended;
+  }
 }
 
 our $GETONLY_ENV = 'VOXGIG_GETONLY_GUARD';
@@ -206,7 +234,8 @@ our $DefaultHttpFetch = sub {
       ($fetchdef, $refused) = $signer->($ctx, $url, $fetchdef);
       return (undef, $refused) if defined $refused;
     }
-    my ($res, $err) = _send_once($url, $fetchdef, $method, $trust);
+    my ($res, $err) = _send_once($url, $fetchdef, $method, $trust,
+      $ctx ? sub { text_bound($ctx, @_) } : undef);
     my $location = $res ? $res->{headers}{location} : undef;
     my $next = $follow && defined $location && !ref $location && $hops < $REDIRECT_MAX
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
@@ -318,8 +347,9 @@ sub follow_redirects {
   }
 }
 
+# `$most` gives the most bytes to read of an answer that is text.
 sub _send_once {
-  my ($fullurl, $fetchdef, $method, $trust) = @_;
+  my ($fullurl, $fetchdef, $method, $trust, $most) = @_;
   my $body = $fetchdef->{body};
   my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
 
@@ -389,7 +419,7 @@ sub _send_once {
     if $download && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
 
   # A request that got no answer fails the operation.
-  my $res = eval { $tiny->request($method, $fullurl, $opts) };
+  my $res = eval { local $ProjectNameHTTPHandle::MOST = $most; $tiny->request($method, $fullurl, $opts) };
   if (!$res) {
     my $e = (defined $@ && length $@) ? "$@" : 'request failed';
     $e =~ s/\s+\z//;
@@ -405,18 +435,13 @@ sub _send_once {
     return (undef, $reason);
   }
 
-  my $resp_headers = {};
-  my $rh = $res->{headers} || {};
-  for my $k (keys %$rh) {
-    my $v = $rh->{$k};
-    $v = join(', ', @$v) if ref $v eq 'ARRAY';
-    $resp_headers->{lc "$k"} = $v;
-  }
+  my $resp_headers = _joined_headers($res->{headers});
 
   my $content = $res->{content};
+  my $cut = defined $res->{most} && $res->{most} <= length $content;
   my $encoding = lc(defined $resp_headers->{'content-encoding'} ? $resp_headers->{'content-encoding'} : '');
   $encoding =~ s/\A\s+|\s+\z//g;
-  if (defined $content && length $content && $encoding =~ /\A(?:gzip|x-gzip|deflate)\z/) {
+  if (!defined $res->{most} && defined $content && length $content && $encoding =~ /\A(?:gzip|x-gzip|deflate)\z/) {
     my ($decoded, $derr) = _decode_body($content, $encoding);
     return (undef, $derr) if defined $derr;
     $content = $decoded;
@@ -424,7 +449,7 @@ sub _send_once {
 
   my $json_body;
   my $unreadable = 0;
-  my $text = defined $content ? json_text($content) : '';
+  my $text = defined $content && !$cut ? json_text($content) : '';
   if ($text =~ /\S/) {
     my $parsed = eval { local $SIG{__WARN__} = sub { }; $json_body = Voxgig::Struct::parse_json($text); 1 };
     $unreadable = 1 unless $parsed;
@@ -439,6 +464,129 @@ sub _send_once {
     'body' => $content,
     'unreadable' => $unreadable,
   }, undef);
+}
+
+# Names in lower case, and a repeated header as one value.
+sub _joined_headers {
+  my ($headers) = @_;
+  my %out;
+  for my $k (keys %{ $headers || {} }) {
+    my $v = $headers->{$k};
+    $out{lc "$k"} = ref $v eq 'ARRAY' ? join(', ', @$v) : $v;
+  }
+  return \%out;
+}
+
+# The start of a body, decoded as it arrives, `$most` bytes of it at the most,
+# and whether the connection stands at its end.
+sub _body_start {
+  my ($handle, $headers, $most) = @_;
+  my ($out, $ended) = ('', 0);
+  my $encoding = lc($headers->{'content-encoding'} // '');
+  $encoding =~ s/\A\s+|\s+\z//g;
+  my $decode = $encoding =~ /\A(?:gzip|x-gzip|deflate)\z/ ? _decoder($encoding) : undef;
+  my $next = _body_chunks($handle, $headers, undef, sub {
+    my ($left) = @_;
+    die "Unexpected end of stream\n" if $left;
+    $ended = defined $left;
+  });
+  while (length $out < $most) {
+    my $chunk = $next->();
+    last unless defined $chunk;
+    $out .= $decode ? $decode->($chunk) : $chunk;
+  }
+  $decode->() if $decode && length $out < $most;
+  return (substr($out, 0, $most), $ended);
+}
+
+# Decodes a chunk of a body coded so, and asked for none, dies where the body
+# is cut short. What follows the first gzip member is not read.
+sub _decoder {
+  my ($encoding) = @_;
+  my ($held, $inflate, $ended) = ('', undef, 0);
+  require Compress::Raw::Zlib;
+  my $ok = Compress::Raw::Zlib::Z_OK();
+  return sub {
+    my ($chunk) = @_;
+    unless (defined $chunk) {
+      die "response body is not valid $encoding data: unexpected end of file\n"
+        if !$ended && ($inflate || length $held);
+      return '';
+    }
+    return '' if $ended;
+    $held .= $chunk;
+    return '' if !$inflate && length $held < 2;
+    unless ($inflate) {
+      my ($cmf, $flg) = unpack 'CC', $held;
+      my $wrapped = 0x78 == $cmf && 0 == (0x7800 | $flg) % 31;
+      my $bits = Compress::Raw::Zlib::MAX_WBITS();
+      $inflate = Compress::Raw::Zlib::Inflate->new(-WindowBits =>
+        'deflate' ne $encoding ? Compress::Raw::Zlib::WANT_GZIP() : $wrapped ? $bits : -$bits);
+    }
+    my $status = $inflate->inflate($held, my $out);
+    $ended = $status == Compress::Raw::Zlib::Z_STREAM_END();
+    die "response body is not valid $encoding data: $status\n"
+      unless $ended || $status == $ok || $status == Compress::Raw::Zlib::Z_BUF_ERROR();
+    return $out // '';
+  };
+}
+
+# Reads a body a socket read at a time: answers the next chunk, and undef at
+# the end, once `$at_end` has heard how much of a stated length is missing: 0
+# for a chunked body too, undef for one that ends with its connection.
+sub _body_chunks {
+  my ($handle, $headers, $signal, $at_end) = @_;
+  my $some = sub {
+    my ($max) = @_;
+    return substr($handle->{rbuf}, 0, $max, '') if length $handle->{rbuf};
+    # A stalled read looks at the call's signal as it waits.
+    my $waited = 0;
+    until ($handle->can_read($POLL)) {
+      die "request aborted\n" if ProjectNameHelpers::cancelled($signal);
+      $waited += $POLL;
+      die "Timed out while waiting for socket to become ready for reading\n"
+        if $waited >= ($handle->{timeout} || 60);
+    }
+    my $r = sysread($handle->{fh}, my $buf, $max);
+    die "Could not read from socket: '$!'\n" unless defined $r;
+    return $r ? $buf : '';
+  };
+
+  my $chunked = ($headers->{'transfer-encoding'} // '') =~ /chunked/i;
+  # The feature's rule: a length not all digits, or too long to fit, is
+  # undeclared, and the body is read to the connection's end.
+  my ($left) = header_integer($headers, 'content-length');
+  my ($done, $inchunk) = (0, 0);
+
+  return sub {
+    return undef if $done;
+    my $chunk;
+    if ($chunked) {
+      if (0 == $inchunk) {
+        my $head = $handle->readline;
+        $head =~ /\A([A-Fa-f0-9]+)/ or die "Malformed chunk head\n";
+        $inchunk = hex $1;
+        if (0 == $inchunk) {
+          $handle->read_header_lines;
+          $done = 1;
+          $at_end->(0);
+          return undef;
+        }
+      }
+      $chunk = $some->($inchunk < 65536 ? $inchunk : 65536);
+      die "Unexpected end of stream\n" unless length $chunk;
+      $inchunk -= length $chunk;
+      $handle->read(2) if 0 == $inchunk;
+      return $chunk;
+    }
+    $chunk = defined $left && 0 == $left ? '' : $some->(defined $left && $left < 65536 ? $left : 65536);
+    $left -= length $chunk if defined $left;
+    if (!length $chunk || (defined $left && 0 == $left)) {
+      $done = 1;
+      $at_end->($left);
+    }
+    return length $chunk ? $chunk : undef;
+  };
 }
 
 # A file transfer's download, read as it is taken: the transport contract's
@@ -473,74 +621,15 @@ sub _stream_once {
 
   $handle->{timeout} = $idle / 1000 if defined $idle && $idle > 0;
 
-  my $headers = {};
-  for my $k (keys %{ $res->{headers} || {} }) {
-    my $v = $res->{headers}{$k};
-    $headers->{lc "$k"} = ref $v eq 'ARRAY' ? join(', ', @$v) : $v;
-  }
-
-  my $some = sub {
-    my ($max) = @_;
-    return substr($handle->{rbuf}, 0, $max, '') if length $handle->{rbuf};
-    # A stalled read looks at the call's signal as it waits.
-    my $waited = 0;
-    until ($handle->can_read($POLL)) {
-      die "request aborted\n" if ProjectNameHelpers::cancelled($signal);
-      $waited += $POLL;
-      die "Timed out while waiting for socket to become ready for reading\n"
-        if $waited >= ($handle->{timeout} || 60);
-    }
-    my $r = sysread($handle->{fh}, my $buf, $max);
-    die "Could not read from socket: '$!'\n" unless defined $r;
-    return $r ? $buf : '';
-  };
-
-  my $te = $headers->{'transfer-encoding'} // '';
-  # The feature's rule: a length not all digits, or too long to fit, is
-  # undeclared, and the body is read to the connection's end.
-  my ($left) = header_integer($headers, 'content-length');
-  my $none = 'HEAD' eq $method || $res->{status} =~ /^[23]04$/;
-  my $done = $none ? 1 : 0;
-  my $chunked = $te =~ /chunked/i;
-  my $inchunk = 0;
-
-  my $stream = sub {
-    return undef if $done;
-    my $chunk;
-    if ($chunked) {
-      if (0 == $inchunk) {
-        my $head = $handle->readline;
-        $head =~ /\A([A-Fa-f0-9]+)/ or die "Malformed chunk head\n";
-        $inchunk = hex $1;
-        if (0 == $inchunk) {
-          $handle->read_header_lines;
-          $done = 1;
-          $handle->close;
-          return undef;
-        }
-      }
-      $chunk = $some->($inchunk < 65536 ? $inchunk : 65536);
-      die "Unexpected end of stream\n" unless length $chunk;
-      $inchunk -= length $chunk;
-      $handle->read(2) if 0 == $inchunk;
-    }
-    else {
-      $chunk = $some->(defined $left && $left < 65536 ? $left : 65536);
-      $left -= length $chunk if defined $left;
-      if (!length $chunk || (defined $left && 0 == $left)) {
-        $done = 1;
-        $handle->close;
-      }
-      return undef unless length $chunk;
-    }
-    return $chunk;
-  };
+  my $headers = _joined_headers($res->{headers});
+  my $done = 'HEAD' eq $method || $res->{status} =~ /^[23]04$/ ? 1 : 0;
+  my $next = _body_chunks($handle, $headers, $signal, sub { $handle->close });
 
   return ({
     'status' => int($res->{status} || 0),
     'statusText' => (defined $res->{reason} ? "$res->{reason}" : ''),
     'headers' => $headers,
-    'stream' => $stream,
+    'stream' => sub { $done ? undef : $next->() },
     'cancel' => sub { $done = 1; $handle->close if $handle },
     'json' => sub { undef },
   }, undef);

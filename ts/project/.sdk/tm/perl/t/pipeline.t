@@ -15,10 +15,13 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
 use Data::Dumper ();
+use Compress::Zlib ();
+use IO::Select ();
 use IO::Socket::INET ();
 use JSON::PP ();
 use MIME::Base64 ();
 use POSIX ();
+use Time::HiRes ();
 use Cwd ();
 
 use ProjectNameSDK;
@@ -1260,9 +1263,10 @@ my $EVENTS = 'text/event-stream';
 my $TEXT = "event: ping\ndata: {\"id\": \"\x{e9}1\"}\n\ndata: [DONE]\n\n";
 
 # What $run answers for the base URL of a server that answers one request so,
-# from a child: perl serves nothing while it waits.
+# from a child: perl serves nothing while it waits. With $more headers the
+# text is no end: the server waits for the client to go.
 sub serving {
-  my ($status, $type, $text, $run) = @_;
+  my ($status, $type, $text, $run, $more) = @_;
   my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
     Listen => 1, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
   my $base = 'http://127.0.0.1:' . $listen->sockport;
@@ -1276,8 +1280,11 @@ sub serving {
       $length = $1 if $line =~ /\Acontent-length:\s*(\d+)/i;
     }
     read($conn, my $body, $length) if $length;
-    utf8::encode($text);
-    print {$conn} "HTTP/1.1 $status X\r\nContent-Type: $type\r\nConnection: close\r\n\r\n$text";
+    utf8::encode($text) unless defined $more;
+    my $frame = $more // "Connection: close\r\n";
+    print {$conn} "HTTP/1.1 $status X\r\nContent-Type: $type\r\n$frame\r\n$text";
+    $conn->flush;
+    IO::Select->new($conn)->can_read(5) if defined $more;
     close $conn;
     # Windows forks a thread, where _exit ends the whole test process.
     $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
@@ -1295,6 +1302,7 @@ sub events_client {
 
 sub events_ran {
   my ($opname, $status, $type, $text, %options) = @_;
+  my $more = delete $options{more};
   my $sdk = events_client(%options);
   my $u = $sdk->get_utility;
   my $ctx = $u->{make_context}->({ 'opname' => $opname, 'client' => $sdk, 'utility' => $u }, $sdk->get_root_ctx);
@@ -1307,7 +1315,7 @@ sub events_ran {
       die $err if $err;
     }
     return $ctx;
-  });
+  }, $more);
 }
 
 for my $opname (qw(load create update patch remove)) {
@@ -1346,6 +1354,23 @@ for my $case (['list', 200, $EVENTS, 'response_content_type'], ['load', 200, 'te
     'event stream: one within limit.buffer is kept');
   my $err = events_ran('load', 200, $EVENTS, 'x' x 65, %options)->{result}{err};
   is(is_sdk_error($err) ? $err->{code} : $err, 'response_too_large', 'event stream: a longer one is refused');
+}
+
+# The server sends one byte past the bound, or a longer length alone.
+{
+  my $long = 'x' x 65;
+  my $packed = Compress::Zlib::memGzip($long);
+  for my $case ([$long, ''], ["41\r\n$long\r\n", "Transfer-Encoding: chunked\r\n"],
+    ['', "Content-Length: 65\r\n"],
+    [$packed, "Content-Encoding: gzip\r\nContent-Length: " . (1 + length $packed) . "\r\n"]) {
+    my ($sent, $more) = @$case;
+    my $began = Time::HiRes::time();
+    my $ran = events_ran('load', 200, $EVENTS, $sent, 'limit' => { 'buffer' => 64 }, 'more' => $more);
+    my $err = $ran->{result}{err};
+    my $kind = $more =~ /\A([^:]*)/ && length $1 ? lc $1 : 'no length';
+    is(is_sdk_error($err) ? $err->{code} : $err, 'response_too_large', "event stream: a long one with $kind is refused");
+    ok(Time::HiRes::time() - $began < 3, "event stream: a long one with $kind is refused before it ends");
+  }
 }
 
 {

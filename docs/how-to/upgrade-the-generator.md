@@ -7245,9 +7245,9 @@ Most projects need do nothing beyond [the safe path](#the-safe-path).
 
 ### Expect `paging` to follow a next page given as an object
 
-Some APIs give the next page as an object, such as Asana's `next_page`, which
-holds an `offset`, a `path` and a `uri`. The walk took the first page for all of
-it before. The object's `href`, `url` or `uri` is now followed as a link, in
+Some APIs give the next page as an object, such as a `next_page` that holds an
+`offset`, a `path` and a `uri`. The walk took the first page for all of it
+before. The `href`, `url` or `uri` of the object is now followed as a link, in
 `next`, `nextPage` and `next_page` alike, in every target.
 
 ### Expect one error where the `json` of an answer fails
@@ -7270,6 +7270,26 @@ example, reads `err.code` instead. The failure itself is the `cause` of a
 that kind. An error of the SDK's own that `json` raises stays as it is. In Go,
 Rust, C, Zig and Swift a `json` gives a value and cannot fail, so nothing
 changes there.
+
+### Expect a text answer to end at `limit.buffer`
+
+An answer that the API declares as text is read into memory up to the client's
+`limit.buffer` option, which is 16 MiB unless the client sets it. So is an event
+stream that answers a call for JSON. A longer one fails with the code
+`response_too_large`. In `rb`, `php`, `perl`, `lua`, `elixir` and `clojure`, the
+SDK read all of the answer before it refused one, so a long answer took its
+whole size in memory, and a stream without an end never failed. In `csharp` and
+`swift` that was so for an event stream. The SDK now stops reading at the bound
+and closes the connection.
+
+Such a call fails in one more case. JSON that a server sends as an event stream,
+under the type `text/event-stream`, was read whole in these languages, and fails
+where it is longer than the bound, as it does in the others since 5.7.0. To read
+a longer one, raise `limit.buffer`:
+
+```rb
+client = AcmeSDK.new({ "limit" => { "buffer" => 64 * 1024 * 1024 } })
+```
 
 ## Constructors in Go, Rust, Zig and C return an error
 

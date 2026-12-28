@@ -1774,8 +1774,14 @@ class PipelineTest extends TestCase
             if (0 < $length) {
                 stream_get_contents($sock, $length);
             }
-            [$status, $type, $text] = json_decode((string)hex2bin(basename($path)), true);
-            fwrite($sock, "HTTP/1.1 {$status} X\r\nContent-Type: {$type}\r\nConnection: close\r\n\r\n{$text}");
+            [$status, $type, $text, $more] = json_decode((string)hex2bin(basename($path)), true);
+            fwrite($sock, "HTTP/1.1 {$status} X\r\nContent-Type: {$type}\r\n" .
+                ($more ?? "Connection: close\r\n") . "\r\n" . (null === $more ? $text : base64_decode($text)));
+            // One with more to come waits for the client to go.
+            if (null !== $more) {
+                stream_set_timeout($sock, 5);
+                fgetc($sock);
+            }
             fclose($sock);
         }
         SERVER;
@@ -1793,7 +1799,8 @@ class PipelineTest extends TestCase
     }
 
     // A client of the server, and the path that asks for an answer.
-    private function events_client(array $options, int $status, string $type, string $text): array
+    private function events_client(array $options, int $status, string $type, string $text,
+        ?string $more = null): array
     {
         if (!function_exists('proc_open')) {
             $this->markTestSkipped('the server runs in a child process');
@@ -1804,13 +1811,13 @@ class PipelineTest extends TestCase
             self::$events_base = 'http://127.0.0.1:' . trim((string)fgets(self::$events_pipes[1]));
         }
         return [new ProjectNameSDK(Runner::atPath($options + ['base' => self::$events_base,
-            'auth' => ['active' => false]])), bin2hex((string)json_encode([$status, $type, $text]))];
+            'auth' => ['active' => false]])), bin2hex((string)json_encode([$status, $type, $text, $more]))];
     }
 
     private function events_ran(string $opname, int $status, string $type, string $text,
-        array $options = []): ProjectNameContext
+        array $options = [], ?string $more = null): ProjectNameContext
     {
-        [$client, $path] = $this->events_client($options, $status, $type, $text);
+        [$client, $path] = $this->events_client($options, $status, $type, $text, $more);
         $utility = $client->get_utility();
         $ctx = ($utility->make_context)(['opname' => $opname, 'client' => $client, 'utility' => $utility],
             $client->get_root_ctx());
@@ -1875,6 +1882,26 @@ class PipelineTest extends TestCase
         $this->assertSame(['$body' => str_repeat('x', 64)], $kept->resdata);
         $refused = $this->events_ran('load', 200, self::EVENTS, str_repeat('x', 65), $options)->result;
         $this->assertSame('response_too_large', self::code($refused->err));
+    }
+
+    // The server sends one byte past the bound, or a longer length alone, and
+    // holds the connection for seconds.
+    public function test_an_event_stream_past_limit_buffer_is_refused_before_it_ends(): void
+    {
+        $long = str_repeat('x', 65);
+        $packed = (string)gzencode($long);
+        foreach ([
+            [$long, ''],
+            ["41\r\n{$long}\r\n", "Transfer-Encoding: chunked\r\n"],
+            ['', "Content-Length: 65\r\n"],
+            [$packed, "Content-Encoding: gzip\r\nContent-Length: " . (1 + strlen($packed)) . "\r\n"],
+        ] as [$sent, $more]) {
+            $began = hrtime(true);
+            $result = $this->events_ran('load', 200, self::EVENTS, base64_encode($sent),
+                ['limit' => ['buffer' => 64]], $more)->result;
+            $this->assertSame('response_too_large', self::code($result->err), $more);
+            $this->assertLessThan(3e9, hrtime(true) - $began, 'it was read to its end: ' . $more);
+        }
     }
 
     public function test_a_cleaned_copy_masks_a_secret_in_an_event_stream_and_calls_it_no_file(): void

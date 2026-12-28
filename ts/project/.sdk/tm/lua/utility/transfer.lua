@@ -534,6 +534,20 @@ function M.carry_limits(from, to)
 end
 
 
+-- A socket that answers as `sock` does, to set methods of its own on.
+---@param sock table
+---@return table
+function M.over(sock)
+  return setmetatable({}, { __index = function(_, k)
+    local v = sock[k]
+    if type(v) == "function" then
+      return function(_, ...) return v(sock, ...) end
+    end
+    return v
+  end })
+end
+
+
 -- A socket under a transfer's limits: the connect limit until the first byte
 -- moves either way (a request body chunk pulled or a response byte read),
 -- then the idle limit on every read and write. luasocket bounds each socket
@@ -549,13 +563,7 @@ function M.timed_create(create, limits)
     if sock == nil then
       return nil, err
     end
-    local proxy = setmetatable({}, { __index = function(_, k)
-      local v = sock[k]
-      if type(v) == "function" then
-        return function(_, ...) return v(sock, ...) end
-      end
-      return v
-    end })
+    local proxy = M.over(sock)
     limits.moved = function()
       if limits.phase == "connect" then
         limits.phase = "idle"
