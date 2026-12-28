@@ -34,17 +34,18 @@ class BinaryTest extends TestCase
     private static string $base = '';
     private static int $ran = 0;
     private static int $failed = 0;
-    private static int $seq = 0;
     private static array $media = [];
 
-    // Each line on its stdin sets the case: its number, fault and file name.
-    // Each request it serves is a line on its stdout, written before the
-    // answer, its body in base64 and tagged with the case.
+    // Each line on its stdin sets the case: its fault and file name. An empty
+    // one asks for the requests of the case, a line of JSON on its stdout with
+    // each body in base64. It writes nothing unasked, which no one would read
+    // before the call returns: a pipe holds 4 KB on Windows.
     private const SERVER = <<<'SERVER'
         $srv = stream_socket_server('tcp://127.0.0.1:0');
         fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
         fflush(STDOUT);
-        $kase = ['seq' => 0, 'fault' => null, 'name' => 'take.bin', 'media' => []];
+        $kase = ['fault' => null, 'name' => 'take.bin', 'media' => []];
+        $seen = [];
         $held = [];
         $size = 70000;
         $file = function (string $url) use ($size): string {
@@ -74,7 +75,14 @@ class BinaryTest extends TestCase
                 if (false === $line) {
                     break;
                 }
+                if ("\n" === $line) {
+                    fwrite(STDOUT, json_encode($seen, JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
+                    fflush(STDOUT);
+                    $seen = [];
+                    continue;
+                }
                 $kase = json_decode($line, true);
+                $seen = [];
                 foreach ($held as $h) {
                     @fclose($h);
                 }
@@ -106,9 +114,7 @@ class BinaryTest extends TestCase
                     $body .= fread($sock, $length - strlen($body));
                 }
             }
-            fwrite(STDOUT, json_encode(['seq' => $kase['seq'], 'method' => $method, 'url' => $url,
-                'headers' => $headers, 'body' => base64_encode($body)]) . "\n");
-            fflush(STDOUT);
+            $seen[] = ['method' => $method, 'url' => $url, 'headers' => $headers, 'body' => base64_encode($body)];
             $fault = $kase['fault'];
             if ('GET' !== $method) {
                 if ((isset($headers['if-match']) && '"v1"' !== $headers['if-match']) ||
@@ -433,29 +439,19 @@ class BinaryTest extends TestCase
 
     private static function begin(?string $fault = null, string $name = 'take.bin'): void
     {
-        fwrite(self::$pipes[0], json_encode(['seq' => self::$seq, 'fault' => $fault, 'name' => $name,
+        fwrite(self::$pipes[0], json_encode(['fault' => $fault, 'name' => $name,
             'media' => (object)self::$media]) . "\n");
         fflush(self::$pipes[0]);
         usleep(20000);
     }
 
-    // What reached the listener for this case; records an earlier case left
-    // unread are passed over.
+    // What reached the listener for this case since the last time it was asked.
     private function arrivals(): array
     {
-        $out = [];
-        for (;;) {
-            $ready = [self::$pipes[1]];
-            $none = null;
-            if (0 === (int)stream_select($ready, $none, $none, 0, 200000)) {
-                return $out;
-            }
-            $got = json_decode((string)fgets(self::$pipes[1]), true);
-            if (($got['seq'] ?? -1) === self::$seq) {
-                $got['body'] = base64_decode($got['body']);
-                $out[] = $got;
-            }
-        }
+        fwrite(self::$pipes[0], "\n");
+        fflush(self::$pipes[0]);
+        return array_map(fn (array $got) => ['body' => base64_decode($got['body'])] + $got,
+            json_decode((string)fgets(self::$pipes[1]), true));
     }
 
     private static function client(array $opts = [], array $sdkopts = [], array $feature = []): ProjectNameSDK
@@ -554,7 +550,6 @@ class BinaryTest extends TestCase
             $this->markTestSkipped(self::NOSLOT);
         }
         self::$ran++;
-        self::$seq++;
         try {
             match ($kind) {
                 'read' => $this->readCase($name, $slot),
@@ -910,16 +905,14 @@ class BinaryTest extends TestCase
             case 'stream-maxbuffer':
                 $sdk = self::client([], ['limit' => ['buffer' => 1024]]);
                 [, $h] = self::handle($sdk, $slot);
-                // The listener reports a body before it answers, through a
-                // pipe that holds a few KB on Windows and that no one reads yet.
                 $h->put($sdk->binary()->stream((function () {
-                    for ($i = 0; $i < 8; $i++) {
-                        yield str_repeat(chr($i), 256);
+                    for ($i = 0; $i < 64; $i++) {
+                        yield str_repeat(chr($i), 512);
                     }
                 })()));
                 $body = $this->arrivals()[0]['body'];
-                $this->assertSame(8 * 256, strlen($body));
-                $this->assertSame(7, ord($body[8 * 256 - 1]));
+                $this->assertSame(64 * 512, strlen($body));
+                $this->assertSame(63, ord($body[64 * 512 - 1]));
                 return;
             case 'stream-broken':
                 $sdk = self::client(['idle' => 5000, 'connect' => 5000]);
@@ -3257,7 +3250,6 @@ class BinaryTest extends TestCase
                 $this->assertSame([], self::entries($broken));
                 return;
             case 'H14 cancel':
-                self::$seq++;
                 self::begin('stall');
                 $dir = self::hardDir();
                 // php runs one task: the other side's cancel is a signal that
