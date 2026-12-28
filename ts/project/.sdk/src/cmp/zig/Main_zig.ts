@@ -28,6 +28,7 @@ import {
 
 import { Config, FeaturePlugins, BUILTIN_FEATURES } from './Config_zig'
 import { Schema } from './Schema_zig'
+import { EntityBase } from './EntityBase_zig'
 import { Gitignore } from './Gitignore_zig'
 import { MainEntity } from './MainEntity_zig'
 import { Package } from './Package_zig'
@@ -211,6 +212,8 @@ fh_mod.addImport("sdk", sdk_mod);
   })
 
   CodecIndex({ target })
+
+  EntityBase({ target })
 
   Folder({ name: 'test' }, () => {
     File({ name: 'sdk_test.zig' }, () => {

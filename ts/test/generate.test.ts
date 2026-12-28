@@ -3853,6 +3853,13 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       declares: [/^ +(pub\(crate\) )?fn run_op\(/gm, /^ +fn run_steps\(/gm, /^fn stream_items\(/gm,
         /^ +(pub\(crate\) )?fn store_match\(/gm, /^ +(pub\(crate\) )?fn store_data\(/gm],
     },
+    zig: {
+      entity: /^zig\/entity\/\w+\.zig$/,
+      base: 'zig/core/entity_base.zig',
+      body: /\b(make_point|make_spec|make_request|make_response|make_result|done|clean_explain)\(|\.res(data|match)\b/,
+      declares: [/^pub fn run_steps\(/gm, /^ *fn opFailed\(/gm, /^ *fn streamItems\(/gm,
+        /^pub fn store_match\(/gm, /^pub fn store_data\(/gm],
+    },
   }
 
   for (const [target, { entity, base, body, declares }] of Object.entries(ENTITY_RUNNER)) {
