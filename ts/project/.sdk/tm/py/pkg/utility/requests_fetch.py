@@ -11,7 +11,6 @@ from __future__ import annotations
 from typing import Any
 import io
 import threading
-import time
 from http.cookiejar import DefaultCookiePolicy
 from urllib.parse import urljoin
 
@@ -20,7 +19,7 @@ import requests
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.fetcher import (
     _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of, _read_events,
-    _request_data, _request_headers, _response, _TimedReads)
+    _request_data, _request_headers, _response, _time_left, _TimedReads)
 from projectname_sdk.utility.result_body import event_answer, max_buffer
 
 
@@ -144,7 +143,7 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
 
     timeout, until = fetchdef.get("timeout"), fetchdef.get("deadline")
     if until is not None:
-        kwargs["timeout"] = max(until - time.monotonic(), 0.001)
+        kwargs["timeout"] = _time_left(until)
     elif isinstance(timeout, (int, float)) and timeout > 0:
         kwargs["timeout"] = timeout
     elif isinstance(fetchdef.get("limits"), tuple):

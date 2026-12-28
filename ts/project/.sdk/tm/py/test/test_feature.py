@@ -646,6 +646,22 @@ class TestTimeoutBody:
         assert "timeout" == getattr(res.get("err"), "code", None), res
         assert took < 2, took
 
+    # On Windows the clock of a deadline moves in steps of 16 ms. Here it is
+    # made to, and a wait that ends with the deadline can end before a step.
+    @pytest.mark.parametrize("fetch", _transports())
+    def test_a_deadline_is_a_timeout_where_the_clock_moves_in_steps(self, fetch, monkeypatch):
+        if time.get_clock_info("monotonic").resolution < 0.001:
+            from projectname_sdk.utility import fetcher
+            clock, step = time.monotonic, 0.016
+            monkeypatch.setattr(time, "monotonic", lambda: clock() // step * step)
+            monkeypatch.setattr(fetcher, "_CLOCK_STEP", step, raising=False)
+        body = _BODIES["json"]
+        for reply in (lambda _n: (2, 1), lambda _n: time.sleep(1) or (1, 0)):
+            with _SlowServer(body, reply) as server:
+                for _ in range(8):
+                    err = self._read(body, 40, server.base, **fetch).err
+                    assert "timeout" == getattr(err, "code", None), err
+
     # The caller's own read cannot be ended, so it is late once it returns.
     def test_a_transport_whose_answer_reads_its_body_late_is_held_to_it(self):
         body = _BODIES["json"]

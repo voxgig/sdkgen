@@ -531,8 +531,18 @@ class _ConnectTimeout(TimeoutError):
     pass
 
 
-# The reads of an answer under one deadline, an instant of time.monotonic():
-# each waits for what is left of it.
+# How far the clock of a deadline moves at once: 16 ms on Windows, where a
+# wait that ends with the deadline can end before the clock says so.
+_CLOCK_STEP = time.get_clock_info("monotonic").resolution
+
+
+# How long to wait for a deadline, an instant of time.monotonic(): the clock
+# has passed it when the wait is over.
+def _time_left(until: float) -> float:
+    return max(until - time.monotonic(), 0.001) + _CLOCK_STEP
+
+
+# The reads of an answer under one deadline: each waits for what is left of it.
 class _TimedReads(io.RawIOBase):
     def __init__(self, sock: Any, source: Any, until: float) -> None:
         super().__init__()
@@ -547,10 +557,9 @@ class _TimedReads(io.RawIOBase):
         return True
 
     def readinto(self, into: Any) -> Any:
-        left = self._until - time.monotonic()
-        if left <= 0:
+        if self._until < time.monotonic():
             raise TimeoutError("timed out")
-        self._sock.settimeout(left)
+        self._sock.settimeout(_time_left(self._until))
         return self._source.readinto1(into)
 
     def close(self) -> None:
@@ -570,7 +579,7 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
     connect_t, read_t = timeout if isinstance(timeout, tuple) else (timeout, timeout)
 
     def within(limit: Any) -> Any:
-        return limit if until is None else max(until - time.monotonic(), 0.001)
+        return limit if until is None else _time_left(until)
 
     def answered(sock: Any, *args: Any, **kw: Any) -> http.client.HTTPResponse:
         if until is not None:
