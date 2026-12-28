@@ -1558,7 +1558,8 @@ defmodule ProjectName.PipelineTest do
   end
 
   # A server that sends one answer and waits for its client to go: its base
-  # URL, and whether the client went.
+  # URL, and whether the client went. The body follows its head, since :httpc
+  # keeps what comes with a head until more does.
   defp held_open(head, sent) do
     {:ok, listen} =
       :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
@@ -1569,7 +1570,9 @@ defmodule ProjectName.PipelineTest do
     spawn(fn ->
       {:ok, sock} = :gen_tcp.accept(listen)
       origin_read(sock, "")
-      :gen_tcp.send(sock, "HTTP/1.1 200 X\r\n" <> head <> "\r\n" <> sent)
+      :gen_tcp.send(sock, "HTTP/1.1 200 X\r\n" <> head <> "\r\n")
+      Process.sleep(50)
+      :gen_tcp.send(sock, sent)
       send(parent, {tag, :sent})
       send(parent, {tag, :gen_tcp.recv(sock, 0, 5000)})
     end)

@@ -502,6 +502,34 @@ SKIP: {
     "the project's own list stands where the caller sets none");
 }
 
+# A feature that starts has the settings the model gives it, whether its switch
+# alone is given or the model starts it, and wherever this SDK sets the switch.
+{
+  my $features = Voxgig::Struct::ismap($REAL->{feature}) ? $REAL->{feature} : {};
+  my ($held, %lost) = (0);
+  for my $on (undef, sort keys %$features) {
+    my $given = ProjectNameTestRunner::as_given({ 'base' => $BASE, %$OFF });
+    ProjectNameTestRunner::place($given, ProjectNameTestRunner::path_of("feature.$on.active"),
+      Voxgig::Struct::JTRUE()) if defined $on;
+    my $options = ProjectNameTestRunner::filled($given);
+    my $out = made($options, $REAL);
+    for my $name (sort keys %$features) {
+      next unless ProjectNameHelpers::is_true(
+        ProjectNameTestRunner::walk($out, ProjectNameTestRunner::path_of("feature.$name.active")));
+      my $own = $features->{$name}{options} || {};
+      for my $key (grep { 'active' ne $_ } sort keys %$own) {
+        my $path = ProjectNameTestRunner::path_of('feature') . ".$name.$key";
+        next if defined ProjectNameTestRunner::walk($options, $path);
+        my ($want, $got) = map { Voxgig::Struct::jsonify($_) } $own->{$key}, ProjectNameTestRunner::walk($out, $path);
+        $lost{"$path: $got"} = 1 if $want ne $got;
+        $held++;
+      }
+    }
+  }
+  is(join(', ', sort keys %lost), '', "features: a feature that starts has the model's settings");
+  note("features: a client held $held setting(s) of the model");
+}
+
 # Each map an option with a default sits in: an empty one is filled, and a
 # value of another kind is refused, never replaced by the defaults. So is one
 # in place of the feature map that test mode switches the mock on in.

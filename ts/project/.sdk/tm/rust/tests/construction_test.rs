@@ -1016,6 +1016,37 @@ fn construction_a_required_option() {
     println!("required: refused {} client(s), created {} with its feature off", refused, created);
 }
 
+// A feature that starts has the settings the model gives it, whether its
+// switch alone is given or the model starts it, and wherever this SDK sets the
+// switch.
+#[test]
+fn construction_a_feature_that_starts_has_the_models_settings() {
+    let features = getp(&make_config(), "feature");
+    let names = vs::keysof_vec(&features);
+    let mut switches: Vec<Vec<&str>> = vec![vec![]];
+    switches.extend(names.iter().map(|name| vec![name.as_str()]));
+    let mut held = 0;
+    for on in &switches {
+        let options = filled(&turning_on(on, false), &[]);
+        let made = made_raw(make_config(), options.clone()).unwrap_or_else(|err| panic!("{}", err.msg));
+        for name in &names {
+            if Value::Bool(true) != walk(&made, &active_path(name)) {
+                continue;
+            }
+            let own = getp(&getp(&features, name), "options");
+            for key in vs::keysof_vec(&own) {
+                let path = format!("{}.{}.{}", path_of("feature"), name, key);
+                if "active" == key || !matches!(walk(&options, &path), Value::Noval | Value::Null) {
+                    continue;
+                }
+                assert_eq!(walk(&made, &path), getp(&own, &key), "{}", path);
+                held += 1;
+            }
+        }
+    }
+    println!("features: a client held {} setting(s) of the model", held);
+}
+
 // Where an option set at a former path is set now: each option that names it.
 fn moved_to(at: &str) -> String {
     let mut paths: Vec<&str> =

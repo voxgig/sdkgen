@@ -408,7 +408,7 @@ final class MakeOptions {
       cfgopts = exchanged.cfgopts();
     }
 
-    Map<String, Object> fdefaults = featureDefaults(config.get("feature"), opts.get("feature"));
+    Map<String, Object> fdefaults = featureDefaults(config.get("feature"), opts, cfgopts);
     if (fdefaults != null) {
       opts.put("feature", fdefaults);
     }
@@ -839,9 +839,22 @@ final class MakeOptions {
         && 1 == cmap.size() && least instanceof Number n && 1 == n.doubleValue();
   }
 
+  // Whether a feature starts: its switch may sit outside the feature map.
+  private static boolean starts(String name, Map<String, Object> dflt,
+      Map<String, Object> opts, Map<String, Object> cfgopts) {
+    String path = Option.featurePath(name, "active");
+    Object given = Option.walk(opts, path);
+    if (given == null) {
+      given = Option.walk(cfgopts, path);
+    }
+    return Boolean.TRUE.equals(given == null ? dflt.get("active") : given);
+  }
+
   // The model's options for a feature sit beneath the caller's.
   @SuppressWarnings("unchecked")
-  private static Map<String, Object> featureDefaults(Object cfgfeature, Object feature) {
+  private static Map<String, Object> featureDefaults(Object cfgfeature,
+      Map<String, Object> opts, Map<String, Object> cfgopts) {
+    Object feature = opts.get("feature");
     if (feature != null && !(feature instanceof Map)) {
       return null;
     }
@@ -855,7 +868,7 @@ final class MakeOptions {
       Map<String, Object> fdef = Helpers.toMapAny(e.getValue());
       Map<String, Object> dflt = fdef == null ? null : Helpers.toMapAny(fdef.get("options"));
       Object given = out.get(e.getKey());
-      if (dflt == null || (given == null && !Boolean.TRUE.equals(dflt.get("active")))
+      if (dflt == null || (given == null && !starts(e.getKey(), dflt, opts, cfgopts))
           || (given != null && !(given instanceof Map))) {
         continue;
       }

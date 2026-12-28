@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { perlListArgs, perlStringLiteral } from './utility_perl'
+import { perlListArgs, perlStringLiteral, perlObject, quickOptions } from './utility_perl'
 import { fileLang } from './fileexample_perl'
 
 
@@ -381,22 +381,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, '1']),
+          off.map((f: any) => f.name)), perlObject)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`perl
-my $client = ${model.const.Name}SDK->new({
-    'feature' => {
-`)
-        off.map((f: any) => {
-          Content(`        '${f.name}' => { 'active' => 1 },
-`)
-        })
-        Content(`    },
-});
+\`\`\`perl
+my $client = ${model.const.Name}SDK->new(${perlObject(options, '')});
 \`\`\`
 
 `)

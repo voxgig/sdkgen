@@ -116,15 +116,24 @@ class FeatureCorpusTest < Minitest::Test
   # A case's features, and off where the case does not name it: the mock
   # transport, so test mode answers from the case's script, and each feature the
   # project starts for every client.
-  def scripted(feature)
+  def scripted(opts, feature)
     listed = feature.nil? || feature.is_a?(Array)
     named = listed ? (feature || []).map { |item| item.is_a?(Hash) ? item["name"] : nil } : feature.keys
-    off = (ProjectNameConfig.shared_config["feature"] || {}).select { |name, own|
-      !named.include?(name) && ("test" == name ? listed : true == (own["options"] || {})["active"])
-    }.keys
-    return feature if off.empty?
-    return (feature || []) + off.map { |name| { "name" => name, "active" => false } } if listed
-    feature.merge(off.to_h { |name| [name, { "active" => false }] })
+    off = {}
+    (ProjectNameConfig.shared_config["feature"] || {}).each_key do |name|
+      next if named.include?(name) || !("test" == name ? listed : ProjectNameTestRunner.turned_on?({}, name))
+      path = path_of("feature.#{name}.active")
+      own = path_of("feature") + ".#{name}."
+      if path.start_with?(own)
+        place(off, "#{name}.#{path.delete_prefix(own)}", false)
+      else
+        place(opts, path, false)
+      end
+    end
+    unless off.empty?
+      feature = listed ? (feature || []) + off.map { |name, own| { "name" => name }.merge(own) } : feature.merge(off)
+    end
+    place(opts, path_of("feature"), feature, true)
   end
 
   # Build a client the way a caller would.
@@ -139,7 +148,7 @@ class FeatureCorpusTest < Minitest::Test
     extended(given)
     opts.merge!(given)
     server_variables(opts)
-    place(opts, path_of("feature"), scripted(kase["feature"]), true)
+    scripted(opts, kase["feature"])
     place(opts, path_of("utility"), { "fetcher" => scripted_fetcher(kase["res"], sent, times, got) }, true)
     # Outside test mode each required option is set, but the one a refusal names.
     left = kase["refused"].to_s[/the (\S+) option is required/, 1]
@@ -414,10 +423,9 @@ class FeatureCorpusTest < Minitest::Test
   # none.
   def required_lacking(client, kase)
     return nil unless [true, false].include?(kase["required"])
-    config = client.get_root_ctx.config
     sets = sets_of(client)
     listed = sets.any? { |s| !(s["credential"] || []).empty? }
-    supplied = %w[secrets station].any? { |f| true == (config["feature"] || {}).dig(f, "options", "active") }
+    supplied = %w[secrets station].any? { |name| ProjectNameTestRunner.turned_on?({}, name) }
     if kase["required"]
       return listed && !supplied ? nil : "a credential the project requires"
     end
@@ -886,7 +894,7 @@ class FeatureCorpusTest < Minitest::Test
     opts = {}
     (kase["options"] || {}).each { |key, val| place(opts, key, val) }
     place(opts, path_of("test.active"), true)
-    place(opts, path_of("feature"), scripted(kase["feature"]), true)
+    scripted(opts, kase["feature"])
     place(opts, path_of("utility"),
       { "fetcher" => bytes_fetcher(kase["res"] || [{ "status" => 200, "body" => "" }], sent) }, true)
     client = ProjectNameSDK.new(opts)

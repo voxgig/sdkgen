@@ -155,11 +155,11 @@ function zigElems(items: string[]): string {
 }
 
 
-// Option pairs as a map of `h.jo` calls; with an indent, one pair to a line.
-// A nested map is spaced inside its braces, or written as zig fmt writes it.
-function zigOptions(pairs: OptionPairs, indent?: string, fmt?: boolean): string {
-  const pair = ([k, v]: [string, any, string?]): string =>
-    '.{ ' + JSON.stringify(k) + ', ' + (Array.isArray(v) ? zigOptions(v, undefined, fmt) : v) + ' }'
+// Option pairs as a map of `h.jo` calls; with an indent, one pair to a line as deep
+// as `depth` nests. A map below is spaced inside its braces, or as zig fmt writes it.
+function zigOptions(pairs: OptionPairs, indent?: string, fmt?: boolean, depth: number = 1): string {
+  const pair = ([k, v]: [string, any, string?]): string => '.{ ' + JSON.stringify(k) + ', ' +
+    (Array.isArray(v) ? zigOptions(v, depth < 2 ? undefined : indent + '    ', fmt, depth - 1) : v) + ' }'
   if (null == indent) {
     const items = pairs.map(pair)
     return 'h.jo(&.' + (fmt ? zigElems(items) : '{ ' + items.join(', ') + ' }') + ')'

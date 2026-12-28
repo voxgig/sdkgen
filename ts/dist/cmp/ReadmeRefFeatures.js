@@ -64,11 +64,12 @@ ${f.title}.
 
 `);
         ReadmeRefFeatureOptions({ feature: f });
+        const entry = f.outside.includes(f.at) ? '' : ' in the same entry';
         (0, jostraca_1.Content)(`${(0, FeatureDocs_1.requiredNote)(f)}${(0, FeatureDocs_1.outsideNote)(f)}**Usage**
 
-${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to false in the client options
-to switch it off${0 < f.options.length ? ', or override any option above in the same entry' : ''}.` :
-            `Set \`feature.${f.name}.active\` to true in the client options${0 < f.options.length ? ', and override any option above in the same entry' : ''}.`} Every option keeps
+${f.on ? `\`${f.name}\` is on by default. Set \`${f.at}\` to false in the client options
+to switch it off${0 < f.options.length ? `, or override any option above${entry}` : ''}.` :
+            `Set \`${f.at}\` to true in the client options${0 < f.options.length ? `, and override any option above${entry}` : ''}.`} Every option keeps
 its default unless you name it.
 
 **Considerations**
@@ -100,7 +101,7 @@ its default unless you name it.
             (0, jostraca_1.Content)(`- Also attaches to pipeline hooks.
 `);
         }
-        (0, jostraca_1.Content)(`- ${f.on ? `Active by default: set \`feature.${f.name}.active\` to false to switch it off.` :
+        (0, jostraca_1.Content)(`- ${f.on ? `Active by default: set \`${f.at}\` to false to switch it off.` :
             'Inactive by default: leaving it out costs nothing at runtime.'}
 
 `);

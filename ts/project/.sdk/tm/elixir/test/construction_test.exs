@@ -576,6 +576,39 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
+  # A feature that starts has the settings the model gives it, whether its
+  # switch alone is given or the model starts it, and wherever this SDK sets
+  # the switch.
+  test "a feature that starts has the model's settings" do
+    config = &ProjectName.Config.make_config/0
+    plain = &Omni.toomni(&1, false)
+    features = S.getprop(config.(), "feature")
+    names = S.keysof(features)
+
+    held =
+      for on <- [[] | Enum.map(names, &[&1])], reduce: 0 do
+        count ->
+          options = Omni.filled(turning_on(on))
+          assert {:ok, made} = made_under(options, config.())
+
+          paths =
+            for name <- names,
+                true == O.walk(made, active_path(name)),
+                own = S.getprop(S.getprop(features, name), "options"),
+                key <- S.keysof(own),
+                key != "active",
+                path = Enum.join([Omni.path_of("feature"), name, key], "."),
+                O.walk(options, path) == nil do
+              assert plain.(S.getprop(own, key)) == plain.(O.walk(made, path)), path
+              path
+            end
+
+          count + length(paths)
+      end
+
+    IO.puts("features: a client held #{held} setting(s) of the model")
+  end
+
   # A list a caller passes replaces the option's default whole, and one left
   # unset holds the default.
   test "a list option replaces its default" do

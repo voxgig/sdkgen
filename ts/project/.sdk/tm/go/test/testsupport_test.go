@@ -245,6 +245,7 @@ var (
 	atPath         = testsupport.AtPath
 	asGiven        = testsupport.AsGiven
 	filled         = testsupport.Filled
+	turnedOn       = testsupport.TurnedOn
 	atHome         = testsupport.AtHome
 	pathOf         = testsupport.PathOf
 	homeOf         = testsupport.HomeOf

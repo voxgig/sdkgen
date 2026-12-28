@@ -1108,7 +1108,9 @@ main: kit: option: {
 ```
 
 A project's move of an option's `path` takes effect in every target, since
-each reads its options through the table, described below.
+each reads its options through the table, described below. A record that holds
+others, such as `auth` or `feature`, moves alone: an option under it keeps its
+own path until its own record moves it.
 `ts/test/option.test.ts` pins an option moved, retired, given a new default,
 and added.
 

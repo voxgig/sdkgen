@@ -21,18 +21,29 @@ module ProjectNameUtilities
     feature_option(OptionsOnly.new(options), name, "active") == true
   end
 
+  # Whether a feature starts: its switch may sit outside the feature map.
+  # @param name [String]
+  # @param dflt [Hash]
+  # @param layers [Array<Hash>]
+  # @return [Boolean]
+  def self.starts?(name, dflt, layers)
+    given = layers.map { |layer| walk(layer, feature_path(name, "active")) }.compact.first
+    (given.nil? ? dflt["active"] : given) == true
+  end
+
   # The model's options for a feature sit beneath the caller's.
   # @param cfgfeature [Hash, nil]
   # @param feature [Hash, nil]
+  # @param layers [Array<Hash>]
   # @return [Hash, nil]
-  def self.feature_defaults(cfgfeature, feature)
+  def self.feature_defaults(cfgfeature, feature, layers)
     return nil unless feature.nil? || feature.is_a?(Hash)
     out = (feature || {}).dup
     (cfgfeature.is_a?(Hash) ? cfgfeature : {}).each do |name, fdef|
       dflt = fdef.is_a?(Hash) ? fdef["options"] : nil
       given = out[name]
       next unless dflt.is_a?(Hash)
-      next if given.nil? && dflt["active"] != true
+      next if given.nil? && !starts?(name, dflt, layers)
       next unless given.nil? || given.is_a?(Hash)
       out[name] = out.key?(name) ? overlay(ProjectNameStruct.clone(dflt), given) : ProjectNameStruct.clone(dflt)
     end
@@ -361,7 +372,7 @@ module ProjectNameUtilities
       cfgfeature = config["feature"]
     end
 
-    fdefaults = ProjectNameUtilities.feature_defaults(cfgfeature, walk(opts, fpath))
+    fdefaults = ProjectNameUtilities.feature_defaults(cfgfeature, walk(opts, fpath), [opts, cfgopts])
     place(opts, fpath, fdefaults) unless fdefaults.nil?
 
     # A key naming a real utility member REPLACES it; anything else is

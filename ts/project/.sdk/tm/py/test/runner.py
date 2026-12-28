@@ -475,7 +475,7 @@ def filled(opts, *left):
         for entry in _ASKED:
             feature = entry.get("feature")
             if entry["path"] not in left and _vacant(out, entry["path"]) and \
-                    (feature is None or _turned_on(out, feature)):
+                    (feature is None or turned_on(out, feature)):
                 chosen = set_of(out) if "auth.scheme" == entry["id"] else None
                 example = (chosen or {}).get("name") or entry["example"]
                 _put(out, entry["path"].split("."), _copy(example))
@@ -501,7 +501,7 @@ def _started():
     return ProjectNameSDK.test().options
 
 
-def _turned_on(opts, name):
+def turned_on(opts, name):
     path = path_of("feature." + name + ".active")
     given = walk(opts, path)
     return True is (walk(_started(), path) if given is None else given)

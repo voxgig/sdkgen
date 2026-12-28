@@ -1001,6 +1001,37 @@ class ConstructionTest extends TestCase
             . " replaced whole\n");
     }
 
+    // A feature that starts has the settings the model gives it, whether its
+    // switch alone is given or the model starts it, and wherever this SDK sets
+    // the switch.
+    public function test_construction_a_feature_that_starts_has_the_models_settings(): void
+    {
+        $config = ProjectNameConfig::shared_config();
+        $features = (array) ($config['feature'] ?? []);
+        $held = 0;
+        foreach ([null, ...array_keys($features)] as $on) {
+            $given = Runner::asGiven(['base' => self::KEYLESS_BASE, 'auth' => self::OFF]);
+            if (null !== $on) {
+                Runner::place($given, Runner::pathOf('feature.' . $on . '.active'), true);
+            }
+            $options = Runner::filled($given);
+            $out = self::made($options, $config);
+            foreach ($features as $name => $own) {
+                if (true !== Runner::walk($out, Runner::pathOf('feature.' . $name . '.active'))) {
+                    continue;
+                }
+                foreach ((array) ($own['options'] ?? []) as $key => $value) {
+                    $path = Runner::pathOf('feature') . '.' . $name . '.' . $key;
+                    if ('active' !== $key && null === Runner::walk($options, $path)) {
+                        $this->assertEquals($value, Runner::walk($out, $path), $path);
+                        $held++;
+                    }
+                }
+            }
+        }
+        fwrite(STDERR, 'features: a client held ' . $held . " setting(s) of the model\n");
+    }
+
     // An empty array reads as a list, so an empty map laid over an empty one of
     // the config's has to stay a map, in either form a caller gives it.
     public function test_construction_an_empty_map_over_an_empty_map_stays_one(): void

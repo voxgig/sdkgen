@@ -671,6 +671,35 @@ public class ConstructionTest {
         "feature.test.active"));
   }
 
+  // A feature that starts has the settings the model gives it, whether its
+  // switch alone is given or the model starts it, and wherever this SDK sets
+  // the switch.
+  @Test
+  public void aFeatureThatStartsHasTheModelsSettings() {
+    Map<String, Object> features = Helpers.toMapAny(Config.makeConfig().get("feature"));
+    List<List<String>> switches = new ArrayList<>(List.of(List.of()));
+    features.keySet().forEach(name -> switches.add(List.of(name)));
+    int held = 0;
+    for (List<String> on : switches) {
+      Map<String, Object> options = RunnerSupport.filled(turningOn(on));
+      Map<String, Object> out = constructAt(options, Config.makeConfig());
+      for (String name : features.keySet()) {
+        Map<String, Object> own = Helpers.toMapAny(Helpers.toMapAny(features.get(name)).get("options"));
+        if (null == own || !Boolean.TRUE.equals(RunnerSupport.walk(out, activePath(name)))) {
+          continue;
+        }
+        for (String key : own.keySet()) {
+          String path = RunnerSupport.pathOf("feature") + "." + name + "." + key;
+          if (!"active".equals(key) && null == RunnerSupport.walk(options, path)) {
+            assertEquals(own.get(key), RunnerSupport.walk(out, path), path);
+            held++;
+          }
+        }
+      }
+    }
+    System.out.println("features: a client held " + held + " setting(s) of the model");
+  }
+
   // A list option replaces the default whole: a merge by index would keep the
   // default's tail.
   @Test

@@ -125,8 +125,14 @@
   (doseq [entry SECRET-OPTIONS]
     (u-clean-add-sensitive cleanctx (walk opts (:path entry)) true)))
 
+;; Whether a feature starts: its switch may sit outside the feature map.
+(defn- starts? [fname dflt layers]
+  (let [path (feature-path fname "active")
+        given (first (filter some? (map #(walk % path) layers)))]
+    (true? (if (nil? given) (vs/getprop dflt "active") given))))
+
 ;; The model's options for a feature sit beneath the caller's.
-(defn- feature-defaults [cfgfeature feature]
+(defn- feature-defaults [cfgfeature feature layers]
   (if (and (some? feature) (not (instance? java.util.Map feature)))
     feature
     (let [out (if (instance? java.util.Map feature) (java.util.LinkedHashMap. ^java.util.Map feature) (vs/jm))]
@@ -134,7 +140,7 @@
         (let [dflt (vs/getprop (vs/getprop cfgfeature fname) "options")
               given (.get ^java.util.Map out fname)]
           (when (and (instance? java.util.Map dflt)
-                     (if (nil? given) (true? (vs/getprop dflt "active")) (instance? java.util.Map given)))
+                     (if (nil? given) (starts? fname dflt layers) (instance? java.util.Map given)))
             (.put ^java.util.Map out fname (overlay (vs/clone dflt) given)))))
       (if (and (nil? feature) (.isEmpty ^java.util.Map out)) feature out))))
 
@@ -417,7 +423,8 @@
                           (scheme-auth cfgopts (if (vs/ismap auth) auth (vs/jm)))
                           cfgopts)]
             (set-exchange config cfgopts authset)))
-        _ (let [fdefaults (feature-defaults (vs/getprop config "feature") (vs/getprop opts "feature"))]
+        _ (let [fdefaults (feature-defaults (vs/getprop config "feature") (vs/getprop opts "feature")
+                                            [opts cfgopts])]
             (when (some? fdefaults) (.put ^java.util.Map opts "feature" fdefaults)))
         _ (custom-utility! ctx (opt-read opts "utility"))
         ;; Functions are held out of the copy and the validation, and put back.

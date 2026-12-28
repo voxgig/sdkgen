@@ -707,6 +707,31 @@ class ConstructionTest < Minitest::Test
     puts "lists: #{lists.map { |e| e["path"] }.join(", ")} replaced whole"
   end
 
+  # A feature that starts has the settings the model gives it, whether its
+  # switch alone is given or the model starts it, and wherever this SDK sets
+  # the switch.
+  def test_construction_a_feature_that_starts_has_the_models_settings
+    config = ProjectNameConfig.shared_config
+    features = config["feature"] || {}
+    held = 0
+    [nil, *features.keys].each do |on|
+      given = RUNNER.as_given({ "base" => KEYLESS_BASE, "auth" => OFF })
+      RUNNER.place(given, RUNNER.path_of("feature.#{on}.active"), true) unless on.nil?
+      options = RUNNER.filled(given)
+      out = made(options, config)
+      features.each do |name, own|
+        next unless true == RUNNER.walk(out, RUNNER.path_of("feature.#{name}.active"))
+        (own["options"] || {}).each do |key, value|
+          path = "#{RUNNER.path_of("feature")}.#{name}.#{key}"
+          next if "active" == key || !RUNNER.walk(options, path).nil?
+          assert value == RUNNER.walk(out, path), "#{path}: #{RUNNER.walk(out, path).inspect}"
+          held += 1
+        end
+      end
+    end
+    puts "features: a client held #{held} setting(s) of the model"
+  end
+
   # Each map an option with a default sits in: an empty one is filled, and a
   # value of another kind is refused, never replaced by the defaults. So is one
   # in place of the feature map that test mode switches the mock on in.

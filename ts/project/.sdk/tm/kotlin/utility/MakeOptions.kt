@@ -139,7 +139,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     cfgopts = exchanged.second
   }
 
-  featureDefaults(config["feature"], opts["feature"])?.let { opts["feature"] = it }
+  featureDefaults(config["feature"], opts, cfgopts)?.let { opts["feature"] = it }
 
   // A key naming a real utility member REPLACES it; anything else is attached
   // as a custom extra. Shelving everything in `custom` - a map nothing reads -
@@ -627,10 +627,19 @@ private fun optionalEntry(spec: Any?): Boolean {
     least is Number && 1.0 == least.toDouble()
 }
 
+// Whether a feature starts: its switch may sit outside the feature map.
+private fun starts(name: String, dflt: Map<String, Any?>, opts: Map<String, Any?>,
+    cfgopts: Map<String, Any?>): Boolean {
+  val path = Option.featurePath(name, "active")
+  return true == (Option.walk(opts, path) ?: Option.walk(cfgopts, path) ?: dflt["active"])
+}
+
 // The model's options for a feature sit beneath the caller's: maps merge at
 // every depth, and a list or a scalar the caller sets replaces the default whole.
 @Suppress("UNCHECKED_CAST")
-internal fun featureDefaults(cfgfeature: Any?, feature: Any?): MutableMap<String, Any?>? {
+internal fun featureDefaults(cfgfeature: Any?, opts: Map<String, Any?>,
+    cfgopts: Map<String, Any?>): MutableMap<String, Any?>? {
+  val feature = opts["feature"]
   if (feature != null && feature !is Map<*, *>) {
     return null
   }
@@ -639,7 +648,7 @@ internal fun featureDefaults(cfgfeature: Any?, feature: Any?): MutableMap<String
   for ((name, fdef) in Helpers.toMapAny(cfgfeature) ?: emptyMap<String, Any?>()) {
     val dflt = Helpers.toMapAny(Helpers.toMapAny(fdef)?.get("options")) ?: continue
     val given = out[name]
-    if ((given == null && true != dflt["active"]) || (given != null && given !is Map<*, *>)) {
+    if ((given == null && !starts(name, dflt, opts, cfgopts)) || (given != null && given !is Map<*, *>)) {
       continue
     }
     out[name] = overlay(Struct.clone(dflt), given)

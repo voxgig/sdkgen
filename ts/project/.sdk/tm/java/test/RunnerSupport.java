@@ -1018,7 +1018,7 @@ public final class RunnerSupport {
     static final Map<String, Object> OPTIONS = ProjectNameSDK.testSDK().options();
   }
 
-  private static boolean turnedOn(Map<String, Object> opts, String name) {
+  public static boolean turnedOn(Map<String, Object> opts, String name) {
     String path = pathOf("feature." + name + ".active");
     Object given = walk(opts, path);
     return Boolean.TRUE.equals(null == given ? walk(Started.OPTIONS, path) : given);

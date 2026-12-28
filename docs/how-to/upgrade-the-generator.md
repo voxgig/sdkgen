@@ -7241,7 +7241,8 @@ that uses such an entity there needs the new name:
 
 ## Upgrade to 5.8.0
 
-Most projects need do nothing beyond [the safe path](#the-safe-path).
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
 
 ### Expect `paging` to follow a next page given as an object
 
@@ -7290,6 +7291,29 @@ a longer one, raise `limit.buffer`:
 ```rb
 client = AcmeSDK.new({ "limit" => { "buffer" => 64 * 1024 * 1024 } })
 ```
+
+### Expect the `timeout` feature of an Elixir SDK to count in milliseconds
+
+An Elixir SDK with `timeout` on ended each call after a thousandth of its `ms`,
+in every release from 4.61.0 to 5.7.0: with the default of 30 seconds, a call
+had 30 milliseconds. It now has the whole of its `ms`. Where a client sets a
+value a thousand times as long to get past this, set the real one again.
+
+A `system.fetch` of your own finds the deadline in milliseconds under
+`"timeout"` in the fetch definition, where it was in seconds.
+
+### Expect a feature to have your model's settings wherever its switch is
+
+A project can move the switch of a feature, such as `feature.retry.active` to
+`repeat`. A client that set only the moved switch ran the feature with the
+generator's defaults, and left out the settings that your model gives it. Those
+settings now hold, in every target. With `retries: 5` in the model, for example,
+a client made with `{ repeat: true }` sent a failing request 3 times, and now
+sends it 6 times.
+
+The README and the `REFERENCE.md` of such a project name each switch where it is
+set, and its generated tests look for it there. If your project moves no switch,
+nothing changes.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

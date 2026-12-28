@@ -2527,6 +2527,39 @@ test "construction: test.active switches test mode on" {
     try testing.expect(h.veq(sdk.option.feature_option(offctx, "test", "active"), h.vbool(false)));
 }
 
+// A feature that starts has the settings the model gives it, whether its switch
+// alone is given or the model starts it, and wherever this SDK sets the switch.
+test "construction: a feature that starts has the model's settings" {
+    const features = h.getp(sdk.make_config(), "feature");
+    if (features != .object) return;
+    const names = features.object.data.keys();
+    var held: usize = 0;
+    for (0..names.len + 1) |on| {
+        const options = fh.filled(try turningOn(if (on < names.len) names[on .. on + 1] else &.{}, false));
+        const made = switch (madeUnder(options, sdk.make_config())) {
+            .ok => |opts| opts,
+            .err => |e| {
+                std.debug.print("{s}\n", .{e.msg});
+                return error.ClientRefused;
+            },
+        };
+        for (names) |name| {
+            const own = h.getp(h.getp(features, name), "options");
+            if (own != .object or !h.veq(sdk.option.walk(made, try activePath(name)), h.vbool(true))) continue;
+            for (own.object.data.keys(), own.object.data.values()) |key, value| {
+                const path = try std.fmt.allocPrint(h.A(), "{s}.{s}.{s}", .{ fh.path_of("feature"), name, key });
+                if (std.mem.eql(u8, "active", key) or sdk.option.walk(options, path) != .null) continue;
+                if (!h.veq(value, sdk.option.walk(made, path))) {
+                    std.debug.print("{s} is not the model's\n", .{path});
+                    return error.SettingLost;
+                }
+                held += 1;
+            }
+        }
+    }
+    std.debug.print("features: a client held {d} setting(s) of the model\n", .{held});
+}
+
 // A list a caller passes replaces the option's default whole, and one left
 // unset holds the default.
 test "construction: a list option replaces its default" {

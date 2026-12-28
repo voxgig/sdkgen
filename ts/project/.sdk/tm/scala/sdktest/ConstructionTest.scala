@@ -39,6 +39,7 @@ object SdkConstructionTestMain {
     earlierForms(rep)
     deepest(rep)
     testSwitch(rep)
+    modelSettings(rep)
     listsReplace(rep)
     containers(rep)
     bound(rep)
@@ -733,6 +734,35 @@ object SdkConstructionTestMain {
         OptionUtility.walk(sdk.options(), OptionUtility.featurePath("test", "active")))
     }
     if (fails == rep.failures.size()) println("construction: the test option switches the test feature on")
+  }
+
+  // A feature that starts has the settings the model gives it, whether its
+  // switch alone is given or the model starts it, and wherever this SDK sets
+  // the switch.
+  private def modelSettings(rep: SdkTestReport): Unit = {
+    def held(node: Object, key: String): JMap[String, Object] =
+      Option(map(node)).flatMap(own => Option(map(own.get(key)))).getOrElse(om())
+    def names(node: JMap[String, Object]): List[String] = node.keySet().toArray(new Array[String](0)).toList
+    val features = held(Config.makeConfig(), "feature")
+    val fails = rep.failures.size()
+    var count = 0
+    rep.scope("settings") {
+      for (on <- Nil :: names(features).map(List(_))) {
+        val options = SdkTestSupport.filled(turningOn(on))
+        val made = madeUnder(options, Config.makeConfig())
+        for (name <- names(features) if java.lang.Boolean.TRUE == OptionUtility.walk(made, activePath(name))) {
+          val own = held(features.get(name), "options")
+          for (key <- names(own) if "active" != key) {
+            val path = SdkTestSupport.pathOf("feature") + "." + name + "." + key
+            if (OptionUtility.walk(options, path) == null) {
+              rep.eq("settings." + path, own.get(key), OptionUtility.walk(made, path))
+              count += 1
+            }
+          }
+        }
+      }
+    }
+    if (fails == rep.failures.size()) println("features: a client held " + count + " setting(s) of the model")
   }
 
   // A list replaces the default whole, where a merge by index would keep the

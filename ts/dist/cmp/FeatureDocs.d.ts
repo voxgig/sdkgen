@@ -8,6 +8,7 @@ type FeatureDoc = {
     wraps: boolean;
     signs: boolean;
     on: boolean;
+    at: string;
     hooks: string[];
     options: Array<{
         name: string;
@@ -24,7 +25,8 @@ declare function featureDocs(model: any, target?: any): FeatureDoc[];
 declare function codeList(names: string[]): string;
 declare function dottedNote(features: FeatureDoc[]): string;
 declare function outsideNote(f: FeatureDoc): string;
+declare function activationNote(features: FeatureDoc[]): string;
 declare function requiredNote(f: FeatureDoc): string;
 declare function honoursActivationOrder(model: any, name: string): boolean;
-export { featureDocs, codeList, dottedNote, outsideNote, requiredNote, honoursActivationOrder, };
+export { activationNote, featureDocs, codeList, dottedNote, outsideNote, requiredNote, honoursActivationOrder, };
 export type { FeatureDoc };

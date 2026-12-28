@@ -706,6 +706,39 @@ public class ConstructionTest
             "the resolved options leave the test feature off");
     }
 
+    // A feature that starts has the settings the model gives it, whether its
+    // switch alone is given or the model starts it, and wherever this SDK sets
+    // the switch.
+    [Fact]
+    public void AFeatureThatStartsHasTheModelsSettings()
+    {
+        static Dictionary<string, object?> Held(object? node, string key) =>
+            (node as Dictionary<string, object?>)?.GetValueOrDefault(key) as Dictionary<string, object?>
+                ?? new Dictionary<string, object?>();
+        var features = Held(SdkConfig.MakeConfig(), "feature");
+        var held = 0;
+        foreach (var on in features.Keys.Select(name => new[] { name }).Prepend(Array.Empty<string>()))
+        {
+            var options = TestRunner.Filled(TurningOn(on))!;
+            var made = MadeUnder(options, SdkConfig.MakeConfig());
+            foreach (var name in features.Keys.Where(name => Equals(true, SdkOption.Walk(made, ActivePath(name)))))
+            {
+                foreach (var (key, value) in Held(features[name], "options"))
+                {
+                    var path = TestRunner.PathOf("feature") + "." + name + "." + key;
+                    if ("active" == key || null != SdkOption.Walk(options, path))
+                    {
+                        continue;
+                    }
+                    var got = SdkOption.Walk(made, path);
+                    Assert.True(StructRunner.DeepEqual(value, got), path + " is " + StructUtils.Jsonify(got));
+                    held++;
+                }
+            }
+        }
+        Console.WriteLine("features: a client held " + held + " setting(s) of the model");
+    }
+
     // A list replaces the default whole, where a merge by index would keep the
     // default's tail: the client's own, the project config's and a feature's.
     [Fact]

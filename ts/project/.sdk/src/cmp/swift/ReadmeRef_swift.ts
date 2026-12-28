@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityClassName, entityCollection } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityClassName, entityCollection, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { swiftVarName, swiftListMatch, swiftString } from './utility_swift'
+import { swiftVarName, swiftListMatch, swiftString, swiftOptionMap, quickClient, quickOptions } from './utility_swift'
 import { fileLang } from './fileexample_swift'
 
 import { LANG, swiftAccessor } from './Language_swift'
@@ -378,22 +378,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, '.bool(true)']),
+          off.map((f: any) => f.name)), (own) => '.map(' + swiftOptionMap(own) + ')')
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`swift
-let feature = VMap()
-`)
-        off.map((f: any) => {
-          Content(`feature.entries["${f.name}"] = .map([("active", .bool(true))])
-`)
-        })
-        Content(`let options = VMap()
-options.entries["feature"] = .map(feature)
-let client = try ${SDK}(options)
+\`\`\`swift
+${quickClient(model, options)}
 \`\`\`
 
 `)

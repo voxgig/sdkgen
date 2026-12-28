@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.activationNote = activationNote;
 exports.featureDocs = featureDocs;
 exports.codeList = codeList;
 exports.dottedNote = dottedNote;
@@ -40,6 +41,7 @@ function featureDocs(model, target) {
             wraps: isWrapping(f),
             signs: 'sign' === f.transport,
             on: true === (0, facts_1.fact)(f, 'on'),
+            at: own.find(([, rec]) => 'active' === rec.key)?.[1].path ?? `feature.${f.name}.active`,
             hooks: Object.keys(f.hook || {}).filter((h) => true === f.hook[h]?.active).sort(),
             options,
             extras,
@@ -73,6 +75,11 @@ function outsideNote(f) {
         `Set ${codeList(f.outside)} at the top of the client options, not in the \`${f.name}\` entry.
 
 `;
+}
+// Leads into a client with these features switched on.
+function activationNote(features) {
+    return 'Features are activated ' + (features.some((f) => f.outside.includes(f.at)) ?
+        'in the client options:' : 'via the `feature` option:');
 }
 function requiredNote(f) {
     return 0 === f.required.length ? '' :

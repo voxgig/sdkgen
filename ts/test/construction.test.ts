@@ -943,13 +943,14 @@ describe('a generated client takes each feature option its documents name', () =
     .filter((file) => file.endsWith('.aontu') && !file.includes('-index'))
     .map((file) => file.replace(/\.aontu$/, '')).filter((name) => 'base' !== name).sort()
 
-  // An option renamed, one set outside the feature's entry, one retired and
-  // one another target alone takes.
+  // An option renamed, one set outside the feature's entry, one retired, one
+  // another target alone takes, and a feature's switch.
   const MOVED = `main: kit: option: {
   'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries', 'feature.retry.count'] }
   'feature.retry.delay.min': { path: 'backoff.min', was: ['feature.retry.minDelay', 'feature.retry.delay.min'] }
   'feature.retry.delay.max': active: false
   'feature.retry.jitter': target: ['ts']
+  'feature.audit.active': { path: 'turn.audit' }
 }
 `
   const DOCS = ['README.md', 'REFERENCE.md']
@@ -1022,7 +1023,17 @@ describe('a generated client takes each feature option its documents name', () =
       ok(docs[file].includes(
         'Set `backoff.min` at the top of the client options, not in the `retry` entry.'), file)
     }
-    deepStrictEqual(refusals('moved', ['backoff.min']), [])
+    deepStrictEqual(refusals('moved', ['backoff.min', 'turn.audit']), [])
     throws(() => new SDK({ feature: { retry: { backoff: { min: 1 } } } }), /backoff/)
+  })
+
+  test('and has each feature on that the example of its REFERENCE switches on', () => {
+    for (const [name, { SDK, docs }] of Object.entries(made)) {
+      const code = /\nFeatures are activated [^\n]*\n\n```js\n([^]*?)\n```\n/.exec(docs['REFERENCE.md'])?.[1]
+      ok(null != code, name)
+      const names = (client: any) => client._features.map((f: any) => f.name).sort()
+      deepStrictEqual(names(new Function('DemoSDK', code + '\nreturn client')(SDK)), FEATURES, name)
+      deepStrictEqual(names(new SDK()), [], name)
+    }
   })
 })

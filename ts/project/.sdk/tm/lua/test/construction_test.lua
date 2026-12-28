@@ -522,6 +522,34 @@ describe("construction", function()
   end)
 
 
+  -- A feature that starts has the settings the model gives it, whether its
+  -- switch alone is given or the model starts it, and wherever this SDK sets
+  -- the switch.
+  it("a feature that starts has the model's settings", function()
+    local features = type(config.feature) == "table" and config.feature or {}
+    local starts, held = { false }, 0
+    for name in pairs(features) do starts[#starts + 1] = name end
+    for _, on in ipairs(starts) do
+      local given = runner.as_given(with(off(), { base = KEYLESS_BASE }))
+      if on then runner.place(given, runner.path_of("feature." .. on .. ".active"), true) end
+      local options = runner.filled(given)
+      local out = made(options, config)
+      for name, own in pairs(features) do
+        if runner.walk(out, runner.path_of("feature." .. name .. ".active")) == true then
+          for key, value in pairs(own.options or {}) do
+            local path = runner.path_of("feature") .. "." .. name .. "." .. key
+            if key ~= "active" and runner.walk(options, path) == nil then
+              assert.are.same(value, runner.walk(out, path), path)
+              held = held + 1
+            end
+          end
+        end
+      end
+    end
+    print("features: a client held " .. held .. " setting(s) of the model")
+  end)
+
+
   -- Each map an option with a default sits in: an empty one is filled, and a
   -- value of another kind is refused, never replaced by the defaults. So is one
   -- in place of the feature map that test mode switches the mock on in.

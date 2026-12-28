@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -10,7 +10,7 @@ import {
 } from '@voxgig/apidef'
 
 // Type names come from the shared canonToType 'elixir' column (single source of truth).
-import { elixirLit, elixirListArgs, elixirString } from './utility_elixir'
+import { elixirLit, elixirListArgs, elixirString, elixirOptions, quickOptions } from './utility_elixir'
 import { fileLang } from './fileexample_elixir'
 
 import { LANG, elixirAccessor } from './Language_elixir'
@@ -340,22 +340,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`elixir
-sdk = ${Name}.new(${Name}.Helpers.deep(%{
-  "feature" => %{
-`)
-        off.map((f: any) => {
-          Content(`    "${f.name}" => %{"active" => true},
-`)
-        })
-        Content(`  }
-}))
+\`\`\`elixir
+sdk = ${Name}.new(${Name}.Helpers.deep(${elixirOptions(options, '', 2)}))
 \`\`\`
 
 `)

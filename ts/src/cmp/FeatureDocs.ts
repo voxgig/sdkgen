@@ -20,6 +20,8 @@ type FeatureDoc = {
   wraps: boolean
   signs: boolean
   on: boolean
+  // Where a caller switches the feature on or off.
+  at: string
   // Active hooks, which a wrapping feature such as cost may also declare.
   hooks: string[]
   // Each option by the name a caller sets it under: those with a default, then
@@ -65,6 +67,7 @@ function featureDocs(model: any, target?: any): FeatureDoc[] {
         wraps: isWrapping(f),
         signs: 'sign' === f.transport,
         on: true === fact(f, 'on'),
+        at: own.find(([, rec]) => 'active' === rec.key)?.[1].path ?? `feature.${f.name}.active`,
         hooks: Object.keys(f.hook || {}).filter((h: string) => true === f.hook[h]?.active).sort(),
         options,
         extras,
@@ -109,6 +112,13 @@ function outsideNote(f: FeatureDoc): string {
 }
 
 
+// Leads into a client with these features switched on.
+function activationNote(features: FeatureDoc[]): string {
+  return 'Features are activated ' + (features.some((f) => f.outside.includes(f.at)) ?
+    'in the client options:' : 'via the `feature` option:')
+}
+
+
 function requiredNote(f: FeatureDoc): string {
   return 0 === f.required.length ? '' :
     `With \`${f.name}\` on, a client made without ${codeList(f.required)} is refused, except in test mode.
@@ -124,6 +134,7 @@ function honoursActivationOrder(model: any, name: string): boolean {
 
 
 export {
+  activationNote,
   featureDocs,
   codeList,
   dottedNote,

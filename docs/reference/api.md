@@ -304,6 +304,12 @@ What a client that a document builds outside test mode passes: `values`, as
 features the example switches on. `write` wraps the text of each value added, as
 `(code) => ({ code })` does for `optionMap`.
 
+### `optionLines(pairs, line) → OptionPairs`
+
+`pairs` with each map of the second level written as one piece of code by
+`line`, for a target whose writer puts every nested map on lines of its own. A
+client that switches many features on then takes one line for each.
+
 ### `requiredOptions(model, target, on?) → [id, value][]`
 
 The options a live client of `target` is refused without, by id, each with the
@@ -672,10 +678,16 @@ The features a target's documents describe: every active feature of the
 model that applies to the target, leaving out `base`, sorted by name.
 Without a target, every active feature. Each entry carries the feature's
 name, its class name, its version, its title (inline, and escaped for a
-table cell), its transport role, whether it is on by default, its active
-hooks, and its option rows. The shared README and REFERENCE feature
-sections read it, and a per-language component that lists features calls it
-so that it lists the same ones.
+table cell), its transport role, whether it is on by default, the path a caller
+switches it on or off at, its active hooks, and its option rows. The shared
+README and REFERENCE feature sections read it, and a per-language component that
+lists features calls it so that it lists the same ones.
+
+### `activationNote(features) → string`
+
+The line that a REFERENCE writes before a client with these `featureDocs` entries
+switched on. It names the `feature` option where every switch is set there, and
+the client options where the project moved one out.
 
 ### `optionDocs(model, omit?) → OptionDoc[]`
 

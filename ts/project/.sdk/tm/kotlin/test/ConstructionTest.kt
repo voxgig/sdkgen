@@ -558,6 +558,29 @@ class ConstructionTest {
     assertEquals(true, Option.walk(client.options(), Option.featurePath("test", "active")))
   }
 
+  // A feature that starts has the settings the model gives it, whether its
+  // switch alone is given or the model starts it, and wherever this SDK sets
+  // the switch.
+  @Test
+  fun aFeatureThatStartsHasTheModelsSettings() {
+    val features = Helpers.toMapAny(Config.makeConfig()["feature"]) ?: linkedMapOf<String, Any?>()
+    var held = 0
+    for (on in listOf(listOf<String>()) + features.keys.map { listOf(it) }) {
+      val options = RunnerSupport.filled(turningOn(on))
+      val out = madeUnder(options, Config.makeConfig())
+      for (name in features.keys.filter { true == Option.walk(out, activePath(it)) }) {
+        val own = Helpers.toMapAny(Helpers.toMapAny(features[name])?.get("options")) ?: linkedMapOf<String, Any?>()
+        for (key in own.keys.filter { "active" != it }) {
+          val path = RunnerSupport.pathOf("feature") + ".$name.$key"
+          if (null != Option.walk(options, path)) continue
+          assertEquals(own[key], Option.walk(out, path), path)
+          held++
+        }
+      }
+    }
+    println("features: a client held $held setting(s) of the model")
+  }
+
   // A list replaces the default whole, where a merge by index would keep the
   // default's tail: the client's own, the project config's and a feature's.
   @Test

@@ -584,6 +584,29 @@ final class ConstructionTest: XCTestCase {
     XCTAssertEqual(Value.bool(true), optionWalk(.map(client.options()), featurePath("test", "active")))
   }
 
+  // A feature that starts has the settings the model gives it, whether its
+  // switch alone is given or the model starts it, and wherever this SDK sets
+  // the switch.
+  func testAFeatureThatStartsHasTheModelsSettings() throws {
+    let features = gp(SdkConfig.makeConfig(), "feature").asMap ?? VMap()
+    let switches: [[String]] = [[]] + features.entries.keys.map { [$0] }
+    var held = 0
+    for on in switches {
+      let options = SdkRunner.filled(turningOn(on))
+      let made = try madeUnder(options, SdkConfig.makeConfig())
+      for (name, own) in features.entries
+      where Value.bool(true) == optionWalk(.map(made), activePath(name)) {
+        for (key, value) in (gp(own, "options").asMap ?? VMap()).entries where "active" != key {
+          let path = SdkRunner.pathOf("feature") + "." + name + "." + key
+          if !isNil(optionWalk(.map(options), path)) { continue }
+          XCTAssertEqual(value, optionWalk(.map(made), path), path)
+          held += 1
+        }
+      }
+    }
+    print("features: a client held \(held) setting(s) of the model")
+  }
+
   // A list replaces the default whole, where a merge by index would keep the
   // default's tail: the client's own, the project config's and a feature's.
   func testAListReplacesItsDefault() throws {

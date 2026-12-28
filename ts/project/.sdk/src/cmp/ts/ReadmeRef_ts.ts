@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityActions, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityActions, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,10 +9,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_ts'
+import { exampleValue, quickOptions } from './utility_ts'
 import { fileLang } from './fileexample_ts'
 
-import { LANG, jsKey } from './Language_ts'
+import { LANG, jsKey, jsObject } from './Language_ts'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -440,22 +440,16 @@ Return a copy of the entity options.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), jsObject)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`ts
-const client = new ${model.Name}SDK({
-  feature: {
-`)
-        off.map((f: any) => {
-          Content(`    ${f.name}: { active: true },
-`)
-        })
-        Content(`  }
-})
+\`\`\`ts
+const client = new ${model.Name}SDK(${jsObject(options, '')})
 \`\`\`
 
 `)

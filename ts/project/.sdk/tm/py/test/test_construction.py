@@ -720,6 +720,29 @@ def test_construction_a_list_replaces_its_default_whole():
     print("lists: " + ", ".join(entry["path"] for entry in lists) + " replaced whole")
 
 
+# A feature that starts has the settings the model gives it, whether its switch
+# alone is given or the model starts it, and wherever this SDK sets the switch.
+def test_construction_a_feature_that_starts_has_the_models_settings():
+    config = shared_config()
+    features = config.get("feature") or {}
+    held = 0
+    for on in [None] + list(features):
+        given = as_given({"base": KEYLESS_BASE, "auth": OFF})
+        if on is not None:
+            place(given, path_of("feature." + on + ".active"), True)
+        options = filled(given)
+        out = made(options, config)
+        for name, own in features.items():
+            if walk(out, path_of("feature." + name + ".active")) is not True:
+                continue
+            for key, value in (own.get("options") or {}).items():
+                path = path_of("feature") + "." + name + "." + key
+                if "active" != key and walk(options, path) is None:
+                    assert value == walk(out, path), path
+                    held += 1
+    print("features: a client held %d setting(s) of the model" % held)
+
+
 # Each map an option with a default sits in: an empty one is filled, and a
 # value of another kind is refused, never replaced by the defaults. So is one
 # in place of the feature map that test mode switches the mock on in.

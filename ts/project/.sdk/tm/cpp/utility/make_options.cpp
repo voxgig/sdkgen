@@ -150,9 +150,18 @@ Value settings(const Value& opts) {
   return out;
 }
 
+// Whether a feature starts: its switch may sit outside the feature map.
+bool starts(const std::string& name, const Value& dflt, const Value& opts, const Value& cfgopts) {
+  std::string path = featurePath(name, "active");
+  Value on = optionWalk(opts, path);
+  if (is_nullish(on)) on = optionWalk(cfgopts, path);
+  return is_true(is_nullish(on) ? getp(dflt, "active") : on);
+}
+
 // The model's options for a feature sit beneath the caller's. Undef when there
 // is nothing to merge.
-Value featureDefaults(const Value& cfgfeature, const Value& feature) {
+Value featureDefaults(const Value& cfgfeature, const Value& opts, const Value& cfgopts) {
+  Value feature = mapget(opts, "feature");
   if (!cfgfeature.is_map() || !(feature.is_map() || is_nullish(feature))) return Value::undef();
   Value out = vmap();
   if (feature.is_map()) {
@@ -161,7 +170,7 @@ Value featureDefaults(const Value& cfgfeature, const Value& feature) {
   for (const auto& c : *cfgfeature.as_map()) {
     Value dflt = getp(c.second, "options");
     Value fopts = mapget(out, c.first);
-    if (!dflt.is_map() || (is_nullish(fopts) && !is_true(getp(dflt, "active"))) ||
+    if (!dflt.is_map() || (is_nullish(fopts) && !starts(c.first, dflt, opts, cfgopts)) ||
         (!is_nullish(fopts) && !fopts.is_map())) {
       continue;
     }
@@ -612,7 +621,7 @@ Value makeOptions(CtxPtr ctx) {
     cfgopts = exchanged.second;
   }
 
-  Value fdefaults = featureDefaults(getp(config, "feature"), mapget(opts, "feature"));
+  Value fdefaults = featureDefaults(getp(config, "feature"), opts, cfgopts);
   if (!fdefaults.is_undef()) map_put(opts, "feature", fdefaults);
 
   // A feature option given as null or no value is absent, as the ts reference

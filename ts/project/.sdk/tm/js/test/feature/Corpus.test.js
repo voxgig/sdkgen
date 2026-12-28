@@ -26,7 +26,8 @@ const { join } = require('node:path')
 const { isDeepStrictEqual } = require('node:util')
 
 const {
-  SDK, TEST_JSON_FILE, define, filled, pathOf, place, translated: translateOptions, walk,
+  SDK, TEST_JSON_FILE, define, filled, pathOf, place, translated: translateOptions, turnedOn,
+  walk,
 } = require('../utility/index')
 const { OPTION } = require('../../src/Schema')
 const { config } = require('../..')
@@ -121,7 +122,7 @@ function makeClient(kase, sent = [], at = [], got = []) {
   extended(given)
   for (const key of Object.keys(given)) { define(opts, key, given[key]) }
   serverVariables(opts)
-  place(opts, pathOf('feature'), scripted(kase.feature), true)
+  scripted(opts, kase.feature)
   place(opts, pathOf('utility'),
     { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at, got) }, true)
   // Outside test mode each required option is set, but the one a refusal names.
@@ -161,14 +162,20 @@ function translated(kase) {
 // A case's features, and off where the case does not name it: the mock
 // transport, so test mode answers from the case's script, and each feature the
 // project starts for every client.
-function scripted(feature) {
+function scripted(opts, feature) {
   const listed = null == feature || Array.isArray(feature)
   const named = listed ? (feature || []).map((item) => item?.name) : Object.keys(feature)
-  const off = Object.keys(config.feature || {}).filter((name) => !named.includes(name) &&
-    ('test' === name ? listed : true === config.feature[name]?.options?.active))
-  if (0 === off.length) { return feature }
-  return listed ? [...(feature || []), ...off.map((name) => ({ name, active: false }))] :
-    { ...feature, ...Object.fromEntries(off.map((name) => [name, { active: false }])) }
+  const off = {}
+  for (const name of Object.keys(config.feature || {})) {
+    if (named.includes(name) || !('test' === name ? listed : turnedOn({}, name))) { continue }
+    const path = pathOf('feature.' + name + '.active')
+    const own = pathOf('feature') + '.' + name + '.'
+    if (path.startsWith(own)) { place(off, name + '.' + path.slice(own.length), false) }
+    else { place(opts, path, false) }
+  }
+  place(opts, pathOf('feature'), 0 === Object.keys(off).length ? feature :
+    !listed ? { ...feature, ...off } :
+      [...(feature || []), ...Object.keys(off).map((name) => ({ name, ...off[name] }))], true)
 }
 
 
@@ -409,7 +416,7 @@ function requiredLacking(client, kase) {
   const config = client._rootctx.config
   const sets = Array.isArray(config.sets) ? config.sets : []
   const listed = sets.some((s) => 0 < (s.credential || []).length)
-  const supplied = ['secrets', 'station'].some((f) => true === config.feature?.[f]?.options?.active)
+  const supplied = ['secrets', 'station'].some((name) => turnedOn({}, name))
   if (kase.required) {
     return listed && !supplied ? undefined : 'a credential the project requires'
   }
@@ -799,7 +806,7 @@ async function runBinaryCase(kase, ref) {
   const opts = {}
   for (const key of Object.keys(kase.options || {})) { place(opts, key, kase.options[key]) }
   place(opts, pathOf('test.active'), true)
-  place(opts, pathOf('feature'), scripted(kase.feature), true)
+  scripted(opts, kase.feature)
   place(opts, pathOf('utility'),
     { fetcher: bytesFetcher(kase.res || [{ status: 200, body: '' }], sent) }, true)
   const client = new SDK(opts)

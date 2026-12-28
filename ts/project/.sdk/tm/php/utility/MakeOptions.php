@@ -44,9 +44,22 @@ class ProjectNameMakeOptions
         return $val;
     }
 
+    // Whether a feature starts: its switch may sit outside the feature map.
+    private static function starts(string $name, array $dflt, array $layers): bool
+    {
+        $path = ProjectNameOption::featurePath($name, 'active');
+        foreach ($layers as $layer) {
+            $given = self::walk($layer, $path);
+            if (null !== $given) {
+                return true === $given;
+            }
+        }
+        return true === ($dflt['active'] ?? null);
+    }
+
     // The model's options for a feature sit beneath the caller's, key by key: a
     // key the caller sets replaces the default whole, so a list is never merged.
-    private static function feature_defaults(mixed $cfgfeature, mixed $feature): ?array
+    private static function feature_defaults(mixed $cfgfeature, mixed $feature, array $layers): ?array
     {
         if (null !== $feature && !is_array($feature)) {
             return null;
@@ -55,7 +68,7 @@ class ProjectNameMakeOptions
         foreach (is_array($cfgfeature) ? $cfgfeature : [] as $name => $fdef) {
             $dflt = is_array($fdef) ? ($fdef['options'] ?? null) : null;
             $given = $out[$name] ?? null;
-            if (!is_array($dflt) || (null === $given && true !== ($dflt['active'] ?? null))
+            if (!is_array($dflt) || (null === $given && !self::starts((string)$name, $dflt, $layers))
                 || (null !== $given && !is_array($given))) {
                 continue;
             }
@@ -504,7 +517,8 @@ class ProjectNameMakeOptions
             [$config, $cfgopts] = self::set_exchange($config, $cfgopts, $set);
         }
 
-        $fdefaults = self::feature_defaults($config['feature'] ?? null, self::walk($opts, $fpath));
+        $fdefaults = self::feature_defaults($config['feature'] ?? null, self::walk($opts, $fpath),
+            [$opts, $cfgopts]);
         if (null !== $fdefaults) {
             self::place($opts, $fpath, $fdefaults);
         }

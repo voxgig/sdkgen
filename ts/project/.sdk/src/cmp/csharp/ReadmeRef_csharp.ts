@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { csVarName, csListMatch, csLit, csStringLiteral } from './utility_csharp'
+import { csVarName, csListMatch, csLit, csStringLiteral, csOptionMap, quickClient, quickOptions } from './utility_csharp'
 import { fileLang } from './fileexample_csharp'
 
 import { LANG, csharpAccessor } from './Language_csharp'
@@ -363,24 +363,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), (own) => csOptionMap(own, 0, () => true))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`csharp
-var client = new ${model.const.Name}SDK(new Dictionary<string, object?>
-{
-    ["feature"] = new Dictionary<string, object?>
-    {
-`)
-        off.map((f: any) => {
-          Content(`        ["${f.name}"] = new Dictionary<string, object?> { ["active"] = true },
-`)
-        })
-        Content(`    },
-});
+\`\`\`csharp
+var client = ${quickClient(model, options)};
 \`\`\`
 
 `)

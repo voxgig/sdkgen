@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cppListMatch, cppEscape } from './utility_cpp'
+import { cppListMatch, cppEscape, quickClient, quickOptions } from './utility_cpp'
 import { fileLang } from './fileexample_cpp'
 
 import { LANG, cppAccessor, cppClassName } from './Language_cpp'
@@ -372,22 +372,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'Value(true)']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`cpp
-auto client = std::make_shared<${model.const.Name}SDK>(vmap({
-    {"feature", vmap({
-`)
-        off.map((f: any) => {
-          Content(`        {"${f.name}", vmap({{"active", Value(true)}})},
-`)
-        })
-        Content(`    })},
-}));
+\`\`\`cpp
+${quickClient(model, options, auth.refuses, auth.refuses && auth.secret, true)}
 \`\`\`
 
 `)

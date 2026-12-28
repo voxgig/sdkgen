@@ -192,9 +192,7 @@ func fcOptions(kase map[string]any, fetcher any) map[string]any {
 		opts[k] = v
 	}
 	fcServerVariables(opts)
-	if f := fcScripted(kase["feature"]); nil != f {
-		place(opts, pathOf("feature"), f, true)
-	}
+	fcScripted(opts, kase["feature"])
 	place(opts, pathOf("utility"), map[string]any{"fetcher": fetcher}, true)
 	// Outside test mode each required option is set, but the one a refusal names.
 	left := ""
@@ -232,7 +230,7 @@ func fcServerVariables(opts map[string]any) {
 // A case's features, and off where the case does not name it: the mock
 // transport, so test mode answers from the case's script, and each feature the
 // project starts for every client.
-func fcScripted(feature any) any {
+func fcScripted(opts map[string]any, feature any) {
 	carried, _ := sdk.MakeConfig()["feature"].(map[string]any)
 	list, _ := feature.([]any)
 	byName, mapped := feature.(map[string]any)
@@ -248,25 +246,39 @@ func fcScripted(feature any) any {
 		named[name] = true
 		outMap[name] = own
 	}
-	for name, own := range carried {
-		entry, _ := own.(map[string]any)
-		options, _ := entry["options"].(map[string]any)
-		on := true == options["active"]
-		if "test" == name {
-			on = !mapped
+	off := map[string]any{}
+	for _, name := range fcKeys(carried) {
+		on := !mapped
+		if "test" != name {
+			on = turnedOn(map[string]any{}, name)
 		}
-		if on && !named[name] {
-			outList = append(outList, map[string]any{"name": name, "active": false})
-			outMap[name] = map[string]any{"active": false}
+		if !on || named[name] {
+			continue
 		}
+		path := pathOf("feature." + name + ".active")
+		own := pathOf("feature") + "." + name + "."
+		if strings.HasPrefix(path, own) {
+			place(off, name+"."+path[len(own):], false)
+		} else {
+			place(opts, path, false)
+		}
+	}
+	for _, name := range fcKeys(off) {
+		entry := map[string]any{"name": name}
+		for key, val := range core.ToMapAny(off[name]) {
+			entry[key] = val
+		}
+		outMap[name] = off[name]
+		outList = append(outList, entry)
 	}
 	if mapped {
-		return outMap
+		feature = outMap
+	} else if 0 < len(outList) {
+		feature = outList
 	}
-	if 0 == len(outList) {
-		return feature
+	if nil != feature {
+		place(opts, pathOf("feature"), feature, true)
 	}
-	return outList
 }
 
 // An `extend` entry a case names becomes a feature of that name whose stages
@@ -1461,9 +1473,7 @@ func fcRunBinaryCase(kase map[string]any, ref *fcSlotRef) []string {
 		place(opts, key, options[key])
 	}
 	place(opts, pathOf("test.active"), true)
-	if f := fcScripted(kase["feature"]); nil != f {
-		place(opts, pathOf("feature"), f, true)
-	}
+	fcScripted(opts, kase["feature"])
 	place(opts, pathOf("utility"), map[string]any{"fetcher": fcBytesFetcher(res, &sent)}, true)
 	client, err := sdk.NewProjectNameSDK(opts)
 	if nil != err {
@@ -1857,8 +1867,7 @@ func fcRequiredLacking(client *sdk.ProjectNameSDK, kase map[string]any) string {
 	}
 	supplied := false
 	for _, name := range []string{"secrets", "station"} {
-		feature := core.ToMapAny(core.ToMapAny(config["feature"])[name])
-		supplied = supplied || true == core.ToMapAny(feature["options"])["active"]
+		supplied = supplied || turnedOn(map[string]any{}, name)
 	}
 	if required {
 		if listed && !supplied {

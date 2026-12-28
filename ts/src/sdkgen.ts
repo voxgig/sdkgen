@@ -61,7 +61,7 @@ import { ReadmeRefServers } from './cmp/ReadmeRefServers'
 import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
 import type { OptionDoc } from './cmp/ReadmeRefOptions'
 import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles'
-import { featureDocs } from './cmp/FeatureDocs'
+import { activationNote, featureDocs } from './cmp/FeatureDocs'
 import type { FeatureDoc } from './cmp/FeatureDocs'
 import { FeatureHook } from './cmp/FeatureHook'
 import { registerComponent } from './cmp/Registered'
@@ -120,7 +120,7 @@ import type { OmittedMembers } from './helpers/omitted'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
 import {
-  clientPairs, credentialIds, optionMap, optionPairs, optionPath, optionVariables, serverVariableOption,
+  clientPairs, credentialIds, optionLines, optionMap, optionPairs, optionPath, optionVariables, serverVariableOption,
 } from './helpers/optionkey'
 import type { OptionPairs, OptionVariable } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
@@ -1439,8 +1439,10 @@ export {
 
   featureApplies,
   targetFeatures,
+  activationNote,
   featureDocs,
   optionDocs,
+  optionLines,
   optionPath,
   optionPairs,
   clientPairs,

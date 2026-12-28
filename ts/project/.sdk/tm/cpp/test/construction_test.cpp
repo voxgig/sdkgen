@@ -1059,6 +1059,42 @@ static void a_required_option() {
   }
 }
 
+// Whether two values are equal, the members of a map in any order.
+static bool alike(const Value& a, const Value& b) {
+  if (!a.is_map() || !b.is_map()) return a == b;
+  bool same = a.as_map()->size() == b.as_map()->size();
+  for (const auto& kv : *a.as_map()) same = same && alike(kv.second, getp(b, kv.first));
+  return same;
+}
+
+// A feature that starts has the settings the model gives it, whether its switch
+// alone is given or the model starts it, and wherever this SDK sets the switch.
+static void model_settings() {
+  int fails = sdktest::fails(), held = 0;
+  const Value features = getp(makeConfig(), "feature");
+  std::vector<std::vector<std::string>> switches = {{}};
+  if (features.is_map()) {
+    for (const auto& kv : *features.as_map()) switches.push_back({kv.first});
+  }
+  for (const std::vector<std::string>& on : switches) {
+    const Value options = sdktest::filled(turningOn(on));
+    const Value made = constructRawIn(makeConfig(), options);
+    for (size_t i = 1; i < switches.size(); i++) {
+      const std::string& name = switches[i][0];
+      const Value own = getp(getp(features, name), "options");
+      if (!own.is_map() || !is_true(util::optionWalk(made, activePath(name)))) continue;
+      for (const auto& kv : *own.as_map()) {
+        const std::string path = sdktest::pathOf("feature") + "." + name + "." + kv.first;
+        if ("active" == kv.first || !is_nullish(util::optionWalk(options, path))) continue;
+        const Value got = util::optionWalk(made, path);
+        ASSERT_TRUE(alike(got, kv.second), path + " is " + sdktest::vstr(got));
+        held++;
+      }
+    }
+  }
+  if (fails == sdktest::fails()) std::cout << "features: a client held " << held << " setting(s) of the model\n";
+}
+
 // Whether this SDK's table refuses a key as given: set at a former path, in a
 // former form, or retired.
 static bool refuses(const std::string& at, const Value& value, const std::string& code) {
@@ -1900,6 +1936,7 @@ int main() {
   T_RUN(keyless_401);
   T_RUN(option_refusals);
   T_RUN(a_required_option);
+  T_RUN(model_settings);
   T_RUN(earlier_forms);
   T_RUN(deepest_key);
   T_RUN(a_write_into_the_options_changes_no_request);
