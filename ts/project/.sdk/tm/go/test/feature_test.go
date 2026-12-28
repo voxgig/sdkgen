@@ -779,7 +779,8 @@ func (k fhKind) slow(parts int, ms int) http.HandlerFunc {
 func (k fhKind) read(t *testing.T, ms int, base string, fetch any, signal context.Context,
 	more map[string]any) *sdk.Result {
 	t.Helper()
-	opts := map[string]any{"feature": map[string]any{"timeout": map[string]any{"active": true, "ms": ms}}}
+	opts := map[string]any{"feature": map[string]any{
+		"timeout": map[string]any{"active": true, "ms": ms}, "retry": map[string]any{"active": false}}}
 	for name, val := range more {
 		opts[name] = val
 	}

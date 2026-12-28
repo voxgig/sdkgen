@@ -541,7 +541,8 @@ class FeatureTest {
 
     // One request through the pipeline's own steps, under a deadline of ms.
     fun read(ms: Int, base: String, vararg more: Any?, signal: Any? = null): Result {
-      val opts = fhMap("feature", fhMap("timeout", fhMap("active", true, "ms", ms)))
+      val opts = fhMap("feature",
+        fhMap("timeout", fhMap("active", true, "ms", ms), "retry", fhMap("active", false)))
       opts.putAll(fhMap(*more))
       val client = pipeline.live(opts)
       val utility = client.getUtility()

@@ -1876,7 +1876,7 @@ tm/py/test/sdk-test-control.json ea9bf9046c8a
 tm/py/test/test_codec.py 30f249a1d1dc
 tm/py/test/test_concurrency.py 0bbf169d0411
 tm/py/test/test_construction.py 7787e07db29c
-tm/py/test/test_feature.py abd7ae51626d
+tm/py/test/test_feature.py ec8ac97f40ed
 tm/py/test/test_feature_corpus.py bbeeb07206e4
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
@@ -2307,7 +2307,7 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala ab4f052a9b60
-tm/scala/sdktest/SdkTestMain.scala 7435f4dd4fa5
+tm/scala/sdktest/SdkTestMain.scala d6c9a0c323ea
 tm/scala/sdktest/SdkTestSupport.scala 9ac09a3313e2
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3

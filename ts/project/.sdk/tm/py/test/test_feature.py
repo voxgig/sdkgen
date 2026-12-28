@@ -597,7 +597,8 @@ class TestTimeoutBody:
         if fetch is not None:
             options["system"] = {"fetch": fetch}
         client = ProjectNameSDK(at_path({
-            "auth": {"active": False}, "feature": {"timeout": {"active": True, "ms": ms}}, **options}))
+            "auth": {"active": False}, "feature": {
+                "timeout": {"active": True, "ms": ms}, "retry": {"active": False}}, **options}))
         utility = client.get_utility()
         ctx = utility.make_context({"opname": "load"}, client.get_root_ctx())
         ctx.op = ProjectNameOperation({"entity": "thing", "name": "load"})
@@ -638,7 +639,7 @@ class TestTimeoutBody:
         with _SlowServer(_BODIES["json"], lambda _n: (20, 0.15)) as server:
             client = ProjectNameSDK(at_path({
                 "base": server.base, "auth": {"active": False}, **({"system": fetch} if fetch else {}),
-                "feature": {"timeout": {"active": True, "ms": 200}}}))
+                "feature": {"timeout": {"active": True, "ms": 200}, "retry": {"active": False}}}))
             began = time.monotonic()
             res = client.direct({"path": "thing"})
             took = time.monotonic() - began

@@ -597,7 +597,7 @@ public class FeatureTest {
     // One request through the pipeline's own steps, under a deadline of ms.
     Result read(int ms, String base, Object fetch, Object signal, Map<String, Object> more) {
       Map<String, Object> opts = fhMap("feature",
-          fhMap("timeout", fhMap("active", true, "ms", ms)));
+          fhMap("timeout", fhMap("active", true, "ms", ms), "retry", fhMap("active", false)));
       opts.putAll(more);
       if (fetch != null) {
         opts.put("system", fhMap("fetch", fetch));

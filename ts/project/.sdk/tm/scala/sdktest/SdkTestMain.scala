@@ -2791,7 +2791,8 @@ object SdkTestMain {
 
     // One request through the pipeline's own steps, under a deadline of ms.
     def read(ms: Int, base: String, signal: Object, more: (String, Object)*): Result = {
-      val opts = om("feature" -> om("timeout" -> om("active" -> B(true), "ms" -> I(ms))))
+      val opts = om("feature" ->
+        om("timeout" -> om("active" -> B(true), "ms" -> I(ms)), "retry" -> om("active" -> B(false))))
       more.foreach { case (k, v) => opts.put(k, v) }
       val client = esLive(opts)
       val utility = client.getUtility()
