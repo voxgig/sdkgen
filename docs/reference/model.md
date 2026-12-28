@@ -870,7 +870,10 @@ operation off. When no active target is bundled, there is no warning.
 
 An entity name is also an identifier stem: the class name, the SDK method
 that returns it, the generated type names and the per-language module names
-all come from it.
+all come from it. Where one language already uses such a name, the method or
+the type takes a suffix there, as
+[the typed models reference](./typed-models.md#the-pipeline) says.
+
 No target language accepts an identifier that starts with a digit, so a name
 that does is prefixed with an `n` before anything reads it — the entity
 `3ds_session` from `/3ds-sessions` becomes `n3ds_session`, and its class

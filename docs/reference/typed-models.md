@@ -154,9 +154,9 @@ the result.
      (rename/alias an entity).
    - **Names a language reserves** — the bare entity data type takes a
      suffix where the language already owns its name: `Type` in ts
-     (`Record`, `Context`), rb, php and swift, and `_type` in elixir, where
-     a built-in type such as `mfa`, `node` or `port` cannot be redefined
-     (`@type mfa_type`). The suffixed name is assigned over the whole
+     (`Record`, `Context`), c, java, kotlin, php, py, rb, rust, scala and
+     swift, and `_type` in elixir, where a built-in type such as `mfa`,
+     `node` or `port` cannot be redefined (`@type mfa_type`). The suffixed name is assigned over the whole
      entity collection, active or not, so it never lands on a name another
      entity derives: when `map_type` already holds `MapType`, `map` takes
      the lowest free number (`MapType2`), as `mfa` takes `mfa_type2` beside
@@ -165,10 +165,13 @@ the result.
      entity's class apart from another entity's data type: `FooEntity`
      beside `Fooentity` becomes `FooEntityClient`. The op types keep the
      plain stem, since their suffix already sets them apart.
-   - **An elixir accessor named after a reserved word** — `def end(client)`
-     does not parse, so the main module's function for such an entity takes
-     `_entity` (`end_entity`), numbered the same way when another entity
-     already has that name.
+   - **An accessor named like a part of the client** — the method or function
+     that stands for an entity takes an underscore in a language whose client
+     has a member of that name, or that keeps the word for itself:
+     `client.Direct_()` in go for an entity `direct`, `client.None_()` in py
+     for `none`. In elixir it takes `_entity` (`end_entity`), numbered the
+     same way when another entity already has that name. In every other
+     language the entity keeps its plain accessor.
 
 4. **`EntityTypes_<lang>.ts`** (scaffold, `ts/project/.sdk/src/cmp/<lang>/`)
    renders the typed model file per target. Emitters fetch the entity

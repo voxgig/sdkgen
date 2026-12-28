@@ -6139,19 +6139,6 @@ chain resolves nothing, and with auth off, as a client without the feature
 does. Several targets removed it.
 [The features reference](../reference/features.md#secrets) describes both.
 
-### Expect a boolean in a query or a path to go out as `true` or `false`
-
-A query argument or a path value of `false` used to be left out of the
-request in `rb`, and in `perl` when it was one of the SDK's own booleans, so
-a filter such as `archived: false` was not applied, and nothing said so. It
-now goes out as `false`.
-
-A boolean also goes out in JSON's words in the three targets that wrote it in
-another form: `py` sent `True` and `False`, `php` sent `1` and an empty text,
-and `perl` sent `1` and `0` for a boolean of `JSON::PP`. A `perl` caller who
-passes a plain `1` or `0` still sends that number. An API that came to rely
-on one of the old forms takes it as text: pass `'1'` in place of `true`.
-
 ## Upgrade to 5.6.0
 
 5.6.0 accepts apidef 11, lets one program hold two generated SDKs, and sends the
@@ -6186,7 +6173,7 @@ Then read which `@tabnas/jsonic` the project holds:
 node -p "require('./node_modules/@tabnas/jsonic/package.json').version"
 ```
 
-From 0.7.12, which a project first installed with apidef 10.1.0 holds, an
+From 0.7.2, which a project first installed since 28 September 2026 holds, an
 ordinary install moves apidef:
 
 ```bash
@@ -6196,8 +6183,8 @@ npx voxgig-sdkgen doctor
 npm run generate
 ```
 
-An older version, which a lockfile or a `node_modules` from apidef 10.0.0 or
-before holds, needs a new install. Delete both before `npm install`:
+An older version, which an older lockfile or `node_modules` holds, needs a new
+install. Delete both before `npm install`:
 
 ```bash
 rm -rf node_modules package-lock.json
@@ -6699,17 +6686,34 @@ program in another language, for example with `-Duser.language=en` for
 
 ## Upgrade to 5.7.0
 
-5.7.0 sends a `ts` or `js` operation to the servers its definition declares
-for it, treats those servers as the API's own, and changes one `rust` call.
-Most projects need do nothing beyond [the safe path](#the-safe-path). Read
-the part that names your project:
+5.7.0 walks a paged list to its end in more APIs, bounds what `cache`, `retry`,
+`telemetry` and `netsim` keep in memory, and builds SDKs of APIs whose resources
+are called like a part of the client. Most projects need do nothing beyond
+[the safe path](#the-safe-path). Read the part that names your project:
 
 | Your project | Read |
 | --- | --- |
-| has a `ts` or `js` SDK of an API whose definition declares servers for an operation | [Expect a `ts` or `js` operation to go to the server it declares](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares) |
-| has a `ts` or `js` SDK of an API that redirects between its servers | [Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server) |
+| has the `paging` feature on, or makes tables with `py-data` | [Expect `paging` to follow what the definition says of a list](#expect-paging-to-follow-what-the-definition-says-of-a-list), and the two sections after it |
+| has the `cache` feature on | [Expect the cache to hold at most 32 MiB of text](#expect-the-cache-to-hold-at-most-32-mib-of-text) |
+| has the `cache` feature on beside `clienttrack` or `telemetry` | [Expect the cache to answer beside `clienttrack` and `telemetry`](#expect-the-cache-to-answer-beside-clienttrack-and-telemetry) |
+| has the `timeout` feature on | [Expect `timeout` to cover the body of an answer](#expect-timeout-to-cover-the-body-of-an-answer) |
+| has the `retry` feature on | [Expect `retry` to give up at once on what the SDK refuses](#expect-retry-to-give-up-at-once-on-what-the-sdk-refuses) |
+| reads the records that `retry`, `telemetry` or `netsim` keeps | [Expect a feature to keep its last 1000 records](#expect-a-feature-to-keep-its-last-1000-records) |
+| gives a client a transport of its own as `system.fetch` | [Give a transport's answer a `body` only where it has one](#give-a-transports-answer-a-body-only-where-it-has-one) |
+| tests against the mock of the `test` feature | [Expect test mode to find a record by the name its endpoint uses](#expect-test-mode-to-find-a-record-by-the-name-its-endpoint-uses), and the two sections after it |
+| sends a boolean in a query or a path from a `py`, `rb`, `php` or `perl` SDK | [Expect a boolean in a query or a path to go out as `true` or `false`](#expect-a-boolean-in-a-query-or-a-path-to-go-out-as-true-or-false) |
+| sends a write without a body to a server that asks for a type | [Expect a write without a body to state no `Content-Type`](#expect-a-write-without-a-body-to-state-no-content-type) |
+| reads or writes a file through a handle, such as `episode.binary('audio')` | [Expect a file handle to send what the match holds](#expect-a-file-handle-to-send-what-the-match-holds) |
+| handles the error of a call that an event stream answers | [Expect the text of an event stream where a call failed](#expect-the-text-of-an-event-stream-where-a-call-failed) |
+| calls an API whose JSON starts with a byte-order mark | [Expect JSON after a byte-order mark to be read](#expect-json-after-a-byte-order-mark-to-be-read) |
+| has an entity named like a part of the client, such as `direct` or `string` | [Expect another name for an entity called like a part of the client](#expect-another-name-for-an-entity-called-like-a-part-of-the-client) |
+| has a `ts` or `js` SDK of an API whose definition declares servers for an operation | [Expect a `ts` or `js` operation to go to the server it declares](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares), and the section after it |
 | prices calls by a response header with the `cost` feature of a `ts` or `js` SDK | [Expect `cost` to read a price only from the API's answer](#expect-cost-to-read-a-price-only-from-the-apis-answer) |
+| bundles a `ts` or `js` SDK, or replaces `node:fs` in a test of one | [Expect a TypeScript or JavaScript SDK to load an entity on its first use](#expect-a-typescript-or-javascript-sdk-to-load-an-entity-on-its-first-use) |
 | sends a raw body from a `rust` SDK | [Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused) |
+| compiles a `rust` or `csharp` SDK, or sets `main.kit.config.repr` | [Expect the config of a Rust or C# SDK as JSON text](#expect-the-config-of-a-rust-or-c-sdk-as-json-text) |
+| has a `py-data` package | [Expect `py-data` to pass on what the API requires](#expect-py-data-to-pass-on-what-the-api-requires) |
+| marks an option `required` and has a `go-cli` or `go-mcp` program | [Set what your project requires of a client in `go-cli` and `go-mcp`](#set-what-your-project-requires-of-a-client-in-go-cli-and-go-mcp) |
 
 ### Expect a `ts` or `js` operation to go to the server it declares
 
@@ -7194,6 +7198,38 @@ transfer still has no deadline, but the two limits of its own.
 
 Where `retry` wraps a `timeout`, an attempt whose body is late is sent again. The
 [`timeout` reference](../reference/features.md#timeout) says what each target does.
+
+### Expect a boolean in a query or a path to go out as `true` or `false`
+
+A query argument or a path value of `false` used to be left out of the
+request in `rb`, and in `perl` when it was one of the SDK's own booleans, so
+a filter such as `archived: false` was not applied, and nothing said so. It
+now goes out as `false`.
+
+A boolean also goes out in JSON's words in the three targets that wrote it in
+another form: `py` sent `True` and `False`, `php` sent `1` and an empty text,
+and `perl` sent `1` and `0` for a boolean of `JSON::PP`. A `perl` caller who
+passes a plain `1` or `0` still sends that number. An API that came to rely
+on one of the old forms takes it as text: pass `'1'` in place of `true`.
+
+### Expect another name for an entity called like a part of the client
+
+Each entity gives the client a method and the SDK a data type. Where the client
+already had a member of that name, or the language a type, most SDKs did not
+build or load: an entity `string` broke the build in Go, Rust and Scala, `error`
+broke it in Swift, and `place` stopped PHP. Such a method now ends in an
+underscore, as in `client.String_()`, or in `_entity` in Elixir, and such a data
+type ends in `Type`.
+
+Some of these SDKs did build, and took a wrong name without a word. A program
+that uses such an entity there needs the new name:
+
+- In `cpp`, `clojure` and `ocaml`, the entity's method stood in the place of the
+  client's own function. For an entity `direct`, `client->direct()` is the
+  client's function again, and `client->direct_()` the entity.
+- In `java`, `kotlin` and `py`, the entity's data type stood in the place of the
+  language's type in the other data types, as `String` did for an entity
+  `string` in Java. It is now `StringType`.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
