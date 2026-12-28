@@ -942,7 +942,7 @@ SKIP: {
   for my $i (@transport) {
     $late = 0 if $i > $si;
   }
-  ok($late, 'secrets is added after retry, cache, ratelimit, netsim and proxy,'
+  ok($late, 'secrets is added after the transport features above,'
     . ' so one credential injection serves every attempt');
 }
 

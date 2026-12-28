@@ -349,7 +349,10 @@ sub _cache_size {
 sub _replay {
   my ($snapshot, $data) = @_;
   my $body = $snapshot->{text};
-  open($body, '<', \'not-used') unless defined $body || $snapshot->{empty};
+  if (!defined $body && !$snapshot->{empty}) {
+    open(my $unread, '<', \'not-used');
+    $body = $unread;
+  }
   return {
     'status' => $snapshot->{status},
     'statusText' => $snapshot->{statusText},
