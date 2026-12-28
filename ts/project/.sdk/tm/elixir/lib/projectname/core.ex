@@ -125,15 +125,17 @@ defmodule ProjectName.Response do
       end
 
     st = S.getprop(m, "statusText")
-    jf = S.getprop(m, "json")
+    given = S.getprop(m, "json")
+    # A transport may answer in Elixir's own maps and lists.
+    jf = if S.isfunc(given), do: fn -> ProjectName.Helpers.deep(given.()) end
     json_only = S.getprop(m, "body") == nil and has_body?(m)
-    jf = if json_only and status >= 400 and S.isfunc(jf), do: quiet(jf), else: jf
+    jf = if json_only and status >= 400 and jf != nil, do: quiet(jf), else: jf
 
     S.jm([
       "status", status,
       "status_text", if(is_binary(st), do: st, else: ""),
       "headers", S.getprop(m, "headers"),
-      "json_func", if(S.isfunc(jf), do: jf, else: nil),
+      "json_func", jf,
       "body", S.getprop(m, "body"),
       # An answer that names no body is read by its json alone.
       "json_only", json_only,

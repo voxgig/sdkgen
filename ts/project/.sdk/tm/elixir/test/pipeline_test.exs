@@ -1369,6 +1369,16 @@ defmodule ProjectName.PipelineTest do
     assert S.getprop(S.getprop(ctx, "result"), "body") == nil
   end
 
+  test "result_body reads Elixir's own maps and lists off an answer's json" do
+    ctx = make_ctx(client())
+    own = %{"id" => "e1", "tags" => [%{"n" => 1}]}
+    S.setprop(ctx, "response", Response.new(S.jm(["status", 200, "json", fn -> own end])))
+    S.setprop(ctx, "result", Result.new(nil))
+    Utility.result_body(ctx)
+    body = S.getprop(S.getprop(ctx, "result"), "body")
+    assert {S.getprop(body, "id"), S.getpath(body, "tags.0.n")} == {"e1", 1}
+  end
+
   test "result_body reads a file point's JSON error past a byte-order mark" do
     ctx = make_ctx(client())
     S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => "raw", "binary" => true}}))

@@ -649,7 +649,7 @@ public class PipelineTest
 
     // An answer, its json, what an operation and a raw request make of it, and
     // the calls of json in two of each, without the cache and with it.
-    private sealed record Answer(string Name, Dictionary<string, object?> More, Func<object?> Json,
+    private sealed record Shape(string Name, Dictionary<string, object?> More, Func<object?> Json,
         string Operation, string Direct, int Calls, int Cached);
 
     private static string Outcome(object? ok, object? body, string? error)
@@ -657,14 +657,14 @@ public class PipelineTest
         return ok + " " + StructUtils.Jsonify(body, 0) + " " + error;
     }
 
-    private static List<Answer> Answers()
+    private static List<Shape> Shapes()
     {
         Func<object?> item = () => new Dictionary<string, object?> { ["id"] = "mock01" };
         Func<object?> fails = () => throw new InvalidOperationException("no json");
         var read = Outcome(true, item(), null);
         var none = Outcome(true, null, null);
         var failed = Outcome(false, null, "no json");
-        return new List<Answer>
+        return new List<Shape>
         {
             new("one that names no body", new Dictionary<string, object?>(), item, read, read, 4, 2),
             new("a null body", new Dictionary<string, object?> { ["body"] = null }, item, none, none, 0, 0),
@@ -706,7 +706,7 @@ public class PipelineTest
 
     private static void ReadAnswers(bool cached)
     {
-        foreach (var answer in Answers())
+        foreach (var answer in Shapes())
         {
             var calls = 0;
             Func<object?> json = () =>
