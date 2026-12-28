@@ -11,6 +11,17 @@ class ProjectNameMedia
     // be a declared argument name.
     public const RAW_BODY = '$body';
 
+    // A body's text as the JSON parser takes it, without a byte-order mark at
+    // its start.
+    /**
+     * @param string $text
+     * @return string
+     */
+    public static function jsonText(string $text): string
+    {
+        return str_starts_with($text, "\u{FEFF}") ? substr($text, 3) : $text;
+    }
+
     /**
      * @param mixed $media
      * @return bool

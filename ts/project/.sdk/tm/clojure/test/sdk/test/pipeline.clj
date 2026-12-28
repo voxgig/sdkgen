@@ -833,4 +833,13 @@
                     (core/oset! ctx :result (core/make-result (vs/jm)))
                     ((core/uget ctx :result-body) ctx)
                     (t/is-nil (core/oget (core/oget ctx :result) :body) "no body"))))
+      (chk "result-body-reads-a-file-points-json-error-past-a-byte-order-mark"
+           (fn [] (let [ctx (make-ctx sdk "load")
+                        body (java.io.ByteArrayInputStream. (.getBytes "\uFEFF{\"id\":\"e1\"}" "UTF-8"))]
+                    (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" "raw" "binary" true)))
+                    (core/oset! ctx :response (core/make-response (vs/jm "status" 422 "stream" body)))
+                    (core/oset! ctx :result (core/make-result (vs/jm "status" 422)))
+                    ((core/uget ctx :result-body) ctx)
+                    (t/is-eq (vs/getprop (core/oget (core/oget ctx :result) :body) "id") "e1"
+                             "the record of the error"))))
       nil)))

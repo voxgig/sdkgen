@@ -326,7 +326,7 @@ sub _cache_body {
   my $data;
   if ($snapshot->{text} =~ /\S/) {
     local $@;
-    eval { $data = Voxgig::Struct::parse_json($snapshot->{text}); 1 };
+    eval { $data = Voxgig::Struct::parse_json(ProjectNameUtilities::json_text($snapshot->{text})); 1 };
   }
   return $data;
 }

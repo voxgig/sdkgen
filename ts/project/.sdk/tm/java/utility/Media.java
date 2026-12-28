@@ -20,6 +20,12 @@ public final class Media {
 
   private Media() {}
 
+  // A body's text as the JSON parser takes it, without a byte-order mark at
+  // its start.
+  public static String jsonText(String text) {
+    return text.startsWith("\uFEFF") ? text.substring(1) : text;
+  }
+
   public static boolean isJsonMedia(Object media) {
     String m = (media instanceof String ? (String) media : "").split(";", 2)[0]
         .trim().toLowerCase(Locale.ROOT);

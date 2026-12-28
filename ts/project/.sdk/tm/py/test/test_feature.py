@@ -530,6 +530,18 @@ class TestCacheFeature:
             assert entry["snapshot"]["data"] is None, "the entry holds a parsed body beside the text"
             assert entry["size"] == len(text)
 
+    def test_a_byte_order_mark_stays_in_the_text_alone(self):
+        text = '\ufeff{"id":"w1"}'
+        server, calls = recording_server(lambda _n, _fd: {**make_texted('{"id":"w1"}'), "body": text})
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        for _ in range(2):
+            res = h.op(op="load", path="/w/1")
+            assert res["data"] == {"id": "w1"}
+            assert res["ctx"].response["body"] == text
+        assert len(calls) == 1
+        assert [entry["size"] for entry in h.feature("cache").store.values()] == [len(text)]
+
     # Read from its text, the price would be a float.
     @pytest.mark.parametrize("text", ["not-used", '{"id":"w1","price":1.5,"list":[1,{"deep":true}]}'])
     def test_values_come_back_as_the_transport_gave_them(self, text):

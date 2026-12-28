@@ -110,8 +110,11 @@
         (when (< (aget pos 0) n) (fail))
         v))))
 
-;; The values of a body's text; a blank one has none.
-(defn read-json [^String text] (when-not (str/blank? text) (json-parse text)))
+;; The values of a body's text, past a byte-order mark at its start; a blank
+;; one has none.
+(defn read-json [^String text]
+  (let [text (if (str/starts-with? text "\uFEFF") (subs text 1) text)]
+    (when-not (str/blank? text) (json-parse text))))
 
 ;; The option spec, parsed ONCE. sdk.schema holds the raw JSON and nothing
 ;; else — it cannot parse its own data without requiring this namespace,
@@ -2533,7 +2536,7 @@
     (cancel-body response)
     (let [text (String. (.toByteArray out) "UTF-8")]
       (oset! response :body text)
-      (when-let [v (try (json-parse text) (catch Exception _ nil))] (oset! response :json (fn [] v))))))
+      (when-let [v (try (read-json text) (catch Exception _ nil))] (oset! response :json (fn [] v))))))
 
 (defn- json-body [ctx response result]
   (when (and result response (oget response :json) (or (oget response :body) (oget response :json-only)))

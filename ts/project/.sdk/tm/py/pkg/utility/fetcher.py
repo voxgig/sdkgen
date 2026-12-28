@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from urllib.parse import SplitResult, unquote, urljoin, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment  # type: ignore[attr-defined]
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.utility.media import json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
@@ -634,9 +635,10 @@ def _request_headers(fetchdef: dict[str, Any]) -> dict[str, Any]:
 def _response(status: int, reason: str | None, headers: dict[str, str], body: str) -> dict[str, Any]:
     json_body: Any = None
     unreadable = False
-    if body.strip():
+    text = json_text(body)
+    if text.strip():
         try:
-            json_body = json.loads(body)
+            json_body = json.loads(text)
         except Exception:
             unreadable = True
 

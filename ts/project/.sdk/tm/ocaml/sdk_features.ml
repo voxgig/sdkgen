@@ -514,7 +514,8 @@ type cache_store = { mutable ca_entries : (string * cache_entry) list; mutable c
 let cache_body (snap : cache_snapshot) : value =
   match snap.cn_values, snap.cn_text with
   | Some values, _ -> clone values
-  | None, Some text when String.trim text <> "" -> (try Sdk_json.json_read text with _ -> Noval)
+  | None, Some text when String.trim text <> "" ->
+    (try Sdk_json.json_read (Sdk_media.json_text text) with _ -> Noval)
   | None, _ -> Noval
 
 (* Whether two bodies are the same in kind, in value and in order. What the

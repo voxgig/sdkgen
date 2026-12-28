@@ -891,6 +891,21 @@ class FeatureTest extends TestCase
         }
     }
 
+    public function test_cache_a_byte_order_mark_stays_in_the_text_alone(): void
+    {
+        $this->needs('cache');
+        $text = "\u{FEFF}" . '{"id":"w1"}';
+        $rec = new FtRecorder(fn () => array_merge(FtHarness::texted('{"id":"w1"}'), ['body' => $text]));
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000]]], $rec->server());
+        for ($n = 0; $n < 2; $n++) {
+            $seen = $h->op(['path' => '/w/1']);
+            $this->assertSame(['id' => 'w1'], $seen['data']);
+            $this->assertSame($text, $seen['ctx']->response->body);
+        }
+        $this->assertCount(1, $rec->calls);
+        $this->assertSame([strlen($text)], array_column(self::held($h, 'store'), 'size'));
+    }
+
     // Read from its text, the price would be an integer and the object an array.
     public function test_cache_values_come_back_as_the_transport_gave_them(): void
     {

@@ -339,7 +339,7 @@ public class CacheFeature extends BaseFeature {
 
   // A body of one answer's own.
   private static Object body(CacheSnapshot snap) {
-    return snap.valued ? Struct.clone(snap.data) : Json.parseOrNull(snap.text);
+    return snap.valued ? Struct.clone(snap.data) : Json.parseOrNull(Media.jsonText(snap.text));
   }
 
   // Whether two bodies are the same in kind, in value and in order, which

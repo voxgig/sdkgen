@@ -54,7 +54,7 @@ defmodule ProjectName.ResultBody do
     text = Fetcher.lossy_text(taken)
     S.setprop(response, "body", text)
 
-    case Fetcher.safe_json(text) do
+    case text |> Media.json_text() |> Fetcher.safe_json() do
       {:ok, v} -> S.setprop(response, "json_func", fn -> v end)
       _ -> :ok
     end

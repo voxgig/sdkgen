@@ -23,6 +23,7 @@ import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.MakeUrl;
+import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -1051,7 +1052,7 @@ public class SecretsFeature extends BaseFeature {
       }
       else {
         Object bodyRaw = ((Map<String, Object>) res).get("body");
-        body = bodyRaw instanceof String ? Json.parse((String) bodyRaw) : bodyRaw;
+        body = bodyRaw instanceof String ? Json.parse(Media.jsonText((String) bodyRaw)) : bodyRaw;
       }
     }
 

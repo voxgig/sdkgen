@@ -1407,6 +1407,7 @@ char* base64_encode(const uint8_t* in, size_t n);
 
 // json parse (utility/jsonparse.c) — wraps voxgig_parse_json.
 voxgig_value* json_parse(const char* text); // returns Noval on error
+const char* json_text(const char* text); // a body's text past a byte-order mark at its start
 
 // ===========================================================================
 // Feature option readers (feature/support.c; mirrors feature/support.rs)

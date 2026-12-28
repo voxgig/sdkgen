@@ -1001,6 +1001,23 @@ static void test_make_point_allow_entry_may_name_an_action(void) {
   CHECK(err && strstr(err->msg, "Operation \"load:audio\""), "allow refusal names load:audio");
 }
 
+static voxgig_value* marked_chunk(void* ud, voxgig_value* arg) {
+  int* left = (int*)ud;
+  (void)arg;
+  return 0 < (*left)-- ? v_str("\xEF\xBB\xBF{\"id\":\"e1\"}") : v_undef();
+}
+
+static void test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark(void) {
+  pl_client(v_undef());
+  int left = 1;
+  Context* ctx = pl_ctx(NULL);
+  ctx->point = cmap(1, "response", cmap(2, "kind", v_str("raw"), "binary", v_bool(true)));
+  ctx->response = response_new(cmap(2, "status", v_num(422), "stream", vfn(marked_chunk, &left)));
+  ctx->result = result_new(cmap(1, "status", v_num(422)));
+  result_body_util(ctx);
+  CHECK(v_str_eq(getp(ctx->result->body, "id"), "e1"), "the record of a file point's error");
+}
+
 // =============================================================================
 // an answer and its body
 // =============================================================================
@@ -1158,6 +1175,7 @@ int main(void) {
     }
   }
   RUN(test_make_point_allow_entry_may_name_an_action);
+  RUN(test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark);
   RUN(test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body);
   RUN(test_an_answer_reads_the_same_through_the_cache);
 

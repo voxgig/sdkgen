@@ -12,6 +12,12 @@ defmodule ProjectName.Media do
   # a declared argument name.
   @raw_body "$body"
 
+  # A body's text as the JSON parser takes it, without a byte-order mark at its
+  # start.
+  @spec json_text(binary()) :: binary()
+  def json_text(<<0xFEFF::utf8, text::binary>>), do: text
+  def json_text(text), do: text
+
   @spec json_media?(term()) :: boolean()
   def json_media?(media) do
     m =

@@ -20,12 +20,15 @@ function M.is_json_media(media)
   return m == "application/json" or m == "text/json" or m:sub(-5) == "+json"
 end
 
--- The values of a body's text, and whether it is not JSON. A blank one has no
--- values.
+-- The values of a body's text past a byte-order mark at its start, and whether
+-- it is not JSON. A blank one has no values.
 ---@param text string
 ---@return any
 ---@return boolean
 function M.read_json(text)
+  if string.sub(text, 1, 3) == "\239\187\191" then
+    text = string.sub(text, 4)
+  end
   if not string.find(text, "%S") then
     return nil, false
   end

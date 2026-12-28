@@ -3,7 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { headerValue, isJsonMedia } from '../../utility/MediaUtility'
+import { headerValue, isJsonMedia, jsonText } from '../../utility/MediaUtility'
 import { hasBody } from '../../utility/ResultBodyUtility'
 import { jsonify } from '../../utility/StructUtility'
 
@@ -310,7 +310,7 @@ function cacheLifetime(headers: Record<string, any>, ttl: number): number {
 
 
 function parseBody(text: string): any {
-  return '' === text.trim() ? undefined : JSON.parse(text)
+  return '' === text.trim() ? undefined : JSON.parse(jsonText(text))
 }
 
 

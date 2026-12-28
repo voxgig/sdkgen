@@ -392,7 +392,7 @@ fn keep(snap: *CacheSnapshot, res: Value) Value {
 // A body of one answer's own.
 fn bodyOf(snap: *const CacheSnapshot) Value {
     if (snap.data) |data| return h.clone(data);
-    return jsonparse.json_parse(snap.text orelse "") catch h.vnull();
+    return jsonparse.json_parse(jsonparse.json_text(snap.text orelse "")) catch h.vnull();
 }
 
 // Whether two bodies are the same in kind, in value and in order, which

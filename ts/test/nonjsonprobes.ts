@@ -50,6 +50,10 @@ const NONJSON_CASES: NonjsonCase[] = [
     readable: true, negotiate: true },
   { name: 'binary', status: 200, type: 'audio/wav', body: BINARY, readable: false,
     base64: true, wire: true },
+  { name: 'marked', status: 200, type: 'application/json; charset=utf-8',
+    body: '\uFEFF[{"id":"x01","title":"x"}]', readable: true, wire: true },
+  { name: 'markedfail', status: 422, type: 'application/json', body: '\uFEFF{"message":"no such cat"}',
+    readable: true, wire: true },
 ]
 
 
@@ -92,6 +96,8 @@ const NONJSON_EXPECT: Record<string, { code: string, parts: string[], absent: st
     parts: ['expected JSON, got audio/wav', 'HTTP 200', 'content-type audio/wav'],
     absent: [NONJSON_CONTENT, 'RIFF', 'body:'],
   },
+  marked: { code: 'ok', parts: [], absent: [] },
+  markedfail: { code: 'request_status', parts: ['422'], absent: ['body:', 'user-agent'] },
 }
 
 
@@ -99,7 +105,11 @@ const NONJSON_EXPECT: Record<string, { code: string, parts: string[], absent: st
 const NONJSON_TEXT: Record<string, string> = {
   html: 'same', badjson: 'same', untyped: 'same', failed: 'same', json: 'same',
   gzip: 'same', deflate: 'same', accept: 'same', binary: 'none',
+  marked: 'same', markedfail: 'same',
 }
+
+// Targets whose platform drops a byte-order mark as it decodes a body.
+const NONJSON_UNMARKED = ['ts', 'js', 'csharp']
 
 
 // A probe prints `nonjson-<path>: <case>: <code> | <message>` for each case,
@@ -134,12 +144,17 @@ function nonjsonFailures(out: string, target: string, seam: boolean,
         fails.push(name + ': no outcome printed')
         continue
       }
+      // direct() leaves the status of an answer it could read to its caller.
+      if ('direct' === path && 'markedfail' === c.name) {
+        if (got.message.includes('body:')) fails.push(name + ': ' + got.message)
+        continue
+      }
       const code = 'direct' === path && 'ok' !== want.code && NONJSON_MESSAGE_ONLY.includes(target)
         ? 'error' : want.code
       if (code !== got.code) {
         fails.push(name + ': code ' + got.code + ', expected ' + code + ' (' + got.message + ')')
       }
-      const agent = 'ok' === want.code ? [] :
+      const agent = 'ok' === want.code || want.absent.includes('user-agent') ? [] :
         ['user-agent ' + (c.agent ?? (seam ? NONJSON_NO_AGENT : sent))]
       for (const part of [...want.parts, ...agent]) {
         if (!got.message.includes(part)) fails.push(name + ': message lacks ' + JSON.stringify(part))
@@ -153,8 +168,10 @@ function nonjsonFailures(out: string, target: string, seam: boolean,
     const texts = nonjsonOutcomes(out, 'text')
     for (const c of nonjsonCases(seam)) {
       const got = texts[c.name]?.code ?? 'not printed'
-      if (NONJSON_TEXT[c.name] !== got) {
-        fails.push('text ' + c.name + ': ' + got + ', expected ' + NONJSON_TEXT[c.name])
+      const want = c.name.startsWith('marked') && NONJSON_UNMARKED.includes(target) ? 'differs' :
+        NONJSON_TEXT[c.name]
+      if (want !== got) {
+        fails.push('text ' + c.name + ': ' + got + ', expected ' + want)
       }
     }
   }

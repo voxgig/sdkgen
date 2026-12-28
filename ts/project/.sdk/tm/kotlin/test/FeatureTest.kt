@@ -632,6 +632,25 @@ class FeatureTest {
     }
   }
 
+  @Test
+  fun cache_aByteOrderMarkStaysInTheTextAlone() {
+    assumeFeatures("cache")
+    val text = "\uFEFF{\"id\":\"w1\"}"
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhTexted("{\"id\":\"w1\"}").also { it["body"] = text } }
+    val f = CacheFeature()
+    val h = fhMake(rec::fetch, fhF(f, fhMap("ttl", 10000)))
+    repeat(2) {
+      val answer = h.op(fhOp("load").path("/w/1"))
+      assertEquals(fhMap("id", "w1"), answer.data)
+      assertEquals(text, answer.ctx?.response?.body)
+    }
+    assertEquals(1, rec.calls.size)
+    for (entry in (held(f, "store") as Map<String, Any>).values) {
+      assertEquals(text.length.toLong(), held(entry, "size"))
+    }
+  }
+
   // Read from its text, each number would be a Long.
   @Test
   fun cache_valuesComeBackAsTheTransportGaveThem() {

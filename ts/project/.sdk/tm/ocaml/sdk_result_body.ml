@@ -90,7 +90,7 @@ let result_body_util (ctx : ctx) : unit =
     when getp (getp ctx.c_point "response") "binary" = Bool true && result.rt_status >= 400 ->
     let text = error_body_text response in
     if String.trim text <> "" then
-      (match Sdk_json.json_read text with
+      (match Sdk_json.json_read (json_text text) with
        | v -> result.rt_body <- v
        | exception _ -> ());
     result.rt_text <- Str text

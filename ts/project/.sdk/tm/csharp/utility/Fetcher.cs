@@ -620,11 +620,13 @@ public static partial class SdkUtility
         };
     }
 
-    // ReadJson reads the text of a body: a blank one gives none.
+    // ReadJson reads the text of a body, past a byte-order mark at its start: a
+    // blank one gives none.
     public static object? ReadJson(string text)
     {
-        return string.IsNullOrWhiteSpace(text)
-            ? null : JsonToNative(JsonSerializer.Deserialize<JsonElement>(text));
+        var json = text.StartsWith('\uFEFF') ? text[1..] : text;
+        return string.IsNullOrWhiteSpace(json)
+            ? null : JsonToNative(JsonSerializer.Deserialize<JsonElement>(json));
     }
 
     // JsonToNative converts a JsonElement tree into the loose object model

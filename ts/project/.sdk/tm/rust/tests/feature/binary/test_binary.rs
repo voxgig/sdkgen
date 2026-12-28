@@ -1715,6 +1715,16 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
             check(dropped, "the rest of the body was kept")
         }));
 
+        let rd = read.clone();
+        add("H7: a JSON error answer is read past a byte-order mark", Box::new(move || {
+            let (cl, _) = streamed_via(Value::Noval, |_, _, _| {
+                let body: Streamed = Box::new("\u{FEFF}{\"id\":\"e1\"}".as_bytes());
+                (answer(422, &[("content-type", "application/json")], None), Some(body))
+            });
+            let e = refused(handle(&cl, &rd).bytes(Value::Noval, BinaryCtrl::default()))?;
+            eq(getp(&getp(&e.result, "body"), "id"), Value::str("e1"), "the record of the error")
+        }));
+
         let (rd, ty) = (read.clone(), typed.clone());
         add("H13: the explain record never holds the transfer record", Box::new(move || {
             let canary = format!("H13-CANARY-{}", "z".repeat(40));

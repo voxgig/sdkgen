@@ -837,6 +837,18 @@
                     (t/is-eq (core/oget (core/oget (get hit "ctx") :response) :body) text "the hit's text")
                     ;; An entry counts the values it holds beside its text.
                     (t/is-eq (:size @(h-feature h "cache")) (count text) "the text alone"))))
+    (check "cache-a-byte-order-mark-stays-in-the-text-alone" "cache"
+           (fn [] (let [text "\uFEFF{\"id\":\"w1\"}"
+                        reply (fn [_n _fd] [(doto ^java.util.Map (make-texted "{\"id\":\"w1\"}")
+                                              (.put "body" text)) nil])
+                        [server calls] (recording-server reply)
+                        h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
+                    (dotimes [_ 2]
+                      (let [answer (h-op h :path "/w/1")]
+                        (t/is-eq (shown (get answer "data")) "{\"id\":\"w1\"}" "the values past the mark")
+                        (t/is-eq (core/oget (core/oget (get answer "ctx") :response) :body) text "the text")))
+                    (t/is-eq (count @calls) 1 "one call")
+                    (t/is-eq (:size @(h-feature h "cache")) (count text) "the marked text alone"))))
     ;; Read from its text, the double would be a long.
     (check "cache-values-come-back-as-the-transport-gave-them" "cache"
            (fn [] (doseq [text ["not-used" "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}"]]

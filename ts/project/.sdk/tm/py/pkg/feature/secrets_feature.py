@@ -11,6 +11,7 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.utility.make_url import part_url
+from projectname_sdk.utility.media import json_text
 from projectname_sdk.utility.option import (
     OPTION, config_option, declared_set, feature_path, held_option, option, slot_id)
 from projectname_sdk.utility.prepare_headers import (
@@ -544,7 +545,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             body = res.get("body")
             if isinstance(body, str):
                 try:
-                    body = json.loads(body)
+                    body = json.loads(json_text(body))
                 except Exception:
                     body = None
 

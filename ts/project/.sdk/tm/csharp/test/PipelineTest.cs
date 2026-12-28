@@ -584,6 +584,25 @@ public class PipelineTest
         });
     }
 
+    [Fact]
+    public void ResultBodyReadsAFilePointsJsonErrorPastAByteOrderMark()
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        var body = System.Text.Encoding.UTF8.GetBytes("\uFEFF{\"id\":\"e1\"}");
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["response"] = new Dictionary<string, object?> { ["kind"] = "raw", ["binary"] = true },
+        };
+        ctx.Response = new Response(new Dictionary<string, object?>
+        {
+            ["status"] = 422, ["stream"] = new System.IO.MemoryStream(body),
+        });
+        ctx.Result = new Result(new Dictionary<string, object?> { ["status"] = 422 });
+        utility.ResultBody(ctx);
+        Assert.Equal("e1", StructUtils.GetProp(ctx.Result.Body, "id"));
+    }
+
     // --- an answer and its body -------------------------------------------------
     // A transport may answer with its json alone, as the README's does.
 

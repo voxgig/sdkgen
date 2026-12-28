@@ -1051,6 +1051,17 @@ SKIP: {
   ok(!defined $ctx->{result}{body}, 'result_body skips parsing when the body is undef');
 }
 
+{
+  my $ctx = make_ctx();
+  my @chunks = ("\xEF\xBB\xBF" . '{"id":"e1"}');
+  $ctx->{point} = { 'response' => { 'kind' => 'raw', 'binary' => Voxgig::Struct::JTRUE() } };
+  $ctx->{response} = ProjectNameResponse->new({ 'status' => 422, 'stream' => sub { shift @chunks } });
+  $ctx->{result} = ProjectNameResult->new({ 'status' => 422 });
+  $utility->{result_body}->($ctx);
+  is_deeply($ctx->{result}{body}, { 'id' => 'e1' },
+    "result_body reads a file point's JSON error past a byte-order mark");
+}
+
 
 # === an answer and its body ===
 # A transport may answer with its json alone, as the README's does.

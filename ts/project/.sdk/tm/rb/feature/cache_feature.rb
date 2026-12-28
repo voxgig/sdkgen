@@ -225,7 +225,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
   # A body of one answer's own.
   def _body(snapshot)
     return self.class.copy(snapshot["data"]) if snapshot["valued"]
-    JSON.parse(snapshot["text"])
+    JSON.parse(ProjectNameUtilities.json_text(snapshot["text"]))
   rescue StandardError
     nil
   end

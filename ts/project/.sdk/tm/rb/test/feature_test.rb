@@ -761,6 +761,21 @@ class FeatureTest < Minitest::Test
     end
   end
 
+  def test_cache_a_byte_order_mark_stays_in_the_text_alone
+    skip_unless_feature("cache")
+    text = "\uFEFF{\"id\":\"w1\"}"
+    server, calls = H.recording_server { |_n, _fd| [H.make_texted('{"id":"w1"}').merge("body" => text.dup), nil] }
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    2.times do
+      res = h.op(path: "/w/1")
+      assert_equal({ "id" => "w1" }, res["data"])
+      assert_equal text, res["ctx"].response.body
+    end
+    assert_equal 1, calls.length
+    entries = h.feature("cache").instance_variable_get(:@store).values
+    assert_equal [text.bytesize], entries.map { |entry| entry["size"] }
+  end
+
   # Read from its text, the date would be a string.
   def test_cache_values_come_back_as_the_transport_gave_them
     skip_unless_feature("cache")

@@ -1368,4 +1368,13 @@ defmodule ProjectName.PipelineTest do
     Utility.result_body(ctx)
     assert S.getprop(S.getprop(ctx, "result"), "body") == nil
   end
+
+  test "result_body reads a file point's JSON error past a byte-order mark" do
+    ctx = make_ctx(client())
+    S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => "raw", "binary" => true}}))
+    S.setprop(ctx, "response", Response.new(S.jm(["status", 422, "stream", ["\uFEFF" <> ~s({"id":"e1"})]])))
+    S.setprop(ctx, "result", Result.new(S.jm(["status", 422])))
+    Utility.result_body(ctx)
+    assert S.getprop(S.getprop(S.getprop(ctx, "result"), "body"), "id") == "e1"
+  end
 end

@@ -758,6 +758,16 @@ let () =
       ctx.c_result <- Some (new_result (empty_map ()));
       cl.cl_utility.u_result_body ctx;
       check "body none" (is_noval (match ctx.c_result with Some r -> r.rt_body | None -> Noval)));
+  test "result_body.reads_a_file_points_json_error_past_a_byte_order_mark" (fun () ->
+      let cl = client () in
+      let ctx = mk_ctx cl "load" in
+      ctx.c_point <- jo [("response", jo [("kind", Str "raw"); ("binary", Bool true)])];
+      ctx.c_response <- Some (new_response (jo [("status", Num 422.);
+                                                ("body", Str "\xEF\xBB\xBF{\"id\":\"e1\"}")]));
+      ctx.c_result <- Some (new_result (jo [("status", Num 422.)]));
+      cl.cl_utility.u_result_body ctx;
+      check "the record of the error"
+        (getp (match ctx.c_result with Some r -> r.rt_body | None -> Noval) "id" = Str "e1"));
 
   (* A transport may answer with its json alone, as the README's does. What an
    * operation and a raw request make of an answer, twice each, and the calls of

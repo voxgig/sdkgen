@@ -1020,6 +1020,15 @@ class TestResultHelpers:
         client._utility.result_body(ctx)
         assert ctx.result.body is None
 
+    def test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark(self):
+        client = _client()
+        ctx = _ctx(client)
+        ctx.point = {"response": {"kind": "raw", "binary": True}}
+        ctx.response = ProjectNameResponse({"status": 422, "body": '\ufeff{"id":"e1"}'})
+        ctx.result = ProjectNameResult({"status": 422})
+        client._utility.result_body(ctx)
+        assert ctx.result.body == {"id": "e1"}
+
 
 ITEM = {"id": "mock01"}
 

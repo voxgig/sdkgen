@@ -11,7 +11,7 @@ import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.media import has_body, header_value, is_json_media
+from projectname_sdk.utility.media import has_body, header_value, is_json_media, json_text
 
 
 SAFE_METHODS = ("GET", "HEAD")
@@ -182,7 +182,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         if snapshot["valued"]:
             return copy_value(snapshot["data"])
         try:
-            return json.loads(snapshot["text"])
+            return json.loads(json_text(snapshot["text"]))
         except Exception:
             return None
 

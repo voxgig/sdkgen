@@ -366,7 +366,7 @@ object CacheFeature {
 
   // A body of one answer's own.
   private def body(snap: CacheSnapshot): Object =
-    if (snap.valued) Struct.clone(snap.data) else Json.parseOrNull(snap.text)
+    if (snap.valued) Struct.clone(snap.data) else Json.parseOrNull(Media.jsonText(snap.text))
 
   // Whether two bodies are the same in kind, in value and in order, which
   // Map.equals does not read. What the parser never makes is not the same.

@@ -18,7 +18,7 @@ static void error_preview(Response* response) {
   response_body_cancel(response);
   text[len] = '\0';
   response->body = voxgig_new_string_n(text, len);
-  voxgig_value* parsed = json_parse(text);
+  voxgig_value* parsed = json_parse(json_text(text));
   if (!v_is_noval(parsed)) response->json = json_thunk(parsed);
   free(text);
 }

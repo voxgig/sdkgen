@@ -898,6 +898,31 @@ func TestFeatureCache(t *testing.T) {
 		}
 	})
 
+	t.Run("a-byte-order-mark-stays-in-the-text-alone", func(t *testing.T) {
+		text := "\uFEFF{\"id\":\"w1\"}"
+		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+			res := fhTexted(`{"id":"w1"}`)
+			res["body"] = text
+			return res, nil
+		}}
+		f := feat.NewCacheFeature()
+		h := fhMake(rec.fetch, fhF(f, map[string]any{"ttl": 10000}))
+		for _, which := range []string{"the miss", "a hit"} {
+			res := h.op(fhOpSpec{op: "load", path: "/w/1"})
+			if !reflect.DeepEqual(any(map[string]any{"id": "w1"}), res.data) || res.ctx.Response.Body != text {
+				t.Errorf("%s: got %v from %q", which, res.data, res.ctx.Response.Body)
+			}
+		}
+		if len(rec.calls) != 1 {
+			t.Errorf("expected 1 call, got %d", len(rec.calls))
+		}
+		for _, entry := range fhCacheEntries(f) {
+			if size := entry.FieldByName("size").Int(); size != int64(len(text)) {
+				t.Errorf("the entry counts %d, want the %d bytes of its text", size, len(text))
+			}
+		}
+	})
+
 	t.Run("values-come-back-as-the-transport-gave-them", func(t *testing.T) {
 		made := func() map[string]any {
 			return map[string]any{"id": "w1", "moons": 3, "list": []any{int64(1), map[string]any{"deep": true}}}

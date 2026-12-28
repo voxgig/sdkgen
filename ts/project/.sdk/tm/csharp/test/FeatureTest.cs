@@ -941,6 +941,32 @@ public class FeatureCacheTest
         Assert.Equal(text.Length, f.Size);
     }
 
+    [Fact]
+    public void AByteOrderMarkStaysInTheTextAlone()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var text = "\uFEFF{\"id\":\"w1\"}";
+        var rec = new FhRecorder
+        {
+            Reply = (_, _) =>
+            {
+                var res = Fh.Texted("{\"id\":\"w1\"}");
+                res["body"] = text;
+                return res;
+            },
+        };
+        var f = new CacheFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?> { ["ttl"] = 10000 }));
+        for (var n = 0; n < 2; n++)
+        {
+            var answer = h.Op(new FhOpSpec { Op = "load", Path = "/w/1" });
+            Assert.Equal("{\"id\":\"w1\"}", Shown(answer.Data));
+            Assert.Equal(text, answer.Ctx?.Response?.Body);
+        }
+        Assert.Single(rec.Calls);
+        Assert.Equal(text.Length, f.Size);
+    }
+
     // Read from its text, each number would be a long.
     [Fact]
     public void ValuesComeBackAsTheTransportGaveThem()

@@ -48,7 +48,7 @@ $REGISTRY{result_body} = sub {
     # A body that is not JSON is no record; the parser's own complaint about
     # it is not the caller's to read.
     my $parsed = $text =~ /\S/
-      ? eval { local $SIG{__WARN__} = sub { }; Voxgig::Struct::parse_json($text) } : undef;
+      ? eval { local $SIG{__WARN__} = sub { }; Voxgig::Struct::parse_json(json_text($text)) } : undef;
     $result->{body} = $parsed if defined $parsed;
     return $result;
   }

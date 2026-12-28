@@ -434,9 +434,10 @@ object Fetcher {
       case other => String.valueOf(other)
     }
     var unreadable = false
+    val jsonText = Media.jsonText(bodyText)
     val jsonBody: Object =
-      if (bodyText.isBlank) null
-      else try Json.parse(bodyText)
+      if (jsonText.isBlank) null
+      else try Json.parse(jsonText)
       catch { case _: RuntimeException => unreadable = true; null }
     val jsonSupplier: Supplier[Object] = () => jsonBody
 

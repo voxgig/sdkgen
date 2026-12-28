@@ -1057,6 +1057,15 @@ class PipelineTest < Minitest::Test
     assert_nil ctx.result.body
   end
 
+  def test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark
+    ctx = make_ctx
+    ctx.point = { "response" => { "kind" => "raw", "binary" => true } }
+    ctx.response = ProjectNameResponse.new({ "status" => 422, "body" => "\uFEFF{\"id\":\"e1\"}" })
+    ctx.result = ProjectNameResult.new({ "status" => 422 })
+    @utility.result_body.call(ctx)
+    assert_equal({ "id" => "e1" }, ctx.result.body)
+  end
+
   # === an answer and its body ===
   # A transport may answer with its json alone, as the README's does.
 

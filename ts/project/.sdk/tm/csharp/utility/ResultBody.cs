@@ -27,7 +27,7 @@ public static partial class SdkUtility
                 result.Text = preview;
                 try
                 {
-                    result.Body = JsonToNative(System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(preview));
+                    result.Body = ReadJson(preview);
                 }
                 catch (System.Text.Json.JsonException)
                 {

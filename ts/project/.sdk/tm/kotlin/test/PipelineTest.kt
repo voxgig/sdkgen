@@ -982,6 +982,18 @@ class PipelineTest {
     assertEquals("point_op_allow", plPoint("list", record, points))
   }
 
+  @Test
+  fun resultBody_readsAFilePointsJsonErrorPastAByteOrderMark() {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.point = fhMap("response", fhMap("kind", "raw", "binary", true))
+    ctx.response = Response(fhMap("status", 422, "stream", "\uFEFF{\"id\":\"e1\"}".byteInputStream()))
+    ctx.result = Result(fhMap("status", 422))
+    utility.resultBody(ctx)
+    assertEquals(fhMap("id", "e1"), ctx.result?.body)
+  }
+
   // --- an answer and its body --------------------------------------------------
   // A transport may answer with its json alone, as the README's does.
 

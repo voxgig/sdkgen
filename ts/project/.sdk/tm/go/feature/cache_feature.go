@@ -346,7 +346,7 @@ func (s *cacheSnapshot) body() any {
 		return vs.Clone(s.data)
 	}
 	var data any
-	_ = json.Unmarshal([]byte(*s.text), &data)
+	_ = json.Unmarshal(utility.JSONBytes([]byte(*s.text)), &data)
 	return data
 }
 

@@ -834,6 +834,28 @@ test "feature cache: each answer has a body of its own" {
     try testing.expect(cf.track.size == served_text.len);
 }
 
+fn replyMarked(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const res = fh.fh_texted("{\"id\":\"w1\"}", vnull());
+    h.setp(res, "body", h.vstr(served_text));
+    return res;
+}
+
+test "feature cache: a byte-order mark stays in the text alone" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    served_text = "\u{FEFF}{\"id\":\"w1\"}";
+    const rec = fh.Recorder.new(replyMarked);
+    const f = sdk.CacheFeature.make();
+    const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) }});
+    for (0..2) |_| {
+        const answer = hh.op(.{ .op = "load", .path = "/w/1" });
+        try testing.expectEqualStrings("{\"id\":\"w1\"}", h.jsonify_compact(answer.data));
+        try testing.expect(h.veq(answer.ctx.response.?.body, h.vstr(served_text)));
+    }
+    try testing.expect(rec.count() == 1);
+    try testing.expect(cf.track.size == served_text.len);
+}
+
 // Read from its text, each number would be an integer.
 fn floatSeed() Value {
     return h.jo(&.{

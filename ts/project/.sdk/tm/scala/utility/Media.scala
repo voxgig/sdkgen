@@ -11,6 +11,10 @@ object Media {
   // a declared argument name.
   val RawBody: String = "$body"
 
+  // A body's text as the JSON parser takes it, without a byte-order mark at
+  // its start.
+  def jsonText(text: String): String = text.stripPrefix("\uFEFF")
+
   def isJsonMedia(media: Object): Boolean = {
     val m = (media match { case s: String => s; case _ => "" })
       .split(";", 2)(0).trim.toLowerCase(Locale.ROOT)

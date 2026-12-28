@@ -8,6 +8,14 @@ module ProjectNameUtilities
   # a declared argument name.
   RAW_BODY = "$body"
 
+  # A body's text as the JSON parser takes it, without a byte-order mark at
+  # its start.
+  # @param text [String]
+  # @return [String]
+  def self.json_text(text)
+    "\xEF\xBB\xBF".b == text.byteslice(0, 3).b ? text.byteslice(3..) : text
+  end
+
   # @param media [String, nil]
   # @return [Boolean]
   def self.json_media?(media)

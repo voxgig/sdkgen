@@ -28,7 +28,7 @@ class ProjectNameResultBody
         if ($result && $response && true === \Voxgig\Struct\Struct::getpath($ctx->point, 'response.binary') &&
             400 <= $result->status) {
             $text = self::boundedText($response, ProjectNameTransfer::ERROR_BODY_MAX);
-            $parsed = '' === trim($text) ? null : json_decode($text, true);
+            $parsed = '' === trim($text) ? null : json_decode(ProjectNameMedia::jsonText($text), true);
             $result->body = JSON_ERROR_NONE === json_last_error() ? $parsed : null;
             return $result;
         }

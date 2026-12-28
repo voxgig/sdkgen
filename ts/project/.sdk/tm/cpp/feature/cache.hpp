@@ -424,7 +424,7 @@ private:
 
   // A body of one answer's own.
   static Value bodyOf(const CacheSnapshot& snap) {
-    return snap.valued ? Struct::clone(snap.data) : vs::parse_json(snap.text.as_string());
+    return snap.valued ? Struct::clone(snap.data) : util::parseJson(snap.text.as_string());
   }
 
   // Whether two bodies are the same in kind, in value and in order: a Value's

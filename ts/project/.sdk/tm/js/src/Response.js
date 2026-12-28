@@ -1,6 +1,6 @@
 
 const { getprop } = require('./utility/StructUtility')
-const { isStream } = require('./utility/MediaUtility')
+const { isStream, jsonText } = require('./utility/MediaUtility')
 
 
 class Response {
@@ -39,7 +39,7 @@ function readJson(resmap, readtext) {
         return undefined
       }
       try {
-        return JSON.parse(text)
+        return JSON.parse(jsonText(text))
       }
       catch (err) {
         err.text = text

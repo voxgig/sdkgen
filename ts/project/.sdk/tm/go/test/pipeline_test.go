@@ -1321,6 +1321,18 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	})
 }
 
+func TestPipelineFilePointErrorPastAByteOrderMark(t *testing.T) {
+	client, utility := plClient(t, nil)
+	ctx := plCtx(client, utility, nil)
+	ctx.Point = map[string]any{"response": map[string]any{"kind": "raw", "binary": true}}
+	ctx.Response = sdk.NewResponse(map[string]any{"status": 422, "body": "\uFEFF{\"id\":\"e1\"}"})
+	ctx.Result = sdk.NewResult(map[string]any{"status": 422})
+	utility.ResultBody(ctx)
+	if want := any(map[string]any{"id": "e1"}); !reflect.DeepEqual(want, ctx.Result.Body) {
+		t.Errorf("expected %v, got %v", want, ctx.Result.Body)
+	}
+}
+
 // A transport may answer with its json alone, as the README's does.
 func TestPipelineAnswerAndItsBody(t *testing.T) {
 	record := map[string]any{"id": "mock01"}

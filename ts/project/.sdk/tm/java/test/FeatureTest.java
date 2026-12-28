@@ -659,6 +659,29 @@ public class FeatureTest {
     }
   }
 
+  @Test
+  public void cache_aByteOrderMarkStaysInTheTextAlone() {
+    assumeFeatures("cache");
+    String text = "\uFEFF{\"id\":\"w1\"}";
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) -> {
+      Map<String, Object> res = fhTexted("{\"id\":\"w1\"}", null);
+      res.put("body", text);
+      return res;
+    };
+    CacheFeature f = new CacheFeature();
+    FhHarness h = fhMake(rec::fetch, fhF(f, fhMap("ttl", 10000)));
+    for (int n = 0; n < 2; n++) {
+      FhOpResult answer = h.op(fhOp("load").path("/w/1"));
+      assertEquals(fhMap("id", "w1"), answer.data);
+      assertEquals(text, answer.ctx.response.body);
+    }
+    assertEquals(1, rec.calls.size());
+    for (Object entry : ((Map<?, ?>) held(f, "store")).values()) {
+      assertEquals((long) text.length(), held(entry, "size"));
+    }
+  }
+
   // Read from its text, each number would be a Long.
   @Test
   public void cache_valuesComeBackAsTheTransportGaveThem() {

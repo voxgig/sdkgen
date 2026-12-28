@@ -470,6 +470,21 @@ let () =
         check_str "the hit's text" (vs_str (getp hit.or_response "body")) text;
         (* An entry counts the values it holds beside its text. *)
         check_int "the text alone" store.Sdk_features.ca_size (String.length text));
+    test "cache.a_byte_order_mark_stays_in_the_text_alone" (fun () ->
+        let text = "\xEF\xBB\xBF{\"id\":\"w1\"}" in
+        let reply _ _ =
+          let res = make_texted {|{"id":"w1"}|} in
+          setp res "body" (Str text);
+          (res, None) in
+        let (srv, calls) = recording_server ~reply () in
+        let (h, store) = cached srv [("ttl", Num 10000.)] in
+        List.iter (fun which ->
+            let answer = op h ~op:"load" ~path:"/w/1" () in
+            check_str ("the values of " ^ which) (shown answer.or_data) {|{"id":"w1"}|};
+            check_str ("the text of " ^ which) (vs_str (getp answer.or_response "body")) text)
+          ["the miss"; "a hit"];
+        check_int "calls" (List.length !calls) 1;
+        check_int "the marked text alone" store.Sdk_features.ca_size (String.length text));
     test "cache.values_come_back_as_the_transport_gave_them" (fun () ->
         List.iter (fun text ->
             let seed = jo [("id", Str "w1"); ("moons", Num 3.); ("list", ja [Num 1.; jo [("deep", Bool true)]])] in

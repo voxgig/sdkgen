@@ -12,7 +12,7 @@ use crate::core::response::has_body;
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::jsonparse::json_parse;
-use crate::utility::media::{bytes_value, is_json_media};
+use crate::utility::media::{bytes_value, is_json_media, json_text};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -360,7 +360,7 @@ fn snapshot(res: &Value) -> (CacheSnapshot, Value) {
 fn body(snap: &CacheSnapshot) -> Value {
     match (&snap.data, &snap.text) {
         (Some(data), _) => vs::clone(data),
-        (None, Some(text)) => json_parse(text).unwrap_or(Value::Noval),
+        (None, Some(text)) => json_parse(json_text(text)).unwrap_or(Value::Noval),
         (None, None) => Value::Noval,
     }
 }

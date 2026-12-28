@@ -664,6 +664,17 @@ object SdkTestMain {
       eqI("cache.own.calls", 1, rec.calls.size()); eq("cache.own.text", text, hit.ctx.response.body)
       // An entry counts the values it holds beside its text.
       eqL("cache.own.size", text.length, f.size) }
+    // A byte-order mark stays in the text alone.
+    { val text = "\uFEFF{\"id\":\"w1\"}"
+      val rec = new FhRecorder(); val f = new CacheFeature()
+      rec.reply = (n, fd) => { val res = fhTexted("{\"id\":\"w1\"}", null); res.put("body", text); res }
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("ttl" -> I(10000))))
+      for (which <- Seq("miss", "hit")) {
+        val answer = h.op(fhOp("load").withPath("/w/1"))
+        check("cache.marked." + which, om("id" -> "w1") == answer.data, "got " + answer.data)
+        eq("cache.marked.text." + which, text, answer.ctx.response.body)
+      }
+      eqI("cache.marked.calls", 1, rec.calls.size()); eqL("cache.marked.size", text.length, f.size) }
     // Values come back as the transport gave them: from the text, each number
     // would be a Long.
     { def made(): JMap[String, Object] = om("id" -> "w1", "moons" -> I(3), "list" -> jl(I(1), om("deep" -> B(true))))
@@ -1407,6 +1418,19 @@ object SdkTestMain {
     val out = utility.transformResponse(ctx)
     check("transformResponse.noValue", out == null, "returned " + out)
     check("transformResponse.noValue.resdata", ctx.result.resdata == null, "resdata " + ctx.result.resdata)
+  }
+
+  private def testFilePointErrorPastAByteOrderMark(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "load", "client" -> client, "utility" -> utility),
+      client.getRootCtx())
+    val body = "\uFEFF{\"id\":\"e1\"}".getBytes("UTF-8")
+    ctx.point = om("response" -> om("kind" -> "raw", "binary" -> B(true)))
+    ctx.response = new Response(om("status" -> I(422), "stream" -> new java.io.ByteArrayInputStream(body)))
+    ctx.result = new Result(om("status" -> I(422)))
+    utility.resultBody(ctx)
+    check("filePointError.marked", om("id" -> "e1") == ctx.result.body, "got " + ctx.result.body)
   }
 
   // ---- an answer and its body ----------------------------------------------
@@ -2232,6 +2256,7 @@ object SdkTestMain {
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
+      "filePointErrorPastAByteOrderMark" -> testFilePointErrorPastAByteOrderMark,
       "answerBody" -> testAnswerBody, "answerBodyCached" -> testAnswerBodyCached,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,

@@ -80,7 +80,7 @@ func resultBodyUtil(_ ctx: Context) -> Result {
       resp.cancel?()
       resp.stream = nil
       resp.body = .string(preview)
-      if let parsed = try? JSON.parse(preview) {
+      if let parsed = try? readJson(preview) {
         result.body = parsed
       }
     }

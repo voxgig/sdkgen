@@ -497,9 +497,10 @@ private fun fetchOnce(
   }
   var jsonBody: Any? = null
   var unreadable = false
-  if (bodyText.isNotBlank()) {
+  val jsonText = Media.jsonText(bodyText)
+  if (jsonText.isNotBlank()) {
     try {
-      jsonBody = Json.parse(bodyText)
+      jsonBody = Json.parse(jsonText)
     } catch (e: RuntimeException) {
       unreadable = true
     }

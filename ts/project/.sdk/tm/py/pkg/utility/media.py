@@ -18,6 +18,12 @@ if TYPE_CHECKING:
 RAW_BODY = "$body"
 
 
+# A body's text as the JSON parser takes it, without a byte-order mark at its
+# start.
+def json_text(text: str) -> str:
+    return text.removeprefix("\ufeff")
+
+
 def is_json_media(media: Any) -> bool:
     m = str(media if media is not None else "").split(";")[0].strip().lower()
     return m == "application/json" or m == "text/json" or m.endswith("+json")

@@ -270,7 +270,8 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
     // A body of one answer's own, read as the transport reads one.
     private static function body(array $snapshot): mixed
     {
-        return $snapshot['valued'] ? self::copy($snapshot['data']) : json_decode($snapshot['text'], true);
+        return $snapshot['valued'] ? self::copy($snapshot['data']) :
+            json_decode(ProjectNameMedia::jsonText($snapshot['text']), true);
     }
 
     // An array is a value of its own already, but for the objects in it. Only

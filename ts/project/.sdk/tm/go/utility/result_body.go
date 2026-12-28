@@ -28,7 +28,7 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 			text := boundedText(response, errorBodyMax)
 			if "" != strings.TrimSpace(text) {
 				var parsed any
-				if nil == json.Unmarshal([]byte(text), &parsed) {
+				if nil == json.Unmarshal(JSONBytes([]byte(text)), &parsed) {
 					result.Body = parsed
 				}
 			}

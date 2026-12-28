@@ -1464,6 +1464,17 @@ class PipelineTest extends TestCase
         $this->assertNull($ctx->result->body);
     }
 
+    public function test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark(): void
+    {
+        $ctx = self::ctx([
+            'point' => ['response' => ['kind' => 'raw', 'binary' => true]],
+            'response' => new ProjectNameResponse(['status' => 422, 'body' => "\u{FEFF}" . '{"id":"e1"}']),
+            'result' => new ProjectNameResult(['status' => 422]),
+        ]);
+        ProjectNameResultBody::call($ctx);
+        $this->assertSame(['id' => 'e1'], $ctx->result->body);
+    }
+
     public function test_result_body_parses_a_body_php_reads_as_false(): void
     {
         $ctx = self::ctx([

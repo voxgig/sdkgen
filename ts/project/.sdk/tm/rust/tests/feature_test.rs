@@ -980,6 +980,29 @@ fn feature_cache_each_answer_has_a_body_of_its_own() {
     assert_eq!(text.len(), f.borrow().track.borrow().size);
 }
 
+#[test]
+fn feature_cache_a_byte_order_mark_stays_in_the_text_alone() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let text = "\u{FEFF}{\"id\":\"w1\"}";
+    let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+        let res = fh_texted(r#"{"id":"w1"}"#, Value::Noval);
+        setp(&res, "body", Value::str(text));
+        Ok(res)
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    for _ in 0..2 {
+        let answer = fh_cache_read(&h, "/w/1");
+        assert_eq!(r#"{"id":"w1"}"#, compact(&answer.data));
+        let body = answer.ctx.response.borrow().as_ref().map(|res| res.borrow().body.clone());
+        assert_eq!(Some(Value::str(text)), body);
+    }
+    assert_eq!(1, calls.borrow().len());
+    assert_eq!(text.len(), f.borrow().track.borrow().size);
+}
+
 // Text has no infinite number: read from it, this one would be null.
 #[test]
 fn feature_cache_values_come_back_as_the_transport_gave_them() {

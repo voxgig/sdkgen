@@ -731,8 +731,9 @@ class ProjectNameFetcher
 
         $json_body = null;
         $unreadable = false;
-        if (trim($response_body) !== '') {
-            $decoded = json_decode($response_body, true);
+        $text = ProjectNameMedia::jsonText($response_body);
+        if (trim($text) !== '') {
+            $decoded = json_decode($text, true);
             if (json_last_error() === JSON_ERROR_NONE) {
                 $json_body = $decoded;
             } else {
@@ -889,8 +890,9 @@ class ProjectNameFetcher
 
         $json_body = null;
         $unreadable = false;
-        if ($response_body !== false && trim((string)$response_body) !== '') {
-            $decoded = json_decode($response_body, true);
+        $text = ProjectNameMedia::jsonText((string)$response_body);
+        if (trim($text) !== '') {
+            $decoded = json_decode($text, true);
             if (json_last_error() === JSON_ERROR_NONE) {
                 $json_body = $decoded;
             } else {
@@ -984,8 +986,9 @@ class ProjectNameFetcher
             }
             $headers = $stream->headers;
             unset($headers['content-encoding']);
-            $decoded = '' === trim($whole) ? null : json_decode($whole, true);
-            $unreadable = '' !== trim($whole) && JSON_ERROR_NONE !== json_last_error();
+            $text = ProjectNameMedia::jsonText($whole);
+            $decoded = '' === trim($text) ? null : json_decode($text, true);
+            $unreadable = '' !== trim($text) && JSON_ERROR_NONE !== json_last_error();
             return [[
                 'status' => $status,
                 'statusText' => $stream->statusText,

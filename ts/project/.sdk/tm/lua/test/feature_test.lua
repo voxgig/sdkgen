@@ -1019,6 +1019,25 @@ describe("feature", function()
       assert.are.equal(#text, h.feature("cache").size)
     end)
 
+    it("keeps a byte-order mark in the text alone", function()
+      local text = '\239\187\191{"id":"w1"}'
+      local rec = recording_server(function()
+        local res = make_texted('{"id":"w1"}')
+        res.body = text
+        return res
+      end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = rec.server })
+      for _ = 1, 2 do
+        local answer = h.op({ op = "load", path = "/w/1" })
+        assert.are.equal('{"id":"w1"}', shown(answer.data))
+        assert.are.equal(text, answer.ctx.response.body)
+      end
+      assert.are.equal(1, #rec.calls)
+      assert.are.equal(#text, h.feature("cache").size)
+    end)
+
     -- Read from its text, the float would be an integer.
     it("gives values back as the transport gave them", function()
       for _, text in ipairs({ "not-used", '{"id":"w1","list":[1,{"deep":true}],"moons":3}' }) do

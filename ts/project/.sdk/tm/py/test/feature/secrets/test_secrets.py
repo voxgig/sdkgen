@@ -263,6 +263,8 @@ class StubFetch:
         # token endpoint answers 500.
         self.expires = expires
         self.tokenok = tokenok
+        # The token endpoint answers by its text alone, after a byte-order mark.
+        self.marked = False
 
     def __call__(self, url, fetchdef):
         self.calls.append({"url": url, "headers": dict(fetchdef.get("headers") or {}),
@@ -277,6 +279,8 @@ class StubFetch:
             payload = {"access_token": token}
             if self.expires is not None:
                 payload["expires_in"] = self.expires
+            if self.marked:
+                return {"status": 200, "headers": {}, "body": "\ufeff" + json.dumps(payload)}, None
             return {"status": 200, "statusText": "OK", "headers": {},
                     "json": lambda: payload, "body": ""}, None
         status = self.statuses[min(self.apicalls, len(self.statuses) - 1)]
@@ -719,6 +723,29 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.assertEqual(3, refused)
             # A redirect to itself is followed five times and no more.
             self.assertEqual(6, looped)
+
+    def test_an_exchange_answered_by_its_text_alone_is_read_past_a_byte_order_mark(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            stub = StubFetch()
+            stub.marked = True
+            sdk = secrets_sdk({
+                "base": "http://exchange.test/api",
+                **cred(None, "PASS01"),
+                "system": {"fetch": stub},
+                "feature": {"secrets": {
+                    "active": True,
+                    "name": "refresh_token",
+                    "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                    "exchange": {"active": True},
+                }},
+            })
+
+            sdk.direct({"path": "/thing"})
+
+            self.assertEqual([credential("ACCESS01", "PASS01")], [call["auth"] for call in stub.api()])
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
     def test_a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it(self):
         os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"

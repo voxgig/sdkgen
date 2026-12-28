@@ -1099,6 +1099,16 @@ describe("pipeline", function()
       ctx.utility.result_body(ctx)
       assert.is_nil(ctx.result.body)
     end)
+
+    it("result_body reads a file point's JSON error past a byte-order mark", function()
+      local chunks = { '\239\187\191{"id":"e1"}' }
+      local ctx = base_ctx({})
+      ctx.point = { response = { kind = "raw", binary = true } }
+      ctx.response = Response.new({ status = 422, stream = function() return table.remove(chunks) end })
+      ctx.result = Result.new({ status = 422 })
+      ctx.utility.result_body(ctx)
+      assert.are.equal("e1", ctx.result.body.id)
+    end)
   end)
 
 

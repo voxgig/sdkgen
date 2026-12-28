@@ -1,7 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
-const { headerValue, isJsonMedia } = require('../../utility/MediaUtility')
+const { headerValue, isJsonMedia, jsonText } = require('../../utility/MediaUtility')
 const { hasBody } = require('../../utility/ResultBodyUtility')
 const { jsonify } = require('../../utility/StructUtility')
 
@@ -312,7 +312,7 @@ function cacheLifetime(headers, ttl) {
 
 
 function parseBody(text) {
-  return '' === text.trim() ? undefined : JSON.parse(text)
+  return '' === text.trim() ? undefined : JSON.parse(jsonText(text))
 }
 
 

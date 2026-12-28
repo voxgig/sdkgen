@@ -976,7 +976,7 @@ private:
       parsed = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
     } else {
       Value raw = getp(res, "body");
-      parsed = raw.is_string() ? vs::parse_json(raw.as_string()) : raw;
+      parsed = raw.is_string() ? util::parseJson(raw.as_string()) : raw;
     }
 
     Value token = getp(parsed, x.response);

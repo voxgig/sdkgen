@@ -820,6 +820,26 @@ final class FeatureCacheTest: XCTestCase {
     XCTAssertEqual(f.size, text.utf8.count)
   }
 
+  func testAByteOrderMarkStaysInTheTextAlone() {
+    if Fh.skipWithout("cache") { return }
+    let text = "\u{FEFF}{\"id\":\"w1\"}"
+    let rec = FhRecorder()
+    rec.reply = { _, _ in
+      let res = Fh.texted("{\"id\":\"w1\"}")
+      res.asMap?.entries["body"] = .string(text)
+      return res
+    }
+    let f = CacheFeature()
+    let h = Fh.make(rec.fetch, (f, vm(("ttl", .int(10000)))))
+    for _ in 0..<2 {
+      let answer = h.op(FhOpSpec(op: "load", path: "/w/1"))
+      XCTAssertEqual(shown(answer.data), "{\"id\":\"w1\"}")
+      XCTAssertEqual(answer.ctx?.response?.body.asString, text)
+    }
+    XCTAssertEqual(rec.calls.count, 1)
+    XCTAssertEqual(f.size, text.utf8.count)
+  }
+
   // Read from its text, each number would be an int.
   func testValuesComeBackAsTheTransportGaveThem() {
     if Fh.skipWithout("cache") { return }

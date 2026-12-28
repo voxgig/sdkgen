@@ -831,6 +831,16 @@ describe('pipeline:result helpers', () => {
     strictEqual(ctx.result.body, undefined)
   })
 
+  test("resultBody reads a file point's JSON error past a byte-order mark", async () => {
+    const ctx = base({
+      point: { response: { kind: 'raw', binary: true } },
+      response: { body: '\uFEFF{"id":"e1"}' },
+      result: { status: 422 },
+    })
+    await (stdutil as any).resultBody(ctx)
+    deepStrictEqual(ctx.result.body, { id: 'e1' })
+  })
+
   // The agent and the body preview may carry a registered value; the body is
   // cleaned before the bound so a split value cannot leave its prefix.
   test('resultBody masks a registered value in the agent and across the preview bound', async () => {

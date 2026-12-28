@@ -328,7 +328,7 @@ static bool storable(voxgig_value* res, double size_max) {
 // A body of one answer's own.
 static voxgig_value* body(voxgig_value* snap) {
   voxgig_value* data = voxgig_map_get(voxgig_as_map(snap), "data");
-  return data ? v_clone(data) : json_parse(get_str(snap, "text"));
+  return data ? v_clone(data) : json_parse(json_text(get_str(snap, "text")));
 }
 
 // Whether two bodies are the same in kind, in value and in order: v_eq takes

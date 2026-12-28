@@ -61,7 +61,7 @@ void errorPreview(CtxPtr ctx, const ResponsePtr& response) {
   if (ERROR_BODY_MAX < text.size()) text.resize(ERROR_BODY_MAX);
   response->cancelBody();
   response->body = Value(text);
-  Value parsed = vs::parse_json(text);
+  Value parsed = parseJson(text);
   if (parsed.is_null() && "null" != trimmed(text)) parsed = Value::undef();
   response->jsonFunc = [parsed]() { return parsed; };
 }

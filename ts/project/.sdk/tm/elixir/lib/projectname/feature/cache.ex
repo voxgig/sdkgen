@@ -346,6 +346,7 @@ defmodule ProjectName.Feature.Cache do
 
   # The text as the transport reads it: a blank one gives no value.
   defp read(text) do
+    text = ProjectName.Media.json_text(text)
     if String.trim(text) == "", do: nil, else: Json.read(text)
   rescue
     _ -> :unread

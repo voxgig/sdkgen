@@ -724,6 +724,30 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "cache a byte-order mark stays in the text alone" do
+    if has?("cache") do
+      text = "\uFEFF" <> ~s({"id":"w1"})
+
+      reply = fn _n, _fd ->
+        res = FH.make_texted(~s({"id":"w1"}))
+        S.setprop(res, "body", text)
+        {res, nil}
+      end
+
+      {server, calls} = FH.recording_server(reply)
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+
+      for _ <- 1..2 do
+        answer = FH.op(h, %{path: "/w/1"})
+        assert shown(answer.data) == ~s({"id":"w1"})
+        assert S.getprop(S.getprop(answer.ctx, "response"), "body") == text
+      end
+
+      assert S.size(calls) == 1
+      assert S.getprop(FH.feature(h, "cache"), "size") == byte_size(text)
+    end
+  end
+
   # Read from its text, the float would be an integer.
   test "cache values come back as the transport gave them" do
     if has?("cache") do

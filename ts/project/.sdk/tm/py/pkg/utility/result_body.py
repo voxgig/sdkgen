@@ -8,7 +8,7 @@ import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
-from projectname_sdk.utility.media import header_value, is_binary_response
+from projectname_sdk.utility.media import header_value, is_binary_response, json_text
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -36,7 +36,7 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
                 400 <= result.status:
             text = _bounded_text(response, ERROR_BODY_MAX)
             try:
-                result.body = None if "" == text.strip() else json.loads(text)
+                result.body = None if "" == text.strip() else json.loads(json_text(text))
             except ValueError:
                 pass
             return result

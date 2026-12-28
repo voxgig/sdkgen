@@ -131,6 +131,25 @@ static void makeResponse_2xxParsesBodyAndMarksOk() {
   ASSERT_EQ_VAL(getp(body, "v"), Value(1), "expected body.v == 1");
 }
 
+static void resultBody_readsAFilePointsJsonErrorPastAByteOrderMark() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto chunks = std::make_shared<std::vector<std::string>>(1, "\xEF\xBB\xBF{\"id\":\"e1\"}");
+  vs::Injector read = [chunks](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    if (chunks->empty()) return Value::undef();
+    Value chunk(chunks->back());
+    chunks->pop_back();
+    return chunk;
+  };
+
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->point = vmap({{"response", vmap({{"kind", Value("raw")}, {"binary", Value(true)}})}});
+  ctx->response = std::make_shared<Response>(vmap({{"status", Value(422)}, {"stream", Value(read)}}));
+  ctx->result = std::make_shared<Result>(vmap({{"status", Value(422)}}));
+  utility->resultBody(ctx);
+  ASSERT_EQ_VAL(getp(ctx->result->body, "id"), Value("e1"), "the record of the error");
+}
+
 static void makeResponse_recordsToCtrlExplain() {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
@@ -904,6 +923,7 @@ int main() {
   T_RUN(makePoint_allowEntryMayNameAnAction);
   T_RUN(makeResponse_4xxSetsResultErrAndCopiesHeaders);
   T_RUN(makeResponse_2xxParsesBodyAndMarksOk);
+  T_RUN(resultBody_readsAFilePointsJsonErrorPastAByteOrderMark);
   T_RUN(makeResponse_recordsToCtrlExplain);
   T_RUN(makeResult_guardsMissingSpecResult);
   T_RUN(makeResult_listOpWrapsResdataIntoEntities);

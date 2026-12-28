@@ -686,6 +686,26 @@ static void cache_eachAnswerHasABodyOfItsOwn() {
   ASSERT_EQ(f->size, text.size(), "the entry is the text alone");
 }
 
+static void cache_aByteOrderMarkStaysInTheTextAlone() {
+  if (!have({"cache"})) return;
+  const std::string text = "\xEF\xBB\xBF{\"id\":\"w1\"}";
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [text](int, const Value&) {
+    Value res = fhTexted("{\"id\":\"w1\"}", Value::undef());
+    map_put(res, "body", Value(text));
+    return res;
+  };
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake(serverOf(rec), {FF(f, fhMap({{"ttl", Value(10000)}}))});
+  for (int n = 0; n < 2; n++) {
+    FhOpResult answer = h->op(fhOp("load").setPath("/w/1"));
+    ASSERT_EQ(vs::jsonify(answer.data, 0), std::string("{\"id\":\"w1\"}"), "the answer");
+    ASSERT_EQ_VAL(answer.ctx->response->body, Value(text), "the text");
+  }
+  ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  ASSERT_EQ(f->size, text.size(), "the entry is the marked text alone");
+}
+
 // Read from its text, each number would be an integer.
 static void cache_valuesComeBackAsTheTransportGaveThem() {
   if (!have({"cache"})) return;
@@ -2382,6 +2402,7 @@ int main() {
   T_RUN(cache_doesNotCacheNonGet);
   T_RUN(cache_doesNotCacheNon2xx);
   T_RUN(cache_eachAnswerHasABodyOfItsOwn);
+  T_RUN(cache_aByteOrderMarkStaysInTheTextAlone);
   T_RUN(cache_valuesComeBackAsTheTransportGaveThem);
   T_RUN(cache_keepsWhatAWrapperBeneathItChanged);
   T_RUN(cache_handsOnUnreadWhatItWillNotStore);

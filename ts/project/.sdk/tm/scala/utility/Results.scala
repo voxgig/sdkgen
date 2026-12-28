@@ -76,7 +76,7 @@ object ResultBody {
               catch { case _: Exception => "" }
               finally try in.close() catch { case _: Exception => }
             result.text = text
-            if (text.trim.nonEmpty) result.body = try Json.parse(text) catch { case _: RuntimeException => null }
+            if (text.trim.nonEmpty) result.body = try Json.parse(Media.jsonText(text)) catch { case _: RuntimeException => null }
             return result
           case None =>
         }

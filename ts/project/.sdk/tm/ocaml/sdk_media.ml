@@ -37,6 +37,12 @@ let is_text_media (media : string) : bool =
 let is_binary_response (point : value) (ctype : string) : bool =
   getp (getp point "response") "binary" = Bool true || not (is_text_media ctype)
 
+(* A body's text as the JSON reader takes it, without a byte-order mark at its
+ * start. *)
+let json_text (text : string) : string =
+  if String.length text >= 3 && String.sub text 0 3 = "\xEF\xBB\xBF"
+  then String.sub text 3 (String.length text - 3) else text
+
 let is_json_media (media : string) : bool =
   let base = match String.index_opt media ';' with
     | Some i -> String.sub media 0 i

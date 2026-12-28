@@ -770,6 +770,23 @@ if (has_feature('cache')) {
     }
   }
 
+  {
+    my $text = "\xEF\xBB\xBF" . '{"id":"w1"}';
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_texted('{"id":"w1"}');
+      $res->{body} = $text;
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    for my $which ('the miss', 'a hit') {
+      my $answer = $h->op('path' => '/w/1');
+      is($written->($answer->{data}), '{"id":"w1"}', "cache: $which is read past a byte-order mark");
+      is($answer->{ctx}{response}{body}, $text, "cache: the text of $which keeps its byte-order mark");
+    }
+    is(scalar @$calls, 1, 'cache: that took one call');
+    is($h->feature('cache')->{size}, length($text), 'cache: the entry is the marked text alone');
+  }
+
   # Read from its text, the count would be a number.
   for my $text ('not-used', '{"id":"w1","count":3,"list":[1,{"deep":true}]}') {
     my $made = sub {

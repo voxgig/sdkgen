@@ -30,7 +30,7 @@ final class ResultBody {
     Object parsed = null;
     if (!text.isBlank()) {
       try {
-        parsed = Json.parse(text);
+        parsed = Json.parse(Media.jsonText(text));
       }
       catch (RuntimeException e) {
         parsed = null;

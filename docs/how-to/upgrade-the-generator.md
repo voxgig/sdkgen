@@ -6850,6 +6850,13 @@ answers a `json`, passes a null `body` instead. A status of `204` or `304`, or a
 An answer whose `body` is null has no content anywhere now: `direct()` and the
 `cache` feature called its `json` before.
 
+### Expect JSON after a byte-order mark to be read
+
+Some servers begin a JSON body with a byte-order mark. In most targets such a
+body ended the call in a `response_json_invalid` error. Every target now drops
+one mark at the start of a body that it reads as JSON, the body of an error
+included. What an answer gives as text or as bytes stays as it was.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

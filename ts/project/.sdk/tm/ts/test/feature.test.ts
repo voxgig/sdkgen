@@ -546,6 +546,18 @@ describe('feature', () => {
       }
     })
 
+    test('a byte-order mark stays in the text alone', async () => {
+      const text = '\uFEFF{"id":"w1"}'
+      const rec = recordingServer(() => makeTexted(text))
+      const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
+      for (const which of ['the miss', 'a hit']) {
+        const { data, ctx } = await h.op({ op: 'load', path: '/w/1' })
+        deepStrictEqual(data, { id: 'w1' }, which)
+        strictEqual(await ctx.response.text(), text, which)
+      }
+      strictEqual(rec.calls.length, 1)
+    })
+
     test('values come back as the transport gave them', async () => {
       const when = new Date(0)
       const make = (): any => ({ id: 'w1', when, none: undefined, list: [1, { deep: true }] })

@@ -1202,6 +1202,18 @@ public class PipelineTest {
     assertEquals("point_op_allow", plPoint("list", record, points));
   }
 
+  @Test
+  public void resultBody_readsAFilePointsJsonErrorPastAByteOrderMark() {
+    ProjectNameSDK client = plClient(null);
+    Context ctx = plCtx(client, client.getUtility(), null);
+    byte[] body = "\uFEFF{\"id\":\"e1\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    ctx.point = fhMap("response", fhMap("kind", "raw", "binary", true));
+    ctx.response = new Response(fhMap("status", 422, "stream", new java.io.ByteArrayInputStream(body)));
+    ctx.result = new Result(fhMap("status", 422));
+    client.getUtility().resultBody.apply(ctx);
+    assertEquals(fhMap("id", "e1"), ctx.result.body);
+  }
+
   // --- an answer and its body --------------------------------------------------
   // A transport may answer with its json alone, as the README's does.
 

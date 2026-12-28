@@ -8,6 +8,11 @@ use crate::utility::voxgigstruct::Value;
 // declared argument name.
 pub const RAW_BODY: &str = "$body";
 
+// A body's text without a byte-order mark, as the JSON parser takes it.
+pub fn json_text(text: &str) -> &str {
+    text.strip_prefix('\u{FEFF}').unwrap_or(text)
+}
+
 pub fn is_json_media(media: &str) -> bool {
     let m = media.split(';').next().unwrap_or("").trim().to_lowercase();
     m == "application/json" || m == "text/json" || m.ends_with("+json")

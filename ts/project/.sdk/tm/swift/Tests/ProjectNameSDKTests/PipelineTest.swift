@@ -3,6 +3,7 @@
 // featureAdd ordering, auth placement) a normal success-path op never
 // reaches. API-agnostic. Swift twin of the go pipeline_test.go.
 
+import Foundation
 import XCTest
 
 @testable import ProjectNameSdk
@@ -384,6 +385,18 @@ final class PipelineTest: XCTestCase {
     ctx.spec = reqSpec()
     _ = try! utility.makeRequest(ctx)
     XCTAssertNotNil(ctx.ctrl.explain?.entries["fetchdef"])
+  }
+
+  func testAFilePointsJsonErrorIsReadPastAByteOrderMark() {
+    let (client, utility) = plClient(nil)
+    let ctx = plCtx(client, utility, nil)
+    var chunks = [Data("\u{FEFF}{\"id\":\"e1\"}".utf8)]
+    let read: () throws -> Data? = { chunks.isEmpty ? nil : chunks.removeFirst() }
+    ctx.point = vm(("response", .map(vm(("kind", .string("raw")), ("binary", .bool(true))))))
+    ctx.response = Response(vm(("status", .int(422)), ("stream", .nat(read))))
+    ctx.result = Result(vm(("status", .int(422))))
+    _ = utility.resultBody(ctx)
+    XCTAssertEqual(ctx.result?.body.asMap?.entries["id"]?.asString, "e1")
   }
 
   // --- an answer and its body ---------------------------------------------

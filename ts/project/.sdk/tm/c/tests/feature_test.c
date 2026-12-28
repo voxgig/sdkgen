@@ -813,6 +813,30 @@ static void test_cache_each_answer_has_a_body_of_its_own(void) {
   CHECK_INT_EQ(fh_track_int(f, "size"), strlen(text), "cache own body: the entry is the text alone");
 }
 
+static voxgig_value* rep_marked(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  voxgig_value* res = fh_texted("{\"id\":\"w1\"}", v_undef());
+  setp(res, "body", v_str((const char*)ud));
+  return res;
+}
+
+static void test_cache_a_byte_order_mark_stays_in_the_text_alone(void) {
+  if (!fh_present("cache")) return;
+  const char* text = "\xEF\xBB\xBF{\"id\":\"w1\"}";
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(rep_marked, (void*)text, &calls);
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, cmap(1, "ttl", v_num(10000))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  for (int n = 0; n < 2; n++) {
+    FhOpResult answer = fh_op(&h, op_load_path("/w/1"));
+    CHECK_STR_EQ(compact(answer.data), "{\"id\":\"w1\"}", "cache marked: the answer");
+    CHECK(v_str_eq(answer.ctx->response->body, text), "cache marked: the text");
+  }
+  CHECK_INT_EQ(rec_count(calls), 1, "cache marked: 1 call");
+  CHECK_INT_EQ(fh_track_int(f, "size"), strlen(text), "cache marked: the entry is the text alone");
+}
+
 typedef struct {
   voxgig_value* seed;
   const char* text;
@@ -2961,6 +2985,7 @@ int main(void) {
   RUN(test_cache_does_not_cache_non_get);
   RUN(test_cache_does_not_cache_non_2xx);
   RUN(test_cache_each_answer_has_a_body_of_its_own);
+  RUN(test_cache_a_byte_order_mark_stays_in_the_text_alone);
   RUN(test_cache_values_come_back_as_the_transport_gave_them);
   RUN(test_cache_keeps_what_a_wrapper_beneath_it_changed);
   RUN(test_cache_hands_on_unread_what_it_will_not_store);

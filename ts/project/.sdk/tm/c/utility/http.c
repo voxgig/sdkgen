@@ -1618,8 +1618,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
 
   const char* text = NULL == r.body.data ? "" : r.body.data;
   size_t len = r.body.len;
-  // A byte order mark is not part of the document, as fetch reads one.
-  size_t bom = 3 <= len && 0 == memcmp(text, "\xEF\xBB\xBF", 3) ? 3 : 0;
+  size_t bom = (size_t)(json_text(text) - text);
   int blank = 1;
   for (size_t i = bom; i < len && blank; i++) blank = ascii_space((unsigned char)text[i]);
   int valid = !blank && json_valid(text + bom, len - bom);

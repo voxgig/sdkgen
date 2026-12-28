@@ -20,6 +20,15 @@ package ProjectNameUtilities;
 # declared argument name.
 our $RAW_BODY = '$body';
 
+# A body's text as the JSON parser takes it, without a byte-order mark at its
+# start, be the text bytes or characters.
+# (Str $text) -> Str
+sub json_text {
+  my ($text) = @_;
+  $text =~ s/\A(?:\xEF\xBB\xBF|\x{FEFF})//;
+  return $text;
+}
+
 # (Any $media) -> Bool
 sub is_json_media {
   my ($media) = @_;

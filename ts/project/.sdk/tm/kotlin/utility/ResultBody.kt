@@ -17,7 +17,7 @@ private fun boundedError(response: KOTLINPACKAGE.core.Response) {
   response.stream = null
   response.body = text
   val json = if (text.isBlank()) null else try {
-    Json.parse(text)
+    Json.parse(Media.jsonText(text))
   } catch (e: RuntimeException) {
     null
   }
