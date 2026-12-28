@@ -519,8 +519,10 @@ let () =
           let server _ _ _ =
             let headers = if "another type than JSON" = shape then jo [("content-type", Str "audio/wav")]
               else empty_map () in
-            let r = if "read by its json" = shape then make_response 200 (jo [("id", Str "w1")])
+            let null_body = "a null body" = shape in
+            let r = if null_body || "read by its json" = shape then make_response 200 (jo [("id", Str "w1")])
               else jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", headers)] in
+            if null_body then setp r "body" Null;
             if "another type than JSON" = shape then setp r "headers" headers;
             setp r "cancel" (vfunc0 (fun () -> incr released; Noval));
             (r, None) in
@@ -528,11 +530,13 @@ let () =
           ignore (op h ~op:"load" ~path:"/w/1" ());
           !released in
         let unread = let_go "no reader" in
+        let null_body = let_go "a null body" in
         let read = let_go "read by its json" in
         let other = let_go "another type than JSON" in
         check_str "let go"
-          (Printf.sprintf "no reader %d, read by its json %d, another type than JSON %d" unread read other)
-          "no reader 1, read by its json 0, another type than JSON 0");
+          (Printf.sprintf "no reader %d, a null body %d, read by its json %d, another type than JSON %d"
+             unread null_body read other)
+          "no reader 1, a null body 1, read by its json 0, another type than JSON 0");
     test "cache.refetches_after_ttl" (fun () ->
         let c = make_clock () in
         let (srv, calls) = recording_server () in
@@ -560,6 +564,21 @@ let () =
         check_str "the hit's text" (vs_str (getp hit.or_response "body")) text;
         (* An entry counts the values it holds beside its text. *)
         check_int "the text alone" store.Sdk_features.ca_size (String.length text));
+    test "cache.a_byte_order_mark_stays_in_the_text_alone" (fun () ->
+        let text = "\xEF\xBB\xBF{\"id\":\"w1\"}" in
+        let reply _ _ =
+          let res = make_texted {|{"id":"w1"}|} in
+          setp res "body" (Str text);
+          (res, None) in
+        let (srv, calls) = recording_server ~reply () in
+        let (h, store) = cached srv [("ttl", Num 10000.)] in
+        List.iter (fun which ->
+            let answer = op h ~op:"load" ~path:"/w/1" () in
+            check_str ("the values of " ^ which) (shown answer.or_data) {|{"id":"w1"}|};
+            check_str ("the text of " ^ which) (vs_str (getp answer.or_response "body")) text)
+          ["the miss"; "a hit"];
+        check_int "calls" (List.length !calls) 1;
+        check_int "the marked text alone" store.Sdk_features.ca_size (String.length text));
     test "cache.values_come_back_as_the_transport_gave_them" (fun () ->
         List.iter (fun text ->
             let seed = jo [("id", Str "w1"); ("moons", Num 3.); ("list", ja [Num 1.; jo [("deep", Bool true)]])] in
@@ -608,6 +627,15 @@ let () =
            ("no lifetime", make_texted ~headers:[("cache-control", Str "no-store")] {|"x"|}, 0);
            (* How long values are shows only once they are read. *)
            ("values over the bound", make_response 200 (Str (String.make 99 'x')), 1)]);
+    test "cache.a_max_of_zero_or_below_stores_nothing" (fun () ->
+        List.iter (fun bound ->
+            let (srv, _) = recording_server ~reply:(fun n _ -> (make_texted (Printf.sprintf "\"%d\"" n), None)) () in
+            let (h, store) = cached srv [("max", Num bound)] in
+            check_vstr "the first read" (op h ~op:"load" ()).or_data "1";
+            check_vstr "the second read" (op h ~op:"load" ()).or_data "2";
+            List.iter (fun (key, want) -> check_vnum key (getp (track h "cache") key) want)
+              [("hit", 0.); ("miss", 0.); ("bypass", 2.)];
+            check_int "total" store.Sdk_features.ca_size 0) [0.; -1.]);
     test "cache.bounds_the_text_of_the_store" (fun () ->
         let sizes = [("/a", 40); ("/b", 40); ("/c", 40); ("/large", 90); ("/over", 101)] in
         let (srv, calls) = recording_server ~reply:(fun _ fd ->
@@ -1035,6 +1063,14 @@ let () =
 
   (* ---------------- debug ---------------- *)
   if fh_present "debug" then begin
+    test "debug.a_max_of_zero_or_below_keeps_nothing" (fun () ->
+        List.iter (fun bound ->
+            let seen = ref 0 in
+            let h = make_client [("debug", jo [("max", Num bound); ("onEntry", vfunc1 (fun _ -> incr seen; Noval))])] in
+            ignore (op h ~op:"load" ());
+            ignore (op h ~op:"list" ());
+            check_int "entries" (size (getp (track h "debug") "entries")) 0;
+            check_int "seen" !seen 2) [0.; -1.]);
     test "debug.redacted_trace_max_onentry" (fun () ->
         let seen = ref [] in
         let h = make_client [("debug", jo [("max", Num 1.); ("onEntry", vfunc1 (fun e -> seen := !seen @ [e]; Noval))])] in
@@ -1110,6 +1146,14 @@ let () =
 
   (* ---------------- audit ---------------- *)
   if fh_present "audit" then begin
+    test "audit.a_max_of_zero_or_below_keeps_nothing" (fun () ->
+        List.iter (fun bound ->
+            let sunk = ref 0 in
+            let h = make_client [("audit", jo [("max", Num bound); ("sink", vfunc1 (fun _ -> incr sunk; Noval))])] in
+            ignore (op h ~op:"load" ());
+            ignore (op h ~op:"list" ());
+            check_int "records" (size (getp (track h "audit") "records")) 0;
+            check_int "sunk" !sunk 2) [0.; -1.]);
     test "audit.one_record_per_op" (fun () ->
         let sink = ref [] in
         let h = make_client [("netsim", jo [("failTimes", Num 1.); ("failStatus", Num 500.)]); ("audit", jo [("actor", Str "svc"); ("sink", vfunc1 (fun r -> sink := !sink @ [r]; Noval)); ("max", Num 5.)])] in

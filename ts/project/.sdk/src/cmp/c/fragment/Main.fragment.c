@@ -246,7 +246,7 @@ static voxgig_value* sdk_raw_request(
 
     voxgig_value* jf = getp(fetched, "json");
     voxgig_value* json_data;
-    if (no_body || !voxgig_is_func(jf)) {
+    if (no_body || !voxgig_is_func(jf) || !response_has_body(fetched)) {
       json_data = voxgig_new_undef();
       answer_body_cancel(fetched);
     } else {

@@ -50,7 +50,7 @@ function counting(answers, status) {
 }
 
 function releases(answers) {
-  return answers.map((res) => res.body.released)
+  return answers.map((res) => (res.stream ?? res.body).released)
 }
 
 
@@ -769,6 +769,18 @@ describe('feature', () => {
       }
     })
 
+    test('a byte-order mark stays in the text alone', async () => {
+      const text = '\uFEFF{"id":"w1"}'
+      const rec = recordingServer(() => makeTexted(text))
+      const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
+      for (const which of ['the miss', 'a hit']) {
+        const { data, ctx } = await h.op({ op: 'load', path: '/w/1' })
+        deepStrictEqual(data, { id: 'w1' }, which)
+        strictEqual(await ctx.response.text(), text, which)
+      }
+      strictEqual(rec.calls.length, 1)
+    })
+
     test('values come back as the transport gave them', async () => {
       const when = new Date(0)
       const make = () => ({ id: 'w1', when, none: undefined, list: [1, { deep: true }] })
@@ -799,6 +811,18 @@ describe('feature', () => {
         strictEqual(parse.mock.calls.filter((call) => text === call.arguments[0]).length, 1, which)
       }
       strictEqual(rec.calls.length, 1)
+    })
+
+    test('a max of zero or below stores nothing', async () => {
+      for (const max of [0, -1]) {
+        const rec = recordingServer((n) => makeTexted('"' + n + '"'))
+        const h = makeClient({ features: [{ name: 'cache', options: { max } }], server: rec.server })
+        for (const read of ['1', '2']) {
+          strictEqual((await h.op({ op: 'load' })).data, read)
+        }
+        deepStrictEqual(h.client._cache, { hit: 0, miss: 0, bypass: 2 }, 'max ' + max)
+        strictEqual(h.feature('cache')._store.size, 0)
+      }
     })
 
     test('size.max bounds the text of the whole store', async () => {
@@ -894,6 +918,10 @@ describe('feature', () => {
           delete res.json
           return res
         },
+        'a null body': (answers) => {
+          const res = counting(answers, 200)
+          return Object.assign(res, { stream: res.body, body: null })
+        },
         'read by its json': (answers) => counting(answers, 200),
         'read by its text': (answers) => {
           const res = counting(answers, 200)
@@ -915,7 +943,8 @@ describe('feature', () => {
         released[shape] = releases(answers)
       }
       deepStrictEqual(released, {
-        'no reader': [1], 'read by its json': [0], 'read by its text': [0], 'another type than JSON': [0],
+        'no reader': [1], 'a null body': [1], 'read by its json': [0], 'read by its text': [0],
+        'another type than JSON': [0],
       })
     })
   })
@@ -1070,6 +1099,16 @@ describe('feature', () => {
       strictEqual(seen[0].headers.authorization, '[redacted]')
     })
 
+    test('a max of zero or below keeps nothing', async () => {
+      for (const max of [0, -1]) {
+        const seen = []
+        const h = makeClient({ features: [{ name: 'debug', options: { max, onEntry: (e) => seen.push(e) } }] })
+        await h.op({ op: 'load' })
+        await h.op({ op: 'list' })
+        deepStrictEqual([h.client._debug.entries.length, seen.length], [0, 2], 'max ' + max)
+      }
+    })
+
     test('captures failures', { skip: skipWithout('netsim') }, async () => {
       const h = makeClient({ features: [
         { name: 'netsim', options: { failTimes: 1, failStatus: 500 } },
@@ -1140,6 +1179,16 @@ describe('feature', () => {
       strictEqual(recs[0].actor, 'svc')
       strictEqual(recs[1].actor, 'per-call')
       strictEqual(sink.length, 2)
+    })
+
+    test('a max of zero or below keeps nothing', async () => {
+      for (const max of [0, -1]) {
+        const seen = []
+        const h = makeClient({ features: [{ name: 'audit', options: { max, sink: (r) => seen.push(r) } }] })
+        await h.op({ op: 'load' })
+        await h.op({ op: 'list' })
+        deepStrictEqual([h.client._audit.records.length, seen.length], [0, 2], 'max ' + max)
+      }
     })
   })
 

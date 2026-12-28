@@ -664,6 +664,8 @@ struct Response {
   voxgig_value* headers;
   voxgig_value* json;
   voxgig_value* body;
+  // An answer that names no body is read by its json alone.
+  bool json_only;
   PNError* err;
   // Set by a transport that could not read a non-blank body as JSON.
   bool unreadable;
@@ -680,6 +682,10 @@ struct Response {
 };
 
 Response* response_new(voxgig_value* resmap);
+
+// Whether an answer has a body to read. A null one is no content; one left
+// out is read by the answer's json, unless its status or its length says none.
+bool response_has_body(voxgig_value* res);
 
 // A body that is not JSON. An HTTP failure keeps its own error (failed, whose
 // message is extended in place), with the response described; otherwise the
@@ -1419,6 +1425,7 @@ char* base64_encode(const uint8_t* in, size_t n);
 
 // json parse (utility/jsonparse.c) — wraps voxgig_parse_json.
 voxgig_value* json_parse(const char* text); // returns Noval on error
+const char* json_text(const char* text); // a body's text past a byte-order mark at its start
 
 // ===========================================================================
 // Feature option readers (feature/support.c; mirrors feature/support.rs)

@@ -50,6 +50,7 @@ type cacheSnapshot struct {
 	statusText string
 	headers    map[string]any
 	text       *string
+	empty      bool
 	valued     bool
 	data       any
 }
@@ -303,7 +304,11 @@ func (f *CacheFeature) json(rm map[string]any) bool {
 	return true
 }
 
+// No text where the store may hold no entry.
 func (f *CacheFeature) sizeMax() int {
+	if foptInt(f.options, "max", 256) < 1 {
+		return -1
+	}
 	return foptInt(foptMap(f.options, "size"), "max", 33554432)
 }
 
@@ -311,7 +316,7 @@ func (f *CacheFeature) sizeMax() int {
 func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	rm, _ := res.(map[string]any)
 
-	snap := &cacheSnapshot{headers: map[string]any{}}
+	snap := &cacheSnapshot{headers: map[string]any{}, empty: !core.HasBody(rm)}
 
 	if status, ok := fresStatus(res); ok {
 		snap.status = status
@@ -326,7 +331,7 @@ func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	}
 
 	var given any
-	if jf, ok := rm["json"].(func() any); ok {
+	if jf, ok := rm["json"].(func() any); ok && !snap.empty {
 		given = jf()
 	} else {
 		utility.CancelBody(rm)
@@ -348,7 +353,7 @@ func (s *cacheSnapshot) body() any {
 		return vs.Clone(s.data)
 	}
 	var data any
-	_ = json.Unmarshal([]byte(*s.text), &data)
+	_ = json.Unmarshal(utility.JSONBytes([]byte(*s.text)), &data)
 	return data
 }
 
@@ -374,6 +379,8 @@ func (f *CacheFeature) replay(snap *cacheSnapshot, data any) map[string]any {
 	var body any = []byte("not-used")
 	if snap.text != nil {
 		body = *snap.text
+	} else if snap.empty {
+		body = nil
 	}
 	return map[string]any{
 		"status":     snap.status,

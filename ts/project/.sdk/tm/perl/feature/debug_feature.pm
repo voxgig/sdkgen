@@ -202,7 +202,7 @@ sub _finish {
   my $buf = $track->{entries};
   push @$buf, $entry;
   my $max = defined $self->{options}{max} ? $self->{options}{max} : 100;
-  shift @$buf while @$buf > $max;
+  shift @$buf while @$buf && @$buf > $max;
 
   my $on_entry = $self->{options}{onEntry};
   if (ref $on_entry eq 'CODE') {

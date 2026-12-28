@@ -12,6 +12,8 @@ class Response(resmap: JMap[String, Object]) {
   var headers: Object = null
   var jsonFunc: Supplier[Object] = null
   var body: Object = null
+  // An answer that names no body is read by its json alone.
+  var jsonOnly: Boolean = false
   // A reader of the body, its headers readable before the first byte.
   var stream: Object = null
   var err: RuntimeException = null
@@ -32,6 +34,8 @@ class Response(resmap: JMap[String, Object]) {
     }
 
     body = Struct.getprop(resmap, "body", null)
+    jsonOnly = body == null && resmap != null && Response.hasBody(resmap)
+    if (jsonOnly && jsonFunc != null && 400 <= status) jsonFunc = Response.quiet(jsonFunc)
 
     stream = Struct.getprop(resmap, "stream", null) match {
       case null => if (body.isInstanceOf[java.io.InputStream]) body else null
@@ -49,6 +53,20 @@ class Response(resmap: JMap[String, Object]) {
 
 object Response {
   private val PreviewLength = 160
+
+  // Whether an answer has a body to read. A null one is no content; one left
+  // out is read by the answer's json, unless its status or its length says none.
+  def hasBody(res: JMap[String, Object]): Boolean =
+    if (res.containsKey("body")) res.get("body") != null
+    else {
+      val status = Helpers.toInt(res.get("status"))
+      status != 204 && status != 304 && "0" != headerValue(res.get("headers"), "content-length")
+    }
+
+  // An HTTP failure stays the error where its json throws.
+  private def quiet(json: Supplier[Object]): Supplier[Object] = () =>
+    try json.get()
+    catch { case _: RuntimeException => null }
 
   // A body that is not JSON. An HTTP failure keeps its own error, with the
   // response described; otherwise the code tells a wrong content type from

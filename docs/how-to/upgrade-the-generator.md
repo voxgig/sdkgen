@@ -6985,6 +6985,10 @@ count every record, and the `exporter` of `telemetry` is still given every span.
 A program that reads more than 1000 records from one of these lists sets `max`
 higher, or takes its spans from `exporter`.
 
+A `max` below zero reads as zero, which keeps no record. With `audit` or
+`debug`, a client that had one failed on its first call, or never returned from
+it.
+
 ### Expect the cache to hold at most 32 MiB of text
 
 The `cache` feature bounded its store by the number of entries alone, so 256
@@ -6992,7 +6996,8 @@ large answers could take any amount of memory. A new option, `size.max`, also
 bounds the length of the stored bodies together, at 33554432 unless you set
 it. The oldest entry goes first. A body longer than that by itself is not
 stored, and counts as a `bypass`. A program that caches larger answers sets
-`size.max` higher.
+`size.max` higher. With a `max` of zero or below the cache now stores nothing;
+at zero it kept one entry.
 
 An entry now keeps the text of a body and no parsed value beside it, and each
 answer from the cache is parsed from that text. So each call gets a value of its
@@ -7005,6 +7010,29 @@ transport hands over values that its text does not give, as the mock of the
 
 A C or Zig SDK never frees the values of a call. There, each answer from the
 cache now adds its parsed body to the memory the program holds.
+
+### Give a transport's answer a `body` only where it has one
+
+A function given as `system.fetch` answers `status`, `headers`, `json` and
+`body`. Where it left out `body`, as the example in most generated README files
+does, an operation returned an empty record and no error, while `direct()`
+returned the data. An answer that names no `body` is now read by its `json` in
+both.
+
+A program that passed a `body` of its own making to get its records needs no
+change. One that leaves `body` out to say there is nothing to read, and still
+answers a `json`, passes a null `body` instead. A status of `204` or `304`, or a
+`Content-Length` of `0`, says the same.
+
+An answer whose `body` is null has no content anywhere now: `direct()` and the
+`cache` feature called its `json` before.
+
+### Expect JSON after a byte-order mark to be read
+
+Some servers begin a JSON body with a byte-order mark. In most targets such a
+body ended the call in a `response_json_invalid` error. Every target now drops
+one mark at the start of a body that it reads as JSON, the body of an error
+included. What an answer gives as text or as bytes stays as it was.
 
 ### Expect `retry` to give up at once on what the SDK refuses
 

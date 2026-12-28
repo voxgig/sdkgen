@@ -323,8 +323,9 @@ class ProjectNameSDK implements \JsonSerializable
             $json_data = null;
             $body_err = null;
             $jf = Struct::getprop($fetched, "json");
+            $reads = !$no_body && is_callable($jf) && ProjectNameMedia::hasBody($fetched);
             if (!$no_body) {
-                if (is_callable($jf)) {
+                if ($reads) {
                     try {
                         $json_data = $jf();
                     } catch (\Throwable $e) {
@@ -345,7 +346,7 @@ class ProjectNameSDK implements \JsonSerializable
                 }
             }
             // An answer whose body direct() does not read is let go.
-            if ($no_body || !is_callable($jf)) {
+            if (!$reads) {
                 ProjectNameTransfer::cancelBody($fetched);
             }
 

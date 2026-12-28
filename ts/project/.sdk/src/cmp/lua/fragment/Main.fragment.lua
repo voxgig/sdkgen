@@ -431,8 +431,9 @@ function ProjectNameSDK:_raw_request(fetchargs)
     local json_data = nil
     local body_err = nil
     local jf = vs.getprop(fetched, "json")
+    local reads = not no_body and type(jf) == "function" and media.has_body(fetched)
     if not no_body then
-      if type(jf) == "function" then
+      if reads then
         local ok, result = pcall(jf)
         if ok then
           json_data = result
@@ -450,7 +451,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
       end
     end
     -- An answer whose body direct() does not read is let go.
-    if no_body or type(jf) ~= "function" then
+    if not reads then
       transfer.cancel_body(fetched)
     end
 

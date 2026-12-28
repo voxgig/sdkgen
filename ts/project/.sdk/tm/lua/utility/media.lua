@@ -20,12 +20,15 @@ function M.is_json_media(media)
   return m == "application/json" or m == "text/json" or m:sub(-5) == "+json"
 end
 
--- The values of a body's text, and whether it is not JSON. A blank one has no
--- values.
+-- The values of a body's text past a byte-order mark at its start, and whether
+-- it is not JSON. A blank one has no values.
 ---@param text string
 ---@return any
 ---@return boolean
 function M.read_json(text)
+  if string.sub(text, 1, 3) == "\239\187\191" then
+    text = string.sub(text, 4)
+  end
   if not string.find(text, "%S") then
     return nil, false
   end
@@ -62,6 +65,17 @@ end
 ---@return boolean
 function M.is_binary_response(point, ctype)
   return vs.getprop(vs.getprop(point, "response"), "binary") == true or not M.is_text_media(ctype)
+end
+
+-- Whether an answer has a body to read. A json.null one is no content; one left
+-- out is read by the answer's json, unless its status or its length says none.
+---@param res table
+---@return boolean
+function M.has_body(res)
+  if res.body ~= nil then
+    return res.body ~= json.null
+  end
+  return res.status ~= 204 and res.status ~= 304 and M.header_value(res.headers, "content-length") ~= "0"
 end
 
 -- A header's value, whatever the spelling of its name.

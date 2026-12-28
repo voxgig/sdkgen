@@ -6,8 +6,8 @@ import type { Context, Feature } from './types'
 import { config } from './Config'
 import { ProjectNameEntityBase } from './ProjectNameEntityBase'
 import { Utility } from './utility/Utility'
-import { noBody, unreadableBody } from './utility/ResultBodyUtility'
-import { headerValue, isBinaryResponse, isEventStream } from './utility/MediaUtility'
+import { hasBody, noBody, unreadableBody } from './utility/ResultBodyUtility'
+import { headerValue, isBinaryResponse, isEventStream, jsonText } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { cancelBody } from './utility/TransferUtility'
 import { DERIVED, OPTION, allows, featureOption, featurePath, option } from './utility/OptionUtility'
@@ -268,9 +268,9 @@ class ProjectNameSDK {
         try {
           if ('function' === typeof raw.text) {
             text = await raw.text()
-            json = '' === text.trim() ? undefined : JSON.parse(text)
+            json = '' === text.trim() ? undefined : JSON.parse(jsonText(text))
           }
-          else {
+          else if (hasBody(raw)) {
             json = 'function' === typeof fetched.json ? await fetched.json() : fetched.json
           }
         }
@@ -287,7 +287,8 @@ class ProjectNameSDK {
         }
       }
 
-      const unreadBody = empty || ('function' !== typeof raw.text && 'function' !== typeof raw.json)
+      const unreadBody = empty || ('function' !== typeof raw.text &&
+        ('function' !== typeof raw.json || !hasBody(raw)))
       if (unreadBody) {
         await cancelBody(raw)
       }

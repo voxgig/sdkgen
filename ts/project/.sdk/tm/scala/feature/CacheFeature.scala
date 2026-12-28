@@ -6,7 +6,7 @@ import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
+import SCALAPACKAGE.core.{Context, FetcherFn, Response, SdkClient}
 import SCALAPACKAGE.utility.{Fetcher, Json, Media}
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -115,8 +115,19 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
 
     if (ttl > 0) {
       val rm = res.asInstanceOf[JMap[String, Object]]
+      val read: Object =
+        try if (Response.hasBody(rm)) CacheFeature.jsonOf(rm) else null
+        catch {
+          case failed: RuntimeException =>
+            // Not stored: the operation meets the failure.
+            bypassed()
+            val js: Supplier[Object] = () => throw failed
+            val out = new LinkedHashMap[String, Object](rm)
+            out.put("json", js)
+            return out
+        }
       val snapshot = this.snapshot(rm)
-      val data = CacheFeature.keep(snapshot, rm)
+      val data = CacheFeature.keep(snapshot, read)
       val entry = new CacheFeature.CacheEntry()
       entry.expiry = now + ttl
       entry.scope = CacheFeature.scope(url)
@@ -201,8 +212,10 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     }
   }
 
+  // No text where the store may hold no entry.
   private def sizeMax(): Long =
-    FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432).toLong
+    if (FeatureOptions.foptInt(this.options, "max", 256) < 1) -1L
+    else FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432).toLong
 
   // A body the transport could not read as JSON passes through, for the operation to report.
   // A body that declares another type than JSON, or is too long, passes by unread.
@@ -230,9 +243,10 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
       case st: String => snap.statusText = st
       case _ =>
     }
+    snap.empty = !Response.hasBody(res)
     res.get("body") match {
       case text: String => snap.text = text
-      case _ => if (!res.get("json").isInstanceOf[Supplier[_]]) Fetcher.closeBody(res)
+      case _ => if (snap.empty || !res.get("json").isInstanceOf[Supplier[_]]) Fetcher.closeBody(res)
     }
     res.get("headers") match {
       case hm: JMap[_, _] =>
@@ -254,7 +268,8 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     val out = new LinkedHashMap[String, Object]()
     out.put("status", java.lang.Integer.valueOf(snap.status))
     out.put("statusText", snap.statusText)
-    out.put("body", if (snap.text == null) "not-used".getBytes(StandardCharsets.UTF_8) else snap.text)
+    out.put("body", if (snap.empty) null
+      else if (snap.text == null) "not-used".getBytes(StandardCharsets.UTF_8) else snap.text)
     val js: Supplier[Object] = () => data
     out.put("json", js)
     out.put("headers", headers)
@@ -280,6 +295,7 @@ object CacheFeature {
     var statusText: String = ""
     var headers: JMap[String, Object] = new LinkedHashMap[String, Object]()
     var text: String = null
+    var empty: Boolean = false
     // Whether the body is these values rather than the text.
     var valued: Boolean = false
     var data: Object = null
@@ -330,14 +346,15 @@ object CacheFeature {
   private def under(scope: String, prefix: String): Boolean =
     scope == prefix || scope.startsWith(prefix + "/")
 
+  private def jsonOf(res: JMap[String, Object]): Object = res.get("json") match {
+    case js: Supplier[_] => js.asInstanceOf[Supplier[Object]].get()
+    case _ => null
+  }
+
   // The body of this answer, once the snapshot has it too. It keeps the text
   // where reading it gives what the answer's json gave, else a copy of those
   // values.
-  private def keep(snap: CacheSnapshot, res: JMap[String, Object]): Object = {
-    val read: Object = res.get("json") match {
-      case js: Supplier[_] => js.asInstanceOf[Supplier[Object]].get()
-      case _ => null
-    }
+  private def keep(snap: CacheSnapshot, read: Object): Object = {
     if (snap.text != null) {
       val data = body(snap)
       if (same(data, read)) {
@@ -351,7 +368,7 @@ object CacheFeature {
 
   // A body of one answer's own.
   private def body(snap: CacheSnapshot): Object =
-    if (snap.valued) Struct.clone(snap.data) else Json.parseOrNull(snap.text)
+    if (snap.valued) Struct.clone(snap.data) else Json.parseOrNull(Media.jsonText(snap.text))
 
   // Whether two bodies are the same in kind, in value and in order, which
   // Map.equals does not read. What the parser never makes is not the same.

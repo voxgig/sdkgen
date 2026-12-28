@@ -329,6 +329,7 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 		var jsonData any
 		var bodyErr error
 		jsonFunc, reads := vs.GetProp(fm, "json").(func() any)
+		reads = reads && !noBody && HasBody(fm)
 		if !noBody {
 			if reads {
 				jsonData = jsonFunc()
@@ -344,7 +345,7 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 			}
 		}
 		// An answer whose body Direct does not read is let go.
-		if noBody || !reads {
+		if !reads {
 			LetGo(fm["stream"], fm["body"])
 		}
 

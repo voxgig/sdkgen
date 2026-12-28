@@ -115,7 +115,7 @@ function AuditFeature:_emit(ctx, outcome)
   local recs = client._audit.records
   table.insert(recs, record)
   local max = self.options["max"] == nil and 1000 or self.options["max"]
-  while #recs > max do
+  while #recs > 0 and #recs > max do
     table.remove(recs, 1)
   end
 

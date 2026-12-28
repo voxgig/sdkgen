@@ -330,7 +330,7 @@ static bool storable(voxgig_value* res, double size_max) {
 // A body of one answer's own.
 static voxgig_value* body(voxgig_value* snap) {
   voxgig_value* data = voxgig_map_get(voxgig_as_map(snap), "data");
-  return data ? v_clone(data) : json_parse(get_str(snap, "text"));
+  return data ? v_clone(data) : json_parse(json_text(get_str(snap, "text")));
 }
 
 // Whether two bodies are the same in kind, in value and in order: v_eq takes
@@ -364,9 +364,9 @@ static bool same(voxgig_value* a, voxgig_value* b) {
 }
 
 // snapshot captures the response as a re-readable map: { status: num,
-// statusText: str, headers: <lowercased map>, text?: str, data?: <values> },
-// and the body of this answer in *own. It has the text where reading it gives
-// what the answer's json gave, else a copy of those values too.
+// statusText: str, headers: <lowercased map>, empty: bool, text?: str,
+// data?: <values> }, and the body of this answer in *own. It has the text where
+// reading it gives what the answer's json gave, else a copy of those values too.
 static voxgig_value* snapshot(voxgig_value* res, voxgig_value** own) {
   voxgig_value* headers = voxgig_new_map();
   voxgig_value* rh = getp(res, "headers");
@@ -383,21 +383,23 @@ static voxgig_value* snapshot(voxgig_value* res, voxgig_value** own) {
   fres_status(res, &status); // unwrap_or(0)
   const char* stext = get_str(res, "statusText");
 
-  voxgig_value* snap = cmap(3,
+  bool full = response_has_body(res);
+  voxgig_value* snap = cmap(4,
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
-    "headers", headers);
+    "headers", headers,
+    "empty", v_bool(!full));
   voxgig_value* jf = getp(res, "json");
-  voxgig_value* given = call_json(jf);
+  voxgig_value* given = full ? call_json(jf) : voxgig_new_undef();
   voxgig_value* text = getp(res, "body");
-  if (!voxgig_is_func(jf)) answer_body_cancel(res);
+  if (!full || !voxgig_is_func(jf)) answer_body_cancel(res);
   if (voxgig_is_string(text)) {
     setp(snap, "text", v_share(text));
     *own = body(snap);
     if (same(*own, given)) return snap;
     voxgig_release(*own);
   }
-  // Past setp, which stores neither an absent value nor a null.
+  // Past setp, which does not store an absent value.
   voxgig_map_set(voxgig_as_map(snap), "data", v_clone(given));
   *own = body(snap);
   return snap;
@@ -432,10 +434,12 @@ static voxgig_value* replay(voxgig_value* snap, voxgig_value* data) {
   const char* stext = get_str(snap, "statusText");
 
   voxgig_value* text = getp(snap, "text");
+  bool empty = false;
+  get_bool(snap, "empty", &empty);
   return cmap(5,
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
-    "body", voxgig_is_string(text) ? v_share(text) : clist(1, v_str("not-used")),
+    "body", empty ? v_null() : voxgig_is_string(text) ? v_share(text) : clist(1, v_str("not-used")),
     "json", json_thunk(data),
     "headers", headers);
 }
@@ -499,7 +503,9 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   PNError* e = NULL;
   voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
 
-  double size_max = fopt_num(fopt_map(options, "size"), "max", 33554432);
+  // No text where the store may hold no entry.
+  double size_max = fopt_int(options, "max", 256) < 1
+                        ? -1 : fopt_num(fopt_map(options, "size"), "max", 33554432);
   int64_t ttl = 0;
   if (!e && storable(out, size_max)) {
     ttl = lifetime(getp(out, "headers"), fopt_int(options, "ttl", 5000));

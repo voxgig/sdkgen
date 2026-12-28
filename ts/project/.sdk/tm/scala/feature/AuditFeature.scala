@@ -106,7 +106,7 @@ class AuditFeature extends BaseFeature("audit", "0.0.1", true) {
           if (out == null) numbered else out
         }
       this.records.add(cleaned)
-      val max = FeatureOptions.foptInt(this.options, "max", 1000)
+      val max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000))
       while (this.records.size() > max) {
         this.records.remove(0)
       }

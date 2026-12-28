@@ -1001,6 +1001,124 @@ static void test_make_point_allow_entry_may_name_an_action(void) {
   CHECK(err && strstr(err->msg, "Operation \"load:audio\""), "allow refusal names load:audio");
 }
 
+static voxgig_value* marked_chunk(void* ud, voxgig_value* arg) {
+  int* left = (int*)ud;
+  (void)arg;
+  return 0 < (*left)-- ? v_str("\xEF\xBB\xBF{\"id\":\"e1\"}") : v_undef();
+}
+
+static void test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark(void) {
+  pl_client(v_undef());
+  int left = 1;
+  Context* ctx = pl_ctx(NULL);
+  ctx->point = cmap(1, "response", cmap(2, "kind", v_str("raw"), "binary", v_bool(true)));
+  ctx->response = response_new(cmap(2, "status", v_num(422), "stream", vfn(marked_chunk, &left)));
+  ctx->result = result_new(cmap(1, "status", v_num(422)));
+  result_body_util(ctx);
+  CHECK(v_str_eq(getp(ctx->result->body, "id"), "e1"), "the record of a file point's error");
+}
+
+// =============================================================================
+// an answer and its body
+// =============================================================================
+// A transport may answer with its json alone, as the README's does.
+
+typedef struct {
+  voxgig_value* more;
+  int calls;
+} PlAnswer;
+
+static voxgig_value* an_record(void* ud, voxgig_value* arg) {
+  (void)arg;
+  ((PlAnswer*)ud)->calls++;
+  return cmap(1, "id", v_str("mock01"));
+}
+
+static voxgig_value* an_fetch(void* ud, voxgig_value* arg) {
+  (void)arg;
+  voxgig_value* res = cmap(4, "status", v_num(200), "statusText", v_str("OK"),
+    "headers", v_map(), "json", vfn(an_record, ud));
+  voxgig_map* more = voxgig_as_map(((PlAnswer*)ud)->more);
+  for (size_t i = 0; i < more->len; i++) setp(res, more->entries[i].key, more->entries[i].value);
+  return res;
+}
+
+static void check_outcome(voxgig_value* ok, voxgig_value* body, bool want_ok, bool want_body, const char* what) {
+  bool got = voxgig_is_bool(ok) && voxgig_as_bool(ok);
+  bool read = want_body ? v_eq(body, cmap(1, "id", v_str("mock01"))) : v_is_noval(body);
+  char msg[200];
+  snprintf(msg, sizeof(msg), "%s: ok %d, body %s", what, got, voxgig_stringify(body, -1));
+  CHECK(want_ok == got && read, msg);
+}
+
+static void read_answers(bool cached) {
+  static const struct {
+    const char* name;
+    bool ok;
+    bool body;
+    const char* code;
+    // The calls of json in two operations and two raw requests, without the
+    // cache and with it.
+    int calls;
+    int cached;
+  } CASES[] = {
+    {"names no body", true, true, "", 4, 2},
+    {"a null body", true, false, "", 0, 0},
+    {"a 204", true, false, "", 0, 0},
+    {"no length", true, false, "", 0, 0},
+    {"an HTTP failure", false, true, "request_status", 4, 4},
+  };
+  voxgig_value* more[] = {
+    v_map(),
+    cmap(1, "body", v_null()),
+    cmap(1, "status", v_num(204)),
+    cmap(1, "headers", cmap(1, "Content-Length", v_str("0"))),
+    cmap(1, "status", v_num(500)),
+  };
+  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+    PlAnswer answer = {more[i], 0};
+    voxgig_value* feature = cached
+      ? cmap(1, "cache", cmap(2, "active", v_bool(true), "ttl", v_num(10000))) : v_map();
+    PNError* err = NULL;
+    PL_CLIENT = projectname_sdk_new(at_path(cmap(2, "feature", feature,
+      "system", cmap(1, "fetch", vfn(an_fetch, &answer)))), &err);
+    CHECK(PL_CLIENT != NULL, err ? err->msg : "a client");
+    if (!PL_CLIENT) return;
+    PL_UTIL = sdk_get_utility(PL_CLIENT);
+
+    for (int round = 0; round < 2; round++) {
+      char what[120];
+      Context* ctx = pl_ctx(NULL);
+      ctx->spec = req_spec();
+      make_request_util(ctx, &err);
+      CHECK(err == NULL, "no request error");
+      make_response_util(ctx, &err);
+      CHECK(err == NULL, "no response error");
+      snprintf(what, sizeof(what), "%s%s, an operation", CASES[i].name, cached ? ", cached" : "");
+      check_outcome(v_bool(ctx->result->ok), ctx->result->body, CASES[i].ok, CASES[i].body, what);
+      CHECK_STR_EQ(ctx->result->err ? ctx->result->err->code : "", CASES[i].code, what);
+
+      voxgig_value* res = sdk_direct(PL_CLIENT, cmap(1, "path", v_str("b")), &err);
+      CHECK(err == NULL, "no direct error");
+      snprintf(what, sizeof(what), "%s%s, a raw request", CASES[i].name, cached ? ", cached" : "");
+      check_outcome(getp(res, "ok"), getp(res, "data"), CASES[i].ok, CASES[i].body, what);
+    }
+    CHECK_INT_EQ(answer.calls, cached ? CASES[i].cached : CASES[i].calls, CASES[i].name);
+  }
+}
+
+static void test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body(void) {
+  read_answers(false);
+}
+
+static void test_an_answer_reads_the_same_through_the_cache(void) {
+  if (!fh_has_feature("cache")) {
+    printf("SKIP [an_answer_reads_the_same_through_the_cache]: no cache in this SDK\n");
+    return;
+  }
+  read_answers(true);
+}
+
 // =============================================================================
 // event stream
 // =============================================================================
@@ -1179,6 +1297,13 @@ static voxgig_value* fx_unread(Fetcher* s, Context* c, const char* u, voxgig_val
   (void)s; (void)c; (void)u; (void)fd; *e = NULL;
   return pl_held(200, false);
 }
+static voxgig_value* fx_null_body(Fetcher* s, Context* c, const char* u, voxgig_value* fd,
+                                  PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  voxgig_value* res = pl_held(200, true);
+  voxgig_map_set(voxgig_as_map(res), "body", v_null());
+  return res;
+}
 static voxgig_value* fx_read(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
   (void)s; (void)c; (void)u; (void)fd; *e = NULL;
   return pl_held(200, true);
@@ -1197,9 +1322,9 @@ static void test_letgo_make_request_beside_an_error(void) {
 }
 
 static void test_letgo_direct(void) {
-  FetchFn fns[] = { fx_beside, fx_204, fx_unread, fx_read };
-  int released[4];
-  for (int i = 0; i < 4; i++) {
+  FetchFn fns[] = { fx_beside, fx_204, fx_unread, fx_null_body, fx_read };
+  int released[5];
+  for (int i = 0; i < 5; i++) {
     pl_client(cmap(1, "base", v_str("http://h")));
     Fetcher* f = (Fetcher*)calloc(1, sizeof(Fetcher));
     f->fn = fns[i];
@@ -1210,9 +1335,9 @@ static void test_letgo_direct(void) {
     released[i] = PL_RELEASED;
   }
   char got[96];
-  snprintf(got, sizeof(got), "beside an error %d, 204 %d, no json %d, read %d",
-    released[0], released[1], released[2], released[3]);
-  CHECK_STR_EQ(got, "beside an error 1, 204 1, no json 1, read 0",
+  snprintf(got, sizeof(got), "beside an error %d, 204 %d, no json %d, a null body %d, read %d",
+    released[0], released[1], released[2], released[3], released[4]);
+  CHECK_STR_EQ(got, "beside an error 1, 204 1, no json 1, a null body 1, read 0",
     "let go: an answer direct() does not read, once");
 }
 
@@ -1295,6 +1420,9 @@ int main(void) {
     }
   }
   RUN(test_make_point_allow_entry_may_name_an_action);
+  RUN(test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark);
+  RUN(test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body);
+  RUN(test_an_answer_reads_the_same_through_the_cache);
   RUN(test_event_stream_its_text_is_the_record_which_no_response_transform_reads);
   RUN(test_event_stream_its_type_counts_in_any_case_and_with_parameters);
   RUN(test_event_stream_an_empty_one_is_an_empty_text_and_a_204_has_none);

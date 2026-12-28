@@ -1025,6 +1025,21 @@ class FeatureTest extends TestCase
         }
     }
 
+    public function test_cache_a_byte_order_mark_stays_in_the_text_alone(): void
+    {
+        $this->needs('cache');
+        $text = "\u{FEFF}" . '{"id":"w1"}';
+        $rec = new FtRecorder(fn () => array_merge(FtHarness::texted('{"id":"w1"}'), ['body' => $text]));
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000]]], $rec->server());
+        for ($n = 0; $n < 2; $n++) {
+            $seen = $h->op(['path' => '/w/1']);
+            $this->assertSame(['id' => 'w1'], $seen['data']);
+            $this->assertSame($text, $seen['ctx']->response->body);
+        }
+        $this->assertCount(1, $rec->calls);
+        $this->assertSame([strlen($text)], array_column(self::held($h, 'store'), 'size'));
+    }
+
     // Read from its text, the price would be an integer and the object an array.
     public function test_cache_values_come_back_as_the_transport_gave_them(): void
     {
@@ -1086,6 +1101,18 @@ class FeatureTest extends TestCase
             $this->assertSame($want, $out['json'](), $what);
             $this->assertSame(1, $h->client->_cache['bypass'], $what);
             $this->assertCount(0, self::held($h, 'store'), $what);
+        }
+    }
+
+    public function test_cache_a_max_of_zero_or_below_stores_nothing(): void
+    {
+        $this->needs('cache');
+        foreach ([0, -1] as $max) {
+            $rec = new FtRecorder(fn (int $n) => FtHarness::texted('"' . $n . '"'));
+            $h = new FtHarness([['name' => 'cache', 'options' => ['max' => $max]]], $rec->server());
+            $this->assertSame(['1', '2'], [$h->op()['data'], $h->op()['data']], "max {$max}");
+            $this->assertSame(['hit' => 0, 'miss' => 0, 'bypass' => 2], $h->client->_cache, "max {$max}");
+            $this->assertCount(0, self::held($h, 'store'));
         }
     }
 
@@ -1165,12 +1192,15 @@ class FeatureTest extends TestCase
     {
         $this->needs('cache');
         $shapes = [];
-        foreach ([['no reader', false, null], ['read by its json', true, null],
+        foreach ([['no reader', false, null], ['a null body', true, null], ['read by its json', true, null],
             ['another type than json', false, 'audio/wav']] as [$shape, $reads, $mtype]) {
             $body = FtHarness::letGo();
             $answer = FtHarness::held(200, $body);
             if (!$reads) {
                 unset($answer['json']);
+            }
+            if ('a null body' === $shape) {
+                $answer = ['stream' => $body, 'body' => null] + $answer;
             }
             if (null !== $mtype) {
                 $answer['headers'] = ['content-type' => $mtype];
@@ -1182,7 +1212,8 @@ class FeatureTest extends TestCase
             $h->op(['op' => 'load', 'path' => '/w/1']);
             $shapes[$shape] = $body->released;
         }
-        $this->assertSame(['no reader' => 1, 'read by its json' => 0, 'another type than json' => 0], $shapes,
+        $this->assertSame(['no reader' => 1, 'a null body' => 1, 'read by its json' => 0,
+            'another type than json' => 0], $shapes,
             'the answers were let go ' . json_encode($shapes) . ' time(s)');
     }
 
@@ -1585,6 +1616,20 @@ class FeatureTest extends TestCase
 
     // --- debug ----------------------------------------------------------------
 
+    public function test_debug_a_max_of_zero_or_below_keeps_nothing(): void
+    {
+        $this->needs('debug');
+        foreach ([0, -1] as $max) {
+            $seen = 0;
+            $h = new FtHarness([['name' => 'debug', 'options' => [
+                'max' => $max, 'onEntry' => function () use (&$seen) { $seen++; },
+            ]]]);
+            $h->op(['op' => 'load']);
+            $h->op(['op' => 'list']);
+            $this->assertSame([0, 2], [count($h->client->_debug['entries']), $seen], "max {$max}");
+        }
+    }
+
     public function test_debug_captures_redacted_trace_and_honours_on_entry_and_max(): void
     {
         $this->needs('debug');
@@ -1674,6 +1719,20 @@ class FeatureTest extends TestCase
 
 
     // --- audit ----------------------------------------------------------------
+
+    public function test_audit_a_max_of_zero_or_below_keeps_nothing(): void
+    {
+        $this->needs('audit');
+        foreach ([0, -1] as $max) {
+            $sunk = 0;
+            $h = new FtHarness([['name' => 'audit', 'options' => [
+                'max' => $max, 'sink' => function () use (&$sunk) { $sunk++; },
+            ]]]);
+            $h->op(['op' => 'load']);
+            $h->op(['op' => 'list']);
+            $this->assertSame([0, 2], [count($h->client->_audit['records']), $sunk], "max {$max}");
+        }
+    }
 
     public function test_audit_one_record_per_op_with_sink_and_actor(): void
     {

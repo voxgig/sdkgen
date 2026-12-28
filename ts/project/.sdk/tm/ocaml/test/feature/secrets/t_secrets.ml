@@ -706,6 +706,16 @@ let () =
       check "the exchange follows no redirect"
         (getp (getp tc "fetchdef") "redirect" = Str "manual"));
 
+  test "exchange.an_answer_of_its_text_alone_is_read_past_a_byte_order_mark" (fun () ->
+      let (r, fetch) = recorder () in
+      r.reply <- Some (fun _n url _fd ->
+          if is_token url then
+            jo [("status", Num 200.); ("body", Str "\xEF\xBB\xBF{\"access_token\":\"ACCESS1\"}")]
+          else ok200 (jo [("id", Str "r01")]));
+      let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
+      check "ok" (res_ok (direct client));
+      check "the API call carries the token" (credential_is (auth_of r 0) "ACCESS1"));
+
   test "exchange.body_is_marshalled_not_concatenated" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 200);

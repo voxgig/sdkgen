@@ -118,6 +118,8 @@ class ProjectNameSecretsWire
     // endpoint answers 500.
     public ?int $expires = null;
     public ?int $tokenok = null;
+    // The token endpoint answers by its text alone, after a byte-order mark.
+    public bool $marked = false;
 
     private int $issued = 0;
     private int $apicalls = 0;
@@ -158,6 +160,9 @@ class ProjectNameSecretsWire
             $payload = [$this->respfield => $token];
             if (null !== $this->expires) {
                 $payload['expires_in'] = $this->expires;
+            }
+            if ($this->marked) {
+                return [['status' => 200, 'headers' => [], 'body' => "\u{FEFF}" . json_encode($payload)], null];
             }
             return [[
                 'status' => 200, 'statusText' => 'OK', 'headers' => [],
@@ -934,6 +939,21 @@ class ProjectNameSecretsTest extends TestCase
 
     // -----------------------------------------------------------------
     // The access-token exchange.
+
+    public function testAnExchangeAnsweredByItsTextAloneIsReadPastAByteOrderMark(): void
+    {
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        $wire = new ProjectNameSecretsWire();
+        $wire->marked = true;
+        $client = $this->secretsClient($wire, [
+            'feature' => $this->secretsOpts(['name' => 'refresh_token', 'exchange' => ['active' => true]]),
+        ]);
+
+        $client->direct(['path' => '/thing']);
+
+        $this->assertCount(1, $wire->api());
+        $this->assertCredential($wire->api()[0]['auth'], 'ACCESS01');
+    }
 
     public function testTheRefreshTokenBuysAnAccessTokenAndASpentOneIsReboughtOnce(): void
     {

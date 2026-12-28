@@ -28,6 +28,7 @@ Response* response_new(voxgig_value* resmap) {
   r->headers = getp(resmap, "headers");
   r->json = getp(resmap, "json");
   r->body = getp(resmap, "body");
+  r->json_only = (v_is_noval(r->body) || v_is_null(r->body)) && response_has_body(resmap);
   r->err = NULL;
   bool unreadable = false;
   r->unreadable = get_bool(resmap, "unreadable", &unreadable) && unreadable;
@@ -36,6 +37,25 @@ Response* response_new(voxgig_value* resmap) {
   voxgig_value* stream = getp(resmap, "stream");
   r->stream = voxgig_is_func(stream) ? stream : voxgig_new_undef();
   return r;
+}
+
+static bool no_length(voxgig_value* headers) {
+  if (!v_is_map(headers)) return false;
+  voxgig_map* m = voxgig_as_map(headers);
+  for (size_t i = 0; i < m->len; i++) {
+    voxgig_value* v = m->entries[i].value;
+    if (0 != ascii_casecmp(m->entries[i].key, "content-length")) continue;
+    return voxgig_is_string(v) ? 0 == strcmp(voxgig_as_string(v), "0")
+      : voxgig_is_number(v) && 0 == to_int(v);
+  }
+  return false;
+}
+
+bool response_has_body(voxgig_value* res) {
+  voxgig_value* body = v_is_map(res) ? voxgig_map_get(voxgig_as_map(res), "body") : NULL;
+  if (!v_is_noval(body)) return !v_is_null(body);
+  int64_t status = to_int(getp(res, "status"));
+  return 204 != status && 304 != status && !no_length(getp(res, "headers"));
 }
 
 const char* response_header(voxgig_value* headers, const char* name) {

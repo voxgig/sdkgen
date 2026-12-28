@@ -9,7 +9,7 @@ from projectname_sdk.utility.option import (
 from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
 from projectname_sdk.utility.transfer import cancel_body
-from projectname_sdk.utility.media import header_value, is_binary_response, is_event_stream
+from projectname_sdk.utility.media import has_body, header_value, is_binary_response, is_event_stream
 from projectname_sdk.utility.prepare_headers import direct_ctrl
 from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
@@ -285,8 +285,9 @@ class ProjectNameSDK:
             json_data = None
             body_err = None
             jf = vs.getprop(fetched, "json")
+            reads = not no_body and callable(jf) and has_body(fetched)
             if not no_body:
-                if callable(jf):
+                if reads:
                     try:
                         json_data = jf()
                     except Exception:
@@ -301,7 +302,7 @@ class ProjectNameSDK:
                                                fetchdef.get("headers"), failed)
 
             # An answer whose body direct() does not read is let go.
-            if no_body or not callable(jf):
+            if not reads:
                 cancel_body(fetched)
 
             out = {

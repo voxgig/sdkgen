@@ -8,7 +8,7 @@ use crate::core::response::{unreadable_body, Response};
 use crate::core::result::SdkResult;
 use crate::utility::binary::max_buffer;
 use crate::utility::jsonparse::json_parse;
-use crate::utility::media::{body_bytes, is_event_stream, is_raw_response, RAW_BODY};
+use crate::utility::media::{body_bytes, is_event_stream, is_raw_response, json_text, RAW_BODY};
 use crate::utility::option::path;
 use crate::utility::transfer::{body_failure, header_integer, length_failure, HeaderInt};
 use crate::utility::voxgigstruct::Value;
@@ -37,9 +37,9 @@ pub fn result_body_util(ctx: &Rc<Context>) -> Option<Rc<RefCell<SdkResult>>> {
             }
         }
         if let Some(response) = &response {
-            let (json, body, unreadable) = {
+            let (json, body, json_only, unreadable) = {
                 let r = response.borrow();
-                (r.json.clone(), r.body.clone(), r.unreadable)
+                (r.json.clone(), r.body.clone(), r.json_only, r.unreadable)
             };
             let events = {
                 let (r, held) = (result.borrow(), response.borrow());
@@ -51,7 +51,7 @@ pub fn result_body_util(ctx: &Rc<Context>) -> Option<Rc<RefCell<SdkResult>>> {
                 read_events(ctx, response, result);
                 return Some(result.clone());
             }
-            if matches!(json, Value::Func(_)) && !body.is_noval() && !body.is_null() {
+            if matches!(json, Value::Func(_)) && ((!body.is_noval() && !body.is_null()) || json_only) {
                 result.borrow_mut().body = call_json(&json);
             }
             if let Value::Str(_) = body {
@@ -107,7 +107,7 @@ fn read_events(ctx: &Context, response: &Rc<RefCell<Response>>, result: &Rc<RefC
     match read {
         Ok(text) => {
             result.text = Value::str(text.as_str());
-            result.body = match json_parse(&text) {
+            result.body = match json_parse(json_text(&text)) {
                 Ok(value) if !value.is_null() => value,
                 _ => jo(vec![(RAW_BODY, Value::str(text))]),
             };

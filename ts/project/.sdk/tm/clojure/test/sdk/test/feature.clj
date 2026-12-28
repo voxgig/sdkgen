@@ -1071,9 +1071,10 @@
                                       [server _] (recording-server
                                                   (fn [_n _fd]
                                                     (let [res (held 200 released)]
-                                                      (when-not (= :json as) (.remove ^java.util.Map res "json"))
+                                                      (when-not (#{:json :null} as) (.remove ^java.util.Map res "json"))
                                                       (case as
                                                         :json nil
+                                                        :null (.put ^java.util.Map res "body" nil)
                                                         :text (.put ^java.util.Map res "body" "{}")
                                                         (.remove ^java.util.Map res "body"))
                                                       (when (= :wav as)
@@ -1082,9 +1083,10 @@
                                       h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
                                   (h-op h :path "/w/1")
                                   @released))]
-                    (t/is-eq {"no reader" (shape :none) "read by its json" (shape :json)
+                    (t/is-eq {"no reader" (shape :none) "a null body" (shape :null) "read by its json" (shape :json)
                               "read by its text" (shape :text) "another type than JSON" (shape :wav)}
-                             {"no reader" 1 "read by its json" 0 "read by its text" 0 "another type than JSON" 0}
+                             {"no reader" 1 "a null body" 1 "read by its json" 0 "read by its text" 0
+                              "another type than JSON" 0}
                              "the answers were let go"))))
     (check "cache-refetches-after-ttl" "cache"
            (fn [] (let [c (make-clock)
@@ -1123,6 +1125,18 @@
                     (t/is-eq (core/oget (core/oget (get hit "ctx") :response) :body) text "the hit's text")
                     ;; An entry counts the values it holds beside its text.
                     (t/is-eq (:size @(h-feature h "cache")) (count text) "the text alone"))))
+    (check "cache-a-byte-order-mark-stays-in-the-text-alone" "cache"
+           (fn [] (let [text "\uFEFF{\"id\":\"w1\"}"
+                        reply (fn [_n _fd] [(doto ^java.util.Map (make-texted "{\"id\":\"w1\"}")
+                                              (.put "body" text)) nil])
+                        [server calls] (recording-server reply)
+                        h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
+                    (dotimes [_ 2]
+                      (let [answer (h-op h :path "/w/1")]
+                        (t/is-eq (shown (get answer "data")) "{\"id\":\"w1\"}" "the values past the mark")
+                        (t/is-eq (core/oget (core/oget (get answer "ctx") :response) :body) text "the text")))
+                    (t/is-eq (count @calls) 1 "one call")
+                    (t/is-eq (:size @(h-feature h "cache")) (count text) "the marked text alone"))))
     ;; Read from its text, the double would be a long.
     (check "cache-values-come-back-as-the-transport-gave-them" "cache"
            (fn [] (doseq [text ["not-used" "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}"]]
@@ -1182,6 +1196,14 @@
                       (t/is-eq ((vs/getprop out "json")) want what)
                       (t/is-eq (mget (h-track h "_cache") "bypass") 1 what)
                       (t/is-eq (:size @(h-feature h "cache")) 0 what)))))
+    (check "cache-a-max-of-zero-or-below-stores-nothing" "cache"
+           (fn [] (doseq [bound [0 -1]]
+                    (let [[server _] (recording-server (fn [n _fd] [(make-texted (str "\"" n "\"")) nil]))
+                          h (make-harness [(fspec "cache" "max" bound)] :server server)]
+                      (doseq [read ["1" "2"]]
+                        (t/is-eq (get (h-op h) "data") read (str "max " bound)))
+                      (t/is-eq (mapv #(mget (h-track h "_cache") %) ["hit" "miss" "bypass"]) [0 0 2] (str "max " bound))
+                      (t/is-eq (:size @(h-feature h "cache")) 0 (str "max " bound))))))
     (check "cache-bounds-the-text-of-the-store" "cache"
            (fn [] (let [sizes {"/a" 40 "/b" 40 "/c" 40 "/large" 90 "/over" 101}
                         [server calls] (recording-server
@@ -1529,6 +1551,13 @@
                       (t/is-eq (mget span "durationMs") 0 "duration 0")))))
 
     ;; ---- debug ----
+    (check "debug-a-max-of-zero-or-below-keeps-nothing" "debug"
+           (fn [] (doseq [bound [0 -1]]
+                    (let [seen (atom 0)
+                          h (make-harness [(fspec "debug" "max" bound "onEntry" (fn [_e] (swap! seen inc)))])]
+                      (h-op h)
+                      (h-op h :opname "list")
+                      (t/is-eq [(vs/size (mget (h-track h "_debug") "entries")) @seen] [0 2] (str "max " bound))))))
     (check "debug-redacted-trace-on-entry-max" "debug"
            (fn [] (let [seen (atom [])
                         h (make-harness [(fspec "debug" "max" 1 "onEntry" (fn [e] (swap! seen conj e)))])]
@@ -1593,6 +1622,13 @@
                       (t/is-eq (mget fetchdef "body") nil "no body in the fetch definition")))))
 
     ;; ---- audit ----
+    (check "audit-a-max-of-zero-or-below-keeps-nothing" "audit"
+           (fn [] (doseq [bound [0 -1]]
+                    (let [sunk (atom 0)
+                          h (make-harness [(fspec "audit" "max" bound "sink" (fn [_r] (swap! sunk inc)))])]
+                      (h-op h)
+                      (h-op h :opname "list")
+                      (t/is-eq [(vs/size (mget (h-track h "_audit") "records")) @sunk] [0 2] (str "max " bound))))))
     (check "audit-one-record-per-op" "audit"
            (fn [] (when (present? "netsim")
                     (let [sink (atom [])

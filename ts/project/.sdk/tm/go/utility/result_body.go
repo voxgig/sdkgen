@@ -28,7 +28,7 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 			text := boundedText(response, errorBodyMax)
 			if "" != strings.TrimSpace(text) {
 				var parsed any
-				if nil == json.Unmarshal([]byte(text), &parsed) {
+				if nil == json.Unmarshal(JSONBytes([]byte(text)), &parsed) {
 					result.Body = parsed
 				}
 			}
@@ -39,7 +39,7 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 			result.Err = readEvents(ctx)
 			return result
 		}
-		if response != nil && response.JsonFunc != nil && response.Body != nil {
+		if response != nil && response.JsonFunc != nil && (response.Body != nil || response.JsonOnly) {
 			json := response.JsonFunc()
 			result.Body = json
 		} else if response != nil && nil != result.Err {
@@ -79,7 +79,7 @@ func readEvents(ctx *core.Context) error {
 		return err
 	}
 	result.Text = text
-	if nil != json.Unmarshal([]byte(text), &result.Body) || nil == result.Body {
+	if nil != json.Unmarshal(JSONBytes([]byte(text)), &result.Body) || nil == result.Body {
 		result.Body = map[string]any{rawBodyKey: text}
 	}
 	return nil

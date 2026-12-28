@@ -78,7 +78,7 @@ object ResultBody {
               catch { case _: Exception => "" }
               finally try in.close() catch { case _: Exception => }
             result.text = text
-            if (text.trim.nonEmpty) result.body = try Json.parse(text) catch { case _: RuntimeException => null }
+            if (text.trim.nonEmpty) result.body = try Json.parse(Media.jsonText(text)) catch { case _: RuntimeException => null }
             return result
           case None =>
         }
@@ -87,7 +87,7 @@ object ResultBody {
         readEvents(ctx, response, result)
         return result
       }
-      if (response != null && response.jsonFunc != null && response.body != null) {
+      if (response != null && response.jsonFunc != null && (response.body != null || response.jsonOnly)) {
         result.body = response.jsonFunc.get()
       }
       else if (response != null && result.err != null) {
@@ -125,7 +125,7 @@ object ResultBody {
     }
     try { result.text = readText(ctx, response) }
     catch { case refused: SdkError => result.err = refused; return }
-    val json = Json.parseOrNull(result.text)
+    val json = Json.parseOrNull(Media.jsonText(result.text))
     result.body = if (json != null) json else textRecord(result.text)
   }
 

@@ -61,7 +61,7 @@ defmodule ProjectName.ResultBody do
           # The reader takes a word for the literal it starts like: only a map
           # or a list is JSON here.
           json =
-            case streamed and Fetcher.safe_json(text) do
+            case streamed and Fetcher.safe_json(Media.json_text(text)) do
               {:ok, v} -> if S.ismap(v) or S.islist(v), do: v
               _ -> nil
             end
@@ -196,7 +196,7 @@ defmodule ProjectName.ResultBody do
     text = Fetcher.lossy_text(taken)
     S.setprop(response, "body", text)
 
-    case Fetcher.safe_json(text) do
+    case text |> Media.json_text() |> Fetcher.safe_json() do
       {:ok, v} -> S.setprop(response, "json_func", fn -> v end)
       _ -> :ok
     end
@@ -206,9 +206,10 @@ defmodule ProjectName.ResultBody do
     if result != nil and response != nil do
       jf = S.getprop(response, "json_func")
       body = S.getprop(response, "body")
+      read = body != nil or S.getprop(response, "json_only") == true
 
       cond do
-        jf != nil and body != nil and S.isfunc(jf) -> S.setprop(result, "body", jf.())
+        read and S.isfunc(jf) -> S.setprop(result, "body", jf.())
         not previewed and S.getprop(result, "err") != nil -> ProjectName.Transfer.cancel_body(response)
         true -> :ok
       end

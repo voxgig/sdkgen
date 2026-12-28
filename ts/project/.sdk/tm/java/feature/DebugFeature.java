@@ -223,7 +223,7 @@ public class DebugFeature extends BaseFeature {
 
     synchronized (this.lock) {
       this.entries.add(entry);
-      int max = FeatureOptions.foptInt(this.options, "max", 100);
+      int max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 100));
       while (this.entries.size() > max) {
         this.entries.remove(0);
       }

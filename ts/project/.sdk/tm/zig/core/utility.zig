@@ -2784,7 +2784,7 @@ pub fn result_body_util(ctx: *Context) ?*SdkResult {
                 };
                 return result;
             }
-            if (json == .function and !h.is_noval(body)) {
+            if (json == .function and (!h.is_noval(body) or resp.json_only)) {
                 res.body = h.call_json(json);
             } else if (res.err != null and resp.cancel == .function) {
                 _ = h.call_vfn(resp.cancel, h.vnull());
@@ -2821,7 +2821,7 @@ fn read_events(ctx: *Context, response: *Response, result: *SdkResult) E!void {
     }
     const text = try read_text(ctx, response);
     const parsed: Value = if (response.stream == .function)
-        jsonparse.json_parse(text.string) catch h.vnull()
+        jsonparse.json_parse(jsonparse.json_text(text.string)) catch h.vnull()
     else
         h.vnull();
     result.body = if (h.is_noval(parsed)) text_record(text) else parsed;
@@ -2952,6 +2952,17 @@ pub fn unreadable_body(
         return ctx.make_error("response_json_invalid", fmt("response: body is not valid JSON ({s})", .{detail}));
     }
     return ctx.make_error("response_content_type", fmt("response: expected JSON, got {s} ({s})", .{ ctype, detail }));
+}
+
+// Whether an answer has a body to read. A null one is no content; one left
+// out is read by the answer's json, unless its status or its length says none.
+pub fn has_body(res: Value) bool {
+    if (res == .object) {
+        if (res.object.get("body")) |body| return !h.is_noval(body);
+    }
+    const status = h.to_int(h.getp(res, "status"));
+    return status != 204 and status != 304 and
+        !std.mem.eql(u8, body_header(h.getp(res, "headers"), "content-length"), "0");
 }
 
 pub fn body_header(headers: Value, name: []const u8) []const u8 {

@@ -129,6 +129,7 @@ test "pipeline test mode: the mock offers no text" {
 const DirectHeld = struct {
     status: i64,
     json: bool,
+    null_body: bool,
     released: usize = 0,
 
     fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
@@ -141,13 +142,14 @@ const DirectHeld = struct {
         const self: *DirectHeld = @ptrCast(@alignCast(p));
         const out = h.jo(&.{ .{ "status", h.vnum(self.status) }, .{ "statusText", h.vstr("OK") }, .{ "headers", h.omap() } });
         if (self.json) h.setp(out, "json", h.json_thunk(h.omap()));
+        if (self.null_body) h.setp(out, "body", vnull());
         h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
         return out;
     }
 
-    fn released_by_direct(status: i64, json: bool) usize {
+    fn released_by_direct(status: i64, json: bool, null_body: bool) usize {
         const held = h.A().create(DirectHeld) catch unreachable;
-        held.* = .{ .status = status, .json = json };
+        held.* = .{ .status = status, .json = json, .null_body = null_body };
         const client = sdk.test_sdk(vnull(), vnull());
         client.sdkUtility.fetcher = .{ .ctx = @ptrCast(held), .call = call };
         _ = client.direct(h.jo(&.{.{ "path", h.vstr("/thing") }}));
@@ -156,12 +158,13 @@ const DirectHeld = struct {
 };
 
 test "pipeline direct: a body it does not read is let go" {
-    const got = std.fmt.allocPrint(h.A(), "204 {d}, no json {d}, read {d}", .{
-        DirectHeld.released_by_direct(204, true),
-        DirectHeld.released_by_direct(200, false),
-        DirectHeld.released_by_direct(200, true),
+    const got = std.fmt.allocPrint(h.A(), "204 {d}, no json {d}, a null body {d}, read {d}", .{
+        DirectHeld.released_by_direct(204, true, false),
+        DirectHeld.released_by_direct(200, false, false),
+        DirectHeld.released_by_direct(200, true, true),
+        DirectHeld.released_by_direct(200, true, false),
     }) catch "";
-    try testing.expectEqualStrings("204 1, no json 1, read 0", got);
+    try testing.expectEqualStrings("204 1, no json 1, a null body 1, read 0", got);
 }
 
 // An answer to a failed call with a cancel that counts the times it is let
@@ -360,6 +363,85 @@ test "pipeline make_request: records fetchdef to ctrl explain" {
     ctx.spec = reqSpec();
     _ = utility.make_request(ctx) catch {};
     try testing.expect(!h.is_noval(h.getp(ctx.ctrl.explain, "fetchdef")));
+}
+
+// --- an answer and its body -------------------------------------------------
+// A transport may answer with its json alone, as one that parses by itself does.
+
+const AnswerFetch = struct {
+    more: Value,
+    calls: i64 = 0,
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *AnswerFetch = @ptrCast(@alignCast(p));
+        const res = h.jo(&.{
+            .{ "status", h.vnum(200) },
+            .{ "statusText", h.vstr("OK") },
+            .{ "headers", h.omap() },
+            .{ "json", h.callable(p, parsed) },
+        });
+        var it = self.more.object.iterator();
+        while (it.next()) |kv| h.setp(res, kv.key_ptr.*, kv.value_ptr.*);
+        return res;
+    }
+    fn parsed(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *AnswerFetch = @ptrCast(@alignCast(p));
+        self.calls += 1;
+        return answerRecord();
+    }
+};
+
+fn answerRecord() Value {
+    return h.jo(&.{.{ "id", h.vstr("mock01") }});
+}
+
+// An answer, what an operation and a raw request make of it, and the calls of
+// its json in two of each, without the cache and with it.
+const Answer = struct { name: []const u8, more: Value, ok: bool, body: Value, code: []const u8, calls: i64, cached: i64 };
+
+fn readAnswers(cached: bool) !void {
+    const answers = [_]Answer{
+        .{ .name = "one that names no body", .more = h.omap(), .ok = true, .body = answerRecord(), .code = "", .calls = 4, .cached = 2 },
+        .{ .name = "a null body", .more = h.jo(&.{.{ "body", vnull() }}), .ok = true, .body = vnull(), .code = "", .calls = 0, .cached = 0 },
+        .{ .name = "a 204", .more = h.jo(&.{.{ "status", h.vnum(204) }}), .ok = true, .body = vnull(), .code = "", .calls = 0, .cached = 0 },
+        .{ .name = "no length", .more = h.jo(&.{.{ "headers", h.jo(&.{.{ "Content-Length", h.vstr("0") }}) }}), .ok = true, .body = vnull(), .code = "", .calls = 0, .cached = 0 },
+        .{ .name = "an HTTP failure", .more = h.jo(&.{.{ "status", h.vnum(500) }}), .ok = false, .body = answerRecord(), .code = "request_status", .calls = 4, .cached = 4 },
+    };
+    for (answers) |answer| {
+        errdefer std.debug.print("{s}\n", .{answer.name});
+        const wire = h.A().create(AnswerFetch) catch unreachable;
+        wire.* = .{ .more = answer.more };
+        const feature = h.omap();
+        if (cached) h.setp(feature, "cache", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "ttl", h.vnum(10000) } }));
+        const client = fh.live_client(h.jo(&.{
+            .{ "feature", feature },
+            .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(wire), AnswerFetch.call) }}) },
+        }));
+        const utility = client.get_utility();
+        for (0..2) |_| {
+            const ctx = plCtx(client, utility, null);
+            ctx.spec = reqSpec();
+            _ = try utility.make_request(ctx);
+            _ = try utility.make_response(ctx);
+            const result = ctx.result.?;
+            try testing.expectEqual(answer.ok, result.ok);
+            try testing.expectEqualStrings(h.stringify(answer.body), h.stringify(result.body));
+            try testing.expectEqualStrings(answer.code, fh.fh_err_code(result.err));
+            const res = client.direct(h.jo(&.{.{ "path", h.vstr("b") }}));
+            try testing.expectEqual(@as(?bool, answer.ok), h.get_bool(res, "ok"));
+            try testing.expectEqualStrings(h.stringify(answer.body), h.stringify(h.getp(res, "data")));
+            try testing.expect(h.is_noval(h.getp(res, "err")));
+        }
+        try testing.expectEqual(if (cached) answer.cached else answer.calls, wire.calls);
+    }
+}
+
+test "pipeline answer: read by its json unless it says it has no body" {
+    try readAnswers(false);
+}
+
+test "pipeline answer: reads the same through the cache" {
+    if (!fh.fh_present(&.{"cache"})) return error.SkipZigTest;
+    try readAnswers(true);
 }
 
 fn oneArg(kind: []const u8, wire: []const u8, orig: []const u8) Value {

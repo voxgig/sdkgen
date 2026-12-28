@@ -44,7 +44,7 @@ async function resultBody(ctx: Context): Promise<Result | undefined> {
       }
       catch (_e) { }
     }
-    else if (response && response.json && null != response.body) {
+    else if (response && response.json && hasBody(response)) {
       try {
         const events = eventAnswer(ctx) ? await eventText(ctx, response) : undefined
         result.body = null == events ? await response.json() : eventBody(events)
@@ -284,6 +284,13 @@ function noBody(status: any, headers: any): boolean {
 }
 
 
+// A null body is no content; an answer that names no body is read by its json.
+function hasBody(response: any): boolean {
+  return undefined === response.body ?
+    !noBody(response.status, response.headers) : null !== response.body
+}
+
+
 // The text the body was parsed from, which the response read once.
 async function bodyText(response: Response): Promise<string | undefined> {
   if ('function' !== typeof response.text) {
@@ -346,6 +353,7 @@ function preview(ctx: Context, text: unknown): string {
 export {
   cancel,
   eventRecord,
+  hasBody,
   maxBuffer,
   noBody,
   readBounded,

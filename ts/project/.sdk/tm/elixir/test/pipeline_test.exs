@@ -633,6 +633,78 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
+  # === an answer and its body ===
+
+  # A transport may answer with its json alone, as the README's does.
+
+  # An answer, what an operation and a raw request make of it, and the calls of
+  # its json in two of each, without the cache and with it.
+  defp answers do
+    read = {true, "mock01", nil}
+    none = {true, nil, nil}
+
+    [
+      {"one that names no body", %{}, false, read, read, 4, 2},
+      {"a nil body", %{"body" => nil}, false, none, none, 0, 0},
+      {"a 204", %{"status" => 204}, false, none, none, 0, 0},
+      {"no length", %{"headers" => %{"Content-Length" => "0"}}, false, none, none, 0, 0},
+      {"a json that raises", %{}, true, {false, nil, "no json"}, none, 4, 4},
+      {"an HTTP failure", %{"status" => 500}, true, {false, nil, "request_status"}, {false, nil, nil}, 4, 4}
+    ]
+  end
+
+  defp said(%ProjectName.Error{code: code}), do: code
+  defp said(err), do: err && Exception.message(err)
+
+  defp read_answers(feature) do
+    for {name, more, raises, operation, direct, calls, cached} <- answers() do
+      count = :counters.new(1, [])
+
+      json = fn ->
+        :counters.add(count, 1, 1)
+        if raises, do: raise("no json"), else: S.jm(["id", "mock01"])
+      end
+
+      fetch = fn _url, _fetchdef ->
+        res = S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", json])
+        Enum.each(more, fn {k, v} -> S.setprop(res, k, H.deep(v)) end)
+        {res, nil}
+      end
+
+      live = ProjectName.new(Omni.at_path(S.jm(["feature", H.deep(feature), "system", S.jm(["fetch", fetch])])))
+
+      for _ <- 1..2 do
+        ctx = make_ctx(live)
+        S.setprop(ctx, "spec", request_spec())
+        Utility.make_request(ctx)
+        Utility.make_response(ctx)
+        result = S.getprop(ctx, "result")
+        body = S.getprop(result, "body")
+        got = {S.getprop(result, "ok"), S.getprop(body, "id"), said(S.getprop(result, "err"))}
+        assert got == operation, "#{name}: an operation gave #{inspect(got)}"
+
+        res = ProjectName.direct(live, S.jm(["path", "b"]))
+        got = {S.getprop(res, "ok"), S.getprop(S.getprop(res, "data"), "id"), said(S.getprop(res, "err"))}
+        assert got == direct, "#{name}: direct gave #{inspect(got)}"
+      end
+
+      want = if feature == %{}, do: calls, else: cached
+      assert :counters.get(count, 1) == want, "#{name}: #{:counters.get(count, 1)} call(s) of json"
+    end
+  end
+
+  test "an answer is read by its json unless it says it has no body" do
+    read_answers(%{})
+  end
+
+  test "an answer reads the same through the cache" do
+    if S.getpath(ProjectName.Config.shared_config(), "feature.cache") == nil do
+      IO.puts("skip: feature not present in this SDK: cache")
+    else
+      read_answers(%{"cache" => %{"active" => true, "ttl" => 10_000}})
+    end
+  end
+
   test "make_request a transport error tuple lands on the response" do
     boom = ProjectName.Error.new("boom", "boom")
     c = util_override(client(), "fetcher", fn _c, _u, _f -> {nil, boom} end)
@@ -1289,12 +1361,31 @@ defmodule ProjectName.PipelineTest do
     assert S.size(hdrs) == 0
   end
 
-  test "result_body skips parsing when the body is absent" do
+  test "result_body skips parsing when the body is nil" do
     ctx = make_ctx(client())
     S.setprop(ctx, "response", Response.new(S.jm(["status", 200, "json", fn -> H.deep(%{"a" => 1}) end, "body", nil])))
     S.setprop(ctx, "result", Result.new(nil))
     Utility.result_body(ctx)
     assert S.getprop(S.getprop(ctx, "result"), "body") == nil
+  end
+
+  test "result_body reads Elixir's own maps and lists off an answer's json" do
+    ctx = make_ctx(client())
+    own = %{"id" => "e1", "tags" => [%{"n" => 1}]}
+    S.setprop(ctx, "response", Response.new(S.jm(["status", 200, "json", fn -> own end])))
+    S.setprop(ctx, "result", Result.new(nil))
+    Utility.result_body(ctx)
+    body = S.getprop(S.getprop(ctx, "result"), "body")
+    assert {S.getprop(body, "id"), S.getpath(body, "tags.0.n")} == {"e1", 1}
+  end
+
+  test "result_body reads a file point's JSON error past a byte-order mark" do
+    ctx = make_ctx(client())
+    S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => "raw", "binary" => true}}))
+    S.setprop(ctx, "response", Response.new(S.jm(["status", 422, "stream", ["\uFEFF" <> ~s({"id":"e1"})]])))
+    S.setprop(ctx, "result", Result.new(S.jm(["status", 422])))
+    Utility.result_body(ctx)
+    assert S.getprop(S.getprop(S.getprop(ctx, "result"), "body"), "id") == "e1"
   end
 
   # === an event stream where the model gives JSON ===
@@ -1505,10 +1596,12 @@ defmodule ProjectName.PipelineTest do
     beside = let_go.(fn -> {answer.(500, true), ProjectName.Error.new("boom", "boom")} end)
     no_content = let_go.(fn -> {answer.(204, true), nil} end)
     no_json = let_go.(fn -> {answer.(200, false), nil} end)
+    null_body = let_go.(fn -> {S.setprop(answer.(200, true), "body", nil), nil} end)
     read = let_go.(fn -> {answer.(200, true), nil} end)
 
-    assert "beside an error #{beside}, 204 #{no_content}, no json #{no_json}, read #{read}" ==
-             "beside an error 1, 204 1, no json 1, read 0"
+    assert "beside an error #{beside}, 204 #{no_content}, no json #{no_json}, " <>
+             "a null body #{null_body}, read #{read}" ==
+             "beside an error 1, 204 1, no json 1, a null body 1, read 0"
   end
 
   test "make_response lets go of an unread answer to a failed call, once" do

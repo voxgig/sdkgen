@@ -1117,6 +1117,32 @@ public class FeatureCacheTest
         Assert.Equal(text.Length, f.Size);
     }
 
+    [Fact]
+    public void AByteOrderMarkStaysInTheTextAlone()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var text = "\uFEFF{\"id\":\"w1\"}";
+        var rec = new FhRecorder
+        {
+            Reply = (_, _) =>
+            {
+                var res = Fh.Texted("{\"id\":\"w1\"}");
+                res["body"] = text;
+                return res;
+            },
+        };
+        var f = new CacheFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?> { ["ttl"] = 10000 }));
+        for (var n = 0; n < 2; n++)
+        {
+            var answer = h.Op(new FhOpSpec { Op = "load", Path = "/w/1" });
+            Assert.Equal("{\"id\":\"w1\"}", Shown(answer.Data));
+            Assert.Equal(text, answer.Ctx?.Response?.Body);
+        }
+        Assert.Single(rec.Calls);
+        Assert.Equal(text.Length, f.Size);
+    }
+
     // Read from its text, each number would be a long.
     [Fact]
     public void ValuesComeBackAsTheTransportGaveThem()
@@ -1220,6 +1246,21 @@ public class FeatureCacheTest
             Assert.Equal(want, ((Func<object?>)answer["json"]!)());
             Assert.Equal((1, 0L), (f.Bypass, f.Size));
         }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AMaxOfZeroOrBelowStoresNothing(int max)
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var calls = 0;
+        var f = new CacheFeature();
+        var h = Fh.Make((_, _, _) => Fh.Texted("\"" + ++calls + "\""),
+            (f, new Dictionary<string, object?> { ["max"] = max }));
+        Assert.Equal("1", h.Op(new FhOpSpec { Op = "load" }).Data);
+        Assert.Equal("2", h.Op(new FhOpSpec { Op = "load" }).Data);
+        Assert.Equal((0, 0, 2, 0L), (f.Hit, f.Miss, f.Bypass, f.Size));
     }
 
     [Fact]
@@ -1335,7 +1376,7 @@ public class FeatureCacheTest
     {
         if (Fh.SkipWithout("cache")) return;
         var shapes = new Dictionary<string, int>();
-        foreach (var shape in new[] { "no reader", "read by its json", "another type than JSON" })
+        foreach (var shape in new[] { "no reader", "a null body", "read by its json", "another type than JSON" })
         {
             var body = new FhLetGo();
             var rec = new FhRecorder
@@ -1343,7 +1384,12 @@ public class FeatureCacheTest
                 Reply = (_, _) =>
                 {
                     var res = Fh.Held(200, body);
-                    if ("read by its json" != shape)
+                    if ("a null body" == shape)
+                    {
+                        res["stream"] = body;
+                        res["body"] = null;
+                    }
+                    else if ("read by its json" != shape)
                     {
                         res.Remove("json");
                     }
@@ -1361,6 +1407,7 @@ public class FeatureCacheTest
         Assert.Equal(new Dictionary<string, int>
         {
             ["no reader"] = 1,
+            ["a null body"] = 1,
             ["read by its json"] = 0,
             ["another type than JSON"] = 0,
         }, shapes);
@@ -1863,6 +1910,24 @@ public class FeatureTelemetryTest
 
 public class FeatureDebugTest
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AMaxOfZeroOrBelowKeepsNothing(int max)
+    {
+        if (Fh.SkipWithout("debug")) return;
+        var seen = 0;
+        var f = new DebugFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["max"] = max,
+            ["onEntry"] = (Action<Dictionary<string, object?>>)(_ => seen++),
+        }));
+        h.Op(new FhOpSpec { Op = "load" });
+        h.Op(new FhOpSpec { Op = "list" });
+        Assert.Equal((0, 2), (f.Entries.Count, seen));
+    }
+
     [Fact]
     public void RedactsAndHonoursOnentryMax()
     {
@@ -2012,6 +2077,24 @@ public class FeatureDebugTest
 
 public class FeatureAuditTest
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AMaxOfZeroOrBelowKeepsNothing(int max)
+    {
+        if (Fh.SkipWithout("audit")) return;
+        var sunk = 0;
+        var f = new AuditFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["max"] = max,
+            ["sink"] = (Action<Dictionary<string, object?>>)(_ => sunk++),
+        }));
+        h.Op(new FhOpSpec { Op = "load" });
+        h.Op(new FhOpSpec { Op = "list" });
+        Assert.Equal((0, 2), (f.Records.Count, sunk));
+    }
+
     [Fact]
     public void OneRecordPerOpSinkActor()
     {

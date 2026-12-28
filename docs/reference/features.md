@@ -324,6 +324,14 @@ goes through that function and the SDK opens no connection of its own. The
 is expected to honour the same way the default one does. It also carries
 the caller's `signal`, described next.
 
+An answer is read as JSON by calling its `json`. Its `body` says whether there
+is anything to read, and may be left out: an answer that names no `body` is
+read by its `json`, unless its status (`204` or `304`) or a `Content-Length` of
+`0` says it is empty. An answer whose `body` is null has no content, and its
+`json` is not called. In Lua, where a table holds no nil, that null is the
+`null` of `dkjson`. In Elixir, `json` may give the language's own maps and
+lists.
+
 ### Redirects are followed
 
 A default transport follows a `301`, `302`, `303`, `307` or `308` answer to
@@ -537,9 +545,9 @@ instead of polled.
 
 Each list in the table is bounded by its feature's `max` option: 1000
 records for `retry`, `telemetry`, `netsim` and `audit`, and 100 entries for
-`debug`. Past that the oldest record goes first, and a `max` of zero keeps
-none. The counts beside the lists, `attempts` and `calls`, count every
-record, kept or not, and `sink` and `exporter` are given every one.
+`debug`. Past that the oldest record goes first, and a `max` of zero or
+below keeps none. The counts beside the lists, `attempts` and `calls`, count
+every record, kept or not, and `sink` and `exporter` are given every one.
 
 A record belongs to the client rather than to one call, so every request the
 client makes updates the same record. Where requests run at once, each one
@@ -766,7 +774,8 @@ the cache, or gives the text of an event stream.
 
 The store is bounded twice, by its number of entries (`max`) and by the
 text of the bodies it holds (`size.max`). An answer that would pass either
-bound evicts the oldest entries until it fits.
+bound evicts the oldest entries until it fits. With a `max` of zero or
+below nothing is stored, and each answer counts as a `bypass`.
 
 Response bodies are one-shot streams, so a hit cannot simply replay the
 original object. An entry keeps the text of the body, and each answer served

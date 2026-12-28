@@ -167,6 +167,7 @@ struct Rec {
   std::string tokenfield = "access_token";
   int expires = 0;            // expires_in on each token; 0 means none
   int tokenfail = 0;          // purchases from this one (1-based) answer 500; 0 means none
+  bool marked = false;        // the endpoint answers by its text alone, after a byte-order mark
 
   Value fetch(const std::string& url, const Value& fetchdef) {
     // SNAPSHOT the fetchdef: the exchange retry rewrites the credential
@@ -183,6 +184,9 @@ struct Rec {
       if (0 < tokenfail && tokenfail <= n) status = 500;
       Value body = vmap({{tokenfield, Value(tok)}});
       if (0 != expires) map_put(body, "expires_in", Value(int64_t(expires)));
+      if (marked) {
+        return vmap({{"status", Value(status)}, {"body", Value("\xEF\xBB\xBF" + vs::jsonify(body, 0))}});
+      }
       return fhResponse(status, body, Value::undef());
     }
 
@@ -711,6 +715,16 @@ static void t_exchange_buys_and_carries() {
   ASSERT_FALSE(contains(rec->auth(1), "REFRESH1"), "exchange: the refresh token never is");
   ASSERT_EQ(as_str(getp(getp(rec->calls[0], "fetchdef"), "redirect")), std::string("manual"),
             "exchange: the purchase follows no redirect");
+}
+
+static void t_exchange_reads_a_text_past_a_byte_order_mark() {
+  auto rec = std::make_shared<Rec>();
+  rec->marked = true;
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                            vmap({{"exchange", exchangeOn()}})));
+  Value res = direct(client);
+  ASSERT_TRUE(okOf(res), "exchange marked: direct failed: " + errOf(res));
+  ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "exchange marked: the token is on the wire");
 }
 
 static void t_exchange_explicit_refresh_wins() {
@@ -2483,6 +2497,7 @@ int main() {
     RUN(t_raw_paths_get_chain_credential);
     RUN(t_entity_op_gets_chain_credential);
     RUN(t_exchange_buys_and_carries);
+    RUN(t_exchange_reads_a_text_past_a_byte_order_mark);
     RUN(t_exchange_explicit_refresh_wins);
     RUN(t_exchange_one_purchase_many_requests);
     RUN(t_exchange_401_rebuys_and_retries);

@@ -12,6 +12,10 @@ object Media {
   // a declared argument name.
   const val RAW_BODY = "\$body"
 
+  // A body's text as the JSON parser takes it, without a byte-order mark at
+  // its start.
+  fun jsonText(text: String): String = text.removePrefix("\uFEFF")
+
   fun isJsonMedia(media: Any?): Boolean {
     val m = (media as? String ?: "").split(";", limit = 2)[0].trim().lowercase()
     return "application/json" == m || "text/json" == m || m.endsWith("+json")

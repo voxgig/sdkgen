@@ -860,6 +860,23 @@ if (has_feature('cache')) {
     }
   }
 
+  {
+    my $text = "\xEF\xBB\xBF" . '{"id":"w1"}';
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_texted('{"id":"w1"}');
+      $res->{body} = $text;
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    for my $which ('the miss', 'a hit') {
+      my $answer = $h->op('path' => '/w/1');
+      is($written->($answer->{data}), '{"id":"w1"}', "cache: $which is read past a byte-order mark");
+      is($answer->{ctx}{response}{body}, $text, "cache: the text of $which keeps its byte-order mark");
+    }
+    is(scalar @$calls, 1, 'cache: that took one call');
+    is($h->feature('cache')->{size}, length($text), 'cache: the entry is the marked text alone');
+  }
+
   # Read from its text, the count would be a number.
   for my $text ('not-used', '{"id":"w1","count":3,"list":[1,{"deep":true}]}') {
     my $made = sub {
@@ -933,6 +950,15 @@ if (has_feature('cache')) {
     is($out->{json}->(), $want, "cache hands on $what");
     is($h->track('_cache')->{bypass}, 1, "cache passes by $what");
     is(scalar keys %{ $h->feature('cache')->{store} }, 0, "cache does not store $what");
+  }
+
+  for my $max (0, -1) {
+    my ($server) = recording_server(sub { (make_texted('"' . $_[0] . '"'), undef) });
+    my $h = harness([fspec('cache', 'max' => $max)], server => $server);
+    is_deeply([$h->op->{data}, $h->op->{data}], ['1', '2'], "cache with a max of $max reads each time");
+    is_deeply($h->track('_cache'), { 'hit' => 0, 'miss' => 0, 'bypass' => 2 },
+      "cache with a max of $max passes each by");
+    is(scalar keys %{ $h->feature('cache')->{store} }, 0, "cache stores nothing at a max of $max");
   }
 
   {
@@ -1011,17 +1037,19 @@ if (has_feature('cache')) {
 
   {
     my %shapes;
-    for my $shape (['no reader', 0, undef], ['read by its json', 1, undef],
+    for my $shape (['no reader', 0, undef], ['a null body', 1, undef], ['read by its json', 1, undef],
       ['another type than json', 0, 'audio/wav']) {
       my ($name, $reads, $mtype) = @$shape;
       my ($res, $let) = held(200);
       delete $res->{json} unless $reads;
+      $res->{body} = undef if 'a null body' eq $name;
       $res->{headers} = { 'content-type' => $mtype } if defined $mtype;
       my ($server) = recording_server(sub { ($res, undef) });
       harness([fspec('cache')], server => $server)->op('path' => '/w/1');
       $shapes{$name} = $let->{released};
     }
-    is_deeply(\%shapes, { 'no reader' => 1, 'read by its json' => 0, 'another type than json' => 0 },
+    is_deeply(\%shapes,
+      { 'no reader' => 1, 'a null body' => 1, 'read by its json' => 0, 'another type than json' => 0 },
       'cache: an answer the replay stands in for, its body unread, is let go once: '
       . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes));
   }
@@ -1357,6 +1385,15 @@ if (has_feature('debug')) {
     is($seen->[0]{headers}{authorization}, '[redacted]', 'debug redacts authorization');
   }
 
+  for my $max (0, -1) {
+    my $seen = [];
+    my $h = harness([fspec('debug', 'max' => $max, 'onEntry' => sub { push @$seen, $_[0] })]);
+    $h->op;
+    $h->op('opname' => 'list');
+    is_deeply([scalar @{ $h->track('_debug')->{entries} }, scalar @$seen], [0, 2],
+      "debug keeps nothing at a max of $max");
+  }
+
   if (has_feature('netsim')) {
     my $h = harness([
       fspec('netsim', 'failTimes' => 1, 'failStatus' => 500),
@@ -1447,6 +1484,15 @@ if (has_feature('audit')) {
     my $rec = $h->track('_audit')->{records}[0];
     is($rec->{actor}, 'anonymous', 'audit default actor');
     is($rec->{ts}, 42, 'audit injected clock');
+  }
+
+  for my $max (0, -1) {
+    my $sink = [];
+    my $h = harness([fspec('audit', 'max' => $max, 'sink' => sub { push @$sink, $_[0] })]);
+    $h->op;
+    $h->op('opname' => 'list');
+    is_deeply([scalar @{ $h->track('_audit')->{records} }, scalar @$sink], [0, 2],
+      "audit keeps nothing at a max of $max");
   }
 
   {

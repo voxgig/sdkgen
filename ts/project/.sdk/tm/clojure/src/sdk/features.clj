@@ -1045,7 +1045,8 @@
                  (locking fa
                    (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
                      (.put ^java.util.Map t kind (inc (long (mget t kind)))))))
-        size-max (fn [] (mget (opt fa "size") "max" 33554432))
+        ;; No text where the store may hold no entry.
+        size-max (fn [] (if (< (opt fa "max" 256) 1) -1 (mget (opt fa "size") "max" 33554432)))
         text-of (fn [res] (let [body (vs/getprop res "body")] (when (string? body) body)))
         json? (fn [res]
                 (let [h (vs/getprop res "headers")
@@ -1063,21 +1064,25 @@
                                  (json? res)
                                  (<= (count (text-of res)) (size-max))))
         snapshot (fn [res]
-                   (let [headers (vs/getprop res "headers")]
-                     (when-not (or (fn? (vs/getprop res "json")) (text-of res))
+                   (let [headers (vs/getprop res "headers") full (core/has-body? res)]
+                     (when-not (or (and full (fn? (vs/getprop res "json"))) (text-of res))
                        (core/cancel-body res))
                      {:status (vs/getprop res "status") :status-text (vs/getprop res "statusText")
-                      :headers (if (vs/ismap headers) (vs/clone headers) (vs/jm)) :text (text-of res)}))
+                      :headers (if (vs/ismap headers) (vs/clone headers) (vs/jm)) :text (text-of res)
+                      :empty (not full)}))
+        ;; What the answer's json gave, and what it threw.
+        read-of (fn [res]
+                  (let [jf (vs/getprop res "json")]
+                    (try [(when (and (fn? jf) (core/has-body? res)) (jf)) nil]
+                         (catch Throwable failed [nil failed]))))
         ;; A body of one answer's own.
         body (fn [{:keys [text valued data]}]
                (if valued (cache-copy data) (try (core/read-json text) (catch Exception _ nil))))
         ;; The snapshot with its body, and the body of this answer. It keeps the text
         ;; where reading it gives what the answer's json gave, else a copy of those
         ;; values.
-        hold (fn [{:keys [text] :as snap} res]
-               (let [jf (vs/getprop res "json")
-                     given (when (fn? jf) (try (jf) (catch Throwable _ nil)))
-                     data (when text (body snap))]
+        hold (fn [{:keys [text] :as snap} given]
+               (let [data (when text (body snap))]
                  (if (and text (cache-same? data given))
                    [snap data]
                    (let [snap (assoc snap :valued true :data (cache-copy given))]
@@ -1088,7 +1093,8 @@
         ;; offers no text the original did not.
         replay (fn [snap data]
                  (vs/jm "status" (:status snap) "statusText" (:status-text snap)
-                        "body" (or (:text snap) (.getBytes "not-used" "UTF-8")) "json" (fn [] data)
+                        "body" (when-not (:empty snap) (or (:text snap) (.getBytes "not-used" "UTF-8")))
+                        "json" (fn [] data)
                         "headers" (vs/clone (:headers snap))))
         ;; put! and drop! run under the lock. The oldest entries go first.
         drop! (fn [key]
@@ -1128,9 +1134,16 @@
                           (let [[res err] (inner ctx url fetchdef)
                                 ttl (if (and (nil? err) (storable? res))
                                       (cache-lifetime (vs/getprop res "headers") (opt fa "ttl" 5000))
-                                      0)]
-                            (if (pos? ttl)
-                              (let [[snap data] (hold (snapshot res) res)
+                                      0)
+                                [given failed] (when (pos? ttl) (read-of res))]
+                            (cond
+                              ;; Not stored: the operation meets the failure.
+                              failed (do (track! "bypass")
+                                         [(doto (java.util.LinkedHashMap. ^java.util.Map res)
+                                            (.put "json" (fn [] (throw failed))))
+                                          nil])
+                              (pos? ttl)
+                              (let [[snap data] (hold (snapshot res) given)
                                     entry {:expiry (+ now ttl) :scope (cache-scope url)
                                            :size (size-of snap) :snapshot snap}]
                                 (locking fa
@@ -1138,7 +1151,7 @@
                                     (track! "bypass")
                                     (do (put! key entry) (track! "miss"))))
                                 [(replay snap data) nil])
-                              (do (track! "bypass") [res err])))))
+                              :else (do (track! "bypass") [res err])))))
 
                       (contains? #{"GET" "HEAD"} method)
                       (inner ctx url fetchdef)
@@ -2159,7 +2172,7 @@
                              max (opt fa "max" 100)]
                          (locking fa
                            (.add ^java.util.List buf entry)
-                           (while (> (.size ^java.util.List buf) max) (.remove ^java.util.List buf 0)))
+                           (while (and (seq buf) (> (.size ^java.util.List buf) max)) (.remove ^java.util.List buf 0)))
                          (let [on-entry (opt fa "onEntry")]
                            (when (fn? on-entry) (try (on-entry entry) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :entries {})
@@ -2270,7 +2283,7 @@
                                 (let [record (core/ucall ctx :clean entry)
                                       recs (mget (track-ensure! fa "_audit" (vs/jm "records" (vs/jt))) "records")]
                                   (.add ^java.util.List recs record)
-                                  (while (> (.size ^java.util.List recs) max) (.remove ^java.util.List recs 0))
+                                  (while (and (seq recs) (> (.size ^java.util.List recs) max)) (.remove ^java.util.List recs 0))
                                   record))]
                    (let [sink (opt fa "sink")] (when (fn? sink) (try (sink record) (catch Throwable _ nil)))))))]
     (swap! fa assoc :seq 0)

@@ -215,7 +215,7 @@
                 content-length (when (vs/ismap headers) (vs/getprop headers "content-length"))
                 no-body (or (= status 204) (= status 304) (= (str content-length) "0"))
                 events (core/event-stream? status headers)
-                json-data (when-not no-body
+                json-data (when (and (not no-body) (core/has-body? fetched))
                             (let [jf (vs/getprop fetched "json")]
                               (when (fn? jf) (try (jf) (catch Throwable _ nil)))))
                 body-err (when (and (not no-body) (not events) (true? (vs/getprop fetched "unreadable")))

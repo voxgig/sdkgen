@@ -728,6 +728,26 @@ static void cache_eachAnswerHasABodyOfItsOwn() {
   ASSERT_EQ(f->size, text.size(), "the entry is the text alone");
 }
 
+static void cache_aByteOrderMarkStaysInTheTextAlone() {
+  if (!have({"cache"})) return;
+  const std::string text = "\xEF\xBB\xBF{\"id\":\"w1\"}";
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [text](int, const Value&) {
+    Value res = fhTexted("{\"id\":\"w1\"}", Value::undef());
+    map_put(res, "body", Value(text));
+    return res;
+  };
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake(serverOf(rec), {FF(f, fhMap({{"ttl", Value(10000)}}))});
+  for (int n = 0; n < 2; n++) {
+    FhOpResult answer = h->op(fhOp("load").setPath("/w/1"));
+    ASSERT_EQ(vs::jsonify(answer.data, 0), std::string("{\"id\":\"w1\"}"), "the answer");
+    ASSERT_EQ_VAL(answer.ctx->response->body, Value(text), "the text");
+  }
+  ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  ASSERT_EQ(f->size, text.size(), "the entry is the marked text alone");
+}
+
 // Read from its text, each number would be an integer.
 static void cache_valuesComeBackAsTheTransportGaveThem() {
   if (!have({"cache"})) return;
@@ -804,6 +824,24 @@ static void cache_handsOnUnreadWhatItWillNotStore() {
     ASSERT_EQ_VAL(readJson(out), want, c.what);
     ASSERT_EQ(f->bypass, 1, c.what);
     ASSERT_EQ(f->size, (size_t)0, c.what);
+  }
+}
+
+static void cache_aMaxOfZeroOrBelowStoresNothing() {
+  if (!have({"cache"})) return;
+  for (int max : {0, -1}) {
+    int calls = 0;
+    auto f = std::make_shared<CacheFeature>();
+    auto h = fhMake([&](CtxPtr, const std::string&, const Value&) {
+      return fhTexted("\"" + std::to_string(++calls) + "\"", Value::undef());
+    }, {FF(f, fhMap({{"max", Value(max)}}))});
+    const std::string at = " at a max of " + std::to_string(max);
+    ASSERT_EQ_VAL(h->op(fhOp("load")).data, Value("1"), "the first read" + at);
+    ASSERT_EQ_VAL(h->op(fhOp("load")).data, Value("2"), "the second read" + at);
+    ASSERT_EQ(f->hit, 0, "hits" + at);
+    ASSERT_EQ(f->miss, 0, "misses" + at);
+    ASSERT_EQ(f->bypass, 2, "passed by" + at);
+    ASSERT_EQ((int)f->size, 0, "total" + at);
   }
 }
 
@@ -1268,6 +1306,19 @@ static void telemetry_inactiveRecordsNothing() {
 
 // ============================ debug ====================================
 
+static void debug_aMaxOfZeroOrBelowKeepsNothing() {
+  if (!have({"debug"})) return;
+  for (int max : {0, -1}) {
+    Value seen = vlist();
+    auto f = std::make_shared<DebugFeature>();
+    auto h = fhMake(nullptr, {FF(f, fhMap({{"max", Value(max)}, {"onEntry", collectFn(seen)}}))});
+    h->op(fhOp("load"));
+    h->op(fhOp("list"));
+    ASSERT_EQ((int)f->entries.as_list()->size(), 0, "entries kept at a max of " + std::to_string(max));
+    ASSERT_EQ((int)seen.as_list()->size(), 2, "entries handed on at a max of " + std::to_string(max));
+  }
+}
+
 static void debug_redactsAndHonoursOnEntryMax() {
   if (!have({"debug"})) return;
   Value seen = vlist();
@@ -1557,6 +1608,19 @@ static void actionKeys_costActionFallsBackToOperationRate() {
 }
 
 // ============================ audit ====================================
+
+static void audit_aMaxOfZeroOrBelowKeepsNothing() {
+  if (!have({"audit"})) return;
+  for (int max : {0, -1}) {
+    Value sunk = vlist();
+    auto f = std::make_shared<AuditFeature>();
+    auto h = fhMake(nullptr, {FF(f, fhMap({{"max", Value(max)}, {"sink", collectFn(sunk)}}))});
+    h->op(fhOp("load"));
+    h->op(fhOp("list"));
+    ASSERT_EQ((int)f->records.as_list()->size(), 0, "records kept at a max of " + std::to_string(max));
+    ASSERT_EQ((int)sunk.as_list()->size(), 2, "records handed on at a max of " + std::to_string(max));
+  }
+}
 
 static void audit_oneRecordPerOpSinkActor() {
   if (!have({"audit", "netsim"})) return;
@@ -2653,8 +2717,11 @@ static int cachedReleased(const std::string& shape) {
   FetcherFn server = [count, shape](CtxPtr, const std::string&, const Value&) -> Value {
     Value headers = "another type than JSON" == shape
       ? vmap({{"content-type", Value(std::string("audio/wav"))}}) : vmap();
-    Value res = "read by its json" == shape ? fhResponse(200, vmap({{"id", Value("w1")}}), headers)
+    bool nullBody = "a null body" == shape;
+    Value res = nullBody || "read by its json" == shape
+      ? fhResponse(200, vmap({{"id", Value("w1")}}), headers)
       : vmap({{"status", Value(200)}, {"statusText", Value("OK")}, {"headers", headers}});
+    if (nullBody) map_put(res, "body", Value(nullptr));
     map_put(res, "stream", Value(vs::Injector([count](vs::Injection&, const Value& arg,
                                                       const std::string&, const Value&) -> Value {
       if (arg.is_string() && "cancel" == arg.as_string()) (*count)++;
@@ -2670,9 +2737,10 @@ static int cachedReleased(const std::string& shape) {
 static void letGo_cache() {
   if (!have({"cache"})) return;
   std::string got = "no reader " + std::to_string(cachedReleased("no reader")) +
+    ", a null body " + std::to_string(cachedReleased("a null body")) +
     ", read by its json " + std::to_string(cachedReleased("read by its json")) +
     ", another type than JSON " + std::to_string(cachedReleased("another type than JSON"));
-  ASSERT_EQ(got, std::string("no reader 1, read by its json 0, another type than JSON 0"),
+  ASSERT_EQ(got, std::string("no reader 1, a null body 1, read by its json 0, another type than JSON 0"),
             "let go: the answer a replay stands in for, its body unread, once");
 }
 
@@ -2740,9 +2808,11 @@ int main() {
   T_RUN(cache_doesNotCacheNonGet);
   T_RUN(cache_doesNotCacheNon2xx);
   T_RUN(cache_eachAnswerHasABodyOfItsOwn);
+  T_RUN(cache_aByteOrderMarkStaysInTheTextAlone);
   T_RUN(cache_valuesComeBackAsTheTransportGaveThem);
   T_RUN(cache_keepsWhatAWrapperBeneathItChanged);
   T_RUN(cache_handsOnUnreadWhatItWillNotStore);
+  T_RUN(cache_aMaxOfZeroOrBelowStoresNothing);
   T_RUN(cache_boundsTheTextOfTheStore);
   T_RUN(cache_anEntryGivesItsTextBack);
   T_RUN(cache_passesOtherThanJsonByUnread);
@@ -2782,6 +2852,7 @@ int main() {
   T_RUN(telemetry_keepsTheLastMaxSpans);
   T_RUN(telemetry_inactiveRecordsNothing);
 
+  T_RUN(debug_aMaxOfZeroOrBelowKeepsNothing);
   T_RUN(debug_redactsAndHonoursOnEntryMax);
   T_RUN(debug_capturesFailures);
   T_RUN(debug_injectedClockAndCustomRedact);
@@ -2801,6 +2872,7 @@ int main() {
   T_RUN(actionKeys_metricsBucketCleansTheAction);
   T_RUN(actionKeys_costBucketCleansTheAction);
   T_RUN(actionKeys_sensitiveKeyMasksTheAction);
+  T_RUN(audit_aMaxOfZeroOrBelowKeepsNothing);
   T_RUN(audit_oneRecordPerOpSinkActor);
   T_RUN(audit_defaultActorAnonymous);
   T_RUN(audit_injectedClock);

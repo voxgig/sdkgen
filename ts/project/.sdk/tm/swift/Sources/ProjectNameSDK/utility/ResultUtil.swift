@@ -82,7 +82,7 @@ func resultBodyUtil(_ ctx: Context) -> Result {
       resp.cancel?()
       resp.stream = nil
       resp.body = .string(preview)
-      if let parsed = try? JSON.parse(preview) {
+      if let parsed = try? readJson(preview) {
         result.body = parsed
       }
     }
@@ -96,7 +96,7 @@ func resultBodyUtil(_ ctx: Context) -> Result {
       }
       return result
     }
-    if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) {
+    if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) || resp.jsonOnly {
       result.body = jf()
     } else if let resp = response, result.err != nil, !previewed {
       resp.cancel?()
@@ -132,7 +132,7 @@ private func readEvents(_ ctx: Context, _ response: Response, _ result: Result) 
   }
   let text = try readText(ctx, response)
   result.text = text
-  if let body = try? JSON.parse(text), !isNil(body) {
+  if let body = try? readJson(text), !isNil(body) {
     result.body = body
   } else {
     result.body = textRecord(text)

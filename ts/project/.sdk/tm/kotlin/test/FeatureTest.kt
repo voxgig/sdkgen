@@ -727,6 +727,25 @@ class FeatureTest {
     }
   }
 
+  @Test
+  fun cache_aByteOrderMarkStaysInTheTextAlone() {
+    assumeFeatures("cache")
+    val text = "\uFEFF{\"id\":\"w1\"}"
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhTexted("{\"id\":\"w1\"}").also { it["body"] = text } }
+    val f = CacheFeature()
+    val h = fhMake(rec::fetch, fhF(f, fhMap("ttl", 10000)))
+    repeat(2) {
+      val answer = h.op(fhOp("load").path("/w/1"))
+      assertEquals(fhMap("id", "w1"), answer.data)
+      assertEquals(text, answer.ctx?.response?.body)
+    }
+    assertEquals(1, rec.calls.size)
+    for (entry in (held(f, "store") as Map<String, Any>).values) {
+      assertEquals(text.length.toLong(), held(entry, "size"))
+    }
+  }
+
   // Read from its text, each number would be a Long.
   @Test
   fun cache_valuesComeBackAsTheTransportGaveThem() {
@@ -797,6 +816,19 @@ class FeatureTest {
       assertEquals(want, (out["json"] as Supplier<*>).get(), what)
       assertEquals(1, f.bypass, what)
       assertEquals(0, (held(f, "store") as Map<*, *>).size, what)
+    }
+  }
+
+  @Test
+  fun cache_aMaxOfZeroOrBelowStoresNothing() {
+    assumeFeatures("cache")
+    for (max in listOf(0, -1)) {
+      var calls = 0
+      val f = CacheFeature()
+      val h = fhMake({ _, _, _ -> fhTexted("\"" + ++calls + "\"") }, fhF(f, fhMap("max", max)))
+      assertEquals(listOf<Any?>("1", "2"), List(2) { h.op(fhOp("load")).data }, "max $max")
+      assertEquals(listOf(0, 0, 2), listOf(f.hit, f.miss, f.bypass), "max $max")
+      assertEquals(0L, held(f, "size"), "max $max")
     }
   }
 
@@ -880,12 +912,15 @@ class FeatureTest {
   fun cache_anAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce() {
     assumeFeatures("cache")
     val shapes = linkedMapOf<String, Int>()
-    for (shape in listOf("no reader", "read by its json", "another type than JSON")) {
+    for (shape in listOf("no reader", "a null body", "read by its json", "another type than JSON")) {
       val body = FhLetGo()
       val rec = FhRecorder()
       rec.reply = { _, _ ->
         val res = fhHeld(200, body)
-        if ("read by its json" != shape) {
+        if ("a null body" == shape) {
+          res["stream"] = body
+          res["body"] = null
+        } else if ("read by its json" != shape) {
           res.remove("json")
         }
         if ("another type than JSON" == shape) {
@@ -897,7 +932,8 @@ class FeatureTest {
       h.op(fhOp("load").path("/w/1"))
       shapes[shape] = body.count()
     }
-    assertEquals(mapOf("no reader" to 1, "read by its json" to 0, "another type than JSON" to 0),
+    assertEquals(
+      mapOf("no reader" to 1, "a null body" to 1, "read by its json" to 0, "another type than JSON" to 0),
       shapes, "the answers were let go $shapes time(s)")
   }
 
@@ -1492,6 +1528,19 @@ class FeatureTest {
   // --- debug ----------------------------------------------------------------------
 
   @Test
+  fun debug_aMaxOfZeroOrBelowKeepsNothing() {
+    assumeFeatures("debug")
+    for (max in listOf(0, -1)) {
+      var seen = 0
+      val f = DebugFeature()
+      val h = fhMake(null, fhF(f, fhMap("max", max, "onEntry", Consumer<MutableMap<String, Any?>> { seen++ })))
+      h.op(fhOp("load"))
+      h.op(fhOp("list"))
+      assertEquals(listOf(0, 2), listOf(f.entries.size, seen), "max $max")
+    }
+  }
+
+  @Test
   fun debug_redactsAndHonoursOnEntryMax() {
     assumeFeatures("debug")
     val seen = mutableListOf<MutableMap<String, Any?>>()
@@ -1595,6 +1644,19 @@ class FeatureTest {
   }
 
   // --- audit ----------------------------------------------------------------------
+
+  @Test
+  fun audit_aMaxOfZeroOrBelowKeepsNothing() {
+    assumeFeatures("audit")
+    for (max in listOf(0, -1)) {
+      var sunk = 0
+      val f = AuditFeature()
+      val h = fhMake(null, fhF(f, fhMap("max", max, "sink", Consumer<MutableMap<String, Any?>> { sunk++ })))
+      h.op(fhOp("load"))
+      h.op(fhOp("list"))
+      assertEquals(listOf(0, 2), listOf(f.records.size, sunk), "max $max")
+    }
+  }
 
   @Test
   fun audit_oneRecordPerOpSinkActor() {

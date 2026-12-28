@@ -1,6 +1,7 @@
 package utility
 
 import (
+	"bytes"
 	"io"
 	"strconv"
 	"strings"
@@ -15,6 +16,13 @@ import (
 
 // The data key of a raw request body; like `$action`, never an argument name.
 const rawBodyKey = "$body"
+
+const byteOrderMark = "\uFEFF"
+
+// JSONBytes is a body as the JSON parser takes it.
+func JSONBytes(body []byte) []byte {
+	return bytes.TrimPrefix(body, []byte(byteOrderMark))
+}
 
 func IsJSONMedia(media string) bool {
 	m := strings.ToLower(strings.TrimSpace(strings.SplitN(media, ";", 2)[0]))

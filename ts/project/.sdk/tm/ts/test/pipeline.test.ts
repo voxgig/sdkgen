@@ -5,6 +5,7 @@ import { strictEqual, ok, deepStrictEqual } from 'node:assert'
 
 import { ProjectNameSDK, config, stdutil } from '..'
 import { DERIVED, featureOption, option } from '../dist/utility/OptionUtility'
+import { hasFeature } from './feature/harness'
 import { atHome, atPath, credential, pathOf, place, walk } from './utility/index'
 
 
@@ -142,10 +143,14 @@ describe('pipeline:direct', () => {
 
   test('an answer whose body direct() does not read is let go once', async () => {
     const shapes: Record<string, number> = {}
-    for (const shape of ['no content', 'no reader', 'read']) {
+    for (const shape of ['no content', 'no reader', 'a null body', 'read']) {
       const answer = held('no content' === shape ? 204 : 200)
-      if ('no content' === shape) {
+      const reader = answer.body
+      if ('no content' === shape || 'a null body' === shape) {
         answer.json = async () => ({})
+      }
+      if ('a null body' === shape) {
+        Object.assign(answer, { stream: reader, body: null })
       }
       if ('read' === shape) {
         answer.text = async () => '{}'
@@ -156,9 +161,9 @@ describe('pipeline:direct', () => {
       }))
       const res: any = await sdk.direct({ path: '/thing' })
       strictEqual(res.ok, true, shape + ': ' + res.err?.message)
-      shapes[shape] = answer.body.released
+      shapes[shape] = reader.released
     }
-    deepStrictEqual(shapes, { 'no content': 1, 'no reader': 1, read: 0 },
+    deepStrictEqual(shapes, { 'no content': 1, 'no reader': 1, 'a null body': 1, read: 0 },
       'the answers were let go ' + JSON.stringify(shapes) + ' time(s)')
   })
 })
@@ -881,10 +886,20 @@ describe('pipeline:result helpers', () => {
     deepStrictEqual(ctx.result.headers, {})
   })
 
-  test('resultBody skips parsing when the body is absent', async () => {
+  test('resultBody skips parsing when the body is null', async () => {
     const ctx = base({ response: { json: async () => ({ a: 1 }), body: null }, result: {} })
     await (stdutil as any).resultBody(ctx)
     strictEqual(ctx.result.body, undefined)
+  })
+
+  test("resultBody reads a file point's JSON error past a byte-order mark", async () => {
+    const ctx = base({
+      point: { response: { kind: 'raw', binary: true } },
+      response: { body: '\uFEFF{"id":"e1"}' },
+      result: { status: 422 },
+    })
+    await (stdutil as any).resultBody(ctx)
+    deepStrictEqual(ctx.result.body, { id: 'e1' })
   })
 
   // The agent and the body preview may carry a registered value; the body is
@@ -906,6 +921,63 @@ describe('pipeline:result helpers', () => {
     ok(message.includes('body: ' + 'x'.repeat(150) + '[redacted]'), message)
     ok(!message.includes(secret.slice(0, 8)), message)
   })
+})
+
+
+// A transport may answer with its `json` alone, as the README's does.
+describe('pipeline:an answer and its body', () => {
+
+  const ITEM = { id: 'mock01' }
+  const NONE = [true, undefined, undefined]
+  const EMPTY = { headers: { get: () => '0', forEach: (each: any) => each('0', 'content-length') } }
+  const bad = () => { throw new SyntaxError('no json') }
+
+  // What operations and then raw requests make of an answer, and how often its
+  // json was called.
+  const read = async (more: any, json: () => any, feature?: any): Promise<any[]> => {
+    let calls = 0
+    const fetch = async () => ({
+      status: 200, statusText: 'OK', headers: {}, json: async () => { calls++; return json() }, ...more,
+    })
+    const client: any = new ProjectNameSDK(atPath({ feature: feature ?? {}, system: { fetch } }))
+    const utility = client._utility
+    const seen: any[] = []
+    for (let n = 0; n < 2; n++) {
+      const ctx = utility.makeContext({ opname: 'load' }, client._rootctx)
+      ctx.spec = { step: 's', method: 'GET', headers: {}, base: 'http://h', prefix: '', suffix: '', parts: ['a'] }
+      await utility.makeRequest(ctx)
+      await utility.makeResponse(ctx)
+      seen.push([ctx.result.ok, ctx.result.body, ctx.result.err?.code])
+    }
+    for (let n = 0; n < 2; n++) {
+      const res = await client.direct({ path: 'b' })
+      seen.push([res.ok, res.data, res.err?.code])
+    }
+    return [seen, calls]
+  }
+
+  // Each answer, its json, what a request makes of it, and the calls of json
+  // without the cache and with it.
+  const cases: [string, any, () => any, any[], number, number][] = [
+    ['one that names no body is read by its json', {}, () => ITEM, [true, ITEM, undefined], 4, 2],
+    ['a text of its own is read past a byte-order mark', { text: async () => '\uFEFF{"id":"mock01"}' }, bad,
+      [true, ITEM, undefined], 0, 0],
+    ['a null body is no content', { body: null }, () => ITEM, NONE, 0, 0],
+    ['a 204 that names no body has no content', { status: 204 }, () => ITEM, NONE, 0, 0],
+    ['nor has an answer of no length', EMPTY, () => ITEM, NONE, 0, 0],
+    ['a json that fails is an error', {}, bad, [false, undefined, 'response_json_invalid'], 4, 4],
+    ['an HTTP failure stays the error', { status: 500 }, bad, [false, undefined, 'request_status'], 4, 4],
+  ]
+
+  for (const [name, more, json, want, calls, cached] of cases) {
+    test(name, async () => {
+      deepStrictEqual(await read(more, json), [[want, want, want, want], calls])
+    })
+    test(name + ', with the cache', { skip: !hasFeature('cache') }, async () => {
+      deepStrictEqual(await read(more, json, { cache: { active: true, ttl: 10000 } }),
+        [[want, want, want, want], cached])
+    })
+  }
 })
 
 

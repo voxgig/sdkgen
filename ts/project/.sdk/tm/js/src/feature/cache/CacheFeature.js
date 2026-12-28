@@ -1,8 +1,9 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
-const { headerValue, isJsonMedia } = require('../../utility/MediaUtility')
+const { headerValue, isJsonMedia, jsonText } = require('../../utility/MediaUtility')
 const { bareOf } = require('../../utility/OriginUtility')
+const { hasBody } = require('../../utility/ResultBodyUtility')
 const { jsonify } = require('../../utility/StructUtility')
 const { cancelBody } = require('../../utility/TransferUtility')
 
@@ -165,8 +166,14 @@ class CacheFeature extends BaseFeature {
         unread = null == text ? err : undefined
       }
     }
-    else if ('function' === typeof res.json) {
-      try { data = await res.json() } catch (_e) { }
+    else if ('function' === typeof res.json && hasBody(res)) {
+      try {
+        data = await res.json()
+      }
+      catch (err) {
+        failed = true
+        unread = err
+      }
     }
     else {
       await cancelBody(res)
@@ -177,7 +184,7 @@ class CacheFeature extends BaseFeature {
     }
     const snapshot = {
       status: res.status, statusText: res.statusText, headers, reads, text, unread, failed,
-      url: res.url,
+      url: res.url, body: null === res.body ? null : 'not-used',
       data: reads ? undefined : copyValue(data),
     }
     return { snapshot, data: reads ? data : copyValue(data) }
@@ -195,21 +202,20 @@ class CacheFeature extends BaseFeature {
   // one made of the entry when first asked for.
   _replay(snapshot, data) {
     const headers = snapshot.headers || {}
+    const read = () => {
+      if (null != snapshot.unread) {
+        throw snapshot.unread
+      }
+      return snapshot
+    }
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
       // Where the answer came from, which the cost feature checks before it reads a price.
       ...('string' === typeof snapshot.url ? { url: snapshot.url } : {}),
-      body: 'not-used',
-      json: async () => data ??= this._body(snapshot),
-      ...(!snapshot.reads ? {} : {
-        text: async () => {
-          if (null != snapshot.unread) {
-            throw snapshot.unread
-          }
-          return snapshot.text
-        },
-      }),
+      body: snapshot.body,
+      json: async () => data ??= this._body(read()),
+      ...(!snapshot.reads ? {} : { text: async () => read().text }),
       headers: {
         get(key) { return headers[String(key).toLowerCase()] },
         forEach(callback) {
@@ -241,8 +247,9 @@ class CacheFeature extends BaseFeature {
   }
 
 
+  // No text where the store may hold no entry.
   _sizeMax() {
-    return this._options.size?.max ?? 33554432
+    return (this._options.max ?? 256) < 1 ? -1 : this._options.size?.max ?? 33554432
   }
 
 
@@ -316,7 +323,7 @@ function cacheLifetime(headers, ttl) {
 
 
 function parseBody(text) {
-  return '' === text.trim() ? undefined : JSON.parse(text)
+  return '' === text.trim() ? undefined : JSON.parse(jsonText(text))
 }
 
 

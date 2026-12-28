@@ -335,7 +335,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
         var bodyErr: RuntimeException = null
         if (!noBody) {
           Struct.getprop(fm, "json") match {
-            case jf: Supplier[_] =>
+            case jf: Supplier[_] if Response.hasBody(fm) =>
               jsonData =
                 try jf.asInstanceOf[Supplier[Object]].get()
                 catch { case _: RuntimeException if events => null }

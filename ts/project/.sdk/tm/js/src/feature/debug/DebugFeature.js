@@ -162,7 +162,7 @@ class DebugFeature extends BaseFeature {
     const buf = client._debug.entries
     buf.push(entry)
     const max = null == this._options.max ? 100 : this._options.max
-    while (buf.length > max) {
+    while (0 < buf.length && max < buf.length) {
       buf.shift()
     }
 

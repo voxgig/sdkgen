@@ -87,7 +87,19 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     end
 
     if ttl > 0
-      snapshot, data = _snapshot(res)
+      given = nil
+      if res["json"].is_a?(Proc) && ProjectNameUtilities.body?(res)
+        begin
+          given = res["json"].call
+        rescue StandardError => failed
+          # Not stored: the operation meets the failure.
+          _track("bypass")
+          return res.merge("json" => -> { raise failed }), nil
+        end
+      else
+        ProjectNameUtilities.cancel_body(res)
+      end
+      snapshot, data = _snapshot(res, given)
       size = self.class.size(snapshot)
       if size > _size_max
         _track("bypass")
@@ -199,23 +211,13 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
   # What the store keeps of a response, and the body of this answer. It keeps
   # the text where reading it gives what the answer's json gave, else a copy of
   # those values.
-  def _snapshot(res)
-    given = nil
-    jf = res["json"]
-    if jf.is_a?(Proc)
-      begin
-        given = jf.call
-      rescue StandardError
-        given = nil
-      end
-    else
-      ProjectNameUtilities.cancel_body(res)
-    end
+  def _snapshot(res, given)
     snapshot = {
       "status" => res["status"],
       "statusText" => res["statusText"],
       "headers" => res["headers"].is_a?(Hash) ? res["headers"].dup : {},
       "text" => res["body"].is_a?(String) ? res["body"].dup : nil,
+      "empty" => !ProjectNameUtilities.body?(res),
       "valued" => false,
       "data" => nil,
     }
@@ -231,7 +233,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
   # A body of one answer's own.
   def _body(snapshot)
     return self.class.copy(snapshot["data"]) if snapshot["valued"]
-    JSON.parse(snapshot["text"])
+    JSON.parse(ProjectNameUtilities.json_text(snapshot["text"]))
   rescue StandardError
     nil
   end
@@ -242,7 +244,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     {
       "status" => snapshot["status"],
       "statusText" => snapshot["statusText"],
-      "body" => snapshot["text"].nil? ? ["not-used"] : snapshot["text"].dup,
+      "body" => snapshot["empty"] ? nil : snapshot["text"]&.dup || ["not-used"],
       "json" => -> { data },
       "headers" => snapshot["headers"].dup,
     }
@@ -265,7 +267,9 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     @size -= entry["size"] unless entry.nil?
   end
 
+  # No text where the store may hold no entry.
   def _size_max
+    return -1 if !@options["max"].nil? && @options["max"] < 1
     size = @options["size"]
     max = size["max"] if size.is_a?(Hash)
     max.nil? ? 33554432 : max

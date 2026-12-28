@@ -12,6 +12,8 @@ namespace util {
 // declared argument name.
 constexpr const char* RAW_BODY = "$body";
 
+// The JSON of a body's text, past a byte-order mark at its start.
+Value parseJson(const std::string& text);
 bool isJsonMedia(const Value& v);
 bool isTextMedia(const std::string& type);
 bool isBinaryResponse(const Value& point, const std::string& declared);

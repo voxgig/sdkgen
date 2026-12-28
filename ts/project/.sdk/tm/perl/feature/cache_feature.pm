@@ -102,7 +102,23 @@ sub through {
   }
 
   if ($ttl > 0) {
-    my ($snapshot, $data) = _snapshot($res);
+    my $given;
+    if (ref $res->{json} eq 'CODE' && ProjectNameUtilities::has_body($res)) {
+      my $failed;
+      {
+        local $@;
+        $failed = $@ unless eval { $given = $res->{json}->(); 1 };
+      }
+      if (defined $failed) {
+        # Not stored: the operation meets the failure.
+        $self->_track('bypass');
+        return ({ %$res, 'json' => sub { die $failed } }, undef);
+      }
+    }
+    else {
+      ProjectNameUtilities::cancel_body($res);
+    }
+    my ($snapshot, $data) = _snapshot($res, $given);
     my $size = _cache_size($snapshot);
     if ($size > $self->_size_max) {
       $self->_track('bypass');
@@ -168,8 +184,10 @@ sub _drop {
   return;
 }
 
+# No text where the store may hold no entry.
 sub _size_max {
   my ($self) = @_;
+  return -1 if defined $self->{options}{max} && $self->{options}{max} < 1;
   my $size = $self->{options}{size};
   my $max = Voxgig::Struct::ismap($size) ? $size->{max} : undef;
   return defined $max ? $max : 33554432;
@@ -287,21 +305,14 @@ sub _cache_same {
 # the text where reading it gives what the answer's json gave, else a copy of
 # those values.
 sub _snapshot {
-  my ($res) = @_;
-  my $given;
-  my $jf = $res->{json};
-  if (ref $jf eq 'CODE') {
-    $given = eval { $jf->() };
-  }
-  else {
-    ProjectNameUtilities::cancel_body($res);
-  }
+  my ($res, $given) = @_;
   my $body = $res->{body};
   my $snapshot = {
     'status' => $res->{status},
     'statusText' => $res->{statusText},
     'headers' => Voxgig::Struct::ismap($res->{headers}) ? { %{ $res->{headers} } } : {},
     'text' => defined $body && !ref $body ? $body : undef,
+    'empty' => !ProjectNameUtilities::has_body($res),
     'valued' => 0,
     'data' => undef,
   };
@@ -321,7 +332,7 @@ sub _cache_body {
   my $data;
   if ($snapshot->{text} =~ /\S/) {
     local $@;
-    eval { $data = Voxgig::Struct::parse_json($snapshot->{text}); 1 };
+    eval { $data = Voxgig::Struct::parse_json(ProjectNameUtilities::json_text($snapshot->{text})); 1 };
   }
   return $data;
 }
@@ -337,10 +348,12 @@ sub _cache_size {
 # no text the original did not.
 sub _replay {
   my ($snapshot, $data) = @_;
+  my $body = $snapshot->{text};
+  open($body, '<', \'not-used') unless defined $body || $snapshot->{empty};
   return {
     'status' => $snapshot->{status},
     'statusText' => $snapshot->{statusText},
-    'body' => $snapshot->{text} // do { open(my $fh, '<', \'not-used'); $fh },
+    'body' => $body,
     'json' => sub { $data },
     'headers' => { %{ $snapshot->{headers} } },
   };

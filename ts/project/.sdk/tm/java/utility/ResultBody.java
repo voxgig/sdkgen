@@ -42,7 +42,7 @@ public final class ResultBody {
     Object parsed = null;
     if (!text.isBlank()) {
       try {
-        parsed = Json.parse(text);
+        parsed = Json.parse(Media.jsonText(text));
       }
       catch (RuntimeException e) {
         parsed = null;
@@ -73,7 +73,8 @@ public final class ResultBody {
         readEvents(ctx, response, result);
         return result;
       }
-      if (response != null && response.jsonFunc != null && response.body != null) {
+      if (response != null && response.jsonFunc != null
+          && (response.body != null || response.jsonOnly)) {
         result.body = response.jsonFunc.get();
       }
       else if (response != null && result.err != null) {
@@ -122,7 +123,7 @@ public final class ResultBody {
       result.err = refused;
       return;
     }
-    Object json = Json.parseOrNull(result.text);
+    Object json = Json.parseOrNull(Media.jsonText(result.text));
     result.body = json != null ? json
         : new LinkedHashMap<String, Object>(Map.of(Media.RAW_BODY, result.text));
   }

@@ -753,6 +753,29 @@ public class FeatureTest {
     }
   }
 
+  @Test
+  public void cache_aByteOrderMarkStaysInTheTextAlone() {
+    assumeFeatures("cache");
+    String text = "\uFEFF{\"id\":\"w1\"}";
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) -> {
+      Map<String, Object> res = fhTexted("{\"id\":\"w1\"}", null);
+      res.put("body", text);
+      return res;
+    };
+    CacheFeature f = new CacheFeature();
+    FhHarness h = fhMake(rec::fetch, fhF(f, fhMap("ttl", 10000)));
+    for (int n = 0; n < 2; n++) {
+      FhOpResult answer = h.op(fhOp("load").path("/w/1"));
+      assertEquals(fhMap("id", "w1"), answer.data);
+      assertEquals(text, answer.ctx.response.body);
+    }
+    assertEquals(1, rec.calls.size());
+    for (Object entry : ((Map<?, ?>) held(f, "store")).values()) {
+      assertEquals((long) text.length(), held(entry, "size"));
+    }
+  }
+
   // Read from its text, each number would be a Long.
   @Test
   public void cache_valuesComeBackAsTheTransportGaveThem() {
@@ -831,6 +854,21 @@ public class FeatureTest {
       assertEquals(1, f.bypass);
       assertEquals(0, ((Map<?, ?>) held(f, "store")).size());
     });
+  }
+
+  @Test
+  public void cache_aMaxOfZeroOrBelowStoresNothing() {
+    assumeFeatures("cache");
+    for (int max : new int[] {0, -1}) {
+      AtomicInteger calls = new AtomicInteger();
+      CacheFeature f = new CacheFeature();
+      FhHarness h = fhMake((ctx, url, fetchdef) -> fhTexted("\"" + calls.incrementAndGet() + "\"", null),
+          fhF(f, fhMap("max", max)));
+      assertEquals("1", h.op(fhOp("load")).data, "max " + max);
+      assertEquals("2", h.op(fhOp("load")).data, "max " + max);
+      assertEquals(List.of(0, 0, 2), List.of(f.hit, f.miss, f.bypass), "max " + max);
+      assertEquals(0L, held(f, "size"), "max " + max);
+    }
   }
 
   @Test
@@ -918,12 +956,16 @@ public class FeatureTest {
   public void cache_anAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce() {
     assumeFeatures("cache");
     Map<String, Integer> shapes = new LinkedHashMap<>();
-    for (String shape : List.of("no reader", "read by its json", "another type than JSON")) {
+    for (String shape : List.of("no reader", "a null body", "read by its json", "another type than JSON")) {
       FhLetGo body = new FhLetGo();
       FhRecorder rec = new FhRecorder();
       rec.reply = (n, fetchdef) -> {
         Map<String, Object> res = fhHeld(200, body);
-        if (!"read by its json".equals(shape)) {
+        if ("a null body".equals(shape)) {
+          res.put("stream", body);
+          res.put("body", null);
+        }
+        else if (!"read by its json".equals(shape)) {
           res.remove("json");
         }
         if ("another type than JSON".equals(shape)) {
@@ -935,7 +977,8 @@ public class FeatureTest {
       h.op(fhOp("load").path("/w/1"));
       shapes.put(shape, body.count());
     }
-    assertEquals(Map.of("no reader", 1, "read by its json", 0, "another type than JSON", 0),
+    assertEquals(
+        Map.of("no reader", 1, "a null body", 1, "read by its json", 0, "another type than JSON", 0),
         shapes, "the answers were let go " + shapes + " time(s)");
   }
 
@@ -1583,6 +1626,20 @@ public class FeatureTest {
   // --- debug ----------------------------------------------------------------------
 
   @Test
+  public void debug_aMaxOfZeroOrBelowKeepsNothing() {
+    assumeFeatures("debug");
+    for (int max : new int[] {0, -1}) {
+      List<Map<String, Object>> seen = new ArrayList<>();
+      DebugFeature f = new DebugFeature();
+      FhHarness h = fhMake(null, fhF(f, fhMap(
+          "max", max, "onEntry", (Consumer<Map<String, Object>>) seen::add)));
+      h.op(fhOp("load"));
+      h.op(fhOp("list"));
+      assertEquals(List.of(0, 2), List.of(f.entries.size(), seen.size()), "max " + max);
+    }
+  }
+
+  @Test
   public void debug_redactsAndHonoursOnEntryMax() {
     assumeFeatures("debug");
     List<Map<String, Object>> seen = new ArrayList<>();
@@ -1692,6 +1749,20 @@ public class FeatureTest {
   }
 
   // --- audit ----------------------------------------------------------------------
+
+  @Test
+  public void audit_aMaxOfZeroOrBelowKeepsNothing() {
+    assumeFeatures("audit");
+    for (int max : new int[] {0, -1}) {
+      List<Map<String, Object>> sunk = new ArrayList<>();
+      AuditFeature f = new AuditFeature();
+      FhHarness h = fhMake(null, fhF(f, fhMap(
+          "max", max, "sink", (Consumer<Map<String, Object>>) sunk::add)));
+      h.op(fhOp("load"));
+      h.op(fhOp("list"));
+      assertEquals(List.of(0, 2), List.of(f.records.size(), sunk.size()), "max " + max);
+    }
+  }
 
   @Test
   public void audit_oneRecordPerOpSinkActor() {

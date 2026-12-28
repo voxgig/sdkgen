@@ -18,6 +18,12 @@ if TYPE_CHECKING:
 RAW_BODY = "$body"
 
 
+# A body's text as the JSON parser takes it, without a byte-order mark at its
+# start.
+def json_text(text: str) -> str:
+    return text.removeprefix("\ufeff")
+
+
 def is_json_media(media: Any) -> bool:
     m = str(media if media is not None else "").split(";")[0].strip().lower()
     return m == "application/json" or m == "text/json" or m.endswith("+json")
@@ -65,6 +71,15 @@ def accept_of(point: dict[str, Any] | None) -> str | None:
             if isinstance(m, str) and m != "":
                 types.append(m)
     return ", ".join(types)
+
+
+# Whether an answer has a body to read. A None one is no content; one left out
+# is read by the answer's json, unless its status or its length says none.
+def has_body(res: dict[str, Any]) -> bool:
+    if "body" in res:
+        return res["body"] is not None
+    return res.get("status") not in (204, 304) and \
+        "0" != header_value(res.get("headers"), "content-length")
 
 
 # A header's value, from a map in any spelling of its name.

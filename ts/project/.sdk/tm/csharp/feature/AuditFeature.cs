@@ -128,7 +128,7 @@ public class AuditFeature : BaseFeature
             record["seq"] = _seq;
             record = Fclean(ctx, record);
             Records.Add(record);
-            while (Records.Count > max)
+            while (Math.Max(0, max) < Records.Count)
             {
                 Records.RemoveAt(0);
             }

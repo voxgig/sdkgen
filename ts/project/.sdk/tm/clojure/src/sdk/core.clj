@@ -110,8 +110,11 @@
         (when (< (aget pos 0) n) (fail))
         v))))
 
-;; The values of a body's text; a blank one has none.
-(defn read-json [^String text] (when-not (str/blank? text) (json-parse text)))
+;; The values of a body's text, past a byte-order mark at its start; a blank
+;; one has none.
+(defn read-json [^String text]
+  (let [text (if (str/starts-with? text "\uFEFF") (subs text 1) text)]
+    (when-not (str/blank? text) (json-parse text))))
 
 ;; The option spec, parsed ONCE. sdk.schema holds the raw JSON and nothing
 ;; else — it cannot parse its own data without requiring this namespace,
@@ -321,17 +324,34 @@
 ;; Response (atom-map).
 ;; ---------------------------------------------------------------------------
 
+(declare header-value)
+
+(defn has-body?
+  "Whether an answer has a body to read. A nil one is no content; one left out
+  is read by the answer's json, unless its status or its length says none."
+  [res]
+  (if (and (instance? java.util.Map res) (.containsKey ^java.util.Map res "body"))
+    (some? (mget res "body"))
+    (not (or (contains? #{204 304} (to-int (mget res "status")))
+             (= "0" (header-value (mget res "headers") "content-length"))))))
+
+;; An HTTP failure stays the error where its json throws.
+(defn- quiet [jf] (fn [] (try (jf) (catch Throwable _ nil))))
+
 (defn make-response [resmap]
   (let [m (or resmap (vs/jm))
         g (fn [k] (mget m k))
         s (g "status")
         st (g "statusText")
-        jf (g "json")]
+        jf (g "json")
+        json-only (and (nil? (g "body")) (has-body? m))]
     (atom {:status (if (number? s) (long s) -1)
            :status-text (if (string? st) st "")
            :headers (g "headers")
-           :json (when (vs/isfunc jf) jf)
+           :json (when (vs/isfunc jf) (if (and json-only (number? s) (<= 400 s)) (quiet jf) jf))
            :body (g "body")
+           ;; An answer that names no body is read by its json alone.
+           :json-only json-only
            :err (g "err")
            ;; A reader of the body, its headers readable before the first byte.
            :stream (or (g "stream") (when (instance? java.io.InputStream (g "body")) (g "body")))
@@ -2545,7 +2565,7 @@
       (do (oset! result :body given)
           (when (string? body) (oset! result :text body)))
       (let [[text err] (read-text ctx response)
-            parsed (when (and streamed (nil? err)) (try (json-parse text) (catch Exception _ nil)))]
+            parsed (when (and streamed (nil? err)) (try (read-json text) (catch Exception _ nil)))]
         (if err
           (oset! result :err err)
           (do (oset! result :body (if (some? parsed) parsed (text-record text)))
@@ -2612,10 +2632,10 @@
     (cancel-body response)
     (let [text (String. (.toByteArray out) "UTF-8")]
       (oset! response :body text)
-      (when-let [v (try (json-parse text) (catch Exception _ nil))] (oset! response :json (fn [] v))))))
+      (when-let [v (try (read-json text) (catch Exception _ nil))] (oset! response :json (fn [] v))))))
 
 (defn- json-body [ctx response result]
-  (when (and result response (oget response :json) (oget response :body))
+  (when (and result response (oget response :json) (or (oget response :body) (oget response :json-only)))
     (oset! result :body ((oget response :json))))
   (when (and result response (string? (oget response :body)))
     (oset! result :text (oget response :body)))
