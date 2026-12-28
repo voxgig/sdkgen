@@ -196,6 +196,9 @@ class ProjectNameMedia
         if (is_resource($body)) {
             return $body;
         }
+        if ('graphql' === \Voxgig\Struct\Struct::getprop($point, 'kind')) {
+            $body = ProjectNameGraphql::objects($point, $body);
+        }
         if (\Voxgig\Struct\Struct::isnode($body) || self::isJsonRequest($point)) {
             return \Voxgig\Struct\Struct::jsonify($body, ['indent' => 0]);
         }

@@ -398,7 +398,7 @@ class ProjectNameSDK implements \JsonSerializable
         $res = $this->raw_request([
             "method" => "POST",
             "headers" => ["content-type" => "application/json"],
-            "body" => ["query" => $query, "variables" => $variables ?? []],
+            "body" => ProjectNameGraphql::objects(null, ["query" => $query, "variables" => $variables ?? []]),
             "ctrl" => $ctrl ?? [],
         ]);
 

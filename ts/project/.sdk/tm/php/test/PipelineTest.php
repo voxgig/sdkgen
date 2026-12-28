@@ -1702,6 +1702,33 @@ class PipelineTest extends TestCase
         return [$operated, $asked, $calls];
     }
 
+    public function test_graphql_variables_go_out_as_a_map_an_empty_one_too(): void
+    {
+        $sent = [];
+        $client = new ProjectNameSDK(Runner::atPath(['base' => 'http://h', 'auth' => ['active' => false],
+            'feature' => ['retry' => ['active' => false], 'cache' => ['active' => false]],
+            'system' => ['fetch' => function ($url, $init) use (&$sent) {
+                $sent[] = $init['body'];
+                return [['status' => 200, 'statusText' => 'OK', 'headers' => [], 'json' => fn () => ['data' => []]], null];
+            }],
+        ]));
+        $client->graphql('q');
+        $client->graphql('q', ['ids' => []]);
+
+        $point = ['kind' => 'graphql', 'graphql' => ['doc' => 'q', 'vars' => [
+            ['name' => 'id', 'from' => 'id'], ['name' => 'input', 'from' => '']]]];
+        foreach ([[], ['input' => []], ['id' => 'a', 'input' => ['title' => 't']]] as $variables) {
+            $sent[] = ProjectNameMedia::requestBody($point, ['query' => 'q', 'variables' => $variables]);
+        }
+        $this->assertSame([
+            '{"query":"q","variables":{}}',
+            '{"query":"q","variables":{"ids":[]}}',
+            '{"query":"q","variables":{}}',
+            '{"query":"q","variables":{"input":{}}}',
+            '{"query":"q","variables":{"id":"a","input":{"title":"t"}}}',
+        ], $sent);
+    }
+
     public function test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body(): void
     {
         foreach (self::answers() as $name => [$more, $json, $operation, $direct, $calls]) {
