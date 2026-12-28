@@ -228,7 +228,8 @@ type Launch = { file: string, args: string[], env?: NodeJS.ProcessEnv, shell?: b
 // Every toolchain child starts here. On POSIX it runs under childgroup.js,
 // which stops its whole process group at the timeout and, off CI, sweeps
 // what the group leaves. A windows BATCH FILE shim (`mvn.cmd`) needs a shell
-// (CVE-2024-27980), and its path quoted so `C:\Program Files` stays one word.
+// (CVE-2024-27980), and its path quoted so `C:\Program Files` stays one word,
+// as is an argument the shell would read otherwise.
 function launch(cmd: string, args: string[], timeoutMs: number, env?: NodeJS.ProcessEnv): Launch {
   const childEnv = LANE_LEAN ? laneEnv(env ?? process.env) : env
   if (GROUPED) {
@@ -236,7 +237,8 @@ function launch(cmd: string, args: string[], timeoutMs: number, env?: NodeJS.Pro
       args: [CHILDGROUP, String(timeoutMs), LANE_LEAN ? '1' : '0', cmd, ...args] }
   }
   const shim = /\.(cmd|bat)$/i.test(cmd)
-  return { file: shim ? '"' + cmd + '"' : cmd, args, env: childEnv, ...(shim ? { shell: true } : {}) }
+  return !shim ? { file: cmd, args, env: childEnv } : { file: '"' + cmd + '"', shell: true, env: childEnv,
+    args: args.map((arg) => /[\s&|<>^()]/.test(arg) ? '"' + arg + '"' : arg) }
 }
 
 
@@ -1537,6 +1539,8 @@ main: kit: feature: secrets: { active: true plugin: vault: active: true }`, ['te
       materialise({ [two.file]: two.source, ...two.beside }, dir)
       const ran = two.run(tool, Path.join(dir, two.file), roots)
       if (ran.timedOut) return t.skip(target + ': ' + ran.out)
+      const gap = missingHere(ran, ['c', 'cpp'].includes(target) ? SECRETS_PLUGIN_UNBUILDABLE : undefined)
+      if (null != gap) return t.skip(target + ': not buildable here: ' + gap)
       ok(ran.ok, target + ': a program with two generated SDKs fails:\n' + tail(ran.out))
       deepStrictEqual(ran.out.trim().split(/\r?\n/), [...TWO_KEYS, ...(two.says ?? [])], tail(ran.out))
     })
@@ -20713,12 +20717,14 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       const cmd = phpunitViaComposer([])
       if (null == php || null == cmd) return null
       // A run per file: an older PHPUnit takes one test file a run.
+      const files = ['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'FileContentTest.php']
+        .map((f) => Path.join('test', f))
       return {
         bin: php,
-        args: ['-r', '$rc = 0; foreach (array_slice($argv, 2) as $f) { passthru($argv[1] . ' +
-          '" " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
-          [cmd.bin, ...cmd.args].map((p) => "'" + p + "'").join(' '),
-          ...['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'FileContentTest.php'].map((f) => Path.join('test', f))],
+        args: ['-r', '$cmd = array_map("escapeshellarg", array_slice($argv, 1)); $rc = 0; ' +
+          'foreach (array_splice($cmd, 0, ' + files.length + ') as $f) { ' +
+          'passthru(implode(" ", [...$cmd, $f]), $code); $rc = $rc ?: $code; } exit($rc);',
+        ...files, cmd.bin, ...cmd.args],
       }
     },
   },
@@ -24685,11 +24691,12 @@ print("loaded: " .. (err and tostring(err) or planet:data_get().name))
 
 
 const PERL_INSTALLED = `use strict; use warnings;
+use Cwd ();
 use DemoSDK;
-my $tree = shift;
+my $tree = Cwd::realpath(shift);
 my $client = DemoSDK->test({ entity => { planet => { p1 => { id => 'p1', name => 'Mars' } } } });
 my $planet = $client->Planet->load({ id => 'p1' });
-my @from = grep { m{/DemoSDK[/.]} } values %INC;
+my @from = map { Cwd::realpath($_) } grep { m{/DemoSDK[/.]} } values %INC;
 print 'installed: ', scalar(@from), ' module(s), ', scalar(grep { !m{^\\Q$tree\\E/} } @from), " from elsewhere\\n";
 print 'loaded: ', $planet->data_get->{name}, "\\n";
 `
