@@ -6978,6 +6978,28 @@ to a server that goes on sending depends on the target, as
 the events one by one still reads them in a transport of its own, given as
 `system.fetch`.
 
+### Expect `timeout` to cover the body of an answer
+
+The deadline of the `timeout` feature now runs until the body of the answer has
+been read. In some SDKs it ended with the headers, or covered a body only in
+part:
+
+| Target | Before |
+| --- | --- |
+| `ts`, `js` | A body was under no deadline, and while the feature was on, a `signal` did not end its read either. |
+| `go` | A declared text could fail although it arrived in time, and a large one mostly did. |
+| `java`, `kotlin`, `scala`, `csharp`, `swift` | A declared text was under no deadline. |
+| `py` | A body sent slowly was read to its end before the call failed. |
+| `rust` | Any body was read to its end before the call failed. |
+
+A call whose body takes longer than the `ms` of the feature therefore fails with
+the code `timeout` where it returned before. Give `ms` a larger value where an
+API takes that long, as one that answers with an event stream often does. A file
+transfer still has no deadline, but the two limits of its own.
+
+Where `retry` wraps a `timeout`, an attempt whose body is late is sent again. The
+[`timeout` reference](../reference/features.md#timeout) says what each target does.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

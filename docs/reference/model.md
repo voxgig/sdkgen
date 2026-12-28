@@ -224,10 +224,8 @@ server that goes on sending depends on the target:
 
 | Target | What ends the call |
 | --- | --- |
-| `go`, `java`, `kotlin`, `scala` | `limit.buffer`, the `timeout` feature, or a `signal`. |
-| `ts`, `js` | `limit.buffer`, or a `signal` where the `timeout` feature is not active. |
-| `c` | `limit.buffer`, or the `timeout` feature. |
-| `py`, `rust` | `limit.buffer`. |
+| `ts`, `js`, `go`, `java`, `kotlin`, `scala` | `limit.buffer`, the `timeout` feature, or a `signal`. |
+| `py`, `rust`, `c` | `limit.buffer`, or the `timeout` feature. |
 | `csharp`, `swift` | The `timeout` feature, or a `signal`. |
 | `rb`, `php`, `perl`, `elixir`, `clojure` | The `timeout` feature. |
 | `lua` | Nothing. |
