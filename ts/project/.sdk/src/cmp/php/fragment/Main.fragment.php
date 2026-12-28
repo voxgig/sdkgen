@@ -456,10 +456,10 @@ class ProjectNameSDK implements \JsonSerializable
     private static function _copy(mixed $val): mixed
     {
         if (is_array($val)) {
-            return array_map([self::class, 'copy'], $val);
+            return array_map([self::class, '_copy'], $val);
         }
         if ($val instanceof \stdClass) {
-            return (object)array_map([self::class, 'copy'], get_object_vars($val));
+            return (object)array_map([self::class, '_copy'], get_object_vars($val));
         }
         return $val;
     }
