@@ -9,8 +9,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
+import { ocamlListMatch, ocamlString } from './utility_ocaml'
 import { fileLang } from './fileexample_ocaml'
+import { ocamlAccessor } from './Language_ocaml'
 
 
 // A type-correct OCaml `value` literal. Strings render the quoted placeholder.
@@ -147,7 +148,7 @@ let client = Sdk_client.test ()
 
     // Entity accessor functions
     publishedEntities.map((ent: any) => {
-      const fn = ocamlVarName(ent.name)
+      const fn = ocamlAccessor(ent.name)
       Content(`#### \`Sdk_client.${fn} client entopts : entity_obj\`
 
 Create a new \`${ent.Name}\` entity accessor. Pass \`Noval\` for none.
@@ -193,7 +194,7 @@ on error.
       const opnames = entityOps(ent)
       const fields = Object.values(ent.fields || {})
       const idF = entityIdField(ent)
-      const fn = ocamlVarName(ent.name)
+      const fn = ocamlAccessor(ent.name)
 
       Content(`
 ---

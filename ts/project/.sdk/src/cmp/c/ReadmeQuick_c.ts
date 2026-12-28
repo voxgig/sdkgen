@@ -7,9 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cListMatch, cString, quickClient } from './utility_c'
+import { cIdent, cListMatch, cString, quickClient } from './utility_c'
 
-import { LANG } from './Language_c'
+import { LANG, cEntityName } from './Language_c'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -71,7 +71,7 @@ if (NULL == client) {
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
     const article = /^[aeiou]/i.test(eName) ? 'an' : 'a'
-    const evar = cVarName(exampleEntity.name)
+    const evar = cEntityName(exampleEntity.name)
     const acc = `${ident}_${evar}`
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: `idF` is the entity's id-like MATCH field name, or
@@ -104,7 +104,7 @@ if (err) {
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
-      const neVar = cVarName(nestedEntity.name)
+      const neVar = cEntityName(nestedEntity.name)
       const neAcc = `${ident}_${neVar}`
 
       const neIdF = entityIdField(nestedEntity)

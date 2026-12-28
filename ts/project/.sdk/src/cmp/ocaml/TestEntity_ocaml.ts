@@ -16,7 +16,8 @@ import {
   opReachable,
 } from '@voxgig/sdkgen'
 
-import { ocamlString, ocamlVarName } from './utility_ocaml'
+import { ocamlString } from './utility_ocaml'
+import { ocamlAccessor } from './Language_ocaml'
 
 
 // Generated per-entity test: the accessor yields an entity with the right
@@ -29,7 +30,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const { model } = props.ctx$
   const fileflow = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
 
-  const fn = ocamlVarName(entity.name)
+  const fn = ocamlAccessor(entity.name)
   const hasList = opReachable(entity.op?.list, [])
   // A plain load on a route that answers bytes is refused before it is sent.
   const ownBytes = entitySlots(entity).some((slot: any) => '' === slot.name && null != slot.read)
@@ -226,7 +227,7 @@ let () =
 // shared fixture setup and no live mode, so every step runs offline against
 // the test feature's byte store and a text body is left to a live run.
 function fileFlowTest(entity: any, flow: any): string {
-  const fn = ocamlVarName(entity.name)
+  const fn = ocamlAccessor(entity.name)
   const idField = entity.id?.field || 'id'
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
   const created = steps.some((step: any) => 'create' === step.o)

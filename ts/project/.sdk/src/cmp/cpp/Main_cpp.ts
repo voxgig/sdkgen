@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each,
   File, Copy, Folder, Fragment, Content,
-  codecExcludes, entityClassName, entityCollection,
+  codecExcludes, entityCollection,
   TEST_CONTROL_EXCLUDE,
   inactiveFeatureExcludes,
   pluginExcludes,
@@ -37,6 +37,7 @@ import { EntityTypes } from './EntityTypes_cpp'
 import { PrepareAuth } from './PrepareAuth_cpp'
 import { CodecIndex } from './CodecIndex_cpp'
 import { ownNames } from './utility_cpp'
+import { cppClassName } from './Language_cpp'
 
 
 const Main = cmp(async function Main(props: any) {
@@ -102,7 +103,7 @@ const Main = cmp(async function Main(props: any) {
           Content(`
   // By name, for code that knows no entity (the codec suite); null for none.
   SdkEntityPtr entityByName(const std::string& name, Value entopts = Value::undef()) {
-${each(entity, (ent: ModelEntity) => `    if ("${ent.name}" == name) return std::make_shared<${entityClassName(ent, coll)}>(this, entopts);
+${each(entity, (ent: ModelEntity) => `    if ("${ent.name}" == name) return std::make_shared<${cppClassName(ent, coll)}>(this, entopts);
 `).join('')}    (void)entopts;
     return nullptr;
   }

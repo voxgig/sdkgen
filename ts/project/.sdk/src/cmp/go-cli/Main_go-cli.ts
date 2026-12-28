@@ -16,7 +16,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { goModule, goVersion } from './Language_go-cli'
+import { goModule, goVersion, goAccessor } from './Language_go-cli'
 
 
 const BORU_ENG_VERSION = 'v0.0.2-0.20260804163932-0d66b55c5110'
@@ -815,7 +815,7 @@ clean:
           const own = item.slots.every((slot: any) => '' === slot.name)
           const named = item.slots.some((slot: any) => '' === slot.name) ? '...string' : 'string'
           return `\tcase ${JSON.stringify(String(item.ent.name).toLowerCase())}:
-\t\tent := client.${item.ent.Name}(nil)
+\t\tent := client.${goAccessor(item.ent.Name)}(nil)
 \t\tent.Data(record)
 \t\tent.Match(record)
 \t\tif slotted, ok := ent.(interface {

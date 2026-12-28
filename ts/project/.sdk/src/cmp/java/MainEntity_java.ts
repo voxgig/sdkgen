@@ -7,7 +7,8 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { javaPackage, javaVarName } from './utility_java'
+import { javaPackage } from './utility_java'
+import { javaAccessor } from './Language_java'
 
 
 // Emits the per-entity accessor on the generated client class (injected
@@ -20,7 +21,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
   const javapackage = javaPackage(model)
   const entityColl = entityCollection(model)
   const cls = entityClassName(entity, entityColl)
-  const accessor = javaVarName(entity.name)
+  const accessor = javaAccessor(entity.name)
 
   Content(`
   /**

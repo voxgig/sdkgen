@@ -6,9 +6,9 @@ import {
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { kotlinOptions, kotlinPackage, kotlinString, kotlinVarName } from './utility_kotlin'
+import { kotlinOptions, kotlinPackage, kotlinString } from './utility_kotlin'
 
-import { LANG } from './Language_kotlin'
+import { LANG, kotlinAccessor } from './Language_kotlin'
 
 
 // The names the file examples declare beside the entity's own variable.
@@ -50,7 +50,7 @@ function mapLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const accessor = kotlinVarName(ent.name)
+  const accessor = kotlinAccessor(ent.name)
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const pkg = kotlinPackage(model)

@@ -31,7 +31,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { LANG } from './Language_go'
+import { LANG, goAccessor } from './Language_go'
 
 
 function projectPath(suffix?: string): string {
@@ -262,7 +262,7 @@ function testCall(ent: any, op: string, arg: string): string {
   const one = goVarName(ent.name)
   const isList = 'list' === op
   const name = isList ? entityListVar(one, LANG) : one
-  return `${name}, err := client.${nom(ent, 'Name')}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(
+  return `${name}, err := client.${goAccessor(nom(ent, 'Name'))}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(
     ${arg}, nil,
 )
 if err != nil {

@@ -25,8 +25,12 @@ const RESERVED = new Set([
 ])
 
 
-// Methods every rust entity already has, which an accessor must not shadow.
+// The client's own methods and those every rust value has, which an accessor
+// must not meet.
 const METHOD_RESERVED = new Set([
+  'binary', 'binary_ext', 'direct', 'get_root_ctx', 'get_utility', 'graphql',
+  'op_allowed', 'op_denied', 'optable', 'options', 'prepare', 'raw_request',
+  'set_binary_ext',
   'clone', 'new', 'default', 'drop', 'from', 'into', 'to_string',
   'as_ref', 'as_mut', 'borrow', 'borrow_mut', 'deref', 'deref_mut',
   'eq', 'ne', 'cmp', 'partial_cmp', 'hash', 'fmt', 'next', 'iter',
@@ -55,10 +59,12 @@ const jsonString = (s: string) => JSON.stringify(s)
 const varName: LanguageCall['varName'] = rustVarName
 
 
-const factory: LanguageCall['factory'] = (x) => {
-  const ident = rustVarName(x.ent.name)
-  return `client.${suffixed(ident, METHOD_RESERVED)}(Value::Noval)`
+function rustMethodName(name: string): string {
+  return suffixed(rustVarName(name), METHOD_RESERVED)
 }
+
+
+const factory: LanguageCall['factory'] = (x) => `client.${rustMethodName(x.ent.name)}(Value::Noval)`
 
 
 const jo = (pairs: [string, string][]): string => 0 === pairs.length ? 'Value::empty_map()' :
@@ -73,9 +79,9 @@ const grammar: Grammar = {
 }
 
 
-// What entity/types.rs imports; an entity type spelled as one would declare it
-// twice.
-const RUST_SDK_TYPES = new Set<string>(['Value'])
+// What entity/types.rs imports or writes a member's type with; an entity type
+// spelled as one would take its place.
+const RUST_SDK_TYPES = new Set<string>(['HashMap', 'Option', 'Self', 'String', 'Value', 'Vec'])
 function isRustSdkType(Name: string): boolean { return RUST_SDK_TYPES.has(Name) }
 // The data type entity/types.rs declares for an entity.
 function rustTypeName(ent: any, entityColl: any): string {
@@ -134,5 +140,6 @@ const LANG: Language = {
 
 
 export {
+  rustMethodName,
   LANG, isRustSdkType, rustTypeName,
 }

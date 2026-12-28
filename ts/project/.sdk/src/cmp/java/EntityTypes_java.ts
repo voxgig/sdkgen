@@ -19,7 +19,7 @@ import {
 
 import { javaPackage } from './utility_java'
 
-import { LANG, javaComponent } from './Language_java'
+import { LANG, javaComponent, javaTypeName } from './Language_java'
 
 
 function javaIdent(name: string): boolean {
@@ -116,7 +116,7 @@ function declaredTypes(model: any): { name: string, items: any[] }[] {
     const fields = (ent.fields ? each(ent.fields) : [])
       .filter((f: any) => f.a !== false)
 
-    types.push({ name: Name, items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
+    types.push({ name: javaTypeName(ent, entity), items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
 
     const ops = ent.op || {}
     ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {

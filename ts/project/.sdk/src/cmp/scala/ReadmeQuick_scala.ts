@@ -9,7 +9,7 @@ import {
 
 import { scalaVarName, scalaPackage, scalaListMatch, scalaLit, quickClient, quickOptions } from './utility_scala'
 
-import { javaMapItems, javaMapOf } from './Language_scala'
+import { javaMapItems, javaMapOf, scalaAccessor } from './Language_scala'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -57,7 +57,7 @@ ${ctor}
     // Sanitise the local variable name — a camelCased Scala keyword gets a
     // trailing underscore (scalaVarName) so the snippet compiles.
     const eVar = scalaVarName(exampleEntity.name)
-    const accessor = scalaVarName(exampleEntity.name)
+    const accessor = scalaAccessor(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: `idF` is the entity's id-like MATCH field name, or
     // null when it has none.
@@ -86,7 +86,7 @@ catch {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
       const neVar = scalaVarName(nestedEntity.name)
-      const neAccessor = scalaVarName(nestedEntity.name)
+      const neAccessor = scalaAccessor(nestedEntity.name)
 
       // Model-driven match: every REQUIRED load-match key. Parent keys (e.g.
       // page_id) first, the entity's own id last.

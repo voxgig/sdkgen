@@ -9,7 +9,7 @@ import {
 
 import { exampleValue, goVarName, quickClient } from './utility_go'
 
-import { LANG, goModule } from './Language_go'
+import { LANG, goModule, goAccessor } from './Language_go'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -52,7 +52,7 @@ if err != nil {
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (one entity per record; err is non-nil on failure)
-${entityListVar(eVar, LANG)}, err := client.${eName}(nil).List(${listMatchArg(LANG, exampleEntity)}, nil)
+${entityListVar(eVar, LANG)}, err := client.${goAccessor(eName)}(nil).List(${listMatchArg(LANG, exampleEntity)}, nil)
 if err != nil {
     panic(err)
 }
@@ -81,7 +81,7 @@ for _, ${eVar} := range ${entityListVar(eVar, LANG)}.([]any) {
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
         : 'nil'
       Content(`// Load a specific ${eName.toLowerCase()} (returns the entity; err is non-nil on failure)
-${eVar}, err := client.${eName}(nil).Load(${loadArg}, nil)
+${eVar}, err := client.${goAccessor(eName)}(nil).Load(${loadArg}, nil)
 if err != nil {
     panic(err)
 }
@@ -107,7 +107,7 @@ fmt.Println(${eVar}.(sdk.Entity).Data())
 
       Content(`
 // Load a specific ${neName.toLowerCase()} (returns the entity; err is non-nil on failure)
-${neVar}, err := client.${neName}(nil).Load(
+${neVar}, err := client.${goAccessor(neName)}(nil).Load(
     map[string]any{${neMatchPairs.join(', ')}}, nil,
 )
 if err != nil {

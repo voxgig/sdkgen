@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cppVarName } from './utility_cpp'
+import { cppAccessor } from './Language_cpp'
 
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
@@ -28,7 +28,7 @@ client following idiomatic modern C++ (C++17) conventions.
     .map((o) => '`' + o + '`').join(', ')
 
   if (exampleEntity) {
-    Content(`The SDK exposes the API as semantic **Entities** — for example \`client->${cppVarName(exampleEntity.name)}()\` —${'' === opList ? '' : ` each
+    Content(`The SDK exposes the API as semantic **Entities** — for example \`client->${cppAccessor(exampleEntity.name)}()\` —${'' === opList ? '' : ` each
 carrying a small, uniform set of operations (${opList})`} instead of raw URL
 paths and query strings. You work with named resources and verbs, which
 keeps the cognitive load low. Every value flows through a single dynamic

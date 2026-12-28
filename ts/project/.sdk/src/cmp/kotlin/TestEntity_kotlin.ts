@@ -27,9 +27,9 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { kotlinVarName, kotlinString } from './utility_kotlin'
+import { kotlinString } from './utility_kotlin'
 
-import { LANG } from './Language_kotlin'
+import { LANG, kotlinAccessor } from './Language_kotlin'
 
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
@@ -145,7 +145,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const entidEnvVar = ENVVAR.entid[entity.name]
 
   const SDK = model.const.Name + 'SDK'
-  const accessor = kotlinVarName(entity.name)
+  const accessor = kotlinAccessor(entity.name)
 
   const authActive = isAuthActive(model)
   const authSecret = authActive && fact(model.main[KIT], 'auth').secret

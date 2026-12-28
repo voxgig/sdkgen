@@ -9,7 +9,7 @@ import {
 
 import { exampleValue, goVarName, quickClient } from './utility_go'
 
-import { LANG, goModule } from './Language_go'
+import { LANG, goModule, goAccessor } from './Language_go'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -69,7 +69,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
     if (opnames.includes('list')) {
       body.push(`    // List ${eLower} records — the value is a []any of entities, one per record.`)
-      body.push(`    ${entityListVar(eLower, LANG)}, err := client.${eName}(nil).List(${listMatchArg(LANG, exampleEntity)}, nil)`)
+      body.push(`    ${entityListVar(eLower, LANG)}, err := client.${goAccessor(eName)}(nil).List(${listMatchArg(LANG, exampleEntity)}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
       body.push(`    }`)
@@ -82,7 +82,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
     if (opnames.includes('load')) {
       body.push(`    // Load a single ${eLower} — the value is the entity; Data() reads its record.`)
-      body.push(`    ${eLower}, err := client.${eName}(nil).Load(${matchArg('load')}, nil)`)
+      body.push(`    ${eLower}, err := client.${goAccessor(eName)}(nil).Load(${matchArg('load')}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
       body.push(`    }`)
@@ -93,7 +93,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
     if (opnames.includes('create')) {
       body.push(`    // Create ${article} ${eLower}.`)
-      body.push(`    created, err := client.${eName}(nil).Create(map[string]any{${exampleFields('create').join(', ')}}, nil)`)
+      body.push(`    created, err := client.${goAccessor(eName)}(nil).Create(map[string]any{${exampleFields('create').join(', ')}}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
       body.push(`    }`)
@@ -109,7 +109,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
         ? [`${litString(LANG, idF)}: ${exampleValue(exampleEntity, exampleEntity.op.update, idF, 'example_id')}`]
         : []).concat(exampleFields('update'))
       body.push(`    // Update ${article} ${eLower}.`)
-      body.push(`    updated, err := client.${eName}(nil).Update(map[string]any{${updateMembers.join(', ')}}, nil)`)
+      body.push(`    updated, err := client.${goAccessor(eName)}(nil).Update(map[string]any{${updateMembers.join(', ')}}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
       body.push(`    }`)
@@ -123,7 +123,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
         ? [`${litString(LANG, idF)}: ${exampleValue(exampleEntity, exampleEntity.op.patch, idF, 'example_id')}`]
         : []).concat(exampleFields('patch'))
       body.push(`    // Patch ${article} ${eLower}: only the fields given are sent.`)
-      body.push(`    patched, err := client.${eName}(nil).Patch(map[string]any{${patchMembers.join(', ')}}, nil)`)
+      body.push(`    patched, err := client.${goAccessor(eName)}(nil).Patch(map[string]any{${patchMembers.join(', ')}}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
       body.push(`    }`)
@@ -134,7 +134,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
     if (opnames.includes('remove')) {
       body.push(`    // Remove ${article} ${eLower}.`)
-      body.push(`    removed, err := client.${eName}(nil).Remove(${matchArg('remove')}, nil)`)
+      body.push(`    removed, err := client.${goAccessor(eName)}(nil).Remove(${matchArg('remove')}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
       body.push(`    }`)

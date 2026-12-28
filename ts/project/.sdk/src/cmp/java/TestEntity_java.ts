@@ -28,7 +28,7 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { javaVarName } from './utility_java'
+import { javaAccessor } from './Language_java'
 
 
 // Convert snake_case to camelCase for Java variable names.
@@ -148,7 +148,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const entidEnvVar = ENVVAR.entid[entity.name]
 
   const SDK = model.const.Name + 'SDK'
-  const accessor = javaVarName(entity.name)
+  const accessor = javaAccessor(entity.name)
 
   const authActive = isAuthActive(model)
   const authSecret = authActive && fact(model.main[KIT], 'auth').secret

@@ -7,6 +7,7 @@ import {
 } from '@voxgig/apidef'
 
 import { javaVarName, testExample } from './utility_java'
+import { javaAccessor } from './Language_java'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -25,13 +26,14 @@ ${seeded ? '// Seed fixture data so offline calls resolve without a live server.
 
   if (exampleEntity && primaryOp) {
     const eVar = javaVarName(exampleEntity.name)
+    const accessor = javaAccessor(exampleEntity.name)
     Content('list' === primaryOp
-      ? `List<?> ${eVar}List = (List<?>) client.${eVar}(null).list(${arg}, null);
+      ? `List<?> ${eVar}List = (List<?>) client.${accessor}(null).list(${arg}, null);
 for (Object ${eVar}Item : ${eVar}List) {
     System.out.println(((SdkEntity) ${eVar}Item).data());
 }
 `
-      : `SdkEntity ${eVar} = (SdkEntity) client.${eVar}(null).${primaryOp}(${arg}, null);
+      : `SdkEntity ${eVar} = (SdkEntity) client.${accessor}(null).${primaryOp}(${arg}, null);
 System.out.println(${eVar}.data());
 `)
   }

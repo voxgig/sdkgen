@@ -18,7 +18,7 @@ import {
 
 import { kotlinPackage } from './utility_kotlin'
 
-import { LANG } from './Language_kotlin'
+import { LANG, kotlinTypeName } from './Language_kotlin'
 
 
 // Kotlin hard keywords, which a property takes backquoted.
@@ -129,7 +129,7 @@ function declaredTypes(model: any): { name: string, items: any[] }[] {
     const fields = (ent.fields ? each(ent.fields) : [])
       .filter((f: any) => f.a !== false)
 
-    types.push({ name: Name, items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
+    types.push({ name: kotlinTypeName(ent, entity), items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
 
     const ops = ent.op || {}
     ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {

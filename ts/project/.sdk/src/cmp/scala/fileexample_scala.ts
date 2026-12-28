@@ -6,9 +6,9 @@ import {
 
 import type { FileLang, OptionPairs } from '@voxgig/sdkgen'
 
-import { scalaVarName, scalaPackage, scalaLit, scalaOptionMap } from './utility_scala'
+import { scalaPackage, scalaLit, scalaOptionMap } from './utility_scala'
 
-import { LANG, javaMapItems, javaMapOf } from './Language_scala'
+import { LANG, javaMapItems, javaMapOf, scalaAccessor } from './Language_scala'
 
 
 // The names the file examples declare beside the entity's own variable.
@@ -47,7 +47,7 @@ function openedMap(pairs: OptionPairs): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const accessor = scalaVarName(ent.name)
+  const accessor = scalaAccessor(ent.name)
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const pkg = scalaPackage(model)

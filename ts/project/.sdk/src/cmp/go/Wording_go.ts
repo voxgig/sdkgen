@@ -3,7 +3,7 @@ import type { ErrorsWording, ExplanationWording, IntroWording, StationWording, W
 
 import { introCall, optionMap, stringLiteral } from '@voxgig/sdkgen'
 
-import { LANG } from './Language_go'
+import { LANG, goAccessor } from './Language_go'
 
 
 function cap(s: string): string {
@@ -57,7 +57,7 @@ stage names.
 stores the returned data and match criteria internally.
 
 \`\`\`go
-${eLower} := client.${eName}(nil)
+${eLower} := client.${goAccessor(eName)}(nil)
 ${eLower}.${cap(op)}(${arg}, nil)
 
 // ${eLower}.Data() now returns the ${eLower} data from the last ${op}

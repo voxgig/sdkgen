@@ -11,7 +11,8 @@ import {
 } from '@voxgig/apidef'
 
 
-import { ocamlString, ocamlVarName } from './utility_ocaml'
+import { ocamlString } from './utility_ocaml'
+import { ocamlAccessor } from './Language_ocaml'
 
 
 // The canary sweep, the ocaml port of TestClean_ts.ts: see that component.
@@ -57,7 +58,7 @@ function pointParams(opdef: any): string[] {
 function candidates(entity: any[]): string {
   const rows: { rank: number, text: string }[] = []
   each(entity, (e: any) => {
-    const fn = ocamlVarName(e.name)
+    const fn = ocamlAccessor(e.name)
     for (const op of Object.keys(e.op || {})) {
       const run = 'list' === op
         ? `lst (List.map (fun en -> en.e_data_get ()) (ent.e_list m ctrl))`

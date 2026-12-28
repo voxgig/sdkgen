@@ -12,7 +12,7 @@ import {
 import { csVarName, csListMatch, csLit, csStringLiteral } from './utility_csharp'
 import { fileLang } from './fileexample_csharp'
 
-import { LANG } from './Language_csharp'
+import { LANG, csharpAccessor } from './Language_csharp'
 
 
 // Type names come from the shared canonToType 'csharp' column (single source of truth).
@@ -194,7 +194,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       }
 
       Content(`\`\`\`csharp
-var ${eVar} = client.${ent.Name}();
+var ${eVar} = client.${csharpAccessor(ent.Name)}();
 \`\`\`
 
 `)
@@ -251,14 +251,14 @@ ${desc}
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(',')} }`
               : 'null'
             Content(`\`\`\`csharp
-var result = client.${ent.Name}().${opname.charAt(0).toUpperCase() + opname.slice(1)}(${arg});
+var result = client.${csharpAccessor(ent.Name)}().${opname.charAt(0).toUpperCase() + opname.slice(1)}(${arg});
 \`\`\`
 
 `)
           }
           else if ('list' === opname) {
             Content(`\`\`\`csharp
-var results = (List<object?>)client.${ent.Name}().List(${csListMatch(ent)})!;
+var results = (List<object?>)client.${csharpAccessor(ent.Name)}().List(${csListMatch(ent)})!;
 foreach (var item in results)
 {
     Console.WriteLine(StructUtils.Jsonify(((IEntity)item!).Data()));
@@ -271,7 +271,7 @@ foreach (var item in results)
             const createItems = requestExampleItems(ent, 'create')
               .filter((it: any) => !it.optional)
             Content(`\`\`\`csharp
-var result = client.${ent.Name}().Create(new Dictionary<string, object?>
+var result = client.${csharpAccessor(ent.Name)}().Create(new Dictionary<string, object?>
 {
 `)
             createItems.map((it: any) => {
@@ -294,7 +294,7 @@ var result = client.${ent.Name}().Create(new Dictionary<string, object?>
               fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`csharp
-var result = client.${ent.Name}().${'patch' === opname ? 'Patch' : 'Update'}(new Dictionary<string, object?>
+var result = client.${csharpAccessor(ent.Name)}().${'patch' === opname ? 'Patch' : 'Update'}(new Dictionary<string, object?>
 {
 ${updateLines}});
 \`\`\`

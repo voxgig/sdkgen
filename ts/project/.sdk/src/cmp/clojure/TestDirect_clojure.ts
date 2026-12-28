@@ -3,6 +3,7 @@ import {
   Content,
   cmp,
 } from '@voxgig/sdkgen'
+import { clojureAccessor } from './Language_clojure'
 
 
 const TestDirect = cmp(function TestDirect(props: any) {
@@ -20,7 +21,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   // prepare(): pure request-definition build, no transport.
   Content(`  (t/run-check rec "gen-prepare-${ename}"
     (fn [] (let [client (api/make-sdk (t/at-path (vs/jm "auth" (vs/jm "active" false) "base" "http://example.test")))
-                 fetchdef (api/prepare client (vs/jm "path" "/api/${ename}" "method" "GET"))]
+                 fetchdef (api/prepare client (vs/jm "path" "/api/${clojureAccessor(ename)}" "method" "GET"))]
              (t/is-true (vs/ismap fetchdef) "prepare returns a fetchdef map")
              (t/is-some (vs/getprop fetchdef "url") "fetchdef carries a url")
              (t/is-eq (vs/getprop fetchdef "method") "GET" "fetchdef preserves the method"))))
@@ -35,7 +36,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
                                  "json" (fn [] (vs/jm "id" "d1")) "body" body) nil])
                  client (api/make-sdk (t/at-path (vs/jm "auth" (vs/jm "active" false) "base" "http://example.test"
                                                         "system" (vs/jm "fetch" fetch))))
-                 result (api/direct client (vs/jm "path" "/api/${ename}" "method" "GET"))]
+                 result (api/direct client (vs/jm "path" "/api/${clojureAccessor(ename)}" "method" "GET"))]
              (t/is-true (vs/ismap result) "direct returns a result map")
              (t/is-true (vs/getprop result "ok") "direct 200 => ok true")
              (t/is-eq (vs/getprop result "status") 200 "direct surfaces the status")

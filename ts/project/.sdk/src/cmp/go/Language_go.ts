@@ -73,6 +73,18 @@ function goPackageIdent(model: any, target: string): string {
 }
 
 
+// The client's own members, which the accessor of an entity must not meet.
+const SDK_MEMBERS = new Set<string>([
+  'Binary', 'BinarySeam', 'Direct', 'Features', 'GetRootCtx', 'GetUtility',
+  'Graphql', 'Mode', 'Options', 'Prepare', 'SetBinarySeam', 'Signer', 'String',
+])
+
+
+function goAccessor(Name: any): string {
+  return SDK_MEMBERS.has(Name) ? Name + '_' : Name
+}
+
+
 const LANG: Language = {
   name: 'go',
 
@@ -113,7 +125,7 @@ const LANG: Language = {
     noMatch: 'nil',
     data: ['map[string]any{', '}'],
     method: (op) => op.charAt(0).toUpperCase() + op.slice(1),
-    factory: (Name) => `client.${Name}(nil)`,
+    factory: (Name) => `client.${goAccessor(Name)}(nil)`,
     noArg: 'nil',
     args: (arg) => arg + ', nil',
     // Go rejects an unused variable, so every result is printed.
@@ -150,6 +162,7 @@ export {
   goConstructorName,
   goMatchTypeName,
   goModule,
+  goAccessor,
   goVersion,
   goPackageIdent,
 }

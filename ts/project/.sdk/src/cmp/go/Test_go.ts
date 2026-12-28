@@ -13,7 +13,7 @@ import { TestSetup } from './TestSetup_go'
 import { TestClean } from './TestClean_go'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_go'
 
-import { goModule } from './Language_go'
+import { goModule, goAccessor } from './Language_go'
 
 
 const Test = cmp(function Test(props: any) {
@@ -105,7 +105,7 @@ func TestConcurrentTestModeClients(t *testing.T) {
 					${JSON.stringify(found.name)}: map[string]any{${key}: ${record}},
 				}}
 				client := sdk.TestSDK(seed, nil)
-				if _, err := client.${found.Name}(nil).Load(${record}, nil); err != nil {
+				if _, err := client.${goAccessor(found.Name)}(nil).Load(${record}, nil); err != nil {
 					t.Errorf("load %d: %v", i, err)
 					return
 				}
@@ -126,7 +126,7 @@ func TestConcurrentTestModeRequests(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 25; i++ {
-				if _, err := client.${found.Name}(nil).Load(${record}, nil); err != nil {
+				if _, err := client.${goAccessor(found.Name)}(nil).Load(${record}, nil); err != nil {
 					t.Errorf("load %d: %v", i, err)
 					return
 				}

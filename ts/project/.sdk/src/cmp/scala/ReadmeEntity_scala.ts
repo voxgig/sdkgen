@@ -9,7 +9,7 @@ import {
 import { scalaVarName, scalaListMatch, scalaLit } from './utility_scala'
 import { fileLang } from './fileexample_scala'
 
-import { LANG, javaMap, javaMapItems, javaMapOf } from './Language_scala'
+import { LANG, javaMap, javaMapItems, javaMapOf, scalaAccessor } from './Language_scala'
 
 
 // Type names come from the shared canonToType 'scala' column (single source of truth).
@@ -54,7 +54,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     // Sanitise the local variable name — a camelCased Scala keyword gets a
     // trailing underscore (scalaVarName) so the snippet compiles.
     const eVar = scalaVarName(entity.name)
-    const accessor = scalaVarName(entity.name)
+    const accessor = scalaAccessor(entity.name)
 
     Content(`
 ### ${entity.Name}

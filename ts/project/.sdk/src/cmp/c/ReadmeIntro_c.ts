@@ -6,7 +6,8 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName } from './utility_c'
+import { cIdent } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
@@ -28,7 +29,7 @@ const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
     .map((o) => '`' + o + '`').join(', ')
 
   if (exampleEntity) {
-    Content(`The SDK exposes the API as semantic **Entities** — for example \`${ident}_${cVarName(exampleEntity.name)}(client, NULL)\` —${'' === opList ? '' : ` each
+    Content(`The SDK exposes the API as semantic **Entities** — for example \`${ident}_${cEntityName(exampleEntity.name)}(client, NULL)\` —${'' === opList ? '' : ` each
 carrying a small, uniform set of operations (${opList})`} instead of raw URL
 paths and query strings. You work with named resources and verbs, which
 keeps the cognitive load low.

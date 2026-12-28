@@ -10,6 +10,7 @@ import { TestEntity, fileFlowOf } from './TestEntity_clojure'
 import { TestDirect } from './TestDirect_clojure'
 import { TestClean } from './TestClean_clojure'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_clojure'
+import { clojureAccessor } from './Language_clojure'
 
 
 const Test = cmp(function Test(props: any) {
@@ -121,7 +122,7 @@ function TestModeRequests({ model, entity }: { model: any, entity: any[] }) {
                       (future
                         (.await start)
                         (dotimes [_ 500]
-                          (e-${found.name}/load (api/${found.name} client nil) ${record} nil))))
+                          (e-${found.name}/load (api/${clojureAccessor(found.name)} client nil) ${record} nil))))
                     (range 8))
         raised (keep (fn [f] (try @f nil (catch Throwable e e))) loads)]
     (t/is-true (empty? raised) (str "a load raised: " (pr-str (vec raised))))))

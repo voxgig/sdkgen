@@ -11,6 +11,7 @@ import {
 
 import { cljListMatch, cljString } from './utility_clojure'
 import { fileLang } from './fileexample_clojure'
+import { clojureAccessor } from './Language_clojure'
 
 
 // A type-correct Clojure literal for a field's canonical type.
@@ -137,7 +138,7 @@ Create a test client with mock features active. Both arguments may be \`nil\`.
 
     // Entity factory functions
     publishedEntities.map((ent: any) => {
-      Content(`#### \`(api/${ent.name} client data)\`
+      Content(`#### \`(api/${clojureAccessor(ent.name)} client data)\`
 
 Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
 Its \`active\` member is an entity option; any other member starts the
@@ -206,7 +207,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       Content(`\`\`\`clojure
 (require '[sdk.entity.${eLow} :as e-${eLow}])
 
-(def ${eLow} (api/${eLow} client nil))
+(def ${eLow} (api/${clojureAccessor(eLow)} client nil))
 \`\`\`
 
 `)
@@ -263,14 +264,14 @@ ${desc}
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(' ')})`
               : 'nil'
             Content(`\`\`\`clojure
-(def result (e-${eLow}/${opname} (api/${eLow} client nil) ${arg} nil))
+(def result (e-${eLow}/${opname} (api/${clojureAccessor(eLow)} client nil) ${arg} nil))
 \`\`\`
 
 `)
           }
           else if ('list' === opname) {
             Content(`\`\`\`clojure
-(doseq [${eLow} (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(ent)} nil)]
+(doseq [${eLow} (e-${eLow}/list (api/${clojureAccessor(eLow)} client nil) ${cljListMatch(ent)} nil)]
   (println ((:data-get ${eLow}))))
 \`\`\`
 
@@ -281,7 +282,7 @@ ${desc}
               .filter((it: any) => !it.optional)
             Content(`\`\`\`clojure
 (def result
-  (e-${eLow}/create (api/${eLow} client nil)
+  (e-${eLow}/create (api/${clojureAccessor(eLow)} client nil)
     (vs/jm
 `)
             createItems.map((it: any) => {
@@ -306,7 +307,7 @@ ${desc}
 
             Content(`\`\`\`clojure
 (def result
-  (e-${eLow}/${opname} (api/${eLow} client nil)
+  (e-${eLow}/${opname} (api/${clojureAccessor(eLow)} client nil)
     (vs/jm
 ${updateLines}      )
     nil))

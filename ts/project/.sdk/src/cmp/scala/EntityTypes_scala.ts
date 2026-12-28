@@ -19,7 +19,7 @@ import {
 
 import { scalaPackage } from './utility_scala'
 
-import { LANG, scalaName, scalaParam } from './Language_scala'
+import { LANG, scalaName, scalaParam, scalaTypeName } from './Language_scala'
 
 
 // A case class's constructor takes the instance and each field, and the JVM
@@ -116,7 +116,7 @@ function declaredTypes(model: any): { name: string, items: any[] }[] {
     const fields = (ent.fields ? each(ent.fields) : [])
       .filter((f: any) => f.a !== false)
 
-    types.push({ name: Name, items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
+    types.push({ name: scalaTypeName(ent, entity), items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
 
     const ops = ent.op || {}
     ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {

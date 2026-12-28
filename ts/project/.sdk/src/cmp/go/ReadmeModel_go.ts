@@ -8,7 +8,7 @@ import {
 
 import { goOptionRef, goVarName } from './utility_go'
 
-import { LANG, goModule } from './Language_go'
+import { LANG, goModule, goAccessor } from './Language_go'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -73,7 +73,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
 \`...Typed\` variants, which return the entity's model struct and a typed
 slice):
 
-    ${firstEntityVar}, err := client.${firstEntityName}(nil).${firstPrimaryMethod}(${firstOpArg}, nil)
+    ${firstEntityVar}, err := client.${goAccessor(firstEntityName)}(nil).${firstPrimaryMethod}(${firstOpArg}, nil)
     if err != nil { /* handle */ }
     // ${'list' === firstPrimaryOp
     ? `${firstEntityVar} is a []any of entities, one per record`

@@ -6,9 +6,9 @@ import {
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { javaLit, javaOptionMap, javaPackage, javaVarName } from './utility_java'
+import { javaLit, javaOptionMap, javaPackage } from './utility_java'
 
-import { LANG, javaMapItems, javaMapOf } from './Language_java'
+import { LANG, javaMapItems, javaMapOf, javaAccessor } from './Language_java'
 
 
 // The names the file examples declare beside the entity's own variable.
@@ -38,7 +38,7 @@ function mapLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const accessor = javaVarName(ent.name)
+  const accessor = javaAccessor(ent.name)
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const pkg = javaPackage(model)

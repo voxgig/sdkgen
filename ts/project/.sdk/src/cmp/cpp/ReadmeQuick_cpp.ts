@@ -7,9 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cppVarName, cppListMatch, cppEscape, quickClient } from './utility_cpp'
+import { cppListMatch, cppEscape, quickClient } from './utility_cpp'
 
-import { LANG } from './Language_cpp'
+import { LANG, cppAccessor } from './Language_cpp'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -66,7 +66,7 @@ ${ctor}
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
     const article = /^[aeiou]/i.test(eName) ? 'an' : 'a'
-    const acc = cppVarName(exampleEntity.name)
+    const acc = cppAccessor(exampleEntity.name)
     const eVar = acc
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: `idF` is the entity's id-like MATCH field name, or
@@ -98,7 +98,7 @@ try {
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
-      const neAcc = cppVarName(nestedEntity.name)
+      const neAcc = cppAccessor(nestedEntity.name)
       const neVar = neAcc
 
       // Model-driven match: every REQUIRED load-match key — the same shape

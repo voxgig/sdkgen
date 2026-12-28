@@ -6,10 +6,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cppVarName, cppListMatch, cppEscape } from './utility_cpp'
+import { cppListMatch, cppEscape } from './utility_cpp'
 import { fileLang } from './fileexample_cpp'
 
-import { LANG } from './Language_cpp'
+import { LANG, cppAccessor } from './Language_cpp'
 
 
 // Type names come from the shared canonToType 'cpp' column (single source of truth).
@@ -65,7 +65,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     // Model-driven id key: null when this entity has no id-like field.
     const idF = entityIdField(entity)
     // The client accessor is the entity's snake_case name (client->planet()).
-    const acc = cppVarName(entity.name)
+    const acc = cppAccessor(entity.name)
     const eVar = acc
 
     Content(`

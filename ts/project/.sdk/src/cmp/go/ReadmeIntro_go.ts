@@ -6,6 +6,7 @@ import {
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+import { goAccessor } from './Language_go'
 
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
@@ -24,7 +25,7 @@ const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
 `)
 
   if (exampleEntity) {
-    Content(`It exposes the API as capitalised, semantic **Entities** — e.g. \`client.${nom(exampleEntity, 'Name')}(nil)\` —${'' === opList ? '' : ` each with the same small set of operations (${opList})`} instead of raw URL paths and query strings. You call meaning, not endpoints, which keeps the cognitive load low.
+    Content(`It exposes the API as capitalised, semantic **Entities** — e.g. \`client.${goAccessor(nom(exampleEntity, 'Name'))}(nil)\` —${'' === opList ? '' : ` each with the same small set of operations (${opList})`} instead of raw URL paths and query strings. You call meaning, not endpoints, which keeps the cognitive load low.
 
 `)
   }

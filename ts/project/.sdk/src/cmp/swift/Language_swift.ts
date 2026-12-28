@@ -30,8 +30,24 @@ const SWIFT_SDK_TYPES = new Set<string>([
 ])
 
 
+// The standard library's and Foundation's types the SDK's sources name. An
+// entity's type of that name takes its place in the whole module.
+const SWIFT_STD_TYPES = new Set<string>([
+  'Any', 'AnyIterator', 'AnyObject', 'Array', 'AsyncStream', 'Bool',
+  'Character', 'CharacterSet', 'CustomDebugStringConvertible',
+  'CustomReflectable', 'CustomStringConvertible', 'Data', 'Date',
+  'DispatchQueue', 'DispatchSemaphore', 'DispatchTime', 'Double', 'Equatable',
+  'Error', 'ExpressibleByDictionaryLiteral', 'FileHandle', 'Hashable',
+  'InputStream', 'Int', 'Int32', 'Int64', 'Mirror', 'ObjectIdentifier',
+  'OutputStream', 'ProcessInfo', 'Range', 'Sendable', 'Sequence', 'Set',
+  'Stream', 'String', 'Substring', 'Swift', 'SystemRandomNumberGenerator',
+  'Thread', 'TimeZone', 'Unicode', 'UnicodeScalar', 'UnsafeMutablePointer',
+  'UnsafeRawPointer', 'Void',
+])
+
+
 function isSwiftSdkType(Name: string): boolean {
-  return SWIFT_SDK_TYPES.has(Name)
+  return SWIFT_SDK_TYPES.has(Name) || SWIFT_STD_TYPES.has(Name)
 }
 
 

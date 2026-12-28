@@ -3,8 +3,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, camelify,
-  File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  File, Content, Folder, Fragment, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -14,6 +13,7 @@ import {
 
 import { EntityOperation } from './EntityOperation_cpp'
 import { cppVarName, ownNames } from './utility_cpp'
+import { cppClassName } from './Language_cpp'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -21,7 +21,7 @@ const Entity = cmp(function Entity(props: any) {
   const { target, entity } = props
 
   const entityColl = entityCollection(model)
-  const cls = entityClassName(entity, entityColl)
+  const cls = cppClassName(entity, entityColl)
 
   const entrep = {
     ...stdrep,
