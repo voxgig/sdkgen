@@ -3872,8 +3872,9 @@ fn tH38() !void {
         .{ "net", h.jo(&.{.{ "body", h.jo(&.{ .{ "cut", h.jo(&.{.{ "after", h.vnum(10) }}) }, .{ "corrupt", h.jo(&.{.{ "at", h.vnum(2) }}) } }) }}) },
     });
     const cl = sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
+    const record = try ent(cl, s);
+    _ = try okOf(record.op(record.ptr, "load", params(s.point), h.vnull(), .{}));
     const e = try ent(cl, s);
-    _ = try okOf(e.op(e.ptr, "load", params(s.point), h.vnull(), .{}));
     try expectCode(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{}), "binary_truncated", "the slot's first read");
     try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{})), seed), "the next read is not whole");
 }

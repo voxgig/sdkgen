@@ -3090,11 +3090,12 @@ local function argued(slot, args, match, with)
     for i, one in ipairs(calls) do out[i] = carried(one.url, one.def.headers, args) end
     return out
   end
-  local function call(ctrl)
-    if reads then return assert(h:bytes(nil, ctrl)) end
-    return assert(h:put(c.binary.bytes(ARGFILE), nil, ctrl))
+  local function ask(ctrl)
+    if reads then return h:bytes(nil, ctrl) end
+    return h:put(c.binary.bytes(ARGFILE), nil, ctrl)
   end
-  return sent, ent, h, call
+  local function call(ctrl) return assert(ask(ctrl)) end
+  return sent, ent, h, call, ask
 end
 
 
@@ -3192,8 +3193,8 @@ local function argument_cases(slot)
     add("a required argument the match lacks stops the call before a request", function()
       local match = matching(args)
       match[needed[#needed].name] = nil
-      local sent, _, _, call = argued(slot, args, match)
-      assert.are.equal("point_no_match", code_of(refused(call)))
+      local sent, _, _, _, ask = argued(slot, args, match)
+      assert.are.equal("point_no_match", code_of(refused(ask)))
       assert.are.same({}, sent())
     end)
   end
