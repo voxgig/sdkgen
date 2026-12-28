@@ -755,7 +755,7 @@ private:
         for (const std::string& idField : ownIdFields(ctx->config, op->entity)) {
           if (is_nullish(getp(ent, idField))) map_put(ent, idField, id);
         }
-        if (id.is_string()) map_put(entmap, id.as_string(), ent);
+        Struct::setprop(entmap, id, ent);
         Struct::delprop(ent, Value("$KEY"));
         Value out = respond(ctx, 200, Struct::clone(ent), Value::undef());
         return SlotKind::Parts == slotkind ? partsAnswer(ctx, ent, fetchdef, out) : out;
@@ -851,6 +851,15 @@ private:
     return point;
   }
 
+  // An id is compared as text: the call or the record may hold it as a number.
+  static std::vector<Value> idForms(const Value& val) {
+    const std::string text = Struct::stringify(val);
+    if (!text.empty() && std::all_of(text.begin(), text.end(), ascii::digit)) {
+      return {vmap({{"`$LIKE`", Value("^" + text + "$")}})};
+    }
+    return val.is_number() ? std::vector<Value>{val, Value(text)} : std::vector<Value>{val};
+  }
+
   Value buildArgs(CtxPtr ctx, OperationPtr op, const Value& args) {
     std::string opname = op->name;
 
@@ -910,12 +919,8 @@ private:
 
         Value kf = getp(idfrom, key);
 
-        // A record's id is its map key, so a number is also tried as its text.
-        std::vector<Value> forms{v};
-        if (v.is_number()) forms.push_back(Value(Struct::stringify(v)));
-
         Value qor = vlist();
-        for (const Value& form : forms) {
+        for (const Value& form : idForms(v)) {
           qor.as_list()->push_back(vmap({{key, form}}));
           if (ka.is_string()) {
             qor.as_list()->push_back(vmap({{ka.as_string(), form}}));

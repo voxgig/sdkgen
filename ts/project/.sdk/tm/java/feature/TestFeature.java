@@ -397,9 +397,7 @@ public class TestFeature extends BaseFeature {
             entm.put(idField, id);
           }
         }
-        if (id instanceof String) {
-          entmap.put((String) id, entm);
-        }
+        Struct.setprop(entmap, id, entm);
         Struct.delprop(entm, "$KEY");
         Object out = Struct.clone(entm);
         if ("parts".equals(slotkind)) {
@@ -877,6 +875,15 @@ public class TestFeature extends BaseFeature {
     return v != null && !"__UNDEFINED__".equals(v);
   }
 
+  // An id is compared as text: the call or the record may hold it as a number.
+  private static List<Object> idForms(Object val) {
+    String text = Struct.stringify(val);
+    if (text.matches("[0-9]+")) {
+      return Struct.jt(Struct.jm("`$LIKE`", "^" + text + "$"));
+    }
+    return val instanceof Number ? Struct.jt(val, text) : Struct.jt(val);
+  }
+
   private Object buildArgs(Context ctx, Operation op, Map<String, Object> args) {
     String opname = op.name;
 
@@ -948,8 +955,7 @@ public class TestFeature extends BaseFeature {
         Object kf = Struct.getprop(idfrom, key);
 
         List<Object> qor = Struct.jt();
-        // A record's id is its map key, so a number is also tried as its text.
-        for (Object form : v instanceof Number ? Struct.jt(v, Struct.stringify(v)) : Struct.jt(v)) {
+        for (Object form : idForms(v)) {
           qor.add(Struct.jm(key, form));
           if (ka instanceof String) {
             qor.add(Struct.jm((String) ka, form));

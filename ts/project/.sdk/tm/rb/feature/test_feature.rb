@@ -215,7 +215,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
           ProjectNameTestFeature.own_id_fields(fctx.config, op.entity).each do |id_field|
             ent[id_field] = id if ent[id_field].nil?
           end
-          entmap[id.to_s] = ent if id.is_a?(String)
+          ProjectNameStruct.setprop(entmap, id, ent)
           ProjectNameStruct.delprop(ent, "$KEY")
           out = ProjectNameStruct.clone(ent)
           test_self.parts_answer(fctx, op.entity, id, _fetchdef) if slotkind == "parts"
@@ -562,6 +562,13 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     point
   end
 
+  # An id is compared as text: the call or the record may hold it as a number.
+  def self.id_forms(val)
+    text = ProjectNameStruct.stringify(val)
+    return [{ "`$LIKE`" => "^#{text}$" }] if /\A[0-9]+\z/.match?(text)
+    val.is_a?(Numeric) ? [val, text] : [val]
+  end
+
   def build_args(ctx, op, args)
     opname = op.name
     points = ProjectNameStruct.getpath(ctx.config, "entity.#{ctx.entity.get_name}.op.#{opname}.points")
@@ -610,8 +617,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         kf = idfrom[key]
 
         qor = []
-        # A record's id is its map key, so a number is also tried as its text.
-        (v.is_a?(Numeric) ? [v, v.to_s] : [v]).each do |form|
+        ProjectNameTestFeature.id_forms(v).each do |form|
           qor << { key => form }
           qor << { ka => form } if ka.is_a?(String)
 

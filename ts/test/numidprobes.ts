@@ -200,13 +200,19 @@ out = [8, '8', 9].map do |id|
   seed = { 'entity' => { 'badge' => { '7' => { 'title' => 'seven' }, '8' => { 'title' => 'eight' } } } }
   title { DemoSDK.test(seed, nil).Badge(nil).load({ 'id' => id }, nil) }
 end
+unseeded = DemoSDK.test({ 'entity' => {} }, nil)
+six = unseeded.Finding(nil).create({ 'id' => 6, 'title' => 'six' }, nil).data_get
+out << (6 == six['id'] ? 'number' : 'text')
+out << title { unseeded.Finding(nil).load({ 'id' => 6 }, nil) }
+out << title { unseeded.Finding(nil).load({ 'id' => '6' }, nil) }
+unseeded.Finding(nil).remove({ 'id' => '6' }, nil)
+out << title { unseeded.Finding(nil).load({ 'id' => 6 }, nil) }
 puts 'numid-probe: ' + out.join(',')
 
 nova = lambda do
   seed = { 'nova' => { 'n1' => { 'title' => 'first' }, 'n2' => { 'nova_id' => 'own', 'title' => 'second' } } }
   DemoSDK.test({ 'entity' => seed }, nil).Nova(nil)
 end
-unseeded = DemoSDK.test({ 'entity' => {} }, nil)
 made = unseeded.Nova(nil).create({ 'title' => 'made' }, nil).data_get
 puts 'ownid-probe: ' + [
   title { nova.call.load({ 'nova_id' => 'n1' }, nil) },
@@ -233,12 +239,18 @@ foreach ([8, '8', 9] as $id) {
     $seed = ['entity' => ['badge' => ['7' => ['title' => 'seven'], '8' => ['title' => 'eight']]]];
     $out[] = $title(fn() => DemoSDK::test($seed, null)->Badge(null)->load(['id' => $id], null));
 }
+$unseeded = DemoSDK::test(['entity' => []], null);
+$six = $unseeded->Finding(null)->create(['id' => 6, 'title' => 'six'], null)->data_get();
+$out[] = 6 === $six['id'] ? 'number' : 'text';
+$out[] = $title(fn() => $unseeded->Finding(null)->load(['id' => 6], null));
+$out[] = $title(fn() => $unseeded->Finding(null)->load(['id' => '6'], null));
+$unseeded->Finding(null)->remove(['id' => '6'], null);
+$out[] = $title(fn() => $unseeded->Finding(null)->load(['id' => 6], null));
 echo 'numid-probe: ' . implode(',', $out) . "\n";
 
 $nova = fn() => DemoSDK::test(['entity' => ['nova' => [
     'n1' => ['title' => 'first'], 'n2' => ['nova_id' => 'own', 'title' => 'second'],
 ]]], null)->Nova(null);
-$unseeded = DemoSDK::test(['entity' => []], null);
 $made = $unseeded->Nova(null)->create(['title' => 'made'], null)->data_get();
 echo 'ownid-probe: ' . implode(',', [
     $title(fn() => $nova()->load(['nova_id' => 'n1'], null)),
@@ -266,13 +278,19 @@ for my $id (8, '8', 9) {
   my $seed = { entity => { badge => { 7 => { title => 'seven' }, 8 => { title => 'eight' } } } };
   push @out, title(sub { DemoSDK->test($seed, undef)->Badge(undef)->load({ id => $id }, undef) });
 }
+my $unseeded = DemoSDK->test({ entity => {} }, undef);
+my $six = $unseeded->Finding(undef)->create({ id => 6, title => 'six' }, undef)->data_get;
+push @out, Voxgig::Struct::T_number() & Voxgig::Struct::typify($six->{id}) ? 'number' : 'text';
+push @out, title(sub { $unseeded->Finding(undef)->load({ id => 6 }, undef) });
+push @out, title(sub { $unseeded->Finding(undef)->load({ id => '6' }, undef) });
+$unseeded->Finding(undef)->remove({ id => '6' }, undef);
+push @out, title(sub { $unseeded->Finding(undef)->load({ id => 6 }, undef) });
 print 'numid-probe: ' . join(',', @out) . "\n";
 
 sub nova {
   my $seed = { nova => { n1 => { title => 'first' }, n2 => { nova_id => 'own', title => 'second' } } };
   return DemoSDK->test({ entity => $seed }, undef)->Nova(undef);
 }
-my $unseeded = DemoSDK->test({ entity => {} }, undef);
 my $made = $unseeded->Nova(undef)->create({ title => 'made' }, undef)->data_get;
 print 'ownid-probe: ' . join(',',
   title(sub { nova()->load({ nova_id => 'n1' }, undef) }),
@@ -294,13 +312,19 @@ for _, id in ipairs({ 8, "8", 9 }) do
   local seed = { entity = { badge = { ["7"] = { title = "seven" }, ["8"] = { title = "eight" } } } }
   table.insert(out, title(sdk.test(seed, nil):Badge(nil):load({ id = id }, nil)))
 end
+local unseeded = sdk.test({ entity = {} }, nil)
+local six = assert(unseeded:Finding(nil):create({ id = 6, title = "six" }, nil)):data_get()
+table.insert(out, type(six.id) == "number" and "number" or "text")
+table.insert(out, title(unseeded:Finding(nil):load({ id = 6 }, nil)))
+table.insert(out, title(unseeded:Finding(nil):load({ id = "6" }, nil)))
+assert(unseeded:Finding(nil):remove({ id = "6" }, nil))
+table.insert(out, title(unseeded:Finding(nil):load({ id = 6 }, nil)))
 print("numid-probe: " .. table.concat(out, ","))
 
 local function nova()
   local seed = { nova = { n1 = { title = "first" }, n2 = { nova_id = "own", title = "second" } } }
   return sdk.test({ entity = seed }, nil):Nova(nil)
 end
-local unseeded = sdk.test({ entity = {} }, nil)
 local made = assert(unseeded:Nova(nil):create({ title = "made" }, nil)):data_get()
 print("ownid-probe: " .. table.concat({
   title(nova():load({ nova_id = "n1" }, nil)),
@@ -348,9 +372,15 @@ public class NumidProbe {
           map("7", map("title", "seven"), "8", map("title", "eight"))));
       out.add(title(() -> DemoSDK.testSDK(seed, null).badge(null).load(map("id", id), null)));
     }
+    DemoSDK unseeded = DemoSDK.testSDK(map("entity", map()), null);
+    Object six = record(unseeded.finding(null).create(map("id", 6, "title", "six"), null)).get("id");
+    out.add(six instanceof Number ? "number" : "text");
+    out.add(title(() -> unseeded.finding(null).load(map("id", 6), null)));
+    out.add(title(() -> unseeded.finding(null).load(map("id", "6"), null)));
+    unseeded.finding(null).remove(map("id", "6"), null);
+    out.add(title(() -> unseeded.finding(null).load(map("id", 6), null)));
     System.out.println("numid-probe: " + String.join(",", out));
 
-    DemoSDK unseeded = DemoSDK.testSDK(map("entity", map()), null);
     Object made = record(unseeded.nova(null).create(map("title", "made"), null)).get("nova_id");
     System.out.println("ownid-probe: " + String.join(",", List.of(
         title(() -> nova().nova(null).load(map("nova_id", "n1"), null)),
@@ -388,13 +418,17 @@ class NumidProbe {
       val seed = map("entity" to map("badge" to map("7" to map("title" to "seven"), "8" to map("title" to "eight"))))
       title { DemoSDK.testSDK(seed, null).badge(null).load(map("id" to id), null) }
     }
-    println("numid-probe: " + out.joinToString(","))
+    val unseeded = DemoSDK.testSDK(map("entity" to map()), null)
+    val six = record(unseeded.finding(null).create(map("id" to 6, "title" to "six"), null))
+    val find = { id: Any -> title { unseeded.finding(null).load(map("id" to id), null) } }
+    val found = listOf(if (six["id"] is Number) "number" else "text", find(6), find("6"))
+    unseeded.finding(null).remove(map("id" to "6"), null)
+    println("numid-probe: " + (out + found + find(6)).joinToString(","))
 
     val nova = {
       DemoSDK.testSDK(map("entity" to map("nova" to map(
         "n1" to map("title" to "first"), "n2" to map("nova_id" to "own", "title" to "second")))), null).nova(null)
     }
-    val unseeded = DemoSDK.testSDK(map("entity" to map()), null)
     val made = record(unseeded.nova(null).create(map("title" to "made"), null))["nova_id"]
     println("ownid-probe: " + listOf(
       title { nova().load(map("nova_id" to "n1"), null) },
@@ -678,9 +712,19 @@ fn numid_probe() {
         let seed = jo(vec![("entity", jo(vec![("badge", badges)]))]);
         out.push(title(test_sdk(seed, Value::Noval).badge(Value::Noval).load(jo(vec![("id", id)]), Value::Noval)));
     }
+    let unseeded = test_sdk(jo(vec![("entity", jo(vec![]))]), Value::Noval);
+    let six = jo(vec![("id", Value::Num(6.0)), ("title", Value::str("six"))]);
+    let made = unseeded.finding(Value::Noval).create(six, Value::Noval).expect("create failed");
+    let text = getp(&made.data(None), "id").as_str().is_some();
+    let find = |id: Value| title(unseeded.finding(Value::Noval).load(jo(vec![("id", id)]), Value::Noval));
+    out.push(if text { "text" } else { "number" }.to_string());
+    out.push(find(Value::Num(6.0)));
+    out.push(find(Value::str("6")));
+    let gone = unseeded.finding(Value::Noval).remove(jo(vec![("id", Value::str("6"))]), Value::Noval);
+    gone.expect("remove failed");
+    out.push(find(Value::Num(6.0)));
     println!("numid-probe: {}", out.join(","));
 
-    let unseeded = test_sdk(jo(vec![("entity", jo(vec![]))]), Value::Noval);
     let made = unseeded.nova(Value::Noval).create(jo(vec![("title", Value::str("made"))]), Value::Noval);
     let id = made.map(|ent| getp(&ent.data(None), "nova_id")).unwrap_or(Value::Noval);
     let changed = jo(vec![("nova_id", Value::str("n1")), ("title", Value::str("changed"))]);
@@ -717,6 +761,13 @@ static const char* load_nova(Entity* e, voxgig_value* id) {
   return title(e, err);
 }
 
+static const char* load_finding(DemoSDK* sdk, voxgig_value* id) {
+  PNError* err = NULL;
+  Entity* e = demo_finding(sdk, NULL);
+  e->vt->load(e, cmap(1, "id", id), v_map(), &err);
+  return title(e, err);
+}
+
 int main(void) {
   printf("numid-probe: ");
   for (int i = 0; i < 3; i++) {
@@ -727,18 +778,24 @@ int main(void) {
     e->vt->load(e, cmap(1, "id", 0 == i ? v_int(8) : 1 == i ? v_str("8") : v_int(9)), v_map(), &err);
     printf("%s%s", 0 < i ? "," : "", title(e, err));
   }
-  printf("\n");
+  DemoSDK* unseeded = test_sdk(cmap(1, "entity", v_map()), NULL);
+  PNError* err = NULL;
+  Entity* six = demo_finding(unseeded, NULL);
+  six->vt->create(six, cmap(2, "id", v_int(6), "title", v_str("six")), v_map(), &err);
+  printf(",%s", err ? err->code : get_str(six->vt->data(six, NULL), "id") ? "text" : "number");
+  printf(",%s", load_finding(unseeded, v_int(6)));
+  printf(",%s", load_finding(unseeded, v_str("6")));
+  six->vt->remove(six, cmap(1, "id", v_str("6")), v_map(), &err);
+  printf(",%s\n", load_finding(unseeded, v_int(6)));
 
   printf("ownid-probe: %s,", load_nova(nova(), v_str("n1")));
   printf("%s,", load_nova(nova(), v_str("own")));
 
-  PNError* err = NULL;
   Entity* e = nova();
   e->vt->update(e, cmap(2, "nova_id", v_str("n1"), "title", v_str("changed")), v_map(), &err);
   printf("%s,", title(e, err));
 
   err = NULL;
-  DemoSDK* unseeded = test_sdk(cmap(1, "entity", v_map()), NULL);
   Entity* made = demo_nova(unseeded, NULL);
   made->vt->create(made, cmap(1, "title", v_str("made")), v_map(), &err);
   const char* id = err ? NULL : get_str(made->vt->data(made, NULL), "nova_id");
@@ -778,6 +835,17 @@ int main() {
     if (!out.empty()) out += ",";
     out += title([&] { return client->badge()->load(vmap({{"id", id}}), vmap()); });
   }
+  auto unseeded = DemoSDK::testSDK(vmap({{"entity", vmap()}}), Value::undef());
+  auto find = [&](const Value& id) {
+    return "," + title([&] { return unseeded->finding()->load(vmap({{"id", id}}), vmap()); });
+  };
+  Value six = vmap({{"id", Value(int64_t(6))}, {"title", str("six")}});
+  Value made6 = unseeded->finding()->create(six, vmap())->data();
+  out += getp(made6, "id").is_string() ? ",text" : ",number";
+  out += find(Value(int64_t(6)));
+  out += find(str("6"));
+  unseeded->finding()->remove(vmap({{"id", str("6")}}), vmap());
+  out += find(Value(int64_t(6)));
   std::cout << "numid-probe: " << out << std::endl;
 
   Value records = vmap({
@@ -785,7 +853,6 @@ int main() {
     {"n2", vmap({{"nova_id", str("own")}, {"title", str("second")}})},
   });
   auto seeded = DemoSDK::testSDK(vmap({{"entity", vmap({{"nova", records}})}}), Value::undef());
-  auto unseeded = DemoSDK::testSDK(vmap({{"entity", vmap()}}), Value::undef());
   Value made = unseeded->nova()->create(vmap({{"title", str("made")}}), vmap())->data();
   std::string own = title([&] { return seeded->nova()->load(vmap({{"nova_id", str("n1")}}), vmap()); });
   own += "," + title([&] { return seeded->nova()->load(vmap({{"nova_id", str("own")}}), vmap()); });

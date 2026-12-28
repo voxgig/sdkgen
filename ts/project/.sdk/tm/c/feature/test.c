@@ -176,6 +176,21 @@ static voxgig_value* reqd_names(voxgig_value* point, const char* kind) {
   return reqd;
 }
 
+// An id is compared as text: the call or the record may hold it as a number.
+static voxgig_value* id_forms(voxgig_value* val) {
+  char* text = voxgig_stringify(val, -1);
+  size_t n = strspn(text, "0123456789");
+  voxgig_value* forms = voxgig_is_number(val) ? clist(2, val, v_str(text)) : clist(1, val);
+  if (0 < n && '\0' == text[n]) {
+    char* like = (char*)malloc(n + 3);
+    snprintf(like, n + 3, "^%s$", text);
+    forms = clist(1, cmap(1, "`$LIKE`", v_str(like)));
+    free(like);
+  }
+  free(text);
+  return forms;
+}
+
 static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
   Operation* op = ctx->op;
   const char* opname = op->name;
@@ -235,17 +250,10 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
 
       voxgig_value* kf = getp(idfrom, key);
 
-      // A record's id is its map key, so a number is also tried as its text.
-      voxgig_value* forms[2] = {v, NULL};
-      if (voxgig_is_number(v)) {
-        char* text = voxgig_stringify(v, -1);
-        forms[1] = v_str(text ? text : "");
-        free(text);
-      }
-
       voxgig_value* qor = v_list();
-      for (size_t fi = 0; fi < 2 && NULL != forms[fi]; fi++) {
-        voxgig_value* form = forms[fi];
+      voxgig_list* forms = voxgig_as_list(id_forms(v));
+      for (size_t fi = 0; fi < forms->len; fi++) {
+        voxgig_value* form = forms->items[fi];
         voxgig_list_push(voxgig_as_list(qor), cmap(1, key, form));
         if (voxgig_is_string(ka)) {
           const char* kas = voxgig_as_string(ka);
@@ -1061,9 +1069,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
         voxgig_value* had = getp(ent, id_field);
         if (v_is_noval(had) || v_is_null(had)) setp(ent, id_field, v_share(id));
       }
-      if (voxgig_is_string(id)) {
-        setp(entmap, voxgig_as_string(id), ent);
-      }
+      voxgig_setprop(entmap, id, ent);
       voxgig_delprop(ent, v_str("$KEY"));
       voxgig_value* answer = respond(ctx, 200, voxgig_clone(ent));
       return SLOT_PARTS == slotkind ? parts_answer(ts, ctx, ent, fetchdef, answer) : answer;

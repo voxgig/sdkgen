@@ -554,9 +554,7 @@ function TestFeature:init(ctx, options)
             ent[id_field] = id
           end
         end
-        if type(id) == "string" then
-          entmap[id] = ent
-        end
+        entmap[ascii.text(id)] = ent
         vs.delprop(ent, "$KEY")
         local out = vs.clone(ent)
         if kind == "parts" then
@@ -880,6 +878,15 @@ local function held(src, key)
   return v ~= nil and v ~= "__UNDEFINED__"
 end
 
+-- An id is compared as text: the call or the record may hold it as a number.
+local function id_forms(val)
+  local text = ascii.text(val)
+  if string.find(text, "^[0-9]+$") then
+    return { { ["`$LIKE`"] = "^" .. text .. "$" } }
+  end
+  return type(val) == "number" and { val, text } or { val }
+end
+
 function TestFeature:build_args(ctx, op, args)
   local opname = op.name
 
@@ -938,8 +945,7 @@ function TestFeature:build_args(ctx, op, args)
       local kf = idfrom ~= nil and vs.getprop(idfrom, key) or nil
 
       local qor = {}
-      -- A record's id is its map key, so a number is also tried as its text.
-      for _, form in ipairs(type(v) == "number" and { v, tostring(v) } or { v }) do
+      for _, form in ipairs(id_forms(v)) do
         table.insert(qor, { [key] = form })
         if ka ~= nil and type(ka) == "string" then
           table.insert(qor, { [ka] = form })

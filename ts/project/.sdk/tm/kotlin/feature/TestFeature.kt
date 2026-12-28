@@ -290,9 +290,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
               entm[idField] = id
             }
           }
-          if (id is String) {
-            entmap[id] = entm
-          }
+          Struct.setprop(entmap, id, entm)
           Struct.delprop(entm, "\$KEY")
           val out = Struct.clone(entm)
           if ("parts" == slotkind) {
@@ -673,6 +671,15 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     }
   }
 
+  // An id is compared as text: the call or the record may hold it as a number.
+  private fun idForms(value: Any?): List<Any?> {
+    val text = Struct.stringify(value)
+    if (text.isNotEmpty() && text.all { it in '0'..'9' }) {
+      return listOf(Struct.jm("`\$LIKE`", "^$text$"))
+    }
+    return if (value is Number) listOf(value, text) else listOf(value)
+  }
+
   private fun buildArgs(ctx: Context, op: Operation, args: MutableMap<String, Any?>?): Any? {
     val opname = op.name
 
@@ -754,8 +761,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val kf = Struct.getprop(idfrom, key)
 
         val qor = Struct.jt()
-        // A record's id is its map key, so a number is also tried as its text.
-        for (form in if (v is Number) listOf(v, Struct.stringify(v)) else listOf(v)) {
+        for (form in idForms(v)) {
           qor.add(Struct.jm(key, form))
           if (ka is String) {
             qor.add(Struct.jm(ka, form))

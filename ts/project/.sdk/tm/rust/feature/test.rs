@@ -196,6 +196,18 @@ fn reqd_names(point: &Value, kind: &str) -> Value {
     .unwrap_or_else(|_| Value::empty_list())
 }
 
+// An id is compared as text: the call or the record may hold it as a number.
+fn id_forms(val: &Value) -> Vec<Value> {
+    let text = vs::stringify(val, None, false);
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return vec![jo(vec![("`$LIKE`", Value::str(format!("^{}$", text)))])];
+    }
+    match val {
+        Value::Num(_) => vec![val.clone(), Value::str(text)],
+        _ => vec![val.clone()],
+    }
+}
+
 fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
     let op = ctx.op.borrow().clone();
     let opname = op.name.clone();
@@ -254,14 +266,8 @@ fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
             let v = param_value(ctx, &ctx.point.borrow().clone(), &key);
             let ka = getp(&op.alias, &key);
 
-            // A record's id is its map key, so a number is also tried as its text.
-            let mut forms = vec![v.clone()];
-            if let Value::Num(_) = v {
-                forms.push(Value::str(vs::stringify(&v, None, false)));
-            }
-
             let mut qor: Vec<Value> = vec![];
-            for form in forms {
+            for form in id_forms(&v) {
                 qor.push(jo(vec![(key.as_str(), form.clone())]));
                 if let Value::Str(kas) = &ka {
                     qor.push(jo(vec![(kas.as_str(), form.clone())]));
@@ -475,9 +481,7 @@ fn test_fetch(
                         setp(&ent, &id_field, id.clone());
                     }
                 }
-                if let Value::Str(id_str) = &id {
-                    setp(&entmap, id_str, ent.clone());
-                }
+                vs::set_prop(entmap.clone(), &id, ent.clone());
                 vs::del_prop(ent.clone(), &Value::str("$KEY"));
                 let out = respond(ctx, 200, vs::clone(&ent), vec![]);
                 return with_parts(store, ctx, &op.entity, &id, fetchdef, &kind, out);

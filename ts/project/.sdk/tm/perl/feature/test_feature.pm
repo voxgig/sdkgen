@@ -714,6 +714,14 @@ sub _explain_slot {
   return;
 }
 
+# An id is compared as text: the call or the record may hold it as a number.
+sub _id_forms {
+  my ($val) = @_;
+  my $text = Voxgig::Struct::stringify($val);
+  return ({ '`$LIKE`' => "^$text\$" }) if $text =~ /\A[0-9]+\z/;
+  return Voxgig::Struct::T_number() & Voxgig::Struct::typify($val) ? ($val, $text) : ($val);
+}
+
 sub build_args {
   my ($self, $ctx, $op, $args) = @_;
   my $opname = $op->{name};
@@ -764,11 +772,9 @@ sub build_args {
       my $ka = $op->{alias} ? ProjectNameHelpers::gp($op->{alias}, $key) : undef;
 
       my $kf = $idfrom->{$key};
-      my $numeric = Voxgig::Struct::T_number() & Voxgig::Struct::typify($v);
 
       my $qor = [];
-      # A record's id is its map key, so a number is also tried as its text.
-      for my $form ($numeric ? ($v, "$v") : ($v)) {
+      for my $form (_id_forms($v)) {
         push @$qor, { $key => $form };
         push @$qor, { $ka => $form } if defined $ka && !ref $ka;
 
