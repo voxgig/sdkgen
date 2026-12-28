@@ -61,6 +61,7 @@ type AdoptedOption = {
     write: string;
 };
 declare const OPTION_GROUPS: string[];
+declare function clone(v: any): any;
 declare function isOptionKey(key: string): boolean;
 declare function pathKeys(rec: OptionRecord): string[];
 declare function placeClientOptspec(kit: any, spec: Record<string, any>): void;
@@ -88,4 +89,4 @@ declare function schemeSlots(kit: any): Set<string>;
 declare function shippedPath(id: string): string;
 declare function placeDefaults(records: OptionRecord[], options: any, feature: Record<string, any>, target?: string): Map<string, any>;
 export type { AdoptedOption, OptionEntry, OptionRecord, };
-export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, exampleOf, featureOptions, featureRecords, featureSpec, isOptionKey, legacyRoot, memberAt, modelText, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, resolveOptions, schemeBound, schemeSlots, shippedPath, specKind, startingOptions, unset, tableEntries, };
+export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, clone, exampleOf, featureOptions, featureRecords, featureSpec, isOptionKey, legacyRoot, memberAt, modelText, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, resolveOptions, schemeBound, schemeSlots, shippedPath, specKind, startingOptions, unset, tableEntries, };

@@ -1275,6 +1275,7 @@ export {
   activeFeatures,
   assembleOptionSpec,
   checkedSpec,
+  clone,
   exampleOf,
   featureOptions,
   featureRecords,

@@ -7,6 +7,7 @@ exports.OPTION_GROUPS = void 0;
 exports.activeFeatures = activeFeatures;
 exports.assembleOptionSpec = assembleOptionSpec;
 exports.checkedSpec = checkedSpec;
+exports.clone = clone;
 exports.exampleOf = exampleOf;
 exports.featureOptions = featureOptions;
 exports.featureRecords = featureRecords;

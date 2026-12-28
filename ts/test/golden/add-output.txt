@@ -707,7 +707,7 @@ model/sdk.aontu deb90c7d4659
 model/target/go.aontu 43b3403381dd
 model/target/target-index.aontu c475d1cec12b
 src/cmp/go/CodecIndex_go.ts 3002621c2d81
-src/cmp/go/Config_go.ts 8c5b67f2bec9
+src/cmp/go/Config_go.ts 146cf8926c2e
 src/cmp/go/EntityOperation_go.ts 76a52d6224f2
 src/cmp/go/EntityTypes_go.ts 8e4a40c7258a
 src/cmp/go/Entity_go.ts e1c820e9d654
@@ -1009,7 +1009,7 @@ model/sdk.aontu deb90c7d4659
 model/target/js.aontu bc932810cfc6
 model/target/target-index.aontu 13dc9d60ce5c
 src/cmp/js/CodecIndex_js.ts d268bb4fe5a3
-src/cmp/js/Config_js.ts 3fabd3d947b2
+src/cmp/js/Config_js.ts d8c9643cb9c2
 src/cmp/js/EntityBase_js.ts 7ba0da47729e
 src/cmp/js/EntityOperation_js.ts 3ebacb552b98
 src/cmp/js/EntityTypes_js.ts efacd880f520
@@ -1288,7 +1288,7 @@ model/sdk.aontu deb90c7d4659
 model/target/lua.aontu b965cb36ed34
 model/target/target-index.aontu aaceadc98c0a
 src/cmp/lua/CodecIndex_lua.ts 3d919d4cb3d7
-src/cmp/lua/Config_lua.ts 38bad8f5c2ce
+src/cmp/lua/Config_lua.ts 56bdec4c59d0
 src/cmp/lua/EntityOperation_lua.ts daa4641b002e
 src/cmp/lua/EntityTypes_lua.ts 5c53eb6ca09f
 src/cmp/lua/Entity_lua.ts aadd91b42c8e
@@ -2494,7 +2494,7 @@ model/sdk.aontu deb90c7d4659
 model/target/target-index.aontu a647be8acc33
 model/target/ts.aontu bf28d42f9b3c
 src/cmp/ts/CodecIndex_ts.ts 636428b35964
-src/cmp/ts/Config_ts.ts 4746ed6b780c
+src/cmp/ts/Config_ts.ts e92665295448
 src/cmp/ts/EntityBase_ts.ts 2f55fa7ec160
 src/cmp/ts/EntityOperation_ts.ts ad11a5ed0f4b
 src/cmp/ts/EntityTypes_ts.ts ad65285cb8d8

@@ -9446,6 +9446,19 @@ main: kit: flow: BasicNoteFlow: {
     }
   })
 
+  // The base URL then sits in the block that holds the server variables, which this API has none of.
+  test('every target generates where the base URL moves in beside the server options', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const out = await generate(targets, undefined, "main: kit: info: servers: [{ url: 'https://api.test/v2' }]\n" +
+      "main: kit: option: base: { path: 'server.url', was: ['base'] }\n")
+    for (const target of targets) {
+      const row = String(out[target + '/REFERENCE.md']).split('\n').find((line) => line.startsWith('| `server.url` |'))
+      ok(row?.includes("`'https://api.test/v2'`"), target + ': ' + row)
+      ok(Object.entries(out).some(([path, text]) => path.startsWith(target + '/') && /config/i.test(path) &&
+        /server[^]{0,200}?url[^]{0,40}?api\.test/.test(text)), target + ': no config holds the base URL at server.url')
+    }
+  })
+
   // The exported rows are the table's own, as a pack's component prints them.
   test('clientOptions gives the rows of the client options table', () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
