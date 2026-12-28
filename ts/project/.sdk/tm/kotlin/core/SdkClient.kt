@@ -6,6 +6,7 @@ import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.directCtrl
 import KOTLINPACKAGE.utility.directParams
+import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.struct.Struct
 
 /**
@@ -373,6 +374,8 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
       if (bodyErr != null) {
         out["err"] = utility.clean(ctx, bodyErr)
       }
+      // No reader is handed on: a body direct() did not read is let go.
+      release(fm)
       return out
     }
 

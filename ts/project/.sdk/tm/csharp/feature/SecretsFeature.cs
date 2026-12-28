@@ -763,6 +763,7 @@ public class SecretsFeature : BaseFeature
                 }
             }
 
+            SdkUtility.Release(res);
             url = Reauth(url, fetchdef, _target, token);
 
             attempt++;
@@ -1096,6 +1097,7 @@ public class SecretsFeature : BaseFeature
                 break;
             }
             here = next;
+            SdkUtility.Release(res);
             res = Fetch(here);
         }
 
@@ -1103,12 +1105,14 @@ public class SecretsFeature : BaseFeature
 
         if (200 > status || 300 <= status)
         {
+            SdkUtility.Release(res);
             throw new SekretoError(
                 "secrets: token exchange failed: " + status + " from " + url);
         }
 
         object? payload;
-        if (StructUtils.GetProp(res, "json") is Func<object?> jf)
+        var jf = StructUtils.GetProp(res, "json") as Func<object?>;
+        if (null != jf)
         {
             payload = jf();
         }
@@ -1118,6 +1122,11 @@ public class SecretsFeature : BaseFeature
         }
 
         var token = BodyField(payload, x.Response) as string ?? "";
+
+        if (null == jf)
+        {
+            SdkUtility.Release(res);
+        }
 
         if ("" == token)
         {

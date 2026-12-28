@@ -387,8 +387,10 @@ static voxgig_value* snapshot(voxgig_value* res, voxgig_value** own) {
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
     "headers", headers);
-  voxgig_value* given = call_json(getp(res, "json"));
+  voxgig_value* jf = getp(res, "json");
+  voxgig_value* given = call_json(jf);
   voxgig_value* text = getp(res, "body");
+  if (!voxgig_is_func(jf)) answer_body_cancel(res);
   if (voxgig_is_string(text)) {
     setp(snap, "text", v_share(text));
     *own = body(snap);

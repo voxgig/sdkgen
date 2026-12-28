@@ -10,6 +10,7 @@ require 'securerandom'
 require_relative 'base_feature'
 require_relative '../utility/media'
 require_relative '../utility/struct/voxgig_struct'
+require_relative '../utility/transfer'
 
 class ProjectNameCacheFeature < ProjectNameBaseFeature
   SAFE_METHODS = ["GET", "HEAD"].freeze
@@ -207,6 +208,8 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       rescue StandardError
         given = nil
       end
+    else
+      ProjectNameUtilities.cancel_body(res)
     end
     snapshot = {
       "status" => res["status"],

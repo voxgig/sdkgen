@@ -661,6 +661,7 @@ public final class SecretsFeature: BaseFeature {
         }
       }
 
+      releaseBody(res)
       sendurl = reauth(sendurl, fetchdef, target, token)
 
       attempt += 1
@@ -917,24 +918,31 @@ public final class SecretsFeature: BaseFeature {
     var hops = 0
     while x.sameOrigin, hops < SecretsFeature.redirectMax, let next = SecretsFeature.moved(url, at, res) {
       at = next
+      releaseBody(res)
       res = try fetch(at)
       hops += 1
     }
 
     let (status, _) = fresStatus(res)
     if 200 > status || 300 <= status {
+      releaseBody(res)
       throw SekretoError(
         "secrets: token exchange failed: " + String(status) + " from " + url)
     }
 
     var payload: Value = .noval
-    if let jf = gp(res, "json").asNative as? NativeCall0 {
+    let json = gp(res, "json").asNative as? NativeCall0
+    if let jf = json {
       payload = jf()
     } else {
       payload = gp(res, "body")
     }
 
     let token = gp(payload, x.response).asString ?? ""
+
+    if json == nil {
+      releaseBody(res)
+    }
 
     if "" == token {
       throw SekretoError(

@@ -60,6 +60,19 @@ func (e *plEntity) Match(args ...any) any { return nil }
 func (e *plEntity) MarkDeleted() { e.deleted = true }
 func (e *plEntity) Deleted() bool { return e.deleted }
 
+// A stream that reads from its body, and closes it as it closes.
+type plReading struct {
+	fhLetGo
+	body *fhLetGo
+}
+
+func (s *plReading) Read(p []byte) (int, error) { return s.body.Read(p) }
+
+func (s *plReading) Close() error {
+	s.fhLetGo.Close()
+	return s.body.Close()
+}
+
 func TestPipelineMakeResponse(t *testing.T) {
 	client, utility := plClient(t, nil)
 
@@ -473,6 +486,26 @@ func TestPipelineMakeRequest(t *testing.T) {
 		}
 	})
 
+	t.Run("an-answer-whose-stream-reads-its-body-closes-each-reader-once", func(t *testing.T) {
+		body := &fhLetGo{}
+		stream := &plReading{body: body}
+		utility := utilWith(func(ctx *sdk.Context, _ string, _ map[string]any) (any, error) {
+			res := fhHeld(200, body)
+			res["stream"] = stream
+			return res, ctx.MakeError("boom", "boom")
+		})
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = reqSpec()
+		resp, err := utility.MakeRequest(ctx)
+		if err != nil || fhErrCode(resp.Err) != "boom" {
+			t.Fatalf("expected the transport error carried, got %v", err)
+		}
+		got := map[string]int{"stream": stream.count(), "body": body.count()}
+		if want := map[string]int{"stream": 1, "body": 1}; !reflect.DeepEqual(want, got) {
+			t.Errorf("the readers were closed %v time(s), not %v", got, want)
+		}
+	})
+
 	// A failed call's answer that offers no json(): no step reads its body.
 	t.Run("an-unread-answer-to-a-failed-call-is-let-go-once", func(t *testing.T) {
 		shapes := map[string]int{}
@@ -711,6 +744,39 @@ func TestPipelineDirectLetsGo(t *testing.T) {
 	}
 	if released := body.count(); 1 != released {
 		t.Errorf("the answer returned beside the error was let go %d time(s)", released)
+	}
+}
+
+func TestPipelineDirectLetsGoUnread(t *testing.T) {
+	shapes := map[string]int{}
+	for _, shape := range []string{"no content", "no reader", "read"} {
+		body := &fhLetGo{}
+		status := 200
+		if "no content" == shape {
+			status = 204
+		}
+		client := newClient(atPath(map[string]any{
+			"auth":  map[string]any{"active": false},
+			"base":  "http://direct.test/api",
+			"allow": map[string]any{"op": []any{"direct"}},
+			"system": map[string]any{
+				"fetch": func(string, map[string]any) (map[string]any, error) {
+					res := fhHeld(status, body)
+					if "no reader" == shape {
+						delete(res, "json")
+					}
+					return res, nil
+				},
+			},
+		}))
+		res, err := client.Direct(map[string]any{"path": "/thing"})
+		if nil != err || true != res["ok"] {
+			t.Fatalf("%s: expected the direct call to succeed, got %v (%v)", shape, res, err)
+		}
+		shapes[shape] = body.count()
+	}
+	if want := map[string]int{"no content": 1, "no reader": 1, "read": 0}; !reflect.DeepEqual(want, shapes) {
+		t.Errorf("the answers were let go %v time(s)", shapes)
 	}
 }
 

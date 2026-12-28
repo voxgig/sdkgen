@@ -143,6 +143,11 @@ void response_body_cancel(Response* r) {
   r->body_taken = true;
 }
 
+void answer_body_cancel(voxgig_value* answer) {
+  voxgig_value* stream = getp(answer, "stream");
+  if (voxgig_is_func(stream)) call_vfn(stream, v_str("cancel"));
+}
+
 // ---- the body plan ---------------------------------------------------------
 
 BodyPlan* body_plan_new(const char* type) {

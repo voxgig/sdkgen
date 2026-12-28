@@ -808,19 +808,22 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
     char* next = secrets_moved(f->pool, url, at, res);
     if (NULL == next) break;
     at = next;
+    answer_body_cancel(res);
     sent = secrets_send(f, ctx, at, fetchdef, &res);
     if (NULL != sent) return sent;
   }
 
   int64_t status = to_int(getp(res, "status"));
   if (200 > status || 300 <= status) {
+    answer_body_cancel(res);
     return sek_fmt(f->pool, "secrets: token exchange failed: %lld from %s",
                    (long long)status, url);
   }
 
   voxgig_value* jf = getp(res, "json");
+  bool read = voxgig_is_func(jf);
   voxgig_value* parsed;
-  if (voxgig_is_func(jf)) {
+  if (read) {
     parsed = call_json(jf);
   } else {
     voxgig_value* raw = getp(res, "body");
@@ -828,6 +831,9 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   }
 
   const char* token = get_str(parsed, x->response);
+
+  if (!read) answer_body_cancel(res);
+
   if (NULL == token || '\0' == token[0]) {
     return sek_fmt(f->pool, "secrets: token exchange returned no '%s' field from %s",
                    x->response, url);
@@ -1070,6 +1076,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
     }
     free(used);
 
+    answer_body_cancel(out);
     sent = secrets_reauth(f, sent, fetchdef, &owned);
     attempt++;
   }

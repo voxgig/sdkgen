@@ -854,6 +854,7 @@ defmodule ProjectName.Feature.Secrets do
 
       case bought do
         {:ok, token} ->
+          ProjectName.Transfer.cancel_body(res)
           url = reauth(f, S.getprop(f, "_target"), url, fetchdef, token)
           exchange_loop(f, ctx, url, fetchdef, inner, x, attempt + 1)
 
@@ -1041,6 +1042,7 @@ defmodule ProjectName.Feature.Secrets do
 
       cond do
         ferr != nil ->
+          ProjectName.Transfer.cancel_body(res)
           {:error, aserr(ferr, "secrets_exchange_failed")}
 
         not S.ismap(res) ->
@@ -1050,11 +1052,15 @@ defmodule ProjectName.Feature.Secrets do
           status = H.to_int(S.getprop(res, "status"))
 
           if status < 200 or status >= 300 do
+            ProjectName.Transfer.cancel_body(res)
+
             {:error,
              err("secrets_exchange_failed",
                "secrets: token exchange failed: " <> Integer.to_string(status) <> " from " <> url)}
           else
             token = tostr(bodyfield(res, x.response))
+
+            if not S.isfunc(S.getprop(res, "json")), do: ProjectName.Transfer.cancel_body(res)
 
             if token == "" do
               {:error,
@@ -1154,8 +1160,12 @@ defmodule ProjectName.Feature.Secrets do
 
   defp follow(url, at, {res, nil} = got, ask, hops) when hops > 0 do
     case moved(url, at, res) do
-      nil -> got
-      next -> follow(url, next, ask.(next), ask, hops - 1)
+      nil ->
+        got
+
+      next ->
+        ProjectName.Transfer.cancel_body(res)
+        follow(url, next, ask.(next), ask, hops - 1)
     end
   end
 
