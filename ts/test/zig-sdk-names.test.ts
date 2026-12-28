@@ -66,9 +66,9 @@ describe('zig client name guard', () => {
 
 
   test('an accessor zig or the client holds takes a trailing underscore', () => {
-    deepStrictEqual(['status', 'Role', 'new', 'test', 'type', 'u8', 'i32', 'usize', 'utility', 'planet']
+    deepStrictEqual(['status', 'Role', 'new', 'test', 'type', 'u8', 'i32', 'usize', 'utility', 'events']
       .map(zigAccessor),
-    ['status_', 'role_', 'new_', 'test_', 'type_', 'u8_', 'i32_', 'usize_', 'utility', 'planet'])
+    ['status_', 'role_', 'new_', 'test_', 'type_', 'u8_', 'i32_', 'usize_', 'utility', 'events'])
   })
 
 
