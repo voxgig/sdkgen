@@ -141,7 +141,7 @@ object ResultBody {
   // is let go once: with the answer, or when lapse completes.
   def readAhead(ctx: Context, res: Object, lapse: CompletableFuture[Void]): Object = {
     val answer = Helpers.toMapAny(res)
-    if (answer == null || lapse.isDone) return res
+    if (answer == null || lapse.isDone || Media.TextJson.unread(answer)) return res
     val status = Helpers.toInt(answer.get("status"))
     val headers = answer.get("headers")
     val reading = answerReader(ctx, status, headers)

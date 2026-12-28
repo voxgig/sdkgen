@@ -388,8 +388,9 @@ internal static class Fh
     // and the values it parsed from it.
     public static Dictionary<string, object?> Texted(string text, Dictionary<string, object?>? headers = null)
     {
-        var res = Response(200, SdkUtility.ReadJson(text), headers);
+        var res = Response(200, null, headers);
         res["body"] = text;
+        res["json"] = SdkUtility.TextJson.Of(text, SdkUtility.ReadJson(text));
         res["unreadable"] = false;
         return res;
     }

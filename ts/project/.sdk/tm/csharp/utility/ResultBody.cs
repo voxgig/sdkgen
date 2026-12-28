@@ -109,7 +109,7 @@ public static partial class SdkUtility
     internal static object? ReadAhead(Context ctx, object? res, CancellationToken lapse)
     {
         var answer = Helpers.ToMapAny(res);
-        if (answer == null || lapse.IsCancellationRequested)
+        if (answer == null || lapse.IsCancellationRequested || TextJson.Unread(answer))
         {
             return res;
         }

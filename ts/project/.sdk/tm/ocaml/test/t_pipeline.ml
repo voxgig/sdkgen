@@ -909,6 +909,129 @@ let () =
            beside no_content no_json null_body read)
         "beside an error 1, 204 1, no json 1, a null body 1, read 0")
 
+(* ---- a transform that is one path ---- *)
+
+let path_record () : value =
+  jo [("id", Str "item0"); ("list", lst [Num 1.; jo [("deep", Num 2.5)]]); ("none", Null)]
+
+let path_change (data : value) : unit =
+  (match getp data "list" with List { contents = [_; held] } -> setp held "deep" (Str "changed") | _ -> ());
+  setp data "id" (Str "changed")
+
+let check_same (label : string) (got : value) (want : value) : unit =
+  check (label ^ ": got " ^ stringify got) (veq got want)
+
+(* Gives each operation an endpoint of the test's own. Its hooks are the
+ * test's alone, so no feature of the project takes a part. *)
+let path_client ?(clean = true) ?(write = ref false) (seen : ctx option ref) (sent : value list ref) : sdk_client =
+  let fetch = vfunc1 (function
+      | List { contents = [_; fetchdef] } ->
+        sent := !sent @ [getp fetchdef "body"];
+        jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
+            ("json", json_thunk (jo [("items", path_record ())]))]
+      | _ -> Noval) in
+  let cl = Sdk_client.make (at_path (jo [
+      ("base", Str "http://path.test"); ("auth", auth_off ()); ("clean", jo [("active", Bool clean)]);
+      ("feature", jo [("retry", auth_off ()); ("cache", auth_off ())]);
+      ("system", jo [("fetch", fetch)])])) in
+  let driver = Sdk_features.base_feature () in
+  driver.f_hook <- (fun name ctx ->
+      match name with
+      | "PrePoint" ->
+        let point = jo [
+            ("method", Str (if ctx.c_op.op_name = "load" then "GET" else "POST")); ("parts", ja [Str "a"]);
+            ("params", lst []); ("args", empty_map ());
+            ("transform", jo [("req", Str "`reqdata`"); ("res", Str "`body.items`")])] in
+        Hashtbl.replace ctx.c_out "point" (OPoint point);
+        seen := Some ctx
+      | "PreRequest" when !write ->
+        (match ctx.c_spec with Some s -> path_change s.sp_body | None -> ())
+      | _ -> ());
+  cl.cl_features <- [driver];
+  cl
+
+(* The operation on the first entity that has it, if one does. *)
+let path_run ?(ctrl = Noval) (cl : sdk_client) (opname : string) (arg : value) : entity_obj option =
+  let entities = getp (Sdk_config.make_config ()) "entity" in
+  let has ename =
+    match getp (getp (getp (getp entities ename) "op") opname) "points" with
+    | List { contents = _ :: _ } -> true
+    | _ -> false in
+  match List.find_opt has (List.sort compare (keysof entities)) with
+  | None -> None
+  | Some ename ->
+    Option.map (fun ent ->
+        match opname with
+        | "create" -> ent.e_create arg ctrl
+        | "update" -> ent.e_update arg ctrl
+        | "patch" -> ent.e_patch arg ctrl
+        | "remove" -> ent.e_remove arg ctrl
+        | _ -> ent.e_load arg ctrl)
+      (Sdk_client.entity cl ename Noval)
+
+let () =
+  test "one_path.an_entity_holds_the_record_itself_and_hands_out_copies" (fun () ->
+      List.iter (fun opname ->
+          let seen = ref None in
+          match path_run (path_client seen (ref [])) opname (empty_map ()) with
+          | None -> ()
+          | Some ent ->
+            path_change (ent.e_data_get ());
+            check_same (opname ^ ", what data() gave changed") (ent.e_data_get ()) (path_record ());
+            (match !seen with
+             | Some { c_result = Some result; _ } -> path_change (getp result.rt_body "items")
+             | _ -> failwith (opname ^ ": no result"));
+            check_same (opname ^ ", the record of the answer changed") (getp (ent.e_data_get ()) "id") (Str "changed"))
+        ["load"; "create"; "update"; "patch"; "remove"]);
+
+  (* What a path that leads nowhere gives, and a stored null, is what transform gives. *)
+  test "one_path.one_that_leads_nowhere_gives_nothing_and_a_map_is_shaped" (fun () ->
+      List.iter (fun (form, want) ->
+          let cl = client () in
+          let ctx = mk_ctx cl "load" in
+          ctx.c_spec <- Some (full_spec ());
+          ctx.c_point <- jo [("transform", jo [("res", form)])];
+          let result = new_result (jo [("ok", Bool true); ("body", jo [("items", path_record ())])]) in
+          ctx.c_result <- Some result;
+          ignore (cl.cl_utility.u_make_result ctx);
+          check_same (stringify form) result.rt_resdata want;
+          match form, result.rt_resdata, getp result.rt_body "items" with
+          | Str _, Map got, Map held -> check "the record was copied" (got == held)
+          | _ -> ())
+        [(Str "`body.items`", path_record ()); (Str "`body.items.list.0`", Num 1.);
+         (Str "`body.nope`", Noval); (Str "`body.items.none`", Noval);
+         (jo [("name", Str "`body.items.id`")], jo [("name", Str "item0")])]);
+
+  test "one_path.a_body_is_a_copy_which_a_hook_may_write_into" (fun () ->
+      List.iter (fun opname ->
+          let sent = ref [] and write = ref false and data = path_record () in
+          let cl = path_client ~write (ref None) sent in
+          match path_run cl opname data with
+          | None -> ()
+          | Some _ ->
+            write := true;
+            ignore (path_run cl opname data);
+            check_same (opname ^ ", the data of the caller") data (path_record ());
+            check_same (opname ^ ", the bodies") (lst !sent) (lst [
+                Str "{\"id\":\"item0\",\"list\":[1,{\"deep\":2.5}],\"none\":null}";
+                Str "{\"id\":\"changed\",\"list\":[1,{\"deep\":\"changed\"}],\"none\":null}"]))
+        ["create"; "update"; "patch"]);
+
+  test "one_path.an_explain_record_holds_data_of_its_own_with_clean_off_too" (fun () ->
+      List.iter (fun clean ->
+          let explain = empty_map () in
+          let cl = path_client ~clean (ref None) (ref []) in
+          match path_run ~ctrl:(jo [("explain", explain)]) cl "load" (empty_map ()) with
+          | None -> ()
+          | Some ent ->
+            let shown = getp explain "result" in
+            List.iter (fun data ->
+                check_same "the explain record" data (path_record ());
+                path_change data)
+              [getp (getp shown "body") "items"; getp shown "resdata"];
+            check_same "the explain record changed" (ent.e_data_get ()) (path_record ()))
+        [true; false])
+
 (* ---- event stream ---- *)
 
 let event_type = "text/event-stream"

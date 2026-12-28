@@ -76,6 +76,9 @@ defmodule ProjectName.Feature.Cache do
             do: lifetime(S.getprop(res, "headers"), option(opts, "ttl", 5000)),
             else: 0
 
+        # Asked before the json is read.
+        told = ProjectName.Media.unread_text?(res)
+
         case if(ttl > 0, do: call_json(res)) do
           nil ->
             track(f, "bypass")
@@ -88,7 +91,7 @@ defmodule ProjectName.Feature.Cache do
             {S.setprop(S.jm(given), "json", fn -> raise failed end), nil}
 
           {:ok, given} ->
-            {snap, data} = keep(snapshot(res), given)
+            {snap, data} = keep(snapshot(res), given, told)
             size = size_of(snap)
 
             # keep/1, as a value handed on as it came may hold a node.
@@ -340,7 +343,9 @@ defmodule ProjectName.Feature.Cache do
   # The snapshot with its body, and the body of this answer. It keeps the text
   # where reading it gives what the answer's json gave, else a copy of those
   # values.
-  defp keep(snap, given) do
+  defp keep(snap, given, true), do: {snap, given}
+
+  defp keep(snap, given, false) do
     given = values(given)
     texted = snap.text != nil and read(snap.text) === given
     {if(texted, do: snap, else: Map.put(snap, :values, given)), Json.build(given)}

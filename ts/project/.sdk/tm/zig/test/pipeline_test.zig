@@ -309,6 +309,86 @@ test "pipeline make_result: empty list yields empty resdata" {
     try testing.expect(h.sizeOf(ctx.result.?.resdata) == 0);
 }
 
+// --- a transform that is one path --------------------------------------------
+
+fn onePathRecord() Value {
+    return h.jo(&.{
+        .{ "id", h.vstr("item0") },
+        .{ "list", h.ja(&.{ h.vnum(1), h.jo(&.{.{ "deep", h.vbool(true) }}) }) },
+        .{ "none", vnull() },
+    });
+}
+
+fn onePathChange(data: Value) void {
+    h.setp(h.getp(data, "list").array.data.items[1], "deep", h.vstr("changed"));
+    h.setp(data, "id", h.vstr("changed"));
+}
+
+fn onePathRead(client: *sdk.SDK, resform: Value, ctrl: ?Value) !*sdk.Context {
+    const utility = client.get_utility();
+    const ctx = plCtx(client, utility, ctrl);
+    ctx.spec = reqSpec();
+    ctx.point = h.jo(&.{.{ "transform", h.jo(&.{.{ "res", resform }}) }});
+    ctx.response = sdk.Response.make(fh.fh_response(200, h.jo(&.{.{ "items", onePathRecord() }}), vnull()));
+    ctx.result = sdk.SdkResult.make(h.omap());
+    _ = try utility.make_response(ctx);
+    _ = try utility.make_result(ctx);
+    return ctx;
+}
+
+test "pipeline one path: a result reads the record of the answer itself" {
+    const ctx = try onePathRead(sdk.test_sdk(vnull(), vnull()), h.vstr("`body.items`"), null);
+    const result = ctx.result.?;
+    try testing.expectEqualStrings(h.jsonify_compact(onePathRecord()), h.jsonify_compact(result.resdata));
+    try testing.expect(h.getp(result.body, "items").object == result.resdata.object);
+}
+
+// What a path that leads nowhere gives, and a stored null, is what a transform gives.
+test "pipeline one path: one that leads nowhere gives nothing, and a map is shaped" {
+    const Case = struct { form: Value, want: Value };
+    for ([_]Case{
+        .{ .form = h.vstr("`body.items.list.0`"), .want = h.vnum(1) },
+        .{ .form = h.vstr("`body.nope`"), .want = vnull() },
+        .{ .form = h.vstr("`body.items.none`"), .want = vnull() },
+        .{ .form = h.jo(&.{.{ "name", h.vstr("`body.items.id`") }}), .want = h.jo(&.{.{ "name", h.vstr("item0") }}) },
+    }) |case| {
+        const ctx = try onePathRead(sdk.test_sdk(vnull(), vnull()), case.form, null);
+        try testing.expectEqualStrings(h.jsonify_compact(case.want), h.jsonify_compact(ctx.result.?.resdata));
+    }
+}
+
+test "pipeline one path: a body is a copy, which a hook may write into" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const ctx = plCtx(client, client.get_utility(), null);
+    ctx.op = sdk.Operation.make(h.jo(&.{ .{ "name", h.vstr("create") }, .{ "input", h.vstr("data") } }));
+    ctx.point = h.jo(&.{.{ "transform", h.jo(&.{.{ "req", h.vstr("`reqdata`") }}) }});
+    const given = onePathRecord();
+    ctx.reqdata = given;
+    ctx.spec = reqSpec();
+    const body = try sdk.utilmod.prepare_body_util(ctx);
+    const want = h.jsonify_compact(onePathRecord());
+    try testing.expectEqualStrings(want, h.jsonify_compact(body));
+    onePathChange(body);
+    try testing.expectEqualStrings(want, h.jsonify_compact(given));
+}
+
+test "pipeline one path: an explain record holds data of its own, with clean off too" {
+    const want = h.jsonify_compact(onePathRecord());
+    for ([_]bool{ true, false }) |clean| {
+        errdefer std.debug.print("clean {}\n", .{clean});
+        const sdkopts = fh.at_path(h.jo(&.{.{ "clean", h.jo(&.{.{ "active", h.vbool(clean) }}) }}));
+        const client = sdk.test_sdk(vnull(), sdkopts);
+        const ctx = try onePathRead(client, h.vstr("`body.items`"), h.jo(&.{.{ "explain", h.omap() }}));
+        _ = try client.get_utility().done(ctx);
+        const shown = h.getp(ctx.ctrl.explain, "result");
+        for ([_]Value{ h.getp(h.getp(shown, "body"), "items"), h.getp(shown, "resdata") }) |data| {
+            try testing.expectEqualStrings(want, h.jsonify_compact(data));
+            onePathChange(data);
+        }
+        try testing.expectEqualStrings(want, h.jsonify_compact(ctx.result.?.resdata));
+    }
+}
+
 // =====================================================================
 // make_request
 // =====================================================================

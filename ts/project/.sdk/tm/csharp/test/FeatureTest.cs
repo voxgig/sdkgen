@@ -1505,6 +1505,16 @@ public class FeatureCacheTest
             ["in place"] = res =>
                 ((Dictionary<string, object?>)((Func<object?>)res["json"]!)()!)["name"] = "ours",
             ["its own json"] = res => res["json"] = (Func<object?>)(() => SdkUtility.ReadJson(ours)),
+            ["in place, once read"] = res =>
+            {
+                var read = (Func<object?>)res["json"]!;
+                res["json"] = (Func<object?>)(() =>
+                {
+                    var data = (Dictionary<string, object?>)read()!;
+                    data["name"] = "ours";
+                    return data;
+                });
+            },
         };
         foreach (var (how, change) in changes)
         {
@@ -1525,6 +1535,30 @@ public class FeatureCacheTest
             }
             Assert.Single(rec.Calls);
         }
+    }
+
+    // The text is no JSON, so that a reading of it shows.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMissTakesTheValueTheTransportReadAndReadsNoText(bool timed)
+    {
+        if (Fh.SkipWithout("cache") || timed && Fh.SkipWithout("timeout")) return;
+        var value = new Dictionary<string, object?> { ["id"] = "w1" };
+        FetcherFunc server = (_, _, _) =>
+        {
+            var res = Fh.Response(200, null, null);
+            res["body"] = "unread";
+            res["json"] = SdkUtility.TextJson.Of("unread", value);
+            return res;
+        };
+        var f = new CacheFeature();
+        var opts = new Dictionary<string, object?> { ["ttl"] = 10000 };
+        var h = timed
+            ? Fh.Make(server, (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 10000 }), (f, opts))
+            : Fh.Make(server, (f, opts));
+        Assert.Same(value, h.Op(new FhOpSpec { Op = "load", Path = "/w/1" }).Data);
+        Assert.Equal(6L, f.Size);
     }
 
     [Fact]

@@ -1003,6 +1003,154 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(placed("", "S", "stale"), authLeft())
   }
 
+  // --- a transform that is one path -----------------------------------------
+
+  private static func plRecord() -> Value {
+    return .map(vm(
+      ("id", .string("item0")), ("b", .list([.int(1), .map(vm(("x", .null)))])), ("a", .double(2.5))))
+  }
+
+  private static func plChange(_ record: Value) {
+    record.asMap?.entries["id"] = .string("changed")
+    gp(record, "b").asList?.items[1].asMap?.entries["x"] = .string("changed")
+  }
+
+  // A client whose every operation takes the test's transform and answer. Its
+  // hooks are the test's alone, so that no feature of the project takes a part.
+  private final class Driven {
+    final class Seen {
+      var sent: [String] = []
+      var ctx: Context? = nil
+      var hook: (Context, String) -> Void = { _, _ in }
+    }
+
+    static let methods = ["load": "GET", "create": "POST", "update": "PUT", "patch": "PATCH", "remove": "DELETE"]
+    let seen = Seen()
+    private let client: ProjectNameSDK
+
+    init(_ res: Value, clean: Bool = true) throws {
+      let seen = self.seen
+      func off() -> Value { .map(vm(("active", .bool(false)))) }
+      let fetch: SystemFetch = { _, fetchdef in
+        seen.sent.append(fetchdef.entries["body"]?.asString ?? "")
+        let json: NativeCall0 = { .map(vm(("items", PipelineTest.plRecord()))) }
+        return .map(vm(
+          ("status", .int(200)), ("statusText", .string("OK")), ("headers", .map(VMap())), ("json", .nat(json))))
+      }
+      client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("base", .string("http://h")), ("auth", off()), ("clean", .map(vm(("active", .bool(clean))))),
+        ("feature", .map(vm(("retry", off()), ("cache", off())))), ("system", .map(vm(("fetch", .nat(fetch))))))))
+      client.getRootCtx().utility!.featureHook = { ctx, name in
+        if "PrePoint" == name {
+          seen.ctx = ctx
+          ctx.out["point"] = vm(
+            ("method", .string(Driven.methods[ctx.op!.name] ?? "")), ("parts", .list([.string("a")])),
+            ("params", .list([])), ("args", .map(VMap())),
+            ("transform", .map(vm(("req", .string("`reqdata`")), ("res", res)))))
+        }
+        seen.hook(ctx, name)
+      }
+    }
+
+    // The first entity that has the operation, once it has run it, or nil.
+    func run(_ op: String, _ arg: VMap? = nil, _ ctrl: VMap? = nil) throws -> ProjectNameEntityBase? {
+      for name in CodecEntities.entities.keys.sorted() {
+        seen.ctx = nil
+        guard let ent = CodecEntities.entities[name]?(client) else { continue }
+        do {
+          switch op {
+          case "load": _ = try ent.load(arg, ctrl)
+          case "create": _ = try ent.create(arg, ctrl)
+          case "update": _ = try ent.update(arg, ctrl)
+          case "patch": _ = try ent.patch(arg, ctrl)
+          default: _ = try ent.remove(arg, ctrl)
+          }
+        } catch _ where nil == seen.ctx {
+          continue
+        }
+        return ent
+      }
+      print("skip: this SDK has no entity with a \(op)")
+      return nil
+    }
+  }
+
+  func testOnePathAnEntityHoldsTheRecordItselfAndHandsOutCopies() throws {
+    for op in Driven.methods.keys.sorted() {
+      let run = try Driven(.string("`body.items`"))
+      guard let ent = try run.run(op, VMap()), let result = run.seen.ctx?.result else { continue }
+      Self.plChange(ent.data(nil))
+      XCTAssertEqual(ent.data(nil), Self.plRecord(), "\(op): a change to what data() gave reached the entity")
+      let items = gp(result.body, "items")
+      XCTAssertTrue(items.isMap && items.asMap === result.resdata.asMap, "\(op): the transform copied the record")
+      Self.plChange(items)
+      XCTAssertEqual(gp(ent.data(nil), "id"), .string("changed"), "\(op): the record was copied")
+    }
+  }
+
+  func testOnePathThatLeadsNowhereGivesNothingAndAMapIsShaped() throws {
+    let shape = Value.map(vm(("id", .string("`body.items.id`")), ("none", .string("`body.nope`"))))
+    let cases: [(res: Value, want: Value)] = [
+      (.string("`body.nope`"), .noval), (.string("`body.items.b.1.x`"), .noval),
+      (.string("`body.items.id`"), .string("item0")), (shape, .map(vm(("id", .string("item0"))))),
+    ]
+    for (res, want) in cases {
+      let run = try Driven(res)
+      guard nil != (try run.run("load")) else { return }
+      XCTAssertEqual(run.seen.ctx?.result?.resdata, want, jsonify(res, indent: 0))
+    }
+  }
+
+  func testOnePathABodyIsACopyWhichAHookMayWriteInto() throws {
+    for op in ["create", "update", "patch"] {
+      let run = try Driven(.string("`body.items`"))
+      let data = Self.plRecord()
+      guard nil != (try run.run(op, data.asMap)) else { continue }
+      run.seen.hook = { ctx, name in
+        if "PreRequest" == name { PipelineTest.plChange(ctx.spec!.body) }
+      }
+      _ = try run.run(op, data.asMap)
+      XCTAssertEqual(run.seen.sent, [
+        "{\"id\":\"item0\",\"b\":[1,{\"x\":null}],\"a\":2.5}",
+        "{\"id\":\"changed\",\"b\":[1,{\"x\":\"changed\"}],\"a\":2.5}",
+      ], op)
+      XCTAssertEqual(data, Self.plRecord(), "\(op): a hook changed the data of the caller")
+    }
+  }
+
+  func testOnePathAnExplainRecordHoldsDataOfItsOwnWithCleanOffToo() throws {
+    for clean in [true, false] {
+      let explain = VMap()
+      let run = try Driven(.string("`body.items`"), clean: clean)
+      guard let ent = try run.run("load", nil, vm(("explain", .map(explain)))) else { return }
+      let held = explain.entries["result"] ?? .noval
+      let live = held.asNative as? Result
+      for record in [gp(live?.body ?? gp(held, "body"), "items"), live?.resdata ?? gp(held, "resdata")] {
+        XCTAssertEqual(record, Self.plRecord(), "clean \(clean)")
+        Self.plChange(record)
+      }
+      XCTAssertEqual(ent.data(nil), Self.plRecord(), "clean \(clean): a change to the record reached the entity")
+    }
+  }
+
+  // The cache then needs no reading of its own for a miss.
+  func testAnAnswerOfTheSdksOwnTransportHoldsWhatItReadOfItsText() throws {
+    for text in ["{\"id\":\"item0\"}", ""] {
+      let server = heldOpen(
+        "Content-Type: application/json\r\nContent-Length: \(text.utf8.count)\r\nConnection: close\r\n",
+        Array(text.utf8))
+      let client = try plain(server.base)
+      let utility = client.getUtility()
+      let res = try utility.fetcher(plCtx(client, utility, nil), server.base,
+        vm(("method", .string("GET")), ("headers", .map(VMap()))))
+      let answer = try XCTUnwrap(res.asMap)
+      XCTAssertTrue(Response.TextJson.unread(answer), "the text is to be read again")
+      let json = try XCTUnwrap(gp(answer, "json").asNative as? NativeCall0)
+      XCTAssertEqual(json(), try readJson(text))
+      XCTAssertFalse(Response.TextJson.unread(answer), "a value that was taken may have changed")
+    }
+  }
+
   // --- event stream ---------------------------------------------------------
 
   private static let eventType = "text/event-stream"

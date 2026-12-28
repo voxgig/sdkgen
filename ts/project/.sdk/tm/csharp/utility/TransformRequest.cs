@@ -33,6 +33,14 @@ public static partial class SdkUtility
             return StripAction(data);
         }
 
+        var path = FormPath(reqform);
+        if (path != null)
+        {
+            // A copy, since a step or a hook may write into the body.
+            return StripAction(StructUtils.Clone(
+                StructUtils.GetPath(new Dictionary<string, object?> { ["reqdata"] = data }, path)));
+        }
+
         var fields = BodyFields(reqform);
 
         var reqdata = StructUtils.Transform(new Dictionary<string, object?>

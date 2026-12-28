@@ -18,6 +18,35 @@ defmodule ProjectName.Media do
   def json_text(<<0xFEFF::utf8, text::binary>>), do: text
   def json_text(text), do: text
 
+  # Gives an answer the text its transport has read, and the value of it.
+  @spec set_text(Utility.vmap(), binary(), term()) :: Utility.vmap()
+  def set_text(res, text, value) do
+    taken = :atomics.new(1, [])
+
+    json = fn ->
+      :atomics.put(taken, 1, 1)
+      value
+    end
+
+    S.setprop(res, "json", json)
+    S.setprop(res, "body", text)
+    S.setprop(res, "read$", {text, json, taken})
+  end
+
+  # Whether a reading of the answer's text would give what its json is to give.
+  # One who took that value may have changed it, so not once it is taken.
+  @spec unread_text?(term()) :: boolean()
+  def unread_text?(res) do
+    case S.getprop(res, "read$") do
+      {text, json, taken} ->
+        S.getprop(res, "body") == text and S.getprop(res, "json") == json and
+          :atomics.get(taken, 1) == 0
+
+      _ ->
+        false
+    end
+  end
+
   @spec json_media?(term()) :: boolean()
   def json_media?(media) do
     m =

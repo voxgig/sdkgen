@@ -34,20 +34,20 @@ defmodule ProjectName.TransformResponse do
         if resform == nil do
           nil
         else
-          resdata =
-            S.transform(
-              S.jm([
-                "ok", S.getprop(result, "ok"),
-                "status", S.getprop(result, "status"),
-                "statusText", S.getprop(result, "status_text"),
-                "headers", S.getprop(result, "headers"),
-                "body", S.getprop(result, "body"),
-                "err", S.getprop(result, "err"),
-                "resdata", S.getprop(result, "resdata"),
-                "resmatch", S.getprop(result, "resmatch")
-              ]),
-              resform
-            )
+          answer =
+            S.jm([
+              "ok", S.getprop(result, "ok"),
+              "status", S.getprop(result, "status"),
+              "statusText", S.getprop(result, "status_text"),
+              "headers", S.getprop(result, "headers"),
+              "body", S.getprop(result, "body"),
+              "err", S.getprop(result, "err"),
+              "resdata", S.getprop(result, "resdata"),
+              "resmatch", S.getprop(result, "resmatch")
+            ])
+
+          path = ProjectName.TransformRequest.form_path(resform)
+          resdata = if path == nil, do: S.transform(answer, resform), else: S.getpath(answer, path)
 
           S.setprop(result, "resdata", resdata)
           resdata

@@ -49,10 +49,9 @@ defmodule ProjectName.FeatureHarness do
   # make_response as the SDK's own transport answers: the text it read, and
   # the values it parsed from it.
   def make_texted(text, headers \\ nil) do
-    res = make_response(200, ProjectName.Json.parse(text), headers)
-    S.setprop(res, "body", text)
+    res = make_response(200, nil, headers)
     S.setprop(res, "unreadable", false)
-    res
+    ProjectName.Media.set_text(res, text, ProjectName.Json.parse(text))
   end
 
   def default_server do

@@ -1008,7 +1008,7 @@ let validate_feature () : feature =
                  ^ String.concat "; " errs) in
             (* BOTH, and rt_ok is the load-bearing half: done returns
              * rt_resdata whenever rt_ok is true and never looks at rt_err.
-             * AND THE DATA GOES: the load/update paths copy rt_resdata into
+             * AND THE DATA GOES: the load/update paths put rt_resdata into
              * the entity's own state BEFORE done raises. *)
             result.rt_ok <- false;
             result.rt_err <- Some err;

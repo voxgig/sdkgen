@@ -160,7 +160,9 @@ func readAhead(_ ctx: Context, _ res: Value, _ lapse: Lapse) -> Value {
       return .map(again)
     }
   }
-  if "text" != reader, Response.hasBody(answer), let read = gp(answer, "json").asNative as? NativeCall0 {
+  if "text" != reader, Response.hasBody(answer), !Response.TextJson.unread(answer),
+    let read = gp(answer, "json").asNative as? NativeCall0
+  {
     let value = read()
     again.entries["json"] = .nat({ () -> Value in value } as NativeCall0)
   }
@@ -475,6 +477,11 @@ func transformRequestUtil(_ ctx: Context) -> Value {
   let reqform = gp(tfm, "req")
   if isNil(reqform) { return stripAction(reqdata) }
 
+  // A copy, since a step or a hook may write into the body.
+  if let path = formPath(reqform) {
+    return stripAction(clone(getpath(.map(vm(("reqdata", reqdata))), .string(path))))
+  }
+
   let fields = bodyFields(reqform)
   let body = transformKept(.map(vm(("reqdata", canonicalData(reqdata, fields)))), reqform)
   return stripAction(passThrough(ctx, reqdata, body, fields))
@@ -561,6 +568,17 @@ private func pointNames(_ point: VMap?) -> Set<String> {
   return names
 }
 
+private let formPathRef = try! NSRegularExpression(pattern: "^`([^`$.]+(?:\\.[^`$.]+)*)`\\z")
+
+// The path of a transform that is one plain path: it reads a value and shapes
+// none, so its reader takes the value as it stands.
+private func formPath(_ form: Value) -> String? {
+  guard let text = form.asString else { return nil }
+  let whole = NSRange(text.startIndex..., in: text)
+  return formPathRef.firstMatch(in: text, range: whole)
+    .flatMap { Range($0.range(at: 1), in: text) }.map { String(text[$0]) }
+}
+
 func transformResponseUtil(_ ctx: Context) -> Value {
   if let sp = ctx.spec { sp.step = "resform" }
 
@@ -586,7 +604,8 @@ func transformResponseUtil(_ ctx: Context) -> Value {
     ("resmatch", result.resmatch == nil ? .noval : .map(result.resmatch!))
   )
 
-  let resdata = transformKept(.map(dataMap), resform)
+  let resdata = formPath(resform).map { getpath(.map(dataMap), .string($0)) }
+    ?? transformKept(.map(dataMap), resform)
   result.resdata = resdata
   return resdata
 }
@@ -1125,6 +1144,10 @@ func doneUtil(_ ctx: Context) throws -> Value {
     }
     if let rm = explain.entries["result"]?.asMap {
       rm.entries.removeValue(forKey: "err")
+    }
+    // With clean off it is the live result, whose data the entity holds.
+    if let live = explain.entries["result"]?.asNative as? Result {
+      explain.entries["result"] = .nat(Result(copying: live))
     }
   }
 

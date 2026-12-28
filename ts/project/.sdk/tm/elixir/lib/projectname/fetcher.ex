@@ -634,15 +634,21 @@ defmodule ProjectName.Fetcher do
         {nil, false}
       end
 
-    S.jm([
-      "status", status,
-      "statusText", if(status < 400, do: "OK", else: "Error"),
-      "headers", rh,
-      "json", fn -> json_body end,
-      "body", lossy_text(body),
-      "bytes", fn -> body end,
-      "unreadable", unreadable
-    ])
+    shown = lossy_text(body)
+
+    res =
+      S.jm([
+        "status", status,
+        "statusText", if(status < 400, do: "OK", else: "Error"),
+        "headers", rh,
+        "json", fn -> json_body end,
+        "body", shown,
+        "bytes", fn -> body end,
+        "unreadable", unreadable
+      ])
+
+    # Bytes that are no text were read as they came, not as they are shown.
+    if cut or unreadable or shown != body, do: res, else: Media.set_text(res, shown, json_body)
   end
 
   defp header_node(resp_headers) do

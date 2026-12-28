@@ -24,6 +24,8 @@ let transform_response_util (ctx : ctx) : value =
               ("body", result.rt_body);
               ("err", (match result.rt_err with Some e -> jo [("message", Str e.err_msg)] | None -> Noval));
               ("resdata", result.rt_resdata); ("resmatch", result.rt_resmatch) ] in
-            let resdata = transform input resform in
+            let resdata = match Sdk_transform_request.form_path resform with
+              | Some path -> getpath input (Str path)
+              | None -> transform input resform in
             result.rt_resdata <- resdata; resdata)
        | _ -> Noval)

@@ -1080,10 +1080,10 @@
                (if valued (cache-copy data) (try (core/read-json text) (catch Exception _ nil))))
         ;; The snapshot with its body, and the body of this answer. It keeps the text
         ;; where reading it gives what the answer's json gave, else a copy of those
-        ;; values.
-        hold (fn [{:keys [text] :as snap} given]
-               (let [data (when text (body snap))]
-                 (if (and text (cache-same? data given))
+        ;; values. Where the transport read them from that text it is not read again.
+        hold (fn [{:keys [text] :as snap} given told]
+               (let [data (if told given (when text (body snap)))]
+                 (if (or told (and text (cache-same? data given)))
                    [snap data]
                    (let [snap (assoc snap :valued true :data (cache-copy given))]
                      [snap (body snap)]))))
@@ -1135,6 +1135,7 @@
                                 ttl (if (and (nil? err) (storable? res))
                                       (cache-lifetime (vs/getprop res "headers") (opt fa "ttl" 5000))
                                       0)
+                                told (core/unread-text? res)
                                 [given failed] (when (pos? ttl) (read-of res))]
                             (cond
                               ;; Not stored: the operation meets the failure.
@@ -1143,7 +1144,7 @@
                                             (.put "json" (fn [] (throw failed))))
                                           nil])
                               (pos? ttl)
-                              (let [[snap data] (hold (snapshot res) given)
+                              (let [[snap data] (hold (snapshot res) given told)
                                     entry {:expiry (+ now ttl) :scope (cache-scope url)
                                            :size (size-of snap) :snapshot snap}]
                                 (locking fa

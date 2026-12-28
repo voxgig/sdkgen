@@ -16,9 +16,17 @@ object TransformRequest {
     val reqform = Struct.getprop(transform, "req", null)
     if (reqform == null) return stripAction(reqdata)
 
+    val data = new LinkedHashMap[String, Object]()
+    TransformResponse.formPath(reqform) match {
+      case Some(path) =>
+        // A copy, since a step or a hook may write into the body.
+        data.put("reqdata", reqdata)
+        return stripAction(Struct.clone(Struct.getpath(data, path)))
+      case None =>
+    }
+
     val fields = bodyFields(reqform)
 
-    val data = new LinkedHashMap[String, Object]()
     data.put("reqdata", canonical(reqdata, fields))
 
     stripAction(passThrough(ctx, reqdata, Struct.transform(data, reqform), fields))
@@ -148,6 +156,15 @@ object TransformRequest {
 }
 
 object TransformResponse {
+  private val FormPath = "`([^`$.]+(?:\\.[^`$.]+)*)`".r
+
+  // The path of a transform that is one plain path: it reads a value and
+  // shapes none, so its reader takes the value as it stands.
+  private[utility] def formPath(form: Object): Option[String] = form match {
+    case text: String => FormPath.unapplySeq(text).map(_.head)
+    case _ => None
+  }
+
   def transformResponse(ctx: Context): Object = {
     val result = ctx.result
 
@@ -176,12 +193,13 @@ object TransformResponse {
     data.put("resdata", result.resdata)
     data.put("resmatch", result.resmatch)
 
+    val read = formPath(resform) match {
+      case Some(path) => Struct.getpath(data, path)
+      case None => Struct.transform(data, resform)
+    }
     // A reference that resolves to nothing gives struct's UNDEF, which is
     // not null: an update would take it for data.
-    val resdata = Struct.transform(data, resform) match {
-      case u if u eq Struct.UNDEF => null
-      case v                      => v
-    }
+    val resdata = if (read eq Struct.UNDEF) null else read
     result.resdata = resdata
     resdata
   }

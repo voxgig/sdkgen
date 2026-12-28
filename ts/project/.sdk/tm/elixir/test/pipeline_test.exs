@@ -1408,6 +1408,176 @@ defmodule ProjectName.PipelineTest do
     assert S.getprop(S.getprop(S.getprop(ctx, "result"), "body"), "id") == "e1"
   end
 
+  # === a transform that is one path ===
+
+  defp path_record, do: S.jm(["id", "item0", "list", S.jt([1, S.jm(["deep", 2.5])]), "none", nil])
+
+  defp path_change(record) do
+    S.setprop(S.getelem(S.getprop(record, "list"), 1), "deep", "changed")
+    S.setprop(record, "id", "changed")
+  end
+
+  defp path_shown(data), do: S.jsonify(data, S.jm(["indent", 0]))
+
+  # Gives each operation an endpoint of the test's own. Its hooks are the
+  # test's alone, so no feature of the project takes a part.
+  defp path_client(given) do
+    off = fn -> S.jm(["active", false]) end
+    parent = self()
+    hook = fn name -> Keyword.get(given, name, fn _ctx -> nil end) end
+
+    fetch = fn _url, fetchdef ->
+      send(parent, {:sent, S.getprop(fetchdef, "body")})
+      json = fn -> S.jm(["items", path_record()]) end
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", json]), nil}
+    end
+
+    point = fn ctx ->
+      load = S.getprop(S.getprop(ctx, "op"), "name") == "load"
+
+      S.setprop(S.getprop(ctx, "out"), "point", S.jm([
+        "method", if(load, do: "GET", else: "POST"),
+        "parts", S.jt(["a"]),
+        "params", S.jt([]),
+        "args", S.jm([]),
+        "transform", S.jm(["req", "`reqdata`", "res", Keyword.get(given, :res, "`body.items`")])
+      ]))
+    end
+
+    sdk =
+      ProjectName.new(Omni.at_path(S.jm([
+        "base", "http://path.test",
+        "auth", Omni.auth_off(),
+        "clean", S.jm(["active", Keyword.get(given, :clean, true)]),
+        "feature", S.jm(["cache", off.(), "retry", off.()]),
+        "system", S.jm(["fetch", fetch])
+      ])))
+
+    S.setprop(sdk, "features", [
+      S.jm(["name", "driver", "active", true, "PrePoint", point,
+            "PreRequest", hook.(:request), "PreDone", hook.(:done)])
+    ])
+
+    sdk
+  end
+
+  # The operation on the first entity that has it: that entity, or nil.
+  defp path_run(sdk, opname, arg, ctrl \\ nil) do
+    entities = S.getprop(ProjectName.Config.shared_config(), "entity")
+
+    Enum.find_value(S.keysof(entities), fn ename ->
+      if S.getpath(entities, ename <> ".op." <> opname) != nil do
+        ent = Omni.entity(sdk, ename)
+        apply(S.getprop(ent, "_module"), String.to_atom(opname), [ent, arg, ctrl])
+      end
+    end)
+  end
+
+  defp path_data(ent), do: S.getprop(ent, "_module").data_get(ent)
+
+  defp path_each(opnames, check) do
+    if not Enum.any?(Enum.map(opnames, check)),
+      do: IO.puts("SKIP one path: no entity in this SDK has any of #{Enum.join(opnames, ", ")}")
+  end
+
+  # The record outlives the call's scope, and the rest of the answer does not.
+  test "one path: an entity holds the record itself, and hands out copies" do
+    parent = self()
+    held? = fn {:vmap, id} -> :ets.member(:vox_struct_heap, id) end
+
+    path_each(["load", "create", "update", "patch", "remove"], fn opname ->
+      done = fn ctx -> send(parent, {:body, S.getpath(ctx, "result.body"), S.getpath(ctx, "result.body.items")}) end
+      ent = path_run(path_client(done: done), opname, S.jm([]))
+
+      if ent != nil do
+        assert_received {:body, body, record}
+        assert S.getprop(ent, "_data") == record, opname <> ": the record was copied"
+        assert {held?.(record), held?.(body)} == {true, false}, opname
+        path_change(path_data(ent))
+
+        assert path_shown(path_data(ent)) == path_shown(path_record()),
+               opname <> ": a change to what data_get gave reached the entity"
+      end
+    end)
+  end
+
+  # What a path that leads nowhere gives, and a stored null, is what transform
+  # gives.
+  test "one path: one that leads nowhere gives nothing, and a map is shaped" do
+    parent = self()
+
+    path_each(["load"], fn opname ->
+      Enum.all?(
+        [
+          {"`body.nope`", "null"},
+          {"`body.items.none`", "null"},
+          {"`body.items.list.0`", "1"},
+          {"`body.items.id`", ~s("item0")},
+          {S.jm(["name", "`body.items.id`"]), ~s({"name":"item0"})}
+        ],
+        fn {form, want} ->
+          done = fn ctx -> send(parent, {:resdata, path_shown(S.getpath(ctx, "result.resdata"))}) end
+
+          if path_run(path_client(res: form, done: done), opname, nil) != nil do
+            assert_received {:resdata, seen}
+            assert seen == want, path_shown(form)
+          end
+        end
+      )
+    end)
+  end
+
+  test "one path: a body is a copy, which a hook may write into" do
+    path_each(["create", "update", "patch"], fn opname ->
+      writes = :counters.new(1, [])
+      request = fn ctx -> if :counters.get(writes, 1) == 1, do: path_change(S.getpath(ctx, "spec.body")) end
+      sdk = path_client(request: request)
+      data = path_record()
+
+      if path_run(sdk, opname, data) != nil do
+        :counters.add(writes, 1, 1)
+        path_run(sdk, opname, data)
+        assert path_shown(data) == path_shown(path_record()), opname <> ": a hook changed the data of the caller"
+        assert_received {:sent, first}
+        assert_received {:sent, second}
+        assert first == ~s({"id":"item0","list":[1,{"deep":2.5}],"none":null}), opname
+        assert second == ~s({"id":"changed","list":[1,{"deep":"changed"}],"none":null}), opname
+      end
+    end)
+  end
+
+  test "one path: an explain record holds data of its own, with clean off too" do
+    path_each(["load"], fn opname ->
+      Enum.all?([true, false], fn clean ->
+        explain = S.jm([])
+        ent = path_run(path_client(clean: clean), opname, nil, S.jm(["explain", explain]))
+
+        if ent != nil do
+          for path <- ["result.body.items", "result.resdata"] do
+            data = S.getpath(explain, path)
+            assert path_shown(data) == path_shown(path_record()), "clean #{clean}: #{path}"
+            path_change(data)
+          end
+
+          assert path_shown(path_data(ent)) == path_shown(path_record()),
+                 "clean #{clean}: a change to the record reached the entity"
+        end
+      end)
+    end)
+  end
+
+  # The cache then needs no reading of its own for a miss.
+  test "an answer of the SDK's own transport holds what it read of its text" do
+    base = "http://127.0.0.1:#{origin(:read, fn _path -> {200, nil} end)}"
+    off = fn -> S.jm(["active", false]) end
+    given = S.jm(["base", base, "auth", Omni.auth_off(), "feature", S.jm(["cache", off.(), "retry", off.()])])
+    ctx = make_ctx(ProjectName.new(Omni.at_path(given)))
+    {res, nil} = Utility.fetcher(ctx, base <> "/r1", S.jm(["method", "GET", "headers", S.jm([])]))
+    assert ProjectName.Media.unread_text?(res), "the text is to be read again"
+    assert path_shown(S.getprop(res, "json").()) == ~s({"id":"r1"})
+    refute ProjectName.Media.unread_text?(res), "a value that was taken may have changed"
+  end
+
   # === an event stream where the model gives JSON ===
 
   @event_type "text/event-stream"

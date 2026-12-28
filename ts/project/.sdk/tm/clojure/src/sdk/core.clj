@@ -949,9 +949,15 @@
     (when (some? size) (.put fetchdef "bodySize" size))
     fetchdef))
 
+;; The live result, holding data of its own where the entity holds the
+;; result's: a list's entities have copied theirs.
+(defn- detached [result]
+  (let [own (fn [data] (if (vs/ismap data) (vs/clone data) data))]
+    (atom (-> @result (update :body vs/clone) (update :resdata own)))))
+
 ;; The explain map is the CALLER's, so it is cleaned in place: what they hold
 ;; after the call is the cleaned record. With clean off its result is the live
-;; result atom, which the prune leaves alone.
+;; result, whose error the prune leaves alone.
 (defn clean-explain! [ctx]
   (when-let [ex (oget (oget ctx :ctrl) :explain)]
     (let [cleaned (ucall ctx :clean ex)]
@@ -961,7 +967,9 @@
             (.put ^java.util.Map cleaned "fetchdef" (sent-fetchdef copied live))))
         (.clear ^java.util.Map ex)
         (.putAll ^java.util.Map ex ^java.util.Map cleaned))
-      (let [er (mget ex "result")] (when (vs/ismap er) (vs/delprop er "err"))))))
+      (let [er (mget ex "result")]
+        (cond (vs/ismap er) (vs/delprop er "err")
+              (instance? clojure.lang.IAtom er) (.put ^java.util.Map ex "result" (detached er)))))))
 
 ;; Whether a named value is a secret: by its name, or by a registered value
 ;; it holds. Answered with clean off too: a redirect asks, not a diagnostic.
@@ -1689,6 +1697,11 @@
           (.remove ^java.util.Map out orig))
         out))))
 
+;; The path of a transform that is one plain path: it reads a value and shapes
+;; none, so its reader takes the value as it stands.
+(defn- form-path [form]
+  (when (string? form) (second (re-matches #"`([^`$.]+(?:\.[^`$.]+)*)`" form))))
+
 (defn u-transform-request
   "The request data after the point's request transform. ctx: the context
   atom."
@@ -1701,10 +1714,13 @@
        (if (nil? transform) data
            (let [reqform (vs/getprop transform "req")]
              (if (nil? reqform) data
-                 (let [fields (body-fields reqform)]
-                   (pass-through point data
-                                 (vs/transform (vs/jm "reqdata" (canonical-data data fields)) reqform)
-                                 fields)))))))))
+                 (if-let [path (form-path reqform)]
+                   ;; A copy, since a step or a hook may write into the body.
+                   (vs/clone (vs/getpath (vs/jm "reqdata" data) path))
+                   (let [fields (body-fields reqform)]
+                     (pass-through point data
+                                   (vs/transform (vs/jm "reqdata" (canonical-data data fields)) reqform)
+                                   fields))))))))))
 
 ;; A list, load or remove routed to a method with a body sends the match
 ;; fields that body declares, never a path parameter, and never a header,
@@ -2677,6 +2693,12 @@
         (oset! result :err (unreadable-body ctx status headers (oget response :body) sent failed)))))
   result)
 
+;; What the path reads. A persistent collection, which no hook could write
+;; into, is given as struct nodes.
+(defn- path-value [answer path]
+  (let [held (vs/getpath answer path)]
+    (if (instance? clojure.lang.IPersistentCollection held) (vs/clone held) held)))
+
 (defn u-transform-response
   "The result data after the point's response transform. ctx: the context
   atom."
@@ -2691,12 +2713,12 @@
         (if (nil? transform) nil
             (let [resform (vs/getprop transform "res")]
               (if (nil? resform) nil
-                  (let [resdata (vs/transform
-                                 (vs/jm "ok" (oget result :ok) "status" (oget result :status)
-                                        "statusText" (oget result :status-text) "headers" (oget result :headers)
-                                        "body" (oget result :body) "err" (oget result :err)
-                                        "resdata" (oget result :resdata) "resmatch" (oget result :resmatch))
-                                 resform)]
+                  (let [answer (vs/jm "ok" (oget result :ok) "status" (oget result :status)
+                                      "statusText" (oget result :status-text) "headers" (oget result :headers)
+                                      "body" (oget result :body) "err" (oget result :err)
+                                      "resdata" (oget result :resdata) "resmatch" (oget result :resmatch))
+                        path (form-path resform)
+                        resdata (if path (path-value answer path) (vs/transform answer resform))]
                     (oset! result :resdata resdata)
                     resdata))))))))
 
@@ -3588,6 +3610,18 @@
             "headers" (answer-headers (.headers ^java.net.http.HttpResponse resp))
             "json" (fn [] nil) "stream" in "cancel" (fn [] (try (.close in) (catch Throwable _ nil)))) nil]))
 
+;; The json of an answer whose text its transport has read already.
+(defn text-json [text value]
+  (let [taken (atom false)]
+    (with-meta (fn [] (reset! taken true) value) {::read [text taken]})))
+
+;; Whether a reading of the answer's text would give what its json is to give.
+;; One who took that value may have changed it, so not once it is taken.
+(defn unread-text? [res]
+  (let [jf (vs/getprop res "json")
+        [text taken] (when (fn? jf) (::read (meta jf)))]
+    (boolean (and taken (not @taken) (= text (vs/getprop res "body"))))))
+
 ;; A text cut short is refused by its length, and never JSON.
 (defn- whole-answer [^java.net.http.HttpResponse resp body]
   (let [given (.headers resp)
@@ -3595,7 +3629,7 @@
         text (String. ^bytes start "UTF-8")
         [json-body unreadable] (if cut [nil false] (try [(read-json text) false] (catch Exception _ [nil true])))]
     [(vs/jm "status" (.statusCode resp) "statusText" "" "headers" (answer-headers given)
-            "json" (fn [] json-body) "body" text "bytes" (fn [] start) "unreadable" unreadable) nil]))
+            "json" (text-json text json-body) "body" text "bytes" (fn [] start) "unreadable" unreadable) nil]))
 
 (def ^:private REDIRECT-STATUS #{301 302 303 307 308})
 (def ^:private REDIRECT-MAX 5)

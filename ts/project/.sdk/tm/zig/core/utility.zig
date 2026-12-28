@@ -603,9 +603,16 @@ pub fn clean_explain_util(ctx: *Context) void {
         var it = cleaned.object.iterator();
         while (it.next()) |kv| h.setp(explain, kv.key_ptr.*, kv.value_ptr.*);
     }
-    // explain.result is a to_value snapshot, never the live result.
-    if (h.getp(explain, "result") == .object) {
-        h.del_prop(h.to_map(h.getp(explain, "result")), h.vstr("err"));
+    // explain.result is a to_value snapshot, never the live result. With clean
+    // off it holds that one's data, so it gets its own.
+    const record = h.getp(explain, "result");
+    if (record == .object) {
+        h.del_prop(record, h.vstr("err"));
+        const off = cleaned == .object and cleaned.object == explain.object;
+        for ([_][]const u8{ "body", "resdata" }) |key| {
+            const held = h.getp(record, key);
+            if (off and held != .null) h.setp(record, key, h.clone(held));
+        }
     }
 }
 
@@ -3095,12 +3102,36 @@ pub fn transform_request_util(ctx: *Context) Value {
     const reqform = h.getp(transform, "req");
     if (h.is_noval(reqform)) return strip_action(reqdata);
 
+    if (form_path(reqform)) |path| {
+        // A copy, since a step or a hook may write into the body.
+        return strip_action(h.clone(path_value(h.jo(&.{.{ "reqdata", reqdata }}), path)));
+    }
+
     const fields = body_fields(reqform);
     const store = h.jo(&.{.{ "reqdata", canonical_data(reqdata, fields) }});
     // transform now reports collected injection errors beside the value; .out
     // is what it used to return on its own, errors or not.
     const tres = vs.transform(h.A(), store, reqform) catch return strip_action(reqdata);
     return strip_action(pass_through(point, reqdata, tres.out, fields));
+}
+
+// The path of a transform that is one plain path: it reads a value and shapes
+// none, so its reader takes the value as it stands.
+fn form_path(form: Value) ?[]const u8 {
+    if (form != .string) return null;
+    const ref = form.string;
+    if (ref.len < 3 or ref[0] != '`' or ref[ref.len - 1] != '`') return null;
+    const path = ref[1 .. ref.len - 1];
+    var before: u8 = '.';
+    for (path) |c| {
+        if (c == '`' or c == '$' or (c == '.' and before == '.')) return null;
+        before = c;
+    }
+    return if (before == '.') null else path;
+}
+
+fn path_value(store: Value, path: []const u8) Value {
+    return vs.getpath(h.A(), h.vstr(path), h.jo(&.{.{ "$TOP", store }})) catch h.vnull();
 }
 
 fn field_arg(ctx: *Context, name: []const u8) bool {
@@ -3265,8 +3296,10 @@ pub fn transform_response_util(ctx: *Context) Value {
         .{ "resmatch", res.resmatch },
     });
 
-    const tres = vs.transform(h.A(), store, resform) catch return h.vnull();
-    const resdata = tres.out;
+    const resdata = if (form_path(resform)) |path|
+        path_value(store, path)
+    else
+        (vs.transform(h.A(), store, resform) catch return h.vnull()).out;
     res.resdata = resdata;
     return resdata;
 }

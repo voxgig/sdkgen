@@ -496,6 +496,123 @@
                     (t/is-eq (mget res "ok") false media)
                     (t/is-true (clojure.string/includes? msg said) msg)))))))
 
+;; ---- a transform that is one path ----
+
+(defn- path-record [] (vs/jm "id" "item0" "list" (vs/jt 1 (vs/jm "deep" 2.5)) "none" nil))
+
+(defn- path-change! [record]
+  (.put ^java.util.Map (nth (vs/getprop record "list") 1) "deep" "changed")
+  (.put ^java.util.Map record "id" "changed"))
+
+;; Gives each operation an endpoint of the test's own. Its hooks are the
+;; test's alone, so no feature of the project takes a part.
+(defn- path-client [& {:keys [clean res hook record]
+                       :or {clean true res "`body.items`" hook (fn [_]) record path-record}}]
+  (let [off #(vs/jm "active" false)
+        sent (atom [])
+        seen (atom nil)
+        fetch (fn [_url fetchdef]
+                (swap! sent conj (vs/getprop fetchdef "body"))
+                [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm "items" (record)))) nil])
+        sdk (client/make-sdk (t/at-path (vs/jm "base" "http://path.test" "auth" (off) "clean" (vs/jm "active" clean)
+                                               "feature" (vs/jm "cache" (off) "retry" (off))
+                                               "system" (vs/jm "fetch" fetch))))]
+    (reset! (:features sdk)
+            [(atom {:name "driver" :active true
+                    "PrePoint" (fn [ctx]
+                                 (reset! seen ctx)
+                                 (core/out-set! ctx "point"
+                                                (vs/jm "method" (if (= "load" (core/op-name (core/oget ctx :op))) "GET" "POST")
+                                                       "parts" (vs/jt "a") "params" (vs/jt) "args" (vs/jm)
+                                                       "transform" (vs/jm "req" "`reqdata`" "res" res))))
+                    "PreRequest" (fn [ctx] (hook ctx))})])
+    {:sdk sdk :sent sent :seen seen}))
+
+;; The operation on the first entity that has it: that entity, or nil.
+(defn- path-run [{:keys [sdk]} opname arg & [ctrl]]
+  (let [entities (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "entity")]
+    (some (fn [ename]
+            (when (vs/getpath entities (str ename ".op." opname))
+              ((requiring-resolve (symbol (str "sdk.entity." ename) opname)) ((t/accessor ename) sdk nil) arg ctrl)))
+          (vs/keysof entities))))
+
+(defn- path-checks [chk]
+  (let [each-op (fn [opnames check]
+                  (when-not (some true? (mapv check opnames))
+                    (println (str "pipeline: one path skipped, this SDK has none of " opnames))
+                    :skipped))]
+    (chk "one-path-an-entity-holds-the-record-itself-and-hands-out-copies"
+         #(each-op ["load" "create" "update" "patch" "remove"]
+                   (fn [opname]
+                     (let [run (path-client)]
+                       (when-let [ent (path-run run opname (vs/jm))]
+                         (t/is-true (identical? @(:_data ent) (mget (event-result @(:seen run) :body) "items"))
+                                    (str opname ": the record was copied"))
+                         (path-change! ((:data-get ent)))
+                         (t/is-deep ((:data-get ent)) (path-record)
+                                    (str opname ": a change to what data-get gave reached the entity")))))))
+    ;; What a path that leads nowhere gives, and a stored null, is what transform gives.
+    (chk "one-path-one-that-leads-nowhere-gives-nothing-and-a-map-is-shaped"
+         #(each-op ["load"]
+                   (fn [opname]
+                     (every? (fn [[form want]]
+                               (let [run (path-client :res form)]
+                                 (when (path-run run opname nil)
+                                   (t/is-deep (event-result @(:seen run) :resdata) want (str form)))))
+                             [["`body.nope`" nil] ["`body.items.none`" nil] ["`body.items.list.0`" 1]
+                              ["`body.items.id`" "item0"]
+                              [(vs/jm "name" "`body.items.id`") (vs/jm "name" "item0")]]))))
+    (chk "one-path-a-persistent-record-is-given-as-struct-nodes"
+         #(each-op ["load"]
+                   (fn [opname]
+                     (let [run (path-client :record (fn [] {"id" "item0" "list" [1 {"deep" 2.5}] "none" nil}))]
+                       (when-let [ent (path-run run opname nil)]
+                         (path-change! (event-result @(:seen run) :resdata))
+                         (t/is-eq (vs/getprop ((:data-get ent)) "id") "changed" "the record of the result"))))))
+    (chk "one-path-a-body-is-a-copy-which-a-hook-may-write-into"
+         #(each-op ["create" "update" "patch"]
+                   (fn [opname]
+                     (let [hook (atom (fn [_]))
+                           run (path-client :hook (fn [ctx] (@hook ctx)))
+                           data (path-record)]
+                       (when (path-run run opname data)
+                         (reset! hook (fn [ctx] (path-change! (core/oget (core/oget ctx :spec) :body))))
+                         (path-run run opname data)
+                         (t/is-deep data (path-record) (str opname ": a hook changed the data of the caller"))
+                         (t/is-eq @(:sent run) ["{\"id\":\"item0\",\"list\":[1,{\"deep\":2.5}],\"none\":null}"
+                                                "{\"id\":\"changed\",\"list\":[1,{\"deep\":\"changed\"}],\"none\":null}"]
+                                  opname))))))
+    (chk "one-path-an-explain-record-holds-data-of-its-own-with-clean-off-too"
+         #(each-op ["load"]
+                   (fn [opname]
+                     (every? (fn [clean]
+                               (let [explain (vs/jm)]
+                                 (when-let [ent (path-run (path-client :clean clean) opname nil (vs/jm "explain" explain))]
+                                   (let [held (mget explain "result")
+                                         shown (fn [k] (if clean (mget held k) (core/oget held (keyword k))))]
+                                     (doseq [data [(mget (shown "body") "items") (shown "resdata")]]
+                                       (t/is-deep data (path-record) (str "clean " clean))
+                                       (path-change! data))
+                                     (t/is-deep ((:data-get ent)) (path-record)
+                                                (str "clean " clean ": a change to the record reached the entity"))))))
+                             [true false]))))
+    ;; The cache then needs no reading of its own for a miss.
+    (chk "an-answer-of-the-sdks-own-transport-holds-what-it-read-of-its-text"
+         (fn []
+           (let [server (origin-server (java.util.ArrayList.) (fn [_] [200 nil]))]
+             (try
+               (let [base (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/thing")
+                     sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false)
+                                                            "feature" (vs/jm "cache" (vs/jm "active" false)
+                                                                             "retry" (vs/jm "active" false)))))
+                     ctx (make-ctx sdk "load")
+                     [res err] ((core/uget ctx :fetcher) ctx base (vs/jm "method" "GET" "headers" (vs/jm)))]
+                 (t/is-nil err "error")
+                 (t/is-true (core/unread-text? res) "the text is to be read again")
+                 (t/is-deep ((mget res "json")) (vs/jm "id" "r1") "the value")
+                 (t/is-false (core/unread-text? res) "a value that was taken may have changed"))
+               (finally (.stop server 0))))))))
+
 (defn run [rec]
   (let [sdk (client/test-sdk nil nil)
         utility (core/get-utility sdk)]
@@ -1179,4 +1296,5 @@
                              "the record of the error"))))
       (event-checks chk)
       (text-checks chk)
+      (path-checks chk)
       nil)))

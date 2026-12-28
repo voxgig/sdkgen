@@ -464,8 +464,10 @@ public class PipelineTest
             $"expected empty resdata list, got {result.Resdata}");
     }
 
-    // The first entity the client makes, whatever this API names it.
-    private static IEntity? PlAnEntity(ProjectNameSDK client)
+    private static IEntity? PlAnEntity(ProjectNameSDK client) => PlEntities(client).FirstOrDefault();
+
+    // The entities the client makes, whatever this API names them.
+    private static IEnumerable<IEntity> PlEntities(ProjectNameSDK client)
     {
         foreach (var accessor in typeof(ProjectNameSDK).GetMethods(BindingFlags.Public | BindingFlags.Instance))
         {
@@ -477,10 +479,9 @@ public class PipelineTest
             }
             if (accessor.Invoke(client, new object?[] { null }) is IEntity ent)
             {
-                return ent;
+                yield return ent;
             }
         }
-        return null;
     }
 
     // A hook that records each name it fires, in front of the utility's own.
@@ -1385,6 +1386,214 @@ public class PipelineTest
         Assert.Equal("Basic " + Sent(null, "K"), Placed("K", null));
         Assert.Equal("Basic " + Sent(null, "K"), Placed("K", ""));
         Assert.Equal(Left(cred), Placed("", "S"));
+    }
+
+    // --- a transform that is one path -----------------------------------------
+
+    private static readonly Dictionary<string, string> PlMethods = new()
+    {
+        ["load"] = "GET",
+        ["create"] = "POST",
+        ["update"] = "PUT",
+        ["patch"] = "PATCH",
+        ["remove"] = "DELETE",
+    };
+
+    private static Dictionary<string, object?> PlRecord() => new()
+    {
+        ["id"] = "item0",
+        ["b"] = new List<object?> { 1L, new Dictionary<string, object?> { ["x"] = null } },
+        ["a"] = 2.5,
+    };
+
+    private static void PlChange(object? record)
+    {
+        var held = (Dictionary<string, object?>)record!;
+        held["id"] = "changed";
+        ((Dictionary<string, object?>)((List<object?>)held["b"]!)[1]!)["x"] = "changed";
+    }
+
+    private static string Shown(object? val) => StructUtils.Jsonify(val, 0);
+
+    // A client whose every operation takes the test's transform and answer. Its
+    // hooks are the test's alone, so that no feature of the project takes a part.
+    private sealed class Driven
+    {
+        public readonly List<string> Sent = new();
+        public Context? Ctx;
+        public Action<Context, string> Hook = (_, _) => { };
+        private readonly ProjectNameSDK _client;
+
+        public Driven(object res, bool clean)
+        {
+            static Dictionary<string, object?> Off() => new() { ["active"] = false };
+            Func<string, Dictionary<string, object?>, object?> fetch = (_, fetchdef) =>
+            {
+                Sent.Add(fetchdef.GetValueOrDefault("body") as string ?? "");
+                return new Dictionary<string, object?>
+                {
+                    ["status"] = 200,
+                    ["statusText"] = "OK",
+                    ["headers"] = new Dictionary<string, object?>(),
+                    ["json"] = (Func<object?>)(() => new Dictionary<string, object?> { ["items"] = PlRecord() }),
+                };
+            };
+            _client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+            {
+                ["base"] = "http://h",
+                ["auth"] = Off(),
+                ["clean"] = new Dictionary<string, object?> { ["active"] = clean },
+                ["feature"] = new Dictionary<string, object?> { ["retry"] = Off(), ["cache"] = Off() },
+                ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
+            }));
+            _client.GetRootCtx().Utility!.FeatureHook = (ctx, name) =>
+            {
+                if ("PrePoint" == name)
+                {
+                    Ctx = ctx;
+                    ctx.Out["point"] = new Dictionary<string, object?>
+                    {
+                        ["method"] = PlMethods[ctx.Op!.Name],
+                        ["parts"] = new List<object?> { "a" },
+                        ["params"] = new List<object?>(),
+                        ["args"] = new Dictionary<string, object?>(),
+                        ["transform"] = new Dictionary<string, object?> { ["req"] = "`reqdata`", ["res"] = res },
+                    };
+                }
+                Hook(ctx, name);
+            };
+        }
+
+        // The first entity that has the operation, once it has run it, or null.
+        public ProjectNameEntityBase? Run(string op, Dictionary<string, object?>? arg,
+            Dictionary<string, object?>? ctrl = null)
+        {
+            foreach (var ent in PlEntities(_client).OfType<ProjectNameEntityBase>())
+            {
+                Ctx = null;
+                try
+                {
+                    _ = op switch
+                    {
+                        "load" => ent.Load(arg, ctrl),
+                        "create" => ent.Create(arg, ctrl),
+                        "update" => ent.Update(arg, ctrl),
+                        "patch" => ent.Patch(arg, ctrl),
+                        _ => ent.Remove(arg, ctrl),
+                    };
+                }
+                catch (Exception) when (null == Ctx)
+                {
+                }
+                if (null != Ctx)
+                {
+                    return ent;
+                }
+            }
+            Console.WriteLine("skip: this SDK has no entity with a " + op);
+            return null;
+        }
+    }
+
+    [Fact]
+    public void OnePathAnEntityHoldsTheRecordItselfAndHandsOutCopies()
+    {
+        foreach (var op in PlMethods.Keys)
+        {
+            var run = new Driven("`body.items`", true);
+            if (run.Run(op, new Dictionary<string, object?>()) is not { } ent) continue;
+            PlChange(ent.Data());
+            Assert.True(Shown(PlRecord()) == Shown(ent.Data()), op + ": a change to what Data gave reached the entity");
+            var items = StructUtils.GetProp(run.Ctx!.Result!.Body, "items");
+            Assert.Same(items, run.Ctx.Result.Resdata);
+            PlChange(items);
+            Assert.True("changed".Equals(StructUtils.GetProp(ent.Data(), "id")), op + ": the record was copied");
+        }
+    }
+
+    [Fact]
+    public void OnePathThatLeadsNowhereGivesNothingAndAMapIsShaped()
+    {
+        var shape = new Dictionary<string, object?> { ["id"] = "`body.items.id`", ["none"] = "`body.nope`" };
+        foreach (var (res, want) in new (object, object?)[]
+        {
+            ("`body.nope`", null), ("`body.items.b.1.x`", null), ("`body.items.id`", "item0"),
+            (shape, new Dictionary<string, object?> { ["id"] = "item0" }),
+        })
+        {
+            var run = new Driven(res, true);
+            if (run.Run("load", null) == null) return;
+            Assert.Equal(Shown(want), Shown(run.Ctx!.Result!.Resdata));
+        }
+    }
+
+    [Fact]
+    public void OnePathABodyIsACopyWhichAHookMayWriteInto()
+    {
+        static Dictionary<string, object?> Made() => new()
+        {
+            ["name"] = "n",
+            ["list"] = new List<object?> { new Dictionary<string, object?> { ["n"] = 1.5 } },
+            ["none"] = null,
+        };
+        foreach (var op in new[] { "create", "update", "patch" })
+        {
+            var run = new Driven("`body.items`", true);
+            var data = Made();
+            if (run.Run(op, data) == null) continue;
+            run.Hook = (ctx, name) =>
+            {
+                if ("PreRequest" != name) return;
+                var body = (Dictionary<string, object?>)ctx.Spec!.Body!;
+                body["name"] = "hook";
+                ((Dictionary<string, object?>)((List<object?>)body["list"]!)[0]!)["n"] = "hook";
+            };
+            run.Run(op, data);
+            Assert.Equal(new[]
+            {
+                "{\"list\":[{\"n\":1.5}],\"name\":\"n\",\"none\":null}",
+                "{\"list\":[{\"n\":\"hook\"}],\"name\":\"hook\",\"none\":null}",
+            }, run.Sent);
+            Assert.True(Shown(Made()) == Shown(data), op + ": a hook changed the data of the caller");
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnePathAnExplainRecordHoldsDataOfItsOwnWithCleanOffToo(bool clean)
+    {
+        var explain = new Dictionary<string, object?>();
+        var ent = new Driven("`body.items`", clean).Run("load", null,
+            new Dictionary<string, object?> { ["explain"] = explain });
+        if (ent == null) return;
+        var held = explain["result"];
+        var body = held is Result live ? live.Body : StructUtils.GetProp(held, "body");
+        var resdata = held is Result same ? same.Resdata : StructUtils.GetProp(held, "resdata");
+        foreach (var record in new[] { StructUtils.GetProp(body, "items"), resdata })
+        {
+            Assert.Equal(Shown(PlRecord()), Shown(record));
+            PlChange(record);
+        }
+        Assert.True(Shown(PlRecord()) == Shown(ent.Data()), "a change to the record reached the entity");
+    }
+
+    // The cache then needs no reading of its own for a miss.
+    [Theory]
+    [InlineData("{\"id\":\"item0\"}")]
+    [InlineData("")]
+    public async Task AnAnswerOfTheSdksOwnTransportHoldsWhatItReadOfItsText(string text)
+    {
+        var (bse, left) = HeldOpen("Content-Type: application/json\r\nContent-Length: " + text.Length +
+            "\r\nConnection: close\r\n", System.Text.Encoding.UTF8.GetBytes(text));
+        var client = Plain(bse);
+        var utility = client.GetUtility();
+        var res = (Dictionary<string, object?>)utility.Fetcher(PlCtx(client, utility, null), bse,
+            new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = new Dictionary<string, object?>() })!;
+        Assert.True(SdkUtility.TextJson.Unread(res), "the text is to be read again");
+        Assert.Equal(Shown(SdkUtility.ReadJson(text)), Shown(((Func<object?>)res["json"]!)()));
+        Assert.False(SdkUtility.TextJson.Unread(res), "a value that was taken may have changed");
+        await left;
     }
 
     // --- event stream ---------------------------------------------------------

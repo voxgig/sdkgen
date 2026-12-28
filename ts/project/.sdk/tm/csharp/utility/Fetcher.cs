@@ -666,7 +666,7 @@ public static partial class SdkUtility
             ["status"] = (int)resp.StatusCode,
             ["statusText"] = statusText,
             ["headers"] = resheaders,
-            ["json"] = (Func<object?>)(() => jsonBody),
+            ["json"] = TextJson.Of(bodyText, jsonBody),
             ["body"] = bodyText,
             ["unreadable"] = unreadable,
         };

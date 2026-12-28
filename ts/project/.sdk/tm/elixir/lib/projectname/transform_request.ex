@@ -65,16 +65,34 @@ defmodule ProjectName.TransformRequest do
       else
         reqform = S.getprop(transform, "req")
 
-        if reqform == nil do
-          data
-        else
-          fields = body_fields(reqform)
-          body = S.transform(S.jm(["reqdata", canonical_data(data, fields)]), reqform)
-          pass_through(point, data, body, fields)
+        path = form_path(reqform)
+
+        cond do
+          reqform == nil ->
+            data
+
+          # A copy, since a step or a hook may write into the body.
+          path != nil ->
+            S.clone(S.getpath(S.jm(["reqdata", data]), path))
+
+          true ->
+            fields = body_fields(reqform)
+            body = S.transform(S.jm(["reqdata", canonical_data(data, fields)]), reqform)
+            pass_through(point, data, body, fields)
         end
       end
 
     strip_action(reqdata)
+  end
+
+  # The path of a transform that is one plain path: it reads a value and shapes
+  # none, so its reader takes the value as it stands.
+  @spec form_path(term()) :: binary() | nil
+  def form_path(form) do
+    case is_binary(form) && Regex.run(~r/\A`([^`$.]+(?:\.[^`$.]+)*)`\z/, form) do
+      [_, path] -> path
+      _ -> nil
+    end
   end
 
   # The request data read the way the transform reads it, as a copy holding

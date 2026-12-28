@@ -464,7 +464,7 @@ defmodule ProjectName.Clean do
   # The explain map is the CALLER's node, so it is cleaned in place: what
   # they hold after the call is the cleaned record. With clean off,
   # explain.result is the live result make_error reads, so err is pruned
-  # from a copy.
+  # from a copy, with data of its own, since the entity holds the result's.
   @spec clean_explain(Utility.vmap()) :: term()
   def clean_explain(ctx) do
     ctrl = S.getprop(ctx, "ctrl")
@@ -485,10 +485,23 @@ defmodule ProjectName.Clean do
       end
 
       er = S.getprop(explain, "result")
-      if S.ismap(er), do: S.setprop(explain, "result", H.without(er, "err"))
+
+      if S.ismap(er) do
+        kept = H.without(er, "err")
+        if cleaned == explain, do: detach(kept)
+        S.setprop(explain, "result", kept)
+      end
     end
 
     nil
+  end
+
+  # A list result holds entities, whose data is their own.
+  defp detach(result) do
+    body = S.getprop(result, "body")
+    if S.isnode(body), do: S.setprop(result, "body", S.clone(body))
+    resdata = S.getprop(result, "resdata")
+    if S.ismap(resdata), do: S.setprop(result, "resdata", S.clone(resdata))
   end
 
   # The body is serialised here, where clean cannot mask a field by its name,

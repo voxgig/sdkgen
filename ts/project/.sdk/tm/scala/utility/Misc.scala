@@ -503,6 +503,11 @@ object Clean {
       explain.clear()
       explain.putAll(cleaned)
     }
+    // With clean off it is the live result, whose data the entity holds.
+    explain.get("result") match {
+      case live: Result => explain.put("result", live.detached())
+      case _ =>
+    }
   }
 
   // The body is serialised here, where clean cannot mask a field by its name,

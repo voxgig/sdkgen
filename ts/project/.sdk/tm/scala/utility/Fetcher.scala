@@ -12,7 +12,7 @@ import java.util.zip.{GZIPInputStream, Inflater, InflaterInputStream}
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
-import java.util.function.{BiFunction, Function => JFunction, Supplier}
+import java.util.function.{BiFunction, Function => JFunction}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -463,13 +463,12 @@ object Fetcher {
       if (jsonText.isBlank) null
       else try Json.parse(jsonText)
       catch { case _: RuntimeException => unreadable = true; null }
-    val jsonSupplier: Supplier[Object] = () => jsonBody
 
     val out = new LinkedHashMap[String, Object]()
     out.put("status", java.lang.Integer.valueOf(resp.statusCode()))
     out.put("statusText", statusText(resp.statusCode()))
     out.put("headers", headers)
-    out.put("json", jsonSupplier)
+    out.put("json", new Media.TextJson(bodyText, jsonBody))
     out.put("body", bodyText)
     out.put("unreadable", java.lang.Boolean.valueOf(unreadable))
     out

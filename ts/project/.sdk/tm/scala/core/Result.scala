@@ -5,7 +5,7 @@ import java.util.function.Supplier
 import SCALAPACKAGE.utility.struct.Struct
 
 // The processed outcome of one operation.
-class Result(resmap: JMap[String, Object]) {
+class Result(resmap: JMap[String, Object]) extends Cloneable {
 
   var ok: Boolean = false
   var status: Int = -1
@@ -41,5 +41,13 @@ class Result(resmap: JMap[String, Object]) {
     resdata = Struct.getprop(resmap, "resdata", null)
 
     Struct.getprop(resmap, "resmatch") match { case rm: JMap[_, _] => resmatch = rm.asInstanceOf[JMap[String, Object]]; case _ => }
+  }
+
+  // This result, with data of its own.
+  def detached(): Result = {
+    val out = super.clone().asInstanceOf[Result]
+    out.body = Struct.clone(this.body)
+    out.resdata = Struct.clone(this.resdata)
+    out
   }
 }

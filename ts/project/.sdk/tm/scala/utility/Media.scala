@@ -1,6 +1,7 @@
 package SCALAPACKAGE.utility
 
 import java.util.{ArrayList, List => JList, Locale, Map => JMap}
+import java.util.function.Supplier
 import SCALAPACKAGE.utility.struct.Struct
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -14,6 +15,22 @@ object Media {
   // A body's text as the JSON parser takes it, without a byte-order mark at
   // its start.
   def jsonText(text: String): String = text.stripPrefix("\uFEFF")
+
+  // The json of an answer whose text its transport has read already.
+  final class TextJson(private val text: String, value: Object) extends Supplier[Object] {
+    @volatile private var taken = false
+
+    override def get(): Object = { taken = true; value }
+  }
+
+  object TextJson {
+    // Whether a reading of the answer's text would give what its json is to
+    // give. One who took that value may have changed it, so not once it is taken.
+    def unread(answer: JMap[String, Object]): Boolean = answer.get("json") match {
+      case json: TextJson => !json.taken && json.text == answer.get("body")
+      case _ => false
+    }
+  }
 
   def isJsonMedia(media: Object): Boolean = {
     val m = (media match { case s: String => s; case _ => "" })
