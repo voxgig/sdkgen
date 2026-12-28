@@ -100,9 +100,11 @@ PREFIX_H := core/prefix.h
 PREFIXED := -include $(PREFIX_H)
 # What a program's own code sees through core/sdk.h: only the names the SDK's
 # headers mention, so a private name such as a vendored payload's `fail`
-# never renames an identifier of the program's own.
+# never renames an identifier of the program's own. entity_base.h is private
+# too: only the entities include it.
 API_PREFIX_H := core/prefix_api.h
-API_HDRS := $(filter-out $(PREFIX_H) $(API_PREFIX_H),$(wildcard core/*.h utility/struct/*.h entity/*.h feature/*.h))
+API_HDRS := $(filter-out $(PREFIX_H) $(API_PREFIX_H) core/entity_base.h, \
+  $(wildcard core/*.h utility/struct/*.h entity/*.h feature/*.h))
 PLAIN_OBJS := $(addprefix build/plain/,$(LIB_OBJS))
 # What the compiler puts before a C name in an object: `_` on Mach-O.
 LABEL_PREFIX := $(shell echo __USER_LABEL_PREFIX__ | $(CC) -E -P - 2>/dev/null | tr -d ' \n')

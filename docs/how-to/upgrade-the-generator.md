@@ -7355,7 +7355,7 @@ nothing changes.
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
 part that names your project:
 
-### Expect the entities of a `go` SDK to share their code
+### Expect the entities of a `go` or `c` SDK to share their code
 
 The file of each entity held its own copy of the code that runs an operation,
 beside the methods that are the same in every entity. The SDK now holds that
@@ -7365,13 +7365,19 @@ program calls changes. For 40 entities of ten fields:
 | Target | The shared code | `entity/` before | `entity/` now |
 | --- | --- | --- | --- |
 | `go` | `entity/entity_base.go` | 754 KB | 345 KB |
+| `c` | `core/entity_base.h` and `core/entity_base.c` | 779 KB | 307 KB |
 
-A project that keeps an edited copy of `Entity.fragment.go` in its
-`.sdk/src/cmp/go/fragment/` moves an edit of the shared code to
-`EntityBase.fragment.go`, beside it. A copy that holds the old code still
-generates and builds. In Go, a file of your own in the `entity` package makes an
-entity with its constructor, since a struct literal no longer names the shared
-fields.
+A project that keeps an edited copy of the entity fragment,
+`Entity.fragment.<ext>`, in its `.sdk/src/cmp/<target>/fragment/` moves an edit
+of the shared code to `EntityBase.fragment.<ext>`, beside it. A copy that holds
+the old code still generates and builds.
+
+In Go, a file of your own in the `entity` package makes an entity with its
+constructor, since a struct literal no longer names the shared fields. In C, an
+edited copy of an operation's fragment that calls a shared function by the
+entity's own name, such as `entyvar_data`, calls it by the shared one,
+`entity_data`. One that calls an operation the file defines further down calls it
+through `e->vt`.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

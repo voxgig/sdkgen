@@ -3375,8 +3375,11 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       .split('\n').map((line) => /^#define (\w+) alpha_\1$/.exec(line)?.[1]).filter(Boolean))
     const all = mapped('core/prefix.h')
     const api = mapped('core/prefix_api.h')
-    ok(all.has('http_tls_available') && !api.has('http_tls_available') && api.has('sdk_prepare'),
-      'c: core/prefix_api.h maps a name no header declares, or misses one they do')
+    for (const name of ['http_tls_available', 'entity_run_op']) {
+      ok(all.has(name) && !api.has(name),
+        'c: core/prefix_api.h maps ' + name + ', which no header a program includes declares')
+    }
+    ok(api.has('sdk_prepare'), 'c: core/prefix_api.h misses a name a header declares')
 
     const dir = Path.join(tmp, 'c-link')
     Fs.mkdirSync(dir, { recursive: true })

@@ -3838,6 +3838,14 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         /^func \(e \*\w+\) lateDone\(/gm, /^func \(e \*\w+\) recovered\(/gm,
         /^func \(e \*\w+\) storeMatch\(/gm, /^func \(e \*\w+\) storeData\(/gm],
     },
+    c: {
+      entity: /^c\/entity\/\w+\.c$/,
+      base: 'c/core/entity_base.c',
+      body: /\b(make_point|make_spec|make_request|make_response|make_result|done|clean_explain)_util\(|->res(data|match)\b/,
+      declares: [/^voxgig_value\* entity_run_op\([^)]*\) \{/gm, /^static voxgig_value\* failed\(/gm,
+        /^voxgig_value\* entity_stream\([^)]*\) \{/gm,
+        /^void entity_store_match\([^)]*\) \{/gm, /^void entity_store_data\([^)]*\) \{/gm],
+    },
   }
 
   for (const [target, { entity, base, body, declares }] of Object.entries(ENTITY_RUNNER)) {

@@ -128,7 +128,7 @@ Entity* ${evar}_resume(Entity* e, const BinarySessionToken* token, PNError** err
           EntyClass: cls,
           entyvar: evar,
 
-          // Matches every `// #<Stage>-Hook` marker in run_op.
+          // For a project's own copy of the fragment that still holds the runner.
           '#Entity-Hook': ({ name, indent }: any) =>
             Content({ indent }, `feature_hook_util(ctx, "${name}");`),
 
