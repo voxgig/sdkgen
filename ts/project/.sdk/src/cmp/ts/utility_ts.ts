@@ -205,6 +205,7 @@ export {
   formatJson,
   parsedJson,
   projectPath,
+  exampleLiteral,
   exampleValue,
   quickClient,
   quickOptions,

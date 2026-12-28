@@ -24,13 +24,18 @@ let path_params (point : value) : value list =
 
 (* Whether the call or its entity holds a select.exist key of a point: one of
    the point's path parameters wherever param_util would find it, any other
-   key in the call's argument or the entity's selector. *)
+   key in the call's argument, the entity's selector or what a handle's call
+   takes. *)
 let point_has (ctx : ctx) (reqselector : value) (selector : value)
     (point : value) (key : string) : bool =
   if List.exists (fun pd -> match getp pd "name" with Str n -> n = key | _ -> false)
        (path_params point)
   then given (param_value ctx point key)
   else not (is_noval (getp reqselector key)) || not (is_noval (getp selector key))
+       || List.exists (fun kind ->
+           List.exists (fun arg -> getp arg "name" = Str key && given (handle_arg ctx point kind arg))
+             (declared_args point kind))
+         ["query"; "header"; "cookie"]
 
 (* How many of a point's path parameters the call's own argument names, under
    the parameter's name or the point's alias for it. *)

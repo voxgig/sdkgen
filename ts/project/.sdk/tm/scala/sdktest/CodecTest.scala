@@ -119,6 +119,11 @@ object SdkCodecTestMain {
         }
       }.toMap
 
+  // Headers that state a transfer's length, range or condition. A value of a
+  // test's own there would spoil it, so a point that requires one goes without.
+  private val TRANSFER_HEADERS =
+    Set("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+
   // The match and data a call on the point needs: its path parameters and the
   // fields its selector requires.
   def params(point: JMap[String, Object]): JMap[String, Object] = {
@@ -130,6 +135,13 @@ object SdkCodecTestMain {
     mapOf(point.get("select")) match {
       case null =>
       case sel => listOf(sel.get("exist")).foreach(key => out.putIfAbsent(String.valueOf(key), "p1"))
+    }
+    val declared = mapOf(point.get("args"))
+    for (arg <- listOf(if (declared == null) null else declared.get("header")).map(mapOf)) {
+      val wire = if (arg.get("orig") == null) arg.get("name") else arg.get("orig")
+      if (TRANSFER_HEADERS.contains(String.valueOf(wire).toLowerCase(java.util.Locale.ROOT))) {
+        out.remove(String.valueOf(arg.get("name")))
+      }
     }
     out
   }

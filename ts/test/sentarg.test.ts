@@ -5,8 +5,8 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 
 import {
-  applyFacts, canonToSpec, configDefinition, entityOpSpec, listMatchArg, matchArg, opTypeShape, pointSelect,
-  requestExampleItems,
+  applyFacts, canonToSpec, configDefinition, entityMatchItems, entityOpSpec, entitySlots, listMatchArg, matchArg,
+  opTypeShape, pointSelect, requestExampleItems, slotMatchItems,
 } from '../dist/sdkgen.js'
 
 import { bundledLanguage, generateFiles, keyedRoutes, makeModel, makeRoot } from './generateharness'
@@ -161,6 +161,41 @@ describe('a query parameter that carries the client\'s own credential', () => {
     strictEqual(matchArg(TS, book('load', [load]), 'load', 'id', "'b1'"), "{ id: 'b1' }")
     const create = { ...plain, m: 'POST', bf: ['title'] }
     deepStrictEqual(requestExampleItems(book('create', [create]), 'create').map((it: any) => it.name), ['title'])
+  })
+
+  const scan: any = point('/books/{id}/scan', ['api_key', 'id', 'sid'],
+    { params: [arg('param', 'id')], query: [key], cookie: [sid] },
+    { rs: { kind: 'raw', media: 'image/png', binary: true } })
+  scan.q.$action = 'scan'
+
+  test('is no choice of a slot\'s route, and its handle\'s match may hold it', () => {
+    const names = (items: any[]) => items.map((it: any) => it.name)
+
+    const ent = book('load', [scan])
+    deepStrictEqual(pointSelect(ent.op.load.points[0]), { exist: ['id', 'sid'], $action: 'scan' })
+    deepStrictEqual(names(slotMatchItems(ent, entitySlots(ent)[0], 'read')), ['id', 'sid'])
+    deepStrictEqual(names(entityMatchItems(ent)), ['title', 'id', 'api_key', 'sid'])
+
+    // A cookie the client sends its own credential in is no member of it, as of an operation's type.
+    const two = book('load', [scan], TWO)
+    deepStrictEqual(pointSelect(two.op.load.points[0]), { exist: ['id'], $action: 'scan' })
+    deepStrictEqual(names(slotMatchItems(two, entitySlots(two)[0], 'read')), ['id'])
+    deepStrictEqual(names(entityMatchItems(two)), ['title', 'id', 'api_key'])
+  })
+
+  test('is given by no step of a file flow, which gives the rest that its route requires', () => {
+    const f = [{ via: 'slot', action: 'scan', dir: 'get', content: 'bytes' }]
+    const flow = { FileBookFlow: { entity: 'book', kind: 'file', name: 'FileBookFlow', step: [
+      { o: 'load', m: { id: 'book01' }, f },
+      { o: 'load', m: { id: 'book01', sid: 'mine' }, f },
+      { o: 'load', m: { id: 'book01' } },
+    ] } }
+    const { model } = book('load', [scan], { flow })
+    const given = () => model.main.kit.flow.FileBookFlow.step.map((step: any) => step.m)
+    const wants = [{ id: 'book01', sid: 'sid01' }, { id: 'book01', sid: 'mine' }, { id: 'book01' }]
+    deepStrictEqual(given(), wants)
+    applyFacts(model)
+    deepStrictEqual(given(), wants)
   })
 
   test('is asked for neither by validate nor by the mock', () => {

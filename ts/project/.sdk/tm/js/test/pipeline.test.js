@@ -1008,7 +1008,7 @@ describe('pipeline:event stream', () => {
 
   test('direct answers its text as the data', async () => {
     const direct = async (res) => new ProjectNameSDK(atPath({
-      base: 'http://h', system: { fetch: async () => res },
+      base: 'http://h', auth: { active: false }, system: { fetch: async () => res },
     })).direct({ method: 'POST', path: 'thing', body: { stream: true } })
     for (const text of [TEXT, '']) {
       const { ok: fine, data, text: whole, err: failed } = await direct(reply(text, TYPE + '; charset=utf-8'))

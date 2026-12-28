@@ -99,7 +99,9 @@ local function check(ctx, token, call)
   if token.entity ~= call.entity or token.slot ~= call.slot then
     error(invalid(ctx, "it is for another entity or slot"), 0)
   end
-  if canonical(token.match or {}) ~= canonical(call.match or {}) then
+  -- The token an error carries is a cleaned copy, its match too.
+  local match, named = call.match or {}, canonical(token.match or {})
+  if named ~= canonical(match) and named ~= canonical(ctx.utility.clean(ctx, match)) then
     error(invalid(ctx, "it is for another record"), 0)
   end
   if not strong(token.etag) then

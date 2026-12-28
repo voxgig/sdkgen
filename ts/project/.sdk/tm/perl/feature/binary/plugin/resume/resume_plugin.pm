@@ -68,6 +68,12 @@ sub _invalid {
   return $ctx->make_error('binary_resume_invalid', "The resume token does not fit this download: $why.");
 }
 
+# A match as one text. A number that was sent may since read as a string.
+sub _sorted {
+  my ($match) = @_;
+  return $CANONICAL->encode({ map { ($_ => ref $match->{$_} ? $match->{$_} : '' . ($match->{$_} // '')) } keys %$match });
+}
+
 # A token the caller kept, checked against the call that would use it.
 sub check {
   my ($ctx, $token, $call) = @_;
@@ -76,8 +82,11 @@ sub check {
   die _invalid($ctx, 'it is for another entity or slot')
     unless defined $token->{entity} && !ref $token->{entity} && $token->{entity} eq ($call->{entity} // '')
       && defined $token->{slot} && !ref $token->{slot} && $token->{slot} eq ($call->{slot} // '');
+  # The token an error carries is a cleaned copy, its match too.
+  my $match = $call->{match} // {};
+  my @matches = map { _sorted($_) } $match, $ctx->{utility}{clean}->($ctx, $match);
   die _invalid($ctx, 'it is for another record')
-    unless $CANONICAL->encode([$token->{match} // {}]) eq $CANONICAL->encode([$call->{match} // {}]);
+    unless 'HASH' eq ref($token->{match} // {}) && grep { $_ eq _sorted($token->{match} // {}) } @matches;
   die _invalid($ctx, 'it holds no strong validator') unless strong($token->{etag});
   my ($offset, $size) = ($token->{offset}, $token->{size});
   die _invalid($ctx, 'its offset is not within its size')

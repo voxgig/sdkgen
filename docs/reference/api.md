@@ -167,8 +167,8 @@ write example. A per-language `ReadmeEntity` calls
 slot: the slots and one example. `lang` holds the target's own spelling: its
 code fence, the handle expression, a row per handle method, and the two
 examples. Both write nothing for an entity with no slot, except that `ReadmeRefFiles`
-first lists the header and cookie arguments of the entity's operations, other
-than a read of bytes.
+first lists the header and cookie arguments of the entity's operations, and
+says which of them a handle takes from the entity's match.
 `fileMethods(model, target)` answers which handle methods the target's SDK
 carries, as `{ feature, plugins, methods }`: the two of core, then what the
 `binary` feature and its active plugins add.
@@ -759,6 +759,15 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
 - **`slotMedia(entity, slot)`** — what a slot's points declare, as
   `{ read?, write?, max? }`: the media type it answers, the one it takes,
   and the smallest declared size bound.
+- **`slotMatchItems(ent, slot, way)`** — the members an example gives the
+  entity's match before it calls the slot's handle, where `way` is `read` or
+  `write`: the id, then each argument the slot's endpoint requires, in the
+  path, the query, a header or a cookie.
+  **`sessionMatchItems(ent)`** — the same for the `send` of an upload
+  session, without the path parameters, which the record that its `create`
+  answered gives.
+  **`fileCallItems(ent, op)`** — the members a file example passes to an
+  operation itself: the id, then what else the call requires.
 - **`CODECS`** — the codec names: `form`, `multipart`, `raw` and `handle`.
 - **`CODEC_DIR`** — `codec`, the directory a target keeps one source per
   codec in.
@@ -824,7 +833,10 @@ The typed-model subsystem (full picture:
   never reads `q.exist`.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
-  active points, with every type the name is given.
+  active points, then each query, header and cookie argument of the points
+  that a slot's handle or an upload session calls, with every type the name is
+  given. A header or cookie the client sends its own credential in is left
+  out.
   **`matchTypeNames(entityColl, key, rule?) → Record<string, string>`** —
   the name of the type for it, by entity: `<Name>Match`, numbered from 2
   (`<Name>Match2`) where a generated type or class already has the name. A

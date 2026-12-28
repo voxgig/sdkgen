@@ -75,12 +75,18 @@ defmodule ProjectName.MakePoint do
 
   # Whether the call or its entity holds a select.exist key of a point: one of
   # the point's path parameters wherever param_impl would find it, any other
-  # key in the call's argument or the entity's selector.
+  # key in the call's argument, the entity's selector or what a handle's call
+  # takes.
   defp present?(ctx, reqselector, selector, point, key) do
     if key in path_params(point) do
       Param.param_value(ctx, point, key) != nil
     else
-      S.getprop(reqselector, key) != nil or S.getprop(selector, key) != nil
+      S.getprop(reqselector, key) != nil or S.getprop(selector, key) != nil or
+        Enum.any?(["query", "header", "cookie"], fn kind ->
+          Enum.any?(Param.declared_args(point, kind), fn arg ->
+            S.getprop(arg, "name") == key and Param.handle_arg(ctx, point, kind, arg) != nil
+          end)
+        end)
     end
   end
 

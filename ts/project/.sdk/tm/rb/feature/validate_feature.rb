@@ -82,7 +82,7 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
 
     return if opspec.nil?
 
-    payload = _payload(ctx, opname)
+    payload = _payload(ctx, opname, opspec)
     checked, contenterrs = _lifted_content(ctx, opspec, payload)
     errs = _check(ctx, payload, checked, "request", contenterrs)
     return if errs.empty? || @mode == "report"
@@ -158,7 +158,7 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
   # entity operations pass to make_context and what make_point reads - so
   # reading reqdata for every op would check a load({id}) against the entity's
   # STALE stored match and reject it for the id the caller had just supplied.
-  def _payload(ctx, opname)
+  def _payload(ctx, opname, opspec)
     body = ["create", "update", "patch"].include?(opname)
 
     base = body ? ctx.data : ctx.match
@@ -167,6 +167,7 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
     out = {}
     out.merge!(base) if base.is_a?(Hash)
     out.merge!(req) if req.is_a?(Hash)
+    _handle_payload(ctx, opspec, out) if ProjectNameUtilities.through_handle?(ctx)
 
     # `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
     # make_point reads it off this same argument and the request transformer
@@ -178,6 +179,25 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
     out.delete("$body")
 
     body ? ProjectNameUtilities.canonical_request(ctx.point, out) : out
+  end
+
+  # A call through a handle takes its arguments from the entity's match, which
+  # may hold one under the name it is sent by. One the spec does not name is
+  # the slot's own: it is left out, for strict to find no unknown key.
+  def _handle_payload(ctx, opspec, out)
+    %w[query header cookie].each do |kind|
+      ProjectNameUtilities.declared_args(ctx.point, kind).each do |arg|
+        val = ProjectNameUtilities.handle_arg(ctx, ctx.point, kind, arg)
+        next if val.nil?
+        out.delete(arg["orig"])
+        out.delete(arg["name"])
+        out[arg["name"]] = val if opspec.is_a?(Hash) && opspec.key?(arg["name"])
+      end
+    end
+    ProjectNameUtilities.declared_args(ctx.point, "params").each do |arg|
+      val = ProjectNameUtilities.param_value(ctx, ctx.point, arg["name"])
+      out[arg["name"]] = val unless val.nil?
+    end
   end
 
   ANY = "`$ANY`"

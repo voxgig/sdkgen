@@ -46,8 +46,10 @@ the result.
    - **The match type** — ts, go and py also declare `<Name>Match`, the
      type the match takes and returns: `match()` in ts, `MatchTyped` in
      go, and `match_get` and `match_set` in py (`entityMatchItems`). It
-     holds every field of the record and every path parameter of a point
-     of the entity's operations, each optional. A parameter that shares a
+     holds every field of the record, every path parameter of a point
+     of the entity's operations, and every query, header and cookie
+     argument of a point that a slot's handle or an upload session calls,
+     each optional. A parameter that shares a
      field's name takes either type: GitLab's project record has a number
      `id`, and its routes take a string, so the member is
      `number | string` in ts, `any` in go and `Any` in py. go writes
@@ -288,9 +290,11 @@ a global, such as `Blob`, and a checked file reads either one. A list is
 - Optionality fidelity varies by tier: type-level (`?`/`Option<T>`) in
   ts/py/csharp/swift/rust; inherent nullability on the JVM; comment-only in
   c/cpp; dart renders all fields nullable and notes requiredness in docs.
-- An entity's match fills path parameters alone. A query parameter reaches
-  the request only through the operation's own argument, typed by
-  `<Name>*Match`, so `<Name>Match` does not carry one.
+- In a plain call of an operation, an entity's match fills path parameters
+  alone. A query parameter reaches that request only through the operation's
+  own argument, typed by `<Name>*Match`. `<Name>Match` carries a query,
+  header or cookie argument only where [a slot's
+  handle](./features.md#the-handle) or an upload session sends it.
 - The documentary-tier targets deliberately do NOT wire types into op
   signatures. Promoting one to go's additive `*Typed`-wrapper tier is a
   per-language feature (conversion helpers + wrappers), and needs

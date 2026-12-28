@@ -139,22 +139,56 @@ def direct_params(ctx: ProjectNameContext, path: str,
 
 
 # The arguments a point declares in one location, query or header, each with
-# the name it travels under and the value this call passes in its match or
-# else its data. Unlike a path parameter, the entity's stored match and data
-# never supply one.
-def call_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, str, Any]]:
-    out: list[tuple[str, str, Any]] = []
-    defs = vs.getpath(ctx.point, "args." + kind) if ctx.point is not None else None
-    if isinstance(defs, list):
-        for ad in defs:
-            name = vs.getprop(ad, "name")
-            if not isinstance(name, str) or name == "":
-                continue
-            wire = vs.getprop(ad, "orig")
-            if not isinstance(wire, str) or wire == "":
-                wire = name
-            val = vs.getprop(ctx.reqmatch or {}, name)
-            if val is None:
-                val = vs.getprop(ctx.reqdata or {}, name)
-            out.append((name, wire, val))
+# the name it travels under, the value this call passes in its match or else
+# its data, and whether the entity's match holds it instead. That match gives
+# one only to a call through a binary handle, which takes none of its own; no
+# stored data gives one.
+def call_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, str, Any, bool]]:
+    out: list[tuple[str, str, Any, bool]] = []
+    for ad in declared_args(ctx.point, kind):
+        name = vs.getprop(ad, "name")
+        if not isinstance(name, str) or name == "":
+            continue
+        wire = vs.getprop(ad, "orig")
+        if not isinstance(wire, str) or wire == "":
+            wire = name
+        own = vs.getprop(ctx.reqmatch or {}, name)
+        if own is None:
+            own = vs.getprop(ctx.reqdata or {}, name)
+        val = own if own is not None else _held_arg(ctx, ctx.point, ad)
+        out.append((name, wire, val, own is None and val is not None))
     return out
+
+
+def declared_args(point: dict[str, Any] | None, kind: str) -> list[Any]:
+    defs = vs.getpath(point, "args." + kind) if point is not None else None
+    return defs if isinstance(defs, list) else []
+
+
+# Whether a binary handle, or an upload session, makes the call.
+def through_handle(ctx: ProjectNameContext) -> bool:
+    return getattr(getattr(ctx, "ctrl", None), "transfer", None) is not None
+
+
+# What the entity's match holds for an argument of a call through a handle, by
+# its name or the name it is sent by, unless that is another argument's name.
+def _held_arg(ctx: ProjectNameContext, point: dict[str, Any] | None, arg: Any) -> Any:
+    if not through_handle(ctx):
+        return None
+    val = vs.getprop(ctx.match, vs.getprop(arg, "name"))
+    orig = vs.getprop(arg, "orig")
+    if val is not None or orig is None:
+        return val
+    other = any(orig == vs.getprop(one, "name")
+                for kind in ("params", "query", "header", "cookie")
+                for one in declared_args(point, kind))
+    return None if other else vs.getprop(ctx.match, orig)
+
+
+# That or, for a query argument, what the client's params option gives.
+def handle_arg(ctx: ProjectNameContext, point: dict[str, Any] | None, kind: str,
+               arg: Any) -> Any:
+    held = _held_arg(ctx, point, arg)
+    if held is None and "query" == kind and through_handle(ctx):
+        return param_default(ctx, vs.getprop(arg, "name"), vs.getprop(arg, "orig"))
+    return held

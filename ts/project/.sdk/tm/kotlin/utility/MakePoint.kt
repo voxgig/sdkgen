@@ -60,7 +60,7 @@ private fun unfilledParams(ctx: Context, point: Map<String, Any?>?): List<String
 
 // Whether the call or its entity holds a select.exist key of a point: one of
 // the point's path parameters wherever param finds it, any other key in the
-// call's argument or the entity's selector.
+// call's argument, the entity's selector or what a handle's call takes.
 private fun present(
   ctx: Context,
   reqselector: Map<String, Any?>?,
@@ -72,7 +72,12 @@ private fun present(
     return paramValue(ctx, point, key) != null
   }
   return Struct.getprop(reqselector, key, null) != null ||
-    Struct.getprop(selector, key, null) != null
+    Struct.getprop(selector, key, null) != null ||
+    listOf("query", "header", "cookie").any { kind ->
+      declaredArgs(point, kind).any {
+        key == Struct.getprop(it, "name", null) && handleArg(ctx, point, kind, it) != null
+      }
+    }
 }
 
 // How many of a point's path parameters the call's own argument names, under

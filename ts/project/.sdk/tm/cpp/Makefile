@@ -11,11 +11,6 @@
 
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O0 -g -Wall -Wextra -Wno-unused-parameter -pthread
-ifeq ($(OS),Windows_NT)
-ifneq (,$(findstring g++,$(CXX)))
-CXXFLAGS += -Wa,-mbig-obj
-endif
-endif
 
 # A test is one translation unit over the whole inline runtime, and on
 # Windows an object file holds too few sections for the largest of them

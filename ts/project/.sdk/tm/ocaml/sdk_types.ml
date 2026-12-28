@@ -577,7 +577,7 @@ and resume_env = {
 }
 
 and resume_plugin = {
-  rp_check : resume_token -> entity:string -> mtch:(string * string) list -> slot:string -> resume_token;
+  rp_check : resume_token -> entity:string -> matches:(string * string) list list -> slot:string -> resume_token;
   rp_receive : resume_env -> ctx -> response -> value -> resume_token option -> resume_expect -> sink_ops -> partial_ops -> unit;
 }
 

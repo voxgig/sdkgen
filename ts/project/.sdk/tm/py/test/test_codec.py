@@ -54,6 +54,11 @@ def _session(accessor):
     return getattr(getattr(PROBE, accessor)(), "BINARY_SESSION", None) is not None
 
 
+# Headers that state a transfer's length, range or condition. A value of a
+# test's own there would spoil it, so a point that requires one goes without.
+TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+
+
 # A value for each path parameter a point names, and each field its
 # selector requires.
 def _params(point):
@@ -65,8 +70,11 @@ def _params(point):
     for param in (point.get("args") or {}).get("params") or []:
         if isinstance(param, dict) and isinstance(param.get("name"), str):
             out[param["name"]] = "p1"
+    left = [arg["name"] for arg in (point.get("args") or {}).get("header") or []
+            if str(arg.get("orig") or arg["name"]).lower() in TRANSFER_HEADERS]
     for key in (point.get("select") or {}).get("exist") or []:
-        out[key] = "p1"
+        if key not in left:
+            out[key] = "p1"
     return out
 
 
@@ -371,8 +379,9 @@ def _store_cases(acc, entities):
                 continue
             opname, wpoint = writes[slot]
 
-            def run(client, net, ename=ename, accessor=accessor, point=wpoint, slot=slot):
+            def run(client, net, ename=ename, accessor=accessor, rpoint=point, point=wpoint, slot=slot):
                 tclient, ent = _offline(ename, accessor, point)
+                ent.match_set({**_params(rpoint), **_params(point)})
                 data = _content("offline " + slot)
                 got = _binary(ent, slot).put(tclient.binary.bytes(
                     data, {"type": (point.get("body") or {}).get("media")}))
@@ -471,7 +480,8 @@ def _mock_table(ename, accessor, slot, readpoint, writepoint):
     def ask(method, headers=None, body=None, rid="p1"):
         opname, point = ("load", readpoint) if "GET" == method else ("update", writepoint)
         match = {param: rid for param in _params(point)}
-        held = bare if "p1" != rid and not match else client
+        in_path = any(str(part).startswith("{") for part in point.get("parts") or [])
+        held = client if "p1" == rid or in_path else bare
         utility = held.get_utility()
         ctx = utility.make_context({"opname": opname, "ctrl": {}, "reqmatch": match,
                                     "reqdata": match, "entity": getattr(held, accessor)()},

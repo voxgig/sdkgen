@@ -167,8 +167,9 @@ type ${Name} struct {
 
         const matchName = goMatchTypeName(ent, entityColl)
         const matchOf = null == owner ? 'the ' + ent.name + ' entity\'s match' : owner + '.MatchTyped'
-        Content(`// ${matchName} is what ${matchOf} holds: a field of the record or a path
-// parameter of a route. A name given more than one type is any.
+        Content(`// ${matchName} is what ${matchOf} holds: a field of the record, a path
+// parameter of a route, or another argument of a route that a binary handle
+// calls. A name given more than one type is any.
 type ${matchName} struct {
 `)
         const matchItems = entityMatchItems(ent).filter(

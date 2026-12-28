@@ -39,8 +39,10 @@ function makeUrl(ctx) {
   if (0 < authority && !/[/?#]/.test(url.slice(authority + 3))) {
     url += '/'
   }
+
+  const throughHandle = null != ctx.ctrl?.transfer
   /** @type {Record<string, any>} */
-  let resmatch = {}
+  let resmatch = throughHandle ? { ...ctx.match } : {}
 
   // Sent with the request, never recorded as the entity's match.
   const authquery = spec.authquery || []
@@ -77,7 +79,7 @@ function makeUrl(ctx) {
         url += qsep + pair
         qsep = '&'
       }
-      if (!authquery.includes(key)) {
+      if (!throughHandle && !authquery.includes(key)) {
         resmatch[key] = val
       }
     }
