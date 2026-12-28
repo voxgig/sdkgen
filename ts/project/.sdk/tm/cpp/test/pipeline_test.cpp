@@ -951,6 +951,72 @@ static void eventStream_directAnswersItsTextAsTheData() {
   }
 }
 
+// --- direct: a body it does not read is let go --------------------------------
+
+// The times direct() lets go of an answer with an open stream: 1 for one
+// whose body it does not read, 0 for one it reads.
+static int directReleased(int status, bool json) {
+  auto released = std::make_shared<int>(0);
+  auto client = plClient(Value::undef());
+  // Through the base: an entity may be named utility.
+  static_cast<SdkClient&>(*client).utility->fetcher = [released, status, json](
+      CtxPtr, const std::string&, const Value&) -> Value {
+    Value res = vmap({{"status", Value(status)}, {"statusText", Value("OK")},
+                      {"headers", vmap()}});
+    map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
+                                                         const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
+      return Value::undef();
+    })));
+    if (json) {
+      map_put(res, "json", Value(vs::Injector([](vs::Injection&, const Value&, const std::string&,
+                                                 const Value&) -> Value { return vmap(); })));
+    }
+    return res;
+  };
+  client->direct(vmap({{"path", Value("/thing")}, {"method", Value("GET")}}));
+  return *released;
+}
+
+static void direct_letsGoOfABodyItDoesNotRead() {
+  std::string got = "204 " + std::to_string(directReleased(204, true)) + ", no json " +
+    std::to_string(directReleased(200, false)) + ", read " + std::to_string(directReleased(200, true));
+  ASSERT_EQ(got, std::string("204 1, no json 1, read 0"), "direct: a body it does not read is let go");
+}
+
+// --- makeResponse: a failed call's unread answer is let go ---------------------
+
+// The times the pipeline lets go of an answer to a failed call: 1 for one
+// that offers no json, whose body no step reads, 0 for one it reads.
+static int failedReleased(bool json) {
+  auto released = std::make_shared<int>(0);
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  utility->fetcher = [released, json](CtxPtr, const std::string&, const Value&) -> Value {
+    Value res = json ? fhResponse(503, vmap(), vmap())
+                     : vmap({{"status", Value(503)}, {"statusText", Value("ERR")}, {"headers", vmap()}});
+    map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
+                                                         const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->spec = reqSpec();
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
+  ASSERT_NOTNULL(ctx->result->err, "makeResponse: the call failed");
+  return *released;
+}
+
+static void makeResponse_letsGoOfAFailedCallsUnreadAnswer() {
+  std::string got = "a failed status " + std::to_string(failedReleased(false)) +
+    ", read by its json " + std::to_string(failedReleased(true));
+  ASSERT_EQ(got, std::string("a failed status 1, read by its json 0"),
+            "makeResponse: an unread answer to a failed call is let go once");
+}
+
 int main() {
   T_RUN(makeResponse_guardsMissingSpecResponseResult);
   T_RUN(makePoint_allowEntryMayNameAnAction);
@@ -992,6 +1058,8 @@ int main() {
   T_RUN(eventStream_itIsHeldToLimitBuffer);
   T_RUN(eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile);
   T_RUN(eventStream_directAnswersItsTextAsTheData);
+  T_RUN(direct_letsGoOfABodyItDoesNotRead);
+  T_RUN(makeResponse_letsGoOfAFailedCallsUnreadAnswer);
   // A first set of several schemes places each where the API declares it, and
   // takes no auth.prefix.
   std::vector<Value> sets = sdktest::sets();

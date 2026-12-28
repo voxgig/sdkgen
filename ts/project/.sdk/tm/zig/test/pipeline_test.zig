@@ -124,6 +124,92 @@ test "pipeline test mode: the mock offers no text" {
     }
 }
 
+// An answer with a cancel that counts the times direct() lets it go: 1 for
+// one whose body it does not read, 0 for one it reads.
+const DirectHeld = struct {
+    status: i64,
+    json: bool,
+    released: usize = 0,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *DirectHeld = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        const self: *DirectHeld = @ptrCast(@alignCast(p));
+        const out = h.jo(&.{ .{ "status", h.vnum(self.status) }, .{ "statusText", h.vstr("OK") }, .{ "headers", h.omap() } });
+        if (self.json) h.setp(out, "json", h.json_thunk(h.omap()));
+        h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
+        return out;
+    }
+
+    fn released_by_direct(status: i64, json: bool) usize {
+        const held = h.A().create(DirectHeld) catch unreachable;
+        held.* = .{ .status = status, .json = json };
+        const client = sdk.test_sdk(vnull(), vnull());
+        client.sdkUtility.fetcher = .{ .ctx = @ptrCast(held), .call = call };
+        _ = client.direct(h.jo(&.{.{ "path", h.vstr("/thing") }}));
+        return held.released;
+    }
+};
+
+test "pipeline direct: a body it does not read is let go" {
+    const got = std.fmt.allocPrint(h.A(), "204 {d}, no json {d}, read {d}", .{
+        DirectHeld.released_by_direct(204, true),
+        DirectHeld.released_by_direct(200, false),
+        DirectHeld.released_by_direct(200, true),
+    }) catch "";
+    try testing.expectEqualStrings("204 1, no json 1, read 0", got);
+}
+
+// An answer to a failed call with a cancel that counts the times it is let
+// go: 1 for one that offers no json, whose body no step reads, 0 for one read.
+const FailedHeld = struct {
+    json: bool,
+    released: usize = 0,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *FailedHeld = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        const self: *FailedHeld = @ptrCast(@alignCast(p));
+        const out = if (self.json) fh.fh_response(503, h.omap(), h.omap()) else h.jo(&.{
+            .{ "status", h.vnum(503) },
+            .{ "statusText", h.vstr("ERR") },
+            .{ "headers", h.omap() },
+        });
+        h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
+        return out;
+    }
+
+    fn released_by_response(json: bool) !usize {
+        const held = h.A().create(FailedHeld) catch unreachable;
+        held.* = .{ .json = json };
+        const client = sdk.test_sdk(vnull(), vnull());
+        const utility = client.get_utility();
+        utility.fetcher = .{ .ctx = @ptrCast(held), .call = call };
+        const ctx = plCtx(client, utility, null);
+        ctx.spec = reqSpec();
+        _ = utility.make_request(ctx) catch {};
+        _ = utility.make_response(ctx) catch {};
+        try testing.expect(ctx.result.?.err != null);
+        return held.released;
+    }
+};
+
+test "pipeline make_response: an unread answer to a failed call is let go once" {
+    const got = std.fmt.allocPrint(h.A(), "a failed status {d}, read by its json {d}", .{
+        try FailedHeld.released_by_response(false),
+        try FailedHeld.released_by_response(true),
+    }) catch "";
+    try testing.expectEqualStrings("a failed status 1, read by its json 0", got);
+}
+
 test "pipeline make_response: 4xx sets result err and copies headers" {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();

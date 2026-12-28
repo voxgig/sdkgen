@@ -41,6 +41,10 @@ public static partial class SdkUtility
             {
                 result.Body = response.JsonFunc();
             }
+            else if (response != null && result.Err != null)
+            {
+                Release(response);
+            }
             if (response?.Body is string text)
             {
                 result.Text = text;

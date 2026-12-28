@@ -1246,7 +1246,95 @@
                (t/is-eq (sent stub) 0
                         (str "nothing may reach the wire without a credential: " (wire stub)))
                (t/is-true (str/includes? (core/err-msg (vs/getprop res "err")) "no refresh token")
-                          "the missing-refresh-token message")))))
+                          "the missing-refresh-token message"))))
+
+      ;; An answer the exchange or its retry does not hand on is let go once:
+      ;; a refusal retried, a purchase refused, a hop followed, an answer
+      ;; beside an error. One read for its token is not. direct() hands on no
+      ;; reader, so it lets go of the answer the call ends with.
+      (chk "secrets-exchange-an-answer-it-does-not-hand-on-is-let-go-once"
+           (fn []
+             (let [;; The API answers with `api` in turn, then 200; the token
+                   ;; endpoint issues `issue` tokens, then refuses.
+                   wire (fn [api issue]
+                          (let [calls (atom 0) issued (atom 0)]
+                            (fn [_n url _fd]
+                              (if (str/ends-with? url tokenpath)
+                                (if (or (nil? issue) (< @issued issue))
+                                  [(response 200 (vs/jm "access_token" (str "ACCESS0" (swap! issued inc)))) nil]
+                                  [(response 500 (vs/jm "err" "refused")) nil])
+                                [(response (nth api (dec (swap! calls inc)) 200) (vs/jm "ok" true)) nil]))))
+                   held (fn [reply redirect]
+                          (let [seen (atom [])
+                                stub (counting-fetch
+                                      (fn [n url fd]
+                                        (let [[res err] (reply n url fd)
+                                              released (atom 0)]
+                                          (when (vs/ismap res)
+                                            (.put ^java.util.Map res "stream"
+                                                  (proxy [java.io.ByteArrayInputStream] [(byte-array 0)]
+                                                    (close [] (swap! released inc))))
+                                            ;; Named by its path alone: a query may carry the credential.
+                                            (swap! seen conj [(str (vs/getprop res "status") " "
+                                                                   (first (str/split (subs url (count BASE)) #"\?")))
+                                                              released]))
+                                          [res err])))
+                                secrets (doto (xsecrets)
+                                          (vs/setprop "exchange" (doto (xopts) (vs/setprop "redirect" redirect))))]
+                            (client/direct (live-sdk stub :secrets secrets) (vs/jm "path" "/thing"))
+                            (mapv (fn [[nm released]] (str nm ": " @released)) @seen)))
+                   moved (let [w (wire [] nil)]
+                           (fn [n url fd]
+                             (if (str/ends-with? url tokenpath)
+                               (let [res (response 307 nil)]
+                                 (.put ^java.util.Map (vs/getprop res "headers") "location" "/api/moved/token")
+                                 [res nil])
+                               (w n (str/replace url "/moved/token" (str "/" tokenpath)) fd))))
+                   beside (let [w (wire [] nil)]
+                            (fn [n url fd]
+                              (let [[res err] (w n url fd)]
+                                (if (str/ends-with? url tokenpath)
+                                  [res (core/make-error-obj "fetch_transport" "read: connection reset by peer")]
+                                  [res err]))))]
+               (t/is-eq {"retried" (held (wire [401 200] nil) "refuse")
+                         "refused" (held (wire [401] 1) "refuse")
+                         "moved" (held moved "same-origin")
+                         "beside" (held beside "refuse")}
+                        {"retried" ["200 /auth/token: 0" "401 /thing: 1" "200 /auth/token: 0" "200 /thing: 1"]
+                         "refused" ["200 /auth/token: 0" "401 /thing: 1" "500 /auth/token: 1"]
+                         "moved" ["307 /auth/token: 1" "200 /moved/token: 0" "200 /thing: 1"]
+                         "beside" ["200 /auth/token: 1"]}
+                        "the answers were let go"))))
+
+      ;; An exchange answer without json is let go once its token is taken or
+      ;; found missing; one read by its json is not.
+      (chk "secrets-exchange-an-answer-its-json-does-not-read-is-let-go-once-its-token-taken-or-not"
+           (fn []
+             (let [held (fn [shape]
+                          (let [seen (atom [])
+                                stub (counting-fetch
+                                      (fn [_n url _fd]
+                                        (if (str/ends-with? url tokenpath)
+                                          (let [released (atom 0)
+                                                res (response 200 (vs/jm "access_token" "ACCESS01"))]
+                                            (swap! seen conj released)
+                                            (.put ^java.util.Map res "stream"
+                                                  (proxy [java.io.ByteArrayInputStream] [(byte-array 0)]
+                                                    (close [] (swap! released inc))))
+                                            (case shape
+                                              "a reader" (doto ^java.util.Map res (.remove "json") (.remove "body"))
+                                              "data" (doto ^java.util.Map res (.put "body" ((vs/getprop res "json"))) (.remove "json"))
+                                              nil)
+                                            [res nil])
+                                          [(response 200 (vs/jm "ok" true)) nil])))]
+                            (client/direct (live-sdk stub :secrets (xsecrets)) (vs/jm "path" "/thing"))
+                            [stub (mapv deref @seen)]))
+                   [data-stub data] (held "data")]
+               (credential-is (:auth (first (api-calls data-stub))) "ACCESS01" "the token taken from data")
+               (t/is-eq {"a reader" (second (held "a reader")) "data" data
+                         "read by its json" (second (held "read by its json"))}
+                        {"a reader" [1] "data" [1] "read by its json" [0]}
+                        "the answers were let go")))))
 
     (client-grant rec)
     (refusal-reads-bare rec)))

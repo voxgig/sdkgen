@@ -377,6 +377,8 @@ private:
     Value text = getp(res, "body");
     if (text.is_string()) snap.text = text;
 
+    if (!mapget(res, "json").is_injector()) util::cancelBody(res);
+
     Value headers = getp(res, "headers");
     if (headers.is_map()) {
       for (const auto& kv : *headers.as_map()) map_put(snap.headers, lower(kv.first), kv.second);

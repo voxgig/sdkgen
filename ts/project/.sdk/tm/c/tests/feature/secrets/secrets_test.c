@@ -1117,6 +1117,120 @@ static void t_exchange_redirect_query_supplied(void) {
   CHECK_STR_EQ(get_str(getp(second, "fetchdef"), "redirect"), "manual", "query-only: manual again");
 }
 
+// ---- an answer the feature does not hand on is let go, once ----------------
+
+typedef struct {
+  int at;
+  int64_t status[8];
+  const char* location[8];
+  char seen[8][48];
+  int released[8];
+} Letgo;
+
+static voxgig_value* letgo_stream(void* ud, voxgig_value* arg) {
+  if (v_str_eq(arg, "cancel")) (*(int*)ud)++;
+  return voxgig_new_undef();
+}
+
+// Answers each call by the script, with a stream that counts its let-go.
+static voxgig_value* letgo_fetch(void* ud, voxgig_value* args) {
+  Letgo* g = (Letgo*)ud;
+  int n = g->at < 7 ? g->at++ : 7;
+  voxgig_value* urlv = voxgig_getelem(args, v_int(0), voxgig_new_undef());
+  const char* url = voxgig_is_string(urlv) ? voxgig_as_string(urlv) : "";
+  const char* host = strstr(url, "://");
+  const char* path = NULL == host ? url : strchr(host + 3, '/');
+  if (NULL == path) path = url;
+  snprintf(g->seen[n], sizeof(g->seen[n]), "%lld %.*s", (long long)g->status[n],
+    (int)strcspn(path, "?"), path);
+  voxgig_value* res = respond(g->status[n], cmap(1, "access_token", v_str("ACCESS01")));
+  if (NULL != g->location[n]) setp(res, "headers", cmap(1, "location", v_str(g->location[n])));
+  setp(res, "stream", vfn(letgo_stream, &g->released[n]));
+  return res;
+}
+
+static const char* letgo_line(Letgo* g, char* out, size_t size) {
+  out[0] = '\0';
+  for (int i = 0; i < g->at; i++) {
+    size_t len = strlen(out);
+    snprintf(out + len, size - len, "%s%s: %d", 0 < i ? ", " : "", g->seen[i], g->released[i]);
+  }
+  return out;
+}
+
+static void letgo_direct(Letgo* g, voxgig_value* secretsopts, voxgig_value* extra) {
+  setp(secretsopts, "active", v_bool(true));
+  voxgig_value* opts = cmap(3,
+    "base", v_str("http://api.test"),
+    "system", cmap(1, "fetch", vfn(letgo_fetch, g)),
+    "feature", cmap(1, "secrets", secretsopts));
+  with_cred(opts, extra);
+  direct(projectname_sdk_new(keyed_or(at_path(opts)), NULL));
+}
+
+static void t_exchange_answers_let_go(void) {
+  char line[256];
+  Letgo retried = { 0, { 200, 401, 200, 200 }, { NULL }, { "" }, { 0 } };
+  letgo_direct(&retried, exchange_opts(refresh_store(), v_undef()), v_map());
+  CHECK_STR_EQ(letgo_line(&retried, line, sizeof(line)),
+    "200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 0",
+    "let go: the 401 a token is bought for, once");
+
+  Letgo refused = { 0, { 401, 500 }, { NULL }, { "" }, { 0 } };
+  letgo_direct(&refused, exchange_opts(refresh_store(), v_undef()), cred("STALE01", NULL));
+  CHECK_STR_EQ(letgo_line(&refused, line, sizeof(line)), "401 /thing: 0, 500 /auth/token: 1",
+    "let go: the answer the exchange refuses, once");
+
+  Letgo moved = { 0, { 307, 200, 200 }, { "/auth/moved" }, { "" }, { 0 } };
+  letgo_direct(&moved, cmap(2, "name", v_str("refresh_token"), "exchange", cmap(3,
+    "active", v_bool(true), "url", v_str("http://api.test/auth/token"),
+    "redirect", v_str("same-origin"))),
+    cmap(1, "refresh", v_str("REFRESH01")));
+  CHECK_STR_EQ(letgo_line(&moved, line, sizeof(line)),
+    "307 /auth/token: 1, 200 /auth/moved: 0, 200 /thing: 0",
+    "let go: the redirect the exchange follows, once");
+}
+
+// The exchange answers 2xx in one shape: a reader alone, data beside it, or json.
+typedef struct {
+  const char* shape;
+  int released;
+} Unread;
+
+static voxgig_value* unread_fetch(void* ud, voxgig_value* args) {
+  Unread* u = (Unread*)ud;
+  voxgig_value* urlv = voxgig_getelem(args, v_int(0), voxgig_new_undef());
+  const char* url = voxgig_is_string(urlv) ? voxgig_as_string(urlv) : "";
+  if (NULL == strstr(url, "/auth/token")) return respond(200, cmap(1, "ok", v_bool(true)));
+  voxgig_value* token = cmap(1, "access_token", v_str("ACCESS01"));
+  voxgig_value* res = 0 == strcmp(u->shape, "read by its json") ? respond(200, token)
+    : cmap(3, "status", v_num(200), "statusText", v_str("OK"), "headers", v_map());
+  if (0 == strcmp(u->shape, "data")) setp(res, "body", token);
+  setp(res, "stream", vfn(letgo_stream, &u->released));
+  return res;
+}
+
+static void t_exchange_unread_answer_let_go(void) {
+  Unread shapes[] = { { "a reader", 0 }, { "data", 0 }, { "read by its json", 0 } };
+  bool ok[3];
+  for (int i = 0; i < 3; i++) {
+    voxgig_value* secretsopts = exchange_opts(refresh_store(), v_undef());
+    setp(secretsopts, "active", v_bool(true));
+    voxgig_value* opts = cmap(3,
+      "base", v_str("http://api.test"),
+      "system", cmap(1, "fetch", vfn(unread_fetch, &shapes[i])),
+      "feature", cmap(1, "secrets", secretsopts));
+    with_cred(opts, v_map());
+    ok[i] = res_ok(direct(projectname_sdk_new(keyed_or(at_path(opts)), NULL)));
+  }
+  CHECK(!ok[0] && ok[1] && ok[2], "let go: the token is taken from data or json, not a reader");
+  char line[96];
+  snprintf(line, sizeof(line), "a reader %d, data %d, read by its json %d",
+    shapes[0].released, shapes[1].released, shapes[2].released);
+  CHECK_STR_EQ(line, "a reader 1, data 1, read by its json 0",
+    "let go: an exchange answer json does not read, once");
+}
+
 #if !defined(_WIN32)
 
 static int redirect_listener(int* port) {
@@ -2636,6 +2750,8 @@ int main(void) {
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_redirect_query_supplied);
+    RUN(t_exchange_answers_let_go);
+    RUN(t_exchange_unread_answer_let_go);
     RUN(t_exchange_client_credentials);
     RUN(t_sets);
   }

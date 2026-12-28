@@ -1481,4 +1481,64 @@ defmodule ProjectName.PipelineTest do
       assert String.contains?(S.getprop(res, "err").msg, said), S.getprop(res, "err").msg
     end
   end
+
+  # === direct ===
+
+  test "direct lets go of a body it does not read, once" do
+    released = :counters.new(1, [])
+
+    answer = fn status, json? ->
+      a = S.jm(["status", status, "statusText", "OK", "headers", S.jm([]),
+                "cancel", fn -> :counters.add(released, 1, 1) end])
+
+      if json?, do: S.setprop(a, "json", fn -> H.deep(%{"ok" => true}) end)
+      a
+    end
+
+    let_go = fn reply ->
+      :counters.put(released, 1, 0)
+      c = util_override(client(), "fetcher", fn _c, _u, _f -> reply.() end)
+      ProjectName.direct(c, S.jm(["path", "/ping"]))
+      :counters.get(released, 1)
+    end
+
+    beside = let_go.(fn -> {answer.(500, true), ProjectName.Error.new("boom", "boom")} end)
+    no_content = let_go.(fn -> {answer.(204, true), nil} end)
+    no_json = let_go.(fn -> {answer.(200, false), nil} end)
+    read = let_go.(fn -> {answer.(200, true), nil} end)
+
+    assert "beside an error #{beside}, 204 #{no_content}, no json #{no_json}, read #{read}" ==
+             "beside an error 1, 204 1, no json 1, read 0"
+  end
+
+  test "make_response lets go of an unread answer to a failed call, once" do
+    released = :counters.new(1, [])
+
+    let_go = fn answer, point ->
+      :counters.put(released, 1, 0)
+      S.setprop(answer, "cancel", fn -> :counters.add(released, 1, 1) end)
+      c = util_override(client(), "fetcher", fn _c, _u, _f -> {answer, nil} end)
+      ctx = make_ctx(c)
+      S.setprop(ctx, "spec", request_spec())
+      Utility.make_request(ctx)
+      if point != nil, do: S.setprop(ctx, "point", point)
+      Utility.make_response(ctx)
+      assert S.getprop(S.getprop(ctx, "result"), "err") != nil
+      :counters.get(released, 1)
+    end
+
+    own =
+      let_go.(S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]),
+                    "err", ProjectName.Error.new("own", "own")]),
+              S.jm(["response", S.jm(["kind", "raw"])]))
+
+    failed = let_go.(S.jm(["status", 503, "statusText", "ERR", "headers", S.jm([])]), nil)
+
+    read =
+      let_go.(S.jm(["status", 503, "statusText", "ERR", "headers", S.jm([]), "body", "not-used",
+                    "json", fn -> S.jm([]) end]), nil)
+
+    assert "its own error #{own}, a failed status #{failed}, read by its json #{read}" ==
+             "its own error 1, a failed status 1, read by its json 0"
+  end
 end

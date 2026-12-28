@@ -1286,6 +1286,98 @@ sub exchange_sdk {
     'exchange: no retry after a failed purchase - the API refusal stands');
 }
 
+# An answer the exchange or its retry does not hand on is let go once: a
+# refusal retried, a purchase refused, a hop followed, an answer beside an
+# error. One handed on, or read for its token, is not.
+{
+  clear_env();
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+
+  my $held = sub {
+    my ($fetch, $x) = @_;
+    my @seen;
+    my $counting = sub {
+      my ($url, $fetchdef) = @_;
+      my ($res, $err) = $fetch->($url, $fetchdef);
+      if (ref $res eq 'HASH') {
+        my $let = { 'released' => 0 };
+        $res = { %$res, 'cancel' => sub { $let->{released}++ } };
+        (my $path = $url) =~ s{\A\Q$XBASE\E}{};
+        $path =~ s{\?.*\z}{}s;
+        push @seen, ["$res->{status} $path", $let];
+      }
+      return ($res, $err);
+    };
+    exchange_sdk({ 'fetch' => $counting }, $x)->direct({ 'path' => '/thing' });
+    return [map { "$_->[0]: $_->[1]{released}" } @seen];
+  };
+
+  my $moved = counting_fetch();
+  my $beside = counting_fetch();
+  my $got = {
+    'retried' => $held->(counting_fetch('apistatus' => [401, 200])->{fetch}),
+    'refused' => $held->(counting_fetch('apistatus' => [401], 'tokenok' => 1)->{fetch}),
+    'moved' => $held->(sub {
+      my ($url, $fetchdef) = @_;
+      return ({ 'status' => 307, 'statusText' => 'Temporary Redirect',
+        'headers' => { 'location' => '/api/moved/token' } }, undef) if $url =~ m{/auth/token\z};
+      (my $to = $url) =~ s{/moved/token\z}{/auth/token};
+      return $moved->{fetch}->($to, $fetchdef);
+    }, { 'redirect' => 'same-origin' }),
+    'beside' => $held->(sub {
+      my ($url, $fetchdef) = @_;
+      my ($res, $err) = $beside->{fetch}->($url, $fetchdef);
+      return $url =~ m{/auth/token\z} ? ($res, 'read: connection reset by peer') : ($res, $err);
+    }),
+  };
+  is_deeply($got, {
+    'retried' => ['200 /auth/token: 0', '401 /thing: 1', '200 /auth/token: 0', '200 /thing: 0'],
+    'refused' => ['200 /auth/token: 0', '401 /thing: 0', '500 /auth/token: 1'],
+    'moved' => ['307 /auth/token: 1', '200 /moved/token: 0', '200 /thing: 0'],
+    'beside' => ['200 /auth/token: 1'],
+  }, 'exchange: an answer the exchange or its retry does not hand on is let go once: '
+    . join('; ', map { "$_ [" . join(', ', @{ $got->{$_} }) . ']' } sort keys %$got));
+  clear_env();
+}
+
+# An exchange answer json() does not read is let go once, its token taken or
+# not, and a body that is data is let go to no harm.
+{
+  clear_env();
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+
+  my $answering = sub {
+    my ($body, $json) = @_;
+    my $stub = counting_fetch();
+    my $let = { 'released' => 0 };
+    my $fetch = sub {
+      my ($url, $fetchdef) = @_;
+      my ($res, $err) = $stub->{fetch}->($url, $fetchdef);
+      if ($url =~ m{/auth/token\z}) {
+        $res = { %$res, 'body' => $body, 'cancel' => sub { $let->{released}++ } };
+        delete $res->{json} unless $json;
+      }
+      return ($res, $err);
+    };
+    exchange_sdk({ 'fetch' => $fetch })->direct({ 'path' => '/thing' });
+    return { 'stub' => $stub, 'let' => $let };
+  };
+
+  open(my $reader, '<', \'{}') or die;
+  my %shapes = (
+    'a reader' => $answering->($reader),
+    'data' => $answering->({ 'access_token' => 'ACCESS01' }),
+    'read by its json' => $answering->($reader, 1),
+  );
+  credential_is(api_calls($shapes{data}{stub})->[0]{auth}, 'ACCESS01',
+    'exchange: a token in a body that is data');
+  my $got = { map { $_ => $shapes{$_}{let}{released} } keys %shapes };
+  is_deeply($got, { 'a reader' => 1, 'data' => 1, 'read by its json' => 0 },
+    'exchange: an answer json() does not read is let go once: '
+    . join(', ', map { "$_ $got->{$_}" } sort keys %$got));
+  clear_env();
+}
+
 {
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';

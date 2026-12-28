@@ -6,6 +6,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.utility.release
 
 // Automatic retry of transient failures with exponential backoff and jitter.
 // Wraps the active transport so a single operation call may make several HTTP
@@ -71,11 +72,13 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
         return res
       }
       if (streamed && fetchdef["reopen"] !is Function0<*>) {
+        release(res)
         throw spent(ctx, res, err)
       }
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(ctx, attempt + 1, res, err, wait)
+      release(res)
       sleep(ctx, fetchdef, wait)
       attempt++
 

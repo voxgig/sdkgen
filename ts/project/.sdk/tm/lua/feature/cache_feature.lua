@@ -12,6 +12,7 @@ local vs = require("utility.struct.struct")
 local BaseFeature = require("feature.base_feature")
 local media = require("utility.media")
 local ascii = require("utility.ascii")
+local transfer = require("utility.transfer")
 
 local CacheFeature = {}
 CacheFeature.__index = CacheFeature
@@ -443,6 +444,8 @@ function CacheFeature:_snapshot(res)
     if ok then
       given = v
     end
+  else
+    transfer.cancel_body(res)
   end
   local headers = {}
   if type(res["headers"]) == "table" then

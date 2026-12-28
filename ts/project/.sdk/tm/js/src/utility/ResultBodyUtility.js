@@ -66,6 +66,9 @@ async function resultBody(ctx) {
         })
       }
     }
+    else if (null != response && null != result.err) {
+      await cancelBody(response)
+    }
     if (null != response && noBody(result.status, response.headers)) {
       result.text = ''
     }

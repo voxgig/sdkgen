@@ -717,6 +717,7 @@ public class SecretsFeature extends BaseFeature {
         }
       }
 
+      Fetcher.release(res);
       url = reauth(url, fetchdef, token);
 
       attempt++;
@@ -1034,19 +1035,23 @@ public class SecretsFeature extends BaseFeature {
         break;
       }
       at = next;
+      Fetcher.release(res);
       res = exchangeFetch(at, fetchdef);
     }
 
     int status = FeatureOptions.fresStatus(res);
     if (200 > status || 300 <= status) {
+      Fetcher.release(res);
       throw new Sekreto.SekretoError(
           "secrets: token exchange failed: " + status + " from " + url);
     }
 
     Object body = null;
+    boolean read = false;
     if (res instanceof Map) {
       Object jsonRaw = ((Map<String, Object>) res).get("json");
-      if (jsonRaw instanceof Supplier) {
+      read = jsonRaw instanceof Supplier;
+      if (read) {
         body = ((Supplier<Object>) jsonRaw).get();
       }
       else {
@@ -1059,6 +1064,10 @@ public class SecretsFeature extends BaseFeature {
     if (body instanceof Map) {
       Object t = ((Map<String, Object>) body).get(x.response);
       token = t instanceof String ? (String) t : "";
+    }
+
+    if (!read) {
+      Fetcher.release(res);
     }
 
     if ("".equals(token)) {

@@ -464,7 +464,7 @@ main: kit: option: {
     was: *['server'] | [&: string]
     type: *{ '`$CHILD`': '' } | top
     group: *'endpoint' | string
-    desc: *'Values for the variables in the base URL, keyed by variable name.' | string
+    desc: *'Values for the variables of the base URL and of the servers an operation declares, keyed by variable name.' | string
   }
   'path.prefix': {
     was: *['prefix'] | [&: string]

@@ -76,6 +76,9 @@ public final class ResultBody {
       if (response != null && response.jsonFunc != null && response.body != null) {
         result.body = response.jsonFunc.get();
       }
+      else if (response != null && result.err != null) {
+        Fetcher.release(response);
+      }
       if (response != null && response.body instanceof String) {
         result.text = (String) response.body;
       }

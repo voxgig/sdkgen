@@ -1146,6 +1146,99 @@ static void test_event_stream_direct_answers_its_text_as_the_data(void) {
   }
 }
 
+// an answer the SDK does not hand on is let go, once
+// =============================================================================
+
+static int PL_RELEASED = 0;
+
+static voxgig_value* pl_stream(void* ud, voxgig_value* arg) {
+  (void)ud;
+  if (v_str_eq(arg, "cancel")) PL_RELEASED++;
+  return voxgig_new_undef();
+}
+
+static voxgig_value* pl_held(int64_t status, bool json) {
+  voxgig_value* res = json ? fh_response(status, cmap(1, "a", v_num(1)), v_undef())
+    : cmap(3, "status", v_num((double)status), "statusText", v_str("OK"), "headers", v_map());
+  setp(res, "stream", vfn(pl_stream, NULL));
+  return res;
+}
+
+static voxgig_value* fx_beside(Fetcher* s, Context* c, const char* u, voxgig_value* fd,
+                               PNError** e) {
+  (void)s; (void)u; (void)fd;
+  *e = context_make_error(c, "boom", "boom");
+  return pl_held(200, true);
+}
+static voxgig_value* fx_204(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  return pl_held(204, true);
+}
+static voxgig_value* fx_unread(Fetcher* s, Context* c, const char* u, voxgig_value* fd,
+                               PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  return pl_held(200, false);
+}
+static voxgig_value* fx_read(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  return pl_held(200, true);
+}
+
+static void test_letgo_make_request_beside_an_error(void) {
+  pl_client(v_undef());
+  util_with(fx_beside);
+  Context* ctx = pl_ctx(NULL);
+  ctx->spec = req_spec();
+  PNError* err = NULL;
+  PL_RELEASED = 0;
+  Response* resp = make_request_util(ctx, &err);
+  CHECK_STR_EQ(resp && resp->err ? resp->err->code : "", "boom", "let go: the error is carried");
+  CHECK_INT_EQ(PL_RELEASED, 1, "let go: the answer returned beside the error, once");
+}
+
+static void test_letgo_direct(void) {
+  FetchFn fns[] = { fx_beside, fx_204, fx_unread, fx_read };
+  int released[4];
+  for (int i = 0; i < 4; i++) {
+    pl_client(cmap(1, "base", v_str("http://h")));
+    Fetcher* f = (Fetcher*)calloc(1, sizeof(Fetcher));
+    f->fn = fns[i];
+    PL_CLIENT->utility->fetcher = f;
+    PL_RELEASED = 0;
+    PNError* err = NULL;
+    sdk_direct(PL_CLIENT, cmap(2, "path", v_str("/a"), "method", v_str("GET")), &err);
+    released[i] = PL_RELEASED;
+  }
+  char got[96];
+  snprintf(got, sizeof(got), "beside an error %d, 204 %d, no json %d, read %d",
+    released[0], released[1], released[2], released[3]);
+  CHECK_STR_EQ(got, "beside an error 1, 204 1, no json 1, read 0",
+    "let go: an answer direct() does not read, once");
+}
+
+// A failed call's answer that offers no json: no step reads it.
+static void test_letgo_an_unread_answer_to_a_failed_call(void) {
+  int released[3];
+  for (int i = 0; i < 3; i++) {
+    pl_client(v_undef());
+    Context* ctx = pl_ctx(NULL);
+    ctx->spec = spec_new(cmap(1, "step", v_str("s")));
+    ctx->response = response_new(pl_held(0 == i ? 200 : 503, 2 == i));
+    if (0 == i) ctx->response->err = context_make_error(ctx, "own", "own");
+    ctx->result = result_new(v_map());
+    PL_RELEASED = 0;
+    PNError* err = NULL;
+    make_response_util(ctx, &err);
+    CHECK(NULL != ctx->result->err, "let go: the call failed");
+    released[i] = PL_RELEASED;
+  }
+  char got[96];
+  snprintf(got, sizeof(got), "its own error %d, a failed status %d, read by its json %d",
+    released[0], released[1], released[2]);
+  CHECK_STR_EQ(got, "its own error 1, a failed status 1, read by its json 0",
+    "let go: an unread answer to a failed call, once");
+}
+
 int main(void) {
   RUN(test_make_response_guards_missing_spec_response_result);
   RUN(test_make_response_4xx_sets_result_err_and_copies_headers);
@@ -1210,6 +1303,9 @@ int main(void) {
   RUN(test_event_stream_it_is_held_to_limit_buffer);
   RUN(test_event_stream_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file);
   RUN(test_event_stream_direct_answers_its_text_as_the_data);
+  RUN(test_letgo_make_request_beside_an_error);
+  RUN(test_letgo_direct);
+  RUN(test_letgo_an_unread_answer_to_a_failed_call);
 
   printf("pipeline: %d unit tests run\n", TESTS);
   TEST_SUMMARY("pipeline");

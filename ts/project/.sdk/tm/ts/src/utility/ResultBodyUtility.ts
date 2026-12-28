@@ -67,6 +67,9 @@ async function resultBody(ctx: Context): Promise<Result | undefined> {
         })
       }
     }
+    else if (null != response && null != result.err) {
+      await cancelBody(response)
+    }
     if (null != response && noBody(result.status, response.headers)) {
       result.text = ''
     }

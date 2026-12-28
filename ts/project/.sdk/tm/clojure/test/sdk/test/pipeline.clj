@@ -378,6 +378,31 @@
                     (t/is-eq (core/tls-trust (opts (str "sha256:" pin) "")) (core/tls-trust pin "") "pin")
                     (t/is-eq (core/tls-trust (opts "zz" "")) (core/tls-trust "zz" "") "not a pin"))))
 
+      ;; ---- direct ----
+      ;; direct() hands on no reader, so it lets go of the answer it ends with,
+      ;; and of one returned beside an error.
+      (chk "direct-lets-go-once-an-answer-it-does-not-read"
+           (fn [] (let [answer (fn [status released & [as]]
+                                 (let [in (proxy [java.io.ByteArrayInputStream] [(.getBytes "held" "UTF-8")]
+                                            (close [] (swap! released inc)))]
+                                   (cond-> (vs/jm "status" status "statusText" "X" (if (= :body as) "body" "stream") in
+                                                  "headers" (vs/jm "content-type" "application/octet-stream"))
+                                     (= :cancel as) (doto (.put "cancel" (fn [] (.close ^java.io.Closeable in)))))))
+                        sent (fn [reply]
+                               (let [released (atom 0)
+                                     sdk (client/make-sdk (t/at-path (vs/jm "base" "http://direct.test/api"
+                                                                            "auth" (vs/jm "active" false)
+                                                                            "utility" (vs/jm "fetcher" (fn [_ _ _] (reply released))))))]
+                                 (client/direct sdk (vs/jm "path" "/thing"))
+                                 @released))]
+                    (t/is-eq {"no content" (sent (fn [r] [(answer 204 r) nil]))
+                              "a stream" (sent (fn [r] [(answer 200 r) nil]))
+                              "a body" (sent (fn [r] [(answer 200 r :body) nil]))
+                              "its own cancel" (sent (fn [r] [(answer 200 r :cancel) nil]))
+                              "beside an error" (sent (fn [r] [(answer 200 r) (core/make-error-obj "boom" "boom")]))}
+                             {"no content" 1 "a stream" 1 "a body" 1 "its own cancel" 1 "beside an error" 1}
+                             "the answers were let go"))))
+
       ;; ---- make-point ----
       (chk "point-rejects-disallowed-op"
            (fn [] (let [ctx (make-ctx sdk "nope")
@@ -477,6 +502,27 @@
                     (core/oset! ctx :spec (spec-of)) (core/oset! ctx :response (resp 200 (vs/jm "v" 2) nil)) (core/oset! ctx :result (core/make-result (vs/jm)))
                     ((core/uget ctx :make-response) ctx)
                     (t/is-some (mget (core/oget (core/oget ctx :ctrl) :explain) "result") "explain result"))))
+
+      ;; A failed call's answer that offers no json: no step reads its body.
+      (chk "response-lets-go-once-an-unread-answer-to-a-failed-call"
+           (fn [] (let [shape (fn [status kind & [as]]
+                                (let [released (atom 0)
+                                      ctx (make-ctx sdk "load")
+                                      res (vs/jm "status" status "statusText" "X" "body" "body" "headers" (vs/jm)
+                                                 "cancel" (fn [] (swap! released inc)))]
+                                  (when (= :json as) (.put ^java.util.Map res "json" (fn [] (vs/jm))))
+                                  (when (= :err as) (.put ^java.util.Map res "err" (core/make-error-obj "own" "own")))
+                                  (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" kind)))
+                                  (core/oset! ctx :spec (spec-of)) (core/oset! ctx :response (core/make-response res))
+                                  (core/oset! ctx :result (core/make-result (vs/jm)))
+                                  ((core/uget ctx :make-response) ctx)
+                                  (t/is-some (core/oget (core/oget ctx :result) :err) (str status " " kind ": the call failed"))
+                                  @released))]
+                    (t/is-eq {"its own error" (shape 200 "raw" :err)
+                              "a failed status" (shape 503 "json")
+                              "read by its json" (shape 503 "json" :json)}
+                             {"its own error" 1 "a failed status" 1 "read by its json" 0}
+                             "the answers were let go"))))
 
       ;; ---- make-result ----
       (chk "result-guards-missing"
