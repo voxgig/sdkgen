@@ -20,6 +20,7 @@ const struct = stdutil.struct
 
 function err(code, msg) {
   const e = new Error(msg)
+  e.sdk = 'ProjectName'
   e.code = code
   return e
 }
@@ -947,6 +948,7 @@ describe('pipeline:an answer and its body', () => {
   const NONE = [true, undefined, undefined]
   const EMPTY = { headers: { get: () => '0', forEach: (each) => each('0', 'content-length') } }
   const bad = () => { throw new SyntaxError('no json') }
+  const cut = () => { throw new TypeError('terminated') }
 
   // What operations and then raw requests make of an answer, and how often its
   // json was called.
@@ -971,6 +973,7 @@ describe('pipeline:an answer and its body', () => {
     }
     for (let n = 0; n < 2; n++) {
       const res = await client.direct({ path: 'b' })
+      strictEqual(res.status, more.status ?? 200)
       seen.push([res.ok, res.data, res.err?.code])
     }
     return [seen, calls]
@@ -986,7 +989,9 @@ describe('pipeline:an answer and its body', () => {
     ['a 204 that names no body has no content', { status: 204 }, () => ITEM, NONE, 0, 0],
     ['nor has an answer of no length', EMPTY, () => ITEM, NONE, 0, 0],
     ['a json that fails is an error', {}, bad, [false, undefined, 'response_json_invalid'], 4, 4],
+    ['a json that fails to read its body', {}, cut, [false, undefined, 'response_body_read'], 4, 4],
     ['an HTTP failure stays the error', { status: 500 }, bad, [false, undefined, 'request_status'], 4, 4],
+    ['an HTTP failure whose body is cut off', { status: 500 }, cut, [false, undefined, 'request_status'], 4, 4],
     ['an HTTP failure that names a body', { status: 500, body: 'x' }, bad, [false, undefined, 'request_status'], 4, 4],
   ]
 

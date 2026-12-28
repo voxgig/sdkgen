@@ -1187,7 +1187,8 @@ SKIP: {
 {
   my $record = { 'id' => 'mock01' };
   my $item = sub { return { %$record } };
-  my $nojson = sub { die "no json\n" };
+  my $nojson = sub { Voxgig::Struct::parse_json('no json') };
+  my $cut = sub { die "cut off\n" };
 
   # An answer, its json, what an operation and a raw request make of it, and the
   # calls of json in two of each, without the cache and with it.
@@ -1197,11 +1198,16 @@ SKIP: {
     ['a 204', { 'status' => 204 }, $item, [1, undef, undef], [1, undef, undef], 0, 0],
     ['no length', { 'headers' => { 'Content-Length' => '0' } }, $item,
       [1, undef, undef], [1, undef, undef], 0, 0],
-    ['a json that fails', {}, $nojson, [0, undef, "no json\n"], [1, undef, undef], 4, 4],
+    ['a json that fails', {}, $nojson,
+      [0, undef, 'response_json_invalid'], [0, undef, 'response_json_invalid'], 4, 4],
+    ['a body that is cut off', {}, $cut,
+      [0, undef, 'response_body_read'], [0, undef, 'response_body_read'], 4, 4],
     ['an HTTP failure', { 'status' => 500 }, $nojson,
-      [0, undef, 'request_status'], [0, undef, undef], 4, 4],
+      [0, undef, 'request_status'], [0, undef, 'request_status'], 4, 4],
+    ['an HTTP failure that is cut off', { 'status' => 500 }, $cut,
+      [0, undef, 'request_status'], [0, undef, 'request_status'], 4, 4],
     ['an HTTP failure that names a body', { 'status' => 500, 'body' => 'x' }, $nojson,
-      [0, undef, 'request_status'], [0, undef, undef], 4, 4],
+      [0, undef, 'request_status'], [0, undef, 'request_status'], 4, 4],
   );
 
   my $operate = sub {
@@ -1209,8 +1215,8 @@ SKIP: {
     my $u = $c->get_utility;
     my $ctx = make_ctx('client' => $c, 'utility' => $u);
     $ctx->{spec} = spec_of('base' => 'http://h', 'prefix' => '', 'suffix' => '', 'path' => 'a');
-    my $done = eval { $u->{make_request}->($ctx); $u->{make_response}->($ctx); 1 };
-    return [0, undef, "$@"] unless $done;
+    $u->{make_request}->($ctx);
+    $u->{make_response}->($ctx);
     my $result = $ctx->{result};
     return [$result->{ok} ? 1 : 0, $result->{body}, $result->{err} && $result->{err}{code}];
   };
@@ -1233,10 +1239,11 @@ SKIP: {
           } },
         }));
         my @operated = map { $operate->($own) } 1 .. 2;
-        my @asked = map { my $res = $own->direct({ 'path' => 'b' });
-          [$res->{ok}, $res->{data}, $res->{err}] } 1 .. 2;
-        is_deeply([\@operated, \@asked, $calls],
-          [[$operation, $operation], [$direct, $direct], $calls[$cached]],
+        my %status;
+        my @asked = map { my $res = $own->direct({ 'path' => 'b' }); $status{$res->{status}}++;
+          [$res->{ok}, $res->{data}, $res->{err} && $res->{err}{code}] } 1 .. 2;
+        is_deeply([\@operated, \@asked, $calls, \%status],
+          [[$operation, $operation], [$direct, $direct], $calls[$cached], { $more->{status} // 200 => 2 }],
           "$name is read by its json unless it says it has none"
             . ($cached ? ', the same through the cache' : ''));
       }

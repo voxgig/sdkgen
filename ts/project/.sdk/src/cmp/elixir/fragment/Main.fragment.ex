@@ -284,20 +284,23 @@ defmodule ProjectName do
             full = not no_body and ProjectName.Response.has_body?(fetched)
             jf = if full, do: S.getprop(fetched, "json")
 
-            json_data =
+            {json_data, raised} =
               if S.isfunc(jf) do
                 try do
-                  jf.()
+                  {jf.(), nil}
                 rescue
-                  _ -> nil
+                  err -> {nil, err}
                 end
               else
                 ProjectName.Transfer.cancel_body(fetched)
-                nil
+                {nil, nil}
               end
 
+            body = S.getprop(fetched, "body")
+
             body_err =
-              if not no_body and not events and S.getprop(fetched, "unreadable") == true do
+              if not no_body and not (events and is_binary(body)) and
+                   (raised != nil or S.getprop(fetched, "unreadable") == true) do
                 failed =
                   if status >= 200 and status < 300,
                     do: nil,
@@ -305,12 +308,15 @@ defmodule ProjectName do
                       Context.make_error(ctx, "request_status",
                         "request: " <> to_string(status) <> ": " <> to_string(H.or_(S.getprop(fetched, "statusText"), "")))
 
-                Utility.unreadable_body(ctx, status, headers, S.getprop(fetched, "body"),
-                  S.getprop(fetchdef, "headers"), failed)
+                sent = S.getprop(fetchdef, "headers")
+
+                if raised == nil,
+                  do: Utility.unreadable_body(ctx, status, headers, body, sent, failed),
+                  else: Utility.body_error(ctx, status, headers, sent, failed, raised)
               end
 
             # Bytes are not text: decoding them would invent characters.
-            text = if no_body, do: "", else: S.getprop(fetched, "body")
+            text = if no_body, do: "", else: body
             ctype = ProjectName.Feature.header_get(headers, "content-type")
             text = if is_binary(text) and not Utility.binary_response?(nil, ctype), do: text
 

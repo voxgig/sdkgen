@@ -1073,20 +1073,23 @@ class PipelineTest {
 
   private fun answers(): List<Answer> {
     val item = { fhMap("id", "mock01") }
-    val noJson = { throw IllegalStateException("no json") }
+    val noJson = { Json.parse("no json") }
+    val cut = { throw java.io.UncheckedIOException(java.io.IOException("cut off")) }
     val read = listOf(true, item(), null)
     val none = listOf(true, null, null)
-    val failed = listOf(false, null, "no json")
+    val unreadable = listOf(false, null, "response_json_invalid")
+    val unread = listOf(false, null, "response_body_read")
+    val refused = listOf(false, null, "request_status")
     return listOf(
       Answer("one that names no body", fhMap(), item, read, read, 4, 2),
       Answer("a null body", fhMap("body", null), item, none, none, 0, 0),
       Answer("a 204", fhMap("status", 204), item, none, none, 0, 0),
       Answer("no length", fhMap("headers", fhMap("Content-Length", "0")), item, none, none, 0, 0),
-      Answer("a json that fails", fhMap(), noJson, failed, failed, 4, 4),
-      Answer("an HTTP failure", fhMap("status", 500), noJson,
-        listOf(false, null, "request_status"), failed, 4, 4),
-      Answer("an HTTP failure that names a body", fhMap("status", 500, "body", "x"), noJson,
-        listOf(false, null, "request_status"), failed, 4, 4),
+      Answer("a json that fails", fhMap(), noJson, unreadable, unreadable, 4, 4),
+      Answer("a body that is cut off", fhMap(), cut, unread, unread, 4, 4),
+      Answer("an HTTP failure", fhMap("status", 500), noJson, refused, refused, 4, 4),
+      Answer("an HTTP failure that is cut off", fhMap("status", 500), cut, refused, refused, 4, 4),
+      Answer("an HTTP failure that names a body", fhMap("status", 500, "body", "x"), noJson, refused, refused, 4, 4),
     )
   }
 
@@ -1109,7 +1112,7 @@ class PipelineTest {
     val out = mutableListOf<Any?>()
     repeat(2) {
       out.add(operate(client))
-      out.add(ask(client))
+      out.add(ask(client, answer.more["status"] ?: 200))
     }
     out.add(calls)
     return out
@@ -1120,23 +1123,16 @@ class PipelineTest {
     val ctx = plCtx(client, utility, null)
     ctx.spec = Spec(fhMap("base", "http://h", "prefix", "", "suffix", "", "path", "a",
       "method", "GET", "headers", fhMap(), "step", "s"))
-    try {
-      utility.makeRequest(ctx)
-      utility.makeResponse(ctx)
-    } catch (e: IllegalStateException) {
-      return listOf(false, null, e.message)
-    }
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
     val result = ctx.result!!
     return listOf(result.ok, result.body, result.err?.let { fhErrCode(it) })
   }
 
-  private fun ask(client: ProjectNameSDK): List<Any?> {
-    try {
-      val res = client.direct(fhMap("path", "b"))
-      return listOf(res["ok"], res["data"], res["err"])
-    } catch (e: IllegalStateException) {
-      return listOf(false, null, e.message)
-    }
+  private fun ask(client: ProjectNameSDK, status: Any?): List<Any?> {
+    val res = client.direct(fhMap("path", "b"))
+    assertEquals(status, res["status"])
+    return listOf(res["ok"], res["data"], res["err"]?.let { fhErrCode(it as RuntimeException) })
   }
 
   @Test

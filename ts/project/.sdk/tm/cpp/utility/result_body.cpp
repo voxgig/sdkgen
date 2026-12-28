@@ -162,14 +162,21 @@ ResultPtr resultBody(CtxPtr ctx) {
       readEvents(ctx);
       return result;
     }
+    Value sent = ctx->spec ? ctx->spec->headers : Value::undef();
+    bool read = true;
     if (response && response->jsonFunc && (!is_nullish(response->body) || response->jsonOnly)) {
-      result->body = response->jsonFunc();
+      try {
+        result->body = response->jsonFunc();
+      } catch (...) {
+        read = false;
+        result->err = bodyError(ctx, result->status, result->headers, sent, result->err,
+          std::current_exception());
+      }
     } else if (response && result->err) {
       response->cancelBody();
     }
     if (response && response->body.is_string()) result->text = response->body;
-    if (response && response->unreadable) {
-      Value sent = ctx->spec ? ctx->spec->headers : Value::undef();
+    if (response && response->unreadable && read) {
       result->err = unreadableBody(ctx, result->status, result->headers, response->body, sent,
         result->err);
     }
@@ -202,6 +209,27 @@ SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const V
   }
   return ctx->makeError("response_content_type",
     "response: expected JSON, got " + type + " (" + detail + ")");
+}
+
+// What a transport's json threw, as a call reports it. C++ has no JSON parser
+// of its own, and each library names JSON in what it throws. Any other failure
+// is a body that stopped before its end, whose message can carry a value.
+SdkErrorPtr bodyError(CtxPtr ctx, int status, const Value& headers, const Value& sent,
+                      SdkErrorPtr failed, std::exception_ptr raised) {
+  try {
+    std::rethrow_exception(raised);
+  } catch (const SdkErrorPtr& err) {
+    return failed ? failed : err;
+  } catch (const std::exception& err) {
+    if (lowerOf(err.what()).find("json") != std::string::npos) {
+      return unreadableBody(ctx, status, headers, Value::undef(), sent, failed);
+    }
+  } catch (...) {
+  }
+  if (failed) return failed;
+  std::string type = headerValue(headers, "content-type");
+  return ctx->makeError("response_body_read", "response: body could not be read (HTTP " +
+    std::to_string(status) + ", content-type " + (type.empty() ? std::string("none") : type) + ")");
 }
 
 }  // namespace util

@@ -37,9 +37,19 @@ public static partial class SdkUtility
                 ReadEvents(ctx, response, result);
                 return result;
             }
+            var read = true;
             if (response?.JsonFunc != null && (response.Body != null || response.JsonOnly))
             {
-                result.Body = response.JsonFunc();
+                try
+                {
+                    result.Body = response.JsonFunc();
+                }
+                catch (Exception err)
+                {
+                    read = false;
+                    result.Err = Response.BodyError(ctx, result.Status, result.Headers,
+                        ctx.Spec?.Headers, result.Err, err);
+                }
             }
             else if (response != null && result.Err != null)
             {
@@ -49,7 +59,7 @@ public static partial class SdkUtility
             {
                 result.Text = text;
             }
-            if (response is { Unreadable: true })
+            if (response is { Unreadable: true } && read)
             {
                 result.Err = Response.UnreadableBody(ctx, result.Status, result.Headers,
                     response.Body, ctx.Spec?.Headers, result.Err);
@@ -257,9 +267,9 @@ public static partial class SdkUtility
         {
             text = ReadText(ctx, response);
         }
-        catch (ProjectNameError refused)
+        catch (Exception err)
         {
-            result.Err = refused;
+            result.Err = Response.ReadError(ctx, result.Status, result.Headers, err);
             return;
         }
         result.Text = text;

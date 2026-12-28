@@ -93,6 +93,34 @@ object Response {
     }
   }
 
+  // What a transport's json threw, as a call reports it.
+  def bodyError(ctx: Context, status: Int, headers: Object, sent: Object, failed: RuntimeException,
+      err: RuntimeException): RuntimeException =
+    if (isJsonFailure(err)) unreadableBody(ctx, status, headers, null, sent, failed)
+    else if (failed != null) failed
+    else readError(ctx, status, headers, err)
+
+  // Scala has no JSON parser of its own: each library names its failure for
+  // JSON, in the class or, as this SDK's, in the message.
+  private def isJsonFailure(err: Throwable): Boolean =
+    Iterator.iterate(err)(_.getCause).takeWhile(e => e != null && !e.isInstanceOf[SdkError]).exists { e =>
+      val name = e.getClass.getName.toLowerCase(java.util.Locale.ROOT)
+      Seq("json", "jackson", "circe").exists(name.contains) || String.valueOf(e.getMessage).startsWith("json: ")
+    }
+
+  // A body that stopped before its end, named by the failure's kind alone: its
+  // message can carry a value.
+  def readError(ctx: Context, status: Int, headers: Object, err: RuntimeException): SdkError = err match {
+    case coded: SdkError => coded
+    case _ =>
+      val ctype = headerValue(headers, "content-type")
+      val out = ctx.makeError("response_body_read", "response: body could not be read (" +
+        err.getClass.getSimpleName + ") (HTTP " + status + ", content-type " +
+        (if (ctype.isEmpty) "none" else ctype) + ")")
+      out.initCause(err)
+      out
+  }
+
   def headerValue(headers: Object, name: String): String = headers match {
     case hm: JMap[_, _] =>
       val it = hm.entrySet().iterator()

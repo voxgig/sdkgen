@@ -1194,7 +1194,8 @@ class PipelineTest < Minitest::Test
   # A transport may answer with its json alone, as the README's does.
 
   ITEM = { "id" => "mock01" }.freeze
-  NO_JSON = -> { raise ArgumentError, "no json" }
+  NO_JSON = -> { JSON.parse("no json") }
+  CUT = -> { raise IOError, "cut off" }
 
   # An answer, its json, what an operation and a raw request make of it, and the
   # calls of json in two of each, without the cache and with it.
@@ -1204,11 +1205,16 @@ class PipelineTest < Minitest::Test
     "status_204" => [{ "status" => 204 }, -> { ITEM.dup }, [true, nil, nil], [true, nil, nil], 0, 0],
     "no_length" => [{ "headers" => { "Content-Length" => "0" } }, -> { ITEM.dup },
                     [true, nil, nil], [true, nil, nil], 0, 0],
-    "json_fails" => [{}, NO_JSON, [false, nil, "no json"], [true, nil, nil], 4, 4],
-    "http_failure" => [{ "status" => 500 }, NO_JSON,
-                       [false, nil, "request_status"], [false, nil, nil], 4, 4],
+    "json_fails" => [{}, NO_JSON, [false, nil, "response_json_invalid"],
+                     [false, nil, "response_json_invalid"], 4, 4],
+    "body_cut_off" => [{}, CUT, [false, nil, "response_body_read"],
+                       [false, nil, "response_body_read"], 4, 4],
+    "http_failure" => [{ "status" => 500 }, NO_JSON, [false, nil, "request_status"],
+                       [false, nil, "request_status"], 4, 4],
+    "http_failure_cut_off" => [{ "status" => 500 }, CUT, [false, nil, "request_status"],
+                               [false, nil, "request_status"], 4, 4],
     "http_failure_body" => [{ "status" => 500, "body" => "x" }, NO_JSON,
-                            [false, nil, "request_status"], [false, nil, nil], 4, 4],
+                            [false, nil, "request_status"], [false, nil, "request_status"], 4, 4],
   }.freeze
 
   def read_answer(more, json, feature)
@@ -1226,7 +1232,8 @@ class PipelineTest < Minitest::Test
     operated = Array.new(2) { operate(client, utility) }
     asked = Array.new(2) do
       res = client.direct({ "path" => "b" })
-      [res["ok"], res["data"], res["err"]]
+      assert_equal more["status"] || 200, res["status"]
+      [res["ok"], res["data"], res["err"]&.code]
     end
     [operated, asked, calls]
   end
@@ -1238,8 +1245,6 @@ class PipelineTest < Minitest::Test
     utility.make_response.call(ctx)
     err = ctx.result.err
     [ctx.result.ok, ctx.result.body, err && err.code]
-  rescue ArgumentError => e
-    [false, nil, e.message]
   end
 
   ANSWERS.each do |name, (more, json, operation, direct, calls, cached)|

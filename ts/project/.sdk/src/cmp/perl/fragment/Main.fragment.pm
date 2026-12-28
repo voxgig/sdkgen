@@ -341,17 +341,19 @@ sub _raw_request {
     my $jf = ProjectNameHelpers::gp($fetched, 'json');
     my $reads = !$no_body && ref $jf eq 'CODE' && ProjectNameUtilities::has_body($fetched);
     unless ($no_body) {
-      if ($reads) {
-        # Non-JSON body - leave data undef, keep status/headers.
-        $json_data = eval { $jf->() };
-      }
-      if (ProjectNameHelpers::gp($fetched, 'unreadable') && !$events) {
+      my $read = !$reads || eval { $json_data = $jf->(); 1 };
+      my $raised = $read ? undef : $@;
+      my $body = ProjectNameHelpers::gp($fetched, 'body');
+      if ((!$read || ProjectNameHelpers::gp($fetched, 'unreadable'))
+        && !($events && defined $body && !ref $body)) {
         my $reason = ProjectNameHelpers::gp($fetched, 'statusText');
         my $failed = ($status >= 200 && $status < 300) ? undef
           : $ctx->make_error('request_status',
             "request: $status: " . (defined $reason ? $reason : ''));
-        $body_err = ProjectNameUtilities::unreadable_body($ctx, $status, $headers,
-          ProjectNameHelpers::gp($fetched, 'body'), $fetchdef->{headers}, $failed);
+        my $sent = $fetchdef->{headers};
+        $body_err = $read
+          ? ProjectNameUtilities::unreadable_body($ctx, $status, $headers, $body, $sent, $failed)
+          : ProjectNameUtilities::body_error($ctx, $status, $headers, $sent, $failed, $raised);
       }
     }
     # An answer whose body direct() does not read is let go.

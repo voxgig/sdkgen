@@ -3190,21 +3190,28 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
            let content_length = match getp headers "content-length" with Str s -> s | Num n -> num_to_string n | _ -> "" in
            let no_body = status = 204 || status = 304 || content_length = "0" in
            let events = is_event_stream status headers in
-           let json_data = match if no_body || not (has_body fetched) then Noval else getp fetched "json" with
-             | Func _ as jf -> (try call_json jf with _ -> Noval)
-             | _ -> Sdk_binary.cancel_answer fetched; Noval in
+           let (json_data, raised) =
+             match if no_body || not (has_body fetched) then Noval else getp fetched "json" with
+             | Func _ as jf -> (match call_json jf with v -> (v, None) | exception raised -> (Noval, Some raised))
+             | _ -> Sdk_binary.cancel_answer fetched; (Noval, None) in
+           let body = getp fetched "body" in
+           let is_text = match body with Str _ -> true | _ -> false in
            let body_err =
-             if not no_body && not events && getp fetched "unreadable" = Bool true then begin
+             if not no_body && not (events && is_text)
+                && (Option.is_some raised || getp fetched "unreadable" = Bool true) then begin
                let failed = if status >= 200 && status < 300 then None
                  else Some (ctx_make_error ctx "request_status"
                               ("request: " ^ string_of_int status ^ ": " ^ vstring (getp fetched "statusText"))) in
-               Some (unreadable_body ctx status headers (getp fetched "body") (getp fetchdef "headers") failed)
+               let sent = getp fetchdef "headers" in
+               Some (match raised with
+                   | None -> unreadable_body ctx status headers body sent failed
+                   | Some raised -> body_error ctx status headers sent failed raised)
              end else None in
            (* Bytes are not text: decoding them would invent characters. *)
            let text =
              if is_binary_response Noval (vstring (header_ci headers "content-type")) then []
              else if no_body then [("text", Str "")]
-             else match getp fetched "body" with Str _ as t -> [("text", t)] | _ -> [] in
+             else match body with Str _ as t -> [("text", t)] | _ -> [] in
            let data = match json_data, text with
              | (Noval | Null), [(_, t)] when events -> t
              | _ -> json_data in

@@ -59,13 +59,19 @@ fun resultBody(ctx: Context): Result {
       ResultBody.readEvents(ctx, response, result)
       return result
     }
+    var read = true
     if (response != null && response.jsonFunc != null && (response.body != null || response.jsonOnly)) {
-      result.body = response.jsonFunc!!.get()
+      try {
+        result.body = response.jsonFunc!!.get()
+      } catch (e: RuntimeException) {
+        read = false
+        result.err = Response.bodyError(ctx, result.status, result.headers, ctx.spec?.headers, result.err, e)
+      }
     } else if (response != null && result.err != null) {
       release(response)
     }
     (response?.body as? String)?.let { result.text = it }
-    if (response != null && response.unreadable) {
+    if (response != null && response.unreadable && read) {
       result.err = Response.unreadableBody(ctx, result.status, result.headers,
         response.body, ctx.spec?.headers, result.err)
     }
@@ -201,8 +207,8 @@ object ResultBody {
     }
     val text = try {
       readText(ctx, response)
-    } catch (refused: SdkError) {
-      result.err = refused
+    } catch (e: RuntimeException) {
+      result.err = Response.readError(ctx, result.status, result.headers, e)
       return
     }
     result.text = text

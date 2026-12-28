@@ -341,20 +341,21 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
       var bodyErr: RuntimeException? = null
       if (!noBody) {
         val jf = Struct.getprop(fm, "json")
+        var thrown: RuntimeException? = null
         if (jf is Supplier<*> && Response.hasBody(fm)) {
-          // The supplier returns null on parse error in our fetcher.
-          jsonData = try {
-            (jf as Supplier<Any?>).get()
+          try {
+            jsonData = (jf as Supplier<Any?>).get()
           } catch (e: RuntimeException) {
-            if (!events) throw e
-            null
+            thrown = e
           }
         }
-        if (true == Struct.getprop(fm, "unreadable") && !events) {
+        val body = Struct.getprop(fm, "body")
+        if ((thrown != null || true == Struct.getprop(fm, "unreadable")) && !(events && body is String)) {
           val failed = if (status in 200..299) null else ctx.makeError(
             "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText"))
-          bodyErr = Response.unreadableBody(ctx, status, headers, Struct.getprop(fm, "body"),
-            fetchdef["headers"], failed)
+          val sent = fetchdef["headers"]
+          bodyErr = if (thrown == null) Response.unreadableBody(ctx, status, headers, body, sent, failed)
+            else Response.bodyError(ctx, status, headers, sent, failed, thrown)
         }
       }
 

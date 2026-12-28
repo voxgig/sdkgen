@@ -2543,6 +2543,31 @@
       :else
       (ctx-error ctx "response_content_type" (str "response: expected JSON, got " ctype " (" detail ")")))))
 
+;; A JSON library's failure is of a class named for it, or says JSON first.
+(defn- json-failure? [err]
+  (boolean (some (fn [^Throwable e]
+                   (let [kind (lower (.getName (class e)))]
+                     (or (str/includes? kind "json") (str/includes? kind "jackson")
+                         (str/starts-with? (lower (.getMessage e)) "json"))))
+                 (take-while some? (iterate (fn [^Throwable e] (when e (.getCause e))) err)))))
+
+;; A body that stopped before its end, named by the failure's kind alone: its
+;; message can carry a value.
+(defn- read-error [ctx status headers err]
+  (or (ex->sdk err)
+      (let [ctype (header-value headers "content-type")]
+        (vary-meta (ctx-error ctx "response_body_read"
+                              (str "response: body could not be read (" (.getSimpleName (class err))
+                                   ") (HTTP " status ", content-type " (if (= "" ctype) "none" ctype) ")"))
+                   assoc :cause err))))
+
+;; What a transport's json threw, as a call reports it.
+(defn body-error [ctx status headers sent failed err]
+  (cond
+    (and (nil? (ex->sdk err)) (json-failure? err)) (unreadable-body ctx status headers nil sent failed)
+    (some? failed) failed
+    :else (read-error ctx status headers err)))
+
 (declare json-body)
 
 (declare cancel-body error-preview read-text text-record)
@@ -2635,15 +2660,18 @@
       (when-let [v (try (read-json text) (catch Exception _ nil))] (oset! response :json (fn [] v))))))
 
 (defn- json-body [ctx response result]
-  (when (and result response (oget response :json) (or (oget response :body) (oget response :json-only)))
-    (oset! result :body ((oget response :json))))
-  (when (and result response (string? (oget response :body)))
-    (oset! result :text (oget response :body)))
-  (when (and result response (oget response :unreadable))
-    (let [spec (oget ctx :spec)]
-      (oset! result :err (unreadable-body ctx (oget result :status) (oget result :headers)
-                                          (oget response :body) (when spec (oget spec :headers))
-                                          (oget result :err)))))
+  (when (and result response)
+    (let [json (when (or (oget response :body) (oget response :json-only)) (oget response :json))
+          thrown (when json (try (oset! result :body (json)) nil (catch Exception e e)))
+          spec (oget ctx :spec)
+          sent (when spec (oget spec :headers))
+          status (oget result :status) headers (oget result :headers) failed (oget result :err)]
+      (when (string? (oget response :body))
+        (oset! result :text (oget response :body)))
+      (cond
+        thrown (oset! result :err (body-error ctx status headers sent failed thrown))
+        (oget response :unreadable)
+        (oset! result :err (unreadable-body ctx status headers (oget response :body) sent failed)))))
   result)
 
 (defn u-transform-response

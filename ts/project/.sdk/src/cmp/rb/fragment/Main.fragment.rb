@@ -275,6 +275,7 @@ class ProjectNameSDK
       events = ProjectNameUtilities.event_stream?(status, headers)
 
       json_data = nil
+      raised = nil
       body_err = nil
       jf = ProjectNameStruct.getprop(fetched, "json")
       reads = !no_body && jf.is_a?(Proc) && ProjectNameUtilities.body?(fetched)
@@ -282,16 +283,21 @@ class ProjectNameSDK
         if reads
           begin
             json_data = jf.call
-          rescue StandardError
-            # Non-JSON body — leave data nil, keep status/headers.
-            json_data = nil
+          rescue StandardError => e
+            raised = e
           end
         end
-        if true == ProjectNameStruct.getprop(fetched, "unreadable") && !events
+        body = ProjectNameStruct.getprop(fetched, "body")
+        if (raised || true == ProjectNameStruct.getprop(fetched, "unreadable")) &&
+            !(events && body.is_a?(String))
+          sent = fetchdef["headers"]
           failed = status >= 200 && status < 300 ? nil : ctx.make_error("request_status",
             "request: #{status}: #{ProjectNameStruct.getprop(fetched, 'statusText')}")
-          body_err = ProjectNameUtilities::UnreadableBody.call(ctx, status, headers,
-            ProjectNameStruct.getprop(fetched, "body"), fetchdef["headers"], failed)
+          body_err = if raised
+            ProjectNameUtilities::BodyError.call(ctx, status, headers, sent, failed, raised)
+          else
+            ProjectNameUtilities::UnreadableBody.call(ctx, status, headers, body, sent, failed)
+          end
         end
       end
       # An answer whose body direct() does not read is let go.

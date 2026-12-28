@@ -7250,6 +7250,27 @@ holds an `offset`, a `path` and a `uri`. The walk took the first page for all of
 it before. The object's `href`, `url` or `uri` is now followed as a link, in
 `next`, `nextPage` and `next_page` alike, in every target.
 
+### Expect one error where the `json` of an answer fails
+
+The `json` of an answer that a `system.fetch` gives can fail: the body is not
+JSON, or it stops before its end. An operation then failed with whatever `json`
+had raised. `direct()` raised it too, or answered `ok: true` without any data,
+depending on the language. Both now report the same error, `direct()` as its
+`err`, with `ok: false`, the status and the headers:
+
+| What the answer is | `err.code` |
+| --- | --- |
+| Its status is no success | `request_status`, whatever its `json` does |
+| Its body is not JSON | `response_json_invalid`, or `response_content_type` where the body is labelled as another type |
+| Its body could not be read to its end | `response_body_read` |
+
+A program that catches the failure of its own `json`, a `SyntaxError` for
+example, reads `err.code` instead. The failure itself is the `cause` of a
+`response_body_read` error, except in C++ and OCaml, whose errors hold none of
+that kind. An error of the SDK's own that `json` raises stays as it is. In Go,
+Rust, C, Zig and Swift a `json` gives a value and cannot fail, so nothing
+changes there.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

@@ -6,6 +6,7 @@ local media = require("utility.media")
 local schema = require("schema")
 local xfer = require("utility.transfer")
 local optionmod = require("utility.option")
+local unreadable_body = require("utility.unreadable_body")
 
 local BUFFER = optionmod.OPTION["limit.buffer"]
 
@@ -149,6 +150,43 @@ function M.read_events(ctx, response, result)
     result.body = { [media.RAW_BODY] = text }
   end
   return nil
+end
+
+
+-- A body that stopped before its end. Its message can carry a value, so it is
+-- kept as the cause alone.
+---@param ctx ProjectNameContext
+---@param status integer
+---@param headers table?
+---@param err any
+---@return ProjectNameError
+function M.read_error(ctx, status, headers, err)
+  if type(err) == "table" and err.is_sdk_error then
+    return err
+  end
+  local ctype = media.header_value(headers, "content-type")
+  local out = ctx:make_error("response_body_read", "response: body could not be read (HTTP " ..
+    tostring(status) .. ", content-type " .. (ctype == "" and "none" or ctype) .. ")")
+  out:cause(err)
+  return out
+end
+
+
+-- What a transport's json raised, as a call reports it. A JSON parser raises
+-- text, which names JSON or the place it stopped at.
+---@param ctx ProjectNameContext
+---@param status integer
+---@param headers table?
+---@param sent any
+---@param failed any
+---@param err any
+---@return any
+function M.body_error(ctx, status, headers, sent, failed, err)
+  if type(err) == "string" and (string.find(err, "JSON", 1, true) or
+      string.find(err, "at character %d") or string.find(err, "at line %d+,? col")) then
+    return unreadable_body(ctx, status, headers, nil, sent, failed)
+  end
+  return failed or M.read_error(ctx, status, headers, err)
 end
 
 

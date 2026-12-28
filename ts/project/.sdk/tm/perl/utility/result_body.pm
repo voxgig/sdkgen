@@ -57,12 +57,17 @@ $REGISTRY{result_body} = sub {
   }
   if ($result && $response && !$result->{err} && defined($response->{stream} // $response->{body})
     && _is_event_answer($ctx, $result->{status}, $response->{headers})) {
-    $result->{err} = _read_events($ctx, $response, $result);
+    my $read = eval { $result->{err} = _read_events($ctx, $response, $result); 1 };
+    $result->{err} = _read_error($ctx, $result->{status}, $result->{headers}, $@) unless $read;
     return $result;
   }
+  my $sent = $ctx->{spec} ? $ctx->{spec}{headers} : undef;
+  my $read = 1;
   if ($result && $response && $response->{json_func}
     && ($response->{json_only} || ProjectNameHelpers::rb_truthy($response->{body}))) {
-    $result->{body} = $response->{json_func}->();
+    $read = eval { $result->{body} = $response->{json_func}->(); 1 };
+    $result->{err} = body_error($ctx, $result->{status}, $result->{headers}, $sent, $result->{err}, $@)
+      unless $read;
   }
   elsif ($result && $response && $result->{err}) {
     cancel_body($response);
@@ -70,8 +75,7 @@ $REGISTRY{result_body} = sub {
   if ($result && $response && defined $response->{body} && !ref $response->{body}) {
     $result->{text} = $response->{body};
   }
-  if ($result && $response && $response->{unreadable}) {
-    my $sent = $ctx->{spec} ? $ctx->{spec}{headers} : undef;
+  if ($result && $response && $response->{unreadable} && $read) {
     $result->{err} = unreadable_body($ctx, $result->{status}, $result->{headers},
       $response->{body}, $sent, $result->{err});
   }
@@ -248,6 +252,30 @@ sub unreadable_body {
   }
   return $ctx->make_error('response_content_type',
     "response: expected JSON, got $type ($detail)");
+}
+
+# What a transport's json died with, as a call reports it. A JSON parser dies
+# with text, which names JSON or the place it stopped at.
+# (ProjectNameContext $ctx, Int $status, HashRef|undef $headers, Any $sent, Any $failed, Any $err) -> Any
+sub body_error {
+  my ($ctx, $status, $headers, $sent, $failed, $err) = @_;
+  return unreadable_body($ctx, $status, $headers, undef, $sent, $failed)
+    if !ref $err && $err =~ /\bJSON\b|\bat character offset \d/;
+  return $failed // _read_error($ctx, $status, $headers, $err);
+}
+
+# A body that stopped before its end, named by the failure's kind alone: its
+# message can carry a value.
+sub _read_error {
+  my ($ctx, $status, $headers, $err) = @_;
+  my $kind = Scalar::Util::blessed($err);
+  return $err if defined $kind && $err->isa('ProjectNameError');
+  my $type = header_value($headers, 'content-type');
+  my $out = $ctx->make_error('response_body_read', 'response: body could not be read'
+    . (defined $kind ? " ($kind)" : '') . ' (HTTP ' . (defined $status ? $status : -1)
+    . ', content-type ' . (length $type ? $type : 'none') . ')');
+  $out->cause($err);
+  return $out;
 }
 
 # Cleaned whole: a secret the bound would split could leave its prefix.

@@ -1216,7 +1216,8 @@ describe("pipeline", function()
     local sdk = require("project-name-_sdk")
     local record = { id = "mock01" }
     local function item() return { id = "mock01" } end
-    local function no_json() error("no json", 0) end
+    local function no_json() error("no valid JSON value at line 1, column 1", 0) end
+    local function cut() error("cut off", 0) end
 
     -- An answer, its json, what an operation and a raw request make of it, and
     -- the calls of json in two of each, without the cache and with it. A table
@@ -1226,10 +1227,16 @@ describe("pipeline", function()
       { "has a null body", { body = json.null }, item, { true }, { true }, 0, 0 },
       { "is a 204", { status = 204 }, item, { true }, { true }, 0, 0 },
       { "has no length", { headers = { ["Content-Length"] = "0" } }, item, { true }, { true }, 0, 0 },
-      { "has a json that fails", {}, no_json, { false, nil, "no json" }, { true }, 4, 4 },
-      { "is an HTTP failure", { status = 500 }, no_json, { false, nil, "request_status" }, { false }, 4, 4 },
+      { "has a json that fails", {}, no_json, { false, nil, "response_json_invalid" },
+        { false, nil, "response_json_invalid" }, 4, 4 },
+      { "is cut off", {}, cut, { false, nil, "response_body_read" },
+        { false, nil, "response_body_read" }, 4, 4 },
+      { "is an HTTP failure", { status = 500 }, no_json, { false, nil, "request_status" },
+        { false, nil, "request_status" }, 4, 4 },
+      { "is an HTTP failure that is cut off", { status = 500 }, cut, { false, nil, "request_status" },
+        { false, nil, "request_status" }, 4, 4 },
       { "is an HTTP failure that names a body", { status = 500, body = "x" }, no_json,
-        { false, nil, "request_status" }, { false }, 4, 4 },
+        { false, nil, "request_status" }, { false, nil, "request_status" }, 4, 4 },
     }
 
     local function operate(client)
@@ -1237,13 +1244,8 @@ describe("pipeline", function()
       local ctx = utility.make_context({ opname = "load" }, client._rootctx)
       ctx.spec = Spec.new({ base = "http://h", prefix = "", suffix = "", path = "a",
         method = "GET", headers = {}, step = "s" })
-      local ok, failed = pcall(function()
-        utility.make_request(ctx)
-        utility.make_response(ctx)
-      end)
-      if not ok then
-        return { false, nil, failed }
-      end
+      utility.make_request(ctx)
+      utility.make_response(ctx)
       return { ctx.result.ok == true, ctx.result.body, ctx.result.err and ctx.result.err.code }
     end
 
@@ -1265,7 +1267,8 @@ describe("pipeline", function()
       for i = 1, 2 do
         out[i] = operate(client)
         local res = client:direct({ path = "b" })
-        out[2 + i] = { res.ok, res.data, res.err }
+        assert.are.equal(more.status or 200, res.status)
+        out[2 + i] = { res.ok, res.data, res.err and res.err.code }
       end
       return out, calls
     end

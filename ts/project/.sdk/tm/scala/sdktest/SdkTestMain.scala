@@ -1766,20 +1766,24 @@ object SdkTestMain {
 
   private def answers(): Seq[Answer] = {
     val item: () => Object = () => om("id" -> "mock01")
-    val fails: () => Object = () => throw new IllegalStateException("no json")
+    val fails: () => Object = () => Json.parse("no json")
+    val cut: () => Object = () => throw new java.io.UncheckedIOException(new java.io.IOException("cut off"))
     val read = Seq[Object](B(true), item(), null)
     val none = Seq[Object](B(true), null, null)
-    val failed = Seq[Object](B(false), null, "no json")
+    val unreadable = Seq[Object](B(false), null, "response_json_invalid")
+    val unread = Seq[Object](B(false), null, "response_body_read")
+    val refused = Seq[Object](B(false), null, "request_status")
     Seq(
       Answer("one that names no body", om(), item, read, read, 4, 2),
       Answer("a null body", om("body" -> null), item, none, none, 0, 0),
       Answer("a 204", om("status" -> I(204)), item, none, none, 0, 0),
       Answer("no length", om("headers" -> om("Content-Length" -> "0")), item, none, none, 0, 0),
-      Answer("a json that fails", om(), fails, failed, failed, 4, 4),
-      Answer("an HTTP failure", om("status" -> I(500)), fails,
-        Seq[Object](B(false), null, "request_status"), failed, 4, 4),
+      Answer("a json that fails", om(), fails, unreadable, unreadable, 4, 4),
+      Answer("a body that is cut off", om(), cut, unread, unread, 4, 4),
+      Answer("an HTTP failure", om("status" -> I(500)), fails, refused, refused, 4, 4),
+      Answer("an HTTP failure that is cut off", om("status" -> I(500)), cut, refused, refused, 4, 4),
       Answer("an HTTP failure that names a body", om("status" -> I(500), "body" -> "x"), fails,
-        Seq[Object](B(false), null, "request_status"), failed, 4, 4))
+        refused, refused, 4, 4))
   }
 
   private def readAnswer(answer: Answer, feature: JMap[String, Object]): (Seq[Seq[Object]], Int) = {
@@ -1795,7 +1799,8 @@ object SdkTestMain {
     feature.putIfAbsent("cache", om("active" -> B(false)))
     val client = new ProjectNameSDK(SdkTestSupport.atPath(
       om("base" -> "http://h", "auth" -> om("active" -> B(false)), "feature" -> feature, "system" -> om("fetch" -> fetch))))
-    val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client)))
+    val status = answer.more.getOrDefault("status", I(200))
+    val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client, status)))
     (out, calls)
   }
 
@@ -1805,19 +1810,18 @@ object SdkTestMain {
       client.getRootCtx())
     ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "GET",
       "headers" -> om(), "step" -> "s"))
-    try {
-      utility.makeRequest(ctx)
-      utility.makeResponse(ctx)
-      val code = if (ctx.result.err == null) null else fhErrCode(ctx.result.err)
-      Seq[Object](B(ctx.result.ok), ctx.result.body, code)
-    } catch { case e: IllegalStateException => Seq[Object](B(false), null, e.getMessage) }
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
+    Seq[Object](B(ctx.result.ok), ctx.result.body, errCode(ctx.result.err))
   }
 
-  private def ask(client: ProjectNameSDK): Seq[Object] =
-    try {
-      val res = client.direct(om("path" -> "b"))
-      Seq[Object](res.get("ok"), res.get("data"), res.get("err"))
-    } catch { case e: IllegalStateException => Seq[Object](B(false), null, e.getMessage) }
+  private def ask(client: ProjectNameSDK, status: Object): Seq[Object] = {
+    val res = client.direct(om("path" -> "b"))
+    check("answer.status", status == res.get("status"), "expected " + status + ", got " + res.get("status"))
+    Seq[Object](res.get("ok"), res.get("data"), errCode(res.get("err").asInstanceOf[RuntimeException]))
+  }
+
+  private def errCode(err: RuntimeException): String = if (err == null) null else fhErrCode(err)
 
   private def testAnswerBody(): Unit =
     for (answer <- answers()) {

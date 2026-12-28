@@ -53,22 +53,30 @@ local function result_body_util(ctx)
   if result ~= nil and response ~= nil and result.err == nil
       and (response.stream ~= nil or response.body ~= nil)
       and response_body.is_event_answer(ctx, result.status, response.headers) then
-    result.err = response_body.read_events(ctx, response, result)
+    local ok, err = pcall(response_body.read_events, ctx, response, result)
+    result.err = ok and err or
+      (not ok and response_body.read_error(ctx, result.status, result.headers, err) or nil)
     return result
   end
 
   if result ~= nil then
+    local sent = ctx.spec ~= nil and ctx.spec.headers or nil
+    local read = true
     if response ~= nil and response.json_func ~= nil and (response.body ~= nil or response.json_only) then
-      local json_data = response.json_func()
-      result.body = json_data
+      local given
+      read, given = pcall(response.json_func)
+      if read then
+        result.body = given
+      else
+        result.err = response_body.body_error(ctx, result.status, result.headers, sent, result.err, given)
+      end
     elseif response ~= nil and result.err ~= nil then
       require("utility.transfer").cancel_body(response)
     end
     if response ~= nil and type(response.body) == "string" then
       result.text = response.body
     end
-    if response ~= nil and response.unreadable then
-      local sent = ctx.spec ~= nil and ctx.spec.headers or nil
+    if response ~= nil and response.unreadable and read then
       result.err = unreadable_body(ctx, result.status, result.headers, response.body,
         sent, result.err)
     end

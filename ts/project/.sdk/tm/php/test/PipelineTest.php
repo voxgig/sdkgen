@@ -1653,22 +1653,28 @@ class PipelineTest extends TestCase
     {
         $record = ['id' => 'mock01'];
         $item = fn () => $record;
-        $nojson = fn () => throw new \RuntimeException('no json');
+        $nojson = fn () => json_decode('no json', true, 512, JSON_THROW_ON_ERROR);
+        $cut = fn () => throw new \RuntimeException('cut off');
         return [
             'one that names no body' => [[], $item, [true, $record, null], [true, $record, null], 4, 2],
             'a null body' => [['body' => null], $item, [true, null, null], [true, null, null], 0, 0],
             'a 204' => [['status' => 204], $item, [true, null, null], [true, null, null], 0, 0],
             'no length' => [['headers' => ['Content-Length' => ['0']]], $item,
                 [true, null, null], [true, null, null], 0, 0],
-            'a json that fails' => [[], $nojson, [false, null, 'no json'], [true, null, null], 4, 4],
-            'an HTTP failure' => [['status' => 500], $nojson,
-                [false, null, 'request_status'], [false, null, null], 4, 4],
+            'a json that fails' => [[], $nojson, [false, null, 'response_json_invalid'],
+                [false, null, 'response_json_invalid'], 4, 4],
+            'a body that is cut off' => [[], $cut, [false, null, 'response_body_read'],
+                [false, null, 'response_body_read'], 4, 4],
+            'an HTTP failure' => [['status' => 500], $nojson, [false, null, 'request_status'],
+                [false, null, 'request_status'], 4, 4],
+            'an HTTP failure that is cut off' => [['status' => 500], $cut, [false, null, 'request_status'],
+                [false, null, 'request_status'], 4, 4],
             'an HTTP failure that names a body' => [['status' => 500, 'body' => 'x'], $nojson,
-                [false, null, 'request_status'], [false, null, null], 4, 4],
+                [false, null, 'request_status'], [false, null, 'request_status'], 4, 4],
         ];
     }
 
-    private static function readAnswer(array $more, callable $json, array $feature): array
+    private function readAnswer(array $more, callable $json, array $feature): array
     {
         $calls = 0;
         $read = function () use (&$calls, $json) {
@@ -1688,16 +1694,13 @@ class PipelineTest extends TestCase
                 'base' => 'http://h', 'prefix' => '', 'suffix' => '', 'path' => 'a',
                 'method' => 'GET', 'headers' => [], 'step' => 's',
             ])]);
-            try {
-                ($utility->make_request)($ctx);
-                ($utility->make_response)($ctx);
-                $err = $ctx->result->err;
-                $operated[] = [$ctx->result->ok, $ctx->result->body, null === $err ? null : self::code($err)];
-            } catch (\RuntimeException $failed) {
-                $operated[] = [false, null, $failed->getMessage()];
-            }
+            ($utility->make_request)($ctx);
+            ($utility->make_response)($ctx);
+            $code = fn ($err) => null === $err ? null : self::code($err);
+            $operated[] = [$ctx->result->ok, $ctx->result->body, $code($ctx->result->err)];
             $res = $client->direct(['path' => 'b']);
-            $asked[] = [$res['ok'], $res['data'], $res['err'] ?? null];
+            $this->assertSame($more['status'] ?? 200, $res['status']);
+            $asked[] = [$res['ok'], $res['data'], $code($res['err'] ?? null)];
         }
         return [$operated, $asked, $calls];
     }
@@ -1733,7 +1736,7 @@ class PipelineTest extends TestCase
     {
         foreach (self::answers() as $name => [$more, $json, $operation, $direct, $calls]) {
             $this->assertSame([[$operation, $operation], [$direct, $direct], $calls],
-                self::readAnswer($more, $json, []), $name);
+                $this->readAnswer($more, $json, []), $name);
         }
     }
 
@@ -1744,7 +1747,7 @@ class PipelineTest extends TestCase
         }
         foreach (self::answers() as $name => [$more, $json, $operation, $direct, , $calls]) {
             $this->assertSame([[$operation, $operation], [$direct, $direct], $calls],
-                self::readAnswer($more, $json, ['cache' => ['active' => true, 'ttl' => 10000]]), $name);
+                $this->readAnswer($more, $json, ['cache' => ['active' => true, 'ttl' => 10000]]), $name);
         }
     }
 

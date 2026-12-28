@@ -660,10 +660,13 @@ public class PipelineTest
     private static List<Shape> Shapes()
     {
         Func<object?> item = () => new Dictionary<string, object?> { ["id"] = "mock01" };
-        Func<object?> fails = () => throw new InvalidOperationException("no json");
+        Func<object?> fails = () => System.Text.Json.JsonDocument.Parse("no json");
+        Func<object?> cut = () => throw new System.IO.IOException("cut off");
         var read = Outcome(true, item(), null);
         var none = Outcome(true, null, null);
-        var failed = Outcome(false, null, "no json");
+        var unreadable = Outcome(false, null, "response_json_invalid");
+        var unread = Outcome(false, null, "response_body_read");
+        var refused = Outcome(false, null, "request_status");
         return new List<Shape>
         {
             new("one that names no body", new Dictionary<string, object?>(), item, read, read, 4, 2),
@@ -673,12 +676,15 @@ public class PipelineTest
             {
                 ["headers"] = new Dictionary<string, object?> { ["Content-Length"] = "0" },
             }, item, none, none, 0, 0),
-            new("a json that fails", new Dictionary<string, object?>(), fails, failed, failed, 4, 4),
+            new("a json that fails", new Dictionary<string, object?>(), fails, unreadable, unreadable, 4, 4),
+            new("a body that is cut off", new Dictionary<string, object?>(), cut, unread, unread, 4, 4),
             new("an HTTP failure", new Dictionary<string, object?> { ["status"] = 500 }, fails,
-                Outcome(false, null, "request_status"), failed, 4, 4),
+                refused, refused, 4, 4),
+            new("an HTTP failure that is cut off", new Dictionary<string, object?> { ["status"] = 500 }, cut,
+                refused, refused, 4, 4),
             new("an HTTP failure that names a body",
                 new Dictionary<string, object?> { ["status"] = 500, ["body"] = "x" }, fails,
-                Outcome(false, null, "request_status"), failed, 4, 4),
+                refused, refused, 4, 4),
         };
     }
 
@@ -689,22 +695,15 @@ public class PipelineTest
         ctx.Spec = ReqSpec();
         utility.MakeRequest(ctx);
         utility.MakeResponse(ctx);
-        var err = ctx.Result!.Err;
-        return Outcome(ctx.Result.Ok, ctx.Result.Body, err is ProjectNameError e ? e.Code : err?.Message);
+        return Outcome(ctx.Result!.Ok, ctx.Result.Body, (ctx.Result.Err as ProjectNameError)?.Code);
     }
 
-    private static string Ask(ProjectNameSDK client)
+    private static string Ask(ProjectNameSDK client, object? status)
     {
-        try
-        {
-            var res = client.Direct(new Dictionary<string, object?> { ["path"] = "b" });
-            return Outcome(res.GetValueOrDefault("ok"), res.GetValueOrDefault("data"),
-                (res.GetValueOrDefault("err") as Exception)?.Message);
-        }
-        catch (InvalidOperationException err)
-        {
-            return Outcome(false, null, err.Message);
-        }
+        var res = client.Direct(new Dictionary<string, object?> { ["path"] = "b" });
+        Assert.Equal(status, res.GetValueOrDefault("status"));
+        return Outcome(res.GetValueOrDefault("ok"), res.GetValueOrDefault("data"),
+            (res.GetValueOrDefault("err") as ProjectNameError)?.Code);
     }
 
     private static void ReadAnswers(bool cached)
@@ -748,7 +747,8 @@ public class PipelineTest
             for (var i = 0; i < 2; i++)
             {
                 Assert.Equal(answer.Name + ": " + answer.Operation, answer.Name + ": " + Operate(client));
-                Assert.Equal(answer.Name + ": " + answer.Direct, answer.Name + ": " + Ask(client));
+                Assert.Equal(answer.Name + ": " + answer.Direct,
+                    answer.Name + ": " + Ask(client, answer.More.GetValueOrDefault("status", 200)));
             }
             Assert.Equal(answer.Name + ": " + (cached ? answer.Cached : answer.Calls), answer.Name + ": " + calls);
         }

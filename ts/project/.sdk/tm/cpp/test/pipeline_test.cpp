@@ -851,41 +851,42 @@ static std::string plOperate(std::shared_ptr<ProjectNameSDK> client) {
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->spec = reqSpec();
-  try {
-    utility->makeRequest(ctx);
-    utility->makeResponse(ctx);
-  } catch (const std::exception& e) {
-    return plOutcome(false, Value::undef(), e.what());
-  }
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
   return plOutcome(ctx->result->ok, ctx->result->body, fhErrCode(ctx->result->err));
 }
 
-static std::string plAsk(std::shared_ptr<ProjectNameSDK> client) {
-  try {
-    Value res = client->direct(vmap({{"path", Value("b")}}));
-    return plOutcome(Value(true) == getp(res, "ok"), getp(res, "data"), as_str(getp(getp(res, "err"), "message")));
-  } catch (const std::exception& e) {
-    return plOutcome(false, Value::undef(), e.what());
-  }
+// direct() gives a failure's message alone, whose end is the answer's detail.
+static std::string plAsk(std::shared_ptr<ProjectNameSDK> client, const Value& status) {
+  Value res = client->direct(vmap({{"path", Value("b")}}));
+  ASSERT_EQ_VAL(getp(res, "status"), status, "the status of a raw request");
+  std::string message = as_str(getp(getp(res, "err"), "message"));
+  return plOutcome(Value(true) == getp(res, "ok"), getp(res, "data"), message.substr(0, message.find(" (")));
 }
 
 static void readAnswers(bool cached) {
   Value record = fhMap({{"id", Value("mock01")}});
   std::function<Value()> item = [record]() { return record; };
-  std::function<Value()> fails = []() -> Value { throw std::runtime_error("no json"); };
+  std::function<Value()> fails = []() -> Value { throw std::runtime_error("[json.exception.parse_error.101]"); };
+  std::function<Value()> cut = []() -> Value { throw std::runtime_error("cut off"); };
   std::string read = plOutcome(true, record, "");
   std::string none = plOutcome(true, Value::undef(), "");
-  std::string failed = plOutcome(false, Value::undef(), "no json");
+  auto failed = [](const std::string& err) { return plOutcome(false, Value::undef(), err); };
+  std::string refused = failed("request_status");
   std::vector<PlAnswer> answers = {
     {"one that names no body", vmap(), item, read, read, 4, 2},
     {"a null body", vmap({{"body", Value(nullptr)}}), item, none, none, 0, 0},
     {"a 204", vmap({{"status", Value(204)}}), item, none, none, 0, 0},
     {"no length", vmap({{"headers", vmap({{"Content-Length", Value("0")}})}}), item, none, none, 0, 0},
-    {"a json that fails", vmap(), fails, failed, failed, 4, 4},
-    {"an HTTP failure", vmap({{"status", Value(500)}}), fails,
-      plOutcome(false, Value::undef(), "request_status"), failed, 4, 4},
+    {"a json that fails", vmap(), fails, failed("response_json_invalid"),
+      failed("response: body is not valid JSON"), 4, 4},
+    {"a body that is cut off", vmap(), cut, failed("response_body_read"),
+      failed("response: body could not be read"), 4, 4},
+    {"an HTTP failure", vmap({{"status", Value(500)}}), fails, refused, failed("request: 500: OK"), 4, 4},
+    {"an HTTP failure that is cut off", vmap({{"status", Value(500)}}), cut, refused,
+      failed("request: 500: OK"), 4, 4},
     {"an HTTP failure that names a body", vmap({{"status", Value(500)}, {"body", Value("x")}}), fails,
-      plOutcome(false, Value::undef(), "request_status"), failed, 4, 4},
+      refused, failed("request: 500: OK"), 4, 4},
   };
   for (const PlAnswer& answer : answers) {
     auto calls = std::make_shared<int>(0);
@@ -906,7 +907,8 @@ static void readAnswers(bool cached) {
         {"feature", feature}, {"system", vmap({{"fetch", Value(fetch)}})}})));
     for (int i = 0; i < 2; i++) {
       ASSERT_EQ(plOperate(client), answer.operation, answer.name + ", an operation");
-      ASSERT_EQ(plAsk(client), answer.direct, answer.name + ", a raw request");
+      Value status = getp(answer.more, "status");
+      ASSERT_EQ(plAsk(client, is_nullish(status) ? Value(200) : status), answer.direct, answer.name + ", a raw request");
     }
     ASSERT_EQ(*calls, cached ? answer.cached : answer.calls, answer.name + ", the calls of its json");
   }

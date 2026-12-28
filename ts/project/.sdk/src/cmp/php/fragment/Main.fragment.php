@@ -321,6 +321,7 @@ class ProjectNameSDK implements \JsonSerializable
             $events = ProjectNameMedia::isEventStream($status, $headers);
 
             $json_data = null;
+            $raised = null;
             $body_err = null;
             $jf = Struct::getprop($fetched, "json");
             $reads = !$no_body && is_callable($jf) && ProjectNameMedia::hasBody($fetched);
@@ -328,12 +329,13 @@ class ProjectNameSDK implements \JsonSerializable
                 if ($reads) {
                     try {
                         $json_data = $jf();
-                    } catch (\Throwable $e) {
-                        // Non-JSON body — leave data null but keep status/ok.
-                        $json_data = null;
+                    } catch (\Exception $e) {
+                        $raised = $e;
                     }
                 }
-                if (true === Struct::getprop($fetched, "unreadable") && !$events) {
+                $body = Struct::getprop($fetched, "body");
+                if ((null !== $raised || true === Struct::getprop($fetched, "unreadable")) &&
+                    !($events && is_string($body))) {
                     $failed = ($status >= 200 && $status < 300) ? null : $ctx->make_error(
                         "request_status",
                         "request: {$status}: " . (string)Struct::getprop($fetched, "statusText"));
@@ -341,8 +343,9 @@ class ProjectNameSDK implements \JsonSerializable
                     if (ProjectNameFetcher::usesDefault($ctx)) {
                         $sent = ProjectNameFetcher::sentHeaders($sent);
                     }
-                    $body_err = ProjectNameResultBody::unreadable($ctx, $status, $headers,
-                        Struct::getprop($fetched, "body"), $sent, $failed);
+                    $body_err = null === $raised
+                        ? ProjectNameResultBody::unreadable($ctx, $status, $headers, $body, $sent, $failed)
+                        : ProjectNameResultBody::bodyError($ctx, $status, $headers, $sent, $failed, $raised);
                 }
             }
             // An answer whose body direct() does not read is let go.

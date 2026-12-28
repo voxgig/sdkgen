@@ -331,7 +331,10 @@ read by its `json`, unless its status (`204` or `304`) or a `Content-Length` of
 `json` is not called. In Lua, where a table holds no nil, that null is the
 `null` of `dkjson`. In Elixir, `json` may give the language's own maps and
 lists. An answer of status `400` or more is that HTTP failure even where its
-`json` fails.
+`json` fails. Where the `json` of any other answer fails, an operation and
+`direct()` report the error that
+[Responses that are not JSON](../how-to/run-a-live-suite.md#responses-that-are-not-json)
+lists.
 
 ### Redirects are followed
 

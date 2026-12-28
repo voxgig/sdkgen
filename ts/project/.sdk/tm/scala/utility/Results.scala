@@ -90,8 +90,15 @@ object ResultBody {
         readEvents(ctx, response, result)
         return result
       }
+      val sent = if (ctx.spec == null) null else ctx.spec.headers
+      var read = true
       if (response != null && response.jsonFunc != null && (response.body != null || response.jsonOnly)) {
-        result.body = response.jsonFunc.get()
+        try result.body = response.jsonFunc.get()
+        catch {
+          case e: RuntimeException =>
+            read = false
+            result.err = Response.bodyError(ctx, result.status, result.headers, sent, result.err, e)
+        }
       }
       else if (response != null && result.err != null) {
         Fetcher.closeBody(response)
@@ -99,8 +106,7 @@ object ResultBody {
       if (response != null) {
         response.body match { case text: String => result.text = text; case _ => }
       }
-      if (response != null && response.unreadable) {
-        val sent = if (ctx.spec == null) null else ctx.spec.headers
+      if (response != null && response.unreadable && read) {
         result.err = Response.unreadableBody(ctx, result.status, result.headers, response.body,
           sent, result.err)
       }
@@ -230,7 +236,11 @@ object ResultBody {
       return
     }
     try { result.text = readText(ctx, response) }
-    catch { case refused: SdkError => result.err = refused; return }
+    catch {
+      case e: RuntimeException =>
+        result.err = Response.readError(ctx, result.status, result.headers, e)
+        return
+    }
     val json = Json.parseOrNull(Media.jsonText(result.text))
     result.body = if (json != null) json else textRecord(result.text)
   }

@@ -30,17 +30,27 @@ module ProjectNameUtilities
     end
     if result && response && result.err.nil? && !(response.body || response.stream).nil? &&
         ProjectNameUtilities.event_answer?(ctx, result.status, response.headers)
-      result.err = ProjectNameUtilities.read_events(ctx, response, result)
+      begin
+        result.err = ProjectNameUtilities.read_events(ctx, response, result)
+      rescue StandardError => e
+        result.err = ProjectNameUtilities.read_error(ctx, result.status, result.headers, e)
+      end
       return result
     end
+    sent = ctx.spec ? ctx.spec.headers : nil
+    raised = nil
     if result && response && response.json_func && (response.body || response.json_only)
-      result.body = response.json_func.call
+      begin
+        result.body = response.json_func.call
+      rescue StandardError => e
+        raised = e
+        result.err = BodyError.call(ctx, result.status, result.headers, sent, result.err, e)
+      end
     elsif result && response && !result.err.nil?
       ProjectNameUtilities.cancel_body(response)
     end
     result.text = response.body if result && response && response.body.is_a?(String)
-    if result && response && response.unreadable
-      sent = ctx.spec ? ctx.spec.headers : nil
+    if result && response && response.unreadable && raised.nil?
       result.err = UnreadableBody.call(ctx, result.status, result.headers, response.body,
                                        sent, result.err)
     end
@@ -271,6 +281,38 @@ module ProjectNameUtilities
       ctx.make_error("response_content_type", "response: expected JSON, got #{ctype} (#{detail})")
     end
   }
+
+  # What a transport's json raised, as a call reports it.
+  # @param ctx [ProjectNameContext]
+  # @param status [Integer]
+  # @param headers [Hash, nil]
+  # @param sent [Hash, nil]
+  # @param failed [Exception, String, nil]
+  # @param err [StandardError]
+  # @return [Exception, String]
+  BodyError = ->(ctx, status, headers, sent, failed, err) {
+    if err.is_a?(JSON::ParserError) || err.is_a?(EncodingError)
+      UnreadableBody.call(ctx, status, headers, nil, sent, failed)
+    else
+      failed || ProjectNameUtilities.read_error(ctx, status, headers, err)
+    end
+  }
+
+  # A body that stopped before its end, named by the failure's kind alone: its
+  # message can carry a value.
+  # @param ctx [ProjectNameContext]
+  # @param status [Integer]
+  # @param headers [Hash, nil]
+  # @param err [StandardError]
+  # @return [ProjectNameError]
+  def self.read_error(ctx, status, headers, err)
+    return err if err.is_a?(ProjectNameError)
+    ctype = header_value(headers, "content-type")
+    out = ctx.make_error("response_body_read", "response: body could not be read (#{err.class.name}) " \
+      "(HTTP #{status}, content-type #{ctype.empty? ? 'none' : ctype})")
+    out.failure = err
+    out
+  end
 
   # Cleaned whole: a secret the bound would split could leave its prefix.
   # @param ctx [ProjectNameContext]

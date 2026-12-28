@@ -226,6 +226,7 @@ defmodule ProjectName.Utility do
   defdelegate result_basic_impl(ctx), to: ResultBasic
   defdelegate result_body_impl(ctx), to: ResultBody
   defdelegate unreadable_body(ctx, status, headers, text, sent, failed), to: ResultBody
+  defdelegate body_error(ctx, status, headers, sent, failed, err), to: ResultBody
   defdelegate result_headers_impl(ctx), to: ResultHeaders
   defdelegate transform_request_impl(ctx), to: TransformRequest
   defdelegate canonical_request(point, data), to: TransformRequest

@@ -586,7 +586,8 @@
       ;; ---- an answer and its body ----
       ;; A transport may answer with its json alone, as the README's does.
       (let [item (fn [] (vs/jm "id" "mock01"))
-            fails (fn [] (throw (IllegalStateException. "no json")))
+            fails (fn [] (core/json-parse "no json"))
+            cut (fn [] (throw (java.io.IOException. "cut off")))
             outcome (fn [ok body err] (vs/jt ok body (when err (or (:code err) (ex-message err)))))
             ;; What an operation and a raw request make of an answer, twice each,
             ;; and the calls of its json.
@@ -608,10 +609,15 @@
                                            (outcome (core/oget result :ok) (core/oget result :body) (core/oget result :err)))))
                              ask (fn []
                                    (let [res (client/direct live (vs/jm "path" "b"))]
+                                     (t/is-eq (mget res "status") (mget more "status" 200) "the status direct gives")
                                      (outcome (mget res "ok") (mget res "data") (mget res "err"))))]
                          [(vs/jt (operate) (ask) (operate) (ask)) @calls]))
             read (vs/jt true (item) nil)
             none (vs/jt true nil nil)
+            refused (fn [code] (vs/jt false nil code))
+            unreadable (refused "response_json_invalid")
+            unread (refused "response_body_read")
+            failed (refused "request_status")
             carried (some? (vs/getprop (vs/getprop (config/shared-config) "feature") "cache"))]
         ;; The calls are those without the cache and with it.
         (doseq [[name more json operation direct calls cached]
@@ -619,10 +625,11 @@
                  ["nil-body" (vs/jm "body" nil) item none none 0 0]
                  ["status-204" (vs/jm "status" 204) item none none 0 0]
                  ["no-length" (vs/jm "headers" (vs/jm "Content-Length" "0")) item none none 0 0]
-                 ["json-fails" (vs/jm) fails (vs/jt false nil "no json") none 4 4]
-                 ["http-failure" (vs/jm "status" 500) fails (vs/jt false nil "request_status") (vs/jt false nil nil) 4 4]
-                 ["http-failure-body" (vs/jm "status" 500 "body" "x") fails
-                  (vs/jt false nil "request_status") (vs/jt false nil nil) 4 4]]
+                 ["json-fails" (vs/jm) fails unreadable unreadable 4 4]
+                 ["body-cut-off" (vs/jm) cut unread unread 4 4]
+                 ["http-failure" (vs/jm "status" 500) fails failed failed 4 4]
+                 ["http-failure-cut-off" (vs/jm "status" 500) cut failed failed 4 4]
+                 ["http-failure-body" (vs/jm "status" 500 "body" "x") fails failed failed 4 4]]
                 through [false true]
                 :when (or carried (not through))]
           (chk (str "answer-" name (when through "-through-the-cache"))

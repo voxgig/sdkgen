@@ -7,7 +7,7 @@ from projectname_sdk.core import helpers
 from projectname_sdk.utility.option import (
     DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
 from projectname_sdk.utility.param import direct_params
-from projectname_sdk.utility.result_body import unreadable_body
+from projectname_sdk.utility.result_body import body_error, unreadable_body
 from projectname_sdk.utility.transfer import cancel_body
 from projectname_sdk.utility.media import has_body, header_value, is_binary_response, is_event_stream
 from projectname_sdk.utility.prepare_headers import direct_ctrl
@@ -283,6 +283,7 @@ class ProjectNameSDK:
             events = is_event_stream(status, headers)
 
             json_data = None
+            raised = None
             body_err = None
             jf = vs.getprop(fetched, "json")
             reads = not no_body and callable(jf) and has_body(fetched)
@@ -290,16 +291,19 @@ class ProjectNameSDK:
                 if reads:
                     try:
                         json_data = jf()
-                    except Exception:
-                        # Non-JSON body (e.g. text/plain, text/html). Surface
-                        # status + headers but leave data as None.
-                        json_data = None
-                if vs.getprop(fetched, "unreadable") is True and not events:
+                    except Exception as err:
+                        raised = err
+                body = vs.getprop(fetched, "body")
+                if (raised is not None or vs.getprop(fetched, "unreadable") is True) and \
+                        not (events and isinstance(body, str)):
+                    sent = fetchdef.get("headers")
                     failed = None if 200 <= status < 300 else ctx.make_error(
                         "request_status",
                         "request: " + str(status) + ": " + str(vs.getprop(fetched, "statusText")))
-                    body_err = unreadable_body(ctx, status, headers, vs.getprop(fetched, "body"),
-                                               fetchdef.get("headers"), failed)
+                    if raised is None:
+                        body_err = unreadable_body(ctx, status, headers, body, sent, failed)
+                    else:
+                        body_err = body_error(ctx, status, headers, sent, failed, raised)
 
             # An answer whose body direct() does not read is let go.
             if not reads:

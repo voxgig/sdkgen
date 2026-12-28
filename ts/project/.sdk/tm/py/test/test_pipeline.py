@@ -1170,7 +1170,11 @@ ITEM = {"id": "mock01"}
 
 
 def _no_json():
-    raise ValueError("no json")
+    return json.loads("no json")
+
+
+def _cut():
+    raise ConnectionResetError("cut off")
 
 
 # An answer, its json, what an operation and a raw request make of it, and the
@@ -1181,11 +1185,16 @@ ANSWERS = {
     "status-204": ({"status": 204}, lambda: ITEM, (True, None, None), (True, None, None), 0, 0),
     "no-length": ({"headers": {"Content-Length": "0"}}, lambda: ITEM,
                   (True, None, None), (True, None, None), 0, 0),
-    "json-fails": ({}, _no_json, (False, None, "no json"), (True, None, None), 4, 4),
-    "http-failure": ({"status": 500}, _no_json,
-                     (False, None, "request_status"), (False, None, None), 4, 4),
-    "http-failure-body": ({"status": 500, "body": "x"}, _no_json,
-                          (False, None, "request_status"), (False, None, None), 4, 4),
+    "json-fails": ({}, _no_json, (False, None, "response_json_invalid"),
+                   (False, None, "response_json_invalid"), 4, 4),
+    "body-cut-off": ({}, _cut, (False, None, "response_body_read"),
+                     (False, None, "response_body_read"), 4, 4),
+    "http-failure": ({"status": 500}, _no_json, (False, None, "request_status"),
+                     (False, None, "request_status"), 4, 4),
+    "http-failure-cut-off": ({"status": 500}, _cut, (False, None, "request_status"),
+                             (False, None, "request_status"), 4, 4),
+    "http-failure-body": ({"status": 500, "body": "x"}, _no_json, (False, None, "request_status"),
+                          (False, None, "request_status"), 4, 4),
 }
 
 
@@ -1212,12 +1221,11 @@ class TestAnAnswerAndItsBody:
             ctx.spec = _full_spec()
             utility.make_request(ctx)
             utility.make_response(ctx)
-            err = ctx.result.err
-            operated.append((ctx.result.ok, ctx.result.body,
-                             None if err is None else getattr(err, "code", str(err))))
+            operated.append((ctx.result.ok, ctx.result.body, getattr(ctx.result.err, "code", None)))
         for _ in range(2):
             res = client.direct({"path": "b"})
-            asked.append((res["ok"], res["data"], res.get("err")))
+            assert res["status"] == more.get("status", 200)
+            asked.append((res["ok"], res["data"], getattr(res.get("err"), "code", None)))
         return operated, asked, len(calls)
 
     @pytest.mark.parametrize("name", ANSWERS)

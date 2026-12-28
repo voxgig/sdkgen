@@ -135,6 +135,8 @@ bool isEventStream(int status, const Value& headers);
 void cancelBody(const Value& answer);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
                            const Value& sent, SdkErrorPtr failed);
+SdkErrorPtr bodyError(CtxPtr ctx, int status, const Value& headers, const Value& sent,
+                      SdkErrorPtr failed, std::exception_ptr raised);
 }  // namespace util
 
 // ---- Helpers ----------------------------------------------------------
@@ -1966,12 +1968,13 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
     Value body = getp(fetched, "body");
     Value jsonData = Value::undef();
     Value jf = !noBody && Response::hasBody(fetched) ? mapget(fetched, "json") : Value::undef();
+    std::exception_ptr raised;
     if (jf.is_injector()) {
       vs::Injection inj(Value::undef(), Value::undef());
       try {
         jsonData = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
-      } catch (const std::exception&) {
-        if (!events) throw;
+      } catch (...) {
+        raised = std::current_exception();
       }
     } else {
       util::cancelBody(fetched);
@@ -1980,15 +1983,16 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
 
     SdkErrorPtr bodyErr;
     Value ur = getp(fetched, "unreadable");
-    if (!noBody && !events && ur.is_bool() && ur.as_bool()) {
+    if (!noBody && !(events && body.is_string()) && (raised || (ur.is_bool() && ur.as_bool()))) {
       SdkErrorPtr failed;
       if (status < 200 || status >= 300) {
         Value st = getp(fetched, "statusText");
         failed = ctx->makeError("request_status", "request: " + std::to_string(status) + ": " +
           (st.is_string() ? st.as_string() : std::string("")));
       }
-      bodyErr = util::unreadableBody(ctx, status, headers, body, getp(fetchdef, "headers"),
-        failed);
+      Value sent = getp(fetchdef, "headers");
+      bodyErr = raised ? util::bodyError(ctx, status, headers, sent, failed, raised)
+        : util::unreadableBody(ctx, status, headers, body, sent, failed);
     }
 
     map_put(out, "ok", Value(!bodyErr && status >= 200 && status < 300));

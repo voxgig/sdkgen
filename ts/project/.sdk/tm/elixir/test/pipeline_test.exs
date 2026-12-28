@@ -21,6 +21,10 @@ defmodule ProjectName.PipelineFakeEntity do
   end
 end
 
+defmodule ProjectName.PipelineJSONError do
+  defexception message: "no json"
+end
+
 defmodule ProjectName.PipelineTest do
   use ExUnit.Case
 
@@ -644,32 +648,39 @@ defmodule ProjectName.PipelineTest do
   defp answers do
     read = {true, "mock01", nil}
     none = {true, nil, nil}
+    parsing = %ProjectName.PipelineJSONError{}
+    cut = %RuntimeError{message: "cut off"}
+    unreadable = {false, nil, "response_json_invalid"}
+    unread = {false, nil, "response_body_read"}
+    refused = {false, nil, "request_status"}
 
     [
-      {"one that names no body", %{}, false, read, read, 4, 2},
-      {"a nil body", %{"body" => nil}, false, none, none, 0, 0},
-      {"a 204", %{"status" => 204}, false, none, none, 0, 0},
-      {"no length", %{"headers" => %{"Content-Length" => "0"}}, false, none, none, 0, 0},
-      {"a json that raises", %{}, true, {false, nil, "no json"}, none, 4, 4},
-      {"an HTTP failure", %{"status" => 500}, true, {false, nil, "request_status"}, {false, nil, nil}, 4, 4},
-      {"an HTTP failure that names a body", %{"status" => 500, "body" => "x"}, true,
-       {false, nil, "request_status"}, {false, nil, nil}, 4, 4}
+      {"one that names no body", %{}, nil, read, read, 4, 2},
+      {"a nil body", %{"body" => nil}, nil, none, none, 0, 0},
+      {"a 204", %{"status" => 204}, nil, none, none, 0, 0},
+      {"no length", %{"headers" => %{"Content-Length" => "0"}}, nil, none, none, 0, 0},
+      {"a json that raises", %{}, parsing, unreadable, unreadable, 4, 4},
+      {"a json of Erlang's own", %{}, %ErlangError{original: {:invalid_byte, ?n}}, unreadable, unreadable, 4, 4},
+      {"a body that is cut off", %{}, cut, unread, unread, 4, 4},
+      {"an HTTP failure", %{"status" => 500}, parsing, refused, refused, 4, 4},
+      {"an HTTP failure that is cut off", %{"status" => 500}, cut, refused, refused, 4, 4},
+      {"an HTTP failure that names a body", %{"status" => 500, "body" => "x"}, parsing, refused, refused, 4, 4}
     ]
   end
 
   defp said(%ProjectName.Error{code: code}), do: code
-  defp said(err), do: err && Exception.message(err)
+  defp said(err), do: err
 
   defp read_answers(through) do
     # A project may start retry or the cache for every client.
     feature = %{"retry" => %{"active" => false}, "cache" => %{"active" => through, "ttl" => 10_000}}
 
-    for {name, more, raises, operation, direct, calls, cached} <- answers() do
+    for {name, more, raised, operation, direct, calls, cached} <- answers() do
       count = :counters.new(1, [])
 
       json = fn ->
         :counters.add(count, 1, 1)
-        if raises, do: raise("no json"), else: S.jm(["id", "mock01"])
+        if raised, do: raise(raised), else: S.jm(["id", "mock01"])
       end
 
       fetch = fn _url, _fetchdef ->
@@ -694,6 +705,7 @@ defmodule ProjectName.PipelineTest do
         res = ProjectName.direct(live, S.jm(["path", "b"]))
         got = {S.getprop(res, "ok"), S.getprop(S.getprop(res, "data"), "id"), said(S.getprop(res, "err"))}
         assert got == direct, "#{name}: direct gave #{inspect(got)}"
+        assert S.getprop(res, "status") == Map.get(more, "status", 200), name
       end
 
       want = if through, do: cached, else: calls

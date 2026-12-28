@@ -1299,22 +1299,26 @@ public class PipelineTest {
 
   static List<Answer> answers() {
     Supplier<Object> item = () -> fhMap("id", "mock01");
-    Supplier<Object> noJson = () -> {
-      throw new IllegalStateException("no json");
+    Supplier<Object> noJson = () -> Json.parse("no json");
+    Supplier<Object> cut = () -> {
+      throw new UncheckedIOException(new IOException("cut off"));
     };
     List<Object> read = Arrays.asList(true, fhMap("id", "mock01"), null);
     List<Object> none = Arrays.asList(true, null, null);
-    List<Object> failed = Arrays.asList(false, null, "no json");
+    List<Object> unreadable = Arrays.asList(false, null, "response_json_invalid");
+    List<Object> unread = Arrays.asList(false, null, "response_body_read");
+    List<Object> refused = Arrays.asList(false, null, "request_status");
     return List.of(
         new Answer("one that names no body", fhMap(), item, read, read, 4, 2),
         new Answer("a null body", fhMap("body", null), item, none, none, 0, 0),
         new Answer("a 204", fhMap("status", 204), item, none, none, 0, 0),
         new Answer("no length", fhMap("headers", fhMap("Content-Length", "0")), item, none, none, 0, 0),
-        new Answer("a json that fails", fhMap(), noJson, failed, failed, 4, 4),
-        new Answer("an HTTP failure", fhMap("status", 500), noJson,
-            Arrays.asList(false, null, "request_status"), failed, 4, 4),
+        new Answer("a json that fails", fhMap(), noJson, unreadable, unreadable, 4, 4),
+        new Answer("a body that is cut off", fhMap(), cut, unread, unread, 4, 4),
+        new Answer("an HTTP failure", fhMap("status", 500), noJson, refused, refused, 4, 4),
+        new Answer("an HTTP failure that is cut off", fhMap("status", 500), cut, refused, refused, 4, 4),
         new Answer("an HTTP failure that names a body", fhMap("status", 500, "body", "x"), noJson,
-            Arrays.asList(false, null, "request_status"), failed, 4, 4));
+            refused, refused, 4, 4));
   }
 
   static List<Object> readAnswer(Answer answer, Map<String, Object> feature) {
@@ -1336,7 +1340,7 @@ public class PipelineTest {
     List<Object> out = new ArrayList<>();
     for (int i = 0; i < 2; i++) {
       out.add(operate(client));
-      out.add(ask(client));
+      out.add(ask(client, answer.more().getOrDefault("status", 200)));
     }
     out.add(calls[0]);
     return out;
@@ -1347,25 +1351,17 @@ public class PipelineTest {
     Context ctx = plCtx(client, utility, null);
     ctx.spec = new Spec(fhMap("base", "http://h", "prefix", "", "suffix", "", "path", "a",
         "method", "GET", "headers", fhMap(), "step", "s"));
-    try {
-      utility.makeRequest.apply(ctx);
-      utility.makeResponse.apply(ctx);
-    }
-    catch (IllegalStateException e) {
-      return Arrays.asList(false, null, e.getMessage());
-    }
+    utility.makeRequest.apply(ctx);
+    utility.makeResponse.apply(ctx);
     Result result = ctx.result;
     return Arrays.asList(result.ok, result.body, result.err == null ? null : fhErrCode(result.err));
   }
 
-  static List<Object> ask(ProjectNameSDK client) {
-    try {
-      Map<String, Object> res = client.direct(fhMap("path", "b"));
-      return Arrays.asList(res.get("ok"), res.get("data"), res.get("err"));
-    }
-    catch (IllegalStateException e) {
-      return Arrays.asList(false, null, e.getMessage());
-    }
+  static List<Object> ask(ProjectNameSDK client, Object status) {
+    Map<String, Object> res = client.direct(fhMap("path", "b"));
+    assertEquals(status, res.get("status"));
+    Object err = res.get("err");
+    return Arrays.asList(res.get("ok"), res.get("data"), err == null ? null : fhErrCode((RuntimeException) err));
   }
 
   @Test
