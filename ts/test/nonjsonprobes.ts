@@ -361,7 +361,7 @@ import os
 import re
 from demo_sdk import DemoSDK
 
-cases = json.load(open(os.environ['NONJSON_CASES']))
+cases = json.load(open(os.environ['NONJSON_CASES'], encoding='utf-8'))
 base = os.environ['NONJSON_BASE']
 seam = 'NONJSON_SEAM' in os.environ
 
@@ -451,7 +451,7 @@ cases.each_with_index do |c, i|
     report('direct', c['name'], code_of(err), err.respond_to?(:message) ? err.message : err)
   end
   text = res['text']
-  report('text', c['name'], text.nil? ? 'none' : (text == c['body'] ? 'same' : 'differs'))
+  report('text', c['name'], text.nil? ? 'none' : (text.b == c['body'].b ? 'same' : 'differs'))
   copts = { 'base' => "#{base}/c#{i}", 'clean' => { 'values' => ['SECRET_TOKEN'] },
             'feature' => { 'cache' => { 'active' => true } } }
   copts['headers'] = { 'user-agent' => c['agent'] } if c['agent']
@@ -572,7 +572,8 @@ for my $c (@$cases) {
       defined $res->{err} ? "$res->{err}" : '');
   }
   my $text = $res->{text};
-  report('text', $c->{name}, !defined $text ? 'none' : $text eq $c->{body} ? 'same' : 'differs');
+  utf8::encode(my $body = $c->{body});
+  report('text', $c->{name}, !defined $text ? 'none' : $text eq $body ? 'same' : 'differs');
   my $copts = { base => "$base/c$i", clean => { values => ['SECRET_TOKEN'] },
     feature => { cache => { active => 1 } } };
   $copts->{headers} = { 'user-agent' => $c->{agent} } if defined $c->{agent};
