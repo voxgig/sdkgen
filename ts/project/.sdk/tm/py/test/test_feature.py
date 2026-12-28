@@ -5,6 +5,8 @@
 # has_feature), driving the real generated feature class through the
 # offline harness pipeline against a simulated network.
 
+import http.server
+import importlib.util
 import io
 import json
 import re
@@ -13,6 +15,11 @@ import time
 from decimal import Decimal
 
 import pytest
+
+from projectname_sdk import ProjectNameSDK
+from projectname_sdk.core.operation import ProjectNameOperation
+from projectname_sdk.core.spec import ProjectNameSpec
+from projectname_sdk.utility.codec import CODEC
 
 from test.runner import at_path
 from test.feature_harness import (
@@ -493,6 +500,190 @@ class TestTimeoutFeature:
         res = h.op(op="load")
         assert "timeout" == getattr(res["error"], "code", None), res["error"]
         assert 1 == body.released, "the late answer was let go %d time(s)" % body.released
+
+
+_FILL = "x" * 20
+_FILE = {"kind": "raw", "media": "image/png", "binary": True}
+
+# An answer's status, type and text, what its point declares, and the body
+# the pipeline gives.
+_BODIES = {
+    "json": (200, "application/json", '{"why": "%s"}' % _FILL, {"kind": "json"}, {"why": _FILL}),
+    "events": (200, "text/event-stream", _FILL, {"kind": "json"}, {"$body": _FILL}),
+    "error": (500, "application/json", '{"why": "%s"}' % _FILL, _FILE, {"why": _FILL}),
+}
+if "raw" in CODEC:
+    _BODIES["text"] = (200, "text/csv", _FILL, {"kind": "raw", "media": "text/csv"}, {"$body": _FILL})
+_TEXT = _BODIES.get("text", _BODIES["events"])
+
+
+# The client options of each transport: the default, and the opt-in requests
+# transport where requests is installed.
+def _transports():
+    if importlib.util.find_spec("requests") is None:
+        return [{}]
+    from projectname_sdk.utility.requests_fetch import requests_fetch
+    return [{}, {"fetch": requests_fetch}]
+
+
+# A server whose nth answer is a body in parts, one at once and one after
+# each wait.
+class _SlowServer:
+    def __init__(self, body, reply):
+        self.sent = 0
+        self._quit = threading.Event()
+        status, ctype, text = body[:3]
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.sent += 1
+                parts, wait = reply(outer.sent)
+                size = (len(text) + parts - 1) // parts
+                self.send_response(status)
+                self.send_header("content-type", ctype)
+                self.end_headers()
+                try:
+                    for at in range(0, len(text), size):
+                        if 0 < at and outer._quit.wait(wait):
+                            return
+                        self.wfile.write(text[at:at + size].encode("utf-8"))
+                        self.wfile.flush()
+                except OSError:
+                    pass
+
+            def log_message(self, *_args):
+                pass
+
+        self._http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = "http://127.0.0.1:%d" % self._http.server_port
+
+    def __enter__(self):
+        threading.Thread(target=self._http.serve_forever, args=(0.01,), daemon=True).start()
+        return self
+
+    def __exit__(self, *_exc):
+        self._quit.set()
+        self._http.shutdown()
+        self._http.server_close()
+
+
+# A caller's body in tens of characters, the second after a wait or an error.
+class _Source(LetGo):
+    def __init__(self, text, wait=0, after=None):
+        super().__init__()
+        self.text = text
+        self.wait = wait
+        self.after = after
+        self.sent = 0
+
+    def read(self, _size=-1):
+        if 0 < self.sent:
+            time.sleep(self.wait)
+            if self.after is not None:
+                raise self.after
+        part = self.text[self.sent:self.sent + 10].encode("utf-8")
+        self.sent += len(part)
+        return part
+
+
+# The headers of an answer come at once and its body later: the deadline
+# holds until the body has been read.
+@pytest.mark.skipif(not has_feature("timeout"), reason="timeout not in this SDK")
+class TestTimeoutBody:
+
+    # One request through the pipeline's own steps, under a deadline of ms.
+    def _read(self, body, ms, base="http://h", fetch=None, **options):
+        if fetch is not None:
+            options["system"] = {"fetch": fetch}
+        client = ProjectNameSDK(at_path({
+            "auth": {"active": False}, "feature": {"timeout": {"active": True, "ms": ms}}, **options}))
+        utility = client.get_utility()
+        ctx = utility.make_context({"opname": "load"}, client.get_root_ctx())
+        ctx.op = ProjectNameOperation({"entity": "thing", "name": "load"})
+        ctx.point = {"response": body[3]}
+        ctx.spec = ProjectNameSpec({
+            "base": base, "path": "thing", "method": "GET", "headers": {}, "step": "s"})
+        utility.make_request(ctx)
+        utility.make_response(ctx)
+        return ctx.result
+
+    # A transport of the caller's that answers so.
+    def _answers(self, kind, **more):
+        return lambda _url, _fetchdef: ({
+            "status": kind[0], "statusText": "OK", "headers": {"content-type": kind[1]}, **more}, None)
+
+    @pytest.mark.parametrize("fetch", _transports())
+    @pytest.mark.parametrize("name", _BODIES)
+    def test_a_body_that_comes_before_the_deadline_is_read_as_ever(self, name, fetch):
+        body = _BODIES[name]
+        with _SlowServer(body, lambda _n: (5, 0.005)) as server:
+            result = self._read(body, 20000, server.base, **fetch)
+        assert (400 <= body[0]) == (result.err is not None), result.err
+        assert body[4] == result.body
+
+    @pytest.mark.parametrize("fetch", _transports())
+    @pytest.mark.parametrize("name", _BODIES)
+    def test_a_body_that_stalls_or_trickles_fails_at_the_deadline(self, name, fetch):
+        for parts, wait in ((2, 3), (20, 0.15)):
+            with _SlowServer(_BODIES[name], lambda _n: (parts, wait)) as server:
+                began = time.monotonic()
+                result = self._read(_BODIES[name], 200, server.base, **fetch)
+                took = time.monotonic() - began
+            assert "timeout" == getattr(result.err, "code", None), (parts, result.err)
+            assert took < 2, (parts, took)
+
+    @pytest.mark.parametrize("fetch", _transports())
+    def test_a_raw_request_is_held_to_it_too(self, fetch):
+        with _SlowServer(_BODIES["json"], lambda _n: (20, 0.15)) as server:
+            client = ProjectNameSDK(at_path({
+                "base": server.base, "auth": {"active": False}, **({"system": fetch} if fetch else {}),
+                "feature": {"timeout": {"active": True, "ms": 200}}}))
+            began = time.monotonic()
+            res = client.direct({"path": "thing"})
+            took = time.monotonic() - began
+        assert "timeout" == getattr(res.get("err"), "code", None), res
+        assert took < 2, took
+
+    # The caller's own read cannot be ended, so it is late once it returns.
+    def test_a_transport_whose_answer_reads_its_body_late_is_held_to_it(self):
+        body = _BODIES["json"]
+        fetch = self._answers(body, body="late", json=lambda: time.sleep(0.05))
+        assert "timeout" == getattr(self._read(body, 10, fetch=fetch).err, "code", None)
+
+    def test_an_answer_is_let_go_once_whether_it_is_late_or_read(self):
+        for body in (_TEXT, _BODIES["error"]):
+            for ms, wait, code in ((20, 0.05, "timeout"),
+                                   (20000, 0, "request_status" if 400 <= body[0] else None)):
+                source = _Source(body[2], wait)
+                result = self._read(body, ms, fetch=self._answers(body, body=source))
+                assert (code, 1) == (getattr(result.err, "code", None), source.released), result.err
+
+    def test_a_body_that_breaks_off_keeps_its_error(self):
+        cut = OSError("cut")
+        source = _Source(_FILL, after=cut)
+        result = self._read(_TEXT, 20000, fetch=self._answers(_TEXT, body=source))
+        assert (cut, 1) == (result.err, source.released)
+
+    # A long text stops at the bound, and a file is not the pipeline's to read.
+    def test_a_body_is_read_no_further_than_the_pipeline_reads_it(self):
+        cases = [(_TEXT, "", 70, "response_too_large"), (_TEXT, "1000", 0, "response_too_large")]
+        if "raw" in CODEC:
+            cases.append(((200, "image/png", "", _FILE), "", 0, None))
+        for body, length, most, code in cases:
+            source = _Source("x" * 1000)
+            headers = {"content-type": body[1], "content-length": length}
+            result = self._read(body, 20000, limit={"buffer": 64},
+                                fetch=self._answers(body, headers=headers, body=source))
+            assert (code, most, 1) == (getattr(result.err, "code", None), source.sent, source.released)
+
+    @pytest.mark.skipif(not has_feature("retry"), reason="retry not in this SDK")
+    def test_retry_tries_an_attempt_again_whose_body_stalls(self):
+        with _SlowServer(_TEXT, lambda n: (2 if 1 == n else 1, 3)) as server:
+            result = self._read(_TEXT, 0, server.base, feature=[
+                {"name": "timeout", "active": True, "ms": 200},
+                {"name": "retry", "active": True, "count": 1, "delay": {"min": 0}}])
+        assert (None, _FILL, 2) == (result.err, result.text, server.sent)
 
 
 # --- ratelimit ----------------------------------------------------------------

@@ -7,6 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use common::*;
 
@@ -1346,26 +1347,36 @@ fn pipeline_answer_is_read_by_its_json_unless_it_says_it_has_no_body() {
 const STREAM: &str = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n";
 const EVENTS: &str = "text/event-stream";
 
-// The base URL of a server that answers one request with a head and what `write` adds to it.
-fn served(head: String, write: impl FnOnce(&mut TcpStream) + Send + 'static) -> String {
+type Rest = Box<dyn FnOnce(&mut TcpStream) + Send>;
+
+// The base URL of a server that gives each request the next of its answers: a head and what `Rest` adds to it.
+fn served_each(answers: Vec<(String, Rest)>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
     let base = format!("http://{}", listener.local_addr().expect("its address"));
     std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().expect("a request");
-        let mut reader = BufReader::new(socket.try_clone().expect("its reader"));
-        let (mut line, mut size) = (String::from("-"), 0);
-        while !line.trim().is_empty() {
-            line.clear();
-            reader.read_line(&mut line).expect("a header");
-            if let Some(length) = line.to_lowercase().strip_prefix("content-length:") {
-                size = length.trim().parse().expect("a length");
-            }
+        for (head, write) in answers {
+            let (mut socket, _) = listener.accept().expect("a request");
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(socket.try_clone().expect("its reader"));
+                let (mut line, mut size) = (String::from("-"), 0);
+                while !line.trim().is_empty() {
+                    line.clear();
+                    reader.read_line(&mut line).expect("a header");
+                    if let Some(length) = line.to_lowercase().strip_prefix("content-length:") {
+                        size = length.trim().parse().expect("a length");
+                    }
+                }
+                reader.read_exact(&mut vec![0u8; size]).expect("the body");
+                let _ = socket.write_all(head.as_bytes());
+                write(&mut socket);
+            });
         }
-        reader.read_exact(&mut vec![0u8; size]).expect("the body");
-        let _ = socket.write_all(head.as_bytes());
-        write(&mut socket);
     });
     base
+}
+
+fn served(head: String, write: impl FnOnce(&mut TcpStream) + Send + 'static) -> String {
+    served_each(vec![(head, Box::new(write))])
 }
 
 fn reply(status: u16, media: &str, text: &str) -> String {
@@ -1383,13 +1394,17 @@ fn live(mut sdkopts: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
 
 // One operation through the pipeline's own steps and the SDK's own transport.
 fn answered(opname: &str, sdkopts: Vec<(&str, Value)>, base: String) -> Rc<Context> {
+    answered_as("json", opname, sdkopts, base)
+}
+
+fn answered_as(kind: &str, opname: &str, sdkopts: Vec<(&str, Value)>, base: String) -> Rc<Context> {
     let client = live(sdkopts);
     let utility = client.get_utility();
     let ctx = pl_ctx(&client, &utility, None);
     *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![("name", Value::str(opname))])));
     *ctx.point.borrow_mut() = jo(vec![
-        ("response", jo(vec![("kind", Value::str("json")), ("media", Value::str("application/json"))])),
-        ("transform", jo(vec![("res", Value::str("`body.item`"))])),
+        ("response", jo(vec![("kind", Value::str(kind)), ("media", Value::str("application/json"))])),
+        ("transform", jo(vec![("res", Value::str(if "raw" == kind { "`body`" } else { "`body.item`" }))])),
     ]);
     *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
         ("base", Value::str(base)),
@@ -1526,4 +1541,148 @@ fn pipeline_event_stream_direct_answers_its_text_as_the_data() {
         assert_eq!(getp(&res, "ok"), Value::Bool(false));
         assert!(vs::stringify(&getp(&res, "err"), None, false).contains(said), "{:?}", getp(&res, "err"));
     }
+}
+
+// --- a slow body under the timeout feature ---
+
+// The answers a deadline covers: status, media type, body, and what the point declares.
+fn slow_kinds() -> Vec<(u16, &'static str, String, &'static str)> {
+    let json = format!("{{\"item\": {{\"id\": \"e1\"}}, \"pad\": \"{}\"}}", "x".repeat(400));
+    let mut kinds = vec![
+        (200, "application/json", json.clone(), "json"),
+        (500, "application/json", json, "json"),
+        (200, EVENTS, STREAM.repeat(20), "json"),
+    ];
+    if RUSTCRATE::utility::codec::reader().is_some() {
+        kinds.push((200, "text/plain", "line\n".repeat(200), "raw"));
+    }
+    kinds
+}
+
+// The body in parts, with a pause before each part but the first.
+fn slowly(status: u16, media: &str, text: &str, parts: usize, pause: u64) -> (String, Rest) {
+    let head = format!(
+        "HTTP/1.1 {} Said\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        status, media, text.len()
+    );
+    let text = text.to_string();
+    (head, Box::new(move |socket| {
+        for (at, part) in text.as_bytes().chunks(text.len() / parts + 1).enumerate() {
+            if 0 < at {
+                std::thread::sleep(Duration::from_millis(pause));
+            }
+            if socket.write_all(part).is_err() {
+                return;
+            }
+        }
+    }))
+}
+
+fn limited(ms: f64) -> Vec<(&'static str, Value)> {
+    vec![("feature", jo(vec![("timeout", jo(vec![("active", Value::Bool(true)), ("ms", Value::Num(ms))]))]))]
+}
+
+fn code_of(ctx: &Rc<Context>) -> Option<String> {
+    result_of(ctx).borrow().err.clone().map(|e| e.code)
+}
+
+#[test]
+fn pipeline_slow_body_is_read_where_it_ends_before_the_deadline() {
+    if !fh_present(&["timeout"]) {
+        return;
+    }
+    for (status, media, text, kind) in slow_kinds() {
+        let base = served_each(vec![slowly(status, media, &text, 5, 30)]);
+        let ctx = answered_as(kind, "load", limited(20000.0), base);
+        let want = match (status, kind) {
+            (500, _) => (Some("request_status".to_string()), Value::Noval),
+            (_, "json") if EVENTS != media => (None, jo(vec![("id", Value::str("e1"))])),
+            _ => (None, text_record(&text)),
+        };
+        let got = if 500 == status { Value::Noval } else { record_of(&ctx) };
+        assert_eq!((code_of(&ctx), got), want, "{} {}", status, media);
+    }
+}
+
+// The server goes on for longer than the test allows, so a client that reads to the end fails it.
+#[test]
+fn pipeline_slow_body_that_stalls_or_trickles_ends_at_the_deadline() {
+    if !fh_present(&["timeout"]) {
+        return;
+    }
+    for (status, media, text, kind) in slow_kinds() {
+        for (parts, pause) in [(2, 3000), (10, 330)] {
+            let base = served_each(vec![slowly(status, media, &text, parts, pause)]);
+            let start = Instant::now();
+            let ctx = answered_as(kind, "load", limited(400.0), base);
+            let took = start.elapsed().as_millis();
+            assert_eq!(code_of(&ctx), Some("timeout".to_string()), "{} {} {}", status, media, parts);
+            assert!((400..2000).contains(&took), "{} {} {}: {} ms", status, media, parts, took);
+        }
+    }
+}
+
+#[test]
+fn pipeline_slow_body_of_a_raw_request_ends_at_the_deadline() {
+    if !fh_present(&["timeout"]) {
+        return;
+    }
+    for (_, media, text, _) in slow_kinds().into_iter().filter(|kind| "json" == kind.3 && 200 == kind.0) {
+        let base = served_each(vec![slowly(200, media, &text, 2, 3000)]);
+        let mut sdkopts = limited(400.0);
+        sdkopts.push(("base", Value::str(base)));
+        let start = Instant::now();
+        let res = live(sdkopts).direct(jo(vec![("path", Value::str("thing"))])).expect("an envelope");
+        let took = start.elapsed().as_millis();
+        assert_eq!(getp(&res, "ok"), Value::Bool(false));
+        let err = vs::stringify(&getp(&res, "err"), None, false);
+        assert!(err.contains("exceeded timeout of 400ms"), "{}: {}", media, err);
+        assert!((400..2000).contains(&took), "{}: {} ms", media, took);
+    }
+}
+
+// The first hop takes most of the time there is, and the last answer has only what is left.
+#[test]
+fn pipeline_slow_body_after_a_redirect_has_the_time_that_is_left() {
+    if !fh_present(&["timeout"]) {
+        return;
+    }
+    let (_, media, text, _) = slow_kinds().remove(0);
+    let moved = "HTTP/1.1 303 Said\r\nlocation: /next\r\ncontent-length: 0\r\nconnection: close\r\n";
+    let base = served_each(vec![
+        (moved.to_string(), Box::new(|socket| {
+            std::thread::sleep(Duration::from_millis(900));
+            let _ = socket.write_all(b"\r\n");
+        })),
+        slowly(200, media, &text, 2, 3000),
+    ]);
+    let start = Instant::now();
+    let ctx = answered("load", limited(1200.0), base);
+    let took = start.elapsed().as_millis();
+    assert_eq!(code_of(&ctx), Some("timeout".to_string()));
+    assert!((1200..2000).contains(&took), "{} ms", took);
+}
+
+#[test]
+fn pipeline_slow_body_is_tried_again_by_a_retry_around_the_deadline() {
+    if !fh_present(&["timeout", "retry"]) {
+        return;
+    }
+    let (status, media, text, _) = slow_kinds().remove(0);
+    let base = served_each(vec![
+        slowly(status, media, &text, 2, 3000),
+        slowly(status, media, &text, 1, 0),
+    ]);
+    let feature = |name: &str, extra: Vec<(&str, Value)>| {
+        let own = jo(vec![("name", Value::str(name)), ("active", Value::Bool(true))]);
+        extra.into_iter().for_each(|(key, value)| setp(&own, key, value));
+        own
+    };
+    let start = Instant::now();
+    let ctx = answered("load", vec![("feature", ja(vec![
+        feature("timeout", vec![("ms", Value::Num(400.0))]),
+        feature("retry", vec![("count", Value::Num(1.0)), ("delay", jo(vec![("min", Value::Num(1.0))]))]),
+    ]))], base);
+    assert_eq!((code_of(&ctx), record_of(&ctx)), (None, jo(vec![("id", Value::str("e1"))])));
+    assert!(start.elapsed() < Duration::from_millis(2000), "{:?}", start.elapsed());
 }

@@ -45,7 +45,7 @@ function isZigPrimitive(name: string): boolean {
 const ZIG_SDK_NAMES = new Set<string>([
   'active', 'allow', 'answer', 'at', 'binary', 'body_err', 'carried', 'cfg',
   'config', 'content_length', 'ctl', 'ctrl', 'ctx', 'ctxmod', 'direct', 'e',
-  'entopts', 'errmod', 'errors', 'events', 'extend', 'extended', 'f', 'failed',
+  'entopts', 'errmod', 'errors', 'extend', 'extended', 'f', 'failed',
   'feature_order', 'features', 'fetchargs', 'fetchargs_in', 'fetchdef',
   'fetched', 'first', 'fname', 'fname_v', 'gen', 'get_root_ctx', 'get_utility',
   'given', 'graphql', 'h', 'has_accept', 'have', 'headers', 'hit', 'it', 'jf',

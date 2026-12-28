@@ -1,6 +1,7 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 use crate::core::control::{Control, Transfer};
 use crate::core::error::ProjectNameError;
@@ -119,6 +120,8 @@ pub struct Context {
     // A response body a transport hands over unread, as the transport
     // contract's `stream`: the closed value union cannot carry a reader.
     pub stream_in: RefCell<Option<Box<dyn std::io::Read>>>,
+    // When the SDK's own transport must have read the answer, body included.
+    pub until: Cell<Option<Instant>>,
 }
 
 impl Context {
@@ -304,6 +307,7 @@ impl Context {
             sources: RefCell::new(None),
             plan: RefCell::new(None),
             stream_in: RefCell::new(None),
+            until: Cell::new(None),
         });
 
         if let Some(transfer) = ctxspec.transfer {

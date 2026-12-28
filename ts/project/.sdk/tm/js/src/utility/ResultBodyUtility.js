@@ -3,11 +3,11 @@ const { OPTSPEC } = require('../Schema')
 
 const { isBytes, toBytes } = require('./BinaryUtility')
 const {
-  RAW_BODY, headerInteger, headerValue, isBinaryResponse, isEventStream, isStream,
+  RAW_BODY, headerInteger, headerValue, isBinaryResponse, isEventStream, isStream, jsonText,
 } = require('./MediaUtility')
 const { OPTION, option } = require('./OptionUtility')
 const { getpath } = require('./StructUtility')
-const { bodyFailure, cancelBody, lengthFailure, numericOption } = require('./TransferUtility')
+const { bodyFailure, cancelBody, lengthFailure, numericOption, replayed } = require('./TransferUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Response>} Response */
@@ -31,13 +31,14 @@ async function resultBody(ctx) {
 
   if (result) {
     const raw = ctx.utility.codec?.raw
-    if (null != response && 'raw' === ctx.point?.response?.kind && 'function' === typeof raw &&
-      null == result.err && null == response.err && result.status < 400) {
+    const { reader, takes } = answerReader(ctx, result.status, response?.headers)
+    if (null != response && ('text' === reader || 'file' === reader) && 'function' === typeof raw &&
+      null == result.err && null == response.err) {
       await raw(ctx)
       return result
     }
-    else if (null != response && true === ctx.point?.response?.binary && 400 <= result.status) {
-      const text = await boundedText(response, ERROR_BODY_MAX)
+    else if (null != response && 'failed' === reader) {
+      const text = await boundedText(response, takes)
       try {
         result.body = '' === text.trim() ? undefined : JSON.parse(text)
       }
@@ -45,7 +46,7 @@ async function resultBody(ctx) {
     }
     else if (response && response.json && hasBody(response)) {
       try {
-        const events = eventAnswer(ctx) ? await eventText(ctx, response) : undefined
+        const events = 'events' === reader ? await eventText(ctx, response) : undefined
         result.body = null == events ? await response.json() : eventBody(events)
         result.text = events ?? await bodyText(response)
       }
@@ -77,16 +78,103 @@ async function resultBody(ctx) {
 }
 
 
+// Which reader takes an answer's body, and the most bytes it takes: none of
+// a text whose stated length is past the bound, and of a longer one the byte
+// that refuses it. A raw request reads every answer whole.
+/**
+ * @param {Context} ctx
+ * @param {number} status
+ * @param {any} headers
+ * @returns {{ reader: string, takes: number }}
+ */
+function answerReader(ctx, status, headers) {
+  const { kind, binary } = ctx.point?.response ?? {}
+  const failed = 400 <= status
+  if (true === binary && (failed || 'raw' === kind)) {
+    return failed ? { reader: 'failed', takes: ERROR_BODY_MAX } : { reader: 'file', takes: 0 }
+  }
+  const reader = 'raw' === kind && !failed ? 'text' :
+    null == ctx.out?.direct && eventAnswer(ctx, status, headers) ? 'events' : 'json'
+  const max = 'json' === reader ? Infinity : maxBuffer(ctx)
+  return { reader, takes: max < (statedLength(headers) ?? 0) ? 0 : max + 1 }
+}
+
+
+// An answer whose body is read now, as far as its reader takes it, and given
+// again to whoever reads it next, the failure of the first read included. A
+// platform's answer stays one. Once `lapse` settles, the body is let go.
+/**
+ * @param {Context} ctx
+ * @param {any} res
+ * @param {Promise<any>} lapse
+ * @returns {Promise<any>}
+ */
+async function readAhead(ctx, res, lapse) {
+  if (null == res || res instanceof Error || null === res.body || noBody(res.status, res.headers)) {
+    return res
+  }
+  const { reader, takes } = answerReader(ctx, res.status ?? -1, res.headers)
+  if ('file' === reader) {
+    return res
+  }
+  const { status, statusText, headers, url, body } = res
+  const platform = globalThis.Response
+  const own = 'function' === typeof platform && res instanceof platform && isStream(body) &&
+    platform.prototype.text === res.text
+  const source = 'failed' === reader ? res.stream ?? body : body
+  const asked = 'failed' === reader && 'function' === typeof res.text && !isStream(source) && !isWhole(source)
+
+  if (null != source && !asked && (own || 'text' === reader || 'failed' === reader)) {
+    if (0 === takes || !isStream(source) || source.locked || res.bodyUsed) {
+      return res
+    }
+    const again = await replayed(source, takes, lapse)
+    return own ? answerOver(platform, res, again) :
+      { ...res, status, statusText, headers, url, body: again, ...(null == res.stream ? {} : { stream: again }) }
+  }
+
+  const name = 'function' === typeof res.text ? 'text' : 'json'
+  if ('function' !== typeof res[name]) {
+    return res
+  }
+  const read = Promise.resolve().then(() => res[name]())
+  await Promise.race([read.catch(() => undefined), lapse.then(() => cancelBody(res))])
+  return {
+    ...res, status, statusText, headers, url, body,
+    json: async () => JSON.parse(jsonText(await read)), [name]: () => read,
+  }
+}
+
+
+// A platform's answer over another body. What its constructor does not take or
+// refuses, such as a status past 599, is set as it was.
+/**
+ * @param {any} platform
+ * @param {any} res
+ * @param {any} body
+ * @returns {any}
+ */
+function answerOver(platform, res, body) {
+  const { status, statusText, headers } = res
+  const again = new platform(body, { status: status < 600 ? status : 200, statusText, headers })
+  for (const name of ['url', 'status', 'ok', 'redirected', 'type']) {
+    Object.defineProperty(again, name, { value: res[name] })
+  }
+  return again
+}
+
+
 // An event stream where the model gives JSON. A list keeps its error: a
 // stream is no list of records.
 /**
  * @param {Context} ctx
+ * @param {any} status
+ * @param {any} headers
  * @returns {boolean}
  */
-function eventAnswer(ctx) {
+function eventAnswer(ctx, status, headers) {
   return null == ctx.result?.err && 'list' !== ctx.op?.name &&
-    'raw' !== ctx.point?.response?.kind &&
-    isEventStream(ctx.result?.status, ctx.response?.headers)
+    'raw' !== ctx.point?.response?.kind && isEventStream(status, headers)
 }
 
 
@@ -126,7 +214,8 @@ function eventBody(text) {
  * @returns {boolean}
  */
 function eventRecord(ctx) {
-  return eventAnswer(ctx) && 'string' === typeof ctx.result?.body?.[RAW_BODY]
+  return eventAnswer(ctx, ctx.result?.status, ctx.response?.headers) &&
+    'string' === typeof ctx.result?.body?.[RAW_BODY]
 }
 
 
@@ -149,6 +238,17 @@ async function readText(ctx, response) {
 function maxBuffer(ctx) {
   return numericOption(option(ctx, OPTION['limit.buffer']),
     numericOption(getpath(OPTSPEC, OPTION['limit.buffer'].path), 16777216))
+}
+
+
+// Past every bound where the header is a number too large to read.
+/**
+ * @param {any} headers
+ * @returns {number | undefined}
+ */
+function statedLength(headers) {
+  const stated = headerInteger(headers, 'content-length')
+  return null === stated ? Infinity : stated
 }
 
 
@@ -190,12 +290,11 @@ function tooLarge(ctx, code, max, declared) {
  */
 async function readBounded(ctx, response, max, code, file = false) {
   const body = response?.body
-  const stated = headerInteger(response?.headers, 'content-length')
-  const declared = null === stated ? Infinity : stated
+  const stated = statedLength(response?.headers)
 
-  if (null != declared && max < declared) {
+  if (null != stated && max < stated) {
     await cancel(body)
-    throw tooLarge(ctx, code, max, null === stated ? undefined : declared)
+    throw tooLarge(ctx, code, max, Infinity === stated ? undefined : stated)
   }
 
   /** @type {Uint8Array[]} */
@@ -211,7 +310,7 @@ async function readBounded(ctx, response, max, code, file = false) {
     if (max < count) {
       throw (refused = tooLarge(ctx, code, max))
     }
-    const over = file ? lengthFailure(ctx, count, stated ?? undefined, false) : undefined
+    const over = file ? lengthFailure(ctx, count, stated, false) : undefined
     if (null != over) {
       throw (refused = over)
     }
@@ -222,9 +321,9 @@ async function readBounded(ctx, response, max, code, file = false) {
     await readAll(ctx, body, response, take, max, code)
   }
   catch (err) {
-    throw file && err !== refused ? bodyFailure(ctx, err, count, stated ?? undefined) : err
+    throw file && err !== refused ? bodyFailure(ctx, err, count, stated) : err
   }
-  const short = file ? lengthFailure(ctx, count, stated ?? undefined, true) : undefined
+  const short = file ? lengthFailure(ctx, count, stated, true) : undefined
   if (null != short) {
     throw short
   }
@@ -288,6 +387,16 @@ async function readAll(ctx, body, response, take, max, code) {
 }
 
 
+// Whether a body is there already, with nothing of it still to come.
+/**
+ * @param {any} body
+ * @returns {boolean}
+ */
+function isWhole(body) {
+  return 'string' === typeof body || ArrayBuffer.isView(body)
+}
+
+
 // A body's first `max` bytes as text; the rest is never read.
 /**
  * @param {Response} response
@@ -303,8 +412,8 @@ async function boundedText(response, max) {
       undefined
   try {
     if (null == iterator) {
-      const whole = null != source && 'string' !== typeof source && !ArrayBuffer.isView(source) &&
-        'function' === typeof response.text ? await response.text() : source
+      const whole = null != source && !isWhole(source) && 'function' === typeof response.text ?
+        await response.text() : source
       const bytes = 'string' === typeof whole ? new TextEncoder().encode(whole) :
         ArrayBuffer.isView(whole) ? new Uint8Array(whole.buffer, whole.byteOffset, whole.byteLength) :
           new Uint8Array(0)
@@ -444,6 +553,7 @@ module.exports = {
   hasBody,
   maxBuffer,
   noBody,
+  readAhead,
   readBounded,
   readText,
   resultBody,

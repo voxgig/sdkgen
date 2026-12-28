@@ -251,6 +251,7 @@ function tlsTrust(fingerprintopt, caopt) {
 // nothing is written before it passes. An http request without `plain`, or
 // one through a proxy dispatcher, goes to the platform's fetch.
 /**
+ * @param {Context} ctx
  * @param {{ pin: string, ca: string } | undefined} trust
  * @param {boolean} [plain]
  * @returns {any}

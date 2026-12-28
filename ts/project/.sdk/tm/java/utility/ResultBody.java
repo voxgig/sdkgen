@@ -1,5 +1,6 @@
 package JAVAPACKAGE.utility;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
@@ -9,8 +10,12 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkError;
@@ -58,18 +63,17 @@ public final class ResultBody {
 
     if (result != null) {
       Object raw = ctx.utility.codec == null ? null : ctx.utility.codec.get("raw");
-      if (response != null && raw instanceof Utility.RawFn
-          && "raw".equals(Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"))
-          && result.err == null && response.err == null && result.status < 400) {
+      String reader = response == null ? ""
+          : answerReader(ctx, result.status, response.headers).reader();
+      if (("text".equals(reader) || "file".equals(reader)) && raw instanceof Utility.RawFn
+          && result.err == null && response.err == null) {
         ((Utility.RawFn) raw).read(ctx);
         return result;
       }
-      if (response != null && 400 <= result.status
-          && Boolean.TRUE.equals(Struct.getprop(Struct.getprop(ctx.point, "response"), "binary"))) {
+      if ("failed".equals(reader)) {
         boundedError(response);
       }
-      if (response != null && response.body != null && result.err == null
-          && isEventAnswer(ctx, result.status, response.headers)) {
+      if ("events".equals(reader) && response.body != null && result.err == null) {
         readEvents(ctx, response, result);
         return result;
       }
@@ -91,6 +95,148 @@ public final class ResultBody {
     }
 
     return result;
+  }
+
+  record Reading(String reader, long takes) {}
+
+  // Which reader takes an answer's body, and the most bytes it takes: none of
+  // a text whose stated length is past the bound, and of a longer one the byte
+  // that refuses it. A raw request reads every answer whole.
+  static Reading answerReader(Context ctx, int status, Object headers) {
+    Object response = Struct.getprop(ctx.point, "response");
+    boolean raw = "raw".equals(Struct.getprop(response, "kind"));
+    boolean file = Boolean.TRUE.equals(Struct.getprop(response, "binary"));
+    if (file && 400 <= status) {
+      return new Reading("failed", ERROR_BODY_MAX);
+    }
+    if (file && raw) {
+      return new Reading("file", 0);
+    }
+    boolean text = raw && status < 400;
+    if (!text && (ctx.out != null && ctx.out.get("direct") != null
+        || !isEventAnswer(ctx, status, headers))) {
+      return new Reading("json", Long.MAX_VALUE);
+    }
+    long max = Media.maxBuffer(ctx);
+    long stated = Transfer.headerInteger(headers, "content-length");
+    return new Reading(text ? "text" : "events",
+        Transfer.UNFIT == stated || max < stated ? 0 : max + 1);
+  }
+
+  // An answer whose body is read now, as far as its reader takes it, and read
+  // again by whoever comes next, the failure of this read included. The body
+  // is let go once: with the answer, or when lapse completes.
+  @SuppressWarnings("unchecked")
+  public static Object readAhead(Context ctx, Object res, CompletableFuture<Void> lapse) {
+    Map<String, Object> answer = Helpers.toMapAny(res);
+    if (answer == null || lapse.isDone()) {
+      return res;
+    }
+    int status = Helpers.toInt(answer.get("status"));
+    Object headers = answer.get("headers");
+    Reading reading = answerReader(ctx, status, headers);
+    boolean json = "json".equals(reading.reader());
+    Object source = "failed".equals(reading.reader()) && answer.get("stream") != null
+        ? answer.get("stream") : answer.get("body");
+    boolean streamed = source instanceof InputStream || source instanceof Reader;
+    if (204 == status || 304 == status || 0 == Transfer.headerInteger(headers, "content-length")
+        || "file".equals(reading.reader()) || (streamed && 0 == reading.takes())) {
+      return res;
+    }
+
+    Map<String, Object> again = new LinkedHashMap<>(answer);
+    if (streamed) {
+      HeldBody held = new HeldBody(source);
+      lapse.thenRun(held::abandon);
+      for (String name : new String[] {"stream", "body"}) {
+        if (source == answer.get(name)) {
+          again.put(name, held);
+        }
+      }
+      if (!json) {
+        held.fill(reading.takes());
+        return again;
+      }
+    }
+    if (answer.get("json") instanceof Supplier && Response.hasBody(answer)
+        && !"text".equals(reading.reader())) {
+      try {
+        Object value = ((Supplier<Object>) answer.get("json")).get();
+        again.put("json", (Supplier<Object>) () -> value);
+      }
+      catch (RuntimeException err) {
+        again.put("json", (Supplier<Object>) () -> {
+          throw err;
+        });
+      }
+    }
+    return again;
+  }
+
+  // What was read of a body, then the failure that came or what is still
+  // unread. Its source is closed once.
+  private static final class HeldBody extends InputStream {
+    private final Object source;
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private InputStream ahead = InputStream.nullInputStream();
+    private Exception failed;
+    private boolean ended;
+
+    HeldBody(Object source) {
+      this.source = source;
+    }
+
+    void fill(long max) {
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      byte[] chunk = new byte[8192];
+      try {
+        while (!this.ended && out.size() < max) {
+          int n = next(this.source, chunk);
+          this.ended = n < 0;
+          out.write(chunk, 0, Math.max(0, n));
+        }
+      }
+      catch (IOException | RuntimeException err) {
+        this.failed = err;
+      }
+      this.ahead = new ByteArrayInputStream(out.toByteArray());
+    }
+
+    // On its own thread: a reader's close waits for the read it would end.
+    void abandon() {
+      Thread closing = new Thread(this::close);
+      closing.setDaemon(true);
+      closing.start();
+    }
+
+    @Override
+    public int read() throws IOException {
+      byte[] one = new byte[1];
+      return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+    }
+
+    @Override
+    public int read(byte[] into, int off, int len) throws IOException {
+      int n = this.ahead.read(into, off, len);
+      while (n < 0 && !this.ended) {
+        if (this.failed instanceof IOException) {
+          throw (IOException) this.failed;
+        }
+        if (this.failed != null) {
+          throw (RuntimeException) this.failed;
+        }
+        fill(1);
+        n = this.ahead.read(into, off, len);
+      }
+      return n;
+    }
+
+    @Override
+    public void close() {
+      if (this.closed.compareAndSet(false, true)) {
+        cancel(this.source);
+      }
+    }
   }
 
   // An event stream where the model gives JSON. A list keeps its error: a
@@ -176,25 +322,14 @@ public final class ResultBody {
 
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     if (body instanceof InputStream || body instanceof Reader) {
-      InputStream in = body instanceof InputStream ? (InputStream) body : null;
+      byte[] chunk = new byte[8192];
       try {
-        if (in != null) {
-          byte[] chunk = new byte[8192];
-          for (int n = read(ctx, in, chunk, file, out.size(), declared); 0 <= n;
-              n = read(ctx, in, chunk, file, out.size(), declared)) {
-            take(ctx, code, max, out, chunk, n);
-            SdkError over = file ? Transfer.lengthFailure(ctx, out.size(), declared, false) : null;
-            if (over != null) {
-              throw over;
-            }
-          }
-        }
-        else {
-          char[] chunk = new char[8192];
-          Reader reader = (Reader) body;
-          for (int n = reader.read(chunk); 0 <= n; n = reader.read(chunk)) {
-            byte[] bytes = new String(chunk, 0, n).getBytes(StandardCharsets.UTF_8);
-            take(ctx, code, max, out, bytes, bytes.length);
+        for (int n = read(ctx, body, chunk, file, out.size(), declared); 0 <= n;
+            n = read(ctx, body, chunk, file, out.size(), declared)) {
+          take(ctx, code, max, out, chunk, n);
+          SdkError over = file ? Transfer.lengthFailure(ctx, out.size(), declared, false) : null;
+          if (over != null) {
+            throw over;
           }
         }
       }
@@ -217,17 +352,33 @@ public final class ResultBody {
     return out.toByteArray();
   }
 
-  private static int read(Context ctx, InputStream in, byte[] chunk, boolean file, long count,
+  private static int read(Context ctx, Object body, byte[] chunk, boolean file, long count,
       Long declared) throws IOException {
     if (!file) {
-      return in.read(chunk);
+      return next(body, chunk);
     }
     try {
-      return in.read(chunk);
+      return next(body, chunk);
     }
     catch (IOException | RuntimeException err) {
       throw Transfer.bodyFailure(ctx, err, count, declared);
     }
+  }
+
+  // The next bytes of a body, a text's in UTF-8 with no pair of surrogates
+  // apart: -1 at its end.
+  private static int next(Object body, byte[] chunk) throws IOException {
+    if (body instanceof InputStream) {
+      return ((InputStream) body).read(chunk);
+    }
+    char[] text = new char[chunk.length / 3];
+    int n = ((Reader) body).read(text, 0, text.length - 1);
+    if (0 < n && Character.isHighSurrogate(text[n - 1])) {
+      n += Math.max(0, ((Reader) body).read(text, n, 1));
+    }
+    byte[] bytes = new String(text, 0, Math.max(0, n)).getBytes(StandardCharsets.UTF_8);
+    System.arraycopy(bytes, 0, chunk, 0, bytes.length);
+    return n < 0 ? n : bytes.length;
   }
 
   private static void take(Context ctx, String code, long max, ByteArrayOutputStream out,

@@ -7,6 +7,8 @@
 // compiles with the COMPLETE feature set - it is listed in the csharp
 // target's `feature.fullset` and dropped when a project trims its features.
 
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -873,6 +875,316 @@ public class FeatureTimeoutTest
             (new TimeoutFeature(), new Dictionary<string, object?> { ["active"] = false }));
         var res = h.Op(new FhOpSpec { Op = "load" });
         Assert.True(res.Ok, $"expected success: {res.Err}");
+    }
+}
+
+// The headers of an answer come at once and its body later: the deadline and
+// the caller's cancel hold until the body has been read.
+public class FeatureTimeoutBodyTest
+{
+    private static readonly string Fill = new('x', 20);
+
+    // A worker whose attempt the deadline gave up keeps its thread until the
+    // transport returns. The pool adds one at a time beyond its minimum, too
+    // slowly for the deadlines here.
+    static FeatureTimeoutBodyTest() => ThreadPool.SetMinThreads(64, 64);
+
+    private static Dictionary<string, object?> Map(params (string Name, object? Value)[] entries) =>
+        entries.ToDictionary(entry => entry.Name, entry => entry.Value);
+
+    // An answer, what its point declares, and the body the pipeline gives.
+    private sealed record Kind(string Name, int Status, string Type, string Text,
+        Dictionary<string, object?> Response, Dictionary<string, object?> Body)
+    {
+        // A transport of the caller's that answers so.
+        public (string, object?) Answers(params (string Name, object? Value)[] more)
+        {
+            var res = Map(("status", Status), ("statusText", "OK"), ("headers", Map(("content-type", Type))));
+            foreach (var (name, value) in more)
+            {
+                res[name] = value;
+            }
+            Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch = (_, _) => res;
+            return ("system", Map(("fetch", fetch)));
+        }
+
+        // One request through the pipeline's own steps, under a deadline of ms.
+        public Result Read(int ms, string url, CancellationToken signal,
+            params (string Name, object? Value)[] more)
+        {
+            var opts = Map(("auth", Map(("active", false))),
+                ("feature", Map(("timeout", Map(("active", true), ("ms", ms))))));
+            foreach (var (name, value) in more)
+            {
+                opts[name] = value;
+            }
+            var client = new ProjectNameSDK(TestRunner.AtPath(opts));
+            var utility = client.GetUtility();
+            var ctx = utility.MakeContext(Map(("opname", "load"), ("ctrl", Map(("signal", signal)))),
+                client.GetRootCtx());
+            ctx.Op = new Operation(Map(("name", "load")));
+            ctx.Point = Map(("response", Response), ("transform", Map(("res", "`body`"))));
+            ctx.Spec = new Spec(Map(("base", url), ("path", "thing"), ("method", "GET"),
+                ("headers", Map()), ("step", "s")));
+            utility.MakeRequest(ctx);
+            utility.MakeResponse(ctx);
+            return ctx.Result!;
+        }
+    }
+
+    private static readonly Kind Json = new("a JSON body", 200, "application/json",
+        "{\"id\":\"" + Fill + "\"}", Map(("kind", "json")), Map(("id", Fill)));
+    private static readonly Kind Text = new("a declared text", 200, "text/csv", Fill,
+        Map(("kind", "raw"), ("media", "text/csv")), Map(("$body", Fill)));
+    private static readonly Kind Events = new("an event stream", 200, "text/event-stream", Fill,
+        Map(("kind", "json")), Map(("$body", Fill)));
+    private static readonly Kind Failed = new("a file point's error", 500, "application/json",
+        "{\"why\":\"" + Fill + "\"}", Map(("kind", "raw"), ("media", "image/png"), ("binary", true)),
+        Map(("why", Fill)));
+
+    // The kinds this SDK reads: a declared text only where an operation answers
+    // one. The request made first loads the client, which outlasts a deadline.
+    private static List<Kind> Kinds()
+    {
+        using var server = new SlowServer(_ => (Json, 1, 0));
+        Json.Read(20000, server.Url, default);
+        var codec = new ProjectNameSDK(TestRunner.AtPath(Map(("auth", Map(("active", false)))))).GetUtility().Codec;
+        return codec?.GetValueOrDefault("raw") == null ? new() { Json, Events, Failed }
+            : new() { Json, Text, Events, Failed };
+    }
+
+    // The declared text, or the event stream where this SDK reads no other.
+    private static Kind AText() => Kinds().Contains(Text) ? Text : Events;
+
+    // Answers each request with the text of a kind in parts, one at once and
+    // one every ms.
+    private sealed class SlowServer : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly Func<int, (Kind Kind, int Parts, int Ms)> _answer;
+        public readonly string Url;
+        public int Sent;
+
+        public SlowServer(Func<int, (Kind Kind, int Parts, int Ms)> answer)
+        {
+            _answer = answer;
+            _listener.Start();
+            Url = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Task.Run(Serve);
+        }
+
+        public void Dispose() => _listener.Stop();
+
+        private async Task Serve()
+        {
+            while (true)
+            {
+                TcpClient conn;
+                try
+                {
+                    conn = await _listener.AcceptTcpClientAsync();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                _ = Task.Run(() => Handle(conn));
+            }
+        }
+
+        private async Task Handle(TcpClient conn)
+        {
+            using var held = conn;
+            try
+            {
+                var stream = conn.GetStream();
+                var head = new StreamReader(stream);
+                while (await head.ReadLineAsync() is { Length: > 0 })
+                {
+                }
+                var (kind, parts, ms) = _answer(Interlocked.Increment(ref Sent));
+                await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 " + kind.Status +
+                    " OK\r\ncontent-type: " + kind.Type + "\r\nconnection: close\r\n\r\n"));
+                foreach (var part in kind.Text.Chunk((kind.Text.Length + parts - 1) / parts))
+                {
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(part));
+                    await Task.Delay(ms);
+                }
+            }
+            catch (Exception)
+            {
+                // The client left.
+            }
+        }
+    }
+
+    // Gives its bytes, then ends, fails, or blocks until it is let go.
+    private sealed class Source : MemoryStream
+    {
+        private readonly Exception? _after;
+        private readonly ManualResetEventSlim? _shut;
+        private int _released;
+        public int Sent;
+
+        public Source(string text, Exception? after = null, bool blocks = false)
+            : base(Encoding.UTF8.GetBytes(text))
+        {
+            _after = after;
+            _shut = blocks ? new ManualResetEventSlim() : null;
+        }
+
+        public int Released => Volatile.Read(ref _released);
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = Sent < Capacity ? base.Read(buffer, offset, count) : 0;
+            Sent += n;
+            if (0 == n)
+            {
+                _shut?.Wait(TimeSpan.FromSeconds(3));
+            }
+            return 0 == n && _after != null ? throw _after : n;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Interlocked.Increment(ref _released);
+                _shut?.Set();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
+    public void ABodyThatComesBeforeTheDeadlineIsReadAsEver()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        foreach (var kind in Kinds())
+        {
+            using var server = new SlowServer(_ => (kind, 5, 5));
+            var result = kind.Read(20000, server.Url, default);
+            Assert.True((400 <= kind.Status) == (result.Err != null), kind.Name + ": " + result.Err);
+            Assert.Equal(kind.Body, Assert.IsType<Dictionary<string, object?>>(result.Body));
+        }
+    }
+
+    [Fact]
+    public void ABodyThatStallsOrTricklesFailsAtTheDeadline()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        foreach (var kind in Kinds())
+        {
+            foreach (var (parts, ms) in new[] { (2, 3000), (20, 20) })
+            {
+                using var server = new SlowServer(_ => (kind, parts, ms));
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var result = kind.Read(100, server.Url, default);
+                Assert.True("timeout" == Fh.ErrCode(result.Err) && watch.ElapsedMilliseconds < 2000,
+                    $"{kind.Name} in {parts} parts: got {result.Err} after {watch.ElapsedMilliseconds} ms");
+            }
+        }
+    }
+
+    [Fact]
+    public void ABodyUnderWayEndsAtTheCallersCancel()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        foreach (var kind in Kinds())
+        {
+            using var server = new SlowServer(_ => (kind, 2, 3000));
+            using var caller = new CancellationTokenSource(150);
+            var result = kind.Read(20000, server.Url, caller.Token);
+            Assert.True("request_aborted" == Fh.ErrCode(result.Err), kind.Name + ": " + result.Err);
+        }
+    }
+
+    [Fact]
+    public void ATransportWhoseAnswerReadsItsBodyLateIsHeldToTheDeadline()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        Func<object?> late = () =>
+        {
+            Thread.Sleep(1000);
+            return null;
+        };
+        foreach (var kind in new[] { Json, Failed })
+        {
+            var result = kind.Read(20, "http://h", default, kind.Answers(("body", "late"), ("json", late)));
+            Assert.True("timeout" == Fh.ErrCode(result.Err), kind.Name + ": " + result.Err);
+        }
+    }
+
+    [Fact]
+    public void AnAnswerIsLetGoOnceWhetherTheDeadlineGivesItUpOrItIsRead()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        foreach (var kind in Kinds().Where(kind => Json != kind))
+        {
+            foreach (var late in new[] { true, false })
+            {
+                var body = new Source(late ? kind.Text.Substring(0, 5) : kind.Text, blocks: late);
+                var result = kind.Read(late ? 20 : 20000, "http://h", default,
+                    kind.Answers(("body", body), ("stream", body)));
+                for (var i = 0; i < 200 && 0 == body.Released; i++)
+                {
+                    Thread.Sleep(5);
+                }
+                Thread.Sleep(10);
+                var code = late ? "timeout" : 400 <= kind.Status ? "request_status" : "";
+                Assert.True(code == Fh.ErrCode(result.Err) && 1 == body.Released,
+                    $"{kind.Name}, late {late}: got {result.Err}, let go {body.Released} time(s)");
+            }
+        }
+    }
+
+    [Fact]
+    public void ABodyThatBreaksOffKeepsItsError()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        var text = AText();
+        var cut = new InvalidOperationException("cut");
+        var result = text.Read(20000, "http://h", default, text.Answers(("body", new Source("x", cut))));
+        Assert.Same(cut, result.Err);
+    }
+
+    // A long text stops at the bound, and a file is not the pipeline's to read.
+    [Fact]
+    public void ABodyIsReadNoFurtherThanThePipelineReadsIt()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        var text = AText();
+        var file = Failed with { Name = "a file", Status = 200, Type = "image/png" };
+        foreach (var (kind, length, most, code) in new[]
+        {
+            (text, "", 8192, "response_too_large"),
+            (text, "100000", 0, "response_too_large"),
+            (file, "", 0, ""),
+        }.Where(row => file != row.Item1 || Text == text))
+        {
+            var body = new Source(new string('x', 100000));
+            var result = kind.Read(20000, "http://h", default, ("limit", Map(("buffer", 64))),
+                kind.Answers(("body", body),
+                    ("headers", Map(("content-type", kind.Type), ("content-length", length)))));
+            Assert.True(code == Fh.ErrCode(result.Err) && body.Sent <= most && 1 == body.Released,
+                $"{kind.Name}: got {result.Err}, read {body.Sent} byte(s), let go {body.Released} time(s)");
+        }
+    }
+
+    [Fact]
+    public void RetryTriesAnAttemptAgainWhoseBodyStalls()
+    {
+        if (Fh.SkipWithout("timeout", "retry")) return;
+        var text = AText();
+        using var server = new SlowServer(sent => (text, 1 == sent ? 2 : 1, 1 == sent ? 3000 : 0));
+        var result = text.Read(0, server.Url, default, ("feature", new List<object?>
+        {
+            Map(("name", "timeout"), ("active", true), ("ms", 500)),
+            Map(("name", "retry"), ("active", true), ("count", 1), ("delay", Map(("min", 0)))),
+        }));
+        Assert.True(null == result.Err && 2 == server.Sent, $"after {server.Sent} request(s): {result.Err}");
+        Assert.Equal(Fill, result.Text);
     }
 }
 

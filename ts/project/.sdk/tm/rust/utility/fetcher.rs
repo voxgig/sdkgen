@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject;
@@ -370,13 +371,17 @@ fn default_http_fetch(
     let mut hops = 0;
     let mut left = false;
 
+    // One deadline for every hop and the body: the timeout feature's, or a bound
+    // in milliseconds, for a caller beneath that feature.
+    let until = ctx.until.get().or_else(|| match getp(fetchdef, "timeout") {
+        Value::Num(ms) if 0.0 < ms => Some(Instant::now() + Duration::from_millis(ms as u64)),
+        _ => None,
+    });
+
     let resp = loop {
         let mut req = agent.request(&method, &url);
-        // A bound in milliseconds, for a caller beneath the timeout feature.
-        if let Value::Num(ms) = getp(fetchdef, "timeout") {
-            if 0.0 < ms {
-                req = req.timeout(std::time::Duration::from_millis(ms as u64));
-            }
+        if let Some(until) = until {
+            req = req.timeout(until.saturating_duration_since(Instant::now()));
         }
         for (name, value) in &headers {
             req = req.set(name, value);

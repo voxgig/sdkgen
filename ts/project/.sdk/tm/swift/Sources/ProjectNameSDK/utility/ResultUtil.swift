@@ -60,8 +60,9 @@ func resultBodyUtil(_ ctx: Context) -> Result {
   let result = ctx.result
 
   if let result = result {
-    if let resp = response, result.err == nil, resp.err == nil, result.status < 400,
-      gpath(ctx.point, "response", "kind").asString == "raw",
+    let reader = response.map { answerReader(ctx, result.status, $0.headers).reader } ?? ""
+    let raw = "text" == reader || "file" == reader
+    if let resp = response, raw, result.err == nil, resp.err == nil,
       let readRaw = ctx.utility?.codec["raw"] as? ((Context) throws -> Void)
     {
       do {
@@ -74,11 +75,9 @@ func resultBodyUtil(_ ctx: Context) -> Result {
     // An answer still unread, a file point's error among them, is read to a
     // bound for its preview, and the rest let go.
     var previewed = false
-    if let resp = response, let reader = resp.stream,
-      400 <= result.status || gpath(ctx.point, "response", "kind").asString == "raw"
-    {
+    if let resp = response, let unread = resp.stream, raw || "failed" == reader {
       previewed = true
-      let preview = boundedText(reader, errorBodyMax)
+      let preview = boundedText(unread, errorBodyMax)
       resp.cancel?()
       resp.stream = nil
       resp.body = .string(preview)
@@ -87,7 +86,7 @@ func resultBodyUtil(_ ctx: Context) -> Result {
       }
     }
     if let resp = response, result.err == nil, resp.stream != nil || !isNil(resp.body),
-      isEventAnswer(ctx, result.status, resp.headers)
+      "events" == reader
     {
       do {
         try readEvents(ctx, resp, result)
@@ -110,6 +109,150 @@ func resultBodyUtil(_ ctx: Context) -> Result {
   }
 
   return result!
+}
+
+// Which reader takes an answer's body, and the most bytes it takes: none of a
+// text whose stated length is past the bound, and of a longer one the byte
+// that refuses it. A raw request reads every answer whole.
+func answerReader(_ ctx: Context, _ status: Int, _ headers: Value) -> (reader: String, takes: Int64) {
+  if 400 <= status {
+    return ("failed", Int64(errorBodyMax))
+  }
+  let raw = gpath(ctx.point, "response", "kind").asString == "raw"
+  if raw, gpath(ctx.point, "response", "binary") == .bool(true) {
+    return ("file", 0)
+  }
+  if !raw, ctx.out["direct"] != nil || !isEventAnswer(ctx, status, headers) {
+    return ("json", Int64.max)
+  }
+  let max = maxBuffer(ctx)
+  let fits: Bool
+  switch headerInteger(headers, "content-length") {
+  case .value(let stated): fits = stated <= max
+  case .unfit: fits = false
+  case .undeclared: fits = true
+  }
+  return (raw ? "text" : "events", fits ? max + 1 : 0)
+}
+
+// An answer whose body is read now, as far as its reader takes it, and read
+// again by whoever comes next, the failure of this read included. The body is
+// let go once: by the pipeline, or when lapse ends.
+func readAhead(_ ctx: Context, _ res: Value, _ lapse: Lapse) -> Value {
+  guard let answer = res.asMap, !lapse.ended else { return res }
+  let status = toInt(gp(answer, "status"))
+  let headers = gp(answer, "headers")
+  let (reader, takes) = answerReader(ctx, status, headers)
+  if 204 == status || 304 == status || "file" == reader { return res }
+  if case .value(0) = headerInteger(headers, "content-length") { return res }
+
+  let again = VMap(answer.entries)
+  if let source = gp(answer, "stream").asNative as? (() throws -> Data?) {
+    if 0 == takes { return res }
+    let held = HeldBody(source, gp(answer, "cancel").asNative as? (() -> Void))
+    let next: () throws -> Data? = { try held.next() }
+    let release: () -> Void = { held.release() }
+    lapse.hold(release)
+    again.entries["stream"] = .nat(next)
+    again.entries["cancel"] = .nat(release)
+    if "json" != reader {
+      held.fill(takes)
+      return .map(again)
+    }
+  }
+  if "text" != reader, Response.hasBody(answer), let read = gp(answer, "json").asNative as? NativeCall0 {
+    let value = read()
+    again.entries["json"] = .nat({ () -> Value in value } as NativeCall0)
+  }
+  return .map(again)
+}
+
+// Tells a worker that no one waits for its answer any more: the body it reads
+// is let go then, or as soon as it holds one.
+final class Lapse: @unchecked Sendable {
+  private let lock = NSLock()
+  private var gone = false
+  private var release: (() -> Void)?
+
+  var ended: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return gone
+  }
+
+  func hold(_ release: @escaping () -> Void) {
+    lock.lock()
+    let late = gone
+    self.release = late ? nil : release
+    lock.unlock()
+    if late {
+      release()
+    }
+  }
+
+  // On a queue of its own: a body's cancel may wait for the read it would end.
+  func end() {
+    lock.lock()
+    gone = true
+    let held = release
+    release = nil
+    lock.unlock()
+    if let held = held {
+      DispatchQueue.global().async { held() }
+    }
+  }
+}
+
+// What was read of a body, then the failure that came or what is still
+// unread. Its source is let go once.
+private final class HeldBody: @unchecked Sendable {
+  private let source: () throws -> Data?
+  private let cancel: (() -> Void)?
+  private let lock = NSLock()
+  private var released = false
+  private var ahead = Data()
+  private var failed: Error?
+  private var ended = false
+
+  init(_ source: @escaping () throws -> Data?, _ cancel: (() -> Void)?) {
+    self.source = source
+    self.cancel = cancel
+  }
+
+  func fill(_ max: Int64) {
+    do {
+      while !ended && Int64(ahead.count) < max {
+        if let chunk = try source() {
+          ahead.append(chunk)
+        } else {
+          ended = true
+        }
+      }
+    } catch {
+      failed = error
+    }
+  }
+
+  func next() throws -> Data? {
+    if !ahead.isEmpty {
+      defer { ahead = Data() }
+      return ahead
+    }
+    if let failed = failed {
+      throw failed
+    }
+    return ended ? nil : try source()
+  }
+
+  func release() {
+    lock.lock()
+    let first = !released
+    released = true
+    lock.unlock()
+    if first {
+      cancel?()
+    }
+  }
 }
 
 // An event stream where the model gives JSON. A list keeps its error: a

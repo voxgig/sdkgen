@@ -483,12 +483,13 @@ object Fetcher {
       val encoding = info.headers().firstValue("content-encoding").orElse("").trim.toLowerCase(java.util.Locale.ROOT)
       val ctype = info.headers().firstValue("content-type").orElse("")
       val charset = charsetOf(ctype)
-      if (ctx != null && ctx.point != null &&
-          ResultBody.isEventAnswer(ctx, info.statusCode(), java.util.Map.of("content-type", ctype))) {
-        val max = Media.maxBuffer(ctx)
+      val reading = if (ctx == null || ctx.point == null) null
+        else ResultBody.answerReader(ctx, info.statusCode(), java.util.Map.of("content-type", ctype,
+          "content-length", info.headers().firstValue("content-length").orElse("")))
+      if (reading != null && "events" == reading.reader) {
         HttpResponse.BodySubscribers.mapping[InputStream, String](
           HttpResponse.BodySubscribers.ofInputStream(),
-          (in: InputStream) => { opened.set(in); eventText(in, encoding, charset, max) })
+          (in: InputStream) => { opened.set(in); eventText(in, encoding, charset, reading.takes) })
       }
       else HttpResponse.BodySubscribers.mapping[Array[Byte], String](
         HttpResponse.BodySubscribers.ofByteArray(),
@@ -504,7 +505,7 @@ object Fetcher {
   // An event stream need not end: this stops just past the bound, and the
   // result step refuses the text by what is over. A reader waits for more
   // where its stream has more available, as an inflater always says it has.
-  private def eventText(in: InputStream, encoding: String, charset: Charset, max: Long): String = {
+  private def eventText(in: InputStream, encoding: String, charset: Charset, takes: Long): String = {
     val out = new java.lang.StringBuilder()
     val chunk = new Array[Char](8192)
     try {
@@ -512,7 +513,7 @@ object Fetcher {
         override def available(): Int = 0
       }, charset)
       var n = 0
-      while (0 <= n && out.length() <= max) {
+      while (0 <= n && out.length() < takes) {
         n = reader.read(chunk)
         if (0 < n) out.append(chunk, 0, n)
       }

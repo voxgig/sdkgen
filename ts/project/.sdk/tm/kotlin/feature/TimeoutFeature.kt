@@ -11,12 +11,13 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.ResultBody
 import KOTLINPACKAGE.utility.release
 
-// Per-request timeout. Wraps the active transport and races each attempt
-// against a deadline; if the deadline wins, the request resolves to a
-// `timeout` error instead of hanging, and the answer the inner transport
-// still delivers on its own thread is let go.
+// Per-request timeout. Wraps the active transport and races each attempt, its
+// answer's body included, against a deadline; if the deadline wins, the
+// request resolves to a `timeout` error instead of hanging, and the answer the
+// inner transport still delivers on its own thread is let go.
 class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
 
   private var client: SdkClient? = null
@@ -64,9 +65,10 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
     val start = now.asLong
     val arrived = AtomicLong(Long.MAX_VALUE)
     val apart = Apart(ctx, fetchdef)
+    val lapse = CompletableFuture<Void>()
     val fut: CompletableFuture<Any?> = CompletableFuture.supplyAsync {
       try {
-        inner(apart.ctx, url, apart.fetchdef)
+        ResultBody.readAhead(apart.ctx, inner(apart.ctx, url, apart.fetchdef), lapse)
       } finally {
         arrived.set(now.asLong)
       }
@@ -75,7 +77,7 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
     try {
       val remaining = maxOf(0L, deadline - (now.asLong - start))
       val out = try {
-        await(ctx, fut, remaining, FeatureOptions.fsignal(fetchdef))
+        await(ctx, fut, lapse, remaining, FeatureOptions.fsignal(fetchdef))
       } catch (e: ExecutionException) {
         if (deadline < arrived.get() - start) {
           throw timeout(ctx, deadline)
@@ -84,23 +86,25 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
         throw unwrap(e)
       }
       if (deadline < arrived.get() - start) {
-        abandon(fut)
+        abandon(fut, lapse)
         throw timeout(ctx, deadline)
       }
       apart.keep()
       return out
     } catch (e: TimeoutException) {
-      abandon(fut)
+      abandon(fut, lapse)
       throw timeout(ctx, deadline)
     } catch (e: InterruptedException) {
-      abandon(fut)
+      abandon(fut, lapse)
       Thread.currentThread().interrupt()
       throw RuntimeException(e)
     }
   }
 
-  // An answer no one waits for any more is let go, now or when it lands.
-  private fun abandon(fut: CompletableFuture<Any?>) {
+  // An answer no one waits for any more is let go: now, while its body is
+  // read, or when it lands.
+  private fun abandon(fut: CompletableFuture<Any?>, lapse: CompletableFuture<Void>) {
+    lapse.complete(null)
     fut.thenAccept { res -> release(res) }
   }
 
@@ -153,15 +157,15 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
   }
 
   // The response, or the caller's cancel, whichever comes first.
-  private fun await(ctx: Context, fut: CompletableFuture<Any?>, ms: Long,
-    signal: java.util.concurrent.Future<*>?): Any? {
+  private fun await(ctx: Context, fut: CompletableFuture<Any?>, lapse: CompletableFuture<Void>,
+    ms: Long, signal: java.util.concurrent.Future<*>?): Any? {
     if (signal == null) {
       return fut.get(ms, TimeUnit.MILLISECONDS)
     }
     val end = System.nanoTime() + ms * 1_000_000L
     while (true) {
       if (signal.isDone) {
-        abandon(fut)
+        abandon(fut, lapse)
         throw ctx.makeError("request_aborted", "request aborted")
       }
       val left = (end - System.nanoTime()) / 1_000_000L

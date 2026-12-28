@@ -684,6 +684,31 @@ a request in flight (`ts`, `js`, `go`, `csharp`, `java`, `kotlin`, `scala`
 and `swift`) the deadline also follows the caller's own signal, so either
 one ends the request: see [Cancelling a request](#cancelling-a-request).
 
+The deadline runs until the body has been read. Where a server stops in the
+middle of a body, or sends it too slowly, the call fails with the same `timeout`
+error. That holds for an operation, for `direct()` and `graphql()`, and for a
+body of JSON, of a declared text, and of an
+[event stream](./model.md#event-streams). How a late body ends depends on the
+target:
+
+| Target | A body that is late |
+| --- | --- |
+| `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `csharp`, `swift` | The call fails at the deadline, whether the SDK's own transport sent the request or a `system.fetch` did. |
+| `py`, `rb`, `php`, `perl`, `c`, `rust`, `elixir`, `clojure` | The call fails at the deadline where the SDK's own transport sent the request. |
+| `lua` | The SDK's own transport reads the body to its end first, and the call then fails. |
+| `cpp`, `zig`, `ocaml` | The SDK has no transport of its own, and the deadline covers what `system.fetch` does before it returns. |
+
+In `lua` the deadline does not end the read itself, because LuaSocket limits
+each call on a socket and not a whole request.
+
+Outside the first row, a body that the answer of a `system.fetch` reads later,
+in its `json` function for example, is under no deadline. Only `py` measures
+that read, and fails the call once the body has been read.
+
+The `stream()` of an entity reads the whole answer before it gives the first
+item. So the deadline covers that read, and not the time the caller spends on
+the items.
+
 An attempt that is still running after its deadline has its answer dropped. In
 `go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `cpp` and `clojure`, where
 each attempt runs on a thread of its own, it works on a copy of the call: what
@@ -706,7 +731,13 @@ feature: { timeout: { active: true, ms: 10000 } }
 **Notes.** Whether the deadline covers one attempt or a whole retry
 sequence is a question of [ordering](#ordering-and-why-it-matters). With
 the default map ordering `timeout` sits outside `retry` and bounds the
-lot; put it first in the array form for a per-attempt deadline.
+lot; put it first in the array form for a per-attempt deadline. An attempt
+whose body is late then fails as any other, and `retry` sends the request again.
+
+In `py`, the fetch definition that a `system.fetch` receives carries the limit
+in two keys: `timeout`, the seconds the whole request has, and `deadline`, the
+reading of `time.monotonic()` at which they end. The `requests` transport that
+the SDK ships holds every read to it.
 
 **A file transfer has no deadline.** In `ts` and `js` a request that moves
 a binary slot's bytes is bounded instead by two limits, whether `timeout`

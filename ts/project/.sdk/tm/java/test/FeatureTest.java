@@ -33,9 +33,12 @@ import static JAVAPACKAGE.sdktest.FeatureHarness.fhOp;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhTexted;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -48,6 +51,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
@@ -55,10 +59,17 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
+import com.sun.net.httpserver.HttpHandler;
+
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Operation;
+import JAVAPACKAGE.core.ProjectNameSDK;
+import JAVAPACKAGE.core.Result;
+import JAVAPACKAGE.core.Spec;
+import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.AuditFeature;
 import JAVAPACKAGE.feature.CacheFeature;
 import JAVAPACKAGE.feature.ClienttrackFeature;
@@ -547,6 +558,282 @@ public class FeatureTest {
     }
     assertEquals(Map.of("late by the clock", 1, "after the deadline", 1, "after the cancel", 1),
         shapes, "the answers were let go " + shapes + " time(s)");
+  }
+
+  // An answer, what its point declares, and the body the pipeline gives.
+  record Kind(String name, int status, String type, String text, Map<String, Object> response,
+      Object body) {
+
+    // The text in parts, one at once and one every ms.
+    HttpHandler slow(int parts, int ms) {
+      return (exchange) -> {
+        exchange.getResponseHeaders().set("content-type", type);
+        exchange.sendResponseHeaders(status, 0);
+        int size = (text.length() + parts - 1) / parts;
+        for (int at = 0; at < text.length(); at += size) {
+          try {
+            Thread.sleep(0 == at ? 0 : ms);
+          }
+          catch (InterruptedException e) {
+            return;
+          }
+          exchange.getResponseBody().write(text.substring(at, Math.min(at + size, text.length()))
+              .getBytes(StandardCharsets.UTF_8));
+          exchange.getResponseBody().flush();
+        }
+        exchange.close();
+      };
+    }
+
+    // A transport of the caller's that answers so.
+    BiFunction<String, Map<String, Object>, Object> answers(Map<String, Object> more) {
+      Map<String, Object> res = fhMap("status", status, "statusText", "OK",
+          "headers", fhMap("content-type", type));
+      res.putAll(more);
+      return (url, fetchdef) -> res;
+    }
+
+    // One request through the pipeline's own steps, under a deadline of ms.
+    Result read(int ms, String base, Object fetch, Object signal, Map<String, Object> more) {
+      Map<String, Object> opts = fhMap("feature",
+          fhMap("timeout", fhMap("active", true, "ms", ms)));
+      opts.putAll(more);
+      if (fetch != null) {
+        opts.put("system", fhMap("fetch", fetch));
+      }
+      ProjectNameSDK client = PipelineTest.live(opts);
+      Utility utility = client.getUtility();
+      Context ctx = PipelineTest.plCtx(client, utility, fhMap("signal", signal));
+      ctx.op = new Operation(fhMap("name", "load"));
+      ctx.point = fhMap("response", response, "transform", fhMap("res", "`body`"));
+      ctx.spec = new Spec(fhMap("base", base, "path", "thing", "method", "GET",
+          "headers", fhMap(), "step", "s"));
+      utility.makeRequest.apply(ctx);
+      try {
+        utility.makeResponse.apply(ctx);
+      }
+      catch (RuntimeException err) {
+        ctx.result.err = err;
+      }
+      return ctx.result;
+    }
+  }
+
+  private static final String FILL = "x".repeat(20);
+
+  private static final Kind JSON = new Kind("a JSON body", 200, "application/json",
+      "{\"id\":\"" + FILL + "\"}", fhMap("kind", "json"), fhMap("id", FILL));
+  private static final Kind TEXT = new Kind("a declared text", 200, "text/csv", FILL,
+      fhMap("kind", "raw", "media", "text/csv"), fhMap("$body", FILL));
+  private static final Kind EVENTS = new Kind("an event stream", 200, "text/event-stream", FILL,
+      fhMap("kind", "json"), fhMap("$body", FILL));
+  private static final Kind FAILED = new Kind("a file point's error", 500, "application/json",
+      "{\"why\":\"" + FILL + "\"}", fhMap("kind", "raw", "media", "image/png", "binary", true),
+      fhMap("why", FILL));
+
+  // The kinds this SDK reads: a declared text only where an operation answers
+  // one. The request made first loads the client, which outlasts a deadline.
+  private static List<Kind> kinds() {
+    PipelineTest.served(JSON.slow(1, 0), (base) -> JSON.read(20000, base, null, null, fhMap()));
+    return PipelineTest.live(fhMap()).getUtility().codec.get("raw") == null
+        ? List.of(JSON, EVENTS, FAILED) : List.of(JSON, TEXT, EVENTS, FAILED);
+  }
+
+  // The declared text, or the event stream where this SDK reads no other.
+  private static Kind text() {
+    return kinds().contains(TEXT) ? TEXT : EVENTS;
+  }
+
+  // Gives its bytes, then ends, fails, or blocks until it is closed.
+  private static final class Source extends InputStream {
+    private final byte[] text;
+    private final RuntimeException after;
+    private final CountDownLatch shut;
+    private final AtomicInteger released = new AtomicInteger();
+    int sent = 0;
+
+    Source(String text, RuntimeException after, boolean blocks) {
+      this.text = text.getBytes(StandardCharsets.UTF_8);
+      this.after = after;
+      this.shut = blocks ? new CountDownLatch(1) : null;
+    }
+
+    @Override
+    public int read() {
+      byte[] one = new byte[1];
+      return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+    }
+
+    @Override
+    public int read(byte[] into, int off, int len) {
+      int n = Math.min(len, text.length - sent);
+      if (0 < n) {
+        System.arraycopy(text, sent, into, off, n);
+        sent += n;
+        return n;
+      }
+      if (shut != null) {
+        try {
+          shut.await(3, TimeUnit.SECONDS);
+        }
+        catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+      if (after != null) {
+        throw after;
+      }
+      return -1;
+    }
+
+    @Override
+    public void close() {
+      released.incrementAndGet();
+      if (shut != null) {
+        shut.countDown();
+      }
+    }
+  }
+
+  // The headers of an answer come at once and its body later: the deadline and
+  // the caller's cancel hold until the body has been read.
+  @Test
+  public void timeout_aBodyThatComesBeforeTheDeadlineIsReadAsEver() {
+    assumeFeatures("timeout");
+    for (Kind kind : kinds()) {
+      Result result = PipelineTest.served(kind.slow(5, 5),
+          (base) -> kind.read(20000, base, null, null, fhMap()));
+      assertEquals(400 <= kind.status(), result.err != null, kind.name() + ": " + result.err);
+      assertEquals(kind.body(), result.body, kind.name());
+    }
+  }
+
+  @Test
+  public void timeout_aBodyThatStallsOrTricklesFailsAtTheDeadline() {
+    assumeFeatures("timeout");
+    for (Kind kind : kinds()) {
+      for (int[] at : new int[][] {{2, 3000}, {20, 20}}) {
+        long began = System.nanoTime();
+        Result result = PipelineTest.served(kind.slow(at[0], at[1]),
+            (base) -> kind.read(100, base, null, null, fhMap()));
+        long took = (System.nanoTime() - began) / 1_000_000L;
+        assertEquals("timeout", fhErrCode(result.err), kind.name() + " in " + at[0] + " parts");
+        assertTrue(took < 2000, kind.name() + " in " + at[0] + " parts took " + took + " ms");
+      }
+    }
+  }
+
+  @Test
+  public void timeout_aBodyUnderWayEndsAtTheCallersCancel() {
+    assumeFeatures("timeout");
+    for (Kind kind : kinds()) {
+      CompletableFuture<Object> caller = new CompletableFuture<>();
+      caller.completeOnTimeout(null, 150, TimeUnit.MILLISECONDS);
+      Result result = PipelineTest.served(kind.slow(2, 3000),
+          (base) -> kind.read(20000, base, null, caller, fhMap()));
+      assertEquals("request_aborted", fhErrCode(result.err), kind.name() + ": " + result.err);
+    }
+  }
+
+  @Test
+  public void timeout_aTransportWhoseAnswerReadsItsBodyLateIsHeldToTheDeadline() {
+    assumeFeatures("timeout");
+    for (Kind kind : List.of(JSON, FAILED)) {
+      // Let go after the call: a worker that waits holds a thread of the common pool.
+      CompletableFuture<Object> body = new CompletableFuture<Object>()
+          .completeOnTimeout(null, 3, TimeUnit.SECONDS);
+      Supplier<Object> late = body::join;
+      Result result = kind.read(20, "http://h", kind.answers(fhMap("body", "late", "json", late)),
+          null, fhMap());
+      body.complete(null);
+      assertEquals("timeout", fhErrCode(result.err), kind.name() + ": " + result.err);
+    }
+  }
+
+  @Test
+  public void timeout_anAnswerIsLetGoOnceWhetherTheDeadlineGivesItUpOrItIsRead()
+      throws InterruptedException {
+    assumeFeatures("timeout");
+    for (Kind kind : kinds()) {
+      for (boolean late : JSON == kind ? new boolean[0] : new boolean[] {true, false}) {
+        Source body = new Source(late ? kind.text().substring(0, 5) : kind.text(), null, late);
+        Result result = kind.read(late ? 20 : 20000, "http://h",
+            kind.answers(fhMap("body", body, "stream", body)), null, fhMap());
+        for (int i = 0; i < 200 && 0 == body.released.get(); i++) {
+          Thread.sleep(5);
+        }
+        Thread.sleep(10);
+        assertEquals(late ? "timeout" : 400 <= kind.status() ? "request_status" : "",
+            result.err == null ? "" : fhErrCode(result.err), kind.name() + ", late " + late);
+        assertEquals(1, body.released.get(), kind.name() + ", late " + late);
+      }
+    }
+  }
+
+  // A body given as text is read by its reader, whose close waits for the read.
+  @Test
+  public void timeout_aTextReaderThatStallsFailsAtTheDeadline() {
+    assumeFeatures("timeout");
+    Kind kind = text();
+    // Long enough that a chunk ends within a pair of surrogates.
+    String text = "x" + "\uD83D\uDE00".repeat(10000);
+    for (boolean late : new boolean[] {true, false}) {
+      Source body = new Source(text, null, late);
+      long began = System.nanoTime();
+      Result result = kind.read(late ? 20 : 20000, "http://h",
+          kind.answers(fhMap("body", new BufferedReader(new InputStreamReader(body)))), null, fhMap());
+      long took = (System.nanoTime() - began) / 1_000_000L;
+      assertEquals(late ? "timeout" : "", result.err == null ? "" : fhErrCode(result.err));
+      assertTrue(took < 2000, "it took " + took + " ms");
+      assertEquals(late ? null : text, result.text);
+    }
+  }
+
+  @Test
+  public void timeout_aBodyThatBreaksOffKeepsItsError() {
+    assumeFeatures("timeout");
+    Kind text = text();
+    RuntimeException cut = new IllegalStateException("cut");
+    Result result = text.read(20000, "http://h",
+        text.answers(fhMap("body", new Source("x", cut, false))), null, fhMap());
+    assertSame(cut, result.err);
+  }
+
+  // A long text stops at the bound, and a file is not the pipeline's to read.
+  @Test
+  public void timeout_aBodyIsReadNoFurtherThanThePipelineReadsIt() {
+    assumeFeatures("timeout");
+    Kind text = text();
+    Kind file = new Kind("a file", 200, "image/png", "", FAILED.response(), null);
+    Map<String, Object> bound = fhMap("limit", fhMap("buffer", 64));
+    for (Object[] c : new Object[][] {{text, "", 8192, "response_too_large"},
+        {text, "100000", 0, "response_too_large"}, {file, "", 0, ""}}) {
+      Kind kind = (Kind) c[0];
+      if (file == kind && TEXT != text) {
+        continue;
+      }
+      Source body = new Source("x".repeat(100000), null, false);
+      Result result = kind.read(20000, "http://h", kind.answers(fhMap("body", body,
+          "headers", fhMap("content-type", kind.type(), "content-length", c[1]))), null, bound);
+      assertEquals(c[3], result.err == null ? "" : fhErrCode(result.err), kind.name());
+      assertTrue(body.sent <= (int) c[2], kind.name() + ": read " + body.sent + " byte(s)");
+      assertEquals(1, body.released.get(), kind.name());
+    }
+  }
+
+  @Test
+  public void timeout_retryTriesAnAttemptAgainWhoseBodyStalls() {
+    assumeFeatures("timeout", "retry");
+    Kind text = text();
+    AtomicInteger sent = new AtomicInteger();
+    Result result = PipelineTest.served(
+        (exchange) -> text.slow(1 == sent.incrementAndGet() ? 2 : 1, 3000).handle(exchange),
+        (base) -> text.read(100, base, null, null, fhMap("feature", List.of(
+            fhMap("name", "timeout", "active", true, "ms", 200),
+            fhMap("name", "retry", "active", true, "count", 1, "delay", fhMap("min", 0))))));
+    assertNull(result.err, "got " + result.err);
+    assertEquals(FILL, result.text);
+    assertEquals(2, sent.get());
   }
 
   // A clock standing at 0 for the calling thread and at `later` for any other.
