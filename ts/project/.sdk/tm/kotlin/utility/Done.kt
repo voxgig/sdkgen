@@ -2,6 +2,7 @@ package KOTLINPACKAGE.utility
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Helpers
+import KOTLINPACKAGE.core.Result
 
 fun done(ctx: Context): Any? {
   if (ctx.ctrl.explain != null) {
@@ -32,6 +33,8 @@ internal fun cleanExplain(ctx: Context) {
     explain.clear()
     explain.putAll(cleaned)
   }
+  // With clean off it is the live result, whose data the entity holds.
+  (explain["result"] as? Result)?.let { explain["result"] = it.detached() }
 }
 
 // The body is serialised here, where clean cannot mask a field by its name,

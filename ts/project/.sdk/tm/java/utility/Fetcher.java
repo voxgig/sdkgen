@@ -36,7 +36,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
-import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
@@ -613,13 +612,11 @@ public final class Fetcher {
         unreadable = true;
       }
     }
-    final Object jsonBody = parsed;
-
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("status", resp.statusCode());
     out.put("statusText", statusText(resp.statusCode()));
     out.put("headers", headers);
-    out.put("json", (Supplier<Object>) () -> jsonBody);
+    out.put("json", new Media.TextJson(bodyText, parsed));
     out.put("body", bodyText);
     out.put("unreadable", unreadable);
     return out;

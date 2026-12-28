@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -24,6 +25,32 @@ public final class Media {
   // its start.
   public static String jsonText(String text) {
     return text.startsWith("\uFEFF") ? text.substring(1) : text;
+  }
+
+  /** The json of an answer whose text its transport has read already. */
+  public static final class TextJson implements Supplier<Object> {
+
+    private final String text;
+    private final Object value;
+    private volatile boolean taken;
+
+    public TextJson(String text, Object value) {
+      this.text = text;
+      this.value = value;
+    }
+
+    @Override
+    public Object get() {
+      this.taken = true;
+      return this.value;
+    }
+
+    // Whether a reading of the answer's text would give what its json is to
+    // give. One who took that value may have changed it, so not once it is taken.
+    public static boolean unread(Map<String, Object> answer) {
+      return answer.get("json") instanceof TextJson json && !json.taken
+          && json.text.equals(answer.get("body"));
+    }
   }
 
   public static boolean isJsonMedia(Object media) {

@@ -67,6 +67,7 @@ import KOTLINPACKAGE.sdktest.FeatureHarness.fhOp
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhResponse
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhTexted
 import KOTLINPACKAGE.utility.Json
+import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.struct.Struct
 
 @Suppress("UNCHECKED_CAST")
@@ -1033,6 +1034,10 @@ class FeatureTest {
     val changes = mapOf<String, (MutableMap<String, Any?>) -> Unit>(
       "in place" to { res -> ((res["json"] as Supplier<*>).get() as MutableMap<String, Any?>)["name"] = "ours" },
       "its own json" to { res -> res["json"] = Supplier<Any?> { fhMap("id", "w1", "name", "ours") } },
+      "in place, once read" to { res ->
+        val read = res["json"] as Supplier<*>
+        res["json"] = Supplier<Any?> { (read.get() as MutableMap<String, Any?>).also { it["name"] = "ours" } }
+      },
     )
     for ((how, change) in changes) {
       val rec = FhRecorder()
@@ -1046,6 +1051,28 @@ class FeatureTest {
         assertEquals(fhMap("id", "w1", "name", "ours"), h.op(fhOp("load").path("/w/1")).data, "$how: answer $n")
       }
       assertEquals(1, rec.calls.size, how)
+    }
+  }
+
+  // The text is no JSON, so that a reading of it shows.
+  @Test
+  fun cache_aMissTakesTheValueTheTransportReadAndReadsNoText() {
+    assumeFeatures("cache")
+    for (timed in listOf(false, true)) {
+      if (timed && !fhHasFeature("timeout")) continue
+      val value = fhMap("id", "w1")
+      val f = CacheFeature()
+      val beneath = if (timed) arrayOf(fhF(TimeoutFeature(), fhMap("ms", 10000))) else arrayOf()
+      val h = fhMake({ _, _, _ ->
+        val res = fhResponse(200, null, null)
+        res["body"] = "unread"
+        res["json"] = Media.TextJson("unread", value)
+        res
+      }, *beneath, fhF(f, fhMap("ttl", 10000)))
+      assertSame(value, h.op(fhOp("load").path("/w/1")).data)
+      for (entry in (held(f, "store") as Map<*, *>).values) {
+        assertEquals(6L, held(entry!!, "size"), "the entry counts more than its text")
+      }
     }
   }
 

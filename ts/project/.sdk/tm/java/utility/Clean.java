@@ -29,6 +29,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Response;
+import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.SdkError;
@@ -721,6 +722,10 @@ final class Clean {
       }
       explain.clear();
       explain.putAll(cleaned);
+    }
+    // With clean off it is the live result, whose data the entity holds.
+    if (explain.get("result") instanceof Result live) {
+      explain.put("result", live.detached());
     }
   }
 

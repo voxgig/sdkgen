@@ -35,9 +35,16 @@ public final class TransformRequest {
       return stripAction(reqdata);
     }
 
+    Map<String, Object> data = new LinkedHashMap<>();
+    String path = TransformResponse.formPath(reqform);
+    if (path != null) {
+      // A copy, since a step or a hook may write into the body.
+      data.put("reqdata", reqdata);
+      return stripAction(Struct.clone(Struct.getpath(data, path)));
+    }
+
     List<String[]> fields = bodyFields(reqform);
 
-    Map<String, Object> data = new LinkedHashMap<>();
     data.put("reqdata", canonical(reqdata, fields));
 
     return stripAction(passThrough(ctx, reqdata, Struct.transform(data, reqform), fields));

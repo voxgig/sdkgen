@@ -11,6 +11,7 @@ package JAVAPACKAGE.sdktest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -50,6 +51,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -71,11 +73,13 @@ import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
+import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.BaseFeature;
 import JAVAPACKAGE.utility.Json;
+import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -415,8 +419,14 @@ public class PipelineTest {
 
   // --- listed records -------------------------------------------------------
 
-  // The first entity the client makes, whatever this API names it.
   static Entity plAnEntity(ProjectNameSDK client) {
+    List<Entity> all = plEntities(client);
+    return all.isEmpty() ? null : all.get(0);
+  }
+
+  // The entities the client makes, whatever this API names them.
+  static List<Entity> plEntities(ProjectNameSDK client) {
+    List<Entity> out = new ArrayList<>();
     Method[] accessors = ProjectNameSDK.class.getMethods();
     Arrays.sort(accessors, Comparator.comparing(Method::getName));
     for (Method accessor : accessors) {
@@ -427,14 +437,14 @@ public class PipelineTest {
       }
       try {
         if (accessor.invoke(client, new Object[] { null }) instanceof Entity ent) {
-          return ent;
+          out.add(ent);
         }
       }
       catch (ReflectiveOperationException e) {
         throw new RuntimeException(e);
       }
     }
-    return null;
+    return out;
   }
 
   // A hook that records each name it fires, in front of the utility's own.
@@ -459,13 +469,13 @@ public class PipelineTest {
     return listed instanceof List ? (List<Object>) listed : new ArrayList<>();
   }
 
-  // Whether an entity holds this utility, read off the entity.
-  static boolean plHolds(Object ent, Utility utility) {
+  // What an entity holds in a field of its own.
+  static Object plHeld(Object ent, String name) {
     for (Class<?> c = ent.getClass(); null != c; c = c.getSuperclass()) {
       try {
-        Field held = c.getDeclaredField("utility");
+        Field held = c.getDeclaredField(name);
         held.setAccessible(true);
-        return utility == held.get(ent);
+        return held.get(ent);
       }
       catch (NoSuchFieldException e) {
         // Declared further up.
@@ -474,8 +484,7 @@ public class PipelineTest {
         throw new RuntimeException(e);
       }
     }
-    fail(ent.getClass().getName() + " holds no utility");
-    return false;
+    return fail(ent.getClass().getName() + " holds no " + name);
   }
 
   static List<Object> plItems() {
@@ -498,7 +507,7 @@ public class PipelineTest {
         "PostConstructEntity, SetData and GetData fired " + counts + " times for 3 records");
     assertEquals(3, listed.size());
     for (int i = 0; i < listed.size(); i++) {
-      assertTrue(plHolds(listed.get(i), utility),
+      assertTrue(utility == plHeld(listed.get(i), "utility"),
           "listed record " + i + " holds a utility of its own, not the client's");
       assertEquals(Struct.jsonify(plItems().get(i)), Struct.jsonify(((Entity) listed.get(i)).data()));
     }
@@ -1388,6 +1397,166 @@ public class PipelineTest {
       assertEquals(Arrays.asList(answer.operation(), answer.direct(), answer.operation(),
           answer.direct(), answer.cached()),
           readAnswer(answer, fhMap("cache", fhMap("active", true, "ttl", 10000))), answer.name());
+    }
+  }
+
+  // --- a transform that is one path -------------------------------------------
+
+  static Map<String, Object> plRecord() {
+    return fhMap("id", "item0", "b", new ArrayList<>(Arrays.asList(1L, fhMap("x", null))), "a", 2.5);
+  }
+
+  static void plChange(Object record) {
+    Map<String, Object> held = (Map<String, Object>) record;
+    held.put("id", "changed");
+    ((Map<String, Object>) ((List<Object>) held.get("b")).get(1)).put("x", "changed");
+  }
+
+  static final Map<String, String> SINGLE = Map.of("load", "GET", "create", "POST", "update", "PUT",
+      "patch", "PATCH", "remove", "DELETE");
+
+  // A client whose every operation takes the test's transform and answer. Its
+  // hooks are the test's alone, so that no feature of the project takes a part.
+  static final class Driven {
+    final ProjectNameSDK client;
+    final List<Object> sent = new ArrayList<>();
+    Context ctx;
+    BiConsumer<Context, String> hook = (hooked, name) -> { };
+
+    Driven(Object res, boolean clean) {
+      Supplier<Map<String, Object>> off = () -> fhMap("active", false);
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        this.sent.add(fetchdef.get("body"));
+        return fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
+            "json", (Supplier<Object>) () -> fhMap("items", plRecord()));
+      };
+      this.client = new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://h", "auth", off.get(),
+          "clean", fhMap("active", clean), "feature", fhMap("retry", off.get(), "cache", off.get()),
+          "system", fhMap("fetch", fetch))));
+      this.client.getRootCtx().utility.featureHook = (hooked, name) -> {
+        if ("PrePoint".equals(name)) {
+          this.ctx = hooked;
+          hooked.out.put("point", fhMap("method", SINGLE.get(hooked.op.name), "parts", List.of("a"),
+              "params", List.of(), "args", fhMap(), "transform", fhMap("req", "`reqdata`", "res", res)));
+        }
+        this.hook.accept(hooked, name);
+      };
+    }
+
+    // An operation of the first entity that has it, or null.
+    Entity run(String op, Map<String, Object> arg, Map<String, Object> ctrl) {
+      for (Entity ent : plEntities(this.client)) {
+        this.ctx = null;
+        SdkEntity all = (SdkEntity) ent;
+        try {
+          switch (op) {
+            case "load" -> all.load(arg, ctrl);
+            case "create" -> all.create(arg, ctrl);
+            case "update" -> all.update(arg, ctrl);
+            case "patch" -> all.patch(arg, ctrl);
+            default -> all.remove(arg, ctrl);
+          }
+        }
+        catch (RuntimeException e) {
+          if (null != this.ctx) {
+            throw e;
+          }
+        }
+        if (null != this.ctx) {
+          return ent;
+        }
+      }
+      return null;
+    }
+  }
+
+  @Test
+  public void onePath_anEntityHoldsTheValueItselfAndHandsOutCopies() {
+    int ran = 0;
+    for (String op : SINGLE.keySet()) {
+      Driven run = new Driven("`body.items`", true);
+      Entity ent = run.run(op, fhMap(), null);
+      if (null == ent) {
+        continue;
+      }
+      ran++;
+      assertEquals(plRecord(), run.ctx.result.resdata, op);
+      assertSame(((Map<String, Object>) run.ctx.result.body).get("items"), plHeld(ent, "data"),
+          op + ": the record was copied");
+      plChange(ent.data());
+      assertEquals(plRecord(), ent.data(), op + ": a change to what data() gave reached the entity");
+    }
+    Assumptions.assumeTrue(0 < ran, "this SDK has no entity with a single-record operation");
+  }
+
+  @Test
+  public void onePath_oneThatLeadsNowhereGivesNothingAndAMapIsShaped() {
+    for (Object[] c : new Object[][] {{"`body.nope`", null}, {"`body.items.b.1.x`", null},
+        {"`body.items.id`", "item0"},
+        {fhMap("id", "`body.items.id`", "none", "`body.nope`"), fhMap("id", "item0")}}) {
+      Driven run = new Driven(c[0], true);
+      Assumptions.assumeTrue(null != run.run("load", null, null), "this SDK has no entity with a load");
+      assertEquals(c[1], run.ctx.result.resdata, String.valueOf(c[0]));
+    }
+  }
+
+  @Test
+  public void onePath_aBodyIsACopyWhichAHookMayWriteInto() {
+    Supplier<Map<String, Object>> made = () -> fhMap("name", "n",
+        "list", new ArrayList<>(List.of(fhMap("n", 1.5))), "none", null);
+    int ran = 0;
+    for (String op : List.of("create", "update", "patch")) {
+      Driven run = new Driven("`body.items`", true);
+      Map<String, Object> data = made.get();
+      if (null == run.run(op, data, null)) {
+        continue;
+      }
+      ran++;
+      run.hook = (hooked, name) -> {
+        if ("PreRequest".equals(name)) {
+          Map<String, Object> body = (Map<String, Object>) hooked.spec.body;
+          body.put("name", "hook");
+          ((Map<String, Object>) ((List<Object>) body.get("list")).get(0)).put("n", "hook");
+        }
+      };
+      run.run(op, data, null);
+      assertEquals(List.of("{\"name\":\"n\",\"list\":[{\"n\":1.5}],\"none\":null}",
+          "{\"name\":\"hook\",\"list\":[{\"n\":\"hook\"}],\"none\":null}"), run.sent, op);
+      assertEquals(made.get(), data, op + ": a hook changed the data of the caller");
+    }
+    Assumptions.assumeTrue(0 < ran, "this SDK has no entity with a create, an update or a patch");
+  }
+
+  @Test
+  public void onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo() {
+    for (boolean clean : new boolean[] {true, false}) {
+      Map<String, Object> explain = fhMap();
+      Entity ent = new Driven("`body.items`", clean).run("load", null, fhMap("explain", explain));
+      Assumptions.assumeTrue(null != ent, "this SDK has no entity with a load");
+      Object held = explain.get("result");
+      Object body = held instanceof Result live ? live.body : ((Map<String, Object>) held).get("body");
+      Object resdata = held instanceof Result live ? live.resdata : ((Map<String, Object>) held).get("resdata");
+      for (Object record : List.of(((Map<String, Object>) body).get("items"), resdata)) {
+        assertEquals(plRecord(), record, "clean " + clean);
+        plChange(record);
+      }
+      assertEquals(plRecord(), ent.data(), "clean " + clean + ": a change to the record reached the entity");
+    }
+  }
+
+  // The cache then needs no reading of its own for a miss.
+  @Test
+  public void anAnswerOfTheSdksOwnTransportHoldsWhatItReadOfItsText() {
+    for (String text : List.of("{\"id\":\"item0\"}", "")) {
+      Object answer = served(reply(200, "application/json", text), (base) -> {
+        ProjectNameSDK client = live(fhMap("feature", fhMap("cache", fhMap("active", false))));
+        Utility utility = client.getUtility();
+        return utility.fetcher.fetch(plCtx(client, utility, null), base, fhMap("method", "GET"));
+      });
+      Map<String, Object> res = (Map<String, Object>) answer;
+      assertTrue(Media.TextJson.unread(res), "the text is to be read again");
+      assertEquals(text.isEmpty() ? null : fhMap("id", "item0"), ((Supplier<Object>) res.get("json")).get());
+      assertFalse(Media.TextJson.unread(res), "a value that was taken may have changed");
     }
   }
 

@@ -30,6 +30,7 @@ import com.sun.net.httpserver.HttpServer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions
@@ -42,11 +43,13 @@ import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.Result
+import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.feature.BaseFeature
 import KOTLINPACKAGE.utility.Json
+import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
@@ -349,21 +352,14 @@ class PipelineTest {
 
   // --- listed records -------------------------------------------------------
 
-  // The first entity the client makes, whatever this API names it.
-  private fun plAnEntity(client: ProjectNameSDK): Entity? {
-    for (accessor in ProjectNameSDK::class.java.methods.sortedBy { it.name }) {
-      val args = accessor.parameterTypes
-      if (Modifier.isStatic(accessor.modifiers) || 1 != args.size || Map::class.java != args[0] ||
-        !Entity::class.java.isAssignableFrom(accessor.returnType)) {
-        continue
-      }
-      val ent = accessor.invoke(client, null)
-      if (ent is Entity) {
-        return ent
-      }
-    }
-    return null
-  }
+  // The entities the client makes, whatever this API names them.
+  private fun plEntities(client: ProjectNameSDK): List<Entity> =
+    ProjectNameSDK::class.java.methods.sortedBy { it.name }.filter {
+      !Modifier.isStatic(it.modifiers) && it.parameterTypes.contentEquals(arrayOf(Map::class.java)) &&
+        Entity::class.java.isAssignableFrom(it.returnType)
+    }.mapNotNull { it.invoke(client, null) as? Entity }
+
+  private fun plAnEntity(client: ProjectNameSDK): Entity? = plEntities(client).firstOrNull()
 
   // A hook that records each name it fires, in front of the utility's own.
   private fun plRecording(utility: Utility): MutableList<String> {
@@ -385,19 +381,19 @@ class PipelineTest {
     return utility.makeResult(ctx).resdata as? List<Any?> ?: listOf()
   }
 
-  // Whether an entity holds this utility, read off the entity.
-  private fun plHolds(ent: Any, utility: Utility): Boolean {
+  // What an entity holds in a field of its own.
+  private fun plHeld(ent: Any, name: String): Any? {
     var c: Class<*>? = ent.javaClass
     while (c != null) {
       try {
-        val held = c.getDeclaredField("utility")
+        val held = c.getDeclaredField(name)
         held.isAccessible = true
-        return utility === held.get(ent)
+        return held.get(ent)
       } catch (e: NoSuchFieldException) {
         c = c.superclass
       }
     }
-    throw AssertionError(ent.javaClass.name + " holds no utility")
+    throw AssertionError(ent.javaClass.name + " holds no " + name)
   }
 
   private fun plItems(): MutableList<Any?> =
@@ -416,7 +412,7 @@ class PipelineTest {
       "PostConstructEntity, SetData and GetData fired " + counts + " times for 3 records")
     assertEquals(3, listed.size)
     for (i in listed.indices) {
-      assertTrue(plHolds(listed[i]!!, utility),
+      assertTrue(utility === plHeld(listed[i]!!, "utility"),
         "listed record " + i + " holds a utility of its own, not the client's")
       assertEquals(Struct.jsonify(plItems()[i]), Struct.jsonify((listed[i] as Entity).data()))
     }
@@ -1167,6 +1163,159 @@ class PipelineTest {
 
   private val stream = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
   private val events = "text/event-stream"
+
+  // --- a transform that is one path -------------------------------------------
+
+  private fun plRecord(): MutableMap<String, Any?> =
+    fhMap("id", "item0", "b", mutableListOf<Any?>(1L, fhMap("x", null)), "a", 2.5)
+
+  private fun plChange(record: Any?) {
+    val held = record as MutableMap<String, Any?>
+    held["id"] = "changed"
+    ((held["b"] as List<Any?>)[1] as MutableMap<String, Any?>)["x"] = "changed"
+  }
+
+  private val single = mapOf("load" to "GET", "create" to "POST", "update" to "PUT",
+    "patch" to "PATCH", "remove" to "DELETE")
+
+  // A client whose every operation takes the test's transform and answer. Its
+  // hooks are the test's alone, so that no feature of the project takes a part.
+  private inner class Driven(res: Any?, clean: Boolean = true, body: () -> Any? = { fhMap("items", plRecord()) }) {
+    val sent = mutableListOf<Any?>()
+    var ctx: Context? = null
+    var hook: (Context, String) -> Unit = { _, _ -> }
+    val client: ProjectNameSDK
+
+    init {
+      fun off() = fhMap("active", false)
+      val fetch = BiFunction<String, Map<String, Any?>, Any?> { _, fetchdef ->
+        sent.add(fetchdef["body"])
+        fhMap("status", 200, "statusText", "OK", "headers", fhMap(), "json", Supplier<Any?> { body() })
+      }
+      client = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://h", "auth", off(),
+        "clean", fhMap("active", clean), "feature", fhMap("retry", off(), "cache", off()),
+        "system", fhMap("fetch", fetch))))
+      client.getRootCtx().utility!!.featureHook = { hooked, name ->
+        if ("PrePoint" == name) {
+          ctx = hooked
+          hooked.out["point"] = fhMap("method", single[hooked.op.name], "parts", listOf("a"),
+            "params", listOf<Any?>(), "args", fhMap(), "transform", fhMap("req", "`reqdata`", "res", res))
+        }
+        hook(hooked, name)
+      }
+    }
+
+    // An operation of the first entity that has it, or null.
+    fun run(op: String, arg: MutableMap<String, Any?>?, ctrl: MutableMap<String, Any?>? = null): Entity? {
+      for (ent in plEntities(client)) {
+        ctx = null
+        val all = ent as SdkEntity
+        try {
+          when (op) {
+            "load" -> all.load(arg, ctrl)
+            "create" -> all.create(arg, ctrl)
+            "update" -> all.update(arg, ctrl)
+            "patch" -> all.patch(arg, ctrl)
+            else -> all.remove(arg, ctrl)
+          }
+        } catch (e: RuntimeException) {
+          if (ctx != null) throw e
+        }
+        if (ctx != null) return ent
+      }
+      return null
+    }
+  }
+
+  @Test
+  fun onePath_anEntityHoldsTheValueItselfAndHandsOutCopies() {
+    var ran = 0
+    for (op in single.keys) {
+      val run = Driven("`body.items`")
+      val ent = run.run(op, fhMap()) ?: continue
+      ran++
+      assertEquals(plRecord(), run.ctx!!.result!!.resdata, op)
+      assertSame((run.ctx!!.result!!.body as Map<*, *>)["items"], plHeld(ent, "data"), "$op: the record was copied")
+      plChange(ent.data())
+      assertEquals(plRecord(), ent.data(), "$op: a change to what data() gave reached the entity")
+    }
+    Assumptions.assumeTrue(0 < ran, "this SDK has no entity with a single-record operation")
+  }
+
+  @Test
+  fun onePath_anEntityTakesACopyOfAReadOnlyMap() {
+    val record: Map<String, Any?> = plRecord()
+    val ent = Driven("`body.items`") { fhMap("items", record.withDefault { null }) }.run("load", null)
+    Assumptions.assumeTrue(ent != null, "this SDK has no entity with a load")
+    assertEquals(plRecord(), ent!!.data())
+  }
+
+  @Test
+  fun onePath_oneThatLeadsNowhereGivesNothingAndAMapIsShaped() {
+    for ((res, want) in listOf<Pair<Any?, Any?>>("`body.nope`" to null, "`body.items.b.1.x`" to null,
+      "`body.items.id`" to "item0",
+      fhMap("id", "`body.items.id`", "none", "`body.nope`") to fhMap("id", "item0"))) {
+      val run = Driven(res)
+      Assumptions.assumeTrue(run.run("load", null) != null, "this SDK has no entity with a load")
+      assertEquals(want, run.ctx!!.result!!.resdata, res.toString())
+    }
+  }
+
+  @Test
+  fun onePath_aBodyIsACopyWhichAHookMayWriteInto() {
+    fun made() = fhMap("name", "n", "list", mutableListOf<Any?>(fhMap("n", 1.5)), "none", null)
+    var ran = 0
+    for (op in listOf("create", "update", "patch")) {
+      val run = Driven("`body.items`")
+      val data = made()
+      run.run(op, data) ?: continue
+      ran++
+      run.hook = { hooked, name ->
+        if ("PreRequest" == name) {
+          val body = hooked.spec!!.body as MutableMap<String, Any?>
+          body["name"] = "hook"
+          ((body["list"] as List<Any?>)[0] as MutableMap<String, Any?>)["n"] = "hook"
+        }
+      }
+      run.run(op, data)
+      assertEquals(listOf<Any?>("{\"name\":\"n\",\"list\":[{\"n\":1.5}],\"none\":null}",
+        "{\"name\":\"hook\",\"list\":[{\"n\":\"hook\"}],\"none\":null}"), run.sent, op)
+      assertEquals(made(), data, "$op: a hook changed the data of the caller")
+    }
+    Assumptions.assumeTrue(0 < ran, "this SDK has no entity with a create, an update or a patch")
+  }
+
+  @Test
+  fun onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo() {
+    for (clean in listOf(true, false)) {
+      val explain = fhMap()
+      val ent = Driven("`body.items`", clean).run("load", null, fhMap("explain", explain))
+      Assumptions.assumeTrue(ent != null, "this SDK has no entity with a load")
+      val held = explain["result"]
+      val (body, resdata) = if (held is Result) Pair(held.body, held.resdata)
+        else (held as Map<*, *>).let { Pair(it["body"], it["resdata"]) }
+      for (record in listOf((body as Map<*, *>)["items"], resdata)) {
+        assertEquals(plRecord(), record, "clean $clean")
+        plChange(record)
+      }
+      assertEquals(plRecord(), ent!!.data(), "clean $clean: a change to the record reached the entity")
+    }
+  }
+
+  // The cache then needs no reading of its own for a miss.
+  @Test
+  fun anAnswerOfTheSdksOwnTransportHoldsWhatItReadOfItsText() {
+    for ((text, want) in listOf("{\"id\":\"item0\"}" to fhMap("id", "item0"), "" to null)) {
+      val answer = served(reply(200, "application/json", text)) { base ->
+        val client = live(fhMap("feature", fhMap("cache", fhMap("active", false))))
+        val utility = client.getUtility()
+        utility.fetcher(plCtx(client, utility, null), base, fhMap("method", "GET"))
+      } as Map<*, *>
+      assertTrue(Media.TextJson.unread(answer), "the text is to be read again")
+      assertEquals(want, (answer["json"] as Supplier<*>).get())
+      assertFalse(Media.TextJson.unread(answer), "a value that was taken may have changed")
+    }
+  }
 
   private fun reply(status: Int, type: String, text: String) = HttpHandler { exchange ->
     val body = text.toByteArray()

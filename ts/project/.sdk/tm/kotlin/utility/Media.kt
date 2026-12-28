@@ -1,6 +1,7 @@
 package KOTLINPACKAGE.utility
 
 import java.io.InputStream
+import java.util.function.Supplier
 
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -15,6 +16,26 @@ object Media {
   // A body's text as the JSON parser takes it, without a byte-order mark at
   // its start.
   fun jsonText(text: String): String = text.removePrefix("\uFEFF")
+
+  /** The json of an answer whose text its transport has read already. */
+  class TextJson(private val text: String, private val value: Any?) : Supplier<Any?> {
+    @Volatile
+    private var taken = false
+
+    override fun get(): Any? {
+      this.taken = true
+      return this.value
+    }
+
+    companion object {
+      // Whether a reading of the answer's text would give what its json is to
+      // give. One who took that value may have changed it, so not once it is taken.
+      fun unread(answer: Map<*, *>): Boolean {
+        val json = answer["json"] as? TextJson
+        return json != null && !json.taken && json.text == answer["body"]
+      }
+    }
+  }
 
   fun isJsonMedia(media: Any?): Boolean {
     val m = (media as? String ?: "").split(";", limit = 2)[0].trim().lowercase()

@@ -21,7 +21,6 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.BiFunction
-import java.util.function.Supplier
 import java.util.zip.GZIPInputStream
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
@@ -527,13 +526,11 @@ private fun fetchOnce(
       unreadable = true
     }
   }
-  val parsed = jsonBody
-
   val out = linkedMapOf<String, Any?>()
   out["status"] = resp.statusCode()
   out["statusText"] = statusText(resp.statusCode())
   out["headers"] = headers
-  out["json"] = Supplier<Any?> { parsed }
+  out["json"] = Media.TextJson(bodyText, jsonBody)
   out["body"] = bodyText
   out["unreadable"] = unreadable
   return out

@@ -88,6 +88,7 @@ import JAVAPACKAGE.feature.TelemetryFeature;
 import JAVAPACKAGE.feature.TimeoutFeature;
 import JAVAPACKAGE.feature.ValidateFeature;
 import JAVAPACKAGE.utility.Json;
+import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -1102,6 +1103,14 @@ public class FeatureTest {
         ((Supplier<Map<String, Object>>) res.get("json")).get().put("name", "ours"));
     changes.put("its own json", (res) ->
         res.put("json", (Supplier<Object>) () -> fhMap("id", "w1", "name", "ours")));
+    changes.put("in place, once read", (res) -> {
+      Supplier<Map<String, Object>> read = (Supplier<Map<String, Object>>) res.get("json");
+      res.put("json", (Supplier<Object>) () -> {
+        Map<String, Object> data = read.get();
+        data.put("name", "ours");
+        return data;
+      });
+    });
     changes.forEach((how, change) -> {
       FhRecorder rec = new FhRecorder();
       rec.reply = (n, fetchdef) -> {
@@ -1116,6 +1125,32 @@ public class FeatureTest {
       }
       assertEquals(1, rec.calls.size(), how);
     });
+  }
+
+  // The text is no JSON, so that a reading of it shows.
+  @Test
+  public void cache_aMissTakesTheValueTheTransportReadAndReadsNoText() {
+    assumeFeatures("cache");
+    for (boolean timed : new boolean[] {false, true}) {
+      if (timed && !fhHasFeature("timeout")) {
+        continue;
+      }
+      Map<String, Object> value = fhMap("id", "w1");
+      CacheFeature f = new CacheFeature();
+      Utility.FetcherFn server = (ctx, url, fetchdef) -> {
+        Map<String, Object> res = fhResponse(200, null, null);
+        res.put("body", "unread");
+        res.put("json", new Media.TextJson("unread", value));
+        return res;
+      };
+      FhHarness h = timed
+          ? fhMake(server, fhF(new TimeoutFeature(), fhMap("ms", 10000)), fhF(f, fhMap("ttl", 10000)))
+          : fhMake(server, fhF(f, fhMap("ttl", 10000)));
+      assertSame(value, h.op(fhOp("load").path("/w/1")).data);
+      for (Object entry : ((Map<?, ?>) held(f, "store")).values()) {
+        assertEquals(6L, held(entry, "size"), "the entry counts more than its text");
+      }
+    }
   }
 
   @Test

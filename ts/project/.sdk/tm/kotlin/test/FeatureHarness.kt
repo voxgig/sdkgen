@@ -23,6 +23,7 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.utility.Json
+import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.struct.Struct
 
 @Suppress("UNCHECKED_CAST")
@@ -70,8 +71,9 @@ object FeatureHarness {
   // fhTexted is fhResponse as the SDK's own transport answers: the text it
   // read, and the values it parsed from it.
   fun fhTexted(text: String, headers: Map<String, Any?>? = null): MutableMap<String, Any?> {
-    val out = fhResponse(200, Json.parse(text), headers)
+    val out = fhResponse(200, null, headers)
     out["body"] = text
+    out["json"] = Media.TextJson(text, Json.parse(text))
     out["unreadable"] = false
     return out
   }
