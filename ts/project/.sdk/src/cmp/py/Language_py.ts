@@ -1,7 +1,7 @@
 
 import type { Language } from '@voxgig/sdkgen'
 
-import { matchTypeNames } from '@voxgig/sdkgen'
+import { matchTypeNames, typeNames } from '@voxgig/sdkgen'
 
 
 const RESERVED = new Set<string>([
@@ -12,8 +12,24 @@ const RESERVED = new Set<string>([
 ])
 
 
+// Python's constants, and what the types file imports: a record type of that
+// name is no class, or takes the import's place there.
+const PY_TYPES_NAMES = new Set<string>(['Any', 'BinarySourceBase', 'False', 'IO', 'None', 'True', 'TypedDict'])
+
+
+function isPyTypesName(Name: string): boolean {
+  return PY_TYPES_NAMES.has(Name)
+}
+
+
+function pyTypeName(ent: any, entityColl: any): string {
+  return typeNames(entityColl, 'py', isPyTypesName)[ent?.Name] ??
+    (isPyTypesName(ent?.Name) ? ent.Name + 'Type' : ent?.Name)
+}
+
+
 function pyMatchTypeName(ent: any, entityColl: any): string {
-  return matchTypeNames(entityColl, 'py')[ent?.name] ?? ent?.Name + 'Match'
+  return matchTypeNames(entityColl, 'py', { typeName: pyTypeName })[ent?.name] ?? ent?.Name + 'Match'
 }
 
 
@@ -78,6 +94,7 @@ const LANG: Language = {
 
 
 export {
+  pyTypeName,
   LANG,
   pyMatchTypeName,
 }

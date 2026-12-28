@@ -114,9 +114,12 @@ function projectName(slug: string): string {
 const varName: LanguageCall['varName'] = swiftVarName
 
 
-// Swift takes these two for keywords wherever they stand.
+// Keywords, and the module the client's class qualifies a standard type with.
+const SDK_NAMES = new Set<string>(['Any', 'Self', 'Swift'])
+
+
 function swiftAccessor(Name: any): string {
-  return 'Any' === Name || 'Self' === Name ? Name + '_' : Name
+  return SDK_NAMES.has(Name) ? Name + '_' : Name
 }
 
 

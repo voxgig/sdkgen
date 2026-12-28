@@ -3221,6 +3221,13 @@ const ZIG_MEMBER_ENTITY = ['config', 'mode', 'new', 'query', 'role', 'self', 'st
   .map(namedEntity).join('')
 
 
+// Names the client's own members, a language's keywords or the types its files
+// name would take.
+const CLIENT_NAME_ENTITY = ['any', 'array', 'binary', 'copy', 'data', 'definition', 'direct', 'entities', 'error',
+  'features', 'if', 'int', 'list', 'map', 'mode', 'new', 'none', 'object', 'option', 'options', 'place', 'prepare',
+  'raw_request', 'secrets', 'signer', 'string', 'type', 'types', 'value'].map(namedEntity).join('')
+
+
 // go: `new_licence`'s class is the constructor name `licence` would take.
 const NEW_PREFIX_ENTITY = namedEntity('licence') + namedEntity('new_licence')
 
@@ -3544,6 +3551,7 @@ export {
   RUST_SDK_TYPE_ENTITY,
   INHERITED_FIELDS,
   NEW_PREFIX_ENTITY,
+  CLIENT_NAME_ENTITY,
   CRUD_MODEL,
   CREATE_FIRST,
   DOC_MODELS,

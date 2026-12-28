@@ -24,7 +24,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
   // Idiomatic usage: try client.${swiftAccessor(entity.Name)}().list(nil) or
   // try client.${swiftAccessor(entity.Name)}().load(vm(("id", .string("..."))), nil).
   public func ${swiftAccessor(entity.Name)}(_ entopts: VMap? = nil) -> ${Name}EntityBase {
-    return ${cls}(self, entopts)
+    return ${Name}Sdk.${cls}(self, entopts)
   }
 `)
 

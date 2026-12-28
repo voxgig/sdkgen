@@ -76,7 +76,8 @@ function goPackageIdent(model: any, target: string): string {
 // The client's own members, which the accessor of an entity must not meet.
 const SDK_MEMBERS = new Set<string>([
   'Binary', 'BinarySeam', 'Direct', 'Features', 'GetRootCtx', 'GetUtility',
-  'Graphql', 'Mode', 'Options', 'Prepare', 'SetBinarySeam', 'Signer', 'String',
+  'GoString', 'Graphql', 'Mode', 'Options', 'Prepare', 'SetBinarySeam',
+  'Signer', 'String',
 ])
 
 

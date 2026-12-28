@@ -76,7 +76,9 @@ const varName: LanguageCall['varName'] = cVarName
 // For these entities the SDK's headers, struct's and C's own already hold a
 // name of the form <entity>_<operation>.
 const SDK_FUNCTION_ENTITIES = new Set<string>([
-  'binary', 'entity', 'fopt', 'sdk', 'sha2', 'v', 'va', 'voxgig',
+  'binary', 'binary_handle', 'entity', 'fopt', 'media_is_event', 'sdk',
+  'sdk_new', 'sha2', 'v', 'v_is', 'va', 'voxgig', 'voxgig_as', 'voxgig_is',
+  'voxgig_new',
 ])
 
 

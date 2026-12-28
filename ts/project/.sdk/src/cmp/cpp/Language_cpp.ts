@@ -45,7 +45,7 @@ const varName: LanguageCall['varName'] = (name) => suffixed(snake(name), RESERVE
 // The client's own members, which the accessor of an entity must not meet.
 const SDK_MEMBERS = new Set<string>([
   'binary', 'create', 'direct', 'features', 'graphql', 'mode', 'options',
-  'prepare', 'signer', 'to_string',
+  'prepare', 'rootctx', 'signer', 'to_string',
 ])
 
 

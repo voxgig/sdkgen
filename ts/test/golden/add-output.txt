@@ -14,7 +14,7 @@ src/cmp/c/EntityOperation_c.ts 2f10c1394cb9
 src/cmp/c/EntityTypes_c.ts 7c0304b8a533
 src/cmp/c/Entity_c.ts 134587f3d8e3
 src/cmp/c/Gitignore_c.ts cfb70ab8b595
-src/cmp/c/Language_c.ts b1650effac77
+src/cmp/c/Language_c.ts ef3eb937a39d
 src/cmp/c/MainEntity_c.ts 3974f0a05189
 src/cmp/c/Main_c.ts c82e94a505a4
 src/cmp/c/Package_c.ts e1fcd4b774ba
@@ -303,7 +303,7 @@ src/cmp/cpp/EntityOperation_cpp.ts 805c7dfa4fdf
 src/cmp/cpp/EntityTypes_cpp.ts 77569f68c33f
 src/cmp/cpp/Entity_cpp.ts a885220fed93
 src/cmp/cpp/Gitignore_cpp.ts 7d995b9d8c73
-src/cmp/cpp/Language_cpp.ts 13b93ceb87d0
+src/cmp/cpp/Language_cpp.ts 7de72a96f163
 src/cmp/cpp/MainEntity_cpp.ts c05c7a289d0f
 src/cmp/cpp/Main_cpp.ts ece0059af575
 src/cmp/cpp/Package_cpp.ts e1fcd4b774ba
@@ -712,7 +712,7 @@ src/cmp/go/EntityOperation_go.ts 76a52d6224f2
 src/cmp/go/EntityTypes_go.ts 8e4a40c7258a
 src/cmp/go/Entity_go.ts e1c820e9d654
 src/cmp/go/Gitignore_go.ts 93490d4fab7a
-src/cmp/go/Language_go.ts f2be582d328e
+src/cmp/go/Language_go.ts 949948dba5d9
 src/cmp/go/MainEntity_go.ts 3d0c8664e5af
 src/cmp/go/Main_go.ts 4a3fc51f4376
 src/cmp/go/Package_go.ts 5f7f9ae8cc7c
@@ -836,7 +836,7 @@ model/feature/test.aontu 7238415edf70
 model/sdk.aontu deb90c7d4659
 model/target/go-cli.aontu 6beed750d203
 model/target/target-index.aontu fbd86a3a35fb
-src/cmp/go-cli/Language_go-cli.ts cca2add4cc73
+src/cmp/go-cli/Language_go-cli.ts 2e4066e58a75
 src/cmp/go-cli/Main_go-cli.ts 177740bf5049
 src/cmp/go-cli/fragment/files.fragment.go e0a64690ee77
 src/cmp/go-cli/fragment/main.fragment.go 2190297e8877
@@ -851,7 +851,7 @@ model/feature/test.aontu 7238415edf70
 model/sdk.aontu deb90c7d4659
 model/target/go-mcp.aontu 2b02a1df47ca
 model/target/target-index.aontu d043228b9b1a
-src/cmp/go-mcp/Language_go-mcp.ts 9e3c98b42fe5
+src/cmp/go-mcp/Language_go-mcp.ts 9d6a87fa9ba5
 src/cmp/go-mcp/Main_go-mcp.ts 5a582694334e
 src/cmp/go-mcp/fragment/files.fragment.go 8e6ad110f93e
 src/cmp/go-mcp/fragment/main.fragment.go dee878b1b21f
@@ -1650,7 +1650,7 @@ src/cmp/php/EntityOperation_php.ts e2a5e18ff077
 src/cmp/php/EntityTypes_php.ts 813f397c2226
 src/cmp/php/Entity_php.ts edc8c91a9d42
 src/cmp/php/Gitignore_php.ts e6379c0edbe7
-src/cmp/php/Language_php.ts f26a617a97b3
+src/cmp/php/Language_php.ts 2b7584f2c30d
 src/cmp/php/MainEntity_php.ts c57346a0398a
 src/cmp/php/Main_php.ts 5922128e158b
 src/cmp/php/Package_php.ts 8eb0037c3e3e
@@ -1681,7 +1681,7 @@ src/cmp/php/fragment/EntityLoadOp.fragment.php 71724bf59043
 src/cmp/php/fragment/EntityPatchOp.fragment.php 166a154da72d
 src/cmp/php/fragment/EntityRemoveOp.fragment.php 26421642d8fc
 src/cmp/php/fragment/EntityUpdateOp.fragment.php 41bb224ad3a1
-src/cmp/php/fragment/Main.fragment.php df69c209b0c0
+src/cmp/php/fragment/Main.fragment.php 50907a8b09c5
 src/cmp/php/fragment/MainStation.fragment.php b26393055d95
 src/cmp/php/tsconfig.json 720a3f229019
 src/cmp/php/utility_php.ts 140215ba5879
@@ -1766,10 +1766,10 @@ model/target/target-index.aontu 945daca4c66d
 src/cmp/py/CodecIndex_py.ts da1ac38b46c1
 src/cmp/py/Config_py.ts 9fc952f79748
 src/cmp/py/EntityOperation_py.ts 24cfd19cf95a
-src/cmp/py/EntityTypes_py.ts 3e73800dbfb3
-src/cmp/py/Entity_py.ts f45b7591e02f
+src/cmp/py/EntityTypes_py.ts 75459f5c6347
+src/cmp/py/Entity_py.ts ded0d3546192
 src/cmp/py/Gitignore_py.ts 07f7135b0381
-src/cmp/py/Language_py.ts a6fe5b2fe9a4
+src/cmp/py/Language_py.ts bd22344523c9
 src/cmp/py/MainEntity_py.ts 853d7533f8fb
 src/cmp/py/Main_py.ts 0ce4d9ab2945
 src/cmp/py/Package_py.ts 9e33965159f7
@@ -1793,7 +1793,7 @@ src/cmp/py/TestEntity_py.ts 1737b85e2520
 src/cmp/py/Test_py.ts 637c586815a4
 src/cmp/py/Wording_py.ts 214aca1b15bd
 src/cmp/py/fileexample_py.ts a00ed7d95408
-src/cmp/py/fragment/Entity.fragment.py b4cf0c66dab2
+src/cmp/py/fragment/Entity.fragment.py 103ebaddd212
 src/cmp/py/fragment/EntityCreateOp.fragment.py 52fe24fc2490
 src/cmp/py/fragment/EntityListOp.fragment.py f181126674f2
 src/cmp/py/fragment/EntityLoadOp.fragment.py 064347063bcd
@@ -2380,8 +2380,8 @@ src/cmp/swift/EntityOperation_swift.ts fbacfffd3076
 src/cmp/swift/EntityTypes_swift.ts 81d1268de1f9
 src/cmp/swift/Entity_swift.ts 9f5b217e7d24
 src/cmp/swift/Gitignore_swift.ts 335a862c06a8
-src/cmp/swift/Language_swift.ts 32dfeefd4c73
-src/cmp/swift/MainEntity_swift.ts 0c3c7b196fdc
+src/cmp/swift/Language_swift.ts fc442eca6308
+src/cmp/swift/MainEntity_swift.ts 15d125c97cb8
 src/cmp/swift/Main_swift.ts 319b795b5a11
 src/cmp/swift/Package_swift.ts 3867408088b4
 src/cmp/swift/PrepareAuth_swift.ts af3fb8673646
@@ -2413,7 +2413,7 @@ src/cmp/swift/fragment/EntityLoadOp.fragment.swift c16476c536cc
 src/cmp/swift/fragment/EntityPatchOp.fragment.swift abcd6512f979
 src/cmp/swift/fragment/EntityRemoveOp.fragment.swift 4e69dd17d00d
 src/cmp/swift/fragment/EntityUpdateOp.fragment.swift a4e849adaa27
-src/cmp/swift/fragment/Main.fragment.swift c1e8575b5633
+src/cmp/swift/fragment/Main.fragment.swift e6e73e773070
 src/cmp/swift/fragment/SdkError.fragment.swift e5e450dde396
 src/cmp/swift/tsconfig.json 720a3f229019
 src/cmp/swift/utility_swift.ts 1056b5981ce6
