@@ -7,6 +7,7 @@ use File::Basename ();
 use Cwd ();
 use HTTP::Tiny ();
 use Scalar::Util ();
+use Time::HiRes ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -39,13 +40,42 @@ sub _http_client {
 
   sub _open_handle {
     my $self = shift;
-    return bless $self->SUPER::_open_handle(@_), 'ProjectNameHTTPHandle';
+    my $handle = do {
+      local $self->{timeout} = ProjectNameHTTPHandle::_until($self->{timeout});
+      $self->SUPER::_open_handle(@_);
+    };
+    # A connection outlives the request that opened it.
+    $handle->{timeout} = $self->{timeout};
+    return bless $handle, 'ProjectNameHTTPHandle';
   }
 
   package ProjectNameHTTPHandle;
   our @ISA = ('HTTP::Tiny::Handle');
   # The rule of the request that runs: the most bytes to read of an answer.
   our $MOST;
+  # The deadline of the request that runs, an instant of Time::HiRes::time().
+  our $UNTIL;
+  # A wait lasts this much longer than what is left of the deadline, so that
+  # the clock has passed it by then: a wait of Windows can end 16 ms early.
+  our $STEP = 0.016;
+
+  # The seconds to wait: `$most` of them, or fewer where the deadline is nearer.
+  sub _until {
+    my ($most) = @_;
+    return $most unless defined $UNTIL;
+    my $left = $UNTIL - Time::HiRes::time();
+    $left = ($left < 0 ? 0 : $left) + $STEP;
+    return defined $most && $most < $left ? $most : $left;
+  }
+
+  sub _do_timeout {
+    my ($self, $type, $timeout) = @_;
+    if (defined $UNTIL) {
+      return 0 if $UNTIL < Time::HiRes::time();
+      $timeout = _until(defined $timeout && 0 <= $timeout ? $timeout : undef);
+    }
+    return $self->SUPER::_do_timeout($type, $timeout);
+  }
 
   # Answers whether the connection stands at the body's end, and can be kept.
   sub read_body {
@@ -419,7 +449,11 @@ sub _send_once {
     if $download && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
 
   # A request that got no answer fails the operation.
-  my $res = eval { local $ProjectNameHTTPHandle::MOST = $most; $tiny->request($method, $fullurl, $opts) };
+  my $res = eval {
+    local $ProjectNameHTTPHandle::MOST = $most;
+    local $ProjectNameHTTPHandle::UNTIL = $fetchdef->{deadline};
+    $tiny->request($method, $fullurl, $opts);
+  };
   if (!$res) {
     my $e = (defined $@ && length $@) ? "$@" : 'request failed';
     $e =~ s/\s+\z//;
