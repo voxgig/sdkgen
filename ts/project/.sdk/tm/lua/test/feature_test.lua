@@ -932,7 +932,110 @@ describe("feature", function()
       assert.are.equal("timeout", res.error and res.error.code)
       assert.are.equal(1, answer.released, "the late answer was let go " .. answer.released .. " time(s)")
     end)
+
+    -- Answers /quick after a tenth of a second. The others are never done:
+    -- /still says nothing, /half stops inside its body, /slow drips it.
+    local live_server = [[
+      local socket = require("socket")
+      local server = assert(socket.bind("127.0.0.1", 0))
+      server:settimeout(20)
+      io.stdout:write(select(2, server:getsockname()), "\n")
+      io.stdout:flush()
+      local head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+      while true do
+        local sock = server:accept()
+        if not sock then break end
+        sock:settimeout(20)
+        local path = string.match(sock:receive("*l") or "", "^%S+ (%S+)")
+        repeat local line = sock:receive("*l") until line == nil or line == ""
+        if path == "/stop" then break end
+        if path == "/quick" then
+          socket.sleep(0.1)
+          sock:send(head .. "2\r\n\r\n{}")
+        elseif path == "/half" then
+          sock:send(head .. "400\r\n\r\n{")
+        elseif path == "/slow" then
+          sock:send(head .. "400\r\n\r\n")
+          for _ = 1, 400 do
+            if not sock:send(" ") then break end
+            socket.sleep(0.02)
+          end
+        end
+        sock:receive(1)
+        sock:close()
+      end
+    ]]
+
+    local has_socket = pcall(require, "socket.http")
+
+    -- Runs `work` with a function that calls one of the server's paths under
+    -- a deadline, and answers the envelope and the seconds it took.
+    local function live(work)
+      local first = 0
+      while arg and arg[first - 1] ~= nil do first = first - 1 end
+      local lua = arg and first < 0 and arg[first] or "lua"
+      local script = os.tmpname()
+      local f = assert(io.open(script, "w"))
+      f:write(string.format("package.path = %q\npackage.cpath = %q\n", package.path, package.cpath), live_server)
+      f:close()
+      local child = assert(io.popen(string.format("%q %q", lua, script)))
+      local port = assert(child:read("*l"))
+      local socket = require("socket")
+      local ok, err = pcall(work, function(path, ms)
+        local client = require("project-name-_sdk").new(runner.at_path({
+          base = "http://127.0.0.1:" .. port, auth = { active = false },
+          feature = { timeout = { active = true, ms = ms }, retry = { active = false }, cache = { active = false } },
+        }))
+        local started = socket.gettime()
+        local res = client:direct({ path = path, method = "GET" })
+        return res, socket.gettime() - started
+      end)
+      local stop = socket.connect("127.0.0.1", tonumber(port))
+      if stop then
+        stop:send("GET /stop HTTP/1.0\r\n\r\n")
+        stop:close()
+      end
+      child:close()
+      os.remove(script)
+      assert(ok, err)
+    end
+
+    ;(has_socket and it or pending)("an answer in time is no timeout when the second turns", function()
+      live(function(call)
+        for _ = 1, 12 do
+          local res = call("quick", 900)
+          assert.is_true(res.ok, tostring(res.err))
+        end
+      end)
+    end)
+
+    ;(has_socket and it or pending)("the deadline ends a call whose server is not done", function()
+      live(function(call)
+        for _, path in ipairs({ "still", "half", "slow" }) do
+          local res, took = call(path, 300)
+          assert.are.equal("timeout", type(res.err) == "table" and res.err.code or tostring(res.err), path)
+          assert.is_true(took < 5, path .. " took " .. took .. " seconds")
+        end
+      end)
+    end)
   end) end
+
+
+  -- clock ---------------------------------------------------------------
+  describe("clock", function()
+    for _, name in ipairs({ "audit", "cache", "debug", "metrics", "ratelimit", "telemetry" }) do
+      if has_feature(name) then
+        (pcall(require, "socket") and it or pending)(name .. " counts in milliseconds", function()
+          local feature = make_feature(name)
+          feature.options = {}
+          local began = feature:_now()
+          require("socket").sleep(0.03)
+          local took = feature:_now() - began
+          assert.is_true(0 < took and took < 900, "it counted " .. took .. " ms in 30")
+        end)
+      end
+    end
+  end)
 
 
   -- ratelimit -----------------------------------------------------------

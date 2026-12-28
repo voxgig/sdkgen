@@ -11,6 +11,7 @@
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local media = require("utility.media")
 local ascii = require("utility.ascii")
 local helpers = require("core.helpers")
@@ -498,7 +499,7 @@ function CacheFeature:_now()
   if type(now) == "function" then
     return now()
   end
-  return os.time() * 1000
+  return helpers.now_ms()
 end
 
 

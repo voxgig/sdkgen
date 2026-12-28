@@ -6,6 +6,19 @@ local ascii = require("utility.ascii")
 
 local helpers = {}
 
+local gettime
+
+
+-- Milliseconds since the epoch. Lua's own clock counts whole seconds, so this
+-- is luasocket's where it is installed.
+function helpers.now_ms()
+  if gettime == nil then
+    local ok, socket = pcall(require, "socket")
+    gettime = ok and type(socket) == "table" and socket.gettime or os.time
+  end
+  return math.floor(gettime() * 1000)
+end
+
 
 function helpers.to_map(v)
   if type(v) == "table" then

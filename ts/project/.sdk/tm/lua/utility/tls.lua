@@ -260,11 +260,12 @@ function M.create(fullurl, trust)
   local https_ok, https = pcall(require, "ssl.https")
   local timeout = https_ok and type(https) == "table" and https.TIMEOUT or 60
 
-  return function()
+  return function(left)
     local conn = { sock = socket.try(socket.tcp()) }
+    local limit = left or function() return timeout end
     local settimeout = getmetatable(conn.sock).__index.settimeout
     function conn:settimeout()
-      return settimeout(self.sock, timeout)
+      return settimeout(self.sock, limit())
     end
     function conn:connect(host, port)
       socket.try(self.sock:connect(host, port))
@@ -272,7 +273,7 @@ function M.create(fullurl, trust)
       if not is_address(unbracket(host)) then
         self.sock:sni(host)
       end
-      self.sock:settimeout(timeout)
+      self.sock:settimeout(limit())
       socket.try(self.sock:dohandshake())
       local cert = self.sock:getpeercertificate()
       if cert == nil or not certifies(cert, host) then

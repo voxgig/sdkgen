@@ -566,6 +566,8 @@ local function send_once(fullurl, fetchdef, trust, most)
   local limits = transfer.limits_of(fetchdef)
   if limits ~= nil then
     create = transfer.timed_create(create or require("socket").tcp, limits)
+  elseif type(fetchdef["deadline"]) == "number" then
+    create = transfer.held_create(create or require("socket").tcp, fetchdef["deadline"])
   end
   local mark = fetchdef["transfer"]
   if type(mark) == "table" and mark.direction == "read" and type(http.open) == "function" then

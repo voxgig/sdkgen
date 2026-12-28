@@ -1,13 +1,12 @@
 -- ProjectName SDK timeout feature
 --
--- Per-request timeout. Lua transports are synchronous, so an in-flight
--- request cannot be raced or aborted the way the async targets do it.
--- Instead the wrapped transport is guarded by a wall-clock deadline: the
--- elapsed time of each attempt is measured (via the injectable `now`
--- clock) and, when it exceeds `ms` (default 30000; <= 0 disables), the
--- response is discarded and a `timeout` error is returned in its place.
--- Limitation: the transport call itself still runs to completion before
--- the deadline check applies; only the result delivery is bounded.
+-- Per-request timeout: a deadline of `ms` milliseconds (default 30000; <= 0
+-- disables) on each attempt, its answer's body included. A Lua transport is
+-- synchronous, so the fetch definition carries the limit as `timeout`, in
+-- milliseconds, and as `deadline`, an instant of socket.gettime() that the
+-- SDK's own transport holds every wait to. A `system.fetch` runs to its end:
+-- an attempt that the injectable `now` clock finds past the deadline is a
+-- `timeout` error, and its response is let go.
 
 local BaseFeature = require("feature.base_feature")
 
@@ -23,6 +22,7 @@ function TimeoutFeature.new()
   self.active = true
   self.client = nil
   self.options = nil
+  self._gettime = nil
   return self
 end
 
@@ -40,6 +40,9 @@ function TimeoutFeature:init(ctx, options)
   if not self.active then
     return
   end
+
+  local ok, socket = pcall(require, "socket")
+  self._gettime = ok and type(socket) == "table" and socket.gettime or nil
 
   local timeout_self = self
   local utility = ctx.utility
@@ -63,11 +66,20 @@ function TimeoutFeature:_with_timeout(ctx, fullurl, fetchdef, inner)
     return inner(ctx, fullurl, fetchdef)
   end
 
-  local start = self:_now()
-  local res, err = inner(ctx, fullurl, fetchdef)
-  local elapsed = self:_now() - start
+  local def = { timeout = ms }
+  for k, v in pairs(fetchdef) do
+    def[k] = v
+  end
+  local gettime = self._gettime
+  local until_at = gettime ~= nil and gettime() + ms / 1000 or nil
+  def["deadline"] = until_at
 
-  if elapsed > ms then
+  local start = self:_now()
+  local res, err = inner(ctx, fullurl, def)
+  local lapsed = err ~= nil and until_at ~= nil and until_at <= gettime()
+  local stop, ahead = self:_now()
+
+  if lapsed or stop - start - ahead > ms then
     transfer.cancel_body(res)
     self:_track(ctx, ms)
     return nil, ctx:make_error("timeout",
@@ -78,14 +90,17 @@ function TimeoutFeature:_with_timeout(ctx, fullurl, fetchdef, inner)
 end
 
 
+-- The time in milliseconds, and how far a difference of two can be ahead of
+-- the time between them: os.time(), for want of luasocket, counts seconds.
 function TimeoutFeature:_now()
   local now = self.options["now"]
   if type(now) == "function" then
-    return now()
+    return (now()), 0
   end
-  -- Millisecond wall clock; os.time() is second precision, which is fine
-  -- for the default 30s-scale deadlines. Inject `now` for finer control.
-  return os.time() * 1000
+  if self._gettime ~= nil then
+    return self._gettime() * 1000, 0
+  end
+  return os.time() * 1000, 1000
 end
 
 

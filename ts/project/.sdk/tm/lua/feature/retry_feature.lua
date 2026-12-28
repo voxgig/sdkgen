@@ -9,6 +9,7 @@
 -- The wait (`sleep`) is injectable so tests stay deterministic.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local Control = require("core.control")
 local ascii = require("utility.ascii")
 
@@ -186,7 +187,7 @@ function RetryFeature:_retry_after(res)
   if v == nil then
     return nil
   end
-  return RetryFeature.retry_after_ms(ascii.text(v), os.time() * 1000)
+  return RetryFeature.retry_after_ms(ascii.text(v), helpers.now_ms())
 end
 
 
