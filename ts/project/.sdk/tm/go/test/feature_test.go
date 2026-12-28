@@ -843,14 +843,10 @@ func TestFeatureTimeoutBody(t *testing.T) {
 	_, utility := plClient(t, nil)
 	kinds := fhKinds()
 	text := kinds["a declared text"]
+	// Without an operation that answers a text, the stream is the only one read.
 	if nil == utility.Codec.Raw {
 		delete(kinds, "a declared text")
-	}
-	needsText := func(t *testing.T) {
-		t.Helper()
-		if nil == utility.Codec.Raw {
-			t.Skip("no operation of this SDK answers a text")
-		}
+		text = kinds["an event stream"]
 	}
 	code := func(result *sdk.Result) string {
 		if nil == result.Err {
@@ -906,9 +902,8 @@ func TestFeatureTimeoutBody(t *testing.T) {
 
 	// The deadline's context ends when the feature returns, so a body still to
 	// be read then would be cut short.
-	t.Run("a-large-declared-text-is-read-whole", func(t *testing.T) {
-		needsText(t)
-		large := fhKind{200, "text/csv", strings.Repeat("0123456789abcde\n", 1<<16), text.response, nil}
+	t.Run("a-large-text-is-read-whole", func(t *testing.T) {
+		large := fhKind{200, text.ctype, strings.Repeat("0123456789abcde\n", 1<<16), text.response, nil}
 		server := httptest.NewServer(large.slow(1, 0))
 		defer server.Close()
 		for n := 0; n < 20; n++ {
@@ -927,6 +922,16 @@ func TestFeatureTimeoutBody(t *testing.T) {
 		if result := k.read(t, 20, "http://h", answered(k, map[string]any{"json": late, "body": "late"}), nil, nil); "timeout" != code(result) {
 			t.Errorf("got %v", result.Err)
 		}
+	})
+
+	t.Run("a-transport-whose-answer-panics-reaches-the-caller", func(t *testing.T) {
+		k := kinds["a JSON body"]
+		defer func() {
+			if met := recover(); "broken" != met {
+				t.Errorf("met %v", met)
+			}
+		}()
+		k.read(t, 20000, "http://h", answered(k, map[string]any{"body": "x", "json": func() any { panic("broken") }}), nil, nil)
 	})
 
 	t.Run("an-answer-is-let-go-once-whether-the-deadline-gives-it-up-or-it-is-read", func(t *testing.T) {
@@ -954,7 +959,6 @@ func TestFeatureTimeoutBody(t *testing.T) {
 	})
 
 	t.Run("a-body-that-breaks-off-keeps-its-error", func(t *testing.T) {
-		needsText(t)
 		cut := errors.New("cut")
 		result := text.read(t, 20000, "http://h", answered(text, map[string]any{"body": &fhSource{text: "x", after: cut}}), nil, nil)
 		if !errors.Is(result.Err, cut) {
@@ -964,7 +968,6 @@ func TestFeatureTimeoutBody(t *testing.T) {
 
 	// A long text stops at the bound, and a file is not the pipeline's to read.
 	t.Run("a-body-is-read-no-further-than-the-pipeline-reads-it", func(t *testing.T) {
-		needsText(t)
 		file := fhKind{200, "image/png", "", kinds["a file point's error"].response, nil}
 		bound := map[string]any{"limit": map[string]any{"buffer": 64}}
 		for name, c := range map[string]struct {
@@ -977,6 +980,9 @@ func TestFeatureTimeoutBody(t *testing.T) {
 			"a text that says so": {text, "1000", 0, "response_too_large"},
 			"a file":              {file, "", 0, ""},
 		} {
+			if "a file" == name && nil == utility.Codec.Raw {
+				continue
+			}
 			body := &fhSource{text: strings.Repeat("x", 1000), after: io.EOF}
 			headers := map[string]any{"content-type": c.k.ctype}
 			if "" != c.length {
@@ -991,7 +997,6 @@ func TestFeatureTimeoutBody(t *testing.T) {
 	})
 
 	t.Run("retry-tries-an-attempt-again-whose-body-stalls", func(t *testing.T) {
-		needsText(t)
 		fhSkipWithout(t, "retry")
 		var sent int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

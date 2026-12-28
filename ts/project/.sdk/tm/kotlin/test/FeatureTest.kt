@@ -4,16 +4,20 @@ package KOTLINPACKAGE.sdktest
 // cache, rbac, telemetry, ...), driven through the offline feature-test
 // harness (FeatureHarness). Each block runs only when its feature is present.
 
+import java.io.InputStream
 import java.util.Collections
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.function.BiFunction
 import java.util.function.Consumer
 import java.util.function.Function
 import java.util.function.IntConsumer
 import java.util.function.LongSupplier
 import java.util.function.Supplier
+
+import com.sun.net.httpserver.HttpHandler
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -26,6 +30,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 
+import KOTLINPACKAGE.core.Operation
+import KOTLINPACKAGE.core.Result
+import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.feature.AuditFeature
 import KOTLINPACKAGE.feature.CacheFeature
 import KOTLINPACKAGE.feature.ClienttrackFeature
@@ -498,6 +505,249 @@ class FeatureTest {
     }
     assertEquals(mapOf("late by the clock" to 1, "after the deadline" to 1, "after the cancel" to 1),
       shapes, "the answers were let go $shapes time(s)")
+  }
+
+  private val pipeline = PipelineTest()
+  private val fill = "x".repeat(20)
+
+  // An answer, what its point declares, and the body the pipeline gives.
+  private inner class Kind(val name: String, val status: Int, val type: String, val text: String,
+    val response: MutableMap<String, Any?>, val body: Any?) {
+
+    // The text in parts, one at once and one every ms.
+    fun slow(parts: Int, ms: Long) = HttpHandler { exchange ->
+      exchange.responseHeaders["content-type"] = type
+      exchange.sendResponseHeaders(status, 0)
+      try {
+        text.chunked((text.length + parts - 1) / parts).forEachIndexed { at, part ->
+          Thread.sleep(if (0 == at) 0 else ms)
+          exchange.responseBody.write(part.toByteArray())
+          exchange.responseBody.flush()
+        }
+        exchange.close()
+      } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+      }
+    }
+
+    // A transport of the caller's that answers so.
+    fun answers(vararg more: Any?): BiFunction<String, Map<String, Any?>, Any?> {
+      val res = fhMap("status", status, "statusText", "OK", "headers", fhMap("content-type", type))
+      res.putAll(fhMap(*more))
+      return BiFunction { _, _ -> res }
+    }
+
+    // One request through the pipeline's own steps, under a deadline of ms.
+    fun read(ms: Int, base: String, vararg more: Any?, signal: Any? = null): Result {
+      val opts = fhMap("feature", fhMap("timeout", fhMap("active", true, "ms", ms)))
+      opts.putAll(fhMap(*more))
+      val client = pipeline.live(opts)
+      val utility = client.getUtility()
+      val ctx = pipeline.plCtx(client, utility, fhMap("signal", signal))
+      ctx.op = Operation(fhMap("name", "load"))
+      ctx.point = fhMap("response", response, "transform", fhMap("res", "`body`"))
+      ctx.spec = Spec(fhMap("base", base, "path", "thing", "method", "GET",
+        "headers", fhMap(), "step", "s"))
+      utility.makeRequest(ctx)
+      try {
+        utility.makeResponse(ctx)
+      } catch (err: RuntimeException) {
+        ctx.result!!.err = err
+      }
+      return ctx.result!!
+    }
+  }
+
+  private val aJson = Kind("a JSON body", 200, "application/json", "{\"id\":\"$fill\"}",
+    fhMap("kind", "json"), fhMap("id", fill))
+  private val aText = Kind("a declared text", 200, "text/csv", fill,
+    fhMap("kind", "raw", "media", "text/csv"), fhMap("\$body", fill))
+  private val aStream = Kind("an event stream", 200, "text/event-stream", fill,
+    fhMap("kind", "json"), fhMap("\$body", fill))
+  private val aFailure = Kind("a file point's error", 500, "application/json", "{\"why\":\"$fill\"}",
+    fhMap("kind", "raw", "media", "image/png", "binary", true), fhMap("why", fill))
+
+  // The kinds this SDK reads: a declared text only where an operation answers
+  // one. The request made first loads the client, which outlasts a deadline.
+  private fun kinds(): List<Kind> {
+    pipeline.served(aJson.slow(1, 0)) { base -> aJson.read(20000, base) }
+    val raw = pipeline.live(fhMap()).getUtility().codec["raw"]
+    return listOfNotNull(aJson, aText.takeIf { raw != null }, aStream, aFailure)
+  }
+
+  // The declared text, or the event stream where this SDK reads no other.
+  private fun text(): Kind = if (aText in kinds()) aText else aStream
+
+  // Gives its bytes, then ends, fails, or blocks until it is closed.
+  private class Source(text: String, private val after: RuntimeException? = null,
+    blocks: Boolean = false) : InputStream() {
+    private val bytes = text.toByteArray()
+    private val shut = if (blocks) CountDownLatch(1) else null
+    val released = AtomicInteger()
+    var sent = 0
+
+    override fun read(): Int {
+      val one = ByteArray(1)
+      return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xff
+    }
+
+    override fun read(into: ByteArray, off: Int, len: Int): Int {
+      val n = minOf(len, bytes.size - sent)
+      if (0 < n) {
+        bytes.copyInto(into, off, sent, sent + n)
+        sent += n
+        return n
+      }
+      shut?.await(3, TimeUnit.SECONDS)
+      after?.let { throw it }
+      return -1
+    }
+
+    override fun close() {
+      released.incrementAndGet()
+      shut?.countDown()
+    }
+  }
+
+  private fun codeOf(result: Result): String = result.err?.let { fhErrCode(it) } ?: ""
+
+  // The headers of an answer come at once and its body later: the deadline and
+  // the caller's cancel hold until the body has been read.
+  @Test
+  fun timeout_aBodyThatComesBeforeTheDeadlineIsReadAsEver() {
+    assumeFeatures("timeout")
+    for (kind in kinds()) {
+      val result = pipeline.served(kind.slow(5, 5)) { base -> kind.read(20000, base) }
+      assertEquals(400 <= kind.status, result.err != null, "${kind.name}: ${result.err}")
+      assertEquals(kind.body, result.body, kind.name)
+    }
+  }
+
+  @Test
+  fun timeout_aBodyThatStallsOrTricklesFailsAtTheDeadline() {
+    assumeFeatures("timeout")
+    for (kind in kinds()) {
+      for ((parts, ms) in listOf(2 to 3000L, 20 to 20L)) {
+        val began = System.nanoTime()
+        val result = pipeline.served(kind.slow(parts, ms)) { base -> kind.read(100, base) }
+        val took = (System.nanoTime() - began) / 1_000_000L
+        assertEquals("timeout", codeOf(result), "${kind.name} in $parts parts")
+        assertTrue(took < 2000, "${kind.name} in $parts parts took $took ms")
+      }
+    }
+  }
+
+  @Test
+  fun timeout_aBodyUnderWayEndsAtTheCallersCancel() {
+    assumeFeatures("timeout")
+    for (kind in kinds()) {
+      val caller = CompletableFuture<Any?>().completeOnTimeout(null, 150, TimeUnit.MILLISECONDS)
+      val result = pipeline.served(kind.slow(2, 3000)) { base -> kind.read(20000, base, signal = caller) }
+      assertEquals("request_aborted", codeOf(result), "${kind.name}: ${result.err}")
+    }
+  }
+
+  @Test
+  fun timeout_aTransportWhoseAnswerReadsItsBodyLateIsHeldToTheDeadline() {
+    assumeFeatures("timeout")
+    val late = Supplier<Any?> {
+      Thread.sleep(1000)
+      null
+    }
+    for (kind in listOf(aJson, aFailure)) {
+      val result = kind.read(20, "http://h",
+        "system", fhMap("fetch", kind.answers("body", "late", "json", late)))
+      assertEquals("timeout", codeOf(result), "${kind.name}: ${result.err}")
+    }
+  }
+
+  @Test
+  fun timeout_anAnswerIsLetGoOnceWhetherTheDeadlineGivesItUpOrItIsRead() {
+    assumeFeatures("timeout")
+    for (kind in kinds() - aJson) {
+      for (late in listOf(true, false)) {
+        val body = Source(if (late) kind.text.take(5) else kind.text, blocks = late)
+        val result = kind.read(if (late) 20 else 20000, "http://h",
+          "system", fhMap("fetch", kind.answers("body", body, "stream", body)))
+        var i = 0
+        while (i++ < 200 && 0 == body.released.get()) {
+          Thread.sleep(1)
+        }
+        Thread.sleep(10)
+        assertEquals(if (late) "timeout" else if (400 <= kind.status) "request_status" else "",
+          codeOf(result), "${kind.name}, late $late")
+        assertEquals(1, body.released.get(), "${kind.name}, late $late")
+      }
+    }
+  }
+
+  // A body given as text is read by its reader, whose close waits for the read.
+  @Test
+  fun timeout_aTextReaderThatStallsFailsAtTheDeadline() {
+    assumeFeatures("timeout")
+    val kind = text()
+    // Long enough that a chunk ends within a pair of surrogates.
+    val text = "x" + "\uD83D\uDE00".repeat(10000)
+    for (late in listOf(true, false)) {
+      val body = Source(text, blocks = late)
+      val began = System.nanoTime()
+      val result = kind.read(if (late) 20 else 20000, "http://h",
+        "system", fhMap("fetch", kind.answers("body", body.bufferedReader())))
+      val took = (System.nanoTime() - began) / 1_000_000L
+      assertEquals(if (late) "timeout" else "", codeOf(result))
+      assertTrue(took < 2000, "it took $took ms")
+      assertEquals(if (late) null else text, result.text)
+    }
+  }
+
+  @Test
+  fun timeout_aBodyThatBreaksOffKeepsItsError() {
+    assumeFeatures("timeout")
+    val text = text()
+    val cut = IllegalStateException("cut")
+    val result = text.read(20000, "http://h",
+      "system", fhMap("fetch", text.answers("body", Source("x", cut))))
+    assertSame(cut, result.err)
+  }
+
+  // A long text stops at the bound, and a file is not the pipeline's to read.
+  @Test
+  fun timeout_aBodyIsReadNoFurtherThanThePipelineReadsIt() {
+    assumeFeatures("timeout")
+    val text = text()
+    val file = Kind("a file", 200, "image/png", "", aFailure.response, null)
+    for ((kind, length, most, code) in listOfNotNull(
+      Quad(text, "", 8192, "response_too_large"),
+      Quad(text, "100000", 0, "response_too_large"),
+      Quad(file, "", 0, "").takeIf { aText === text })) {
+      val body = Source("x".repeat(100000))
+      val result = kind.read(20000, "http://h", "limit", fhMap("buffer", 64),
+        "system", fhMap("fetch", kind.answers("body", body,
+          "headers", fhMap("content-type", kind.type, "content-length", length))))
+      assertEquals(code, codeOf(result), kind.name)
+      assertTrue(body.sent <= most, "${kind.name}: read ${body.sent} byte(s)")
+      assertEquals(1, body.released.get(), kind.name)
+    }
+  }
+
+  private data class Quad(val kind: Kind, val length: String, val most: Int, val code: String)
+
+  @Test
+  fun timeout_retryTriesAnAttemptAgainWhoseBodyStalls() {
+    assumeFeatures("timeout", "retry")
+    val text = text()
+    val sent = AtomicInteger()
+    val answer = HttpHandler { exchange ->
+      text.slow(if (1 == sent.incrementAndGet()) 2 else 1, 3000).handle(exchange)
+    }
+    val result = pipeline.served(answer) { base ->
+      text.read(0, base, "feature", mutableListOf<Any?>(
+        fhMap("name", "timeout", "active", true, "ms", 200),
+        fhMap("name", "retry", "active", true, "count", 1, "delay", fhMap("min", 0))))
+    }
+    assertNull(result.err, "got ${result.err}")
+    assertEquals(fill, result.text)
+    assertEquals(2, sent.get())
   }
 
   // A clock standing at 0 for the calling thread and at `later` for any other.

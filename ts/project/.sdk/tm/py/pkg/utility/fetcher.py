@@ -13,6 +13,7 @@ import select
 import socket
 import ssl
 import threading
+import time
 import zlib
 from contextvars import ContextVar
 from urllib.parse import SplitResult, unquote, urljoin, urlsplit
@@ -512,14 +513,52 @@ class _ConnectTimeout(TimeoutError):
     pass
 
 
+# The reads of an answer under one deadline, an instant of time.monotonic():
+# each waits for what is left of it.
+class _TimedReads(io.RawIOBase):
+    def __init__(self, sock: Any, source: Any, until: float) -> None:
+        super().__init__()
+        self._sock = sock
+        self._source = source
+        self._until = until
+
+    def makefile(self, *_args: Any, **_kw: Any) -> io.BufferedReader:
+        return io.BufferedReader(self)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, into: Any) -> Any:
+        left = self._until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        self._sock.settimeout(left)
+        return self._source.readinto1(into)
+
+    def close(self) -> None:
+        if not self.closed:
+            self._source.close()
+        super().close()
+
+
 # One request and its response, read whole, on a pooled connection; an answer
 # `unread` names keeps its body unread. A timeout is seconds, or a pair: the
-# connect's, then each read's.
+# connect's, then each read's. Both are cut to what is left until a deadline.
 def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: str | None,
               timeout: Any, trust: tuple[bytes | None, str] | None = None,
               unread: Callable[[http.client.HTTPResponse], bool] | None = None,
-              bound: int | None = None) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
+              bound: int | None = None,
+              until: float | None = None) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
     connect_t, read_t = timeout if isinstance(timeout, tuple) else (timeout, timeout)
+
+    def within(limit: Any) -> Any:
+        return limit if until is None else max(until - time.monotonic(), 0.001)
+
+    def answered(sock: Any, *args: Any, **kw: Any) -> http.client.HTTPResponse:
+        if until is not None:
+            sock = _TimedReads(sock, sock.makefile("rb"), until)
+        return http.client.HTTPResponse(sock, *args, **kw)
+
     parts = urlsplit(url)
     key = (parts.scheme, parts.hostname, parts.port, proxy, trust)
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
@@ -535,15 +574,16 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
     while True:
         reused = conn is not None
         if conn is None:
-            conn = _connect(parts, proxy, connect_t, trust)
-        conn.timeout = connect_t
+            conn = _connect(parts, proxy, within(connect_t), trust)
+        conn.timeout = within(connect_t)
+        cast(Any, conn).response_class = answered
         try:
             if conn.sock is None:
                 try:
                     conn.connect()
                 except TimeoutError as e:
                     raise _ConnectTimeout(str(e) or "connect timed out") from e
-            conn.sock.settimeout(read_t)
+            conn.sock.settimeout(within(read_t))
             conn.request(method, target, body=data, headers=sent)
             sock = conn.sock
             resp = conn.getresponse()
@@ -686,9 +726,10 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
     timeout = timeout if isinstance(timeout, (int, float)) and timeout > 0 else None
     if timeout is None and isinstance(fetchdef.get("limits"), tuple):
         timeout = fetchdef["limits"]
+    until = fetchdef.get("deadline")
 
     pin, ca, untrusted = _tls_trust(ctx)
-    if untrusted is not None:
+    if ctx is not None and untrusted is not None:
         return None, ctx.make_error("fetch_tls", untrusted)
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
@@ -709,7 +750,8 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         while True:
             trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
             proxy = _proxy_for(url, fetchdef, trust is None)
-            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, unread, bound)
+            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, unread, bound,
+                                  until)
             resp_headers = _headers_of(resp)
             location = resp_headers.get("location")
             if not follow or resp.status not in _REDIRECT_STATUS or not location:

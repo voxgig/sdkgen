@@ -634,13 +634,14 @@ public final class Fetcher {
           .trim().toLowerCase(Locale.ROOT);
       String type = info.headers().firstValue("content-type").orElse("");
       Charset charset = charsetOf(type);
-      if (ctx != null && ctx.point != null
-          && ResultBody.isEventAnswer(ctx, info.statusCode(), Map.of("content-type", type))) {
-        long max = Media.maxBuffer(ctx);
+      ResultBody.Reading reading = ctx == null || ctx.point == null ? null
+          : ResultBody.answerReader(ctx, info.statusCode(), Map.of("content-type", type,
+              "content-length", info.headers().firstValue("content-length").orElse("")));
+      if (reading != null && "events".equals(reading.reader())) {
         return HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream(),
             in -> {
               opened.set(in);
-              return eventText(in, encoding, charset, max);
+              return eventText(in, encoding, charset, reading.takes());
             });
       }
       return HttpResponse.BodySubscribers.mapping(
@@ -660,7 +661,7 @@ public final class Fetcher {
   // An event stream need not end: this stops just past the bound, and the
   // result step refuses the text by what is over. A reader waits for more
   // where its stream has more available, as an inflater always says it has.
-  private static String eventText(InputStream in, String encoding, Charset charset, long max) {
+  private static String eventText(InputStream in, String encoding, Charset charset, long takes) {
     StringBuilder out = new StringBuilder();
     char[] chunk = new char[8192];
     try {
@@ -670,7 +671,7 @@ public final class Fetcher {
           return 0;
         }
       }, charset);
-      while (out.length() <= max) {
+      while (out.length() < takes) {
         int n = reader.read(chunk);
         if (n < 0) {
           break;

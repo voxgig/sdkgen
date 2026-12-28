@@ -546,12 +546,13 @@ internal fun decodedText(ctx: Context?, opened: AtomicReference<InputStream?>):
     val encoding = info.headers().firstValue("content-encoding").orElse("").trim().lowercase()
     val type = info.headers().firstValue("content-type").orElse("")
     val charset = charsetOf(type)
-    if (ctx?.point != null &&
-      ResultBody.isEventAnswer(ctx, info.statusCode(), mapOf("content-type" to type))) {
-      val max = Media.maxBuffer(ctx)
+    val reading = if (ctx?.point == null) null else ResultBody.answerReader(ctx, info.statusCode(),
+      mapOf("content-type" to type,
+        "content-length" to info.headers().firstValue("content-length").orElse("")))
+    if (reading != null && "events" == reading.reader) {
       HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream()) { input ->
         opened.set(input)
-        eventText(input, encoding, charset, max)
+        eventText(input, encoding, charset, reading.takes)
       }
     } else {
       HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofByteArray()) { bytes ->
@@ -567,14 +568,14 @@ internal fun decodedText(ctx: Context?, opened: AtomicReference<InputStream?>):
 // An event stream need not end: this stops just past the bound, and the
 // result step refuses the text by what is over. A reader waits for more
 // where its stream has more available, as an inflater always says it has.
-private fun eventText(input: InputStream, encoding: String, charset: Charset, max: Long): String {
+private fun eventText(input: InputStream, encoding: String, charset: Charset, takes: Long): String {
   val out = StringBuilder()
   val chunk = CharArray(8192)
   try {
     val reader = object : FilterInputStream(decodedStream(input, encoding)) {
       override fun available(): Int = 0
     }.reader(charset)
-    while (out.length <= max) {
+    while (out.length < takes) {
       val n = reader.read(chunk)
       if (n < 0) break
       out.append(chunk, 0, n)

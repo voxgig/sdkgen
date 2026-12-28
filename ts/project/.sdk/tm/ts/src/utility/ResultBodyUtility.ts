@@ -111,8 +111,9 @@ async function readAhead(ctx: Context, res: any, lapse: Promise<any>): Promise<a
   const own = 'function' === typeof platform && res instanceof platform && isStream(body) &&
     platform.prototype.text === res.text
   const source = 'failed' === reader ? res.stream ?? body : body
+  const asked = 'failed' === reader && 'function' === typeof res.text && !isStream(source) && !isWhole(source)
 
-  if (null != source && (own || 'text' === reader || 'failed' === reader)) {
+  if (null != source && !asked && (own || 'text' === reader || 'failed' === reader)) {
     if (0 === takes || !isStream(source) || source.locked || res.bodyUsed) {
       return res
     }
@@ -308,6 +309,12 @@ async function readAll(ctx: Context, body: any, response: any, take: (chunk: any
 }
 
 
+// Whether a body is there already, with nothing of it still to come.
+function isWhole(body: any): boolean {
+  return 'string' === typeof body || ArrayBuffer.isView(body)
+}
+
+
 // A body's first `max` bytes as text; the rest is never read.
 async function boundedText(response: any, max: number): Promise<string> {
   const source = (response as any).stream ?? response.body
@@ -318,8 +325,8 @@ async function boundedText(response: any, max: number): Promise<string> {
       undefined
   try {
     if (null == iterator) {
-      const whole = null != source && 'string' !== typeof source && !ArrayBuffer.isView(source) &&
-        'function' === typeof response.text ? await response.text() : source
+      const whole = null != source && !isWhole(source) && 'function' === typeof response.text ?
+        await response.text() : source
       const bytes = 'string' === typeof whole ? new TextEncoder().encode(whole) :
         ArrayBuffer.isView(whole) ? new Uint8Array(whole.buffer, whole.byteOffset, whole.byteLength) :
           new Uint8Array(0)

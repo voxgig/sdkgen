@@ -1,7 +1,7 @@
 # ProjectName SDK utility: result_body
 
 from __future__ import annotations
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 import json
 import re
@@ -9,7 +9,7 @@ import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from projectname_sdk.core.binary_source import is_bytes, to_bytes
-from projectname_sdk.core.response import let_go
+from projectname_sdk.core.response import ProjectNameResponse, let_go
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.media import (
     RAW_BODY, header_value, is_binary_response, is_event_stream)
@@ -19,7 +19,6 @@ from projectname_sdk.utility.transfer import (
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
-    from projectname_sdk.core.response import ProjectNameResponse
     from projectname_sdk.core.result import ProjectNameResult
 
 
@@ -34,14 +33,13 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
     result = ctx.result
 
     if result is not None:
+        reader = "" if response is None else answer_reader(ctx, result.status, response.headers)[0]
         raw = (getattr(ctx.utility, "codec", None) or {}).get("raw")
-        if response is not None and "raw" == vs.getpath(ctx.point, "response.kind") and \
-                callable(raw) and result.err is None and response.err is None and \
-                result.status < 400:
+        if response is not None and reader in ("text", "file") and callable(raw) and \
+                result.err is None and response.err is None:
             raw(ctx)
             return result
-        if response is not None and vs.getpath(ctx.point, "response.binary") is True and \
-                400 <= result.status:
+        if response is not None and "failed" == reader:
             text = _bounded_text(response, ERROR_BODY_MAX)
             try:
                 result.body = None if "" == text.strip() else json.loads(text)
@@ -49,7 +47,7 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
                 pass
             return result
         if response is not None and response.body is not None and result.err is None and \
-                event_answer(ctx, result.status, response.headers):
+                "events" == reader:
             _read_events(ctx, response, result)
             return result
         if response is not None and response.json_func is not None and response.body is not None:
@@ -65,6 +63,106 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
                                          sent, result.err)
 
     return result
+
+
+# Which reader takes an answer's body, and the most bytes it takes: none of a
+# text whose stated length is past the bound, and of a longer one the byte
+# that refuses it. A raw request reads every answer whole.
+def answer_reader(ctx: ProjectNameContext, status: int, headers: Any) -> tuple[str, int]:
+    file = vs.getpath(ctx.point, "response.binary") is True
+    if file and 400 <= status:
+        return "failed", ERROR_BODY_MAX
+    text = "raw" == vs.getpath(ctx.point, "response.kind") and status < 400
+    if text and file:
+        return "file", 0
+    if not text and ("direct" in ctx.out or not event_answer(ctx, status, headers)):
+        return "json", 0
+    most = max_buffer(ctx)
+    length, unfit = header_integer(headers, "content-length")
+    return "text" if text else "events", 0 if unfit or most < (length or 0) else most + 1
+
+
+# An answer whose body is read now, as far as its reader takes it or until it
+# is late, and read again by whoever comes next, the failure of this read
+# included. The body is still let go once.
+def read_ahead(ctx: ProjectNameContext, res: Any, late: Callable[[], bool]) -> Any:
+    if not isinstance(res, dict):
+        return res
+    response = ProjectNameResponse(res)
+    if response.status in (204, 304) or 0 == header_integer(response.headers, "content-length")[0]:
+        return res
+    reader, takes = answer_reader(ctx, response.status, response.headers)
+    source = response.stream
+    if source is None and reader in ("text", "events") and not isinstance(response.body, str) and \
+            not is_bytes(response.body):
+        source = response.body
+    if response.json_func is not None and \
+            ("json" == reader or ("events" == reader and response.stream is None)):
+        return dict(res, json=_kept(response.json_func))
+    if source is None or 0 == takes:
+        return res
+    held = _HeldBody(source)
+    held.fill(takes, late)
+    return dict(res, **{name: held for name in ("stream", "body") if res.get(name) is source})
+
+
+# A read made now, its value or its failure for every later call.
+def _kept(read: Callable[[], Any]) -> Callable[[], Any]:
+    value, failed = None, None
+    try:
+        value = read()
+    except Exception as err:
+        failed = err
+
+    def again() -> Any:
+        if failed is not None:
+            raise failed
+        return value
+
+    return again
+
+
+# What was read of a body, then the failure that came or what is still
+# unread. Its source is let go once.
+class _HeldBody:
+    def __init__(self, source: Any) -> None:
+        self._source = source
+        self._chunks = _chunks(source)
+        self._ahead = bytearray()
+        self._failed: Exception | None = None
+        self._ended = False
+
+    def _take(self) -> None:
+        try:
+            chunk = next(self._chunks, None)
+            self._ended = chunk is None
+            if chunk is not None:
+                self._ahead += to_bytes(chunk)
+        except Exception as err:
+            self._failed = err
+
+    def _open(self) -> bool:
+        return self._failed is None and not self._ended
+
+    def fill(self, takes: int, late: Callable[[], bool]) -> None:
+        while self._open() and len(self._ahead) < takes and not late():
+            self._take()
+
+    def read(self, size: int = -1) -> bytes:
+        whole = size is None or size < 0
+        while self._open() and (whole or not self._ahead):
+            self._take()
+        if self._failed is not None and (whole or not self._ahead):
+            raise self._failed
+        most = len(self._ahead) if whole else size
+        out = bytes(self._ahead[:most])
+        del self._ahead[:most]
+        return out
+
+    # The failure holds the frames of its read, and so the connection.
+    def close(self) -> None:
+        source, self._source, self._failed = self._source, None, None
+        let_go(source, None)
 
 
 # An event stream where the model gives JSON. A list keeps its error: a

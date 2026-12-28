@@ -8,6 +8,7 @@ import java.lang.management.ManagementFactory
 import java.lang.reflect.Modifier
 import java.net.InetSocketAddress
 import java.util.Base64
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.LockSupport
 import java.util.function.BiFunction
@@ -50,7 +51,7 @@ class PipelineTest {
     return ProjectNameSDK.testSDK(null, sdkopts?.let { RunnerSupport.atPath(it) })
   }
 
-  private fun plCtx(client: ProjectNameSDK, utility: Utility, ctrl: MutableMap<String, Any?>?): Context {
+  internal fun plCtx(client: ProjectNameSDK, utility: Utility, ctrl: MutableMap<String, Any?>?): Context {
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "load"
     ctxmap["client"] = client
@@ -1062,18 +1063,21 @@ class PipelineTest {
   }
 
   // What the call gives, handed the base URL of a server that answers so.
-  private fun <T> served(answer: HttpHandler, call: (String) -> T): T {
+  internal fun <T> served(answer: HttpHandler, call: (String) -> T): T {
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val handlers = Executors.newCachedThreadPool()
+    server.executor = handlers
     server.createContext("/", answer)
     server.start()
     try {
       return call("http://127.0.0.1:" + server.address.port)
     } finally {
       server.stop(0)
+      handlers.shutdownNow()
     }
   }
 
-  private fun live(sdkopts: Map<String, Any?>): ProjectNameSDK =
+  internal fun live(sdkopts: Map<String, Any?>): ProjectNameSDK =
     ProjectNameSDK(RunnerSupport.atPath((fhMap("auth", fhMap("active", false)) + sdkopts).toMutableMap()))
 
   // One operation through the pipeline's own steps and the SDK's own transport.

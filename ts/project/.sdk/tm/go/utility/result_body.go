@@ -127,9 +127,14 @@ func ReadAhead(ctx *core.Context, res any, live context.Context) any {
 			return again
 		}
 	}
-	if read, _ := answer["json"].(func() any); nil != read {
-		value := read()
-		again["json"] = func() any { return value }
+	if read, _ := answer["json"].(func() any); nil != read && ("json" == reader || "events" == reader) {
+		value := sync.OnceValue(read)
+		again["json"] = value
+		// A panic is for the pipeline to meet, on the goroutine of the call.
+		func() {
+			defer func() { _ = recover() }()
+			value()
+		}()
 	}
 	return again
 }

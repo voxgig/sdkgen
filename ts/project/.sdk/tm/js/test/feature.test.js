@@ -1430,11 +1430,14 @@ describe('feature', () => {
     }
 
     test('a transport whose answer reads its body late is held to the deadline', async () => {
-      const { type } = KINDS['a JSON body']
-      const own = { status: 200, statusText: 'OK', headers: { 'content-type': type }, body: 'late' }
-      for (const read of [{ text: late }, { json: late }, { text: late, json: late }]) {
-        const { err } = await ran({}, wrapped(() => ({ ...own, ...read }), { ms: 20 }))
-        strictEqual(err?.code, 'timeout', Object.keys(read).join())
+      const json = KINDS['a JSON body']
+      for (const [kind, body, read] of [
+        [json, 'late', { text: late }], [json, 'late', { json: late }], [json, 'late', { text: late, json: late }],
+        [KINDS['a file point\'s error'], {}, { text: late }],
+      ]) {
+        const own = { status: kind.status ?? 200, statusText: 'OK', headers: { 'content-type': kind.type }, body }
+        const { err } = await ran(kind, wrapped(() => ({ ...own, ...read }), { ms: 20 }))
+        strictEqual(err?.code, 'timeout', kind.type + ' by ' + Object.keys(read).join())
       }
     })
 

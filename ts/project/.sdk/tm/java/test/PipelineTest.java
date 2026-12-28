@@ -38,6 +38,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiFunction;
@@ -1297,6 +1299,8 @@ public class PipelineTest {
     catch (IOException e) {
       throw new UncheckedIOException(e);
     }
+    ExecutorService handlers = Executors.newCachedThreadPool();
+    server.setExecutor(handlers);
     server.createContext("/", answer);
     server.start();
     try {
@@ -1304,6 +1308,7 @@ public class PipelineTest {
     }
     finally {
       server.stop(0);
+      handlers.shutdownNow();
     }
   }
 
