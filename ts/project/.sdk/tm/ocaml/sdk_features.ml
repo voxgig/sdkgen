@@ -2728,6 +2728,12 @@ let test_feature () : feature =
     let declared = Option.to_list (declared_id_field config entname) in
     let route = route_id_field config entname in
     declared @ (if route = "id" || List.mem route declared then [] else [route]) in
+  (* An id is compared as text: the call or the record may hold it as a
+     number. *)
+  let id_forms v =
+    let text = vstr_of v in
+    if Sdk_binary.digits text then [jo [("`$LIKE`", Str ("^" ^ text ^ "$"))]]
+    else match v with Num _ -> [v; Str text] | _ -> [v] in
   let build_args ctx (op : operation) args =
     let opname = op.op_name in
     let entname = match ctx.c_entity with Some e -> e.e_name | None -> "_" in
@@ -2762,8 +2768,6 @@ let test_feature () : feature =
           let v = param_value ctx ctx.c_point key in
           let ka = (match op.op_alias with Map _ -> (match getp op.op_alias key with Str s -> Some s | _ -> None) | _ -> None) in
           let kf = match idfrom with Map _ -> getp idfrom key | _ -> Noval in
-          (* A record's id is its map key, so a number is also tried as its text. *)
-          let forms = match v with Num _ -> [v; Str (vstring v)] | _ -> [v] in
           let qor = List.concat_map (fun form ->
               jo [(key, form)]
               :: (match ka with Some k -> [jo [(k, form)]] | None -> [])
@@ -2772,7 +2776,7 @@ let test_feature () : feature =
               @ (match kf with
                   | Str kf when kf <> key ->
                     [List.fold_right (fun seg acc -> jo [(seg, acc)]) (String.split_on_char '.' kf) form]
-                  | _ -> [])) forms in
+                  | _ -> [])) (id_forms v) in
           qand := !qand @ [jo [("`$OR`", ja qor)]]
         end) names;
     let q = jo [("`$AND`", ja !qand)] in
@@ -2956,7 +2960,7 @@ let test_feature () : feature =
             setp ent "id" eid;
             List.iter (fun f -> if is_nullish (getp ent f) then setp ent f eid)
               (own_id_fields fctx.c_config op.op_entity);
-            (match eid with Str s -> setp entmap s ent | _ -> ());
+            setp entmap (vstr_of eid) ent;
             ignore (delprop ent (Str "$KEY"));
             parts ent (fun () -> respond fctx 200 (clone ent) None)
           | _ -> respond fctx 200 ent None)

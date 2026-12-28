@@ -302,6 +302,19 @@ fn reqd_names(point: Value, kind: []const u8) Value {
     return names;
 }
 
+// An id is compared as text: the call or the record may hold it as a number.
+fn id_forms(val: Value) Value {
+    const text = h.scalar_str(val);
+    const other = for (text) |c| {
+        if (!std.ascii.isDigit(c)) break true;
+    } else text.len == 0;
+    if (!other) {
+        const like = std.mem.concat(h.A(), u8, &.{ "^", text, "$" }) catch text;
+        return h.ja(&.{h.jo(&.{.{ "`$LIKE`", h.vstr(like) }})});
+    }
+    return if (val == .integer or val == .float) h.ja(&.{ val, h.vstr(text) }) else h.ja(&.{val});
+}
+
 fn build_args(ctx: *Context, args: Value) Value {
     const op = ctx.op;
     const opname = op.name;
@@ -351,12 +364,8 @@ fn build_args(ctx: *Context, args: Value) Value {
 
             const kf = h.getp(idfrom, key);
 
-            // A record's id is its map key, so a number is also tried as its text.
-            const both = [_]Value{ v, h.vstr(h.scalar_str(v)) };
-            const forms = both[0..if (v == .integer or v == .float) 2 else 1];
-
             const qor = h.olist();
-            for (forms) |form| {
+            for (id_forms(v).array.data.items) |form| {
                 qor.array.append(h.jo(&.{.{ key, form }})) catch {};
                 if (ka == .string) qor.array.append(h.jo(&.{.{ ka.string, form }})) catch {};
 
@@ -490,8 +499,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         const found = vs.select(h.A(), entmap, args) catch h.olist();
         const ent = h.get_elem(found, h.vnum(0), h.vnull());
         if (ent == .object) {
-            const id = h.getp(ent, "id");
-            h.del_prop(entmap, id);
+            h.del_prop(entmap, h.vstr(h.scalar_str(h.getp(ent, "id"))));
         }
         return respond(ctx, 200, h.vnull(), &.{});
     } else if (std.mem.eql(u8, op.name, "create")) {
@@ -512,7 +520,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
             for (ownIdFields(ctx.config, op.entity).array.data.items) |field| {
                 if (h.is_noval(h.getp(ent, field.string))) h.setp(ent, field.string, id);
             }
-            if (id == .string) h.setp(entmap, id.string, ent);
+            h.setp(entmap, h.scalar_str(id), ent);
             h.del_prop(ent, h.vstr("$KEY"));
             return withParts(bs, ctx, kind, id, fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
         }

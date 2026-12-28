@@ -466,11 +466,16 @@ object NumidProbeMain {
         "7" -> map("title" -> "seven"), "8" -> map("title" -> "eight"))))
       title(DemoSDK.testSDK(seed, null).badge(null).load(map("id" -> id), null))
     }
-    println("numid-probe: " + out.mkString(","))
+    val unseeded = DemoSDK.testSDK(map("entity" -> map()), null)
+    val six = Integer.valueOf(6)
+    val made6 = record(unseeded.finding(null).create(map("id" -> six, "title" -> "six"), null))
+    def find(id: Object): String = title(unseeded.finding(null).load(map("id" -> id), null))
+    val found = Seq(if (made6.get("id").isInstanceOf[Number]) "number" else "text", find(six), find("6"))
+    unseeded.finding(null).remove(map("id" -> "6"), null)
+    println("numid-probe: " + (out ++ found :+ find(six)).mkString(","))
 
     def nova = DemoSDK.testSDK(map("entity" -> map("nova" -> map(
       "n1" -> map("title" -> "first"), "n2" -> map("nova_id" -> "own", "title" -> "second")))), null).nova(null)
-    val unseeded = DemoSDK.testSDK(map("entity" -> map()), null)
     val made = record(unseeded.nova(null).create(map("title" -> "made"), null)).get("nova_id")
     println("ownid-probe: " + Seq(
       title(nova.load(map("nova_id" -> "n1"), null)),
@@ -520,9 +525,15 @@ public static class NumidProbe
             output.Add(Title(() =>
                 DemoSDK.TestSDK(Map("entity", Map("badge", badges)), null).Badge().Load(Map("id", id), null)));
         }
+        var unseeded = DemoSDK.TestSDK(Map("entity", new Dictionary<string, object?>()), null);
+        string Find(object id) => Title(() => unseeded.Finding().Load(Map("id", id), null));
+        var six = Record(unseeded.Finding().Create(
+            new Dictionary<string, object?> { ["id"] = 6, ["title"] = "six" }, null));
+        output.AddRange(new[] { six?["id"] is string ? "text" : "number", Find(6), Find("6") });
+        unseeded.Finding().Remove(Map("id", "6"), null);
+        output.Add(Find(6));
         Console.WriteLine("numid-probe: " + string.Join(",", output));
 
-        var unseeded = DemoSDK.TestSDK(Map("entity", new Dictionary<string, object?>()), null);
         var made = Record(unseeded.Nova().Create(Map("title", "made"), null))?.GetValueOrDefault("nova_id");
         var changed = new Dictionary<string, object?> { ["nova_id"] = "n1", ["title"] = "changed" };
         Console.WriteLine("ownid-probe: " + string.Join(",", new[]
@@ -567,6 +578,20 @@ final class NumidProbeTest: XCTestCase {
         return ent.data()
       })
     }
+    let unseeded = try DemoSDK.testSDK(map([("entity", .map(VMap()))]), nil)
+    let six = unseeded.Finding(nil)
+    _ = try six.create(map([("id", .int(6)), ("title", .string("six"))]), nil)
+    out.append(nil == gp(six.data(), "id").asString ? "number" : "text")
+    let find = { (id: Value) throws -> String in
+      try self.title {
+        let ent = unseeded.Finding(nil)
+        _ = try ent.load(self.map([("id", id)]), nil)
+        return ent.data()
+      }
+    }
+    out += [try find(.int(6)), try find(.string("6"))]
+    _ = try unseeded.Finding(nil).remove(map([("id", .string("6"))]), nil)
+    out.append(try find(.int(6)))
     print("numid-probe: " + out.joined(separator: ","))
 
     let first = map([("title", .string("first"))])
@@ -577,7 +602,6 @@ final class NumidProbeTest: XCTestCase {
       _ = try ent.load(self.map([("nova_id", id)]), nil)
       return ent.data()
     }
-    let unseeded = try DemoSDK.testSDK(map([("entity", .map(VMap()))]), nil)
     let made = unseeded.Nova(nil)
     _ = try made.create(map([("title", .string("made"))]), nil)
     let own = [
@@ -621,9 +645,14 @@ defmodule Demo.NumidProbeTest do
         title(fn -> Demo.Entity.Badge.load(Demo.badge(sdk), S.jm(["id", id])) end)
       end
 
-    IO.puts("numid-probe: " <> Enum.join(out, ","))
-
     unseeded = Demo.test(S.jm(["entity", S.jm([])]), nil)
+    six = Demo.Entity.Finding.create(Demo.finding(unseeded), S.jm(["id", 6, "title", "six"]))
+    kind = if is_number(S.getprop(Demo.EntityBase.data_get(six), "id")), do: "number", else: "text"
+    find = fn id -> title(fn -> Demo.Entity.Finding.load(Demo.finding(unseeded), S.jm(["id", id])) end) end
+    found = [kind, find.(6), find.("6")]
+    Demo.Entity.Finding.remove(Demo.finding(unseeded), S.jm(["id", "6"]))
+    IO.puts("numid-probe: " <> Enum.join(out ++ found ++ [find.(6)], ","))
+
     made = Demo.Entity.Nova.create(Demo.nova(unseeded), S.jm(["title", "made"]))
     id = S.getprop(Demo.EntityBase.data_get(made), "nova_id")
 
@@ -646,6 +675,7 @@ const CLOJURE_PROBE = String.raw`
          '[voxgig.struct :as vs]
          '[clojure.string :as cstr]
          '[sdk.entity.badge :as e-badge]
+         '[sdk.entity.finding :as e-finding]
          '[sdk.entity.nova :as e-nova])
 
 (defn title [found]
@@ -660,7 +690,15 @@ const CLOJURE_PROBE = String.raw`
         sdk (api/test-sdk (vs/jm "entity" (vs/jm "badge" badges)) nil)]
     (e-badge/load (api/badge sdk nil) (vs/jm "id" id) nil)))
 
-(println (str "numid-probe: " (cstr/join "," (map (fn [id] (title #(load-badge id))) [8 "8" 9]))))
+(let [unseeded (api/test-sdk (vs/jm "entity" (vs/jm)) nil)
+      finding (fn [] (api/finding unseeded nil))
+      find-id (fn [id] (title #(e-finding/load (finding) (vs/jm "id" id) nil)))
+      seeded (mapv (fn [id] (title #(load-badge id))) [8 "8" 9])
+      six ((:data-get (e-finding/create (finding) (vs/jm "id" 6 "title" "six") nil)))
+      kind (if (number? (vs/getprop six "id")) "number" "text")
+      found [kind (find-id 6) (find-id "6")]]
+  (e-finding/remove (finding) (vs/jm "id" "6") nil)
+  (println (str "numid-probe: " (cstr/join "," (concat seeded found [(find-id 6)])))))
 
 (defn nova []
   (let [seed (vs/jm "n1" (vs/jm "title" "first") "n2" (vs/jm "nova_id" "own" "title" "second"))]
@@ -903,10 +941,20 @@ test "numid probe" {
         const client = testSdk(h.jo(&.{.{ "badge", badges }}));
         out.append(h.A(), title(client.badge(none).load(h.jo(&.{.{ "id", id }}), h.omap()))) catch unreachable;
     }
+    const unseeded = testSdk(h.omap());
+    const six = h.jo(&.{ .{ "id", h.vnum(6) }, .{ "title", h.vstr("six") } });
+    out.append(h.A(), switch (unseeded.finding(none).create(six, h.omap())) {
+        .ok => |ent| if (h.getp(ent.asEntity().data(null), "id") == .string) "text" else "number",
+        .err => |e| e.code,
+    }) catch unreachable;
+    for ([_]Value{ h.vnum(6), h.vstr("6") }) |id| {
+        out.append(h.A(), title(unseeded.finding(none).load(h.jo(&.{.{ "id", id }}), h.omap()))) catch unreachable;
+    }
+    _ = unseeded.finding(none).remove(h.jo(&.{.{ "id", h.vstr("6") }}), h.omap());
+    out.append(h.A(), title(unseeded.finding(none).load(h.jo(&.{.{ "id", h.vnum(6) }}), h.omap()))) catch unreachable;
     const joined = std.mem.join(h.A(), ",", out.items) catch unreachable;
     std.debug.print("numid-probe: {s}\n", .{joined});
 
-    const unseeded = testSdk(h.omap());
     const made = switch (unseeded.nova(none).create(h.jo(&.{.{ "title", h.vstr("made") }}), h.omap())) {
         .ok => |ent| h.getp(ent.asEntity().data(null), "nova_id"),
         .err => none,
@@ -937,8 +985,15 @@ let () =
     let badges = jo [("7", jo [("title", Str "seven")]); ("8", jo [("title", Str "eight")])] in
     let client = Sdk_client.test_with (jo [("entity", jo [("badge", badges)])]) Noval in
     (Sdk_client.badge client Noval).e_load (jo [("id", id)]) (empty_map ()) in
-  Printf.printf "numid-probe: %s\n%!"
-    (String.concat "," (List.map (fun id -> title (load_badge id)) [vint_of 8; Str "8"; vint_of 9]))
+  let seeded = List.map (fun id -> title (load_badge id)) [vint_of 8; Str "8"; vint_of 9] in
+  let unseeded = Sdk_client.test_with (jo [("entity", empty_map ())]) Noval in
+  let finding () = Sdk_client.finding unseeded Noval in
+  let find id = title (fun () -> (finding ()).e_load (jo [("id", id)]) (empty_map ())) in
+  let six = (finding ()).e_create (jo [("id", vint_of 6); ("title", Str "six")]) (empty_map ()) in
+  let kind = match getp (six.e_data_get ()) "id" with Str _ -> "text" | _ -> "number" in
+  let found = [kind; find (vint_of 6); find (Str "6")] in
+  ignore ((finding ()).e_remove (jo [("id", Str "6")]) (empty_map ()));
+  Printf.printf "numid-probe: %s\n%!" (String.concat "," (seeded @ found @ [find (vint_of 6)]))
 
 let () =
   let nova () =

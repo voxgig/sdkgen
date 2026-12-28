@@ -250,10 +250,7 @@ public class TestFeature : BaseFeature
                             entm[idField] = id;
                         }
                     }
-                    if (id is string idStr)
-                    {
-                        entmap![idStr] = entm;
-                    }
+                    StructUtils.SetProp(entmap, id, entm);
                     StructUtils.DelProp(entm, "$KEY");
                     var outval = StructUtils.Clone(entm);
                     return "parts" == slotkind
@@ -935,6 +932,18 @@ public class TestFeature : BaseFeature
         return v != null && !Equals(v, "__UNDEFINED__");
     }
 
+    // An id is compared as text: the call or the record may hold it as a number.
+    private static List<object?> IdForms(object? val)
+    {
+        var text = StructUtils.Stringify(val);
+        if (text.Length != 0 && text.All(char.IsAsciiDigit))
+        {
+            return new List<object?> { new Dictionary<string, object?> { ["`$LIKE`"] = "^" + text + "$" } };
+        }
+        return 0 != (T.Number & StructUtils.Typify(val))
+            ? new List<object?> { val, text } : new List<object?> { val };
+    }
+
     private static object BuildArgs(Context ctx, Operation op, Dictionary<string, object?>? args)
     {
         var opname = op.Name;
@@ -1025,15 +1034,8 @@ public class TestFeature : BaseFeature
                 var v = SdkUtility.ParamValue(ctx, ctx.Point, key);
                 var ka = StructUtils.GetProp(op.Alias, key);
 
-                // A record's id is its map key, so a number is also tried as its text.
-                var forms = new List<object?> { v };
-                if (0 != (T.Number & StructUtils.Typify(v)))
-                {
-                    forms.Add(StructUtils.Stringify(v));
-                }
-
                 var qor = new List<object?>();
-                foreach (var form in forms)
+                foreach (var form in IdForms(v))
                 {
                     qor.Add(new Dictionary<string, object?> { [key] = form });
                     if (ka is string kas)

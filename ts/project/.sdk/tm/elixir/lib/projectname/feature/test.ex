@@ -243,8 +243,7 @@ defmodule ProjectName.Feature.Test do
         ent = S.getelem(found, 0)
 
         if S.ismap(ent) do
-          eid = S.getprop(ent, "id")
-          S.delprop(entmap, eid)
+          S.delprop(entmap, S.stringify(S.getprop(ent, "id")))
         end
 
         respond(fctx, 200, nil)
@@ -263,7 +262,7 @@ defmodule ProjectName.Feature.Test do
               S.getprop(ent, id_field) == nil,
               do: S.setprop(ent, id_field, eid)
 
-          if is_binary(eid), do: S.setprop(entmap, eid, ent)
+          S.setprop(entmap, S.stringify(eid), ent)
           S.delprop(ent, "$KEY")
           respond(fctx, 200, S.clone(ent))
         else
@@ -683,6 +682,17 @@ defmodule ProjectName.Feature.Test do
 
   defp route_id_field(_config, _entname), do: "id"
 
+  # An id is compared as text: the call or the record may hold it as a number.
+  defp id_forms(val) do
+    text = S.stringify(val)
+
+    cond do
+      Regex.match?(~r/\A[0-9]+\z/, text) -> [S.jm(["`$LIKE`", "^" <> text <> "$"])]
+      is_number(val) -> [val, text]
+      true -> [val]
+    end
+  end
+
   # Build a struct select query ($AND of $OR alternatives) from the required
   # params + id, resolving each value through the pipeline param resolver.
   def build_args(_f, ctx, op, args) do
@@ -733,12 +743,9 @@ defmodule ProjectName.Feature.Test do
 
         kf = if idfrom != nil, do: S.getprop(idfrom, key), else: nil
 
-        # A record's id is its map key, so a number is also tried as its text.
-        forms = if is_number(v), do: [v, S.stringify(v)], else: [v]
-
         qor = S.jt([])
 
-        Enum.each(forms, fn form ->
+        Enum.each(id_forms(v), fn form ->
           Feature.list_push(qor, S.jm([key, form]))
           if is_binary(ka), do: Feature.list_push(qor, S.jm([ka, form]))
 

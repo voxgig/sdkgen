@@ -558,7 +558,7 @@
                            (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
                                  found (vs/select entmap args)
                                  ent (vs/getelem found 0)]
-                             (when (vs/ismap ent) (vs/delprop entmap (vs/getprop ent "id")))
+                             (when (vs/ismap ent) (vs/delprop entmap (vs/stringify (vs/getprop ent "id"))))
                              (respond 200 nil nil))
                            (= opn "create")
                            (do (test-build-args fctx op (core/oget fctx :reqdata))
@@ -571,7 +571,7 @@
                                        (doseq [id-field (own-id-fields (core/oget fctx :config) (core/op-entity op))]
                                          (when (nil? (vs/getprop ent id-field))
                                            (.put ^java.util.Map ent id-field id)))
-                                       (when (string? id) (.put ^java.util.Map entmap (str id) ent))
+                                       (.put ^java.util.Map entmap (vs/stringify id) ent)
                                        (vs/delprop ent "$KEY")
                                        (respond 200 (vs/clone ent) nil))
                                    (respond 200 ent nil))))
@@ -610,6 +610,14 @@
   (vs/transform (vs/select (vs/clone (vs/getpath point (str "args." kind))) (vs/jm "reqd" true))
                 (vs/jt "`$EACH`" "" "`$KEY.name`")))
 
+;; An id is compared as text: the call or the record may hold it as a number.
+(defn- id-forms [v]
+  (let [text (vs/stringify v)]
+    (cond
+      (re-matches #"[0-9]+" text) [(vs/jm "`$LIKE`" (str "^" text "$"))]
+      (number? v) [v text]
+      :else [v])))
+
 (defn- test-build-args [ctx op args]
   (let [opname (core/op-name op)
         points (vs/getpath (core/oget ctx :config)
@@ -642,8 +650,7 @@
                 ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
                 kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
                 qor (vs/jt)]
-            ;; A record's id is its map key, so a number is also tried as its text.
-            (doseq [form (if (number? v) [v (vs/stringify v)] [v])]
+            (doseq [form (id-forms v)]
               (.add ^java.util.List qor (vs/jm key form))
               (when (string? ka) (.add ^java.util.List qor (vs/jm ka form)))
               ;; An alternative, never a replacement: a seed keeping the parameter

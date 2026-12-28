@@ -128,6 +128,15 @@ private func testRecord(_ reqdata: VMap) -> VMap {
   return out
 }
 
+// An id is compared as text: the call or the record may hold it as a number.
+private func testIdForms(_ val: Value) -> [Value] {
+  let text = stringify(val)
+  if !text.isEmpty && text.utf8.allSatisfy({ 48 <= $0 && $0 <= 57 }) {
+    return [mapv(("`$LIKE`", .string("^" + text + "$")))]
+  }
+  return val.isNumber ? [val, .string(text)] : [val]
+}
+
 private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Value {
   let opname = op.name
 
@@ -204,8 +213,7 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
       let ka = gp(op.alias, key)
 
       let qor = VList()
-      // A record's id is its map key, so a number is also tried as its text.
-      for form in v.isNumber ? [v, .string(stringify(v))] : [v] {
+      for form in testIdForms(v) {
         let qm1 = VMap()
         qm1.entries[key] = form
         qor.items.append(.map(qm1))
@@ -616,7 +624,7 @@ public final class TestFeature: BaseFeature {
           for idField in testOwnIdFields(ctx2.config, op.entity) where isNil(gp(entm, idField)) {
             entm.entries[idField] = id
           }
-          if let idStr = id.asString { entmap.entries[idStr] = .map(entm) }
+          entmap.entries[stringify(id)] = .map(entm)
           _ = try? delprop(.map(entm), .string("$KEY"))
           if slotkind == "parts" {
             return try self.partsAnswer(ctx2, op.entity, id, _fetchdef) {

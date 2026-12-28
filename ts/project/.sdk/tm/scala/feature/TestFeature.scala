@@ -229,7 +229,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
           ownIdFields(ctx.config, op.entity).foreach { idField =>
             if (entm.get(idField) == null) entm.put(idField, id)
           }
-          id match { case s: String => entmap.put(s, entm); case _ => }
+          Struct.setprop(entmap, id, entm)
           Struct.delprop(entm, "$KEY")
           val out = Struct.clone(entm)
           if ("parts" == slotkind) partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null))
@@ -447,6 +447,14 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     }
   }
 
+  // An id is compared as text: the call or the record may hold it as a number.
+  private def idForms(value: Object): List[Object] = {
+    val text = Struct.stringify(value)
+    if (text.matches("[0-9]+")) List(Struct.jm("`$LIKE`", "^" + text + "$"))
+    else if (value.isInstanceOf[Number]) List(value, text)
+    else List(value)
+  }
+
   private def buildArgs(ctx: Context, op: Operation, args: JMap[String, Object]): Object = {
     val opname = op.name
 
@@ -532,14 +540,8 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
         val v = Param.paramValue(ctx, ctx.point, key)
         val ka = Struct.getprop(op.alias, key)
 
-        // A record's id is its map key, so a number is also tried as its text.
-        val forms: List[Object] = v match {
-          case n: Number => List(v, Struct.stringify(n))
-          case _ => List(v)
-        }
-
         val qor = Struct.jt()
-        for (form <- forms) {
+        for (form <- idForms(v)) {
           qor.add(Struct.jm(key, form))
           ka match { case s: String => qor.add(Struct.jm(s, form)); case _ => }
 
