@@ -1715,7 +1715,10 @@ sub hardening_cases {
         eval { Time::HiRes::sleep(5); 1 };
         return reply(200, $typed->(), $FILE, $lapsed);
       });
-      is(code_of(refused(sub { (handle(via($late, { connect => 20 }), $read))[1]->bytes })),
+      # A project may start retry for every client: one body serves one attempt.
+      my $once = client('http://api.test', { connect => 20 }, { system => { fetch => $late } },
+        { retry => { active => 0 } });
+      is(code_of(refused(sub { (handle($once, $read))[1]->bytes })),
         'timeout', 'at the lapse: the read timed out');
       is(scalar @$calls, 1, 'at the lapse: one request');
       $shapes{'at the lapse'} = $lapsed->{cancelled};
