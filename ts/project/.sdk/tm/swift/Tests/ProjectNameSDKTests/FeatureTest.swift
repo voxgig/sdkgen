@@ -790,6 +790,227 @@ final class FeatureTimeoutTest: XCTestCase {
   }
 }
 
+// The headers of an answer come at once and its body later: the deadline and
+// the caller's cancel hold until the body has been read.
+final class FeatureTimeoutBodyTest: XCTestCase {
+  private static let fill = String(repeating: "x", count: 20)
+
+  // An answer, what its point declares, and the body the pipeline gives.
+  private struct Kind {
+    let name: String
+    let status: Int
+    let type: String
+    let text: String
+    let response: VMap
+    let body: Value
+
+    func answer(_ more: (String, Value)..., length: String = "") -> Value {
+      let res = vm(
+        ("status", .int(Int64(status))), ("statusText", .string("OK")),
+        ("headers", mapv(("content-type", .string(type)), ("content-length", .string(length)))))
+      for (name, value) in more { res.entries[name] = value }
+      return .map(res)
+    }
+  }
+
+  private static let json = Kind(
+    name: "a JSON body", status: 200, type: "application/json", text: "{}",
+    response: vm(("kind", .string("json"))), body: .map(VMap()))
+  private static let text = Kind(
+    name: "a declared text", status: 200, type: "text/csv", text: fill,
+    response: vm(("kind", .string("raw")), ("media", .string("text/csv"))),
+    body: mapv(("$body", .string(fill))))
+  private static let events = Kind(
+    name: "an event stream", status: 200, type: "text/event-stream", text: fill,
+    response: vm(("kind", .string("json"))), body: mapv(("$body", .string(fill))))
+  private static let failed = Kind(
+    name: "a file point's error", status: 500, type: "application/json", text: "{\"why\":\"\(fill)\"}",
+    response: vm(("kind", .string("raw")), ("media", .string("image/png")), ("binary", .bool(true))),
+    body: mapv(("why", .string(fill))))
+
+  // The kinds read as they arrive: a declared text, which comes first, only
+  // where an operation of this SDK answers one.
+  private func kinds() -> [Kind] {
+    let raw = Fh.make(nil).utility.codec["raw"]
+    return (nil == raw ? [] : [Self.text]) + [Self.events, Self.failed]
+  }
+
+  private struct Cut: Error {}
+
+  // A body in parts, one at once and one every ms, until it is let go.
+  private final class Slow: @unchecked Sendable {
+    private let moved = NSCondition()
+    private let ms: Int
+    private let after: Error?
+    private var parts: [Data]
+    private var begun = false
+    private var sent = 0
+    private var gone = 0
+
+    init(_ text: String, _ count: Int = 1, _ ms: Int = 0, after: Error? = nil) {
+      let bytes = Array(text.utf8)
+      let size = (bytes.count + count - 1) / count
+      parts = stride(from: 0, to: bytes.count, by: size).map {
+        Data(bytes[$0..<min($0 + size, bytes.count)])
+      }
+      self.ms = ms
+      self.after = after
+    }
+
+    var read: Int {
+      moved.lock()
+      defer { moved.unlock() }
+      return sent
+    }
+
+    // The times it was let go, once another thread had time to.
+    var released: Int {
+      moved.lock()
+      defer { moved.unlock() }
+      let until = Date().addingTimeInterval(1)
+      while 0 == gone, moved.wait(until: until) {}
+      _ = moved.wait(until: Date().addingTimeInterval(0.01))
+      return gone
+    }
+
+    func next() throws -> Data? {
+      moved.lock()
+      defer { moved.unlock() }
+      let until = Date().addingTimeInterval(begun ? Double(ms) / 1000 : 0)
+      while 0 == gone, moved.wait(until: until) {}
+      begun = true
+      if 0 < gone { throw Cut() }
+      if parts.isEmpty, let after = after { throw after }
+      let part = parts.isEmpty ? nil : parts.removeFirst()
+      sent += part?.count ?? 0
+      return part
+    }
+
+    func cancel() {
+      moved.lock()
+      gone += 1
+      moved.broadcast()
+      moved.unlock()
+    }
+
+    func answer(_ kind: Kind, length: String = "") -> Value {
+      let read: () throws -> Data? = { try self.next() }
+      let release: () -> Void = { self.cancel() }
+      return kind.answer(("stream", .nat(read)), ("cancel", .nat(release)), length: length)
+    }
+  }
+
+  // One request through the pipeline's own steps, under a deadline of ms.
+  private func read(
+    _ kind: Kind, _ ms: Int, _ more: [(BaseFeature, VMap?)] = [], signal: (() -> Bool)? = nil,
+    buffer: Int64? = nil, _ reply: @escaping () -> Value
+  ) throws -> Result {
+    var features: [(BaseFeature, VMap?)] = [(TimeoutFeature(), vm(("ms", .int(Int64(ms)))))]
+    features += more
+    let opts = buffer.map { vm(("limit", mapv(("buffer", .int($0))))) }
+    let h = Fh.makeWith(opts, { _, _, _ in reply() }, features)
+    let ctrl = VMap()
+    if let signal = signal { ctrl.entries["signal"] = .nat(signal) }
+    let ctx = h.utility.makeContext(["opname": "load", "ctrl": ctrl], h.rootctx)
+    ctx.op = Operation(vm(("name", .string("load"))))
+    ctx.point = vm(
+      ("response", .map(kind.response)), ("transform", mapv(("res", .string("`body`")))))
+    ctx.spec = Spec(vm(
+      ("base", .string("http://h")), ("path", .string("a")), ("method", .string("GET")),
+      ("headers", .map(VMap())), ("step", .string("s"))))
+    _ = try h.utility.makeRequest(ctx)
+    _ = try h.utility.makeResponse(ctx)
+    return try XCTUnwrap(ctx.result)
+  }
+
+  func testABodyThatComesBeforeTheDeadlineIsReadAsEver() throws {
+    if Fh.skipWithout("timeout") { return }
+    for kind in kinds() {
+      let body = Slow(kind.text, 5, 5)
+      let result = try read(kind, 20000) { body.answer(kind) }
+      XCTAssertEqual(400 <= kind.status, nil != result.err, kind.name)
+      XCTAssertEqual(kind.body, result.body, kind.name)
+    }
+  }
+
+  func testABodyThatStallsOrTricklesFailsAtTheDeadlineAndIsLetGoOnce() throws {
+    if Fh.skipWithout("timeout") { return }
+    for kind in kinds() {
+      for (parts, ms) in [(2, 3000), (20, 20)] {
+        let body = Slow(kind.text, parts, ms)
+        let began = Date()
+        let result = try read(kind, 100) { body.answer(kind) }
+        let took = Date().timeIntervalSince(began)
+        XCTAssertEqual("timeout", Fh.errCode(result.err), "\(kind.name) in \(parts) parts")
+        XCTAssertLessThan(took, 2, "\(kind.name) in \(parts) parts")
+        XCTAssertEqual(1, body.released, "\(kind.name) in \(parts) parts")
+      }
+    }
+  }
+
+  func testABodyUnderWayEndsAtTheCallersCancel() throws {
+    if Fh.skipWithout("timeout") { return }
+    for kind in kinds() {
+      let body = Slow(kind.text, 2, 3000)
+      let result = try read(kind, 20000, signal: { 0 < body.read }) { body.answer(kind) }
+      XCTAssertEqual("request_aborted", Fh.errCode(result.err), kind.name)
+      XCTAssertEqual(1, body.released, kind.name)
+    }
+  }
+
+  func testATransportWhoseAnswerReadsItsBodyLateIsHeldToTheDeadline() throws {
+    if Fh.skipWithout("timeout") { return }
+    let late: NativeCall0 = {
+      Thread.sleep(forTimeInterval: 1)
+      return .noval
+    }
+    for kind in [Self.json, Self.failed] {
+      let answer = kind.answer(("body", .string("late")), ("json", .nat(late)))
+      let result = try read(kind, 20) { answer }
+      XCTAssertEqual("timeout", Fh.errCode(result.err), kind.name)
+    }
+  }
+
+  func testABodyThatBreaksOffKeepsItsError() throws {
+    if Fh.skipWithout("timeout") { return }
+    let kind = kinds()[0]
+    let body = Slow("x", after: Cut())
+    let result = try read(kind, 20000) { body.answer(kind) }
+    XCTAssertTrue(result.err is Cut, String(describing: result.err))
+  }
+
+  // A long text stops at the bound, and a file is not the pipeline's to read.
+  func testABodyIsReadNoFurtherThanThePipelineReadsIt() throws {
+    if Fh.skipWithout("timeout") { return }
+    let text = kinds()[0]
+    let file = Kind(
+      name: "a file", status: 200, type: "image/png", text: "", response: Self.failed.response,
+      body: .noval)
+    var cases = [(text, "", 70, "response_too_large"), (text, "1000", 0, "response_too_large")]
+    if text.name == Self.text.name { cases.append((file, "", 0, "")) }
+    for (kind, length, most, code) in cases {
+      let body = Slow(String(repeating: "x", count: 1000), 100)
+      let result = try read(kind, 20000, buffer: 64) { body.answer(kind, length: length) }
+      XCTAssertEqual(code, Fh.errCode(result.err), kind.name + length)
+      XCTAssertLessThanOrEqual(body.read, most, kind.name + length)
+      XCTAssertEqual(1, body.released, kind.name + length)
+    }
+  }
+
+  func testRetryTriesAnAttemptAgainWhoseBodyStalls() throws {
+    if Fh.skipWithout("timeout", "retry") { return }
+    let kind = kinds()[0]
+    let bodies = [Slow(kind.text, 2, 3000), Slow(kind.text)]
+    let again = vm(("retries", .int(1)), ("minDelay", .int(0)))
+    let result = try read(kind, 100, [(RetryFeature(), again)]) {
+      (0 == bodies[0].read ? bodies[0] : bodies[1]).answer(kind)
+    }
+    XCTAssertNil(result.err)
+    XCTAssertEqual(kind.text, result.text)
+    XCTAssertEqual(kind.text.count, bodies[1].read)
+  }
+}
+
 // --- ratelimit ---------------------------------------------------------------
 
 final class FeatureRatelimitTest: XCTestCase {

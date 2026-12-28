@@ -1,8 +1,12 @@
 package SCALAPACKAGE.utility
 
-import java.io.{ByteArrayOutputStream, InputStream}
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream}
 import java.nio.charset.StandardCharsets
 import java.util.{LinkedHashMap, Map => JMap}
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.Supplier
+import scala.util.Try
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -63,15 +67,14 @@ object ResultBody {
 
     if (result != null) {
       val raw = if (ctx.utility.codec == null) null else ctx.utility.codec.get("raw")
-      if (response != null && result.err == null && response.err == null && result.status < 400 &&
-          "raw" == Struct.getprop(Struct.getprop(ctx.point, "response"), "kind") &&
+      val reader = if (response == null) "" else answerReader(ctx, result.status, response.headers).reader
+      if (("text" == reader || "file" == reader) && result.err == null && response.err == null &&
           raw.isInstanceOf[Function1[_, _]]) {
         raw.asInstanceOf[CtxFn[Unit]](ctx)
         return result
       }
       // An error answer to a file point is read to a bound; the rest is let go.
-      if (response != null && result.status >= 400 &&
-          java.lang.Boolean.TRUE == Struct.getprop(Struct.getprop(ctx.point, "response"), "binary")) {
+      if ("failed" == reader) {
         Seq(response.stream, response.body).collectFirst { case in: InputStream => in } match {
           case Some(in) =>
             val text = try new String(in.readNBytes(ErrorBodyMax), StandardCharsets.UTF_8)
@@ -83,7 +86,7 @@ object ResultBody {
           case None =>
         }
       }
-      if (source(response) != null && result.err == null && isEventAnswer(ctx, result.status, response.headers)) {
+      if (source(response) != null && result.err == null && "events" == reader) {
         readEvents(ctx, response, result)
         return result
       }
@@ -104,6 +107,109 @@ object ResultBody {
     }
 
     result
+  }
+
+  private[utility] final case class Reading(reader: String, takes: Long)
+
+  // Which reader takes an answer's body, and the most bytes it takes: none of
+  // a text whose stated length is past the bound, and of a longer one the byte
+  // that refuses it. A raw request reads every answer whole.
+  private[utility] def answerReader(ctx: Context, status: Int, headers: Object): Reading = {
+    val response = Struct.getprop(ctx.point, "response")
+    val raw = "raw" == Struct.getprop(response, "kind")
+    val file = java.lang.Boolean.TRUE == Struct.getprop(response, "binary")
+    val text = raw && status < 400
+    val direct = ctx.out != null && ctx.out.get("direct") != null
+    if (file && 400 <= status) Reading("failed", ErrorBodyMax.toLong)
+    else if (file && raw) Reading("file", 0L)
+    else if (!text && (direct || !isEventAnswer(ctx, status, headers))) Reading("json", Long.MaxValue)
+    else {
+      val max = Media.maxBuffer(ctx)
+      val stated = Transfer.headerInteger(headers, "content-length")
+      Reading(if (text) "text" else "events", if (Transfer.Unfit == stated || max < stated) 0L else max + 1L)
+    }
+  }
+
+  // An answer whose body is read now, as far as its reader takes it, and read
+  // again by whoever comes next, the failure of this read included. The body
+  // is let go once: with the answer, or when lapse completes.
+  def readAhead(ctx: Context, res: Object, lapse: CompletableFuture[Void]): Object = {
+    val answer = Helpers.toMapAny(res)
+    if (answer == null || lapse.isDone) return res
+    val status = Helpers.toInt(answer.get("status"))
+    val headers = answer.get("headers")
+    val reading = answerReader(ctx, status, headers)
+    val body = Seq(answer.get("stream"), answer.get("body")).collectFirst { case in: InputStream => in }
+    if (204 == status || 304 == status || 0L == Transfer.headerInteger(headers, "content-length") ||
+        "file" == reading.reader || (body.isDefined && 0L == reading.takes)) return res
+
+    val again = new LinkedHashMap[String, Object](answer)
+    if (body.isDefined) {
+      val held = new HeldBody(body.get)
+      val letGo: Runnable = () => held.abandon()
+      lapse.thenRun(letGo)
+      for (name <- Seq("stream", "body")) if (body.get eq answer.get(name)) again.put(name, held)
+      if ("json" != reading.reader) {
+        held.fill(reading.takes)
+        return again
+      }
+    }
+    answer.get("json") match {
+      case json: Supplier[_] if "text" != reading.reader =>
+        val value = Try(json.asInstanceOf[Supplier[Object]].get())
+        val replay: Supplier[Object] = () => value.get
+        again.put("json", replay)
+      case _ =>
+    }
+    again
+  }
+
+  // What was read of a body, then the failure that came or what is still
+  // unread. Its source is closed once.
+  private final class HeldBody(from: InputStream) extends InputStream {
+    private val closed = new AtomicBoolean()
+    private var ahead: InputStream = InputStream.nullInputStream()
+    private var failed: Exception = null
+    private var ended = false
+
+    def fill(max: Long): Unit = {
+      val out = new ByteArrayOutputStream()
+      val chunk = new Array[Byte](8192)
+      try {
+        while (!ended && out.size().toLong < max) {
+          val n = from.read(chunk)
+          ended = n < 0
+          out.write(chunk, 0, Math.max(0, n))
+        }
+      }
+      catch { case err: Exception => failed = err }
+      ahead = new ByteArrayInputStream(out.toByteArray)
+    }
+
+    // On its own thread: a stream's close may wait for the read it would end.
+    def abandon(): Unit = {
+      val shut: Runnable = () => close()
+      val closing = new Thread(shut)
+      closing.setDaemon(true)
+      closing.start()
+    }
+
+    override def read(): Int = {
+      val one = new Array[Byte](1)
+      if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+    }
+
+    override def read(into: Array[Byte], off: Int, len: Int): Int = {
+      var n = ahead.read(into, off, len)
+      while (n < 0 && !ended) {
+        if (failed != null) throw failed
+        fill(1L)
+        n = ahead.read(into, off, len)
+      }
+      n
+    }
+
+    override def close(): Unit = if (closed.compareAndSet(false, true)) cancel(from)
   }
 
   // An event stream where the model gives JSON. A list keeps its error: a

@@ -2303,10 +2303,12 @@ object SdkTestMain {
   // What the call gives, handed the base URL of a server that answers so.
   private def esServed[T](answer: com.sun.net.httpserver.HttpHandler)(call: String => T): T = {
     val server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    val handlers = java.util.concurrent.Executors.newCachedThreadPool()
+    server.setExecutor(handlers)
     server.createContext("/", answer)
     server.start()
     try call("http://127.0.0.1:" + server.getAddress.getPort)
-    finally server.stop(0)
+    finally { server.stop(0); handlers.shutdownNow() }
   }
 
   private def esLive(sdkopts: JMap[String, Object]): ProjectNameSDK =
@@ -2434,9 +2436,193 @@ object SdkTestMain {
     }
   }
 
+  // ---- bodies under a deadline ---------------------------------------------
+
+  // An answer, what its point declares, and the body the pipeline gives.
+  private final case class Kind(name: String, status: Int, ctype: String, text: String,
+      response: JMap[String, Object], body: Object) {
+
+    // The text in parts, one at once and one every ms.
+    def slow(parts: Int, ms: Long): com.sun.net.httpserver.HttpHandler =
+      (exchange: com.sun.net.httpserver.HttpExchange) => {
+        exchange.getResponseHeaders.set("content-type", ctype)
+        exchange.sendResponseHeaders(status, 0L)
+        try {
+          for ((part, at) <- text.grouped((text.length + parts - 1) / parts).zipWithIndex) {
+            if (0 < at) Thread.sleep(ms)
+            exchange.getResponseBody.write(part.getBytes("UTF-8"))
+            exchange.getResponseBody.flush()
+          }
+          exchange.close()
+        }
+        catch { case _: InterruptedException => Thread.currentThread().interrupt() }
+      }
+
+    // A transport of the caller's that answers so.
+    def answers(more: (String, Object)*): (String, Object) = {
+      val res = om("status" -> I(status), "statusText" -> "OK", "headers" -> om("content-type" -> ctype))
+      more.foreach { case (k, v) => res.put(k, v) }
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => res
+      "system" -> om("fetch" -> fetch)
+    }
+
+    // One request through the pipeline's own steps, under a deadline of ms.
+    def read(ms: Int, base: String, signal: Object, more: (String, Object)*): Result = {
+      val opts = om("feature" -> om("timeout" -> om("active" -> B(true), "ms" -> I(ms))))
+      more.foreach { case (k, v) => opts.put(k, v) }
+      val client = esLive(opts)
+      val utility = client.getUtility()
+      val ctx = utility.makeContext(om("opname" -> "load", "ctrl" -> om("signal" -> signal)), client.getRootCtx())
+      ctx.op = new Operation(om("name" -> "load"))
+      ctx.point = om("response" -> response, "transform" -> om("res" -> "`body`"))
+      ctx.spec = new Spec(om("base" -> base, "path" -> "thing", "method" -> "GET", "headers" -> om(), "step" -> "s"))
+      utility.makeRequest(ctx)
+      try utility.makeResponse(ctx)
+      catch { case err: RuntimeException => ctx.result.err = err }
+      ctx.result
+    }
+  }
+
+  private val FILL = "x" * 20
+  private val A_JSON = Kind("a JSON body", 200, "application/json", "{\"id\":\"" + FILL + "\"}",
+    om("kind" -> "json"), om("id" -> FILL))
+  private val A_TEXT = Kind("a declared text", 200, "text/csv", FILL,
+    om("kind" -> "raw", "media" -> "text/csv"), om("$body" -> FILL))
+  private val A_STREAM = Kind("an event stream", 200, EVENTS, FILL, om("kind" -> "json"), om("$body" -> FILL))
+  private val A_FAILURE = Kind("a file point's error", 500, "application/json", "{\"why\":\"" + FILL + "\"}",
+    om("kind" -> "raw", "media" -> "image/png", "binary" -> B(true)), om("why" -> FILL))
+
+  private def takesOption(id: String): Boolean = {
+    val entry = OptionUtility.OPTION.get(id)
+    entry != null && entry.retired == null
+  }
+
+  // An SDK none of whose operations answers a text reads none.
+  private def readsText: Boolean = {
+    val codec = esLive(om()).getUtility().codec
+    codec != null && codec.get("raw") != null
+  }
+
+  // The declared text, or the event stream where this SDK reads no other.
+  private def aText: Kind = if (readsText) A_TEXT else A_STREAM
+
+  private def codeOf(result: Result): String = if (result.err == null) "" else fhErrCode(result.err)
+
+  // Gives its bytes, then ends, fails, or blocks until it is closed.
+  private final class Source(text: String, after: RuntimeException, blocks: Boolean) extends java.io.InputStream {
+    private val bytes = text.getBytes("UTF-8")
+    private val shut = if (blocks) new java.util.concurrent.CountDownLatch(1) else null
+    val released = new java.util.concurrent.atomic.AtomicInteger()
+    @volatile var sent = 0
+
+    override def read(): Int = {
+      val one = new Array[Byte](1)
+      if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+    }
+
+    override def read(into: Array[Byte], off: Int, len: Int): Int = {
+      val n = Math.min(len, bytes.length - sent)
+      if (0 < n) {
+        System.arraycopy(bytes, sent, into, off, n)
+        sent += n
+        n
+      }
+      else {
+        if (shut != null) shut.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        if (after != null) throw after
+        -1
+      }
+    }
+
+    override def close(): Unit = {
+      released.incrementAndGet()
+      if (shut != null) shut.countDown()
+    }
+  }
+
+  // The headers of an answer come at once and its body later: the deadline and
+  // the caller's cancel hold until the body has been read. The request made
+  // first loads the client, which outlasts a deadline.
+  private def testTimeoutBody(): Unit = if (takesOption("feature.timeout.ms")) {
+    val kinds = (if (readsText) Seq(A_TEXT) else Nil) ++ Seq(A_JSON, A_STREAM, A_FAILURE)
+    esServed(A_JSON.slow(1, 0L))(base => A_JSON.read(20000, base, null))
+
+    for (kind <- kinds) {
+      val name = "timeout.body." + kind.name
+      val inTime = esServed(kind.slow(5, 5L))(base => kind.read(20000, base, null))
+      check(name + ".inTime.err", (400 <= kind.status) == (inTime.err != null), "err=" + inTime.err)
+      eq(name + ".inTime", kind.body, inTime.body)
+
+      for ((parts, ms) <- Seq((2, 3000L), (20, 20L))) {
+        val began = System.nanoTime()
+        val late = esServed(kind.slow(parts, ms))(base => kind.read(100, base, null))
+        val took = (System.nanoTime() - began) / 1000000L
+        eq(name + ".late.in" + parts, "timeout", codeOf(late))
+        check(name + ".late.in" + parts + ".took", took < 2000L, "it took " + took + " ms")
+      }
+
+      val caller = new java.util.concurrent.CompletableFuture[Object]()
+        .completeOnTimeout(null, 150L, java.util.concurrent.TimeUnit.MILLISECONDS)
+      val ended = esServed(kind.slow(2, 3000L))(base => kind.read(20000, base, caller))
+      eq(name + ".cancel", "request_aborted", codeOf(ended))
+    }
+  }
+
+  private def testTimeoutBodyLetGo(): Unit = if (takesOption("feature.timeout.ms")) {
+    for (kind <- Seq(A_JSON, A_FAILURE)) {
+      val json: Supplier[Object] = () => { Thread.sleep(1000L); null }
+      eq("timeout.lateJson." + kind.name, "timeout",
+        codeOf(kind.read(20, "http://h", null, kind.answers("body" -> "late", "json" -> json))))
+    }
+
+    for (kind <- (if (readsText) Seq(A_TEXT) else Nil) ++ Seq(A_STREAM, A_FAILURE); late <- Seq(true, false)) {
+      val name = "timeout.bodyLetGo." + kind.name + (if (late) ".late" else ".read")
+      val body = new Source(if (late) kind.text.take(5) else kind.text, null, late)
+      val result = kind.read(if (late) 20 else 20000, "http://h", null, kind.answers("body" -> body, "stream" -> body))
+      var i = 0
+      while (i < 200 && 0 == body.released.get()) { Thread.sleep(1L); i += 1 }
+      Thread.sleep(10L)
+      eq(name + ".code", if (late) "timeout" else if (400 <= kind.status) "request_status" else "", codeOf(result))
+      eqI(name, 1, body.released.get())
+    }
+  }
+
+  // A long text stops at the bound, and a file is not the pipeline's to read.
+  private def testTimeoutText(): Unit = if (takesOption("feature.timeout.ms")) {
+    val text = aText
+    val cut = new IllegalStateException("cut")
+    val broken = text.read(20000, "http://h", null, text.answers("body" -> new Source("x", cut, false)))
+    check("timeout.text.cut", cut eq broken.err, "err=" + broken.err)
+
+    val file = A_FAILURE.copy(name = "a file", status = 200, ctype = "image/png")
+    for ((kind, length, most, code) <- Seq((text, "", 8192, "response_too_large"),
+        (text, "100000", 0, "response_too_large"), (file, "", 0, "")) if (file ne kind) || readsText) {
+      val name = "timeout.text.bound." + kind.name + "." + length
+      val body = new Source("x" * 100000, null, false)
+      val headers = om("content-type" -> kind.ctype, "content-length" -> length)
+      val result = kind.read(20000, "http://h", null, "limit" -> om("buffer" -> I(64)),
+        kind.answers("body" -> body, "headers" -> headers))
+      eq(name + ".code", code, codeOf(result))
+      check(name + ".read", body.sent <= most, "read " + body.sent + " byte(s)")
+      eqI(name + ".letGo", 1, body.released.get())
+    }
+
+    if (takesOption("feature.retry.count")) {
+      val sent = new java.util.concurrent.atomic.AtomicInteger()
+      val answer: com.sun.net.httpserver.HttpHandler = (exchange: com.sun.net.httpserver.HttpExchange) =>
+        text.slow(if (1 == sent.incrementAndGet()) 2 else 1, 3000L).handle(exchange)
+      val result = esServed(answer)(base => text.read(0, base, null, "feature" -> jl(
+        om("name" -> "timeout", "active" -> B(true), "ms" -> I(200)),
+        om("name" -> "retry", "active" -> B(true), "count" -> I(1), "delay" -> om("min" -> I(0))))))
+      eq("timeout.text.retried", FILL, result.text)
+      eqI("timeout.text.retried.sent", 2, sent.get())
+    }
+  }
+
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
       "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
+      "timeoutBody" -> testTimeoutBody, "timeoutBodyLetGo" -> testTimeoutBodyLetGo, "timeoutText" -> testTimeoutText,
       "ratelimit" -> testRatelimit, "cache" -> testCache, "cacheBodies" -> testCacheBodies,
       "cacheSizes" -> testCacheSizes, "idempotency" -> testIdempotency,
       "rbac" -> testRbac, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
