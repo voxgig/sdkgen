@@ -900,7 +900,8 @@ static void readAnswers(bool cached) {
     Value feature = vmap({{"retry", vmap({{"active", Value(false)}})},
       {"cache", vmap({{"active", Value(cached)}, {"ttl", Value(10000)}})}});
     auto client = std::make_shared<ProjectNameSDK>(
-      sdktest::atPath(vmap({{"feature", feature}, {"system", vmap({{"fetch", Value(fetch)}})}})));
+      sdktest::atPath(vmap({{"base", Value("http://h")}, {"auth", vmap({{"active", Value(false)}})},
+        {"feature", feature}, {"system", vmap({{"fetch", Value(fetch)}})}})));
     for (int i = 0; i < 2; i++) {
       ASSERT_EQ(plOperate(client), answer.operation, answer.name + ", an operation");
       ASSERT_EQ(plAsk(client), answer.direct, answer.name + ", a raw request");

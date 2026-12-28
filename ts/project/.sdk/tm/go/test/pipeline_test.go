@@ -1607,7 +1607,8 @@ func TestPipelineAnswerAndItsBody(t *testing.T) {
 
 	read := func(t *testing.T, more map[string]any, feature map[string]any) ([]any, int) {
 		calls := 0
-		client := newClient(atPath(map[string]any{"feature": feature, "system": map[string]any{
+		off := map[string]any{"active": false}
+		client := newClient(atPath(map[string]any{"base": "http://h", "auth": off, "feature": feature, "system": map[string]any{
 			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
 				res := map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
 					"json": (func() any)(func() any { calls++; return record })}

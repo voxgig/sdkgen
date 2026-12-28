@@ -676,7 +676,8 @@ defmodule ProjectName.PipelineTest do
         {res, nil}
       end
 
-      live = ProjectName.new(Omni.at_path(S.jm(["feature", H.deep(feature), "system", S.jm(["fetch", fetch])])))
+      given = S.jm(["base", "http://h", "auth", Omni.auth_off(), "feature", H.deep(feature), "system", S.jm(["fetch", fetch])])
+      live = ProjectName.new(Omni.at_path(given))
 
       for _ <- 1..2 do
         ctx = make_ctx(live)

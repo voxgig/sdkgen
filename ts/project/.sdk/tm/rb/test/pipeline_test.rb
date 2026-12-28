@@ -1218,7 +1218,8 @@ class PipelineTest < Minitest::Test
     # A project may start retry or the cache for every client.
     off = { "retry" => { "active" => false }, "cache" => { "active" => false } }
     client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(
-      { "feature" => off.merge(feature), "system" => { "fetch" => fetch } }))
+      { "base" => "http://h", "auth" => { "active" => false }, "feature" => off.merge(feature),
+        "system" => { "fetch" => fetch } }))
     utility = client.get_utility
     operated = Array.new(2) { operate(client, utility) }
     asked = Array.new(2) do

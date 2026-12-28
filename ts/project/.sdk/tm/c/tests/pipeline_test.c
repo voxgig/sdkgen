@@ -1081,8 +1081,8 @@ static void read_answers(bool cached) {
     voxgig_value* feature = cmap(2, "retry", cmap(1, "active", v_bool(false)),
       "cache", cmap(2, "active", v_bool(cached), "ttl", v_num(10000)));
     PNError* err = NULL;
-    PL_CLIENT = projectname_sdk_new(at_path(cmap(2, "feature", feature,
-      "system", cmap(1, "fetch", vfn(an_fetch, &answer)))), &err);
+    PL_CLIENT = projectname_sdk_new(at_path(cmap(4, "base", v_str("http://h"), "auth", cmap(1, "active", v_bool(false)),
+      "feature", feature, "system", cmap(1, "fetch", vfn(an_fetch, &answer)))), &err);
     CHECK(PL_CLIENT != NULL, err ? err->msg : "a client");
     if (!PL_CLIENT) return;
     PL_UTIL = sdk_get_utility(PL_CLIENT);

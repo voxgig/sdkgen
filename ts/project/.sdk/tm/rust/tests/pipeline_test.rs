@@ -1304,7 +1304,13 @@ fn pl_answer(more: &Value, cached: bool) -> (Vec<Value>, usize) {
         ("retry", jo(vec![("active", Value::Bool(false))])),
         ("cache", jo(vec![("active", Value::Bool(cached)), ("ttl", Value::Num(10000.0))])),
     ]);
-    let opts = jo(vec![("feature", feature), ("system", jo(vec![("fetch", fetch)]))]);
+    let off = jo(vec![("active", Value::Bool(false))]);
+    let opts = jo(vec![
+        ("base", Value::str("http://h")),
+        ("auth", off),
+        ("feature", feature),
+        ("system", jo(vec![("fetch", fetch)])),
+    ]);
     let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
     let utility = client.get_utility();
     let mut out = vec![];

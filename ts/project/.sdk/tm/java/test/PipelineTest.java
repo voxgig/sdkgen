@@ -1330,7 +1330,7 @@ public class PipelineTest {
     feature.put("retry", fhMap("active", false));
     feature.putIfAbsent("cache", fhMap("active", false));
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(
-        fhMap("feature", feature, "system", fhMap("fetch", fetch))));
+        fhMap("base", "http://h", "auth", fhMap("active", false), "feature", feature, "system", fhMap("fetch", fetch))));
     List<Object> out = new ArrayList<>();
     for (int i = 0; i < 2; i++) {
       out.add(operate(client));

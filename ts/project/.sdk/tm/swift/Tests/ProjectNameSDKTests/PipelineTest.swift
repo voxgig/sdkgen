@@ -447,6 +447,7 @@ final class PipelineTest: XCTestCase {
       return .map(res)
     }
     let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("base", .string("http://h")), ("auth", .map(vm(("active", .bool(false))))),
       ("feature", .map(feature)), ("system", .map(vm(("fetch", .nat(fetch))))))))
     let utility = client.getUtility()
     var out: [Value] = []
