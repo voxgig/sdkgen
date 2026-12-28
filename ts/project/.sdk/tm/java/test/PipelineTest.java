@@ -1324,6 +1324,9 @@ public class PipelineTest {
       res.putAll(answer.more());
       return res;
     };
+    // A project may start retry or the cache for every client.
+    feature.put("retry", fhMap("active", false));
+    feature.putIfAbsent("cache", fhMap("active", false));
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(
         fhMap("feature", feature, "system", fhMap("fetch", fetch))));
     List<Object> out = new ArrayList<>();

@@ -412,8 +412,11 @@ fn readAnswers(cached: bool) !void {
         errdefer std.debug.print("{s}\n", .{answer.name});
         const wire = h.A().create(AnswerFetch) catch unreachable;
         wire.* = .{ .more = answer.more };
-        const feature = h.omap();
-        if (cached) h.setp(feature, "cache", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "ttl", h.vnum(10000) } }));
+        // A project may start retry or the cache for every client.
+        const feature = h.jo(&.{
+            .{ "retry", h.jo(&.{.{ "active", h.vbool(false) }}) },
+            .{ "cache", h.jo(&.{ .{ "active", h.vbool(cached) }, .{ "ttl", h.vnum(10000) } }) },
+        });
         const client = fh.live_client(h.jo(&.{
             .{ "feature", feature },
             .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(wire), AnswerFetch.call) }}) },

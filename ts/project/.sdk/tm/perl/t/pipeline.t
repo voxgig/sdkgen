@@ -1221,8 +1221,9 @@ SKIP: {
         my ($name, $more, $json, $operation, $direct, @calls) = @$answer;
         my $calls = 0;
         my $own = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
-          'feature' => $cached
-            ? { 'cache' => { 'active' => Voxgig::Struct::JTRUE(), 'ttl' => 10000 } } : {},
+          # A project may start retry or the cache for every client.
+          'feature' => { 'retry' => { 'active' => 0 }, 'cache' => $cached
+            ? { 'active' => Voxgig::Struct::JTRUE(), 'ttl' => 10000 } : { 'active' => 0 } },
           'system' => { 'fetch' => sub {
             return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {},
               'json' => sub { $calls++; return $json->() }, %$more }, undef);

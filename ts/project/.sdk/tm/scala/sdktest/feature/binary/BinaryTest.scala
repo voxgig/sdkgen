@@ -1343,7 +1343,9 @@ object SdkBinaryTestMain {
       }
 
       add("H16: a refused or abandoned download releases its body") { s =>
-        val (_, h) = handle(sclient(s), r)
+        // A project may start retry for every client: one body serves one attempt.
+        val once = om("feature" -> om("retry" -> om("active" -> B(false))))
+        val (_, h) = handle(sclient(s, sdkopts = once), r)
         def released(what: String, answer: () => Object, run: => Any): Unit = {
           s.cancels.set(0)
           s.answer = (_, _, _) => answer()

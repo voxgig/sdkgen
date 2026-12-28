@@ -466,10 +466,10 @@ final class PipelineTest: XCTestCase {
 
   private func readAnswers(_ cached: Bool) throws {
     let record: Value = .map(vm(("id", .string("mock01"))))
-    let feature = VMap()
-    if cached {
-      feature.entries["cache"] = .map(vm(("active", .bool(true)), ("ttl", .int(10000))))
-    }
+    // A project may start retry or the cache for every client.
+    let feature = vm(
+      ("retry", .map(vm(("active", .bool(false))))),
+      ("cache", .map(vm(("active", .bool(cached)), ("ttl", .int(10000))))))
     // An answer, what is made of it, and the calls of its json without the
     // cache and with it.
     let answers: [(name: String, more: VMap, ok: Bool, body: Value, code: String, calls: Int, cached: Int)] = [

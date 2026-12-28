@@ -729,11 +729,12 @@ public class PipelineTest
                 }
                 return res;
             };
-            var feature = new Dictionary<string, object?>();
-            if (cached)
+            // A project may start retry or the cache for every client.
+            var feature = new Dictionary<string, object?>
             {
-                feature["cache"] = new Dictionary<string, object?> { ["active"] = true, ["ttl"] = 10000 };
-            }
+                ["retry"] = new Dictionary<string, object?> { ["active"] = false },
+                ["cache"] = new Dictionary<string, object?> { ["active"] = cached, ["ttl"] = 10000 },
+            };
             var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["feature"] = feature,

@@ -1777,6 +1777,9 @@ object SdkTestMain {
       res.putAll(answer.more)
       res
     }
+    // A project may start retry or the cache for every client.
+    feature.put("retry", om("active" -> B(false)))
+    feature.putIfAbsent("cache", om("active" -> B(false)))
     val client = new ProjectNameSDK(SdkTestSupport.atPath(
       om("feature" -> feature, "system" -> om("fetch" -> fetch))))
     val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client)))

@@ -826,7 +826,10 @@ let () =
     ("a json that raises", [], true, (false, "", "response_body"), none, 4, 4);
     ("an HTTP failure", [("status", Num 500.)], true, (false, "", "request_status"), (false, "", ""), 4, 4);
   ] in
-  let read_answers (feature : value) (through : bool) =
+  let read_answers (through : bool) =
+    (* A project may start retry or the cache for every client. *)
+    let feature = jo [("retry", jo [("active", Bool false)]);
+                      ("cache", jo [("active", Bool through); ("ttl", Num 10000.)])] in
     List.iter (fun (name, more, raises, operation, direct, calls, cached) ->
         let count = ref 0 in
         let json = vfunc0 (fun () ->
@@ -855,11 +858,11 @@ let () =
         check_int (name ^ ": calls of json") !count (if through then cached else calls)) answers in
 
   test "answer.read_by_its_json_unless_it_says_it_has_no_body" (fun () ->
-      read_answers (empty_map ()) false);
+      read_answers false);
 
   test "answer.reads_the_same_through_the_cache" (fun () ->
       if Harness.fh_present "cache" then
-        read_answers (jo [("cache", jo [("active", Bool true); ("ttl", Num 10000.)])]) true);
+        read_answers true);
 
   test "test_mode.mock_offers_no_text" (fun () ->
       List.iter (fun cl ->

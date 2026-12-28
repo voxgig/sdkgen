@@ -1206,7 +1206,9 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
            script := (fun _ _ _ -> answer ());
            (try run () with Sdk_error_exc _ -> ());
            check (what ^ " released") (!cancels = 1) in
-         let (_, h) = handle (sclient ()) r in
+         (* A project may start retry for every client: one body serves one attempt. *)
+         let once = [("feature", jo [("binary", jo [("active", Bool true)]); ("retry", jo [("active", Bool false)])])] in
+         let (_, h) = handle (sclient ~sdk:once ()) r in
          released "304" (fun () -> reply ~status:304 media ["x"]) (fun () -> ignore (h.bh_bytes ()));
          released "a wrong type" (fun () -> reply "text/html" ["x"]) (fun () -> ignore (h.bh_bytes ()));
          released "a 500" (fun () -> reply ~status:500 media ["x"]) (fun () -> ignore (h.bh_bytes ()));

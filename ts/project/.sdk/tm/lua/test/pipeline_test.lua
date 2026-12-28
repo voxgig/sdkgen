@@ -1247,6 +1247,9 @@ describe("pipeline", function()
 
     local function read(more, body_json, feature)
       local calls = 0
+      -- A project may start retry or the cache for every client.
+      feature.retry = { active = false }
+      feature.cache = feature.cache or { active = false }
       local client = sdk.new(runner.at_path({ feature = feature, system = { fetch = function()
         local res = { status = 200, statusText = "OK", headers = {}, json = function()
           calls = calls + 1

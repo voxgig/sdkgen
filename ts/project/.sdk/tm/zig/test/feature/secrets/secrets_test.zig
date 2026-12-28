@@ -1107,7 +1107,7 @@ test "secrets exchange: the retry happens once, not in a loop" {
 test "secrets exchange: a status outside exchange.statuses is not an expiry" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const w = Wire.new();
-    w.apistatus = &.{500};
+    w.apistatus = &.{403};
     const client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
     _ = direct_probe(client);
     try testing.expect(w.api().len == 1);

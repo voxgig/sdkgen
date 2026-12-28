@@ -187,11 +187,15 @@ test "gotcha6: netsim offline error code" {
 test "gotcha6: netsim conn error code" {
     if (!fh.fh_present(&.{"netsim"})) return;
     const opts = h.jo(&.{
-        .{ "feature", h.jo(&.{.{ "netsim", h.jo(&.{
-            .{ "active", h.vbool(true) },
-            .{ "error", h.jo(&.{.{ "times", h.vnum(1) }}) },
-            .{ "seed", h.vnum(1) },
-        }) }}) },
+        // A project may start retry for every client, whose next attempt would succeed.
+        .{ "feature", h.jo(&.{
+            .{ "retry", h.jo(&.{.{ "active", h.vbool(false) }}) },
+            .{ "netsim", h.jo(&.{
+                .{ "active", h.vbool(true) },
+                .{ "error", h.jo(&.{.{ "times", h.vnum(1) }}) },
+                .{ "seed", h.vnum(1) },
+            }) },
+        }) },
         .{ "system", h.jo(&.{.{ "fetch", makeAlwaysOk() }}) },
     });
     const client = fh.live_client(opts);

@@ -941,7 +941,10 @@ describe('pipeline:an answer and its body', () => {
     const fetch = async () => ({
       status: 200, statusText: 'OK', headers: {}, json: async () => { calls++; return json() }, ...more,
     })
-    const client: any = new ProjectNameSDK(atPath({ feature: feature ?? {}, system: { fetch } }))
+    // A project may start retry or the cache for every client.
+    const client: any = new ProjectNameSDK(atPath({
+      feature: { retry: { active: false }, cache: { active: false }, ...feature }, system: { fetch },
+    }))
     const utility = client._utility
     const seen: any[] = []
     for (let n = 0; n < 2; n++) {

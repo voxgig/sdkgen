@@ -1215,8 +1215,10 @@ class PipelineTest < Minitest::Test
       [{ "status" => 200, "statusText" => "OK", "headers" => {},
          "json" => -> { calls += 1; json.call } }.merge(more), nil]
     }
+    # A project may start retry or the cache for every client.
+    off = { "retry" => { "active" => false }, "cache" => { "active" => false } }
     client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(
-      { "feature" => feature, "system" => { "fetch" => fetch } }))
+      { "feature" => off.merge(feature), "system" => { "fetch" => fetch } }))
     utility = client.get_utility
     operated = Array.new(2) { operate(client, utility) }
     asked = Array.new(2) do

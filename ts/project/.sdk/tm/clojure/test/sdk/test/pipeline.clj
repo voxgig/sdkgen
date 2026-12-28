@@ -623,7 +623,8 @@
                 through [false true]
                 :when (or carried (not through))]
           (chk (str "answer-" name (when through "-through-the-cache"))
-               (fn [] (let [feature (if through (vs/jm "cache" (vs/jm "active" true "ttl" 10000)) (vs/jm))
+               ;; A project may start retry or the cache for every client.
+               (fn [] (let [feature (vs/jm "retry" (vs/jm "active" false) "cache" (vs/jm "active" through "ttl" 10000))
                             [got count] (answered more json feature)]
                         (t/is-deep got (vs/jt operation direct operation direct) name)
                         (t/is-eq count (if through cached calls) "calls of json"))))))

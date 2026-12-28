@@ -1098,6 +1098,9 @@ class PipelineTest {
       res.putAll(answer.more)
       res
     }
+    // A project may start retry or the cache for every client.
+    feature["retry"] = fhMap("active", false)
+    feature.putIfAbsent("cache", fhMap("active", false))
     val client = ProjectNameSDK(RunnerSupport.atPath(
       fhMap("feature", feature, "system", fhMap("fetch", fetch))))
     val out = mutableListOf<Any?>()
