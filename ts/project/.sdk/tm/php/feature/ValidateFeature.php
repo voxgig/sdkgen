@@ -7,6 +7,7 @@ require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/../schema.php';
 require_once __DIR__ . '/../utility/Binary.php';
+require_once __DIR__ . '/../utility/Param.php';
 require_once __DIR__ . '/../utility/TransformRequest.php';
 
 // Payload validation against the model's own field types. The php port of
@@ -96,7 +97,7 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
             return;
         }
 
-        $payload = $this->_payload($ctx, $opname);
+        $payload = $this->_payload($ctx, $opname, $opspec);
         [$checked, $contenterrs] = $this->_lifted_content($ctx, $opspec, $payload);
         $errs = $this->_check($ctx, $payload, $checked, 'request', $contenterrs);
         if (count($errs) === 0 || $this->mode === 'report') {
@@ -197,7 +198,7 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
     // reading reqdata for every op would check a load(['id' => ...]) against
     // the entity's STALE stored match and reject it for the id the caller had
     // just supplied.
-    private function _payload(ProjectNameContext $ctx, string $opname): array
+    private function _payload(ProjectNameContext $ctx, string $opname, mixed $opspec): array
     {
         $body = in_array($opname, ['create', 'update', 'patch'], true);
 
@@ -211,6 +212,9 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
         if (is_array($req)) {
             $out = array_merge($out, $req);
         }
+        if (ProjectNameParam::throughHandle($ctx)) {
+            $out = self::_handle_payload($ctx, $opspec, $out);
+        }
 
         // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the
         // record. make_point reads it off this same argument and the request
@@ -223,6 +227,31 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
         unset($out['$body']);
 
         return $body ? ProjectNameTransformRequest::canonical_request($ctx->point ?? null, $out) : $out;
+    }
+
+    // A call through a handle takes its arguments from the entity's match,
+    // which may hold one under the name it is sent by. One the spec does not
+    // name is the slot's own: it is left out, for strict to find no unknown key.
+    private static function _handle_payload(ProjectNameContext $ctx, mixed $opspec, array $out): array
+    {
+        foreach (['query', 'header', 'cookie'] as $kind) {
+            foreach (ProjectNameParam::declaredArgs($ctx->point, $kind) as $arg) {
+                $val = ProjectNameParam::handleArg($ctx, $ctx->point, $kind, $arg);
+                if (null !== $val) {
+                    unset($out[$arg['orig'] ?? $arg['name']], $out[$arg['name']]);
+                    if (is_array($opspec) && array_key_exists($arg['name'], $opspec)) {
+                        $out[$arg['name']] = $val;
+                    }
+                }
+            }
+        }
+        foreach (ProjectNameParam::declaredArgs($ctx->point, 'params') as $arg) {
+            $val = ProjectNameParam::value($ctx, $ctx->point, $arg['name']);
+            if (null !== $val) {
+                $out[$arg['name']] = $val;
+            }
+        }
+        return $out;
     }
 
     // A binary field's value was lifted out of the data before this hook: it

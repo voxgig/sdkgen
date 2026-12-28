@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 // ProjectName SDK utility: make_url
 
+require_once __DIR__ . '/Param.php';
+
 class ProjectNameMakeUrl
 {
     /**
@@ -29,7 +31,8 @@ class ProjectNameMakeUrl
         if ($spec->followed ?? false) {
             $url = $spec->base . '/' . preg_replace('' === $spec->base ? '~^/+~' : '~^/~', '', $route);
         }
-        $resmatch = [];
+        $handled = ProjectNameParam::throughHandle($ctx);
+        $resmatch = $handled ? $ctx->match ?? [] : [];
 
         // Sent with the request, never recorded as the entity's match.
         $authquery = $spec->authquery ?? [];
@@ -93,7 +96,7 @@ class ProjectNameMakeUrl
                         $url .= $qsep . $pair;
                         $qsep = '&';
                     }
-                    if (!in_array($key, $authquery, true)) {
+                    if (!$handled && !in_array($key, $authquery, true)) {
                         $resmatch[$key] = $val;
                     }
                 }

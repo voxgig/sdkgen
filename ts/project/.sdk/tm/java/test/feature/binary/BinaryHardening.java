@@ -190,7 +190,7 @@ final class BinaryHardening {
     return out;
   }
 
-  private static ProjectNameSDK at(String base, Map<String, Object> opts,
+  static ProjectNameSDK at(String base, Map<String, Object> opts,
       Map<String, Object> sdkopts) {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);

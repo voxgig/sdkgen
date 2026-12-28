@@ -1,7 +1,7 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
-  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  canonScalarKey, entityClassName, entityCollection, fileMethods, entitySession,
+  fileExampleVarName, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -34,20 +34,13 @@ function zigLit(type: any, placeholder: string): string {
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes. A handle sends no header and no cookie
-// from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with the literal the example writes for it.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      code: zigLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+  return items.map((it: any) => ({
+    name: it.name,
+    code: zigLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
+  }))
 }
 
 
@@ -80,16 +73,16 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     '};\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
-  const instance = 'const ' + eVar + ' = client.' + acc + '(h.vnull());\n'
+  const matched = (slot: any, way: 'read' | 'write') => opened +
+    'const ' + eVar + ' = client.' + acc + '(h.vnull());\n' +
+    '_ = ' + eVar + '.asEntity().matchv(' +
+    mapLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ');\n\n'
   const digest = plugins.includes('digest')
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const matched = null == reader ? '' : opened + instance +
-    '_ = ' + eVar + '.asEntity().matchv(' + mapLiteral(fileIdentity(ent, String(reader.read), 'read')) + ');\n\n'
-
-  const read = null == reader ? undefined : matched +
+  const read = null == reader ? undefined : matched(reader, 'read') +
     (feature ?
       'const handle = ' + handle(reader.name) + ';\n' +
       'const head = switch (handle.bytes(h.jo(&.{\n' +
@@ -110,8 +103,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'std.debug.print("{d} bytes\\n", .{content.len});')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened + instance +
-    '_ = ' + eVar + '.asEntity().data(' + mapLiteral(fileIdentity(ent, String(writer.write), 'write')) + ');\n\n' +
+  const write = null == writer ? undefined : matched(writer, 'write') +
     'const source = sdk.BinarySource.bytes(&.{ 1, 2, 3, 4 }, null, ' +
     (null == writeType ? 'null' : JSON.stringify(writeType)) + ');\n' +
     'switch (' + handle(writer.name) + '.put(source, ' +
@@ -121,7 +113,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     '}'
 
   const file = JSON.stringify(ent.name + '.bin')
-  const resume = null == reader ? undefined : matched +
+  const resume = null == reader ? undefined : matched(reader, 'read') +
     'const handle = ' + handle(reader.name) + ';\n' +
     'switch (handle.save(' + file + ', h.jo(&.{.{ "keepPartial", h.vbool(true) }}), .{})) {\n' +
     '    .ok => {},\n' +
@@ -263,15 +255,18 @@ function sessionExample(ent: any, eVar: string, acc: string,
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'call')
+  const items = exampleItems(ent, fileCallItems(ent, 'create'))
     .map((it) => 'size' === it.name ? { ...it, code: 'h.vnum(4)' } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'const content = sdk.BinarySource.bytes(&.{ 1, 2, 3, 4 }, null, null);\n' +
     'const ' + eVar + ' = switch (client.' + acc + '(h.vnull()).create(' + mapLiteral(items) +
     ', h.vnull())) {\n' +
     '    .ok => |created| created,\n' +
     '    ' + PANIC +
-    '};\n\n' +
+    '};\n' +
+    (0 === held.length ? '' :
+      '_ = ' + eVar + '.asEntity().matchv(' + mapLiteral(held) + ');\n') + '\n' +
     'switch (' + eVar + '.send(content, ' + NOTHING + ', .{})) {\n' +
     '    .ok => {},\n' +
     '    .err => {\n' +

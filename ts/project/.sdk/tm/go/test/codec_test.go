@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -127,6 +128,11 @@ func codecBinary(t *testing.T, ent sdk.ProjectNameEntityBase, slot string) codec
 
 var codecParamRe = regexp.MustCompile(`^\{(.+)\}$`)
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+var codecTransferHeaders = []string{"accept-encoding", "content-length", "if-match", "if-none-match",
+	"if-range", "range"}
+
 // A value for each path parameter a point names, and each field its
 // selector requires.
 func codecParams(point map[string]any) map[string]any {
@@ -147,6 +153,17 @@ func codecParams(point map[string]any) map[string]any {
 	for _, key := range exist {
 		if name, ok := key.(string); ok {
 			out[name] = "p1"
+		}
+	}
+	headers, _ := vsPath(point, "args", "header").([]any)
+	for _, arg := range headers {
+		name, _ := vsPath(arg, "name").(string)
+		wire, _ := vsPath(arg, "orig").(string)
+		if "" == wire {
+			wire = name
+		}
+		if slices.Contains(codecTransferHeaders, strings.ToLower(wire)) {
+			delete(out, name)
 		}
 	}
 	return out
@@ -777,6 +794,11 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 						name: ename + "." + opname + ": slot \"" + slot + "\" round-trips offline, outside the record",
 						run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
 							client, ent := offline(point, nil)
+							match := codecParams(reads[slot])
+							for name, value := range codecParams(point) {
+								match[name] = value
+							}
+							ent.Match(match)
 							data := codecContent("offline " + slot)
 							mtype, _ := rb["media"].(string)
 							got, err := codecBinary(t, ent, slot).Put(context.Background(),
@@ -955,7 +977,7 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 			match[param] = id
 		}
 		held := client
-		if "p1" != id && 0 == len(match) {
+		if "p1" != id && !strings.Contains(fmt.Sprint(point["parts"]), "{") {
 			held = bare
 		}
 		utility := held.GetUtility()

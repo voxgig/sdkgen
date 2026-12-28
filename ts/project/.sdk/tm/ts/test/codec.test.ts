@@ -45,6 +45,12 @@ function accessors(client: any): Record<string, string> {
 }
 
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match', 'if-range',
+  'range']
+
+
 // What a call on a point needs: a value for each path parameter and each
 // field its selector requires (the match), and those with its action (the data).
 function needs(point: any): { match: Record<string, string>, data: Record<string, any> } {
@@ -56,8 +62,11 @@ function needs(point: any): { match: Record<string, string>, data: Record<string
   for (const p of point.args?.params || []) {
     if ('string' === typeof p?.name) match[p.name] = 'p1'
   }
+  const left = (point.args?.header || [])
+    .filter((arg: any) => TRANSFER_HEADERS.includes(String(arg.orig || arg.name).toLowerCase()))
+    .map((arg: any) => arg.name)
   for (const name of point.select?.exist || []) {
-    match[name] = 'p1'
+    if (!left.includes(name)) match[name] = 'p1'
   }
   const action = point.select?.$action
   return { match, data: { ...match, ...(null == action ? {} : { $action: action }) } }
@@ -373,6 +382,7 @@ function storeCases(acc: Record<string, string>): CodecCase[] {
             name: ename + '.' + opname + ': slot "' + slot + '" round-trips offline, outside the record',
             run: async () => {
               const { client, ent } = offline(point)
+              ent.match({ ...needs(reads[slot]).match, ...needs(point).match })
               const bytes = content('offline ' + slot)
               const got = await ent.binary(slot || undefined).put(
                 client.binary.bytes(new Uint8Array(bytes), { type: rb.media }))

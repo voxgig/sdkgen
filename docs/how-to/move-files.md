@@ -111,15 +111,30 @@ is compressed or of a media type the operation does not declare, and with
 `binary_truncated` when the body is shorter or longer than its declared
 length.
 
-A slot read is addressed by the entity's match and a slot write by its data,
-as `load` and `update` are. An entity that a `load` returned has both. One
-you build yourself needs the identity set on the side the call reads:
+A handle takes no record. Each of its calls, a read or a write, sends the
+arguments its endpoint declares from the entity's match. An entity that a
+`load` returned already holds its identity there. On one you build yourself,
+set the match first:
 
 ```ts
 const episode = client.Episode()
 episode.match({ id: 'e01' })
 const content = await episode.binary('audio').bytes()
 ```
+
+An endpoint can take more than the identity: a query parameter, a header, or
+a cookie. Give those in the match as well. Where the audio route also
+declares a query parameter `rendition`:
+
+```ts
+episode.match({ id: 'e01', rendition: 'low' })
+const preview = await episode.binary('audio').bytes()
+```
+
+`match()` replaces the whole match, so name every argument the next call
+needs. The match keeps them afterwards, for the calls that follow.
+[The handle](../reference/features.md#the-handle) says where an argument
+comes from when the match lacks it.
 
 ## Turn on the `binary` feature
 
@@ -337,7 +352,8 @@ catch (err: any) {
 The token is plain data that names the record, the slot, the partial file
 beside the destination, and the SHA-256 of the bytes it holds. It holds no
 bytes and no path, so it can be stored as JSON. Pass it back to a save of
-the same record to the same destination, from this client or another:
+the same record to the same destination, from this client or another. The
+match must hold what it held for the first save, every argument included:
 
 ```ts
 const later = client.Episode()

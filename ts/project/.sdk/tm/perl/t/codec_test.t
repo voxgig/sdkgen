@@ -47,6 +47,10 @@ sub is_session {
   return $PROBE->$accessor()->can('resume') ? 1 : 0;
 }
 
+# Headers that state a transfer's length, range or condition. A value of a
+# test's own there would spoil it, so a point that requires one goes without.
+my %TRANSFER_HEADERS = map { ($_ => 1) } qw(accept-encoding content-length if-match if-none-match if-range range);
+
 # What a call on a point must give: each path parameter, and each field its
 # selector requires.
 sub params {
@@ -57,6 +61,10 @@ sub params {
   }
   my $exist = ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
   $out{$_} //= 'p1' for ref $exist eq 'ARRAY' ? @$exist : ();
+  my $headers = ref $point->{args} eq 'HASH' ? $point->{args}{header} : undef;
+  for my $arg (ref $headers eq 'ARRAY' ? @$headers : ()) {
+    delete $out{ $arg->{name} } if $TRANSFER_HEADERS{ lc($arg->{orig} // $arg->{name}) };
+  }
   return \%out;
 }
 
@@ -424,7 +432,7 @@ sub mock_store_case {
         { data => '0123456789', type => $read->{response}{media} } } } } });
     my $handle = sub {
       my $ent = $client->$accessor();
-      my %id = map { ($_ => 'd1') } keys %{ params($read) };
+      my %id = map { ($_ => 'd1') } map { keys %{ params($_) } } $read, $write // ();
       $ent->data_set({ id => 'd1', %id });
       $ent->match_set({ id => 'd1', %id });
       return $ent->binary('' eq $slot ? undef : $slot);
@@ -506,9 +514,9 @@ sub mock_store_case {
       $hook->{add} = {};
       # A route with no path parameter names the one record held, so a
       # record not held is written through a client that holds none.
-      my $owner = %{ params($write) } ? $none : $mock->({ entity => { $ename => {} } });
+      my $owner = (grep { /\A\{/ } @{ $write->{parts} || [] }) ? $none : $mock->({ entity => { $ename => {} } });
       my $gone = $owner->$accessor();
-      $gone->match_set({ id => 'gone', map { ($_ => 'gone') } keys %{ params($read) } });
+      $gone->match_set({ id => 'gone', map { ($_ => 'gone') } keys %{ params($write) } });
       eval { $gone->binary('' eq $slot ? undef : $slot)->put($owner->binary->bytes('x')) };
       same($hook->{seen}{status}, 404, 'PUT to a missing record: 404');
     }
@@ -593,6 +601,7 @@ sub store_cases {
           push @out, { name => "$ename.$opname: slot \"$slot\" round-trips offline, outside the record",
             run => sub {
             my ($client, $ent) = $offline->($point);
+            $ent->match_set({ %{ params($reads{$slot}) }, %{ params($point) } });
             my $bytes = content("offline $slot");
             my $h = $ent->binary('' eq $slot ? undef : $slot);
             my $got = $h->put($client->binary->bytes($bytes, { type => $rb->{media} }));

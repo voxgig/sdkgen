@@ -128,7 +128,8 @@ import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
 import type { Consumed } from './helpers/consumer'
 import {
-  idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems,
+  idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems, fileCallItems,
+  slotMatchItems, sessionMatchItems,
 } from './helpers/opExample'
 import type { PrimaryCall, ArgItem, MockExample, MockItem } from './helpers/opExample'
 import type { ExampleInput, ExampleParts, Grammar } from './helpers/exampleCall'
@@ -1418,6 +1419,9 @@ export {
   requestExampleItems,
   sendsId,
   matchExampleItems,
+  fileCallItems,
+  slotMatchItems,
+  sessionMatchItems,
   featureOf,
   availableFeatures,
   findFeatureSources,

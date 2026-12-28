@@ -1190,7 +1190,11 @@ public class ConstructionTest
     // what it sent, and the message. Its operation declares the scheme's name as an
     // argument, which the match gives or not.
     private static (ProjectNameSDK Client, Wire Wire, string Said) Answer401(Dictionary<string, object?> options,
-        Dictionary<string, object?>? scheme = null, Dictionary<string, object?>? match = null)
+        Dictionary<string, object?>? scheme = null, Dictionary<string, object?>? match = null) =>
+        RefusedCall(options, scheme, ("reqmatch", match ?? new Dictionary<string, object?>()));
+
+    private static (ProjectNameSDK Client, Wire Wire, string Said) RefusedCall(Dictionary<string, object?> options,
+        Dictionary<string, object?>? scheme, params (string Key, object? Value)[] call)
     {
         var wire = new Wire("", new Dictionary<string, string>());
         var fetcher = (Context _, string fullurl, Dictionary<string, object?> fetchdef) =>
@@ -1229,12 +1233,11 @@ public class ConstructionTest
                 },
             });
         }
-        var ctx = utility.MakeContext(new Dictionary<string, object?>
+        var ctx = utility.MakeContext(With(new Dictionary<string, object?>
         {
             ["opname"] = "list",
             ["point"] = point,
-            ["reqmatch"] = match ?? new Dictionary<string, object?>(),
-        }, client.GetRootCtx());
+        }, call), client.GetRootCtx());
         utility.MakeSpec(ctx);
         utility.MakeRequest(ctx);
         utility.MakeResponse(ctx);
@@ -1612,6 +1615,14 @@ public class ConstructionTest
                     Answer401(given, scheme, new Dictionary<string, object?> { [name] = "CALL01" });
                 Assert.True((yields ? "KEYED01" : "CALL01") == Carried(argued, scheme), "an argument: " + argued);
                 Assert.True(!yields || !Registered(arguing, "CALL01"), "what gave way was registered");
+                // Through a binary handle, what the entity's match holds is the call's own.
+                var filed = RefusedCall(given, scheme,
+                    ("match", new Dictionary<string, object?> { [name] = "HELD01" }),
+                    ("ctrl", new Dictionary<string, object?>
+                    {
+                        ["transfer"] = new Dictionary<string, object?> { ["slot"] = "", ["direction"] = "write" },
+                    })).Wire;
+                Assert.True((yields ? "KEYED01" : "HELD01") == Carried(filed, scheme), "a handle: " + filed);
                 sent += yields ? 1 : 2;
             }
         }

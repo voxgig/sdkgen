@@ -8,8 +8,10 @@ import java.util.Map;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Helpers;
+import JAVAPACKAGE.core.ParamDef;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkClient;
+import JAVAPACKAGE.utility.Param;
 import JAVAPACKAGE.utility.TransformRequest;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -94,7 +96,7 @@ public class ValidateFeature extends BaseFeature {
       return;
     }
 
-    Map<String, Object> payload = payload(ctx, opname);
+    Map<String, Object> payload = payload(ctx, opname, opspec);
     List<String> contenterrs = new ArrayList<>();
     Object checked = liftedContent(ctx, opspec, payload, contenterrs);
     List<String> errs = check(ctx, payload, checked, "request", contenterrs);
@@ -260,7 +262,7 @@ public class ValidateFeature extends BaseFeature {
   // reading reqdata for every op would check a `load({id})` against the
   // entity's STALE stored match and reject it for the id the caller had just
   // supplied.
-  private Map<String, Object> payload(Context ctx, String opname) {
+  private Map<String, Object> payload(Context ctx, String opname, Object opspec) {
     boolean body = "create".equals(opname) || "update".equals(opname)
         || "patch".equals(opname);
 
@@ -274,6 +276,9 @@ public class ValidateFeature extends BaseFeature {
     if (req != null) {
       out.putAll(req);
     }
+    if (Param.throughHandle(ctx)) {
+      handlePayload(ctx, opspec, out);
+    }
 
     // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
     // makePoint reads it off this same argument and the request transformer
@@ -285,6 +290,31 @@ public class ValidateFeature extends BaseFeature {
     out.remove("$body");
 
     return body ? TransformRequest.canonicalRequest(ctx.point, out) : out;
+  }
+
+  // A call through a handle takes its arguments from the entity's match, which
+  // may hold one under the name it is sent by. One the spec does not name is
+  // the slot's own: it is left out, for strict to find no unknown key.
+  private static void handlePayload(Context ctx, Object opspec, Map<String, Object> out) {
+    for (String kind : List.of("query", "header", "cookie")) {
+      for (Object arg : Param.declaredArgs(ctx.point, kind)) {
+        Object val = Param.handleArg(ctx, ctx.point, kind, arg);
+        if (val != null) {
+          Object name = Struct.getprop(arg, "name", null);
+          out.remove(Struct.getprop(arg, "orig", null));
+          out.remove(name);
+          if (opspec instanceof Map && ((Map<?, ?>) opspec).containsKey(name)) {
+            out.put((String) name, val);
+          }
+        }
+      }
+    }
+    for (ParamDef pd : ParamDef.list(ctx.point)) {
+      Object val = Param.paramValue(ctx, ctx.point, pd.name());
+      if (val != null) {
+        out.put(pd.name(), val);
+      }
+    }
   }
 
   private Map<String, Object> entitySpec(Context ctx) {

@@ -369,6 +369,24 @@ static const char* str_of(voxgig_value* m, const char* k) {
   return NULL == s ? "" : s;
 }
 
+// Whether a header the point declares by this name states a transfer's length,
+// range or condition. A value of a test's own there would spoil it, so a point
+// that requires one goes without.
+static bool states_transfer(voxgig_value* point, const char* name) {
+  static const char* const HEADERS[] = { "accept-encoding", "content-length", "if-match",
+    "if-none-match", "if-range", "range", NULL };
+  voxgig_value* args = getp(getp(point, "args"), "header");
+  voxgig_list* al = voxgig_is_list(args) ? voxgig_as_list(args) : NULL;
+  for (size_t i = 0; NULL != al && i < al->len; i++) {
+    const char* wire = get_str(al->items[i], "orig");
+    if (!v_str_eq(getp(al->items[i], "name"), name)) continue;
+    for (size_t h = 0; NULL != HEADERS[h]; h++) {
+      if (0 == ascii_casecmp(HEADERS[h], NULL == wire ? name : wire)) return true;
+    }
+  }
+  return false;
+}
+
 // What a call on the point must carry: its path parameters, and the fields
 // its selector requires.
 static voxgig_value* params(voxgig_value* point) {
@@ -388,7 +406,8 @@ static voxgig_value* params(voxgig_value* point) {
   voxgig_value* exist = getp(getp(point, "select"), "exist");
   voxgig_list* xl = voxgig_is_list(exist) ? voxgig_as_list(exist) : NULL;
   for (size_t i = 0; NULL != xl && i < xl->len; i++) {
-    if (voxgig_is_string(xl->items[i]) && v_is_noval(getp(out, voxgig_as_string(xl->items[i])))) {
+    if (voxgig_is_string(xl->items[i]) && v_is_noval(getp(out, voxgig_as_string(xl->items[i]))) &&
+        !states_transfer(point, voxgig_as_string(xl->items[i]))) {
       setp(out, voxgig_as_string(xl->items[i]), v_str("p1"));
     }
   }
@@ -791,6 +810,10 @@ static void store_cases(const char* ename, voxgig_value* ops) {
           ename, writes[w], NULL == slot ? "" : slot);
         ProjectNameSDK* client = offline(ename, point, NULL);
         Entity* e = offline_entity(client, ename, point);
+        voxgig_value* both = params(read);
+        voxgig_map* own = voxgig_as_map(params(point));
+        for (size_t m = 0; m < own->len; m++) setp(both, own->entries[m].key, own->entries[m].value);
+        e->vt->matchv(e, both);
         BinaryHandle h = entity_binary(e, slot);
         Bytes c = content(label);
         PNError* err = NULL;

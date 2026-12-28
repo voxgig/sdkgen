@@ -36,7 +36,11 @@ fun makeUrl(ctx: Context): String {
     url += "/"
   }
 
+  val handled = throughHandle(ctx)
   val resmatch = linkedMapOf<String, Any?>()
+  if (handled) {
+    resmatch.putAll(ctx.match)
+  }
 
   // Sent with the request, never recorded as the entity's match.
   val authquery = spec.authquery
@@ -79,7 +83,7 @@ fun makeUrl(ctx: Context): String {
         url += qsep + pair
         qsep = "&"
       }
-      if (!authquery.contains(key)) {
+      if (!handled && !authquery.contains(key)) {
         resmatch[key] = v
       }
     }

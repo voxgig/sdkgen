@@ -468,7 +468,8 @@ public partial class BinaryTest
         if (0 == Interlocked.Exchange(ref _skipSaid, 1))
         {
             Console.WriteLine("binary: skipped, this SDK declares no binary slot");
-            foreach (var block in new[] { "", "store ", "resume ", "session ", "hardening ", "transport " })
+            foreach (var block in new[]
+                { "", "store ", "arguments ", "resume ", "session ", "hardening ", "transport " })
             {
                 Console.WriteLine("binary: " + block + "ran 0 case(s), 0 failed");
             }
@@ -527,11 +528,15 @@ public partial class BinaryTest
         return new ProjectNameSDK(TestRunner.AtPath(options));
     }
 
-    private static (ProjectNameEntityBase Ent, IBinaryHandle H) HandleOf(ProjectNameSDK sdk, Slot slot)
+    private static (ProjectNameEntityBase Ent, IBinaryHandle H) HandleOf(ProjectNameSDK sdk, Slot slot,
+        Dictionary<string, object?>? match = null)
     {
         var ent = (ProjectNameEntityBase)slot.Accessor.Invoke(sdk, new object?[] { null })!;
-        ent.Data(Params(slot.Point));
-        ent.Match(Params(slot.Point));
+        if (null == match)
+        {
+            ent.Data(HeldBy(slot));
+        }
+        ent.Match(match ?? HeldBy(slot));
         var binary = ent.GetType().GetMethod("Binary")!;
         var args = 0 == binary.GetParameters().Length ? Array.Empty<object?>()
             : new object?[] { "" == slot.Name ? null : slot.Name };
@@ -1433,10 +1438,13 @@ public partial class BinaryTest
             }
             var content = Latin1.GetBytes("stored\u0000ÿ" + slot.Name);
 
+            // An entity whose match serves the slot's read too.
+            var both = Merge(HeldBy(reading), HeldBy(slot));
+
             Add(slot, "Put() stores what Bytes() then reads, under its conditions", () =>
             {
                 var sdk = Offline(reading);
-                var (_, h) = HandleOf(sdk, slot);
+                var (_, h) = HandleOf(sdk, slot, both);
                 h.Bytes();
                 var before = h.Info()!["etag"];
                 Check(412 == Refused(() => h.Put(BinarySource.Bytes(content), Map(("ifMatch", "\"other\"")))).Status,
@@ -1453,7 +1461,7 @@ public partial class BinaryTest
                 Add(slot, "Put() with a digest is checked by the store", () =>
                 {
                     var sdk = Offline(reading);
-                    var (_, h) = HandleOf(sdk, slot);
+                    var (_, h) = HandleOf(sdk, slot, both);
                     h.Put(BinarySource.Bytes(content), Map(("digest", "sha-256")));
                     Check(h.Bytes().SequenceEqual(content), "read back");
                 });
@@ -1464,7 +1472,7 @@ public partial class BinaryTest
                 Add(slot, "Put() of a stream source stores it whole", () =>
                 {
                     var sdk = Offline(reading);
-                    var (_, h) = HandleOf(sdk, slot);
+                    var (_, h) = HandleOf(sdk, slot, both);
                     h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..3], content[3..] }));
                     Check(h.Bytes().SequenceEqual(content), "read back");
                 });

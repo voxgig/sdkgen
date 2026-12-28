@@ -1,10 +1,10 @@
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import {
-  activeArgs, bodyFieldNames, entityDataIdField, entityIdField, exampleReach, exampleRequired, opParams, opRequestShape,
-  ownPoint, selectablePoints, withMore,
+  activeArgs, bodyFieldNames, entityDataIdField, entityIdField, entitySession, exampleReach, exampleRequired, opParams,
+  opRequestShape, ownPoint, selectablePoints, slotPoints, withMore,
 } from './opShape'
-import type { OpShapeItem } from './opShape'
+import type { BinarySlot, OpShapeItem } from './opShape'
 import { isCredentialArg } from './sentArg'
 import { pointSegments, pointTerminalParam } from './pointPath'
 import { entityListVar, exampleVarName } from './naming'
@@ -89,6 +89,35 @@ function matchExampleItems(ent: any, op: string, idF: string | null): any[] {
   return withMore(opRequestShape(ent, op).items
     .filter((it: any) => null != required[it.name] || it.name === idF)
     .map((it: any) => required[it.name] || it), needed.filter(carried))
+}
+
+
+// What a file example passes to an operation: the id first, then what else the call requires.
+function fileCallItems(ent: any, op: string, idF: string | null = entityIdField(ent)): OpShapeItem[] {
+  return requestExampleItems(ent, op)
+    .filter((it) => !it.optional || idF === it.name)
+    .sort((a, b) => Number(idF === b.name) - Number(idF === a.name))
+}
+
+
+// What a slot's example gives its entity's match, which holds every argument that the slot's
+// own endpoint requires, wherever it is sent.
+function slotMatchItems(ent: any, slot: BinarySlot, way: 'read' | 'write'): OpShapeItem[] {
+  const op = String(slot[way])
+  return fileCallItems({
+    ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: slotPoints(ent, slot, way) } },
+  }, op, entityIdField(ent))
+}
+
+
+// What an upload session's example gives its entity's match: each argument its send requires,
+// but for the path, which the record its create answered fills.
+function sessionMatchItems(ent: any): OpShapeItem[] {
+  const session = entitySession(ent)
+  return null == session ? [] : [session.offset, session.append].map((op) => {
+    const { params = [] } = activeArgs(exampleReach(ent, op).pt?.g)
+    return requiredItems(ent, op).filter((it: any) => !params.some((p: any) => p.n === it.name))
+  }).reduce(withMore)
 }
 
 
@@ -362,6 +391,9 @@ export {
   requestExampleItems,
   sendsId,
   matchExampleItems,
+  fileCallItems,
+  slotMatchItems,
+  sessionMatchItems,
   matchArg,
   heldMatch,
   listMatchArg,

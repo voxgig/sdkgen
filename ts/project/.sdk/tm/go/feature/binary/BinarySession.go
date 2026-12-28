@@ -9,6 +9,7 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"maps"
 	"math"
 	"net/url"
 	"regexp"
@@ -851,6 +852,8 @@ func (f *BinaryFeature) SessionToken(entity core.ProjectNameEntityBase, ctx *cor
 			match[k] = v
 		}
 	}
+	// SessionResume() takes no list and no map in a token's match.
+	maps.DeleteFunc(match, func(_ string, v any) bool { return !scalar(v) })
 	token := map[string]any{"binary$": sessionTokenKind, "entity": entity.GetName(),
 		"dialect": sd.dialect, "match": match, "offset": int64(0)}
 	if state.hasOffset {

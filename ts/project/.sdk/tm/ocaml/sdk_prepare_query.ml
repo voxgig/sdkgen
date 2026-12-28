@@ -61,7 +61,7 @@ let prepare_query_util (ctx : ctx) : value =
     (keysof reqmatch);
   (* A create or update passes its query arguments in its data, and the
    * client's params option gives one the call does not. *)
-  List.iter (fun (name, orig, given) ->
+  List.iter (fun (name, orig, given, _held) ->
       if not (contains_param name) then begin
         let v = match given, getp out orig with
           | (Noval | Null), (Noval | Null) -> param_default ctx name orig

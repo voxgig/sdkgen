@@ -166,6 +166,11 @@ public class CodecTest
         return out_;
     }
 
+    // Headers that state a transfer's length, range or condition. A value of a
+    // test's own there would spoil it, so a point that requires one goes without.
+    private static readonly string[] TransferHeaders =
+        { "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range" };
+
     // What a call on the point must carry: its path parameters, and the
     // fields its selector requires to exist.
     private static Dictionary<string, object?> Params(Dictionary<string, object?> point)
@@ -191,6 +196,15 @@ public class CodecTest
             ?.GetValueOrDefault("exist") as List<object?> ?? new List<object?>()).OfType<string>())
         {
             out_.TryAdd(name, "p1");
+        }
+        foreach (var arg in ((point.GetValueOrDefault("args") as Dictionary<string, object?>)
+            ?.GetValueOrDefault("header") as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>())
+        {
+            var name = arg["name"] as string ?? "";
+            if (TransferHeaders.Contains((arg.GetValueOrDefault("orig") as string ?? name).ToLowerInvariant()))
+            {
+                out_.Remove(name);
+            }
         }
         return out_;
     }
@@ -790,7 +804,7 @@ public class CodecTest
                     {
                         var ent = Entity(Store(headers));
                         ent.Data(Params(point));
-                        ent.Match(Params(point));
+                        ent.Match(null == writePoint ? Params(point) : Merge(Params(point), Params(writePoint)));
                         return ent;
                     }
                     // The bytes a read answers, or its status where it answers none.
@@ -904,6 +918,7 @@ public class CodecTest
                             "\" round-trips offline, outside the record", net =>
                         {
                             var (client, ent) = Offline(point);
+                            ent.Match(Merge(Params(reads[slot]), Params(point)));
                             var bytes = Content("offline " + slot);
                             var handle = Handle(ent, slot == "" ? null : slot);
                             Assert.Same(ent, Call(handle, "Put", BinarySource.Bytes(bytes, type: rb["media"] as string),

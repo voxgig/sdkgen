@@ -1,5 +1,5 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
+  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
   clientPairs, optionPath,
 } from '@voxgig/sdkgen'
@@ -18,20 +18,13 @@ const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 type Item = { name: string, code: string }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes. A handle sends no header and no cookie
-// from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with the literal the example writes for it.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = javaMapItems(('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire))
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      code: scalaLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+  return javaMapItems(items).map((it: any) => ({
+    name: it.name,
+    code: scalaLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
+  }))
 }
 
 
@@ -72,15 +65,14 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     (0 === switched.length ? 'null' : openedMap(switched)) + ')\n'
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
-  const entity = 'val ' + eVar + ' = client.' + accessor + '(null).asInstanceOf[' + cls + ']\n'
+  const matched = (slot: any, way: 'read' | 'write') =>
+    'val ' + eVar + ' = client.' + accessor + '(null).asInstanceOf[' + cls + ']\n' +
+    eVar + '.matchArgs(' + mapLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const matched = null == reader ? '' :
-    eVar + '.matchArgs(' + mapLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n'
-
-  const read = null == reader ? undefined : imports(false) + opened + entity + matched +
+  const read = null == reader ? undefined : imports(false) + opened + matched(reader, 'read') +
     (feature ?
       'val handle = ' + handle(reader.name) + '\n' +
       'val head: Array[Byte] = handle.bytes(java.util.Map.of("range",\n' +
@@ -89,13 +81,12 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'val content: Array[Byte] = ' + handle(reader.name) + '.bytes()')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : imports(false) + opened + entity +
-    eVar + '.data(' + mapLiteral(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
+  const write = null == writer ? undefined : imports(false) + opened + matched(writer, 'write') +
     handle(writer.name) + '.put(client.binary.bytes(Array[Byte](1, 2, 3, 4)' +
     (null == writeType ? '' : ', mediaType = ' + JSON.stringify(writeType)) + ')' +
     (feature && digest ? ', java.util.Map.of("digest", "sha-256")' : '') + ')'
 
-  const resume = null == reader ? undefined : imports(true) + opened + entity + matched +
+  const resume = null == reader ? undefined : imports(true) + opened + matched(reader, 'read') +
     'val handle = ' + handle(reader.name) + '\n' +
     'try {\n' +
     '    handle.save(' + file + ', java.util.Map.of("keepPartial", true))\n' +
@@ -237,12 +228,14 @@ function sessionExample(ent: any, eVar: string, accessor: string, cls: string, i
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'call').map((it) => 'size' === it.name ?
+  const items = exampleItems(ent, fileCallItems(ent, 'create')).map((it) => 'size' === it.name ?
     { ...it, code: /L$/.test(it.code) ? '4L' : /\.0$/.test(it.code) ? '4.0' : '4' } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return imports + opened +
     'val content = client.binary.bytes(Array[Byte](1, 2, 3, 4))\n' +
     'val ' + eVar + ' = client.' + accessor + '(null).create(' + mapLiteral(items) + ', null)\n' +
-    '  .asInstanceOf[' + cls + ']\n\n' +
+    '  .asInstanceOf[' + cls + ']\n' +
+    (0 === held.length ? '' : eVar + '.matchArgs(' + mapLiteral(held) + ')\n') + '\n' +
     'try {\n' +
     '    ' + eVar + '.send(content)\n' +
     '}\n' +

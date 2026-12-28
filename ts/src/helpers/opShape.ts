@@ -105,25 +105,32 @@ type BinarySlot = {
 const SLOT_WRITERS = ['update', 'patch', 'create']
 
 
+// An operation's endpoints that answer (`rs`) or take (`rb`) a body of bytes.
+function binaryPoints(entity: any, opname: string, side: 'rs' | 'rb'): any[] {
+  return each(entity?.op?.[opname]?.points || [])
+    .filter((pt: any) => false !== pt?.a && true === pt?.[side]?.binary && 'raw' === pt?.[side]?.kind)
+}
+
+
+function pointAction(pt: any): string {
+  return null == pt.q?.['$action'] ? '' : String(pt.q['$action'])
+}
+
+
 // A slot is an action whose active points answer or take bytes; the entity's
 // own bytes, by its plain load, are the unnamed slot ''.
 function entitySlots(entity: any): BinarySlot[] {
   const slots: Record<string, BinarySlot> = {}
-  const ops: any = (entity && entity.op) || {}
 
-  const binaryPoints = (opname: string, side: string) => each(ops[opname]?.points || [])
-    .filter((pt: any) => false !== pt?.a && true === pt?.[side]?.binary &&
-      'raw' === pt?.[side]?.kind)
-
-  for (const pt of binaryPoints('load', 'rs')) {
-    const action = null == pt.q?.['$action'] ? '' : String(pt.q['$action'])
+  for (const pt of binaryPoints(entity, 'load', 'rs')) {
+    const action = pointAction(pt)
     slots[action] = slots[action] || { name: action, action }
     slots[action].read = 'load'
   }
 
   for (const opname of SLOT_WRITERS) {
-    for (const pt of binaryPoints(opname, 'rb')) {
-      const action = null == pt.q?.['$action'] ? '' : String(pt.q['$action'])
+    for (const pt of binaryPoints(entity, opname, 'rb')) {
+      const action = pointAction(pt)
       if ('' === action && null == slots['']) {
         continue
       }
@@ -136,26 +143,23 @@ function entitySlots(entity: any): BinarySlot[] {
 }
 
 
+function slotPoints(entity: any, slot: BinarySlot, way: 'read' | 'write'): any[] {
+  const opname = slot[way]
+  return null == opname ? [] : binaryPoints(entity, opname, 'read' === way ? 'rs' : 'rb')
+    .filter((pt: any) => slot.action === pointAction(pt))
+}
+
+
 // The media types a slot's points declare, and the smallest size bound the
 // definition gave them (`bn.max`).
 function slotMedia(entity: any, slot: BinarySlot): { read?: string, write?: string, max?: number } {
   const out: { read?: string, write?: string, max?: number } = {}
-  const ops: any = (entity && entity.op) || {}
   const bounds: number[] = []
 
   for (const [way, side] of [['read', 'rs'], ['write', 'rb']] as const) {
-    const opname = slot[way]
-    if (null == opname) {
-      continue
-    }
-    for (const pt of each(ops[opname]?.points || [])) {
-      const body = pt?.[side]
-      const action = null == pt?.q?.['$action'] ? '' : String(pt.q['$action'])
-      if (false === pt?.a || true !== body?.binary || 'raw' !== body?.kind || slot.action !== action) {
-        continue
-      }
-      if (null == out[way] && 'string' === typeof body.media) {
-        out[way] = body.media
+    for (const pt of slotPoints(entity, slot, way)) {
+      if (null == out[way] && 'string' === typeof pt[side].media) {
+        out[way] = pt[side].media
       }
       if (Number.isSafeInteger(pt?.bn?.max) && 0 <= pt.bn.max) {
         bounds.push(pt.bn.max)
@@ -314,12 +318,16 @@ function opReachable(op: any, given: string[]): boolean {
 
 // A file flow's step calls the point its content names: a slot's through the
 // handle, a field's or a body's by its action. '' is the plain point.
-function opReachableAt(op: any, given: string[], action: string): boolean {
+function opPointAt(op: any, given: string[], action: string): any {
   const points: any[] = op && op.points ? each(op.points) : []
   const have = new Set(given)
-  return points.some((pt: any) => false !== pt?.a &&
-    action === String(pt?.q?.['$action'] ?? '') &&
+  return points.find((pt: any) => false !== pt?.a && action === pointAction(pt) &&
     pointPlaceholders(pt).every((name) => have.has(name)))
+}
+
+
+function opReachableAt(op: any, given: string[], action: string): boolean {
+  return null != opPointAt(op, given, action)
 }
 
 
@@ -542,13 +550,12 @@ function carriedItems(points: any[]): OpShapeItem[] {
 type CarriedUse = OpShapeItem & { uses: { op: string, action?: string }[] }
 
 
-// One for each need, with the operations and actions that have it. A read of
-// bytes has none, for the handle it goes through takes no argument.
+// One for each need, with the operations and actions that have it.
 function carriedUses(ent: any): CarriedUse[] {
   const found = new Map<string, CarriedUse>()
   for (const op of CANON_OP_ORDER) {
     const points = false === ent?.op?.[op]?.active ? [] :
-      each(ent?.op?.[op]?.points || []).filter((pt: any) => false !== pt?.a && !answersBytes(pt))
+      each(ent?.op?.[op]?.points || []).filter((pt: any) => false !== pt?.a)
     for (const action of new Set<string | undefined>(points.map((pt: any) => pt?.q?.['$action']))) {
       for (const it of carriedItems(points.filter((pt: any) => action === pt?.q?.['$action']))) {
         const key = JSON.stringify([it.name, it.in, it.wire, it.optional, it.requiredBy])
@@ -979,8 +986,21 @@ function entityIdField(ent: any): string | null {
 }
 
 
+// The endpoints a slot's handle or an upload session's send calls.
+function handlePoints(ent: any): any[] {
+  const session = entitySession(ent)
+  return [
+    ...entitySlots(ent).flatMap((slot) =>
+      [...slotPoints(ent, slot, 'read'), ...slotPoints(ent, slot, 'write')]),
+    ...(null == session ? [] : [session.offset, session.append]
+      .flatMap((opname) => selectablePoints(ent.op[opname])).filter((pt: any) => false !== pt?.a)),
+  ]
+}
+
+
 // What an entity's match holds: each field of its record, then each path
-// parameter of a point of its operations, with every type either is given.
+// parameter of a point of its operations, then what else a handle's endpoint
+// takes, with every type any of them is given.
 function entityMatchItems(ent: any): { name: string, types: any[] }[] {
   const out: { name: string, types: any[] }[] = []
   const byName: Record<string, { name: string, types: any[] }> = Object.create(null)
@@ -1006,6 +1026,11 @@ function entityMatchItems(ent: any): { name: string, types: any[] }[] {
       .filter((pt: any) => false !== pt?.a)
       .forEach((pt: any) => (activeArgs(pt?.g).params || [])
         .forEach((p: any) => add(p?.n, p?.t))))
+
+  handlePoints(ent).map((pt: any) => activeArgs(pt?.g)).forEach((g) => [
+    ...(g.query || []),
+    ...CARRIED.flatMap((kind) => g[kind] || []).filter((p: any) => !isCredentialArg(p)),
+  ].forEach((p: any) => add(p?.n, p?.t)))
 
   return out
 }
@@ -1438,6 +1463,7 @@ export {
   bodyFieldNames,
   matchBodyFields,
   withMore,
+  carriedItems,
   carriedUses,
   deriveEntityNames,
   entityCollection,
@@ -1449,6 +1475,7 @@ export {
   activeArgs,
   entitySession,
   opReachable,
+  opPointAt,
   opReachableAt,
   routeParams,
   routeDirectPath,
@@ -1458,6 +1485,8 @@ export {
   opActions,
   entityActions,
   entitySlots,
+  slotPoints,
+  handlePoints,
   slotMedia,
   modelCodecs,
   modelRawBody,

@@ -1,8 +1,8 @@
 package SCALAPACKAGE.feature
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
-import SCALAPACKAGE.core.{BinarySourceBase, Context, Entity, Helpers, Schema, SdkClient}
-import SCALAPACKAGE.utility.TransformRequest
+import SCALAPACKAGE.core.{BinarySourceBase, Context, Entity, Helpers, ParamDef, Schema, SdkClient}
+import SCALAPACKAGE.utility.{Param, TransformRequest}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Payload validation against the model's own field types. The scala port of
@@ -78,7 +78,7 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
     val opspec = opSpec(entitySpec(ctx), opname)
     if (opspec == null) return
 
-    val data = payload(ctx, opname)
+    val data = payload(ctx, opname, opspec)
     val (checked, contentErrs) = ValidateFeature.liftedContent(ctx, opspec, data)
     val errs = check(ctx, data, checked, "request", contentErrs)
     if (errs.isEmpty || "report" == this.mode) return
@@ -157,7 +157,7 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
   // entity operations pass to the context and what makePoint reads - so
   // reading reqdata for every op would check a load against the entity's STALE
   // stored match and reject it for the id the caller had just supplied.
-  private def payload(ctx: Context, opname: String): JMap[String, Object] = {
+  private def payload(ctx: Context, opname: String, opspec: Object): JMap[String, Object] = {
     val body = "create" == opname || "update" == opname || "patch" == opname
 
     val base = if (body) ctx.data else ctx.matchData
@@ -166,6 +166,7 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
     val out = new LinkedHashMap[String, Object]()
     if (base != null) out.putAll(base)
     if (req != null) out.putAll(req)
+    if (Param.throughHandle(ctx)) handlePayload(ctx, opspec, out)
 
     // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
     // makePoint reads it off this same argument and the request transformer
@@ -177,6 +178,28 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
     out.remove("$body")
 
     if (body) TransformRequest.canonicalRequest(ctx.point, out) else out
+  }
+
+  // A call through a handle takes its arguments from the entity's match, which
+  // may hold one under the name it is sent by. One the spec does not name is
+  // the slot's own: it is left out, for strict to find no unknown key.
+  private def handlePayload(ctx: Context, opspec: Object, out: JMap[String, Object]): Unit = {
+    for (kind <- Seq("query", "header", "cookie"); arg <- Param.declaredArgs(ctx.point, kind)) {
+      val v = Param.handleArg(ctx, ctx.point, kind, arg)
+      if (v != null) {
+        val name = String.valueOf(Struct.getprop(arg, "name", null))
+        out.remove(Struct.getprop(arg, "orig", null))
+        out.remove(name)
+        opspec match {
+          case spec: JMap[_, _] if spec.containsKey(name) => out.put(name, v)
+          case _ =>
+        }
+      }
+    }
+    for (pd <- ParamDef.list(ctx.point) if pd.name != null) {
+      val v = Param.paramValue(ctx, ctx.point, pd.name)
+      if (v != null) out.put(pd.name, v)
+    }
   }
 
   private def entitySpec(ctx: Context): JMap[String, Object] = {

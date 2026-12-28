@@ -91,6 +91,11 @@ class CodecTest {
   private fun session(accessor: Method): Boolean =
     accessor.invoke(probe, *arrayOf<Any?>(null)) is BinaryDelegate.SessionEntity
 
+  // Headers that state a transfer's length, range or condition. A value of a
+  // test's own there would spoil it, so a point that requires one goes without.
+  private val transferHeaders =
+    listOf("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+
   // The match and data a call on the point needs: its path parameters and the
   // fields its selector requires.
   private fun params(point: Map<String, Any?>): MutableMap<String, Any?> {
@@ -103,6 +108,9 @@ class CodecTest {
     }
     for (key in (point["select"] as? Map<String, Any?>)?.get("exist") as? List<*> ?: listOf<Any?>()) {
       out.putIfAbsent(key.toString(), "p1")
+    }
+    for (arg in (point["args"] as? Map<String, Any?>)?.get("header") as? List<Map<String, Any?>> ?: listOf()) {
+      if ((arg["orig"] ?: arg["name"]).toString().lowercase() in transferHeaders) out.remove(arg["name"].toString())
     }
     return out
   }
@@ -486,7 +494,7 @@ class CodecTest {
               val sdk = offline(nest(ename, nest("p1", params(point))), null)
               val ent = entity(sdk)
               ent.data(params(point))
-              ent.match(params(point))
+              ent.match(params(reads[slot]!!) + params(point))
               val bytes = content("offline $slot")
               val h = handle(ent, slot.ifEmpty { null })
               assertSame(ent, call(h, "put", arrayOf(Any::class.java, Map::class.java, Map::class.java),
