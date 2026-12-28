@@ -10,6 +10,7 @@ use RUSTCRATE::core::helpers::{
     get_bool, get_str, getp, jo, json_thunk, now_ms, setp, to_int, to_map,
 };
 use RUSTCRATE::core::schema::OPTION;
+use RUSTCRATE::utility::media::set_text;
 use RUSTCRATE::utility::option::{kind_of, lookup, path as option_path, walk, OptionEntry};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -1293,8 +1294,8 @@ pub fn fh_response(status: i64, data: Value, headers: Value) -> Value {
 /// fh_texted: fh_response as the SDK's own transport answers, with the text
 /// it read and the values it parsed from it.
 pub fn fh_texted(text: &str, headers: Value) -> Value {
-    let out = fh_response(200, json_parse(text).unwrap_or(Value::Noval), headers);
-    setp(&out, "body", Value::str(text));
+    let out = fh_response(200, Value::Noval, headers);
+    set_text(&out, text.to_string(), json_parse(text).unwrap_or(Value::Noval));
     setp(&out, "unreadable", Value::Bool(false));
     out
 }

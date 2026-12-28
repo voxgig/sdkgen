@@ -12,7 +12,7 @@ use crate::core::response::has_body;
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::jsonparse::json_parse;
-use crate::utility::media::{bytes_value, is_json_media, json_text};
+use crate::utility::media::{bytes_value, is_json_media, is_unread_text, json_text};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -354,7 +354,11 @@ fn snapshot(res: &Value) -> (CacheSnapshot, Value) {
         data: None,
     };
 
+    let unread = is_unread_text(res);
     let given = if snap.empty { Value::Noval } else { call_json(&getp(res, "json")) };
+    if unread {
+        return (snap, given);
+    }
     if snap.text.is_some() {
         let data = body(&snap);
         if same(&data, &given) {

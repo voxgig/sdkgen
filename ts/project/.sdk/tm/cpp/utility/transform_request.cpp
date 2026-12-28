@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "param.hpp"
+#include "transform_response.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -165,6 +166,12 @@ Value transformRequest(CtxPtr ctx) {
 
   Value reqform = getp(transform, "req");
   if (is_nullish(reqform)) return stripAction(reqdata);
+
+  Value path = formPath(reqform);
+  if (path.is_string()) {
+    // A copy, since a step or a hook may write into the body.
+    return stripAction(Struct::clone(vs::getpath_v(vmap({{"reqdata", reqdata}}), path)));
+  }
 
   BodyFields fields = bodyFields(reqform);
   Value data = vmap();

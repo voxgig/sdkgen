@@ -552,14 +552,14 @@ fn default_http_fetch(
     let unreadable = parsed.is_err();
     let json_body = parsed.unwrap_or(Value::Noval);
 
-    Ok(jo(vec![
+    let answer = jo(vec![
         ("status", Value::Num(status as f64)),
         ("statusText", Value::str(status_text)),
         ("headers", headers),
-        ("json", json_thunk(json_body)),
-        ("body", Value::str(body_txt)),
-        ("unreadable", Value::Bool(unreadable)),
-    ]))
+    ]);
+    crate::utility::media::set_text(&answer, body_txt, json_body);
+    setp(&answer, "unreadable", Value::Bool(unreadable));
+    Ok(answer)
 }
 
 // A raw body, or an event stream's, as its bytes, read no further than one byte

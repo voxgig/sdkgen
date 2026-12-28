@@ -110,7 +110,7 @@ void entity_store_match(EntityBase* self, Context* ctx) {
 void entity_store_data(EntityBase* self, Context* ctx) {
   SdkResult* result = ctx->result;
   if (result && !v_is_noval(result->resdata) && !v_is_null(result->resdata)) {
-    voxgig_value* m = to_map(voxgig_clone(result->resdata));
+    voxgig_value* m = to_map(v_share(result->resdata));
     self->data = voxgig_is_map(m) ? m : voxgig_new_map();
   }
 }

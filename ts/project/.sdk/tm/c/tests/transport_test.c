@@ -701,7 +701,14 @@ int main(void) {
   snprintf(url, sizeof(url), "%s/echo?x=1&y=two", base);
   voxgig_value* res = fetch(sdk, url, cmap(2, "method", v_str("GET"), "headers", sent), &err);
   CHECK(NULL == err, "a GET with a query is answered");
+  // The cache then needs no reading of its own for a miss.
+  CHECK(text_unread(res), "its text is to be read again");
+  voxgig_value* own = getp(res, "body");
+  setp(res, "body", v_str(voxgig_as_string(own)));
+  CHECK(!text_unread(res), "a text of a wrapper's own is not what was read");
+  setp(res, "body", own);
   voxgig_value* seen = json_of(res);
+  CHECK(!text_unread(res), "a value that was taken may have changed");
   CHECK_INT_EQ(to_int(getp(res, "status")), 200, "the GET's status");
   CHECK_STR_EQ(get_str(seen, "target"), "/echo?x=1&y=two", "the query reaches the server");
   CHECK_STR_EQ(get_str(seen, "user-agent"), "PROJECTUSERAGENT",

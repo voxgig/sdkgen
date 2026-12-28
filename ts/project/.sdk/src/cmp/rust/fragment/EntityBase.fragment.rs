@@ -134,7 +134,7 @@ impl EntityBase {
         if let Some(result) = ctx.result.borrow().clone() {
             let resdata = result.borrow().resdata.clone();
             if !resdata.is_noval() && !resdata.is_null() {
-                *self.data.borrow_mut() = match to_map(&vs::clone(&resdata)) {
+                *self.data.borrow_mut() = match to_map(&resdata) {
                     Value::Map(m) => Value::Map(m),
                     _ => Value::empty_map(),
                 };

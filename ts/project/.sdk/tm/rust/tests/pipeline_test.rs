@@ -13,6 +13,7 @@ use common::*;
 
 use RUSTCRATE::core::helpers::{getp, ja, jo, setp, vfn};
 use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
+use RUSTCRATE::utility::media::is_unread_text;
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -1349,6 +1350,98 @@ fn pipeline_answer_is_read_by_its_json_unless_it_says_it_has_no_body() {
         if fh_has_feature("cache") {
             assert_eq!(pl_answer(&more, true), (want, cached), "{}, through the cache", name);
         }
+    }
+}
+
+// --- a transform that is one path ---
+
+fn pl_record() -> Value {
+    jo(vec![
+        ("id", Value::str("item0")),
+        ("b", ja(vec![Value::Num(1.0), jo(vec![("x", Value::Null)])])),
+        ("a", Value::Num(2.5)),
+    ])
+}
+
+fn pl_change(record: &Value) {
+    setp(record, "id", Value::str("changed"));
+    if let Value::List(list) = getp(record, "b") {
+        setp(&list.borrow()[1], "x", Value::str("changed"));
+    }
+}
+
+// A result of this body, shaped by a response transform of `res`.
+fn pl_shaped(res: Value, body: Value) -> Rc<Context> {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    *ctx.point.borrow_mut() = jo(vec![("transform", jo(vec![("res", res)]))]);
+    *ctx.spec.borrow_mut() = Some(req_spec());
+    let result = jo(vec![("ok", Value::Bool(true)), ("body", body)]);
+    *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&result))));
+    utility.make_result(&ctx).expect("a result");
+    ctx
+}
+
+#[test]
+fn pipeline_one_path_the_record_is_the_value_at_that_path_itself() {
+    let record = pl_record();
+    let ctx = pl_shaped(Value::str("`body.items`"), jo(vec![("items", record.clone())]));
+    match (&record, &record_of(&ctx)) {
+        (Value::Map(at), Value::Map(held)) => assert!(Rc::ptr_eq(at, held), "the record was copied"),
+        (_, held) => panic!("no record: {:?}", held),
+    }
+}
+
+#[test]
+fn pipeline_one_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped() {
+    let shape = jo(vec![("id", Value::str("`body.items.id`")), ("none", Value::str("`body.nope`"))]);
+    for (res, want) in [
+        (Value::str("`body.nope`"), Value::Noval),
+        (Value::str("`body.items.b.1.x`"), Value::Noval),
+        (Value::str("`body.items.id`"), Value::str("item0")),
+        (shape, jo(vec![("id", Value::str("item0"))])),
+    ] {
+        let ctx = pl_shaped(res.clone(), jo(vec![("items", pl_record())]));
+        assert_eq!(want, record_of(&ctx), "{:?}", res);
+    }
+}
+
+#[test]
+fn pipeline_one_path_a_body_is_a_copy_of_the_callers_data() {
+    let (client, utility) = pl_client(Value::Noval);
+    let data = pl_record();
+    let ctx = pl_ctx(&client, &utility, None);
+    *ctx.point.borrow_mut() = jo(vec![("transform", jo(vec![("req", Value::str("`reqdata`"))]))]);
+    *ctx.reqdata.borrow_mut() = data.clone();
+    let body = utility.transform_request(&ctx);
+    assert_eq!(pl_record(), body);
+    pl_change(&body);
+    assert_eq!(pl_record(), data, "a change to the body reached the data of the caller");
+}
+
+// The cache then needs no reading of its own for a miss.
+#[test]
+fn pipeline_answer_of_the_sdks_own_transport_holds_what_it_read_of_its_text() {
+    let read = |text: &str| {
+        let off = jo(vec![("cache", jo(vec![("active", Value::Bool(false))]))]);
+        let client = live(vec![("feature", off)]);
+        let utility = client.get_utility();
+        let base = reply(200, "application/json", text);
+        utility
+            .fetch(&pl_ctx(&client, &utility, None), &base, &jo(vec![("method", Value::str("GET"))]))
+            .unwrap_or_else(|err| panic!("no answer: {}", err.msg))
+    };
+    let json = |answer: &Value| RUSTCRATE::core::helpers::call_json(&getp(answer, "json"));
+    for (text, want) in [("{\"id\":\"item0\"}", jo(vec![("id", Value::str("item0"))])), ("", Value::Noval)] {
+        let answer = read(text);
+        assert!(is_unread_text(&answer), "the text is to be read again");
+        assert_eq!(want, json(&answer));
+        assert!(!is_unread_text(&answer), "a value that was taken may have changed");
+    }
+    for (key, value) in [("body", Value::str("{\"id\":\"item1\"}")), ("json", vfn(|_| Value::Noval))] {
+        let answer = read("{\"id\":\"item0\"}");
+        setp(&answer, key, value);
+        assert!(!is_unread_text(&answer), "a {} of a wrapper's own is not what was read", key);
     }
 }
 

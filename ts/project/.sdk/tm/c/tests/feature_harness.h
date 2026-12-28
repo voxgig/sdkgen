@@ -139,8 +139,10 @@ FH voxgig_value* fh_response(int64_t status, voxgig_value* data, voxgig_value* h
 // fh_response as the SDK's own transport answers: the text it read, and the
 // values it parsed from it.
 FH voxgig_value* fh_texted(const char* text, voxgig_value* headers) {
-  voxgig_value* res = fh_response(200, json_parse(text), headers);
-  setp(res, "body", v_str(text));
+  voxgig_value* res = fh_response(200, v_undef(), headers);
+  voxgig_value* body = v_str(text);
+  setp(res, "json", text_thunk(body, json_parse(text)));
+  setp(res, "body", body);
   setp(res, "unreadable", v_bool(false));
   return res;
 }

@@ -18,7 +18,7 @@
     runOp(ctx, [this, ctx]() {
       if (ctx->result) {
         if (!is_nullish(ctx->result->resdata)) {
-          Value d = Helpers::toMapAny(Struct::clone(ctx->result->resdata));
+          Value d = Helpers::toMapAny(ctx->result->resdata);
           this->data_ = d.is_map() ? d : vmap();
         }
       }

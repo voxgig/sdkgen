@@ -14,6 +14,7 @@
 
 #include "harness.hpp"
 #include "auth_credential.hpp"
+#include "operate.hpp"
 
 using namespace sdk;
 using namespace sdk::fh;
@@ -924,6 +925,122 @@ static void anAnswerReadsTheSameThroughTheCache() {
   readAnswers(true);
 }
 
+// --- a transform that is one path ----------------------------------------------
+
+static Value opRecord() {
+  return vmap({{"id", Value("item0")}, {"list", vlist({Value(1), vmap({{"deep", Value(2.5)}})})},
+    {"none", Value(nullptr)}});
+}
+
+static void opChange(const Value& data) {
+  setp(Struct::getelem(getp(data, "list"), 1), "deep", Value("changed"));
+  setp(data, "id", Value("changed"));
+}
+
+// Gives each operation the test's own endpoint, and keeps its context.
+struct OpDriver : public BaseFeature {
+  CtxPtr ctx;
+  bool write = false;
+  void prePoint(CtxPtr c) override {
+    ctx = c;
+    c->out.has_point = true;
+    c->out.point = vmap({{"method", Value("load" == c->op->name ? "GET" : "POST")},
+      {"parts", vlist({Value("a")})}, {"params", vlist()}, {"args", vmap()},
+      {"transform", vmap({{"req", Value("`reqdata`")}, {"res", Value("`body.items`")}})}});
+  }
+  void preRequest(CtxPtr c) override {
+    if (write) opChange(c->spec->body);
+  }
+};
+
+struct OpDriven {
+  std::shared_ptr<OpDriver> driver = std::make_shared<OpDriver>();
+  std::shared_ptr<std::vector<Value>> sent = std::make_shared<std::vector<Value>>();
+  std::shared_ptr<ProjectNameSDK> client;
+
+  // Its hooks are the test's alone, so that no feature of the project takes a part.
+  explicit OpDriven(bool clean) {
+    auto bodies = sent;
+    vs::Injector fetch = [bodies](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+      bodies->push_back(getp(Struct::getelem(args, 1), "body"));
+      return fhResponse(200, vmap({{"items", opRecord()}}), Value::undef());
+    };
+    auto off = [] { return vmap({{"active", Value(false)}}); };
+    client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({{"base", Value("http://h")}, {"auth", off()},
+      {"clean", vmap({{"active", Value(clean)}})}, {"feature", vmap({{"retry", off()}, {"cache", off()}})},
+      {"system", vmap({{"fetch", Value(fetch)}})}})));
+    client->features = {driver};
+  }
+
+  // Null where no entity has the operation.
+  SdkEntityPtr run(const std::string& op, const Value& arg, const Value& ctrl = Value::undef()) {
+    driver->ctx = nullptr;
+    return sdktest::operate(*client, op, arg, ctrl);
+  }
+};
+
+static void onePath_anEntityHoldsTheRecordItselfAndHandsOutCopies() {
+  for (const std::string op : {"load", "create", "update", "patch"}) {
+    OpDriven sdk(true);
+    SdkEntityPtr ent = sdk.run(op, vmap());
+    if (!ent) continue;
+    opChange(ent->data());
+    ASSERT_EQ_VAL(ent->data(), opRecord(), op + ": a change to what data() gave reached the entity");
+    opChange(getp(sdk.driver->ctx->result->body, "items"));
+    ASSERT_EQ_VAL(getp(ent->data(), "id"), Value("changed"), op + ": the record was copied");
+  }
+}
+
+static void onePath_aBodyIsACopyWhichAHookMayWriteInto() {
+  for (const std::string op : {"create", "update", "patch"}) {
+    OpDriven sdk(true);
+    Value data = opRecord();
+    if (!sdk.run(op, data)) continue;
+    sdk.driver->write = true;
+    sdk.run(op, data);
+    ASSERT_EQ_VAL(data, opRecord(), op + ": a hook changed the data of the caller");
+    ASSERT_EQ_VAL(Value(std::make_shared<List>(*sdk.sent)), vlist({
+      Value("{\"id\":\"item0\",\"list\":[1,{\"deep\":2.5}],\"none\":null}"),
+      Value("{\"id\":\"changed\",\"list\":[1,{\"deep\":\"changed\"}],\"none\":null}")}), op + ": the bodies sent");
+  }
+}
+
+// What a path that leads nowhere gives, and a stored null, is what transform() gives.
+static void onePath_thatLeadsNowhereGivesNothingAndAMapIsShaped() {
+  Value shape = vmap({{"id", Value("`body.items.id`")}, {"none", Value("`body.nope`")}});
+  for (const auto& [form, want] : std::vector<std::pair<Value, Value>>{
+         {Value("`body.items`"), opRecord()}, {Value("`body.items.list.0`"), Value(1)},
+         {Value("`body.nope`"), Value::undef()}, {Value("`body.items.none`"), Value::undef()},
+         {shape, vmap({{"id", Value("item0")}})}}) {
+    auto client = plClient(Value::undef());
+    CtxPtr ctx = plCtx(client, client->getUtility(), Value::undef());
+    ctx->spec = reqSpec();
+    ctx->point = vmap({{"transform", vmap({{"res", form}})}});
+    ctx->result = std::make_shared<Result>(vmap({{"ok", Value(true)}, {"body", vmap({{"items", opRecord()}})}}));
+    Value items = getp(ctx->result->body, "items");
+    client->getUtility()->makeResult(ctx);
+    ASSERT_EQ_VAL(ctx->result->resdata, want, vs::jsonify(form, 0));
+    if (want.is_map() && form.is_string()) {
+      ASSERT_TRUE(items.as_map() == ctx->result->resdata.as_map(), "the record was copied");
+    }
+  }
+}
+
+static void onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo() {
+  for (bool clean : {true, false}) {
+    Value explain = vmap();
+    OpDriven sdk(clean);
+    SdkEntityPtr ent = sdk.run("load", vmap(), vmap({{"explain", explain}}));
+    if (!ent) continue;
+    Value held = getp(explain, "result");
+    for (const Value& data : {getp(getp(held, "body"), "items"), getp(held, "resdata")}) {
+      ASSERT_EQ_VAL(data, opRecord(), "the data of the explain record");
+      opChange(data);
+    }
+    ASSERT_EQ_VAL(ent->data(), opRecord(), "a change to the explain record reached the entity");
+  }
+}
+
 // --- event stream -------------------------------------------------------------
 
 using FetcherFunc = std::function<Value(CtxPtr, const std::string&, const Value&)>;
@@ -1172,6 +1289,10 @@ int main() {
   T_RUN(featureOrder_mapNoTestSorted);
   T_RUN(anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody);
   T_RUN(anAnswerReadsTheSameThroughTheCache);
+  T_RUN(onePath_anEntityHoldsTheRecordItselfAndHandsOutCopies);
+  T_RUN(onePath_aBodyIsACopyWhichAHookMayWriteInto);
+  T_RUN(onePath_thatLeadsNowhereGivesNothingAndAMapIsShaped);
+  T_RUN(onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo);
   T_RUN(eventStream_itsTextIsTheRecordWhichNoResponseTransformReads);
   T_RUN(eventStream_itsTypeCountsInAnyCaseAndWithParameters);
   T_RUN(eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone);

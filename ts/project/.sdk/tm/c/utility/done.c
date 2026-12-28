@@ -54,11 +54,17 @@ void clean_explain_util(Context* ctx) {
       setp(explain, cm->entries[i].key, voxgig_retain(cm->entries[i].value));
     }
   }
-  // explain.result is a result_to_value snapshot, never the live result.
+  // explain.result is a result_to_value snapshot, never the live result. With
+  // clean off it holds that one's data, as the entity does, so it gets its own.
   voxgig_value* res = getp(explain, "result");
   if (voxgig_is_map(res)) {
     voxgig_value* k = voxgig_new_string("err");
     voxgig_delprop(res, k);
     voxgig_release(k);
+    static const char* HELD[] = { "body", "resdata" };
+    for (size_t i = 0; cleaned == explain && i < 2; i++) {
+      voxgig_value* held = voxgig_map_get(voxgig_as_map(res), HELD[i]);
+      if (held) voxgig_map_set(voxgig_as_map(res), HELD[i], v_clone(held));
+    }
   }
 }

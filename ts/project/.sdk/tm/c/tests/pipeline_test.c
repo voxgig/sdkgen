@@ -1121,6 +1121,161 @@ static void test_an_answer_reads_the_same_through_the_cache(void) {
 }
 
 // =============================================================================
+// a transform that is one path
+// =============================================================================
+
+static voxgig_value* op_record(void) {
+  return cmap(3, "id", v_str("item0"), "list",
+    clist(2, v_num(1), cmap(1, "deep", v_num(2.5))), "none", v_null());
+}
+
+static void op_change(voxgig_value* data) {
+  setp(voxgig_getelem(getp(data, "list"), v_int(1), v_undef()), "deep", v_str("changed"));
+  setp(data, "id", v_str("changed"));
+}
+
+// Gives each operation the test's own endpoint, and keeps its context.
+typedef struct {
+  Feature base;
+  Context* ctx;
+  bool write;
+  voxgig_value* sent;
+} OpDriver;
+
+static const char* op_driver_name(Feature* f) { (void)f; return "driver"; }
+
+static void op_driver_hook(Feature* f, const char* name, Context* ctx) {
+  OpDriver* d = (OpDriver*)f;
+  if (0 == strcmp(name, "PrePoint")) {
+    d->ctx = ctx;
+    ctx_out_set_point_val(ctx, cmap(5, "method", v_str(0 == strcmp(ctx->op->name, "load") ? "GET" : "POST"),
+      "parts", clist(1, v_str("a")), "params", v_list(), "args", v_map(),
+      "transform", cmap(2, "req", v_str("`reqdata`"), "res", v_str("`body.items`"))));
+  }
+  if (d->write && 0 == strcmp(name, "PreRequest")) op_change(ctx->spec->body);
+}
+
+static const FeatureVT OP_DRIVER_VT = {
+  op_driver_name, nf_active, NULL, nf_init, op_driver_hook, NULL,
+};
+
+static voxgig_value* op_fetch(void* ud, voxgig_value* arg) {
+  voxgig_value* body = getp(voxgig_getelem(arg, v_int(1), v_undef()), "body");
+  voxgig_list_push(voxgig_as_list(((OpDriver*)ud)->sent), body);
+  return cmap(4, "status", v_num(200), "statusText", v_str("OK"), "headers", v_map(),
+    "json", json_thunk(cmap(1, "items", op_record())));
+}
+
+// Its hooks are the test's alone, so that no feature of the project takes a part.
+static OpDriver* op_driver(bool clean) {
+  OpDriver* d = (OpDriver*)calloc(1, sizeof(OpDriver));
+  d->base.vt = &OP_DRIVER_VT;
+  d->sent = v_list();
+  voxgig_value* feature = cmap(2, "retry", cmap(1, "active", v_bool(false)),
+    "cache", cmap(1, "active", v_bool(false)));
+  PNError* err = NULL;
+  PL_CLIENT = projectname_sdk_new(at_path(cmap(5, "base", v_str("http://h"), "auth", cmap(1, "active", v_bool(false)),
+    "clean", cmap(1, "active", v_bool(clean)), "feature", feature,
+    "system", cmap(1, "fetch", vfn(op_fetch, d)))), &err);
+  CHECK(NULL != PL_CLIENT, err ? err->msg : "one path: a client");
+  PL_CLIENT->features = (Feature**)calloc(1, sizeof(Feature*));
+  PL_CLIENT->features[0] = (Feature*)d;
+  PL_CLIENT->features_len = PL_CLIENT->features_cap = 1;
+  return d;
+}
+
+// The entity the operation resolves to, or NULL where none has it.
+static Entity* op_run(OpDriver* d, const char* op, voxgig_value* arg, voxgig_value* ctrl) {
+  voxgig_map* names = voxgig_as_map(getp(make_config(), "entity"));
+  Entity* e = NULL;
+  for (size_t i = 0; i < names->len && NULL == e; i++) {
+    voxgig_value* found = getp(getp(names->entries[i].value, "op"), op);
+    if (voxgig_is_map(found)) e = sdk_entity(PL_CLIENT, names->entries[i].key, NULL);
+  }
+  if (NULL == e) return NULL;
+  PNError* err = NULL;
+  d->ctx = NULL;
+  const EntityVT* vt = e->vt;
+  Entity* (*call)(Entity*, voxgig_value*, voxgig_value*, PNError**) =
+    0 == strcmp(op, "load") ? vt->load : 0 == strcmp(op, "create") ? vt->create
+    : 0 == strcmp(op, "update") ? vt->update : 0 == strcmp(op, "patch") ? vt->patch : vt->remove;
+  Entity* got = call(e, arg, ctrl, &err);
+  CHECK(NULL == err && NULL != got && NULL != d->ctx, err ? err->msg : op);
+  return err || !d->ctx ? NULL : got;
+}
+
+static const char* OP_SINGLE[] = { "load", "create", "update", "patch", "remove" };
+
+static void test_one_path_an_entity_holds_the_record_itself_and_hands_out_copies(void) {
+  for (int i = 0; i < 5; i++) {
+    OpDriver* d = op_driver(true);
+    Entity* e = op_run(d, OP_SINGLE[i], v_map(), v_undef());
+    if (NULL == e) continue;
+    op_change(e->vt->data(e, NULL));
+    CHECK(v_eq(e->vt->data(e, NULL), op_record()), "one path: a change to what data() gave reached the entity");
+    voxgig_value* items = getp(d->ctx->result->body, "items");
+    CHECK(items == d->ctx->result->resdata, "one path: the result is the value at that path itself");
+    op_change(items);
+    CHECK(v_str_eq(getp(e->vt->data(e, NULL), "id"), "changed"), "one path: the record was copied");
+  }
+}
+
+static void test_one_path_a_body_is_a_copy_which_a_hook_may_write_into(void) {
+  for (int i = 1; i < 4; i++) {
+    OpDriver* d = op_driver(true);
+    voxgig_value* data = op_record();
+    op_run(d, OP_SINGLE[i], data, v_undef());
+    d->write = true;
+    op_run(d, OP_SINGLE[i], data, v_undef());
+    CHECK(v_eq(data, op_record()), "one path: a hook changed the data of the caller");
+    voxgig_list* sent = voxgig_as_list(d->sent);
+    if (0 == sent->len) continue;
+    CHECK(v_str_eq(sent->items[0], "{\"id\":\"item0\",\"list\":[1,{\"deep\":2.5}],\"none\":null}"), "one path: the body");
+    CHECK(v_str_eq(sent->items[1], "{\"id\":\"changed\",\"list\":[1,{\"deep\":\"changed\"}],\"none\":null}"),
+      "one path: the body a hook wrote into");
+  }
+}
+
+// What a path that leads nowhere gives, and a stored null, is what transform() gives.
+static void test_one_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped(void) {
+  voxgig_value* shape = cmap(2, "id", v_str("`body.items.id`"), "none", v_str("`body.nope`"));
+  struct { voxgig_value* form; voxgig_value* want; } cases[] = {
+    { v_str("`body.items`"), op_record() },
+    { v_str("`body.items.list.0`"), v_num(1) },
+    { v_str("`body.nope`"), v_undef() },
+    { v_str("`body.items.none`"), v_undef() },
+    { shape, cmap(1, "id", v_str("item0")) },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    pl_client(v_undef());
+    Context* ctx = pl_ctx(NULL);
+    ctx->spec = req_spec();
+    ctx->point = cmap(1, "transform", cmap(1, "res", cases[i].form));
+    ctx->result = result_new(cmap(2, "ok", v_bool(true), "body", cmap(1, "items", op_record())));
+    PNError* err = NULL;
+    make_result_util(ctx, &err);
+    voxgig_value* got = ctx->result->resdata;
+    CHECK(NULL == err && (v_is_noval(cases[i].want) ? v_is_noval(got) : v_eq(got, cases[i].want)),
+      voxgig_stringify(cases[i].form, -1));
+  }
+}
+
+static void test_one_path_an_explain_record_holds_data_of_its_own_with_clean_off_too(void) {
+  for (int clean = 0; clean < 2; clean++) {
+    voxgig_value* explain = v_map();
+    Entity* e = op_run(op_driver(1 == clean), "load", v_map(), cmap(1, "explain", explain));
+    if (NULL == e) continue;
+    voxgig_value* held = getp(explain, "result");
+    voxgig_value* data[] = { getp(getp(held, "body"), "items"), getp(held, "resdata") };
+    for (int i = 0; i < 2; i++) {
+      CHECK(v_eq(data[i], op_record()), "one path: the data of the explain record");
+      op_change(data[i]);
+    }
+    CHECK(v_eq(e->vt->data(e, NULL), op_record()), "one path: a change to the explain record reached the entity");
+  }
+}
+
+// =============================================================================
 // event stream
 // =============================================================================
 
@@ -1424,6 +1579,10 @@ int main(void) {
   RUN(test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark);
   RUN(test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body);
   RUN(test_an_answer_reads_the_same_through_the_cache);
+  RUN(test_one_path_an_entity_holds_the_record_itself_and_hands_out_copies);
+  RUN(test_one_path_a_body_is_a_copy_which_a_hook_may_write_into);
+  RUN(test_one_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped);
+  RUN(test_one_path_an_explain_record_holds_data_of_its_own_with_clean_off_too);
   RUN(test_event_stream_its_text_is_the_record_which_no_response_transform_reads);
   RUN(test_event_stream_its_type_counts_in_any_case_and_with_parameters);
   RUN(test_event_stream_an_empty_one_is_an_empty_text_and_a_204_has_none);

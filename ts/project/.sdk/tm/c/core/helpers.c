@@ -231,6 +231,32 @@ voxgig_value* json_thunk(voxgig_value* data) {
   return vfn(thunk_fn, c);
 }
 
+typedef struct { voxgig_value* text; voxgig_value* data; bool taken; } TextClosure;
+static voxgig_value* text_fn(void* ud, voxgig_value* arg) {
+  (void)arg;
+  TextClosure* c = (TextClosure*)ud;
+  c->taken = true;
+  return voxgig_retain(c->data);
+}
+voxgig_value* text_thunk(voxgig_value* text, voxgig_value* data) {
+  TextClosure* c = (TextClosure*)malloc(sizeof(TextClosure));
+  c->text = voxgig_retain(text);
+  c->data = voxgig_retain(data);
+  c->taken = false;
+  return vfn(text_fn, c);
+}
+
+// One who took the value may have changed it, so not once it is taken.
+bool text_unread(voxgig_value* answer) {
+  voxgig_value* json = getp(answer, "json");
+  if (!voxgig_is_func(json)) return false;
+  const voxgig_func* f = &json->as.fn;
+  if (VOXGIG_FUNC_INJECTOR != f->kind || simple_inj != f->fn.inj) return false;
+  const SimpleClosure* s = (const SimpleClosure*)f->ud;
+  const TextClosure* c = (const TextClosure*)s->ud;
+  return text_fn == s->fn && !c->taken && c->text == getp(answer, "body");
+}
+
 PNError* unsupported_op(const char* opname, const char* entityname) {
   char buf[256];
   snprintf(buf, sizeof(buf), "operation '%s' not supported by entity '%s'",

@@ -390,13 +390,14 @@ static voxgig_value* snapshot(voxgig_value* res, voxgig_value** own) {
     "headers", headers,
     "empty", v_bool(!full));
   voxgig_value* jf = getp(res, "json");
+  bool unread = text_unread(res);
   voxgig_value* given = full ? call_json(jf) : voxgig_new_undef();
   voxgig_value* text = getp(res, "body");
   if (!full || !voxgig_is_func(jf)) answer_body_cancel(res);
   if (voxgig_is_string(text)) {
     setp(snap, "text", v_share(text));
-    *own = body(snap);
-    if (same(*own, given)) return snap;
+    *own = unread ? given : body(snap);
+    if (unread || same(*own, given)) return snap;
     voxgig_release(*own);
   }
   // Past setp, which does not store an absent value.

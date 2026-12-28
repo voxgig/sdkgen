@@ -263,6 +263,13 @@ voxgig_value* transform_request_util(Context* ctx) {
   voxgig_value* reqform = getp(transform, "req");
   if (v_is_noval(reqform) || v_is_null(reqform)) return strip_action(data);
 
+  voxgig_value* path = form_path(reqform);
+  if (NULL != path) {
+    /* A copy, since a step or a hook may write into the body. */
+    voxgig_value* given = cmap(1, "reqdata", v_share(data));
+    return strip_action(v_clone(voxgig_getpath(given, path, NULL)));
+  }
+
   size_t nfields = 0;
   BodyField* fields = body_fields(reqform, &nfields);
   voxgig_value* store = cmap(1, "reqdata", v_share(canonical_data(data, fields, nfields)));

@@ -145,6 +145,10 @@ typedef voxgig_value* (*v_simple_fn)(void* ud, voxgig_value* arg);
 voxgig_value* vfn(v_simple_fn fn, void* ud);
 // A json thunk returning a fixed (retained) value.
 voxgig_value* json_thunk(voxgig_value* data);
+// The json of an answer whose transport read this value of its text, a body.
+voxgig_value* text_thunk(voxgig_value* text, voxgig_value* data);
+// Whether to read an answer's text would give what its json gives.
+bool text_unread(voxgig_value* answer);
 
 PNError* unsupported_op(const char* opname, const char* entityname);
 
@@ -1319,6 +1323,7 @@ SdkResult* result_headers_util(Context* ctx);
 voxgig_value* transform_request_util(Context* ctx);
 voxgig_value* canonical_request(voxgig_value* point, voxgig_value* data);
 voxgig_value* transform_response_util(Context* ctx);
+voxgig_value* form_path(voxgig_value* form);
 
 // A file transfer, wherever the transport sees one (utility/transfer.c).
 // The view borrows what it names: the fetch definition's transfer, else the

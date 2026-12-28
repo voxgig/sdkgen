@@ -5,6 +5,18 @@ use crate::core::helpers::{getp, to_map};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
+// The path of a transform that is one plain path: it reads a value and shapes
+// none, so its reader takes the value as it stands.
+pub fn form_path(form: &Value) -> Option<&str> {
+    let Value::Str(text) = form else {
+        return None;
+    };
+    let path = text.strip_prefix('`')?.strip_suffix('`')?;
+    path.split('.')
+        .all(|part| !part.is_empty() && !part.contains(|c| '`' == c || '$' == c))
+        .then_some(path)
+}
+
 pub fn transform_response_util(ctx: &Rc<Context>) -> Value {
     let spec = ctx.spec.borrow().clone();
     let result = ctx.result.borrow().clone();
@@ -51,7 +63,11 @@ pub fn transform_response_util(ctx: &Rc<Context>) -> Value {
         ])
     };
 
-    match vs::transform(&store, &resform, None) {
+    let formed = match form_path(&resform) {
+        Some(path) => Ok(vs::get_path(&store, &Value::str(path), None)),
+        None => vs::transform(&store, &resform, None),
+    };
+    match formed {
         Ok(resdata) => {
             result.borrow_mut().resdata = resdata.clone();
             resdata

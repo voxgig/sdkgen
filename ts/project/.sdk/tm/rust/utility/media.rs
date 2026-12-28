@@ -1,7 +1,12 @@
 // The media types a point declares: `response` (the model's `rs`) for the
 // Accept header, and `body` (the model's `rb`) for the request body.
 
-use crate::core::helpers::{getp, setp};
+use std::cell::Cell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use crate::core::helpers::{call_vfn, getp, setp, vfn};
 use crate::utility::voxgigstruct::Value;
 
 // The data key holding a raw request body. Like `$action`, it can never be a
@@ -11,6 +16,45 @@ pub const RAW_BODY: &str = "$body";
 // A body's text without a byte-order mark, as the JSON parser takes it.
 pub fn json_text(text: &str) -> &str {
     text.strip_prefix('\u{FEFF}').unwrap_or(text)
+}
+
+const TEXT_READ: &str = "read$";
+
+/// Gives an answer its body's text, and a json with the value its transport
+/// read of it. The text is known by its hash, so that it is held once.
+pub fn set_text(answer: &Value, text: String, value: Value) {
+    let hash = text_hash(&text);
+    let taken = Rc::new(Cell::new(false));
+    let took = taken.clone();
+    let json = vfn(move |_| {
+        took.set(true);
+        value.clone()
+    });
+    let given = json.clone();
+    let unread = move |answer: &Value| {
+        let Value::Map(held) = answer else {
+            return false;
+        };
+        let held = held.borrow();
+        !taken.get()
+            && matches!((held.get("json"), &given), (Some(Value::Func(a)), Value::Func(b)) if Rc::ptr_eq(a, b))
+            && matches!(held.get("body"), Some(Value::Str(text)) if hash == text_hash(text))
+    };
+    setp(answer, "json", json);
+    setp(answer, "body", Value::str(text));
+    setp(answer, TEXT_READ, vfn(move |answer| Value::Bool(unread(answer))));
+}
+
+fn text_hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Whether to read an answer's text would give what its json gives. One who
+/// took that value may have changed it, so not once it is taken.
+pub fn is_unread_text(answer: &Value) -> bool {
+    Value::Bool(true) == call_vfn(&getp(answer, TEXT_READ), answer)
 }
 
 pub fn is_json_media(media: &str) -> bool {

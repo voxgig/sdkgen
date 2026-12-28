@@ -1634,12 +1634,13 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   int valid = !blank && json_valid(text + bom, len - bom);
   voxgig_value* parsed = valid ? voxgig_parse_json(text + bom, len - bom) : voxgig_new_undef();
 
+  voxgig_value* body = voxgig_new_string_n(text, len);
   voxgig_value* out = cmap(7,
     "status", v_num((double)r.status),
     "statusText", v_str(r.reason),
     "headers", r.headers,
-    "json", json_thunk(parsed),
-    "body", voxgig_new_string_n(text, len),
+    "json", text_thunk(body, parsed),
+    "body", body,
     "unreadable", v_bool(!blank && !valid),
     "overflow", v_bool(0 != r.over));
   free(r.raw.data);

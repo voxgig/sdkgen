@@ -919,11 +919,20 @@ static void test_cache_values_come_back_as_the_transport_gave_them(void) {
   }
 }
 
+static voxgig_value* renamed(void* ud, voxgig_value* arg) {
+  (void)arg;
+  voxgig_value* data = call_json((voxgig_value*)ud);
+  setp(data, "name", v_str("ours"));
+  return data;
+}
+
 static voxgig_value* rep_changed(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
   (void)n; (void)fd; (void)ctx; *e = NULL;
   voxgig_value* res = fh_texted("{\"id\":\"w1\",\"name\":\"theirs\"}", v_undef());
-  if (*(const bool*)ud) {
+  if (0 == *(const int*)ud) {
     setp(call_json(getp(res, "json")), "name", v_str("ours"));
+  } else if (1 == *(const int*)ud) {
+    setp(res, "json", vfn(renamed, getp(res, "json")));
   } else {
     setp(res, "json", json_thunk(cmap(2, "id", v_str("w1"), "name", v_str("ours"))));
   }
@@ -932,17 +941,37 @@ static voxgig_value* rep_changed(void* ud, int64_t n, voxgig_value* fd, Context*
 
 static void test_cache_keeps_what_a_wrapper_beneath_it_changed(void) {
   if (!fh_present("cache")) return;
-  for (int i = 0; i < 2; i++) {
-    bool in_place = 0 == i;
+  static const char* WAYS[] = {"cache wrapper: changed in place", "cache wrapper: changed in place, once read",
+                               "cache wrapper: its own json"};
+  for (int i = 0; i < 3; i++) {
     voxgig_value* calls;
     FhFeat feats[] = {{feature_cache_new(), cmap(1, "ttl", v_num(10000))}};
-    FhHarness h = fh_make(fh_recorder(rep_changed, &in_place, &calls), feats, 1);
+    FhHarness h = fh_make(fh_recorder(rep_changed, &i, &calls), feats, 1);
     for (int n = 0; n < 2; n++) {
-      CHECK_STR_EQ(get_str(fh_op(&h, op_load_path("/w/1")).data, "name"), "ours",
-                   in_place ? "cache wrapper: changed in place" : "cache wrapper: its own json");
+      CHECK_STR_EQ(get_str(fh_op(&h, op_load_path("/w/1")).data, "name"), "ours", WAYS[i]);
     }
     CHECK_INT_EQ(rec_count(calls), 1, "cache wrapper: 1 call");
   }
+}
+
+static voxgig_value* rep_unread(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  voxgig_value* res = fh_response(200, v_undef(), v_undef());
+  voxgig_value* body = v_str("unread");
+  setp(res, "json", text_thunk(body, (voxgig_value*)ud));
+  setp(res, "body", body);
+  return res;
+}
+
+// The text is no JSON, so that a reading of it shows.
+static void test_cache_a_miss_takes_the_value_the_transport_read_and_reads_no_text(void) {
+  if (!fh_present("cache")) return;
+  voxgig_value* value = cmap(1, "id", v_str("w1"));
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, cmap(1, "ttl", v_num(10000))}};
+  FhHarness h = fh_make(fh_recorder(rep_unread, value, NULL), feats, 1);
+  CHECK(value == fh_op(&h, op_load_path("/w/1")).data, "cache miss: the value was copied");
+  CHECK_INT_EQ(fh_track_int(f, "size"), strlen("unread"), "cache miss: the entry is the text alone");
 }
 
 typedef struct {
@@ -3405,6 +3434,7 @@ int main(void) {
   RUN(test_cache_a_byte_order_mark_stays_in_the_text_alone);
   RUN(test_cache_values_come_back_as_the_transport_gave_them);
   RUN(test_cache_keeps_what_a_wrapper_beneath_it_changed);
+  RUN(test_cache_a_miss_takes_the_value_the_transport_read_and_reads_no_text);
   RUN(test_cache_hands_on_unread_what_it_will_not_store);
   RUN(test_cache_a_max_of_zero_or_below_stores_nothing);
   RUN(test_cache_bounds_the_text_of_the_store);
