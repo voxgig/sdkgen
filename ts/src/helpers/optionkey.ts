@@ -2,14 +2,18 @@ import { KIT } from '@voxgig/apidef'
 
 import { fact } from './facts'
 import type { Language } from './language'
-import { pathKeys } from './option'
+import { pathKeys, recordSpec, specKind } from './option'
 import type { OptionRecord } from './option'
 import { requiredOptions } from './optspec'
+import { envToken } from './packageMeta'
 import { valueLiteral } from './sourcestring'
 
 
 // [key, value, note?]: a value is code, or the pairs of a map nested under its key.
 type OptionPairs = [string, any, string?][]
+
+// `text` where the variable's own text is the value, which is JSON otherwise.
+type OptionVariable = { id: string, path: string, name: string, text: boolean, example: any }
 
 
 function activeRecord(model: any, id: string): OptionRecord | undefined {
@@ -85,6 +89,17 @@ function clientPairs(model: any, target: any, language: Language, values: [strin
 }
 
 
+// The environment variable a program takes each option of `requiredOptions` from.
+function optionVariables(model: any, target: any, on: string[] = []): OptionVariable[] {
+  const kit = model.main[KIT]
+  const records: Record<string, OptionRecord> = fact(kit, 'option')
+  return requiredOptions(model, target, on).map(([id, example]) => ({
+    id, path: records[id].path, name: fact(kit, 'env').prefix + '_' + envToken(id),
+    text: 'string' === specKind(recordSpec(records[id])), example,
+  }))
+}
+
+
 // A map literal of option pairs, nested as the pairs are and spelled as the
 // language says, but for a value given as `{ code }`; '' for none.
 function optionMap(pairs: OptionPairs, spell: {
@@ -103,6 +118,7 @@ function optionMap(pairs: OptionPairs, spell: {
 
 export type {
   OptionPairs,
+  OptionVariable,
 }
 
 export {
@@ -111,5 +127,6 @@ export {
   optionPairs,
   optionMap,
   optionPath,
+  optionVariables,
   serverVariableOption,
 }

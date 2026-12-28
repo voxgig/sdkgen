@@ -1292,6 +1292,7 @@ export {
   schemeBound,
   schemeSlots,
   shippedPath,
+  specKind,
   startingOptions,
   unset,
   tableEntries,

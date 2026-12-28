@@ -82,9 +82,10 @@ declare function featureOptions(feat: any, records: OptionRecord[], target?: str
 declare function featureSpec(feat: any, records: OptionRecord[], target?: string): Record<string, any>;
 declare function assembleOptionSpec(records: OptionRecord[], features: Record<string, any>, target?: string, root?: Record<string, any>): Record<string, any>;
 declare function tableEntries(records: OptionRecord[], features: string[], target: string, off?: Map<string, any>, bound?: Set<string>): OptionEntry[];
+declare function specKind(spec: any): string;
 declare function schemeBound(kit: any): Set<string>;
 declare function schemeSlots(kit: any): Set<string>;
 declare function shippedPath(id: string): string;
 declare function placeDefaults(records: OptionRecord[], options: any, feature: Record<string, any>, target?: string): Map<string, any>;
 export type { AdoptedOption, OptionEntry, OptionRecord, };
-export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, exampleOf, featureOptions, featureRecords, featureSpec, isOptionKey, legacyRoot, memberAt, modelText, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, resolveOptions, schemeBound, schemeSlots, shippedPath, startingOptions, unset, tableEntries, };
+export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, exampleOf, featureOptions, featureRecords, featureSpec, isOptionKey, legacyRoot, memberAt, modelText, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, resolveOptions, schemeBound, schemeSlots, shippedPath, specKind, startingOptions, unset, tableEntries, };

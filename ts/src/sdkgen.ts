@@ -120,9 +120,9 @@ import type { OmittedMembers } from './helpers/omitted'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
 import {
-  clientPairs, credentialIds, optionMap, optionPairs, optionPath, serverVariableOption,
+  clientPairs, credentialIds, optionMap, optionPairs, optionPath, optionVariables, serverVariableOption,
 } from './helpers/optionkey'
-import type { OptionPairs } from './helpers/optionkey'
+import type { OptionPairs, OptionVariable } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
@@ -1128,6 +1128,7 @@ export type {
   OptionDoc,
   OmittedMembers,
   OptionPairs,
+  OptionVariable,
 }
 
 export * from './legacy'
@@ -1442,6 +1443,7 @@ export {
   optionPairs,
   clientPairs,
   optionMap,
+  optionVariables,
   credentialIds,
   serverVariableOption,
   featureTags,

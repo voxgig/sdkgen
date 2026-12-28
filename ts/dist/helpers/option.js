@@ -24,6 +24,7 @@ exports.resolveOptions = resolveOptions;
 exports.schemeBound = schemeBound;
 exports.schemeSlots = schemeSlots;
 exports.shippedPath = shippedPath;
+exports.specKind = specKind;
 exports.startingOptions = startingOptions;
 exports.unset = unset;
 exports.tableEntries = tableEntries;

@@ -7104,6 +7104,19 @@ Where your code uses a handle, check these:
   a call. The next call, a plain one included, now finds everything you set.
 - **A resume token names the whole match.** To resume a `save()`, set the match
   that the first one had, or the token is refused with `binary_resume_invalid`.
+
+### Set what your project requires of a client in `go-cli` and `go-mcp`
+
+Neither program had a way to set an option that the project marks
+`required: true`, and each stopped with a line such as `the region option is
+required`. Each such option now has an environment variable, `ACME_REGION` for
+`region` say, which the program's README lists with the credential's. [What an
+example gives a required
+option](../reference/model.md#what-an-example-gives-a-required-option) says how
+the variable is named and what it holds. While one is unset, the program names
+it after the SDK's error, as it does for a credential.
+
+Nothing changes for a project that requires no option of a client.
 - **An upload session's token leaves out a list or a map** that the match holds,
   which `resume()` does not accept.
 - **`match_set([])` empties the match in `php`**, as it does in every other

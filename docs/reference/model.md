@@ -1324,6 +1324,13 @@ tests of its own. The client options table marks each option that a client is
 refused without as required, and a feature's section names what the feature asks
 for.
 
+`go-cli` and `go-mcp` take each option that a client is refused without from an
+environment variable, named after the option's id as the credential's is:
+`ACME_REGION` for `region` and `ACME_LIMIT_BUFFER` for `limit.buffer`. The
+variable's text is the value where the option's type is a string. A value of any
+other type is read as JSON, such as `16777216` or `["eu", "us"]`, and text that
+is not JSON stops the program with a message that names the variable.
+
 ### What the fact pass refuses
 
 Generation stops with an error that starts `sdkgen options:` and names the

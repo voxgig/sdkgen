@@ -21,7 +21,8 @@ import {
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
-  directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
+  directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
+  offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
   bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
@@ -8305,6 +8306,27 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         const vars = (out[target + '/main.go'] + (out[target + '/tools.go'] ?? '')).match(/var credentialVars = .*/)?.[0]
         strictEqual(vars, 'var credentialVars = []string{' +
           ('none' === after ? '' : '"DEMO_APIKEY", "DEMO_SECRET"') + '}', at)
+      }
+    }
+  })
+
+
+  test('go-cli, go-mcp: each option the project requires has a variable, as text or as JSON', async () => {
+    const want = [['LIMIT_BUFFER', 'limit.buffer', true], ['RATIO', 'ratio', true], ['REGION', 'region', false],
+      ['SANDBOX', 'sandbox', true], ['SHARD', 'shard', true], ['SPAN', 'span', true], ['TAGS', 'tags', true],
+      ['ZONES', 'zones', true]]
+    for (const [auth, first] of [['', []], [AUTH_REQUIRED, ['APIKEY', 'SECRET']]] as [string, string[]][]) {
+      const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, BASIC_TEMPLATED + REQUIRED_OPTIONS + auth,
+        undefined, ['test', 'log'])
+      const names = [...first, ...want.map(([name]) => name)].map((name) => 'DEMO_' + name)
+      for (const target of ['go-cli', 'go-mcp']) {
+        const readme = out[target + '/README.md']
+        const rows = [...readme.matchAll(/^\| `DEMO_(\w+)` \| Required: the `([\w.]+)` option( as JSON)?\./gm)]
+        deepStrictEqual(rows.map(([, name, id, json]) => [name, id, null != json]), want, target)
+        ok(readme.includes('`' + names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] + ' are not set`'),
+          target)
+        const vars = (out[target + '/main.go'] + (out[target + '/tools.go'] ?? '')).match(/var requiredVars = .*/)?.[0]
+        strictEqual(vars, 'var requiredVars = []string{' + names.map((name) => JSON.stringify(name)).join(', ') + '}')
       }
     }
   })

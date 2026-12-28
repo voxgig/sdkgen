@@ -23458,6 +23458,82 @@ main: kit: feature: hmac: config: options: active: true
       }
     })
 
+  test('go-cli and go-mcp: each option the project requires has a variable of its own', async (t) => {
+    const go = toolchain('go')
+    if (null == go) {
+      return t.skip('no go toolchain here')
+    }
+    const seen: string[] = []
+    const api = Http.createServer((req, res) => {
+      seen.push(String(req.url))
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('[{"id":"p1"}]')
+    })
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+    const all: Record<string, string> = {
+      DEMO_LIMIT_BUFFER: '1048576', DEMO_PATH_PREFIX: '/v9', DEMO_TAGS: '{"team":"a"}',
+    }
+    const names = Object.keys(all)
+    const env = (set: Record<string, string>): Record<string, string> => ({
+      ...process.env as any, DEMO_BASE: 'http://127.0.0.1:' + (api.address() as any).port,
+      ...Object.fromEntries(names.map((name) => [name, ''])), ...set,
+    })
+    const ran = (bin: string, args: string[], set: Record<string, string>): Promise<{ code: number | null, out: string }> =>
+      new Promise((resolve) => {
+        const proc = spawn(bin, args, { env: env(set) })
+        let out = ''
+        const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+        proc.stdout.on('data', (c) => { out += String(c) })
+        proc.stderr.on('data', (c) => { out += String(c) })
+        proc.on('close', (code) => { clearTimeout(timer); resolve({ code, out: out.trim() }) })
+        proc.on('error', (err) => { clearTimeout(timer); resolve({ code: null, out: String(err) }) })
+        proc.stdin.end()
+      })
+
+    try {
+      const root = Path.join(tmp, 'options')
+      await generateBeside(['go', 'go-cli', 'go-mcp'], root, `main: kit: option: {
+  'limit.buffer': required: true
+  'path.prefix': required: true
+  tags: { type: '\`$MAP\`', required: true }
+}\n`)
+      const bins = ['go-cli', 'go-mcp'].map((dir) => {
+        const bin = Path.join(root, dir, 'bin' + ('win32' === process.platform ? '.exe' : ''))
+        goWork(Path.join(root, dir))
+        const built = run(go, ['build', '-o', bin, '.'], Path.join(root, dir))
+        ok(built.ok, dir + ' does not build:\n' + tail(built.out))
+        return bin
+      })
+      for (const [bin, args] of [[bins[0], ['list', 'planet']], [bins[1], ['-transport', 'stdio']]] as [string, string[]][]) {
+        for (const set of [{}, { DEMO_PATH_PREFIX: '/v9' }] as Record<string, string>[]) {
+          const unset = names.filter((name) => null == set[name])
+          const want = unset.slice(0, -1).join(', ') + ' and ' + unset[unset.length - 1] + ' are not set'
+          const { code, out } = await ran(bin, args, set)
+          ok(0 !== code && out.includes(' option is required') && out.endsWith(want),
+            bin + ', ' + JSON.stringify(set) + ': the SDK error, then ' + want + ':\n' + out)
+        }
+        const { code, out } = await ran(bin, args, { ...all, DEMO_TAGS: '{' })
+        ok(0 !== code && out.includes('DEMO_TAGS is not JSON: '), bin + ': ' + code + ': ' + out)
+      }
+      strictEqual(seen.length, 0, 'a refused client sent a request: ' + seen.join(', '))
+
+      const listed = await ran(bins[0], ['list', 'planet'], all)
+      strictEqual(listed.code, 0, 'go-cli: ' + listed.out)
+      const call = { name: 'demo_list', arguments: { entity: 'planet' } }
+      const answer = (await mcpSession(bins[1], [call], env(all))).answers[0]
+      ok(null != answer.result && true !== answer.result.isError, 'go-mcp: ' + JSON.stringify(answer))
+      strictEqual(seen.length, 2, seen.join('\n'))
+      ok(seen.every((url) => url.startsWith('/v9/')), seen.join('\n'))
+      const report = 'required: go-cli and go-mcp read ' + names.join(', ') + ' and name each one unset'
+      t.diagnostic(report)
+      console.log(report)
+    }
+    finally {
+      api.closeAllConnections()
+      await new Promise<void>((resolve) => api.close(() => resolve()))
+    }
+  })
+
 })
 
 

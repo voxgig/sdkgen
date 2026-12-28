@@ -312,6 +312,16 @@ An option of a feature is among them where the model starts the feature or `on`
 names it. One with no value to write is left out; the `required` fact lists
 those too.
 
+### `optionVariables(model, target, on?) → OptionVariable[]`
+
+For a program that wraps an SDK, as `go-cli` does: the environment variable it
+takes each option of [`requiredOptions`](#requiredoptionsmodel-target-on--id-value)
+from. Each entry holds the option's `id` and `path`, the variable's `name`, and
+the `example` that `requiredOptions` gives. Its `text` is true where the
+variable's text is the value, and false where the program reads it as JSON. An
+option that the program reads from another variable already, such as the base
+URL, is among them.
+
 ### `credentialIds(model) → string[]`
 
 The ids of the options the primary security scheme reads, its credential's
