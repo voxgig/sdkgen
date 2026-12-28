@@ -1248,16 +1248,20 @@
               rooted (if (str/starts-with? path "/") path (str "/" path))]
           (if (nil? query) rooted (str rooted "?" query)))))))
 
+;; A URL's path as it is written, and the pairs of its query decoded.
+(defn- paging-split [url]
+  (let [link (first (str/split (str/replace-first url paging-origin "") #"#" 2))
+        [path rawquery] (str/split link #"\?" 2)]
+    [path (vec (for [pair (str/split (or rawquery "") #"&") :when (seq pair)]
+                 (let [[k v] (str/split pair #"=" 2)]
+                   [(paging-unescape k) (paging-unescape (or v ""))])))]))
+
 ;; The request goes to the link's path and query, on the SDK's own origin.
 (defn- paging-follow! [spec nxt]
-  (let [link (first (str/split (str/replace-first nxt paging-origin "") #"#" 2))
-        [path rawquery] (str/split link #"\?" 2)
+  (let [[path pairs] (paging-split nxt)
         q (vs/jm)
         old (core/oget spec :query)]
-    (doseq [pair (str/split (or rawquery "") #"&")
-            :when (seq pair)]
-      (let [[k v] (str/split pair #"=" 2)]
-        (.put ^java.util.Map q (paging-unescape k) (paging-unescape (or v "")))))
+    (doseq [[k v] pairs] (.put ^java.util.Map q k v))
     (doseq [k (core/oget spec :authquery [])]
       (.put ^java.util.Map q k (mget old k)))
     (core/oset! spec :base (or (re-find paging-origin (str (or (core/oget spec :base) ""))) ""))
@@ -1272,22 +1276,142 @@
 
 ;; What the answer holds at a path the model writes between backticks.
 (defn- paging-at [answer path]
-  (when (string? path) (vs/getpath answer (str/replace path "`" ""))))
+  (when (and (string? path) (seq path)) (vs/getpath answer (str/replace path "`" ""))))
 
-;; A cursor or a link is text or a number. An empty text is none, as a last
-;; page's cursor often is.
+;; What the next page can be asked for with, best first.
+(def ^:private paging-parts ["cursor" "next" "nextPage"])
+
+;; The places of a next page in a body. A body with one of them, even an empty
+;; one, says there whether a page follows, and its counts are not read.
+(def ^:private paging-places
+  ["next" "cursor" "nextCursor" "next_cursor" "nextPage" "next_page" "hasMore" "has_more"])
+
+(def ^:private paging-pages
+  ["totalPages" "total_pages" "pageCount" "page_count" "lastPage" "last_page" "numPages" "num_pages"
+   "pages"])
+
+(def ^:private paging-sizes
+  ["pageSize" "page_size" "perPage" "per_page" "itemsPerPage" "items_per_page" "limit"])
+
+;; A link, a page number or a count is text or a number. A last page often holds
+;; blank text where the others hold a cursor.
 (defn- paging-mark [v]
-  (when (or (number? v) (and (string? v) (seq v))) v))
+  (when (or (number? v) (and (string? v) (not (str/blank? v)))) v))
+
+;; What stands for a next page. A scan that is over holds 0 there.
+(defn- paging-next [v]
+  (let [mark (paging-mark v)]
+    (when-not (= "0" (vs/stringify mark)) mark)))
+
+;; A whole number, or text of digits alone, else nil.
+(defn- paging-whole [v]
+  (let [text (vs/stringify (paging-mark v))]
+    (when (re-matches #"[0-9]{1,18}" text) (Long/parseLong text))))
+
+(defn- paging-has? [v name]
+  (and (vs/ismap v) (.containsKey ^java.util.Map v name)))
+
+(defn- paging-graphql? [point] (= "graphql" (vs/getprop point "kind")))
 
 (defn- paging-in-body? [point name]
   (let [fields (vs/getprop point "fields")]
     (boolean (and (vs/islist fields) (some #(= name %) (vec fields))))))
 
 (defn- paging-declares? [point name]
-  (let [query (vs/getpath point "args.query")]
+  (let [args (filter vs/islist [(vs/getpath point "args.query") (vs/getpath point "graphql.vars")])]
     (or (paging-in-body? point name)
-        (boolean (and (vs/islist query)
-                      (some #(or (= name (mget % "name")) (= name (mget % "orig"))) (vec query)))))))
+        (boolean (some #(or (= name (mget % "name")) (= name (mget % "orig"))) (mapcat vec args))))))
+
+;; The name a cursor or a page number travels under.
+(defn- paging-param [fa point part]
+  (cond
+    (= "nextPage" part) (opt fa "pageParam" "page")
+    (paging-graphql? point) (opt fa "afterVar" "after")
+    :else (opt fa "cursorParam" "cursor")))
+
+;; The link a value holds. HAL writes one as an object.
+(defn- paging-link-of [v mode]
+  (if (vs/ismap v)
+    (some #(when (string? %) (paging-mark %)) [(mget v "href") (mget v "url")])
+    (let [nxt (paging-next v)] (when (paging-link? nxt mode) nxt))))
+
+;; Text or a number, and an object or a list too where the body carries it.
+(defn- paging-cursor [fa point v]
+  (if (and (vs/isnode v) (not (vs/isempty v))
+           (paging-in-body? point (paging-param fa point "cursor")))
+    v
+    (paging-next v)))
+
+;; Whether a number in `next` is that of a page: the route takes one, and no
+;; cursor.
+(defn- paging-by-number? [fa point]
+  (and (not= "cursor" (opt fa "next"))
+       (paging-declares? point (paging-param fa point "nextPage"))
+       (not (paging-declares? point (paging-param fa point "cursor")))))
+
+;; The parts a route can be asked with, best first. A link holds its own
+;; request, and a server may ignore a name that its route does not declare.
+(defn- paging-order [fa point]
+  (let [known? #(or (= "next" %) (paging-declares? point (paging-param fa point %)))]
+    (if (paging-graphql? point)
+      (filterv known? ["cursor"])
+      (into (filterv known? paging-parts) (remove known? paging-parts)))))
+
+;; A URL's path and the pairs of its query in order, without the credential and
+;; with the page size a followed link is given.
+(defn- paging-own [fa spec url]
+  (let [[path pairs] (paging-split url)
+        limit (opt fa "limit")
+        limit-param (opt fa "limitParam" "limit")
+        sized? (or (nil? limit) (some #(= limit-param (first %)) pairs))
+        auth (set (core/oget spec :authquery []))]
+    [(str/replace (or path "") #"^/+" "")
+     (sort (remove #(auth (first %))
+                   (if sized? pairs (conj pairs [limit-param (vs/stringify limit)]))))]))
+
+;; Whether following a link would send the request just answered once more.
+(defn- paging-repeats? [fa ctx link]
+  (let [spec (core/oget ctx :spec)
+        url (when spec (core/oget spec :url))]
+    (and (string? url) (not= "" url) (= (paging-own fa spec url) (paging-own fa spec link)))))
+
+(defn- paging-asked [fa ctx part]
+  (when-let [spec (core/oget ctx :spec)]
+    (let [point (core/oget ctx :point)
+          name (paging-param fa point part)
+          body (core/oget spec :body)]
+      (cond
+        (paging-graphql? point) (mget (mget body "variables") name)
+        (and (vs/ismap body) (paging-in-body? point name)) (mget body name)
+        :else (mget (core/oget spec :query) name)))))
+
+;; Whether a part holds what the request just answered was asked for with.
+(defn- paging-same? [fa ctx part v]
+  (if (and (= "next" part) (string? v))
+    (paging-repeats? fa ctx v)
+    (let [was (paging-asked fa ctx part)]
+      (and (some? was) (some? v) (= (vs/stringify was) (vs/stringify v))))))
+
+;; The walk goes on with the first part that asks for something new, else with
+;; the cursor of a scroll. A part that comes before it leaves the record.
+(defn- paging-advance! [fa ctx paging]
+  (let [point (core/oget ctx :point)
+        order (paging-order fa point)
+        given (filter #(some? (mget paging %)) order)
+        scroll? #(and (= "cursor" %) (paging-declares? point (paging-param fa point %)))
+        part (or (first (remove #(paging-same? fa ctx % (mget paging %)) given))
+                 (first (filter scroll? given)))]
+    (.put ^java.util.Map paging "hasMore" (some? part))
+    (if (nil? part)
+      (.put ^java.util.Map paging "unreachable" true)
+      (doseq [before (take-while #(not= part %) order)] (.put ^java.util.Map paging before nil)))))
+
+;; The page after the one asked for, on a route that takes a page number.
+(defn- paging-page-after [fa ctx]
+  (let [point (core/oget ctx :point)]
+    (when (and (not (paging-graphql? point))
+               (paging-declares? point (paging-param fa point "nextPage")))
+      (some-> (to-num (paging-asked fa ctx "nextPage")) inc))))
 
 ;; A route that takes or answers a cursor and declares no page number starts
 ;; without one, since its server may refuse a parameter it does not declare.
@@ -1308,6 +1432,121 @@
 (defn- paging-fill! [ctx name v]
   (let [to (paging-place ctx name)]
     (when (and (some? v) (nil? (mget to name))) (.put ^java.util.Map to name v))))
+
+;; Whether the counts in an answer leave a page after this one: the number of
+;; pages, else a page's size and the total.
+(defn- paging-counts? [fa ctx answer total]
+  (let [parts (paging-form (core/oget ctx :point))
+        headers (mget answer "headers")
+        body (mget answer "body")
+        page (paging-page-after fa ctx)
+        tally (fn [part names]
+                (let [path (mget parts part)]
+                  (some paging-whole (if (some? path) [(paging-at answer path)] (map #(mget body %) names)))))]
+    (when (and (some? page)
+               (not-any? #(some? (mget parts %)) ["cursor" "next" "more"])
+               (not-any? #(some? (header-of headers %)) ["link" "x-next-page"])
+               (not-any? #(paging-has? body %) paging-places))
+      (let [asked (- page (opt fa "startPage" 1))
+            pages (tally "pages" paging-pages)
+            size (or (tally "size" paging-sizes) 0)]
+        (if (some? pages)
+          (< asked pages)
+          (and (pos? size) (< (* asked size) (or total 0))))))))
+
+(defn- paging-read! [fa ctx no-records?]
+  (let [result (core/oget ctx :result)
+        spec (core/oget ctx :spec)
+        point (core/oget ctx :point)
+        headers (or (core/oget result :headers) (vs/jm))
+        body (core/oget result :body)
+        mode (opt fa "next" "auto")
+        answer (vs/jm "headers" headers "body" body)
+        ;; The parts of a page the model finds in the answer. Each is read at
+        ;; its path alone, and the others under their usual names in the body.
+        parts (paging-form point)
+        own? (fn [part] (some? (mget parts part)))
+        found (fn [part] (paging-at answer (mget parts part)))
+        total (to-num (header-of headers "x-total-count"))
+        paging (vs/jm "page" (to-num (header-of headers "x-page"))
+                      "totalCount" (if (some? total) total (to-num (found "total")))
+                      "nextPage" (paging-next (to-num (header-of headers "x-next-page")))
+                      "next" nil "cursor" nil "hasMore" false)
+        put! (fn [part v] (.put ^java.util.Map paging part v))
+        link (header-of headers "link")
+        page (vs/getpath point "graphql.page")
+        ;; Whether another page follows, where the answer states it.
+        explicit-more (atom nil)
+        flag! (fn [v] (when (boolean? v) (reset! explicit-more (= true v))))]
+    (when (some? link)
+      (when-let [m (re-find #"(?i)<([^>]+)>\s*;\s*rel=\"?next\"?" (str link))]
+        (put! "next" (paging-mark (nth m 1)))))
+    ;; Relay connections carry the cursor in pageInfo, at the path the model
+    ;; recorded for this op.
+    (when (and (vs/ismap page) (vs/ismap body))
+      ;; `connpath` locates the connection object inside the response envelope
+      ;; (data.<field>); the cursor/more paths are relative to it.
+      (let [conn (or (paging-at body (mget page "connpath")) body)]
+        (put! "cursor" (paging-mark (paging-at conn (mget page "cursor"))))
+        (flag! (paging-at conn (mget page "more")))))
+    ;; A `next` is a link, the number of a page, a cursor, or whether one
+    ;; follows.
+    (let [held (if (own? "next") (found "next") (mget body "next"))
+          nxt (paging-cursor fa point held)
+          href (paging-link-of held mode)]
+      (cond
+        (some? href)
+        (when (or (own? "next") (nil? (mget paging "next"))) (put! "next" href))
+        (and (some? (paging-whole nxt)) (paging-by-number? fa point))
+        (when (nil? (mget paging "nextPage")) (put! "nextPage" (paging-whole nxt)))
+        (some? nxt)
+        (put! "cursor" nxt))
+      (when (own? "cursor") (put! "cursor" (paging-cursor fa point (found "cursor"))))
+      (flag! (if (own? "more") (found "more") held)))
+    ;; Body-level signals; camelCase forms win over snake_case ones. Beside a
+    ;; next cursor, even an empty one, `cursor` names the page at hand.
+    (let [beside? (or (paging-has? body "nextCursor") (paging-has? body "next_cursor"))
+          cursor (some #(paging-cursor fa point (mget body %))
+                       (if beside? ["nextCursor" "next_cursor"] ["cursor"]))
+          number (or (paging-next (mget body "nextPage")) (paging-next (mget body "next_page")))
+          along (when (nil? (paging-whole number)) (paging-link-of number mode))]
+      (when (and (some? cursor) (not (own? "cursor"))) (put! "cursor" cursor))
+      (cond
+        (nil? along) (when (nil? (mget paging "nextPage")) (put! "nextPage" number))
+        (and (not (own? "next")) (nil? (mget paging "next"))) (put! "next" along))
+      (when-not (own? "more")
+        (flag! (mget body "has_more"))
+        (flag! (mget body "hasMore"))))
+    ;; A link to another origin is recorded, never followed, and ends the walk.
+    (let [base (if spec (core/oget spec :base) (core/option ctx (core/OPTION "base")))]
+      (when (and spec (string? (mget paging "next")))
+        (put! "next" (paging-resolve (mget paging "next") (core/oget spec :url))))
+      (when (and (string? (mget paging "next")) (paging-foreign? (mget paging "next") base))
+        (put! "foreign" (mget paging "next"))
+        (put! "next" nil)))
+    ;; An unchanged cursor is no next one where no record came with it, or where
+    ;; the link that was followed held it.
+    (when (and (or no-records? (and spec (core/oget spec :followed)))
+               (paging-same? fa ctx "cursor" (mget paging "cursor")))
+      (put! "cursor" nil))
+    ;; What the server states wins over what a cursor implies: a last page
+    ;; normally carries both an end cursor and `hasNextPage: false`.
+    (let [given? (some #(some? (mget paging %)) (conj paging-parts "foreign"))]
+      (when (if (some? @explicit-more)
+              @explicit-more
+              (or given? (and (not no-records?) (paging-counts? fa ctx answer (mget paging "totalCount")))))
+        (when-not given? (put! "nextPage" (paging-page-after fa ctx)))
+        (paging-advance! fa ctx paging)))
+    (core/oset! result :paging paging)
+    (when-let [ctrl (core/oget ctx :ctrl)]
+      (let [held (core/oget ctrl :paging)]
+        (if (vs/ismap held)
+          ;; The caller holds this map, so refill it in place as the other typed
+          ;; ports do; a fresh map on ctrl would never reach them.
+          (do (.clear ^java.util.Map held)
+              (.putAll ^java.util.Map held paging))
+          (core/oset! ctrl :paging paging))))
+    (track-set! fa "_paging" (vs/jm "last" paging))))
 
 ;; Relay pagination: the cursor is the `after` variable (or whatever the model
 ;; named it), and the page size is `first`.
@@ -1356,16 +1595,17 @@
                      ;; the query string. This hook runs after make-spec, so
                      ;; spec.body already holds the { query, variables }
                      ;; envelope, and before make-fetch-def serialises it.
-                     (if (= "graphql" (vs/getprop (core/oget ctx :point) "kind"))
+                     (if (paging-graphql? (core/oget ctx :point))
                        (graphql-pre-request fa spec (core/oget ctx :point) paging)
-                       (do
-                         (cond
-                           (some? (mget paging "cursor"))
+                       (let [nxt (mget paging "next")
+                             linked? (and (string? nxt) (not (paging-foreign? nxt (core/oget spec :base))))
+                             part (first (filter #(if (= "next" %) linked? (some? (mget paging %)))
+                                                 (paging-order fa (core/oget ctx :point))))]
+                         (case part
+                           "cursor"
                            (.put ^java.util.Map (paging-place ctx cursor-param) cursor-param (mget paging "cursor"))
-                           (and (string? (mget paging "next"))
-                                (not (paging-foreign? (mget paging "next") (core/oget spec :base))))
-                           (paging-follow! spec (mget paging "next"))
-                           :else
+                           "next"
+                           (paging-follow! spec nxt)
                            ;; A record written back by PreResult holds the page
                            ;; just fetched as `page` and the one to fetch as
                            ;; `nextPage`, so nextPage wins.
@@ -1378,117 +1618,15 @@
                          (paging-fill! ctx limit-param (opt fa "limit")))))))))
            "PreResult"
            (fn [ctx]
-             (when (and (active? fa) (list? ctx))
-               (let [result (core/oget ctx :result)]
-                 (when result
-                   (let [headers (or (core/oget result :headers) (vs/jm))
-                         body (core/oget result :body)
-                         ;; The parts of a page the model finds in the answer.
-                         ;; Each is read at its path alone, and the others
-                         ;; under their usual names in the body.
-                         parts (paging-form (core/oget ctx :point))
-                         own-cursor (some? (mget parts "cursor"))
-                         answer (vs/jm "headers" headers "body" body)
-                         total (to-num (header-of headers "x-total-count"))
-                         paging (vs/jm "page" (to-num (header-of headers "x-page"))
-                                       "totalCount" (if (some? total) total (to-num (paging-at answer (mget parts "total"))))
-                                       "nextPage" (to-num (header-of headers "x-next-page"))
-                                       "next" nil "cursor" nil "hasMore" false)
-                         link (header-of headers "link")]
-                     (when (some? link)
-                       (when-let [m (re-find #"(?i)<([^>]+)>\s*;\s*rel=\"?next\"?" (str link))]
-                         (.put ^java.util.Map paging "next" (nth m 1))))
-                     ;; Set when the response states hasMore outright, rather
-                     ;; than leaving it to be inferred from a cursor.
-                     (let [explicit-more (atom false)
-                           point (core/oget ctx :point)
-                           page (vs/getpath point "graphql.page")
-                           mode (opt fa "next" "auto")
-                           onward (paging-mark (paging-at answer (mget parts "next")))
-                           stated (paging-at answer (mget parts "more"))]
-                       ;; Relay connections carry the cursor in pageInfo, at
-                       ;; the path the model recorded for this op.
-                       (when (and (vs/ismap page) (vs/ismap body))
-                         ;; `connpath` locates the connection object inside the
-                         ;; response envelope (data.<field>); the cursor/more
-                         ;; paths are relative to it.
-                         (let [connpath (mget page "connpath")
-                               conn (if (and (string? connpath) (seq connpath))
-                                      (or (vs/getpath body connpath) body)
-                                      body)
-                               cursorpath (mget page "cursor")
-                               morepath (mget page "more")]
-                           (when (and (string? cursorpath) (seq cursorpath))
-                             (when-let [c (vs/getpath conn cursorpath)]
-                               (.put ^java.util.Map paging "cursor" c)))
-                           (when (and (string? morepath) (seq morepath))
-                             (let [more (vs/getpath conn morepath)]
-                               (when (or (= more true) (= more false))
-                                 (.put ^java.util.Map paging "hasMore" more)
-                                 (reset! explicit-more true))))))
-                       (when (some? onward)
-                         (.put ^java.util.Map paging (if (paging-link? onward mode) "next" "cursor") onward))
-                       (when own-cursor
-                         (.put ^java.util.Map paging "cursor" (paging-mark (paging-at answer (mget parts "cursor")))))
-                       (when (or (= stated true) (= stated false))
-                         (.put ^java.util.Map paging "hasMore" stated)
-                         (reset! explicit-more true))
-                       (when (vs/ismap body)
-                         (when (and (nil? (mget parts "next")) (some? (mget body "next")))
-                           (if (paging-link? (mget body "next") mode)
-                             (when (nil? (mget paging "next")) (.put ^java.util.Map paging "next" (mget body "next")))
-                             (when-not own-cursor (.put ^java.util.Map paging "cursor" (mget body "next")))))
-                         ;; Both spellings, camelCase last so it wins when a
-                         ;; body carries the two.
-                         (when-not own-cursor
-                           (doseq [k ["next_cursor" "cursor" "nextCursor"]]
-                             (when (some? (mget body k)) (.put ^java.util.Map paging "cursor" (mget body k)))))
-                         (when (nil? (mget paging "nextPage"))
-                           (let [np (if (some? (mget body "nextPage"))
-                                      (mget body "nextPage") (mget body "next_page"))]
-                             (when (or (number? np) (string? np))
-                               (.put ^java.util.Map paging "nextPage" np))))
-                         (when (nil? (mget parts "more"))
-                           (doseq [k ["has_more" "hasMore"]]
-                             (let [hm (mget body k)]
-                               (when (or (= hm true) (= hm false))
-                                 (.put ^java.util.Map paging "hasMore" hm)
-                                 (reset! explicit-more true))))))
-                       ;; A link to another origin is recorded, never followed,
-                       ;; and ends the walk.
-                       (let [spec (core/oget ctx :spec)
-                             base (if spec (core/oget spec :base) (core/option ctx (core/OPTION "base")))]
-                         (when (and spec (string? (mget paging "next")))
-                           (.put ^java.util.Map paging "next" (paging-resolve (mget paging "next") (core/oget spec :url))))
-                         (when (and (string? (mget paging "next")) (paging-foreign? (mget paging "next") base))
-                           (.put ^java.util.Map paging "foreign" (mget paging "next"))
-                           (.put ^java.util.Map paging "next" nil)))
-                       ;; Cursor presence only INFERS another page. When the
-                       ;; server stated the answer outright — relay's
-                       ;; `hasNextPage: false`, or a body `hasMore` — that
-                       ;; wins: a final page normally carries both an end
-                       ;; cursor and hasNextPage false, and inferring from the
-                       ;; cursor there would send the caller back for a page
-                       ;; that does not exist, forever.
-                       (when-not @explicit-more
-                         (.put ^java.util.Map paging "hasMore"
-                               (boolean (or (mget paging "hasMore") (some? (mget paging "next"))
-                                            (some? (mget paging "cursor")) (some? (mget paging "nextPage"))))))
-                       (when (and (some? (mget paging "foreign")) (nil? (mget paging "cursor"))
-                                  (nil? (mget paging "nextPage")))
-                         (.put ^java.util.Map paging "hasMore" false)))
-                     (core/oset! result :paging paging)
-                     (when-let [ctrl (core/oget ctx :ctrl)]
-                       (let [held (core/oget ctrl :paging)]
-                         (if (vs/ismap held)
-                           ;; The caller holds this map, so refill it in place
-                           ;; as the other typed ports do; a fresh map on ctrl
-                           ;; would never reach them. Every key of the record
-                           ;; is written, so no key of an earlier page lives on.
-                           (doseq [k (vec (vs/keysof paging))]
-                             (.put ^java.util.Map held k (mget paging k)))
-                           (core/oset! ctrl :paging paging))))
-                     (track-set! fa "_paging" (vs/jm "last" paging)))))))
+             (when (and (active? fa) (list? ctx) (core/oget ctx :result)) (paging-read! fa ctx false)))
+           ;; Only now are the records of a page unwrapped. One without any ends
+           ;; a scroll.
+           "PreDone"
+           (fn [ctx]
+             (when-let [result (and (active? fa) (list? ctx) (core/oget ctx :result))]
+               (let [records (core/oget result :resdata)]
+                 (when (and (some? (core/oget result :paging)) (vs/islist records) (vs/isempty records))
+                   (paging-read! fa ctx true)))))
            )
     fa))
 

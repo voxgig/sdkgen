@@ -187,7 +187,8 @@
         :else v))
 
 ;; What the config says of a list's paging, the answer the list gets, the
-;; requests it sends and the record it leaves.
+;; requests it sends and the record it leaves. One with `answers` gets them in
+;; turn, and its record is that of the last one.
 (def ^:private paging-cases
   [{"name" "a cursor at another path" "page" {"cursor" "body.meta.after"}
     "res" {"cursor" "c1" "meta" {"after" "c2"}}
@@ -218,16 +219,201 @@
    {"name" "a route that takes a cursor" "query" ["cursor"]
     "res" {} "urls" ["/w"] "paging" {"hasMore" false}}
    {"name" "a route that takes a cursor and a page number" "query" ["cursor" "page"]
-    "res" {} "urls" ["/w?page=1"] "paging" {"hasMore" false}}])
+    "res" {} "urls" ["/w?page=1"] "paging" {"hasMore" false}}
+   {"name" "a blank cursor"
+    "answers" [{"res" {"next_cursor" "c2"}} {"res" {"next_cursor" " "}}]
+    "urls" ["/w?page=1" "/w?cursor=c2"]
+    "paging" {"cursor" nil "hasMore" false "unreachable" nil}}
+   {"name" "a blank header"
+    "answers" [{"res" {} "headers" {"x-next-page" "2"}}
+      {"res" {} "headers" {"x-next-page" "" "x-total-count" ""}}]
+    "urls" ["/w?page=1" "/w?page=2"]
+    "paging" {"nextPage" nil "totalCount" nil "hasMore" false}}
+   {"name" "a cursor of 0" "query" ["cursor"]
+    "answers" [{"res" {"next_cursor" 7}} {"res" {"next_cursor" 0}}]
+    "urls" ["/w" "/w?cursor=7"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a next page of 0"
+    "answers" [{"res" {} "headers" {"x-next-page" "2"}}
+      {"res" {} "headers" {"x-next-page" "0"}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"nextPage" nil "hasMore" false}}
+   {"name" "a next page of false"
+    "answers" [{"res" {"next_page" 2}} {"res" {"next_page" false}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"nextPage" nil "hasMore" false}}
+   {"name" "more pages by their number" "query" ["page"]
+    "answers" [{"res" {"has_more" true}} {"res" {"has_more" true}}
+      {"res" {"has_more" false}}]
+    "urls" ["/w?page=1" "/w?page=2" "/w?page=3"]
+    "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "more pages by their number in the body" "fields" ["page"]
+    "answers" [{"res" {"has_more" true}} {"res" {"has_more" false}}]
+    "urls" ["/w" "/w"] "paging" {"nextPage" nil "hasMore" false}
+    "bodies" [{"page" 1} {"page" 2}]}
+   {"name" "more pages and nothing to ask with"
+    "answers" [{"res" {"has_more" true}}]
+    "urls" ["/w?page=1"]
+    "paging" {"nextPage" nil "hasMore" false "unreachable" true}}
+   {"name" "a link to the page just asked for" "options" {"limit" 5}
+    "answers" [{"res" {"next" "/w?page=1"}}]
+    "urls" ["/w?limit=5&page=1"]
+    "paging" {"next" "/w?page=1" "hasMore" false "unreachable" true}}
+   {"name" "the page number just asked for"
+    "answers" [{"res" {"next_page" 2}} {"res" {"next_page" 2}}]
+    "urls" ["/w?page=1" "/w?page=2"]
+    "paging" {"nextPage" 2 "hasMore" false "unreachable" true}}
+   {"name" "a cursor that comes back"
+    "answers" [{"res" {"next_cursor" "c2"}} {"res" {"next_cursor" "c2"}}]
+    "urls" ["/w?page=1" "/w?cursor=c2"]
+    "paging" {"cursor" "c2" "hasMore" false "unreachable" true}}
+   {"name" "a scroll until a page is empty" "query" ["cursor"]
+    "page" {"cursor" "headers.x-cursor"}
+    "answers" [{"res" [1] "headers" {"x-cursor" "s1"}}
+      {"res" [2] "headers" {"x-cursor" "s1"}}
+      {"res" [] "headers" {"x-cursor" "s1"}}]
+    "urls" ["/w" "/w?cursor=s1" "/w?cursor=s1"]
+    "paging" {"cursor" nil "hasMore" false "unreachable" nil}}
+   {"name" "an empty page with a new cursor" "query" ["cursor"]
+    "page" {"cursor" "headers.x-cursor"}
+    "answers" [{"res" [] "headers" {"x-cursor" "c2"}} {"res" [1] "headers" {}}]
+    "urls" ["/w" "/w?cursor=c2"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a link beside the cursor just asked for" "query" ["cursor"]
+    "answers" [{"res" {"next_cursor" "c2"}}
+      {"res" {"cursor" "c2" "next" "/w?cursor=c3"}} {"res" {"cursor" "c3"}}]
+    "urls" ["/w" "/w?cursor=c2" "/w?cursor=c3"]
+    "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a page number beside a cursor the route does not declare" "query" ["page"]
+    "answers" [{"res" {"next_cursor" "c2" "next_page" 2}} {"res" {}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"hasMore" false}}
+   {"name" "a cursor beside an empty next cursor"
+    "answers" [{"res" {"cursor" "c1" "next_cursor" nil}}]
+    "urls" ["/w?page=1"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a link to another origin"
+    "answers" [{"res" {"next" "https://other.test/w?page=2"}}]
+    "urls" ["/w?page=1"]
+    "paging" {"next" nil "foreign" "https://other.test/w?page=2"
+      "hasMore" false "unreachable" true}}
+   {"name" "a URL for the next page"
+    "answers" [{"res" {"next_page" "http://api.test/w?page=2"}} {"res" {"next_page" nil}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"next" nil "nextPage" nil "hasMore" false}}
+   {"name" "a path for the next page"
+    "answers" [{"res" {"nextPage" "/w?after=2"}} {"res" {"nextPage" ""}}]
+    "urls" ["/w?page=1" "/w?after=2"] "paging" {"next" nil "nextPage" nil "hasMore" false}}
+   {"name" "a page number where a next is a link" "options" {"next" "url"}
+    "answers" [{"res" {"next_page" "2"}} {"res" {}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"next" nil "hasMore" false}}
+   {"name" "a next that is a page number" "query" ["page"]
+    "answers" [{"res" {"next" 2}} {"res" {"next" "3"}} {"res" {"next" nil}}]
+    "urls" ["/w?page=1" "/w?page=2" "/w?page=3"]
+    "paging" {"cursor" nil "nextPage" nil "hasMore" false}}
+   {"name" "a page number at another path" "page" {"next" "body.meta.next"} "query" ["page"]
+    "answers" [{"res" {"meta" {"next" 2}}} {"res" {"meta" {"next" nil}}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a number on a route that takes a cursor" "query" ["cursor" "page"]
+    "answers" [{"res" {"next" 2}} {"res" {"next" nil}}]
+    "urls" ["/w?page=1" "/w?cursor=2"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a number the option reads as a cursor" "options" {"next" "cursor"} "query" ["page"]
+    "answers" [{"res" {"next" 2}} {"res" {"next" nil}}]
+    "urls" ["/w?page=1" "/w?cursor=2"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a link inside a next"
+    "answers" [{"res" {"next" {"href" "?after=2"}}} {"res" {"next" {"url" "/w?after=3"}}}
+      {"res" {"next" {"page" 4}}}]
+    "urls" ["/w?page=1" "/w?after=2" "/w?after=3"]
+    "paging" {"next" nil "cursor" nil "hasMore" false}}
+   {"name" "a link inside an object at another path" "page" {"next" "body._links.next"}
+    "answers" [{"res" {"_links" {"next" {"href" "?page=2"}}}} {"res" {"_links" {}}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"next" nil "cursor" nil "hasMore" false}}
+   {"name" "a next that is a flag" "query" ["page"]
+    "answers" [{"res" {"next" true}} {"res" {"next" false}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"cursor" nil "nextPage" nil "hasMore" false}}
+   {"name" "a flag where the cursor belongs" "page" {"cursor" "body.meta.after"}
+    "answers" [{"res" {"meta" {"after" true}}}]
+    "urls" ["/w"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "an object where a cursor goes in the query" "query" ["cursor"]
+    "answers" [{"res" {"next_cursor" {"id" 5}}}]
+    "urls" ["/w"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "an object where a cursor goes in the body" "fields" ["about" "cursor"]
+    "body" {"about" "x"}
+    "answers" [{"res" {"next_cursor" {"id" 5}}} {"res" {"next_cursor" [6]}}
+      {"res" {"next_cursor" {}}}]
+    "urls" ["/w" "/w" "/w"] "paging" {"cursor" nil "hasMore" false}
+    "bodies" [{"about" "x"} {"about" "x" "cursor" {"id" 5}} {"about" "x" "cursor" [6]}]}
+   {"name" "a page count" "query" ["page"]
+    "answers" [{"res" {"totalPages" 3}} {"res" {"totalPages" 3}} {"res" {"totalPages" 3}}]
+    "urls" ["/w?page=1" "/w?page=2" "/w?page=3"]
+    "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "a page count at another path" "page" {"pages" "body.meta.of"} "fields" ["page"]
+    "answers" [{"res" {"total_pages" 1 "meta" {"of" "3"}}} {"res" {"total_pages" 9 "meta" {}}}]
+    "urls" ["/w" "/w"] "paging" {"nextPage" nil "hasMore" false}
+    "bodies" [{"page" 1} {"page" 2}]}
+   {"name" "a page size and a total" "page" {"total" "body.total"} "query" ["page"]
+    "options" {"startPage" 5} "answers" [{"res" {"pages" [3] "limit" 2 "total" 4}}
+      {"res" {"pages" [3] "limit" 2 "total" 4}}]
+    "urls" ["/w?page=5" "/w?page=6"] "paging" {"totalCount" 4 "nextPage" nil "hasMore" false}}
+   {"name" "a page size at another path" "page" {"size" "body.meta.size"} "query" ["page"]
+    "answers" [{"res" {"meta" {"size" 2}} "headers" {"x-total-count" "3"}}
+      {"res" {"meta" {"size" 2}} "headers" {"x-total-count" "3"}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"totalCount" 3 "nextPage" nil "hasMore" false}}
+   {"name" "a page size that only the request states" "options" {"limit" 2} "query" ["page"]
+    "answers" [{"res" {"size" 2} "headers" {"x-total-count" "3"}}]
+    "urls" ["/w?limit=2&page=1"] "paging" {"totalCount" 3 "nextPage" nil "hasMore" false}}
+   {"name" "a page size of 0" "query" ["page"]
+    "answers" [{"res" {"pageSize" 0} "headers" {"x-total-count" "3"}}]
+    "urls" ["/w?page=1"] "paging" {"totalCount" 3 "nextPage" nil "hasMore" false}}
+   {"name" "an empty page before the last" "page" {"pages" "headers.x-pages"} "query" ["page"]
+    "answers" [{"res" [1] "headers" {"x-pages" "3"}} {"res" [] "headers" {"x-pages" "3"}}]
+    "urls" ["/w?page=1" "/w?page=2"]
+    "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "a page count beside a link that is not next" "query" ["page"]
+    "answers" [{"res" {"last_page" 3} "headers" {"link" "</w?page=1>; rel=prev"}}]
+    "urls" ["/w?page=1"] "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "a page count beside an empty header" "query" ["page"]
+    "answers" [{"res" {"pageCount" 3} "headers" {"x-next-page" ""}}]
+    "urls" ["/w?page=1"] "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "a page count beside a next of null" "query" ["page"]
+    "answers" [{"res" {"totalPages" 3 "next" nil}}]
+    "urls" ["/w?page=1"] "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "a page count beside a flag the model names" "page" {"more" "body.meta.more"}
+    "query" ["page"] "answers" [{"res" {"totalPages" 3}}]
+    "urls" ["/w?page=1"] "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "a page count on a route that takes no page"
+    "answers" [{"res" {"totalPages" 3}}]
+    "urls" ["/w?page=1"] "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "a page count from page 0" "page" {"pages" "headers.x-pages"} "query" ["page"]
+    "options" {"startPage" 0} "answers" [{"res" [1 2] "headers" {"x-pages" "3"}}
+      {"res" [3 4] "headers" {"x-pages" "3"}} {"res" [5] "headers" {"x-pages" "3"}}]
+    "urls" ["/w?page=0" "/w?page=1" "/w?page=2"]
+    "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "the next page by its header from page 0" "query" ["page"] "options" {"startPage" 0}
+    "answers" [{"res" [1 2] "headers" {"x-next-page" "1"}}
+      {"res" [3 4] "headers" {"x-next-page" "2"}} {"res" [5] "headers" {"x-next-page" ""}}]
+    "urls" ["/w?page=0" "/w?page=1" "/w?page=2"] "paging" {"nextPage" nil "hasMore" false}}
+   {"name" "GraphQL cursors" "vars" ["after"] "body" {"query" "q"}
+    "answers" [{"res" {"data" {"w" {"pageInfo" {"endCursor" "c2" "hasNextPage" true}}}}}
+      {"res" {"data" {"w" {"pageInfo" {"endCursor" "c3" "hasNextPage" false}}}}}]
+    "urls" ["/w" "/w"] "paging" {"cursor" "c3" "hasMore" false "unreachable" nil}
+    "bodies" [{"query" "q" "variables" {}} {"query" "q" "variables" {"after" "c2"}}]}
+   {"name" "a null GraphQL cursor" "vars" ["after"] "body" {"query" "q"}
+    "answers" [{"res" {"data" {"w" {"pageInfo" {"endCursor" nil}}}}}]
+    "urls" ["/w"] "paging" {"cursor" nil "hasMore" false "unreachable" nil}}
+   {"name" "a GraphQL cursor without its variable" "vars" [] "body" {"query" "q"}
+    "answers" [{"res" {"data" {"w" {"pageInfo" {"endCursor" "c2" "hasNextPage" true}}}}}]
+    "urls" ["/w"] "paging" {"cursor" "c2" "hasMore" false "unreachable" true}}])
+
+(defn- graphql-point [names]
+  (node {"kind" "graphql" "method" "POST"
+         "graphql" {"vars" (mapv (fn [n] {"name" n}) names)
+                    "page" {"connpath" "data.w" "cursor" "pageInfo.endCursor" "more" "pageInfo.hasNextPage"}}}))
 
 ;; A point as the generated config writes it.
-(defn- paging-point [c]
+(defn- http-point [c]
   (let [page (into {} (map (fn [[part path]] [part (str "`" path "`")]) (get c "page")))
         point {"kind" "http" "method" "GET"
                "args" {"query" (mapv (fn [n] {"name" n "orig" n "kind" "query"}) (get c "query"))}
                "transform" (cond-> {"res" "`body.items`"} (seq page) (assoc "page" page))}
         fields (get c "fields")]
     (node (if fields (assoc point "method" "POST" "fields" fields) point))))
+
+(defn- paging-point [c]
+  (if-let [names (get c "vars")] (graphql-point names) (http-point c)))
 
 ;; The documented hasMore loop, one request per page.
 (defn- paging-walk [reply & opts]
@@ -1495,8 +1681,12 @@
     ;; ---- paging ----
     (doseq [c paging-cases]
       (check (str "paging-follows-what-the-config-says: " (get c "name")) "paging"
-             (fn [] (let [[server calls] (recording-server
-                                          (fn [_n _fd] [(make-response 200 (node (get c "res")) (node (get c "headers"))) nil]))
+             (fn [] (let [answers (get c "answers" [c])
+                          pages (count answers)
+                          [server calls] (recording-server
+                                          (fn [n _fd]
+                                            (let [answer (nth answers (dec (min n pages)))]
+                                              [(make-response 200 (node (get answer "res")) (node (get answer "headers"))) nil])))
                           h (make-harness [{"name" "paging" "options" (node (get c "options" {}))}] :server server)
                           paging (vs/jm)]
                       (doseq [[n path] (map-indexed vector (get c "urls"))]
@@ -1506,7 +1696,8 @@
                         (t/is-eq (str (vs/getprop (nth @calls n) "url")) (str "http://api.test" path) "url")
                         (when-let [body (get-in c ["bodies" n])]
                           (t/is-deep (core/json-parse (mget (vs/getprop (nth @calls n) "fetchdef") "body")) (node body) "body"))
-                        (when (zero? n)
+                        (when (< (inc n) pages) (t/is-eq (mget paging "hasMore") true "another page"))
+                        (when (= (inc n) pages)
                           (doseq [[k want] (get c "paging")] (t/is-eq (mget paging k) want k))))))))
     (check "paging-stamps-and-reads-headers" "paging"
            (fn [] (let [[server calls] (recording-server

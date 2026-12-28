@@ -10,9 +10,6 @@ import { SCAFFOLD } from './actionharness'
 import { PAGING_CASES, PAGING_WALKS } from './pagingcases'
 
 
-const UNWALKED = ['clojure', 'csharp', 'elixir', 'ocaml', 'scala', 'swift', 'zig']
-
-
 const PAGING_SOURCE: Record<string, string> = {
   c: 'feature/paging.c',
   clojure: 'src/sdk/features.clj',
@@ -129,7 +126,7 @@ describe('paging parity', () => {
     deepStrictEqual(Object.keys(PAGING_SUITE).sort(), Object.keys(PAGING_SOURCE).sort())
     const missing = Object.keys(PAGING_SUITE).flatMap((t: string) => {
       const suite = template(t, PAGING_SUITE[t])
-      return [...PAGING_CASES, ...(UNWALKED.includes(t) ? [] : PAGING_WALKS)]
+      return [...PAGING_CASES, ...PAGING_WALKS]
         .filter((c: any) => !new RegExp(`["']${c.name}\\\\?["']`).test(suite))
         .map((c: any) => t + ': ' + c.name)
     })

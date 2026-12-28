@@ -1766,23 +1766,22 @@ let paging_resolve (link : string) (url : string) : string =
     end
   end
 
+(* A URL's path as it is written, and the pairs of its query decoded. *)
+let paging_split (url : string) : string * (string * string) list =
+  let skip = paging_origin_len url in
+  let link = fst (paging_cut (String.sub url skip (String.length url - skip)) '#') in
+  let (path, query) = paging_cut link '?' in
+  let decoded pair =
+    let (key, v) = paging_cut pair '=' in
+    (paging_unescape key, paging_unescape (Option.value v ~default:"")) in
+  let pairs = String.split_on_char '&' (Option.value query ~default:"") in
+  (path, List.map decoded (List.filter (fun pair -> pair <> "") pairs))
+
 (* The request goes to the link's path and query, on the SDK's own origin. *)
 let paging_follow (spec : spec) (next : string) : unit =
-  let skip = paging_origin_len next in
-  let rest = String.sub next skip (String.length next - skip) in
-  let rest = match String.index_opt rest '#' with Some i -> String.sub rest 0 i | None -> rest in
-  let path, rawquery = match String.index_opt rest '?' with
-    | Some i -> String.sub rest 0 i, String.sub rest (i + 1) (String.length rest - i - 1)
-    | None -> rest, "" in
+  let (path, pairs) = paging_split next in
   let query = empty_map () in
-  List.iter (fun pair ->
-      if pair <> "" then
-        match String.index_opt pair '=' with
-        | Some i ->
-          setp query (paging_unescape (String.sub pair 0 i))
-            (Str (paging_unescape (String.sub pair (i + 1) (String.length pair - i - 1))))
-        | None -> setp query (paging_unescape pair) (Str ""))
-    (String.split_on_char '&' rawquery);
+  List.iter (fun (k, v) -> setp query k (Str v)) pairs;
   List.iter (fun k -> setp query k (getp spec.sp_query k)) spec.sp_authquery;
   spec.sp_base <- String.sub spec.sp_base 0 (paging_origin_len spec.sp_base);
   spec.sp_prefix <- "";
@@ -1796,15 +1795,50 @@ let paging_form (point : value) : value = getpath_s point "transform.page"
 
 (* What the answer holds at a path the model writes between backticks. *)
 let paging_at (answer : value) (path : value) : value = match path with
-  | Str p -> getpath_s answer (String.concat "" (String.split_on_char '`' p))
+  | Str p when p <> "" -> getpath_s answer (String.concat "" (String.split_on_char '`' p))
   | _ -> Noval
 
-(* A cursor or a link is text or a number. An empty text is none, as a last
- * page's cursor often is. *)
+(* What the next page can be asked for with, best first. *)
+let paging_parts = ["cursor"; "next"; "nextPage"]
+
+(* The places of a next page in a body. A body with one of them, even an empty
+ * one, says there whether a page follows, and its counts are not read. *)
+let paging_places = ["next"; "cursor"; "nextCursor"; "next_cursor"; "nextPage"; "next_page";
+                     "hasMore"; "has_more"]
+
+let paging_pages = ["totalPages"; "total_pages"; "pageCount"; "page_count"; "lastPage"; "last_page";
+                    "numPages"; "num_pages"; "pages"]
+
+let paging_sizes = ["pageSize"; "page_size"; "perPage"; "per_page"; "itemsPerPage"; "items_per_page";
+                    "limit"]
+
+(* A link, a page number or a count is text or a number. A last page often
+ * holds blank text where the others hold a cursor. *)
 let paging_mark (v : value) : value = match v with
   | Num _ -> v
-  | Str s when s <> "" -> v
+  | Str s when String.trim s <> "" -> v
   | _ -> Noval
+
+(* What stands for a next page. A scan that is over holds 0 there. *)
+let paging_next (v : value) : value = match paging_mark v with
+  | Num 0. | Str "0" -> Noval
+  | mark -> mark
+
+let paging_num (v : value) : value =
+  match float_of_string_opt (String.trim (vstr_of v)) with
+  | Some n when Float.is_finite n -> Num n
+  | _ -> Noval
+
+(* A whole number, or text of digits alone. *)
+let paging_whole (v : value) : float option =
+  let text = vstr_of (paging_mark v) in
+  if Sdk_binary.digits text && String.length text <= 18 then Some (float_of_string text) else None
+
+let paging_has (v : value) (name : string) : bool = match v with
+  | Map m -> omap_has m name
+  | _ -> false
+
+let paging_graphql (point : value) : bool = getp point "kind" = Str "graphql"
 
 let paging_in_body (point : value) (name : string) : bool =
   match getp point "fields" with
@@ -1812,11 +1846,109 @@ let paging_in_body (point : value) (name : string) : bool =
   | _ -> false
 
 let paging_declares (point : value) (name : string) : bool =
-  paging_in_body point name ||
-  (match getpath_s point "args.query" with
-   | List r ->
-     List.exists (fun arg -> getp arg "name" = Str name || getp arg "orig" = Str name) !r
-   | _ -> false)
+  let among path = match getpath_s point path with
+    | List r ->
+      List.exists (fun arg -> getp arg "name" = Str name || getp arg "orig" = Str name) !r
+    | _ -> false in
+  paging_in_body point name || among "args.query" || among "graphql.vars"
+
+(* The name a cursor or a page number travels under. *)
+let paging_param (options : value) (point : value) (part : string) : string =
+  if part = "nextPage" then opt_str options "pageParam" ~default:"page"
+  else if paging_graphql point then opt_str options "afterVar" ~default:"after"
+  else opt_str options "cursorParam" ~default:"cursor"
+
+(* The link a value holds. HAL writes one as an object. *)
+let paging_link_of (v : value) (mode : string) : value = match v with
+  | Map _ ->
+    let text key = match getp v key with Str _ as s -> paging_mark s | _ -> Noval in
+    (match text "href" with Noval -> text "url" | href -> href)
+  | _ ->
+    let next = paging_next v in
+    if paging_is_link next mode then next else Noval
+
+(* Text or a number, and an object or a list too where the body carries it. *)
+let paging_cursor (options : value) (point : value) (v : value) : value =
+  if isnode v && not (isempty v) && paging_in_body point (paging_param options point "cursor")
+  then v
+  else paging_next v
+
+(* Whether a number in `next` is that of a page: the route takes one, and no
+ * cursor. *)
+let paging_by_number (options : value) (point : value) : bool =
+  let declares part = paging_declares point (paging_param options point part) in
+  opt_str options "next" ~default:"auto" <> "cursor" && declares "nextPage" && not (declares "cursor")
+
+(* The parts a route can be asked with, best first. A link holds its own
+ * request, and a server may ignore a name that its route does not declare. *)
+let paging_order (options : value) (point : value) : string list =
+  let known part = part = "next" || paging_declares point (paging_param options point part) in
+  if paging_graphql point then List.filter known ["cursor"]
+  else
+    let (declared, loose) = List.partition known paging_parts in
+    declared @ loose
+
+(* A URL's path and the pairs of its query in order, without the credential and
+ * with the page size a followed link is given. *)
+let paging_own (options : value) (spec : spec) (url : string) : string * (string * string) list =
+  let (path, pairs) = paging_split url in
+  let limit = getp options "limit" in
+  let limit_param = opt_str options "limitParam" ~default:"limit" in
+  let pairs =
+    if given limit && not (List.mem_assoc limit_param pairs) then (limit_param, vstr_of limit) :: pairs
+    else pairs in
+  let rec bare s =
+    if s <> "" && s.[0] = '/' then bare (String.sub s 1 (String.length s - 1)) else s in
+  (bare path, List.sort compare (List.filter (fun (k, _) -> not (List.mem k spec.sp_authquery)) pairs))
+
+(* Whether following a link would send the request just answered once more. *)
+let paging_repeats (options : value) (ctx : ctx) (link : string) : bool = match ctx.c_spec with
+  | Some spec when spec.sp_url <> "" ->
+    paging_own options spec spec.sp_url = paging_own options spec link
+  | _ -> false
+
+let paging_asked (options : value) (ctx : ctx) (part : string) : value = match ctx.c_spec with
+  | None -> Noval
+  | Some spec ->
+    let name = paging_param options ctx.c_point part in
+    if paging_graphql ctx.c_point then getp (getp spec.sp_body "variables") name
+    else if ismap spec.sp_body && paging_in_body ctx.c_point name then getp spec.sp_body name
+    else getp spec.sp_query name
+
+(* Whether a part holds what the request just answered was asked for with. *)
+let paging_same (options : value) (ctx : ctx) (part : string) (v : value) : bool = match part, v with
+  | "next", Str link -> paging_repeats options ctx link
+  | _ ->
+    let was = paging_asked options ctx part in
+    given was && given v && stringify was = stringify v
+
+(* The walk goes on with the first part that asks for something new, else with
+ * the cursor of a scroll. A part that comes before it leaves the record. *)
+let paging_advance (options : value) (ctx : ctx) (paging : value) : unit =
+  let order = paging_order options ctx.c_point in
+  let held = List.filter (fun part -> given (getp paging part)) order in
+  let fresh part = not (paging_same options ctx part (getp paging part)) in
+  let scrolls part =
+    part = "cursor" && paging_declares ctx.c_point (paging_param options ctx.c_point part) in
+  let chosen = match List.find_opt fresh held with
+    | None -> List.find_opt scrolls held
+    | part -> part in
+  setp paging "hasMore" (Bool (chosen <> None));
+  match chosen with
+  | None -> setp paging "unreachable" (Bool true)
+  | Some part ->
+    let rec leave = function
+      | before :: rest when before <> part -> setp paging before Noval; leave rest
+      | _ -> () in
+    leave order
+
+(* The page after the one asked for, on a route that takes a page number. *)
+let paging_page_after (options : value) (ctx : ctx) : float option =
+  if paging_graphql ctx.c_point
+  || not (paging_declares ctx.c_point (paging_param options ctx.c_point "nextPage")) then None
+  else match paging_num (paging_asked options ctx "nextPage") with
+    | Num n -> Some (n +. 1.)
+    | _ -> None
 
 (* A route that takes or answers a cursor and declares no page number starts
  * without one, since its server may refuse a parameter it does not declare. *)
@@ -1838,25 +1970,146 @@ let paging_fill (spec : spec) (point : value) (name : string) (v : value) : unit
   let into = paging_place spec point name in
   if given v && is_nullish (getp into name) then setp into name v
 
+(* Whether the counts in an answer leave a page after this one: the number of
+ * pages, else a page's size and the total. *)
+let paging_counts (options : value) (ctx : ctx) (answer : value) (total : value) : bool =
+  let parts = paging_form ctx.c_point in
+  let headers = getp answer "headers" and body = getp answer "body" in
+  let tally part names = match getp parts part with
+    | Noval | Null -> List.find_map (fun name -> paging_whole (getp body name)) names
+    | path -> paging_whole (paging_at answer path) in
+  let stated =
+    List.exists (fun part -> given (getp parts part)) ["cursor"; "next"; "more"]
+    || List.exists (fun name -> given (header_ci headers name)) ["link"; "x-next-page"]
+    || List.exists (paging_has body) paging_places in
+  match paging_page_after options ctx with
+  | Some after when not stated ->
+    let asked = after -. (match getp options "startPage" with Num n -> n | _ -> 1.) in
+    (match tally "pages" paging_pages, tally "size" paging_sizes, total with
+     | Some pages, _, _ -> asked < pages
+     | None, Some size, Num total -> 0. < size && asked *. size < total
+     | _ -> false)
+  | _ -> false
+
+(* The link a `Link` header gives as the next one. *)
+let rec paging_next_link (header : string) : value =
+  match String.index_opt header '<' with
+  | None -> Noval
+  | Some i ->
+    (match String.index_from_opt header i '>' with
+     | None -> Noval
+     | Some j ->
+       let rest = String.sub header (j + 1) (String.length header - j - 1) in
+       let rel = String.concat "" (String.split_on_char ' ' (string_lower rest)) in
+       let names word =
+         let n = String.length word in String.length rel >= n && String.sub rel 0 n = word in
+       if names ";rel=\"next" || names ";rel=next" then
+         paging_mark (Str (String.sub header (i + 1) (j - i - 1)))
+       else paging_next_link rest)
+
+let paging_read (options : value) (ctx : ctx) (result : result) (no_records : bool) : unit =
+  let point = ctx.c_point in
+  let headers = match result.rt_headers with Map _ as m -> m | _ -> empty_map () in
+  let body = result.rt_body in
+  let mode = opt_str options "next" ~default:"auto" in
+  (* The parts of a page the model finds in the answer. Each is read at its
+   * path alone, and the others under their usual names in the body. *)
+  let parts = paging_form point in
+  let answer = jo [("headers", headers); ("body", body)] in
+  let named part = given (getp parts part) in
+  let found part = paging_at answer (getp parts part) in
+  let total = match paging_num (header_ci headers "x-total-count") with
+    | Noval -> paging_num (found "total")
+    | n -> n in
+  let paging = jo [
+      ("page", paging_num (header_ci headers "x-page"));
+      ("totalCount", total);
+      ("nextPage", paging_next (paging_num (header_ci headers "x-next-page")));
+      ("next", paging_next_link (vstr_of (header_ci headers "link")));
+      ("cursor", Noval); ("hasMore", Bool false) ] in
+  let lacks part = is_nullish (getp paging part) in
+  (* Whether another page follows, where the answer states it. *)
+  let explicit_more = ref None in
+  let flag v = match v with Bool b -> explicit_more := Some b | _ -> () in
+  (* Relay connections carry the cursor in pageInfo, at the path the model
+   * recorded for this op. *)
+  let gqlpage = getpath_s point "graphql.page" in
+  (match gqlpage, body with
+   | Map _, Map _ ->
+     (* `connpath` locates the connection object inside the response envelope
+      * (data.<field>); the cursor/more paths are relative to it. *)
+     let conn = match paging_at body (getp gqlpage "connpath") with
+       | Noval | Null -> body
+       | sub -> sub in
+     setp paging "cursor" (paging_mark (paging_at conn (getp gqlpage "cursor")));
+     flag (paging_at conn (getp gqlpage "more"))
+   | _ -> ());
+  (* A `next` is a link, the number of a page, a cursor, or whether one
+   * follows. *)
+  let held = if named "next" then found "next" else getp body "next" in
+  let next = paging_cursor options point held in
+  (match paging_link_of held mode, paging_whole next with
+   | (Str _ as href), _ -> if named "next" || lacks "next" then setp paging "next" href
+   | _, Some page when paging_by_number options point ->
+     if lacks "nextPage" then setp paging "nextPage" (Num page)
+   | _ -> if given next then setp paging "cursor" next);
+  if named "cursor" then setp paging "cursor" (paging_cursor options point (found "cursor"));
+  flag (if named "more" then found "more" else held);
+  (* Body-level signals; camelCase forms win over snake_case ones. Beside a next
+   * cursor, even an empty one, `cursor` names the page at hand. *)
+  let first read names =
+    Option.value (List.find_opt given (List.map (fun name -> read (getp body name)) names)) ~default:Noval in
+  let beside = paging_has body "nextCursor" || paging_has body "next_cursor" in
+  let cursor = first (paging_cursor options point)
+      (if beside then ["nextCursor"; "next_cursor"] else ["cursor"]) in
+  if given cursor && not (named "cursor") then setp paging "cursor" cursor;
+  let number = first paging_next ["nextPage"; "next_page"] in
+  (match paging_whole number, paging_link_of number mode with
+   | None, (Str _ as along) -> if not (named "next") && lacks "next" then setp paging "next" along
+   | _ -> if lacks "nextPage" then setp paging "nextPage" number);
+  if not (named "more") then List.iter (fun name -> flag (getp body name)) ["has_more"; "hasMore"];
+  (* A link to another origin is recorded, never followed, and ends the walk. *)
+  let base = match ctx.c_spec with
+    | Some spec -> spec.sp_base
+    | None -> (match Sdk_option.option ctx (Sdk_option.entry "base") with
+        | Str s -> s
+        | _ -> "") in
+  (match ctx.c_spec, getp paging "next" with
+   | Some spec, Str l -> setp paging "next" (Str (paging_resolve l spec.sp_url))
+   | _ -> ());
+  (match getp paging "next" with
+   | Str l when paging_foreign l base ->
+     setp paging "foreign" (Str l); setp paging "next" Noval
+   | _ -> ());
+  (* An unchanged cursor is no next one where no record came with it, or where
+   * the link that was followed held it. *)
+  let followed = match ctx.c_spec with Some spec -> spec.sp_followed | None -> false in
+  if (no_records || followed) && paging_same options ctx "cursor" (getp paging "cursor") then
+    setp paging "cursor" Noval;
+  (* What the server states wins over what a cursor implies: a last page
+   * normally carries both an end cursor and `hasNextPage: false`. *)
+  let offered = not (List.for_all lacks ("foreign" :: paging_parts)) in
+  let more = match !explicit_more with
+    | Some said -> said
+    | None -> offered || (not no_records && paging_counts options ctx answer total) in
+  if more then begin
+    (match paging_page_after options ctx with
+     | Some page when not offered -> setp paging "nextPage" (Num page)
+     | _ -> ());
+    paging_advance options ctx paging
+  end;
+  result.rt_paging <- paging;
+  (match ctx.c_ctrl.ctrl_paging, paging with
+   (* The caller holds this map: refill it in place. *)
+   | Map held, Map record -> held.entries <- record.entries
+   | _ -> ctx.c_ctrl.ctrl_paging <- paging);
+  track_set (cc ctx) "paging" (jo [("last", paging)])
+
 let paging_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "paging"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   let is_list ctx = List.mem ctx.c_op.op_name (opt_str_list !options "ops" ~default:["list"]) in
-  let num_of v = match v with
-    | Noval | Null -> Noval
-    | _ -> (try Num (float_of_string (String.trim (vstr_of v))) with _ -> Noval) in
-  let extract_next link =
-    match String.index_opt link '<', String.index_opt link '>' with
-    | Some i, Some j when j > i ->
-      let inner = String.sub link (i + 1) (j - i - 1) in
-      let rest = string_lower (String.sub link (j + 1) (String.length link - j - 1)) in
-      let contains hay needle =
-        let hl = String.length hay and nl = String.length needle in
-        let rec go k = if k + nl > hl then false else if String.sub hay k nl = needle then true else go (k + 1) in
-        nl = 0 || go 0 in
-      if contains rest "rel" && contains rest "next" then Some inner else None
-    | _ -> None in
   f.f_init <- (fun _ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts);
@@ -1874,15 +2127,18 @@ let paging_feature () : feature =
               * string. This hook runs after make_spec, so spec.sp_body already
               * holds the { query, variables } envelope, and before
               * make_fetch_def serialises it. *)
-             if get_str_d ctx.c_point "kind" "" = "graphql" then
+             if paging_graphql ctx.c_point then
                graphql_pre_request !options spec ctx.c_point paging
              else begin
-               (match getp paging "cursor" with
-                | Noval | Null when (match getp paging "next" with
-                    | Str l -> not (paging_foreign l spec.sp_base)
-                    | _ -> false) ->
-                  paging_follow spec (vstr_of (getp paging "next"))
-                | Noval | Null ->
+               let asks part = match part, getp paging part with
+                 | "next", Str link -> not (paging_foreign link spec.sp_base)
+                 | "next", _ -> false
+                 | _, v -> given v in
+               (match List.find_opt asks (paging_order !options ctx.c_point) with
+                | Some "cursor" ->
+                  setp (paging_place spec ctx.c_point cursor_param) cursor_param (getp paging "cursor")
+                | Some "next" -> paging_follow spec (vstr_of (getp paging "next"))
+                | _ ->
                   (* A record written back by PreResult holds the page just
                    * fetched as `page` and the one to fetch as `nextPage`, so
                    * nextPage wins. *)
@@ -1892,137 +2148,18 @@ let paging_feature () : feature =
                   let page =
                     if given page || paging_by_cursor ctx.c_point cursor_param page_param then page
                     else (match getp !options "startPage" with Num n -> Num n | _ -> Num 1.) in
-                  paging_fill spec ctx.c_point page_param page
-                | c -> setp (paging_place spec ctx.c_point cursor_param) cursor_param c);
+                  paging_fill spec ctx.c_point page_param page);
                paging_fill spec ctx.c_point limit_param (getp !options "limit")
              end)
         | "PreResult" ->
+          Option.iter (fun result -> paging_read !options ctx result false) ctx.c_result
+        (* Only now are the records of a page unwrapped. One without any ends a
+         * scroll. *)
+        | "PreDone" ->
           (match ctx.c_result with
-           | None -> ()
-           | Some result ->
-             let headers = match result.rt_headers with Map _ as m -> m | _ -> empty_map () in
-             let body = result.rt_body in
-             (* The parts of a page the model finds in the answer. Each is read
-              * at its path alone, and the others under their usual names in
-              * the body. *)
-             let parts = paging_form ctx.c_point in
-             let answer = jo [("headers", headers); ("body", body)] in
-             let named part = given (getp parts part) in
-             let found part = paging_at answer (getp parts part) in
-             let total = match num_of (header_ci headers "x-total-count") with
-               | Noval -> num_of (found "total")
-               | n -> n in
-             let paging = jo [
-               ("page", num_of (header_ci headers "x-page"));
-               ("totalCount", total);
-               ("nextPage", num_of (header_ci headers "x-next-page"));
-               ("next", Noval); ("cursor", Noval); ("hasMore", Bool false) ] in
-             (match header_ci headers "link" with
-              | Noval | Null -> ()
-              | l -> (match extract_next (vstr_of l) with Some n -> setp paging "next" (Str n) | None -> ()));
-             (* Relay connections carry the cursor in pageInfo, at the path
-              * the model recorded for this op. `explicit_more` is set when
-              * the server states hasMore outright, rather than leaving it to
-              * be inferred from the presence of a cursor. *)
-             let explicit_more = ref false in
-             let gqlpage = getpath_s ctx.c_point "graphql.page" in
-             (match gqlpage, body with
-              | Map _, Map _ ->
-                (* `connpath` locates the connection object inside the
-                 * response envelope (data.<field>); the cursor/more paths are
-                 * relative to it. *)
-                let connpath = get_str_d gqlpage "connpath" "" in
-                let conn =
-                  if connpath = "" then body
-                  else (match getpath_s body connpath with
-                        | Noval | Null -> body
-                        | sub -> sub) in
-                let cursorpath = get_str_d gqlpage "cursor" "" in
-                if cursorpath <> "" then
-                  (match getpath_s conn cursorpath with
-                   | Noval | Null -> ()
-                   | c -> setp paging "cursor" c);
-                let morepath = get_str_d gqlpage "more" "" in
-                if morepath <> "" then
-                  (match getpath_s conn morepath with
-                   | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
-                   | _ -> ())
-              | _ -> ());
-             let mode = opt_str !options "next" ~default:"auto" in
-             (match paging_mark (found "next") with
-              | Noval -> ()
-              | n -> setp paging (if paging_is_link n mode then "next" else "cursor") n);
-             if named "cursor" then setp paging "cursor" (paging_mark (found "cursor"));
-             (match found "more" with
-              | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
-              | _ -> ());
-             (match body with
-              | Map _ ->
-                (match getp body "next" with
-                 | Noval | Null -> ()
-                 | _ when named "next" -> ()
-                 | n when paging_is_link n mode ->
-                   if is_nullish (getp paging "next") then setp paging "next" n
-                 | n -> if not (named "cursor") then setp paging "cursor" n);
-                (* Both spellings, camelCase last so it wins when a body
-                 * carries the two. *)
-                if not (named "cursor") then
-                  List.iter (fun k -> match getp body k with
-                      | Noval | Null -> ()
-                      | c -> setp paging "cursor" c) ["next_cursor"; "cursor"; "nextCursor"];
-                if is_nullish (getp paging "nextPage") then begin
-                  let np = (match getp body "nextPage" with
-                      | Noval | Null -> getp body "next_page"
-                      | v -> v) in
-                  (match np with Num _ | Str _ -> setp paging "nextPage" np | _ -> ())
-                end;
-                if not (named "more") then
-                  List.iter (fun k -> match getp body k with
-                      | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
-                      | _ -> ()) ["has_more"; "hasMore"]
-              | _ -> ());
-             (* A link to another origin is recorded, never followed, and
-              * ends the walk. *)
-             let base = match ctx.c_spec with
-               | Some sp -> sp.sp_base
-               | None -> (match Sdk_option.option ctx (Sdk_option.entry "base") with
-                   | Str s -> s
-                   | _ -> "") in
-             (match ctx.c_spec, getp paging "next" with
-              | Some sp, Str l -> setp paging "next" (Str (paging_resolve l sp.sp_url))
-              | _ -> ());
-             (match getp paging "next" with
-              | Str l when paging_foreign l base ->
-                setp paging "foreign" (Str l); setp paging "next" Noval
-              | _ -> ());
-             (* Cursor presence only INFERS another page. When the server
-              * stated the answer outright — relay's `hasNextPage: false`, or
-              * a body `hasMore` — that wins: a final page normally carries
-              * both an end cursor and hasNextPage false, and inferring from
-              * the cursor there would send the caller back for a page that
-              * does not exist, forever. *)
-             if not !explicit_more then begin
-               let hm = (getp paging "hasMore" = Bool true)
-                        || not (is_nullish (getp paging "next"))
-                        || not (is_nullish (getp paging "cursor"))
-                        || not (is_nullish (getp paging "nextPage")) in
-               setp paging "hasMore" (Bool hm)
-             end;
-             if not (is_nullish (getp paging "foreign")) && is_nullish (getp paging "cursor")
-                && is_nullish (getp paging "nextPage") then
-               setp paging "hasMore" (Bool false);
-             result.rt_paging <- paging;
-             (* The record reached the caller through ctrl in every other typed
-              * port and through nothing here, so a caller who asked for paging
-              * got the pages and never the signals to continue. *)
-             (match ctx.c_ctrl.ctrl_paging with
-              | Map _ as held ->
-                (* The caller holds this map: refill it in place. Every key of
-                 * the record is written, so no key of an earlier page lives on. *)
-                List.iter (fun k -> setp held k (getp paging k))
-                  ["page"; "totalCount"; "nextPage"; "next"; "cursor"; "foreign"; "hasMore"]
-              | _ -> ctx.c_ctrl.ctrl_paging <- paging);
-             track_set (cc ctx) "paging" (jo [("last", paging)]))
+           | Some ({ rt_resdata = List records; _ } as result)
+             when given result.rt_paging && !records = [] -> paging_read !options ctx result true
+           | _ -> ())
         | _ -> ());
   f
 
