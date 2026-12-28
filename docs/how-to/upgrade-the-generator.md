@@ -7355,7 +7355,7 @@ nothing changes.
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
 part that names your project:
 
-### Expect the entities of a `go` or `c` SDK to share their code
+### Expect the entities of a `go`, `c` or `rust` SDK to share their code
 
 The file of each entity held its own copy of the code that runs an operation,
 beside the methods that are the same in every entity. The SDK now holds that
@@ -7366,6 +7366,7 @@ program calls changes. For 40 entities of ten fields:
 | --- | --- | --- | --- |
 | `go` | `entity/entity_base.go` | 754 KB | 345 KB |
 | `c` | `core/entity_base.h` and `core/entity_base.c` | 779 KB | 307 KB |
+| `rust` | `core/entity_base.rs` | 818 KB | 366 KB |
 
 A project that keeps an edited copy of the entity fragment,
 `Entity.fragment.<ext>`, in its `.sdk/src/cmp/<target>/fragment/` moves an edit

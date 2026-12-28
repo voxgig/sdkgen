@@ -3846,6 +3846,13 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         /^voxgig_value\* entity_stream\([^)]*\) \{/gm,
         /^void entity_store_match\([^)]*\) \{/gm, /^void entity_store_data\([^)]*\) \{/gm],
     },
+    rust: {
+      entity: /^rust\/entity\/(?!mod\.|types\.)\w+\.rs$/,
+      base: 'rust/core/entity_base.rs',
+      body: /\b(make_point|make_spec|make_request|make_response|make_result|done|clean_explain)\(|\.res(data|match)\b/,
+      declares: [/^ +(pub\(crate\) )?fn run_op\(/gm, /^ +fn run_steps\(/gm, /^fn stream_items\(/gm,
+        /^ +(pub\(crate\) )?fn store_match\(/gm, /^ +(pub\(crate\) )?fn store_data\(/gm],
+    },
   }
 
   for (const [target, { entity, base, body, declares }] of Object.entries(ENTITY_RUNNER)) {
