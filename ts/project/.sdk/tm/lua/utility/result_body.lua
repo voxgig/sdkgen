@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: result_body
 
 local vs = require("utility.struct.struct")
+local response_body = require("utility.response_body")
 local unreadable_body = require("utility.unreadable_body")
 
 -- What an error answer to a file point is read to.
@@ -49,10 +50,19 @@ local function result_body_util(ctx)
     return result
   end
 
+  if result ~= nil and response ~= nil and result.err == nil
+      and (response.stream ~= nil or response.body ~= nil)
+      and response_body.is_event_answer(ctx, result.status, response.headers) then
+    result.err = response_body.read_events(ctx, response, result)
+    return result
+  end
+
   if result ~= nil then
     if response ~= nil and response.json_func ~= nil and (response.body ~= nil or response.json_only) then
       local json_data = response.json_func()
       result.body = json_data
+    elseif response ~= nil and result.err ~= nil then
+      require("utility.transfer").cancel_body(response)
     end
     if response ~= nil and type(response.body) == "string" then
       result.text = response.body

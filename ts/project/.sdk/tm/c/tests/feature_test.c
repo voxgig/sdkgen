@@ -38,6 +38,11 @@ static voxgig_value* rep_boom(void* ud, int64_t n, voxgig_value* fd, Context* ct
   *e = context_make_error(ctx, "boom", "boom");
   return NULL;
 }
+static voxgig_value* rep_fails(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd;
+  *e = context_make_error(ctx, (const char*)ud, "no answer");
+  return NULL;
+}
 #define RETRY_SECRET "sk-retry-secret-0123456789"
 static voxgig_value* rep_quotes_secret(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
   (void)ud; (void)n; (void)fd;
@@ -486,6 +491,42 @@ static void test_retry_retries_transport_error_then_returns_it(void) {
   FhOpResult res = fh_op(&h, op_load());
   CHECK(!res.ok, "retry transport error: expected failure");
   CHECK_INT_EQ(rec_count(calls), 3, "retry transport error: 3 attempts");
+}
+
+static void test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(void) {
+  if (!fh_present("retry")) return;
+  struct { char* code; int sent, records, ms; } cases[] = {
+    {"fetch_getonly_block", 1, 0, 0}, {"fetch_tls", 1, 0, 0}, {"hmac_secret", 1, 0, 0}, {"request_aborted", 1, 0, 0},
+    {"timeout", 3, 2, 3}, {"netsim_conn", 3, 2, 3}, {"custom", 3, 2, 3},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    FhClock clock = fh_clock_new();
+    voxgig_value* calls;
+    Fetcher* srv = fh_recorder(rep_fails, cases[i].code, &calls);
+    Feature* rf = feature_retry_new();
+    FhFeat feats[] = {{rf, cmap(4, "retries", v_num(2), "minDelay", v_num(1),
+                               "jitter", v_bool(false), "sleep", fh_sleep_fn(&clock))}};
+    FhHarness h = fh_make(srv, feats, 1);
+    CHECK(!fh_op(&h, op_load()).ok, cases[i].code);
+    CHECK_INT_EQ(rec_count(calls), cases[i].sent, cases[i].code);
+    CHECK_INT_EQ(fh_track_int(rf, "retries"), cases[i].records, cases[i].code);
+    CHECK_INT_EQ(fh_t(&clock), cases[i].ms, cases[i].code);
+  }
+}
+
+static void test_retry_a_fingerprint_that_is_none_is_refused_once(void) {
+  if (!fh_present("retry")) return;
+  FhClock clock = fh_clock_new();
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(4, "base", v_str("https://127.0.0.1:1"),
+    "auth", cmap(1, "active", v_bool(false)), "tls", cmap(1, "fingerprint", v_str("none")),
+    "feature", cmap(1, "retry", cmap(2, "active", v_bool(true), "sleep", fh_sleep_fn(&clock))))), &err);
+  CHECK(NULL != sdk && NULL == err, "the client is made");
+  if (NULL == sdk) return;
+  utility_fetch(sdk_get_utility(sdk), sdk_get_root_ctx(sdk), "https://127.0.0.1:1/w",
+    cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+  CHECK_STR_EQ(NULL == err ? NULL : err->code, "fetch_tls", "a fingerprint that is none");
+  CHECK_INT_EQ(fh_t(&clock), 0, "a fingerprint that is none: ms waited");
 }
 
 static void test_retry_record_masks_a_secret_its_error_quotes(void) {
@@ -1170,6 +1211,48 @@ static void test_cache_keys_on_request_headers(void) {
   CHECK_INT_EQ(rec_count(calls), 2, "cache tenant header: 2 calls");
   fh_op(&h, op_load_headers("/w/1", cmap(1, "x-tenant", v_str("tenant-b"))));
   CHECK_INT_EQ(rec_count(calls), 2, "cache same headers: still 2 calls");
+}
+
+static void test_cache_leaves_out_a_header_written_anew_for_each_call(void) {
+  if (!fh_present("cache") || !fh_present("clienttrack") || !fh_present("telemetry")) return;
+  // Each writer, under names of its own as well, and a header of the caller's.
+  struct { Feature* writer; voxgig_value* names; const char* own; } cases[] = {
+    {feature_clienttrack_new(), v_map(), "X-Client-Id"},
+    {feature_clienttrack_new(), cmap(1, "request", v_str("X-Call")), "X-Request-Id"},
+    {feature_telemetry_new(), v_map(), "X-Mine"},
+    {feature_telemetry_new(),
+     cmap(3, "trace", v_str("X-A"), "span", v_str("X-B"), "parent", v_str("X-C")), "traceparent"},
+  };
+  const char* mine[] = {NULL, NULL, "a", "b", "b"};
+  const int want[] = {1, 1, 2, 3, 3};
+  for (int c = 0; c < 4; c++) {
+    voxgig_value* calls;
+    Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+    FhFeat feats[] = {{feature_cache_new(), cmap(1, "ttl", v_num(10000))},
+                      {cases[c].writer, cmap(1, "headers", cases[c].names)}};
+    FhHarness h = fh_make(srv, feats, 2);
+    for (int i = 0; i < 5; i++) {
+      fh_op(&h, op_load_headers("/w/1", mine[i] ? cmap(1, cases[c].own, v_str(mine[i])) : v_map()));
+      CHECK_INT_EQ(rec_count(calls), want[i], cases[c].own);
+    }
+  }
+}
+
+static void test_cache_idempotency_keys_keep_two_equal_writes_apart(void) {
+  if (!fh_present("cache") || !fh_present("idempotency")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+  voxgig_value* methods = v_list();
+  voxgig_list_push(voxgig_as_list(methods), v_str("GET"));
+  voxgig_list_push(voxgig_as_list(methods), v_str("POST"));
+  FhFeat feats[] = {{feature_cache_new(), cmap(1, "methods", methods)}, {feature_idempotency_new(), NULL}};
+  FhHarness h = fh_make(srv, feats, 2);
+  for (int i = 0; i < 2; i++) {
+    FhOpSpec o = op_load_path("/w");
+    o.op = "create";
+    fh_op(&h, o);
+  }
+  CHECK_INT_EQ(rec_count(calls), 2, "cache: the second write was sent");
 }
 
 static void test_cache_a_write_drops_its_collection(void) {
@@ -2802,6 +2885,129 @@ static void test_retry_download_body_not_retried(void) {
   CHECK(NULL != err && 1 == rec_count(calls), "retry download: the body fails, not requested again");
 }
 
+// =============================================================================
+// an answer the SDK does not hand on is let go, once
+// =============================================================================
+
+typedef struct {
+  int64_t statuses[4];
+  int nstatus;
+  int64_t* clock; // advanced by lag on each call, when set
+  int64_t lag;
+  bool fail;      // an error comes beside each answer
+  int released[4];
+} LgServer;
+
+static voxgig_value* lg_stream(void* ud, voxgig_value* arg) {
+  if (v_str_eq(arg, "cancel")) (*(int*)ud)++;
+  return voxgig_new_undef();
+}
+
+static voxgig_value* lg_reply(void* ud, int64_t n, voxgig_value* fetchdef, Context* ctx,
+                              PNError** err) {
+  (void)fetchdef;
+  LgServer* srv = (LgServer*)ud;
+  if (NULL != srv->clock) *srv->clock += srv->lag;
+  int64_t status = n <= srv->nstatus ? srv->statuses[n - 1] : 200;
+  voxgig_value* res = fh_response(status, cmap(1, "id", v_str("w1")), v_undef());
+  setp(res, "stream", vfn(lg_stream, &srv->released[n < 4 ? n - 1 : 3]));
+  *err = srv->fail ? context_make_error(ctx, "boom", "boom") : NULL;
+  return res;
+}
+
+static FhHarness lg_retry(LgServer* srv, voxgig_value* sleep) {
+  FhFeat feats[] = {{feature_retry_new(), cmap(4, "retries", v_num(3), "minDelay", v_num(1),
+    "jitter", v_bool(false), "sleep", sleep)}};
+  return fh_make(fh_recorder(lg_reply, srv, NULL), feats, 1);
+}
+
+static voxgig_value* lg_raise(void* ud, voxgig_value* arg) {
+  (void)arg;
+  *(volatile int*)ud = 1;
+  return voxgig_new_undef();
+}
+
+static void test_letgo_retry(void) {
+  if (!fh_present("retry")) return;
+  FhClock clock = fh_clock_new();
+  LgServer srv = { { 503, 503 }, 2, NULL, 0, false, { 0 } };
+  FhHarness h = lg_retry(&srv, fh_sleep_fn(&clock));
+  FhOpResult res = fh_op(&h, op_load());
+  char got[32];
+  snprintf(got, sizeof(got), "%d %d %d", srv.released[0], srv.released[1], srv.released[2]);
+  CHECK(res.ok, "let go: retry succeeds on its third attempt");
+  CHECK_STR_EQ(got, "1 1 0", "let go: each answer retry tries again after, once");
+
+  LgServer spent = { { 503 }, 1, NULL, 0, false, { 0 } };
+  h = lg_retry(&spent, fh_sleep_fn(&clock));
+  res = fh_op(&h, ft_put("PUT", vfn(ft_parts, calloc(1, sizeof(int))), false));
+  CHECK_STR_EQ(fh_err_code(res.err), "binary_source_spent", "let go: a spent stream");
+  CHECK_INT_EQ(spent.released[0], 1, "let go: the answer a spent stream ends on, once");
+
+  static volatile int flag;
+  flag = 0;
+  LgServer waited = { { 503 }, 1, NULL, 0, false, { 0 } };
+  h = lg_retry(&waited, vfn(lg_raise, (void*)&flag));
+  FhOpSpec o = op_load();
+  o.ctrl = cmap(1, "signal", cancel_signal(&flag));
+  res = fh_op(&h, o);
+  CHECK_STR_EQ(fh_err_code(res.err), "request_aborted", "let go: the caller ends the wait");
+  CHECK_INT_EQ(waited.released[0], 1, "let go: the answer in hand when the wait ends, once");
+}
+
+static void test_letgo_timeout(void) {
+  if (!fh_present("timeout")) return;
+  int released[2];
+  for (int i = 0; i < 2; i++) {
+    FhClock clock = fh_clock_new();
+    LgServer srv = { { 200 }, 1, clock.t, 60, 1 == i, { 0 } };
+    FhFeat feats[] = {{feature_timeout_new(), cmap(2, "ms", v_num(10), "now", fh_now_fn(&clock))}};
+    FhHarness h = fh_make(fh_recorder(lg_reply, &srv, NULL), feats, 1);
+    CHECK_STR_EQ(fh_err_code(fh_op(&h, op_load()).err), "timeout", "let go: the deadline passed");
+    released[i] = srv.released[0];
+  }
+  char got[48];
+  snprintf(got, sizeof(got), "late %d, beside an error %d", released[0], released[1]);
+  CHECK_STR_EQ(got, "late 1, beside an error 1", "let go: the answer timeout refuses, once");
+}
+
+typedef struct {
+  const char* shape;
+  int released;
+} LgCached;
+
+static voxgig_value* lg_cached(void* ud, int64_t n, voxgig_value* fetchdef, Context* ctx,
+                               PNError** err) {
+  (void)n; (void)fetchdef; (void)ctx;
+  LgCached* c = (LgCached*)ud;
+  bool null_body = 0 == strcmp(c->shape, "a null body");
+  voxgig_value* res = null_body || 0 == strcmp(c->shape, "read by its json")
+    ? fh_response(200, cmap(1, "id", v_str("w1")), v_undef())
+    : cmap(3, "status", v_num(200), "statusText", v_str("OK"), "headers",
+        0 == strcmp(c->shape, "another type than JSON")
+          ? cmap(1, "content-type", v_str("audio/wav")) : v_map());
+  if (null_body) voxgig_map_set(voxgig_as_map(res), "body", v_null());
+  setp(res, "stream", vfn(lg_stream, &c->released));
+  *err = NULL;
+  return res;
+}
+
+static void test_letgo_cache(void) {
+  if (!fh_present("cache")) return;
+  LgCached shapes[] = { { "no reader", 0 }, { "a null body", 0 }, { "read by its json", 0 },
+    { "another type than JSON", 0 } };
+  for (int i = 0; i < 4; i++) {
+    FhFeat feats[] = {{feature_cache_new(), v_undef()}};
+    FhHarness h = fh_make(fh_recorder(lg_cached, &shapes[i], NULL), feats, 1);
+    fh_op(&h, op_load_path("/w/1"));
+  }
+  char got[96];
+  snprintf(got, sizeof(got), "no reader %d, a null body %d, read by its json %d, another type than JSON %d",
+    shapes[0].released, shapes[1].released, shapes[2].released, shapes[3].released);
+  CHECK_STR_EQ(got, "no reader 1, a null body 1, read by its json 0, another type than JSON 0",
+    "let go: the answer a replay stands in for, its body unread, once");
+}
+
 static voxgig_value* ft_transfer(const char* direction, const char* key, voxgig_value* value) {
   voxgig_value* t = cmap(2, "slot", v_str("audio"), "direction", v_str(direction));
   if (NULL != key) setp(t, key, value);
@@ -2959,6 +3165,8 @@ int main(void) {
   RUN(test_retry_gives_up_after_budget);
   RUN(test_retry_does_not_retry_non_retryable_status);
   RUN(test_retry_retries_transport_error_then_returns_it);
+  RUN(test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is);
+  RUN(test_retry_a_fingerprint_that_is_none_is_refused_once);
   RUN(test_retry_record_masks_a_secret_its_error_quotes);
   RUN(test_retry_retries_nil_transport_result);
   RUN(test_retry_honours_server_retry_after);
@@ -2997,6 +3205,8 @@ int main(void) {
   RUN(test_cache_evicts_oldest_past_max);
   RUN(test_cache_inactive_does_not_wrap);
   RUN(test_cache_keys_on_request_headers);
+  RUN(test_cache_leaves_out_a_header_written_anew_for_each_call);
+  RUN(test_cache_idempotency_keys_keep_two_equal_writes_apart);
   RUN(test_cache_a_write_drops_its_collection);
   RUN(test_cache_control_prevents_storing);
   RUN(test_cache_max_age_caps_the_ttl);
@@ -3098,6 +3308,9 @@ int main(void) {
   RUN(test_retry_stream_post_keyed);
   RUN(test_retry_bytes_unchanged);
   RUN(test_retry_download_body_not_retried);
+  RUN(test_letgo_retry);
+  RUN(test_letgo_timeout);
+  RUN(test_letgo_cache);
   RUN(test_metrics_audit_bytes_moved);
   RUN(test_validate_binary_content);
 

@@ -1316,6 +1316,10 @@ struct Refused {
 // what it sent, and the message. Its operation declares the scheme's name as an
 // argument, which the match gives or not.
 fn answer_401(options: Value, scheme: Option<&Value>, reqmatch: Value) -> Refused {
+    refused_call(options, scheme, CtxSpec { reqmatch: Some(reqmatch), ..Default::default() })
+}
+
+fn refused_call(options: Value, scheme: Option<&Value>, call: CtxSpec) -> Refused {
     let (fetch, sent) = answering(401.0, "Unauthorized");
     let given = jo(vec![("base", Value::str(KEYLESS_BASE)), ("system", jo(vec![("fetch", fetch)]))]);
     if let Value::Map(map) = &options {
@@ -1338,12 +1342,7 @@ fn answer_401(options: Value, scheme: Option<&Value>, reqmatch: Value) -> Refuse
         ("transform", jo(vec![])),
     ]);
     let ctx = utility.make_context(
-        CtxSpec {
-            opname: Some("list".to_string()),
-            point: Some(point),
-            reqmatch: Some(reqmatch),
-            ..Default::default()
-        },
+        CtxSpec { opname: Some("list".to_string()), point: Some(point), ..call },
         Some(&client.get_root_ctx()),
     );
     utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
@@ -1753,6 +1752,15 @@ fn construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case(
             let want = if yields { "KEYED01" } else { "CALL01" };
             assert_eq!(carried(&argued.wire, scheme).as_deref(), Some(want), "an argument: {:?}", argued.wire);
             assert!(!yields || !registered(&argued.client, "CALL01"), "what gave way was registered");
+            // Through a binary handle, what the entity's match holds is the call's own.
+            let transfer = jo(vec![("slot", Value::str("")), ("direction", Value::str("write"))]);
+            let filed = refused_call(options(), Some(scheme), CtxSpec {
+                mtch: Some(header(&name, "HELD01")),
+                ctrl: Some(jo(vec![("transfer", transfer)])),
+                ..Default::default()
+            });
+            let want = if yields { "KEYED01" } else { "HELD01" };
+            assert_eq!(carried(&filed.wire, scheme).as_deref(), Some(want), "a handle: {:?}", filed.wire);
             sent += if yields { 1 } else { 2 };
         }
     }

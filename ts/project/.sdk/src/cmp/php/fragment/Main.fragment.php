@@ -299,6 +299,7 @@ class ProjectNameSDK implements \JsonSerializable
         [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $url, $fetchdef);
 
         if ($fetch_err) {
+            ProjectNameTransfer::cancelBody($fetched);
             return ["ok" => false, "err" => ($utility->clean)($ctx, $fetch_err)];
         }
 
@@ -317,12 +318,14 @@ class ProjectNameSDK implements \JsonSerializable
             // must skip JSON parsing — calling json() on an empty body errors.
             $content_length = is_array($headers) ? ($headers["content-length"] ?? null) : null;
             $no_body = $status === 204 || $status === 304 || (string)$content_length === "0";
+            $events = ProjectNameMedia::isEventStream($status, $headers);
 
             $json_data = null;
             $body_err = null;
+            $jf = Struct::getprop($fetched, "json");
+            $reads = !$no_body && is_callable($jf) && ProjectNameMedia::hasBody($fetched);
             if (!$no_body) {
-                $jf = Struct::getprop($fetched, "json");
-                if (is_callable($jf) && ProjectNameMedia::hasBody($fetched)) {
+                if ($reads) {
                     try {
                         $json_data = $jf();
                     } catch (\Throwable $e) {
@@ -330,7 +333,7 @@ class ProjectNameSDK implements \JsonSerializable
                         $json_data = null;
                     }
                 }
-                if (true === Struct::getprop($fetched, "unreadable")) {
+                if (true === Struct::getprop($fetched, "unreadable") && !$events) {
                     $failed = ($status >= 200 && $status < 300) ? null : $ctx->make_error(
                         "request_status",
                         "request: {$status}: " . (string)Struct::getprop($fetched, "statusText"));
@@ -341,6 +344,10 @@ class ProjectNameSDK implements \JsonSerializable
                     $body_err = ProjectNameResultBody::unreadable($ctx, $status, $headers,
                         Struct::getprop($fetched, "body"), $sent, $failed);
                 }
+            }
+            // An answer whose body direct() does not read is let go.
+            if (!$reads) {
+                ProjectNameTransfer::cancelBody($fetched);
             }
 
             $out = [
@@ -354,6 +361,9 @@ class ProjectNameSDK implements \JsonSerializable
             if (is_string($text) && !ProjectNameMedia::isBinaryResponse(null,
                 ProjectNameMedia::headerValue($headers, "content-type"))) {
                 $out["text"] = $text;
+                if ($events && null === $json_data) {
+                    $out["data"] = ProjectNameResultBody::bodyText($text);
+                }
             }
             if (null !== $body_err) {
                 $out["err"] = ($utility->clean)($ctx, $body_err);

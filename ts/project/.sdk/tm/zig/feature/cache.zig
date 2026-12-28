@@ -9,6 +9,7 @@ const types = @import("../core/types.zig");
 const sup = @import("support.zig");
 const media = @import("../core/utility.zig");
 const jsonparse = @import("../utility/jsonparse.zig");
+const transfer = @import("../core/transfer.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -147,7 +148,7 @@ fn through(track: *CacheTrack, options: Value, ctx: *Context, url: []const u8, f
         return inner.invoke(ctx, url, fetchdef);
     }
 
-    const hdigest = digest(&track.secret, h.getp(fetchdef, "headers"));
+    const hdigest = digest(&track.secret, ctx, h.getp(fetchdef, "headers"));
     const key = std.fmt.allocPrint(h.A(), "{s} {s} {s}", .{ method, url, hdigest }) catch method;
     const now = sup.fopt_now(options);
 
@@ -212,11 +213,13 @@ fn pairLess(_: void, a: HeaderPair, b: HeaderPair) bool {
     return std.mem.lessThan(u8, a.value, b.value);
 }
 
-fn digest(secret: *const [32]u8, headers: Value) []const u8 {
+// A header that a feature writes anew for each call is no part of the request.
+fn digest(secret: *const [32]u8, ctx: *Context, headers: Value) []const u8 {
     var pairs: std.ArrayList(HeaderPair) = .empty;
     if (headers == .object) {
         var it = headers.object.iterator();
         while (it.next()) |kv| {
+            if (sup.fis_percall(ctx, kv.key_ptr.*)) continue;
             const text = headerText(kv.value_ptr.*) orelse continue;
             pairs.append(h.A(), .{ .name = lowerAlloc(kv.key_ptr.*), .value = text }) catch {};
         }
@@ -366,13 +369,16 @@ fn snapshot(res: Value) CacheSnapshot {
         }
     }
 
+    const readable = media.has_body(res);
+    if (!readable or h.getp(res, "json") != .function) transfer.cancelBody(res);
+
     const body = h.getp(res, "body");
     return .{
         .status = sup.fres_status(res) orelse 0,
         .status_text = h.get_str(res, "statusText") orelse "",
         .headers = headers,
         .text = if (body == .string) body.string else null,
-        .empty = !media.has_body(res),
+        .empty = !readable,
     };
 }
 

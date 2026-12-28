@@ -18,46 +18,161 @@ defmodule ProjectName.BinaryTestSlots do
     Map.get(Map.get(table, action || "", %{}), way) == opname
   end
 
+  def named(list), do: for({_, p} <- entries(list), do: if(is_binary(p), do: p, else: S.getprop(p, "name")))
+
   # The name of each path parameter a point names and each field its
   # selector requires.
   def args(point) do
-    named = fn list -> for {_, p} <- entries(list), do: if(is_binary(p), do: p, else: S.getprop(p, "name")) end
-
-    (named.(S.getprop(S.getprop(point, "args"), "params")) ++ named.(S.getprop(S.getprop(point, "select"), "exist")))
+    (named(S.getprop(S.getprop(point, "args"), "params")) ++ named(S.getprop(S.getprop(point, "select"), "exist")))
     |> Enum.filter(&is_binary/1)
     |> Enum.uniq()
   end
 
-  # The slots the hardening and transport blocks drive, read as they compile.
-  def found do
+  def points(ename, opname) do
+    ent = S.getprop(S.getprop(ProjectName.Config.make_config(), "entity"), ename)
+    Enum.map(entries(S.getprop(S.getprop(S.getprop(ent, "op"), opname), "points")), &elem(&1, 1))
+  end
+
+  def action(point), do: S.getprop(S.getprop(point, "select"), "$action") || ""
+
+  @kinds ["query", "header", "cookie"]
+
+  # Headers that a transfer, or a feature that is on, sends by itself; the
+  # client sends its config's own.
+  @set_headers ["accept", "accept-encoding", "content-digest", "content-length", "content-type", "cookie",
+                "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest", "traceparent",
+                "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id"]
+
+  def kinds, do: @kinds
+
+  defp set_header?(name) do
+    own = S.getprop(S.getprop(ProjectName.Config.make_config(), "options"), "headers")
+    String.downcase(name) in (@set_headers ++ for({key, _} <- entries(own), do: String.downcase(key)))
+  end
+
+  defp cased("header", name), do: String.downcase(name)
+  defp cased(_kind, name), do: name
+
+  defp declared(point, kind), do: Enum.map(entries(S.getprop(S.getprop(point, "args"), kind)), &elem(&1, 1))
+
+  def every_arg(point), do: Enum.flat_map(["params" | @kinds], &declared(point, &1))
+
+  defp wire(arg) do
+    orig = S.getprop(arg, "orig")
+    if is_binary(orig) and orig != "", do: orig, else: S.getprop(arg, "name")
+  end
+
+  # What a slot's entity holds: what the endpoint requires, less each header a
+  # transfer sets where it is the operation's only one, taken whatever the match lacks.
+  def held(ename, opname, point) do
+    headers = if length(points(ename, opname)) == 1, do: declared(point, "header"), else: []
+    args(point) -- for(arg <- headers, set_header?(wire(arg)), do: S.getprop(arg, "name"))
+  end
+
+  # A value of its own for the nth argument, where its type is a plain one.
+  def plain_value(arg, n) do
+    type = S.getprop(arg, "type")
+
+    case if(is_binary(type), do: String.replace(type, ~r/[^A-Z]/, "")) do
+      word when word in ["STRING", "ANY"] -> "a#{n}"
+      word when word in ["INTEGER", "NUMBER"] -> 10 + n
+      "BOOLEAN" -> true
+      _ -> nil
+    end
+  end
+
+  # The arguments a point takes outside its path that hold one plain value,
+  # each by a name no other one has.
+  def slot_args(point) do
+    exist = named(S.getprop(S.getprop(point, "select"), "exist"))
+    times = Enum.frequencies(Enum.map(every_arg(point), &S.getprop(&1, "name")))
+
+    for(kind <- @kinds, arg <- declared(point, kind), do: {kind, arg})
+    |> Enum.reduce([], fn {kind, arg}, out ->
+      name = S.getprop(arg, "name")
+      value = plain_value(arg, length(out))
+
+      if value == nil or times[name] != 1 or (kind == "header" and set_header?(wire(arg))),
+        do: out,
+        else: out ++ [%{kind: kind, name: name, wire: wire(arg), value: value, needed: name in exist}]
+    end)
+  end
+
+  # The arguments outside their path that both endpoints send/4 calls declare.
+  def session_args(ename) do
+    append =
+      Enum.find(Enum.flat_map(["update", "patch", "create"], &points(ename, &1)), fn point ->
+        body = S.getprop(point, "body")
+        S.getprop(body, "kind") == "raw" and S.getprop(body, "binary") == true
+      end)
+
+    same = &{&1.kind, &1.name, &1.wire}
+    others = Enum.map(slot_args(append), same)
+    Enum.filter(slot_args(List.first(points(ename, "load"))), &(same.(&1) in others))
+  end
+
+  # What a request carries under any name of these arguments, and what it is to.
+  def carried(url, fetchdef, args) do
+    headers = S.getprop(fetchdef, "headers")
+
+    pairs = %{
+      "query" => sent(Enum.at(String.split(url, "?", parts: 2), 1, ""), "&"),
+      "header" => for({name, value} <- entries(headers), do: {name, to_string(value)}),
+      "cookie" => sent(ProjectName.Transfer.header(headers, "cookie"), ";")
+    }
+
+    Enum.sort(
+      for kind <- @kinds,
+          {name, value} <- pairs[kind],
+          at = cased(kind, name),
+          Enum.any?(args, &(at in [cased(kind, &1.name), cased(kind, &1.wire)])),
+          not (kind == "header" and set_header?(at)),
+          do: "#{kind} #{at}=#{value}"
+    )
+  end
+
+  defp sent(text, between) do
+    for pair <- String.split(text, between), [name, value] <- [String.split(String.trim(pair), "=", parts: 2)],
+        do: {URI.decode_www_form(name), URI.decode_www_form(value)}
+  end
+
+  def expected(args), do: Enum.sort(for arg <- args, do: "#{arg.kind} #{cased(arg.kind, arg.wire)}=#{arg.value}")
+
+  # Every slot this SDK has, and each file part, as plain data.
+  def slots do
     ents = &entries/1
     sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
     bin? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
 
-    all =
-      for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
-          not session?(ename),
-          {opname, op} <- sorted.(S.getprop(ent, "op")),
-          {_, point} <- ents.(S.getprop(op, "points")) do
-        action = S.getprop(S.getprop(point, "select"), "$action")
-        rb = S.getprop(point, "body")
-        file = Enum.find(Enum.map(ents.(S.getprop(rb, "fields")), &elem(&1, 1)), &(S.getprop(&1, "binary") == true))
+    for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+        not session?(ename),
+        {opname, op} <- sorted.(S.getprop(ent, "op")),
+        {_, point} <- ents.(S.getprop(op, "points")) do
+      action = S.getprop(S.getprop(point, "select"), "$action")
+      rb = S.getprop(point, "body")
+      file = Enum.find(Enum.map(ents.(S.getprop(rb, "fields")), &elem(&1, 1)), &(S.getprop(&1, "binary") == true))
 
-        %{
-          entity: ename,
-          op: opname,
-          slot: action || "",
-          action: action,
-          params: args(point),
-          read: opname == "load" and bin?.(S.getprop(point, "response")) and slot?(ename, "read", opname, action),
-          write: opname in ["update", "patch", "create"] and bin?.(rb) and slot?(ename, "write", opname, action),
-          multipart: opname in ["create", "update", "patch"] and S.getprop(rb, "kind") == "multipart" and file != nil,
-          field: if(file, do: S.getprop(file, "name")),
-          fieldmedia: if(file, do: S.getprop(file, "media")),
-          media: S.getprop(S.getprop(point, "response"), "media"),
-          bodymedia: S.getprop(rb, "media")
-        }
-      end
+      %{
+        entity: ename,
+        op: opname,
+        slot: action || "",
+        action: action,
+        params: args(point),
+        held: held(ename, opname, point),
+        read: opname == "load" and bin?.(S.getprop(point, "response")) and slot?(ename, "read", opname, action),
+        write: opname in ["update", "patch", "create"] and bin?.(rb) and slot?(ename, "write", opname, action),
+        multipart: opname in ["create", "update", "patch"] and S.getprop(rb, "kind") == "multipart" and file != nil,
+        field: if(file, do: S.getprop(file, "name")),
+        fieldmedia: if(file, do: S.getprop(file, "media")),
+        media: S.getprop(S.getprop(point, "response"), "media"),
+        bodymedia: S.getprop(rb, "media")
+      }
+    end
+  end
+
+  # The slots the hardening and transport blocks drive, read as they compile.
+  def found do
+    all = slots()
 
     plugins =
       if function_exported?(ProjectName.Config, :feature_plugins, 1),
@@ -74,7 +189,8 @@ defmodule ProjectName.BinaryTestSlots do
       multipart: Enum.find(all, & &1.multipart),
       plugins: plugins,
       recorders: Enum.filter(["audit", "metrics"], featured),
-      netsim: S.getprop(S.getprop(ProjectName.Config.make_config(), "feature"), "netsim") != nil
+      netsim: S.getprop(S.getprop(ProjectName.Config.make_config(), "feature"), "netsim") != nil,
+      validate: S.getprop(S.getprop(ProjectName.Config.make_config(), "feature"), "validate") != nil
     }
   end
 
@@ -149,6 +265,7 @@ defmodule ProjectName.BinaryFeatureTest do
                   parts: parts,
                   url: "/" <> Enum.map_join(parts, "/", &if(String.starts_with?(&1, "{"), do: "p1", else: &1)),
                   args: ProjectName.BinaryTestSlots.args(point),
+                  held: ProjectName.BinaryTestSlots.held(ename, opname, point),
                   read: opname == "load" and S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true and
                     slot?.(ename, "read", opname, action),
                   write: opname in writes and S.getprop(rb, "kind") == "raw" and S.getprop(rb, "binary") == true and
@@ -245,7 +362,7 @@ defmodule ProjectName.BinaryFeatureTest do
       @moduletag skip: "this SDK declares no binary slot"
       IO.puts("binary: skipped, this SDK declares no binary slot")
 
-      for block <- ["", "store ", "resume ", "session ", "hardening ", "transport "],
+      for block <- ["", "store ", "arguments ", "resume ", "session ", "hardening ", "transport "],
           do: IO.puts("binary: " <> block <> "ran 0 case(s), 0 failed")
 
     @found.read == [] and @found.write == [] and @found.multipart == [] ->
@@ -315,8 +432,8 @@ defmodule ProjectName.BinaryFeatureTest do
   defp handle(client, slot) do
     ent = apply(ProjectName, String.to_atom(slot.entity), [client, nil])
     mod = S.getprop(ent, "_module")
-    mod.data_set(ent, jmap(params(slot)))
-    mod.match_set(ent, jmap(params(slot)))
+    mod.data_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
+    mod.match_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
     h = if slot.slot == "", do: mod.binary(ent), else: mod.binary(ent, slot.slot)
     {ent, mod, h}
   end
@@ -1031,7 +1148,7 @@ defmodule ProjectName.BinaryStoreTest do
                   way != nil,
                   ProjectName.BinaryTestSlots.slot?(ename, to_string(way), opname, action) do
                 %{entity: ename, way: way, action: action, slot: action || "",
-                  params: ProjectName.BinaryTestSlots.args(point),
+                  held: ProjectName.BinaryTestSlots.held(ename, opname, point),
                   media: S.getprop(S.getprop(point, if(way == :read, do: "response", else: "body")), "media")}
               end
 
@@ -1179,7 +1296,7 @@ defmodule ProjectName.BinaryStoreTest do
   end
 
   defp run("put is conditional, and read back", slot) do
-    {_, _, _, h} = offline(slot.read)
+    {_, h} = storing(slot)
     BinaryHandle.bytes(h)
     etag = BinaryHandle.info(h)["etag"]
     content = "put " <> slot.slot <> <<0, 255>>
@@ -1191,14 +1308,14 @@ defmodule ProjectName.BinaryStoreTest do
   end
 
   defp run("put with a digest is accepted", slot) do
-    {_, _, _, h} = offline(slot.read)
+    {_, h} = storing(slot)
     content = "digest " <> slot.slot
     BinaryHandle.put(h, Binary.bytes(content, type: slot.media), digest: "sha-256")
     assert BinaryHandle.bytes(h) == content
   end
 
   defp run("put of a stream is read back whole", slot) do
-    {client, _, _, h} = offline(slot.read)
+    {client, h} = storing(slot)
     BinaryHandle.put(h, Binary.stream(client, Stream.map(["two ", "chunks"], & &1), type: slot.media))
     assert BinaryHandle.bytes(h) == "two chunks"
   end
@@ -1210,7 +1327,7 @@ defmodule ProjectName.BinaryStoreTest do
   # A test-mode client with the binary feature on, holding record p1 and the
   # slot's seed; another entity on the same client when one is given.
   defp offline(slot, client \\ nil, digest \\ nil, typed \\ true) do
-    ids = Map.new(slot.params, &{&1, "p1"})
+    ids = Map.new(slot.held, &{&1, "p1"})
     content = if typed, do: %{"data" => seed(slot), "type" => slot.media}, else: %{"data" => seed(slot)}
     content = if digest, do: Map.put(content, "digest", digest), else: content
     key = if slot.slot == "", do: "$body", else: slot.slot
@@ -1227,6 +1344,327 @@ defmodule ProjectName.BinaryStoreTest do
     mod.data_set(ent, S.jm(Enum.flat_map(ids, fn {k, v} -> [k, v] end)))
     mod.match_set(ent, S.jm(Enum.flat_map(ids, fn {k, v} -> [k, v] end)))
     {client, ent, mod, if(slot.action == nil, do: mod.binary(ent), else: mod.binary(ent, slot.action))}
+  end
+
+  # The handle that writes a slot, on an entity whose match serves its read too.
+  defp storing(slot) do
+    {client, ent, mod, h} = offline(slot.read)
+    mod.match_set(ent, S.jm(Enum.flat_map(slot.read.held ++ slot.held, &[&1, "p1"])))
+    {client, h}
+  end
+
+  defp refused(fun) do
+    try do
+      fun.()
+      flunk("expected a refusal")
+    rescue
+      e in ProjectName.Error -> e
+    end
+  end
+end
+
+# The arguments of a handle's call: each call through a slot's handle takes
+# the query, header and cookie arguments of its endpoint from the entity's
+# match. The fetch is scripted, and each request is read for the arguments it
+# carries.
+defmodule ProjectName.BinaryArgumentsTest do
+  use ExUnit.Case, async: false
+
+  alias Voxgig.Struct, as: S
+  alias ProjectName.{Binary, BinaryHandle, BinaryTestSlots}
+
+  @kinds BinaryTestSlots.kinds()
+  @found BinaryTestSlots.found()
+  @plugins @found.plugins
+  @file_ "FILE-" <> String.duplicate("z", 995)
+
+  @slots (for s <- Enum.filter(BinaryTestSlots.slots(), &(&1.read or &1.write)) |> Enum.sort_by(&(not &1.read)),
+              points = BinaryTestSlots.points(s.entity, s.op),
+              [point] <- [Enum.filter(points, &(BinaryTestSlots.action(&1) == s.slot))],
+              args = BinaryTestSlots.slot_args(point),
+              args != [] do
+            declared = fn point, kind -> S.getprop(S.getprop(point, "args"), kind) end
+            every = BinaryTestSlots.every_arg(point)
+
+            own =
+              Enum.find(BinaryTestSlots.points(s.entity, "load"), fn p ->
+                BinaryTestSlots.action(p) == "" and S.getprop(S.getprop(p, "response"), "binary") != true
+              end)
+
+            needed = BinaryTestSlots.named(S.getprop(S.getprop(own, "select"), "exist"))
+
+            %{
+              entity: s.entity,
+              op: s.op,
+              slot: s.slot,
+              read: s.read,
+              media: s.media,
+              args: args,
+              # Whether the match chooses the endpoint: an operation's only
+              # one is taken whatever the match lacks.
+              chosen: s.slot != "" and length(points) > 1,
+              held: Enum.map(s.held, &{&1, "p1"}),
+              # What every call gives, each a value of its type where that is a
+              # plain one.
+              typed:
+                for(arg <- every, S.getprop(arg, "name") in s.held,
+                  do: {S.getprop(arg, "name"), BinaryTestSlots.plain_value(arg, 0)}),
+              names: Enum.map(every, &S.getprop(&1, "name")),
+              own: Enum.map(BinaryTestSlots.args(own), &{&1, "p1"}),
+              shared: Enum.filter(args, &(&1.name not in needed and &1.name in BinaryTestSlots.named(declared.(own, &1.kind))))
+            }
+          end)
+
+  @cases (for s <- @slots,
+              has = fn kind -> Enum.any?(s.args, &(&1.kind == kind)) end,
+              {name, true} <- [
+                {"each argument the match holds is sent once, by its own name", true},
+                {"an argument the match leaves out is not sent", true},
+                {"the match may hold an argument by the name it is sent under", Enum.any?(s.args, &(&1.wire not in s.names))},
+                {"a call leaves the match as it was, and the next one sends what it then holds", true},
+                {"a header the call passes itself is sent instead", has.("header")},
+                {"the match comes before the client's params, which give what it lacks",
+                 Enum.any?(s.args, &(&1.kind == "query" and &1.value != true))},
+                {"a required argument the match lacks stops the call before a request",
+                 s.chosen and Enum.any?(s.args, & &1.needed)},
+                {"the entity's own load takes them from its call alone", s.shared != []},
+                {"validate passes what the match holds, strict or not",
+                 @found.validate and Enum.all?(s.typed, fn {_, value} -> value != nil end)},
+                {"a save that is resumed sends them on each request, from a kept token too",
+                 s.read and "fs" in @plugins and "resume" in @plugins}
+              ],
+              do: {name, s})
+
+  if @cases == [] do
+    @moduletag skip: "this SDK declares no binary slot that takes an argument outside its path"
+    unless BinaryTestSlots.no_slot?(),
+      do: BinaryTestSlots.lacking("arguments", "this SDK declares no binary slot that takes an argument outside its path")
+  end
+
+  setup_all do
+    {:ok, tally} = Agent.start(fn -> %{ran: 0, passed: 0} end)
+    root = Path.join(System.tmp_dir!(), "binary-arguments-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
+    File.mkdir_p!(root)
+
+    on_exit(fn ->
+      %{ran: ran, passed: passed} = Agent.get(tally, & &1)
+      IO.puts("binary: arguments ran #{ran} case(s), #{ran - passed} failed")
+      File.rm_rf(root)
+      Agent.stop(tally)
+    end)
+
+    %{tally: tally, root: root}
+  end
+
+  test "this SDK has a slot whose endpoint takes an argument" do
+    assert @cases != [], "no slot takes an argument outside its path"
+  end
+
+  for {name, slot} <- @cases do
+    test "#{slot.entity}.#{slot.op}:#{if slot.slot == "", do: "(unnamed)", else: slot.slot}: #{name}",
+         %{tally: tally, root: root} do
+      Agent.update(tally, &%{&1 | ran: &1.ran + 1})
+      run(unquote(name), unquote(Macro.escape(slot)), root)
+      Agent.update(tally, &%{&1 | passed: &1.passed + 1})
+    end
+  end
+
+  # ---- cases ------------------------------------------------------------------
+
+  defp run("each argument the match holds is sent once, by its own name", slot, _root) do
+    at = argued(slot, matching(slot, slot.args))
+    call(slot, at)
+
+    if slot.read do
+      BinaryHandle.bytes(at.handle, range: [start: 0, length: 5])
+      if "stream" in @plugins, do: Enum.to_list(BinaryHandle.stream(at.handle))
+    end
+
+    times = if slot.read, do: if("stream" in @plugins, do: 3, else: 2), else: 1
+    carried(at, List.duplicate(slot.args, times))
+  end
+
+  defp run("an argument the match leaves out is not sent", slot, _root) do
+    needed = Enum.filter(slot.args, & &1.needed)
+    at = argued(slot, matching(slot, needed))
+    call(slot, at)
+    carried(at, [needed])
+  end
+
+  defp run("the match may hold an argument by the name it is sent under", slot, _root) do
+    renamed = Enum.reject(slot.args, &(&1.wire in slot.names))
+    at = argued(slot, without(slot, renamed) ++ Enum.map(renamed, &{&1.wire, &1.value}))
+    call(slot, at)
+    carried(at, [slot.args])
+  end
+
+  defp run("a call leaves the match as it was, and the next one sends what it then holds", slot, _root) do
+    others = changed(slot.args, @kinds)
+    at = argued(slot, matching(slot, slot.args))
+    call(slot, at)
+    call(slot, at)
+    assert ProjectName.Transfer.plain(at.mod.match_get(at.ent)) == Map.new(matching(slot, slot.args))
+    at.mod.match_set(at.ent, jmap(matching(slot, others)))
+    call(slot, at)
+    carried(at, [slot.args, slot.args, others])
+  end
+
+  defp run("a header the call passes itself is sent instead", slot, _root) do
+    header = Enum.find(slot.args, &(&1.kind == "header"))
+    at = argued(slot, matching(slot, slot.args))
+    call(slot, at, S.jm(["headers", S.jm([header.wire, "own"])]))
+    carried(at, [Enum.map(slot.args, &if(&1 == header, do: %{&1 | value: "own"}, else: &1))])
+  end
+
+  defp run("the match comes before the client's params, which give what it lacks", slot, _root) do
+    # The client's params are strings and numbers.
+    query = Enum.filter(slot.args, &(&1.kind == "query" and &1.value != true))
+    at = argued(slot, matching(slot, slot.args), params: pairs(changed(query, @kinds)))
+    call(slot, at)
+    at.mod.match_set(at.ent, jmap(without(slot, query)))
+    call(slot, at)
+    carried(at, [slot.args, changed(slot.args, ["query"])])
+  end
+
+  defp run("a required argument the match lacks stops the call before a request", slot, _root) do
+    last = List.last(Enum.filter(slot.args, & &1.needed))
+    at = argued(slot, without(slot, [last]))
+    assert refused(fn -> call(slot, at) end).code == "point_no_match"
+    carried(at, [])
+  end
+
+  defp run("the entity's own load takes them from its call alone", slot, _root) do
+    at = argued(%{slot | args: slot.shared}, matching(slot, slot.args), record: true)
+    for given <- [[], slot.shared], do: at.mod.load(at.ent, jmap(slot.own ++ pairs(given)))
+    carried(at, [[], slot.shared])
+  end
+
+  defp run("validate passes what the match holds, strict or not", slot, _root) do
+    for strict <- [false, true] do
+      validate = {"validate", jmap([{"active", true}, {"strict", strict}])}
+      at = argued(slot, slot.held ++ slot.typed ++ pairs(slot.args), features: [validate])
+      call(slot, at)
+      carried(at, [slot.args])
+    end
+  end
+
+  defp run("a save that is resumed sends them on each request, from a kept token too", slot, root) do
+    path = Path.join(root, "args.bin")
+
+    saved = fn at, opts ->
+      BinaryHandle.save(at.handle, path, opts)
+      assert File.read!(path) == @file_
+      File.rm!(path)
+      :ok
+    end
+
+    whole = argued(slot, matching(slot, slot.args), cuts: [400])
+    saved.(whole, nil)
+    carried(whole, [slot.args, slot.args])
+
+    broken = argued(slot, matching(slot, slot.args), cuts: [400], binary: [{"attempts", 1}])
+    token = refused(fn -> BinaryHandle.save(broken.handle, path, keepPartial: true) end).resume
+    assert token != nil, "no token on the error"
+    next = argued(slot, matching(slot, slot.args))
+    saved.(next, [resume: token])
+    carried(next, [slot.args])
+  end
+
+  # ---- helpers ----------------------------------------------------------------
+
+  defp jmap(pairs), do: S.jm(Enum.flat_map(pairs, fn {k, v} -> [k, v] end))
+
+  defp pairs(args), do: Enum.map(args, &{&1.name, &1.value})
+
+  defp matching(slot, args), do: slot.held ++ pairs(args)
+
+  # A match that holds all the slot's arguments but these.
+  defp without(slot, gone) do
+    names = Enum.map(gone, & &1.name)
+    Enum.reject(matching(slot, slot.args), fn {name, _} -> name in names end)
+  end
+
+  # The arguments, those of these kinds each with another value.
+  defp changed(args, kinds) do
+    for arg <- args do
+      cond do
+        arg.kind not in kinds or is_boolean(arg.value) -> arg
+        is_integer(arg.value) -> %{arg | value: arg.value + 100}
+        true -> %{arg | value: arg.value <> "x"}
+      end
+    end
+  end
+
+  # A slot's handle on an entity whose match is `held` alone, by a client
+  # that reads each request for the slot's arguments. A read is cut short at
+  # each of `cuts` in turn, or answered by a `record`.
+  defp argued(slot, held, opts \\ []) do
+    {:ok, calls} = Agent.start_link(fn -> %{seen: [], cuts: opts[:cuts] || []} end)
+
+    fetch = fn url, fetchdef ->
+      sent = BinaryTestSlots.carried(url, fetchdef, slot.args)
+
+      cut =
+        Agent.get_and_update(calls, fn st ->
+          {List.first(st.cuts), %{seen: st.seen ++ [sent], cuts: Enum.drop(st.cuts, 1)}}
+        end)
+
+      {if(slot.read and opts[:record] != true, do: file(slot, fetchdef, cut), else: record()), nil}
+    end
+
+    binary = {"binary", jmap([{"active", true} | opts[:binary] || []])}
+    params = if opts[:params], do: [{"params", jmap(opts[:params])}], else: []
+
+    sdk =
+      ProjectName.new(ProjectName.Omni.at_path(
+        jmap([{"base", "http://api.test"}, {"auth", ProjectName.Omni.auth_off()}, {"system", jmap([{"fetch", fetch}])}] ++
+          params ++ [{"feature", jmap([binary | opts[:features] || []])}])))
+
+    ent = apply(ProjectName, String.to_atom(slot.entity), [sdk, nil])
+    mod = S.getprop(ent, "_module")
+    mod.match_set(ent, jmap(held))
+    handle = if slot.slot == "", do: mod.binary(ent), else: mod.binary(ent, slot.slot)
+    %{ent: ent, mod: mod, handle: handle, calls: calls}
+  end
+
+  defp call(slot, at, ctrl \\ nil) do
+    if slot.read,
+      do: BinaryHandle.bytes(at.handle, nil, ctrl),
+      else: BinaryHandle.put(at.handle, Binary.bytes(@file_), nil, ctrl)
+  end
+
+  # What each request carried, in order.
+  defp carried(at, want), do: assert(Agent.get(at.calls, & &1.seen) == Enum.map(want, &BinaryTestSlots.expected/1))
+
+  # A slot's file, whole or the range asked for.
+  defp file(slot, fetchdef, cut) do
+    size = byte_size(@file_)
+
+    {status, first, last, more} =
+      case Regex.run(~r/^bytes=(\d+)-(\d*)$/, ProjectName.Transfer.header(S.getprop(fetchdef, "headers"), "range")) do
+        [_, a, b] ->
+          last = if b == "", do: size - 1, else: String.to_integer(b)
+          {206, String.to_integer(a), last, [{"content-range", "bytes #{a}-#{last}/#{size}"}]}
+
+        nil ->
+          {200, 0, size - 1, []}
+      end
+
+    body = binary_part(@file_, first, last - first + 1)
+
+    headers =
+      [{"content-type", slot.media || "application/octet-stream"}, {"etag", "\"v1\""},
+        {"content-length", "#{byte_size(body)}"}] ++ more
+
+    S.jm(["status", status, "statusText", "X", "headers", jmap(headers), "json", fn -> nil end,
+      "stream", [if(cut == nil, do: body, else: binary_part(body, 0, cut))]])
+  end
+
+  defp record do
+    text = ~s({"id":"p1"})
+
+    S.jm(["status", 200, "statusText", "X", "headers", jmap([{"content-type", "application/json"}]),
+      "json", fn -> ProjectName.Json.parse(text) end, "body", text])
   end
 
   defp refused(fun) do
@@ -1418,9 +1856,8 @@ defmodule ProjectName.BinaryHardeningTest do
   defp handle(sdk, slot, name \\ nil) do
     ent = apply(ProjectName, String.to_atom(slot.entity), [sdk, nil])
     mod = S.getprop(ent, "_module")
-    ids = jmap(Enum.map(slot.params, &{&1, "p1"}))
-    mod.data_set(ent, ids)
-    mod.match_set(ent, jmap(Enum.map(slot.params, &{&1, "p1"})))
+    mod.data_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
+    mod.match_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
     name = name || slot.slot
     {ent, mod, if(name == "", do: mod.binary(ent), else: mod.binary(ent, name))}
   end
@@ -2240,9 +2677,11 @@ defmodule ProjectName.BinaryHardeningTest do
     err = refused(fn -> BinaryHandle.save(hh, Path.join(dir, "a.bin"), keepPartial: true) end)
     assert err.resume["offset"] == 7000
     refute String.contains?(inspect(err) <> inspect(err.resume), dir), "the error names a path"
-    assert BinaryHandle.token(hh) == err.resume
+    token = BinaryHandle.token(hh)
+    # The error masks a credential that the token's match holds.
+    assert Map.put(err.resume, "match", token["match"]) == token
     BinaryHandle.save(hh, Path.join(dir, "b.bin"))
-    assert BinaryHandle.token(hh) == err.resume
+    assert BinaryHandle.token(hh) == token
     BinaryHandle.save(hh, Path.join(dir, "a.bin"), resume: err.resume)
     assert File.read!(Path.join(dir, "a.bin")) == @full
     assert BinaryHandle.token(hh) == nil
@@ -2814,8 +3253,8 @@ defmodule ProjectName.BinaryTransportTest do
   defp h(sdk, slot \\ @r) do
     ent = apply(ProjectName, String.to_atom(slot.entity), [sdk, nil])
     mod = S.getprop(ent, "_module")
-    mod.data_set(ent, jmap(Enum.map(slot.params, &{&1, "p1"})))
-    mod.match_set(ent, jmap(Enum.map(slot.params, &{&1, "p1"})))
+    mod.data_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
+    mod.match_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
     if slot.slot == "", do: mod.binary(ent), else: mod.binary(ent, slot.slot)
   end
 
@@ -3163,8 +3602,8 @@ defmodule ProjectName.BinaryResumeTest do
   defp h(sdk) do
     ent = apply(ProjectName, String.to_atom(@r.entity), [sdk, nil])
     mod = S.getprop(ent, "_module")
-    mod.data_set(ent, jmap(Enum.map(@r.params, &{&1, "p1"})))
-    mod.match_set(ent, jmap(Enum.map(@r.params, &{&1, "p1"})))
+    mod.data_set(ent, jmap(Enum.map(@r.held, &{&1, "p1"})))
+    mod.match_set(ent, jmap(Enum.map(@r.held, &{&1, "p1"})))
     if @r.slot == "", do: mod.binary(ent), else: mod.binary(ent, @r.slot)
   end
 
@@ -3491,7 +3930,7 @@ defmodule ProjectName.BinarySessionTest do
   use ExUnit.Case, async: false
 
   alias Voxgig.Struct, as: S
-  alias ProjectName.{Binary, BinaryHandle}
+  alias ProjectName.{Binary, BinaryHandle, BinaryTestSlots}
 
   @size 5000
 
@@ -3506,7 +3945,8 @@ defmodule ProjectName.BinarySessionTest do
                 Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0),
                 {_, create} <- Enum.take(ents.(S.getpath(ent, "op.create.points")), 1) do
               parts = Enum.map(ents.(S.getprop(create, "parts")), &to_string(elem(&1, 1)))
-              %{entity: ename, path: "/" <> Enum.join(parts, "/"), dialect: mod.binary_session()["dialect"]}
+              %{entity: ename, path: "/" <> Enum.join(parts, "/"), dialect: mod.binary_session()["dialect"],
+                args: BinaryTestSlots.session_args(ename)}
             end
           end).()
 
@@ -3514,6 +3954,7 @@ defmodule ProjectName.BinarySessionTest do
   @w ProjectName.BinaryTestSlots.found().write
 
   @cases [
+    "send() takes the arguments its entity's match holds",
     "send() moves the whole source in chunks, with the dialect's own headers",
     "a dropped append resumes from the offset the server holds",
     "a stream source that failed after bytes left is spent, never buffered",
@@ -3555,6 +3996,7 @@ defmodule ProjectName.BinarySessionTest do
   @runs (for ref <- @found, name <- @cases,
              @w != nil or name not in ["H22: a progress callback that throws does not cut a put()'s body",
                                        "a source that changes, says more than it has, or is spent is refused"],
+             ref.args != [] or name != "send() takes the arguments its entity's match holds",
              String.starts_with?(name, "send() names") !=
                (if(ref.dialect == "tus", do: "session-tus", else: "session-rufh") in @plugins),
              do: {ref, name})
@@ -3782,9 +4224,8 @@ defmodule ProjectName.BinarySessionTest do
   defp put_handle(sdk) do
     ent = apply(ProjectName, String.to_atom(@w.entity), [sdk, nil])
     mod = S.getprop(ent, "_module")
-    ids = jmap(Enum.map(@w.params, &{&1, "p1"}))
-    mod.data_set(ent, ids)
-    mod.match_set(ent, jmap(Enum.map(@w.params, &{&1, "p1"})))
+    mod.data_set(ent, jmap(Enum.map(@w.held, &{&1, "p1"})))
+    mod.match_set(ent, jmap(Enum.map(@w.held, &{&1, "p1"})))
     {ent, if(@w.slot == "", do: mod.binary(ent), else: mod.binary(ent, @w.slot))}
   end
 
@@ -3799,6 +4240,28 @@ defmodule ProjectName.BinarySessionTest do
     end
 
     {fetch, arrived}
+  end
+
+  # ---- cases: the match's arguments -------------------------------------------
+
+  defp run("send() takes the arguments its entity's match holds", ref, _env) do
+    {:ok, carried} = Agent.start(fn -> [] end)
+    {answered, agent} = scripted(ref)
+
+    fetch = fn url, fetchdef ->
+      sent = BinaryTestSlots.carried(url, fetchdef, ref.args)
+      if S.getprop(fetchdef, "method") != "POST", do: Agent.update(carried, &(&1 ++ [sent]))
+      answered.(url, fetchdef)
+    end
+
+    {_, ent, mod} = scripted_open(ref, fetch, session(2000))
+    held = ProjectName.Helpers.entries(mod.match_get(ent)) ++ Enum.map(ref.args, &{&1.name, &1.value})
+    mod.match_set(ent, jmap(held))
+    mod.send(ent, content(16))
+    s = seen(agent)
+    assert s.bytes == content(16)
+    assert s.reads > 0 and s.patches > 0
+    assert Agent.get(carried, & &1) == List.duplicate(BinaryTestSlots.expected(ref.args), s.reads + s.patches)
   end
 
   # ---- cases: the listener ----------------------------------------------------

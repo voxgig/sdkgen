@@ -5,7 +5,9 @@ package KOTLINPACKAGE.sdktest
 // harness (FeatureHarness). Each block runs only when its feature is present.
 
 import java.util.Collections
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
 import java.util.function.Function
@@ -43,12 +45,14 @@ import KOTLINPACKAGE.feature.TimeoutFeature
 import KOTLINPACKAGE.feature.ValidateFeature
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhClock
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhHarness
+import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhOpResult
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhOpSpec
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhRecorder
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhF
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhHasFeature
+import KOTLINPACKAGE.sdktest.FeatureHarness.fhHeld
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMake
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMakeWith
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
@@ -305,6 +309,47 @@ class FeatureTest {
   }
 
   @Test
+  fun retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+    assumeFeatures("retry")
+    for (code in listOf("fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted")) {
+      assertEquals("$code: 1 sent, 0 records, 0 ms", retried(code))
+    }
+    for (code in listOf("timeout", "netsim_conn", null)) {
+      assertEquals("$code: 3 sent, 2 records, 3 ms", retried(code))
+    }
+  }
+
+  // What a call with retry on does where the transport fails with `code`.
+  private fun retried(code: String?): String {
+    val clock = FhClock()
+    val rf = RetryFeature()
+    val n = intArrayOf(0)
+    val h = fhMake(
+      { ctx, _, _ ->
+        n[0]++
+        throw if (null == code) IllegalStateException("no answer") else ctx.makeError(code, "no answer")
+      },
+      fhF(rf, fhMap("retries", 2, "minDelay", 1, "jitter", false, "sleep", sleepFn(clock))),
+    )
+    assertFalse(h.op(fhOp("load")).ok, "expected failure")
+    return "$code: ${n[0]} sent, ${rf.retries.size} records, ${clock.t} ms"
+  }
+
+  @Test
+  fun retry_aFingerprintThatIsNoneIsRefusedOnce() {
+    assumeFeatures("retry")
+    val clock = FhClock()
+    val client = KOTLINPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "https://127.0.0.1:1",
+      "auth", mapOf("active" to false), "tls", fhMap("fingerprint", "none"),
+      "feature", fhMap("retry", fhMap("active", true, "sleep", sleepFn(clock))))))
+    val ctx = client.getUtility().makeContext(fhMap("opname", "load"), client.getRootCtx())
+    val err = org.junit.jupiter.api.Assertions.assertThrows(KOTLINPACKAGE.core.SdkError::class.java) {
+      ctx.utility!!.fetcher(ctx, "https://127.0.0.1:1/w", fhMap("method", "GET", "headers", fhMap()))
+    }
+    assertEquals("fetch_tls after 0 ms", err.code + " after " + clock.t + " ms")
+  }
+
+  @Test
   fun retry_theRecordMasksASecretItsErrorQuotes() {
     assumeFeatures("retry")
     val rf = RetryFeature()
@@ -403,6 +448,56 @@ class FeatureTest {
     val res = h.op(fhOp("load"))
     assertEquals("timeout", fhErrCode(res.err), "expected timeout error, got ${res.err}")
     assertEquals(1, f.count, "expected 1 timeout")
+  }
+
+  // An answer no one waits for any more is let go, now or when it lands: one
+  // late by the clock, one after the deadline, one after the caller's cancel,
+  // each from a transport that does not heed the cancel.
+  @Test
+  fun timeout_anAnswerThatComesTooLateIsLetGoOnce() {
+    assumeFeatures("timeout")
+    val shapes = linkedMapOf<String, Int>()
+    for (shape in listOf("late by the clock", "after the deadline", "after the cancel")) {
+      val body = FhLetGo()
+      val caller = CompletableFuture<Any?>()
+      val returned = CountDownLatch(1)
+      val opts = if ("late by the clock" == shape) {
+        fhMap("ms", 20, "now", workerClock(300L))
+      } else {
+        fhMap("ms", if ("after the deadline" == shape) 10 else 2000)
+      }
+      val h = fhMake({ _, _, _ ->
+        if ("after the cancel" == shape) {
+          caller.complete(null)
+        }
+        if ("late by the clock" != shape) {
+          try {
+            returned.await(5, TimeUnit.SECONDS)
+          } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+          }
+        }
+        fhHeld(200, body)
+      }, fhF(TimeoutFeature(), opts))
+      var err: RuntimeException? = null
+      try {
+        h.utility.fetcher(h.rootctx, "http://api.test/widget",
+          fhMap("method", "GET", "signal", caller))
+      } catch (e: RuntimeException) {
+        err = e
+      }
+      returned.countDown()
+      assertEquals(if ("after the cancel" == shape) "request_aborted" else "timeout",
+        fhErrCode(err), "$shape: $err")
+      var i = 0
+      while (i < 200 && 0 == body.count()) {
+        Thread.sleep(5)
+        i++
+      }
+      shapes[shape] = body.count()
+    }
+    assertEquals(mapOf("late by the clock" to 1, "after the deadline" to 1, "after the cancel" to 1),
+      shapes, "the answers were let go $shapes time(s)")
   }
 
   // A clock standing at 0 for the calling thread and at `later` for any other.
@@ -811,6 +906,37 @@ class FeatureTest {
     assertEquals(2, f.bypass, "expected 2 bypasses")
   }
 
+  // The answer a replay stands in for, its body unread, is let go once; one
+  // read by its json, or passed by unread for another type, is not.
+  @Test
+  fun cache_anAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce() {
+    assumeFeatures("cache")
+    val shapes = linkedMapOf<String, Int>()
+    for (shape in listOf("no reader", "a null body", "read by its json", "another type than JSON")) {
+      val body = FhLetGo()
+      val rec = FhRecorder()
+      rec.reply = { _, _ ->
+        val res = fhHeld(200, body)
+        if ("a null body" == shape) {
+          res["stream"] = body
+          res["body"] = null
+        } else if ("read by its json" != shape) {
+          res.remove("json")
+        }
+        if ("another type than JSON" == shape) {
+          res["headers"] = fhMap("content-type", "audio/wav")
+        }
+        res
+      }
+      val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000)))
+      h.op(fhOp("load").path("/w/1"))
+      shapes[shape] = body.count()
+    }
+    assertEquals(
+      mapOf("no reader" to 1, "a null body" to 1, "read by its json" to 0, "another type than JSON" to 0),
+      shapes, "the answers were let go $shapes time(s)")
+  }
+
   @Test
   fun cache_refetchesAfterTtl() {
     assumeFeatures("cache")
@@ -844,6 +970,41 @@ class FeatureTest {
     assertEquals(2, rec.calls.size, "a second tenant was served the first tenant's entry")
     h.op(fhOp("load").path("/w/1").headers(fhMap("x-tenant", "tenant-b")))
     assertEquals(2, rec.calls.size, "the same headers did not share an entry")
+  }
+
+  @Test
+  fun cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+    assumeFeatures("cache", "clienttrack", "telemetry")
+    // Each writer, under names of its own as well, and a header of the caller's.
+    val cases = listOf(
+      fhF(ClienttrackFeature(), fhMap()) to "X-Client-Id",
+      fhF(ClienttrackFeature(), fhMap("headers", fhMap("request", "X-Call"))) to "X-Request-Id",
+      fhF(TelemetryFeature(), fhMap()) to "X-Mine",
+      fhF(TelemetryFeature(),
+        fhMap("headers", fhMap("trace", "X-A", "span", "X-B", "parent", "X-C"))) to "traceparent",
+    )
+    for ((i, case) in cases.withIndex()) {
+      val (writer, own) = case
+      val rec = FhRecorder()
+      val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000)), writer)
+      val sent = listOf(null, null, "a", "b", "b").map { mine ->
+        h.op(fhOp("load").path("/w/1").headers(if (mine == null) fhMap() else fhMap(own, mine)))
+        rec.calls.size
+      }
+      assertEquals(listOf(1, 1, 2, 3, 3), sent, "case $i, beside $own")
+    }
+  }
+
+  @Test
+  fun cache_idempotencyKeysKeepTwoEqualWritesApart() {
+    assumeFeatures("cache", "idempotency")
+    val rec = FhRecorder()
+    val h = fhMake(rec::fetch,
+      fhF(CacheFeature(), fhMap("methods", listOf("GET", "POST"))),
+      fhF(IdempotencyFeature(), null))
+    h.op(fhOp("create").path("/w"))
+    h.op(fhOp("create").path("/w"))
+    assertEquals(2, rec.calls.size, "the second write was served from the cache")
   }
 
   @Test
@@ -2076,6 +2237,56 @@ class FeatureTest {
     assertTrue(err.message!!.contains("cannot be sent again"), err.message)
     assertEquals(503, (err.cause as KOTLINPACKAGE.core.SdkError).status)
     assertEquals(1, rec.calls.size)
+  }
+
+  @Test
+  fun retry_anAnswerRetryTriesAgainAfterIsLetGoOnce() {
+    assumeFeatures("retry")
+    val bodies = mutableListOf<FhLetGo>()
+    val clock = FhClock()
+    val h = fhMake({ _, _, _ ->
+      bodies.add(FhLetGo())
+      fhHeld(if (bodies.size < 3) 503 else 200, bodies[bodies.size - 1])
+    }, fhF(RetryFeature(), fhMap("retries", 3, "minDelay", 1, "jitter", false,
+      "sleep", sleepFn(clock))))
+    val res = h.op(fhOp("load"))
+    assertTrue(res.ok, "expected success after retries: ${res.err}")
+    val released = bodies.map { it.count() }
+    assertEquals(listOf(1, 1, 0), released, "the answers were let go $released time(s)")
+  }
+
+  @Test
+  fun retry_anAnswerASpentStreamIsNotSentAgainForIsLetGoOnce() {
+    assumeFeatures("retry")
+    val body = FhLetGo()
+    val h = fhMake({ _, _, _ -> fhHeld(503, body) },
+      fhF(RetryFeature(), fhMap("retries", 3, "minDelay", 0)))
+    var err: RuntimeException? = null
+    try {
+      send(h, transferDef("PUT", java.io.ByteArrayInputStream(byteArrayOf(1)), "write"))
+    } catch (e: RuntimeException) {
+      err = e
+    }
+    assertEquals("binary_source_spent", fhErrCode(err), err.toString())
+    assertEquals(1, body.count(), "the answer was let go ${body.count()} time(s)")
+  }
+
+  @Test
+  fun retry_anAnswerInHandWhenTheWaitIsAbortedIsLetGoOnce() {
+    assumeFeatures("retry")
+    val body = FhLetGo()
+    val signal = CompletableFuture<Any?>()
+    val h = fhMake({ _, _, _ -> fhHeld(503, body) },
+      fhF(RetryFeature(), fhMap("retries", 3, "minDelay", 1, "jitter", false,
+        "sleep", IntConsumer { signal.complete(null) })))
+    var err: RuntimeException? = null
+    try {
+      send(h, fhMap("method", "GET", "signal", signal))
+    } catch (e: RuntimeException) {
+      err = e
+    }
+    assertEquals("request_aborted", fhErrCode(err), err.toString())
+    assertEquals(1, body.count(), "the answer was let go ${body.count()} time(s)")
   }
 
   @Test

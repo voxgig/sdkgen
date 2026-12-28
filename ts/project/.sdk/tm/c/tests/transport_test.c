@@ -319,6 +319,15 @@ static void answer(int c) {
     for (;;) {
       if (write(c, chunk, 7 + 65536 + 2) <= 0) return;
     }
+  } else if (0 == strcmp(path, "/events")) {
+    // Goes on for seconds, so a client that reads it whole waits for its end.
+    struct timespec pause = { 0, 20000000 };
+    say(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+    for (int i = 0; i < 500; i++) {
+      if (write(c, "b\r\ndata: one\n\n\r\n", 16) <= 0) return;
+      nanosleep(&pause, NULL);
+    }
+    say(c, "0\r\n\r\n");
   } else if (0 == strcmp(path, "/truncated")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
       "{\"short\":");
@@ -522,14 +531,23 @@ static voxgig_value* binary_opts(const char* base, voxgig_value* binary) {
     REDIRECT_SECRET);
 }
 
+// With retry on, where this SDK carries it: it repeats no refusal.
+static voxgig_value* retrying_opts(const char* base) {
+  voxgig_value* opts = binary_opts(base, v_map());
+  if (fh_has_feature("retry")) {
+    setp(getp(opts, "feature"), "retry", cmap(2, "active", v_bool(true), "delay", cmap(1, "min", v_num(1))));
+  }
+  return opts;
+}
+
 static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
   return projectname_sdk_new(at_path(binary_opts(base, binary)), NULL);
 }
 
 // A signer that hashes the body cannot read a stream, so a stream goes out on
 // the scheme keyed pins; NULL where the API declares none.
-static ProjectNameSDK* stream_client(const char* base, voxgig_value* binary) {
-  voxgig_value* opts = keyed(binary_opts(base, binary), PLACING);
+static ProjectNameSDK* stream_client(voxgig_value* opts) {
+  opts = keyed(opts, PLACING);
   return NULL == opts ? NULL : projectname_sdk_new(at_path(opts), NULL);
 }
 
@@ -773,6 +791,24 @@ int main(void) {
   CHECK(get_bool(res, "unreadable", &unreadable) && unreadable,
     "a JSON document cut short is not read as the part that arrived");
 
+  // An operation reads an event stream no further than limit.buffer, then lets it go.
+  ProjectNameSDK* bounded = projectname_sdk_new(at_path(cmap(3, "base", v_str(base),
+    "auth", cmap(1, "active", v_bool(false)), "limit", cmap(1, "buffer", v_num(64)))), NULL);
+  CtxSpec events;
+  memset(&events, 0, sizeof(events));
+  events.opname = "load";
+  events.client = bounded;
+  events.utility = sdk_get_utility(bounded);
+  events.point = cmap(1, "response", cmap(1, "kind", v_str("json")));
+  snprintf(url, sizeof(url), "%s/events", base);
+  err = NULL;
+  time_t from = time(NULL);
+  res = http_fetch(make_context_util(events, NULL), url,
+    cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+  bool overflow = false;
+  CHECK(NULL == err && get_bool(res, "overflow", &overflow) && overflow, "an event stream past the bound");
+  CHECK(time(NULL) - from < 5, "an event stream past the bound is let go");
+
   // The failures, each a fetch_transport error.
   snprintf(url, sizeof(url), "http://127.0.0.1:%d/length", closed_port());
   err = NULL;
@@ -962,10 +998,11 @@ int main(void) {
   CHECK(NULL == err && 307 == to_int(getp(res, "status")), "O2: a PUT with a body answers the 307");
   seen_by(sdk, port);
 
-  ProjectNameSDK* streamer = stream_client(base, v_map());
+  ProjectNameSDK* uploader = projectname_sdk_new(at_path(retrying_opts(base)), NULL);
+  ProjectNameSDK* streamer = stream_client(retrying_opts(base));
   const char* upwhat[] = { "bytes, write", "a stream, write", "bytes, read" };
   for (int i = 0; i < 3; i++) {
-    ProjectNameSDK* via = 1 == i ? streamer : plain;
+    ProjectNameSDK* via = 1 == i ? streamer : uploader;
     if (NULL == via) {
       printf("transport: O3 (%s) skipped: %s\n", upwhat[i], UNKEYED);
       continue;
@@ -1087,7 +1124,7 @@ int main(void) {
   }
 
   snprintf(url, sizeof(url), "%s/stall-upload", lbase);
-  ProjectNameSDK* stalled = stream_client(lbase, cmap(1, "idle", v_num(100)));
+  ProjectNameSDK* stalled = stream_client(binary_opts(lbase, cmap(1, "idle", v_num(100))));
   if (NULL == stalled) {
     printf("transport: L4 (an upload the server never reads) skipped: %s\n", UNKEYED);
   } else {

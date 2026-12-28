@@ -1193,7 +1193,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			}
 			if has["stream"] {
 				src, _ := client.Binary.Stream(bytes.NewReader(make([]byte, 400)), map[string]any{"size": 400})
-				arm(ent, write.point)
+				arm(ent, write)
 				if _, err := h.Put(bg(), src, nil, map[string]any{"progress": progress}); nil != err {
 					t.Fatal(err)
 				}
@@ -1633,7 +1633,7 @@ func runBlock(t *testing.T, name string, cases []kase) {
 		fmt.Printf("binary: %s ran %d case(s), %d failed\n", name, ran, failed)
 	}()
 	t.Run("this SDK has a slot to "+map[string]string{"hardening": "harden",
-		"transport": "send over the wire"}[name], func(t *testing.T) {
+		"arguments": "give an argument", "transport": "send over the wire"}[name], func(t *testing.T) {
 		if 0 == len(cases) {
 			t.Fatal("no binary slot was found")
 		}

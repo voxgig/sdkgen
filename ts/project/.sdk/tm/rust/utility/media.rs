@@ -76,6 +76,15 @@ pub fn is_encoded_request(point: &Value) -> bool {
     )
 }
 
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+pub fn is_event_stream(status: i64, headers: &Value) -> bool {
+    let media = crate::core::response::header_value(headers, "content-type");
+    status < 400
+        && 204 != status
+        && 304 != status
+        && "text/event-stream" == crate::utility::transfer::essence(&media)
+}
+
 pub fn is_raw_response(point: &Value) -> bool {
     text_of(&getp(&getp(point, "response"), "kind")).as_deref() == Some("raw")
 }
@@ -132,18 +141,31 @@ pub fn bytes_value(bytes: &[u8]) -> Value {
     Value::list(bytes.iter().map(|b| Value::Num(*b as f64)).collect())
 }
 
+fn byte_of(item: &Value) -> Option<u8> {
+    match item {
+        Value::Num(n) if (0.0..=255.0).contains(n) && 0.0 == n.fract() => Some(*n as u8),
+        _ => None,
+    }
+}
+
 // The bytes a raw body sends: a string's UTF-8, or a list of byte values.
 pub fn body_bytes(body: &Value) -> Option<Vec<u8>> {
     match body {
         Value::Str(s) => Some(s.as_bytes().to_vec()),
+        Value::List(items) => items.borrow().iter().map(byte_of).collect(),
+        _ => None,
+    }
+}
+
+// The first item of a list that is not a byte value, with its index.
+pub fn first_non_byte(body: &Value) -> Option<(usize, Value)> {
+    match body {
         Value::List(items) => items
             .borrow()
             .iter()
-            .map(|v| match v {
-                Value::Num(n) if (0.0..=255.0).contains(n) && 0.0 == n.fract() => Some(*n as u8),
-                _ => None,
-            })
-            .collect(),
+            .enumerate()
+            .find(|(_, item)| byte_of(item).is_none())
+            .map(|(at, item)| (at, item.clone())),
         _ => None,
     }
 }

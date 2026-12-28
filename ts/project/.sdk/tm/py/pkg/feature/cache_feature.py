@@ -12,6 +12,7 @@ import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.media import has_body, header_value, is_json_media, json_text
+from projectname_sdk.utility.transfer import cancel_body
 
 
 SAFE_METHODS = ("GET", "HEAD")
@@ -77,7 +78,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
                 self._invalidate(url)
 
         headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
-        key = method + " " + url + " " + self._digest(headers)
+        key = method + " " + url + " " + self._digest(ctx, headers)
         now = self._now()
         with self._lock:
             hit = self.store.get(key)
@@ -97,12 +98,16 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
                                  5000 if self.options.get("ttl") is None else self.options.get("ttl"))
 
         if ttl > 0:
-            try:
-                given = res["json"]() if callable(res.get("json")) and has_body(res) else None
-            except Exception as failed:
-                # Not stored: the operation meets the failure.
-                self._track("bypass")
-                return {**res, "json": raiser(failed)}, None
+            given = None
+            if callable(res.get("json")) and has_body(res):
+                try:
+                    given = res["json"]()
+                except Exception as failed:
+                    # Not stored: the operation meets the failure.
+                    self._track("bypass")
+                    return {**res, "json": raiser(failed)}, None
+            else:
+                cancel_body(res)
             snapshot, data = self._snapshot(res, given)
             size = snapshot_size(snapshot)
             if size > self._size_max():
@@ -117,11 +122,13 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         self._track("bypass")
         return res, err
 
-    def _digest(self, headers):
+    # A header that a feature writes anew for each call is no part of the request.
+    def _digest(self, ctx, headers):
+        percall = ctx.out.get("percall") or []
         pairs = []
         if isinstance(headers, dict):
             for name, val in headers.items():
-                if val is not None:
+                if val is not None and name not in percall:
                     pairs.append((str(name).lower(), val if isinstance(val, str) else str(val)))
         text = "".join(name + ":" + val + "\n" for name, val in sorted(pairs))
         return hmac.new(self.secret, text.encode("utf-8"), hashlib.sha256).hexdigest()

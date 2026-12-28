@@ -1413,6 +1413,117 @@ const Mover = struct {
     }
 };
 
+// A supplied fetch answering by a script of statuses, each answer with a
+// cancel that counts its let-go. The first answer carries `location`.
+const LetGo = struct {
+    status: []const i64,
+    location: []const u8 = "",
+    seen: std.ArrayList([]const u8) = .empty,
+    released: std.ArrayList(*usize) = .empty,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const n: *usize = @ptrCast(@alignCast(p));
+        n.* += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *LetGo = @ptrCast(@alignCast(p));
+        const url: []const u8 = if (arg.array.data.items[0] == .string) arg.array.data.items[0].string else "";
+        const n = @min(self.seen.items.len, self.status.len - 1);
+        const at = if (std.mem.startsWith(u8, url, BASE)) url[BASE.len..] else url;
+        const path = at[0 .. std.mem.indexOfScalar(u8, at, '?') orelse at.len];
+        try self.seen.append(h.A(), try std.fmt.allocPrint(h.A(), "{d} {s}", .{ self.status[n], path }));
+        const count = try h.A().create(usize);
+        count.* = 0;
+        try self.released.append(h.A(), count);
+        const out = response(self.status[n], h.jo(&.{.{ "access_token", h.vstr("ACCESS01") }}));
+        if (0 == n and 0 < self.location.len) h.setp(out, "headers", h.jo(&.{.{ "location", h.vstr(self.location) }}));
+        h.setp(out, "cancel", h.callable(@ptrCast(count), cancel));
+        return out;
+    }
+
+    fn direct(self: *LetGo, feature_opts: Value, sdkopts: Value) []const u8 {
+        const opts: Value = if (sdkopts == .object) sdkopts else h.omap();
+        h.setp(opts, "base", h.vstr(BASE));
+        h.setp(opts, "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(self), call) }}));
+        h.setp(opts, "feature", h.jo(&.{.{ "secrets", feature_opts }}));
+        _ = direct_probe(sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok);
+        var out: std.ArrayList(u8) = .empty;
+        for (self.seen.items, self.released.items, 0..) |s, c, i| {
+            out.print(h.A(), "{s}{s}: {d}", .{ if (0 < i) ", " else "", s, c.* }) catch {};
+        }
+        return out.items;
+    }
+};
+
+test "secrets exchange: an answer the feature does not hand on is let go, once" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var retried: LetGo = .{ .status = &.{ 200, 401, 200, 200 } };
+    var refused: LetGo = .{ .status = &.{ 401, 500 } };
+    var moved: LetGo = .{ .status = &.{ 307, 200, 200 }, .location = "/api/auth/moved" };
+    const got = std.fmt.allocPrint(h.A(), "retried: {s}\nrefused: {s}\nmoved: {s}", .{
+        retried.direct(exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()), vnull()),
+        refused.direct(exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()), with_cred(h.omap(), "STALE01", null)),
+        moved.direct(exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), h.jo(&.{.{ "redirect", h.vstr("same-origin") }})), vnull()),
+    }) catch "";
+    try testing.expectEqualStrings(
+        \\retried: 200 /auth/token: 0, 401 /probe: 1, 200 /auth/token: 0, 200 /probe: 0
+        \\refused: 401 /probe: 0, 500 /auth/token: 1
+        \\moved: 307 /auth/token: 1, 200 /auth/moved: 0, 200 /probe: 0
+    , got);
+}
+
+// The exchange answers 2xx in one shape: a reader alone, data beside it, or
+// json, with a cancel that counts the times that answer is let go.
+const Unread = struct {
+    shape: []const u8,
+    released: usize = 0,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Unread = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *Unread = @ptrCast(@alignCast(p));
+        const url: []const u8 = if (arg.array.data.items[0] == .string) arg.array.data.items[0].string else "";
+        if (std.mem.indexOf(u8, url, "/auth/token") == null) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
+        const token = h.jo(&.{.{ "access_token", h.vstr("ACCESS01") }});
+        const out = if (std.mem.eql(u8, self.shape, "read by its json")) response(200, token) else h.jo(&.{
+            .{ "status", h.vnum(200) },
+            .{ "statusText", h.vstr("OK") },
+            .{ "headers", h.omap() },
+        });
+        if (std.mem.eql(u8, self.shape, "data")) h.setp(out, "body", token);
+        h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
+        return out;
+    }
+
+    fn direct(self: *Unread) bool {
+        const opts = h.omap();
+        h.setp(opts, "base", h.vstr(BASE));
+        h.setp(opts, "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(self), call) }}));
+        h.setp(opts, "feature", h.jo(&.{.{ "secrets", exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()) }}));
+        const res = direct_probe(sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok);
+        return h.get_bool(res, "ok") orelse false;
+    }
+};
+
+test "secrets exchange: an answer json does not read is let go, once" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var reader: Unread = .{ .shape = "a reader" };
+    var data: Unread = .{ .shape = "data" };
+    var json: Unread = .{ .shape = "read by its json" };
+    const ok = [_]bool{ reader.direct(), data.direct(), json.direct() };
+    try testing.expect(!ok[0] and ok[1] and ok[2]);
+    const got = std.fmt.allocPrint(h.A(), "a reader {d}, data {d}, read by its json {d}", .{
+        reader.released, data.released, json.released,
+    }) catch "";
+    try testing.expectEqualStrings("a reader 1, data 1, read by its json 0", got);
+}
+
 // Through the caller's system.fetch: the exchange's own client reports no
 // Location, and the SDK has no live transport for the API call.
 test "secrets exchange: with the option, a redirect on the exchange's own origin is followed, and no other" {

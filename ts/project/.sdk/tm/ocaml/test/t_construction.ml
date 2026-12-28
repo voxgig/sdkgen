@@ -223,10 +223,10 @@ let first_keys (v : string) : (string * value) list =
 (* A client, the request it sent, and the message of a refused one. *)
 type answered = { client : sdk_client; wire : wire; said : string }
 
-(* A request the server refuses as unauthorized, for a client of these options.
- * Its operation declares the scheme's name as an argument, which the match
- * gives or not. *)
-let answer401 ?(scheme = Noval) ?(given : (string * value) list = []) (options : value) : answered =
+(* A request the server refuses as unauthorized, for a client of these options
+ * and a call with these parts of its context. Its operation declares the
+ * scheme's name as an argument. *)
+let refused_call ?(scheme = Noval) (call : ctxspec) (options : value) : answered =
   let (fetch, sent) = answering 401. "Unauthorized" in
   let opts = match options with Map _ -> clone options | _ -> empty_map () in
   place opts (id_home "base") (Str keyless_base);
@@ -242,8 +242,7 @@ let answer401 ?(scheme = Noval) ?(given : (string * value) list = []) (options :
    | _ -> ());
   let point = jo [("parts", ja []); ("args", args); ("params", ja []);
                   ("alias", jo []); ("transform", jo [])] in
-  let cs = { (Sdk_make_context.default_ctxspec ()) with
-             cs_opname = Some "list"; cs_point = Some point; cs_reqmatch = Some (jo given) } in
+  let cs = { call with cs_opname = Some "list"; cs_point = Some point } in
   let ctx = u.u_make_context cs client.cl_rootctx in
   let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
   step (u.u_make_spec ctx);
@@ -255,6 +254,10 @@ let answer401 ?(scheme = Noval) ?(given : (string * value) list = []) (options :
     check_int ("the status of " ^ e.err_msg) rt_status 401;
     { client; wire = last sent; said = e.err_msg }
   | _ -> failwith "a 401 gave no error"
+
+(* The same, for a call whose match gives that argument or not. *)
+let answer401 ?(scheme = Noval) ?(given : (string * value) list = []) (options : value) : answered =
+  refused_call ~scheme { (Sdk_make_context.default_ctxspec ()) with cs_reqmatch = Some (jo given) } options
 
 (* The keyless client's request answered 401, through the steps an operation
  * takes from its point to its response: the error names the options the
@@ -1135,6 +1138,14 @@ let () =
               check ("an argument: " ^ shown argued.wire)
                 (carried argued.wire scheme = Some (if yields then "KEYED01" else "CALL01"));
               check "what gave way was registered" (not (yields && registered argued "CALL01"));
+              (* Through a binary handle, what the entity's match holds is the call's own. *)
+              let transfer = jo [("slot", Str ""); ("direction", Str "write")] in
+              let filed = refused_call ~scheme
+                  { (Sdk_make_context.default_ctxspec ()) with
+                    cs_match = Some (jo [(name, Str "HELD01")]); cs_ctrl = Some (jo [("transfer", transfer)]) }
+                  options in
+              check ("a handle: " ^ shown filed.wire)
+                (carried filed.wire scheme = Some (if yields then "KEYED01" else "HELD01"));
               sent := !sent + (if yields then 1 else 2)) calls)
         ((scheme_at "header" "x-probe-a", off) :: cases);
       Printf.printf "call: what a call passed went out %d time(s)\n" !sent)

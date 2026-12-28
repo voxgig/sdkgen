@@ -54,7 +54,11 @@ module ProjectNameBinaryResume
     if token["entity"] != call["entity"] || token["slot"] != call["slot"]
       raise invalid(ctx, "it is for another entity or slot")
     end
-    raise invalid(ctx, "it is for another record") if canonical(token["match"] || {}) != canonical(call["match"] || {})
+    # The token an error carries is a cleaned copy, its match too.
+    match = call["match"] || {}
+    if [match, ctx.utility.clean.call(ctx, match)].none? { |held| canonical(token["match"] || {}) == canonical(held) }
+      raise invalid(ctx, "it is for another record")
+    end
     raise invalid(ctx, "it holds no strong validator") unless strong?(token["etag"])
     offset = token["offset"]
     size = token["size"]
@@ -253,8 +257,10 @@ module ProjectNameBinaryResume
       rescue StandardError => e
         next e
       end
-      next gerr if gerr.is_a?(Exception)
-      next RuntimeError.new(gerr.to_s) unless gerr.nil?
+      unless gerr.nil?
+        ProjectNameUtilities.cancel_body(got)
+        next gerr.is_a?(Exception) ? gerr : RuntimeError.new(gerr.to_s)
+      end
       got.is_a?(Hash) ? ProjectNameResponse.new(got) : nil
     end
 

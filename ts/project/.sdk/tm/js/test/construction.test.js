@@ -845,7 +845,7 @@ function buildable(set) {
 // A request the server refuses as unauthorized, for a client of these options:
 // what it sent, and the message. Its operation declares the scheme's name as an
 // argument, which the match gives or not.
-async function answer401(options, scheme, match = {}) {
+async function answer401(options, scheme, match = {}, held) {
   let wire
   const fetch = async (url, init) => {
     wire = { url: String(url), headers: lowered(init?.headers) }
@@ -858,7 +858,8 @@ async function answer401(options, scheme, match = {}) {
     args[whereOf(scheme)] = [{ name: nameOf(scheme), orig: nameOf(scheme), kind: whereOf(scheme) }]
   }
   const point = { parts: [], args, params: [], alias: {}, transform: {} }
-  const ctx = utility.makeContext({ opname: 'list', point, reqmatch: match }, client._rootctx)
+  const through = null == held ? {} : { match: held, ctrl: { transfer: { slot: '', direction: 'write' } } }
+  const ctx = utility.makeContext({ opname: 'list', point, reqmatch: match, ...through }, client._rootctx)
   for (const step of [utility.makeSpec, utility.makeRequest, utility.makeResponse]) {
     const out = await step(ctx)
     if (out instanceof Error) throw out
@@ -1155,6 +1156,9 @@ test('construction: what a call passes replaces the client\'s, whatever a header
       const yields = 'query' === whereOf(scheme) && keys === options
       strictEqual(carried(argued.wire, scheme), yields ? 'KEYED01' : 'CALL01', JSON.stringify(argued.wire))
       ok(!yields || !registered(argued.client, 'CALL01'), 'what gave way was registered')
+      // Through a binary handle, what the entity's match holds is the call's own.
+      const filed = await answer401(given, scheme, {}, { [name]: 'HELD01' })
+      strictEqual(carried(filed.wire, scheme), yields ? 'KEYED01' : 'HELD01', JSON.stringify(filed.wire))
       sent += yields ? 1 : 2
     }
   }

@@ -12,6 +12,11 @@ defmodule ProjectName.Feature.Retry do
 
   @statuses [408, 425, 429, 500, 502, 503, 504]
 
+  # The SDK's own refusals: another attempt would be refused the same way.
+  @refused ~w(binary_redirect_refused binary_source_refused binary_source_spent
+    fetch_getonly_block fetch_invalid fetch_mode_block fetch_test_block fetch_tls
+    hmac_body hmac_credential hmac_secret request_aborted)
+
   def new do
     f = F.base("retry")
     F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
@@ -62,14 +67,13 @@ defmodule ProjectName.Feature.Retry do
         if raised != nil, do: raise(raised), else: {res, err}
 
       streamed and not is_function(reopen, 0) ->
-        if err != nil, do: ProjectName.Transfer.cancel_body(res)
+        ProjectName.Transfer.cancel_body(res)
         {nil, spent(ctx, res, err || raised)}
 
       true ->
         wait = backoff(opts, res, attempt, min_delay, max_delay, factor)
         track(f, ctx, attempt + 1, res, err, raised, wait)
-        # A transport may return an answer beside its error.
-        if err != nil, do: ProjectName.Transfer.cancel_body(res)
+        ProjectName.Transfer.cancel_body(res)
 
         if F.wait(f, wait, fetchdef) do
           F.aborted(ctx)
@@ -100,7 +104,7 @@ defmodule ProjectName.Feature.Retry do
 
   defp retryable(opts, res, err, raised) do
     cond do
-      raised != nil or err != nil -> true
+      raised != nil or err != nil -> not refused?(raised || err)
       res == nil -> true
       true ->
         status = if S.ismap(res), do: S.getprop(res, "status"), else: nil
@@ -118,6 +122,9 @@ defmodule ProjectName.Feature.Retry do
         end
     end
   end
+
+  defp refused?(%ProjectName.Error{code: code}), do: code in @refused
+  defp refused?(_failure), do: false
 
   defp struct_list(v) do
     if S.islist(v) do

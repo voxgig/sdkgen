@@ -772,7 +772,11 @@ BinarySessionToken* binary_session_token(const BinarySessionHost* host, Entity* 
   voxgig_value* own = e->vt->matchv(e, NULL);
   if (voxgig_is_map(own)) {
     voxgig_map* m = voxgig_as_map(own);
-    for (size_t i = 0; i < m->len; i++) setp(match, m->entries[i].key, m->entries[i].value);
+    for (size_t i = 0; i < m->len; i++) {
+      // binary_session_resume() takes no list and no map in a token's match.
+      voxgig_value* val = m->entries[i].value;
+      if (!voxgig_is_list(val) && !voxgig_is_map(val)) setp(match, m->entries[i].key, val);
+    }
   }
   BinarySessionToken* t = (BinarySessionToken*)calloc(1, sizeof(BinarySessionToken));
   t->entity = strdup(e->vt->get_name(e));

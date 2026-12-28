@@ -29,6 +29,7 @@ import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.getOnlyRefusal
 import KOTLINPACKAGE.utility.ownNames
 import KOTLINPACKAGE.utility.registerQuery
+import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.schemeNames
 import KOTLINPACKAGE.utility.sentCookies
@@ -705,6 +706,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         }
       }
 
+      release(res)
       sendurl = reauth(sendurl, fetchdef, this.target, token)
 
       attempt++
@@ -969,24 +971,30 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     var hops = 0
     while ("same-origin" == x.redirect && hops < REDIRECT_MAX) {
       at = moved(url, at, res) ?: break
+      release(res)
       res = ask(at)
       hops++
     }
 
     val status = FeatureOptions.fresStatus(res)
     if (200 > status || 300 <= status) {
+      release(res)
       throw SekretoError(
         "secrets: token exchange failed: " + status + " from " + url)
     }
 
     val resmap = Helpers.toMapAny(res)
     var payload: Any? = null
+    val jf = resmap?.get("json")
     if (resmap != null) {
-      val jf = resmap["json"]
       payload = if (jf is Supplier<*>) (jf as Supplier<Any?>).get() else resmap["body"]
     }
 
     val token = Struct.getprop(payload, x.response, null)
+
+    if (jf !is Supplier<*>) {
+      release(res)
+    }
 
     if (token !is String || "" == token) {
       throw SekretoError(

@@ -79,7 +79,9 @@ class ProjectNameClienttrackFeature(ProjectNameBaseFeature):
         headers = self.options.get("headers") or {}
         self._set(spec.headers, headers.get("agent") or "User-Agent", self._name())
         self._set(spec.headers, headers.get("client") or "X-Client-Id", session)
-        spec.headers[headers.get("request") or "X-Request-Id"] = request_id
+        request = headers.get("request") or "X-Request-Id"
+        spec.headers[request] = request_id
+        ctx.out.setdefault("percall", []).append(request)
 
     # Do not clobber a caller-provided value (e.g. a custom User-Agent).
     def _set(self, headers, name, value):

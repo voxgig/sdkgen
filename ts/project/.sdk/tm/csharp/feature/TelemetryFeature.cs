@@ -81,10 +81,13 @@ public class TelemetryFeature : BaseFeature
         var h = FoptMap(_options, "headers");
         var traceId = span["traceId"] as string ?? "";
         var spanId = span["spanId"] as string ?? "";
-        spec.Headers[FoptStr(h, "trace", "X-Trace-Id")] = traceId;
-        spec.Headers[FoptStr(h, "span", "X-Span-Id")] = spanId;
-        spec.Headers[FoptStr(h, "parent", "traceparent")] =
-            "00-" + traceId + "-" + spanId + "-01";
+        var trace = FoptStr(h, "trace", "X-Trace-Id");
+        var own = FoptStr(h, "span", "X-Span-Id");
+        var parent = FoptStr(h, "parent", "traceparent");
+        spec.Headers[trace] = traceId;
+        spec.Headers[own] = spanId;
+        spec.Headers[parent] = "00-" + traceId + "-" + spanId + "-01";
+        Fpercall(ctx, trace, own, parent);
     }
 
     public override void PreDone(Context ctx)

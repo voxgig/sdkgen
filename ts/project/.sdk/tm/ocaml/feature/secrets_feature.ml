@@ -508,7 +508,7 @@ let make ?(plugins : Defs.definition list = [])
         let rec ask at hops =
           let res = fetch at fetchdef in
           match if x.xsameorigin && hops < redirect_max then moved url at res else None with
-          | Some next -> ask next (hops + 1)
+          | Some next -> Sdk_binary.cancel_answer res; ask next (hops + 1)
           | None -> res in
         (match ask url 0 with
          | exception e -> Error (exn_message e)
@@ -517,15 +517,19 @@ let make ?(plugins : Defs.definition list = [])
             | Some m -> Error m
             | None ->
               let status = to_int (getp res "status") in
-              if status < 200 || status >= 300 then
+              if status < 200 || status >= 300 then begin
+                Sdk_binary.cancel_answer res;
                 Error ("secrets: token exchange failed: " ^ string_of_int status ^ " from " ^ url)
+              end
               else begin
+                let read = match getp res "json" with Func _ -> true | _ -> false in
                 let body = match getp res "json" with
                   | Func _ as jf -> (try call_json jf with _ -> Noval)
                   | _ -> getp res "body" in
                 let body = match body with
                   | Str s -> (try Sdk_json.json_read (Sdk_media.json_text s) with _ -> Noval)
                   | b -> b in
+                if not read then Sdk_binary.cancel_answer res;
                 match getp body x.xresponse with
                 | Str t when "" <> t ->
                   let at = expiry (getp body "expires_in") in
@@ -700,6 +704,7 @@ let make ?(plugins : Defs.definition list = [])
            * than this one - the refusal is the more useful of the two. *)
           | None -> (res, err)
           | Some t ->
+            Sdk_binary.cancel_answer res;
             let url = reauth !target url fetchdef t in
             count "retries";
             attempt (n + 1) url

@@ -252,7 +252,10 @@ class ProjectNameSDK
     url = fetchdef["url"] || ""
     fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)
 
-    return { "ok" => false, "err" => utility.clean.call(ctx, fetch_err) } if fetch_err
+    if fetch_err
+      ProjectNameUtilities.cancel_body(fetched)
+      return { "ok" => false, "err" => utility.clean.call(ctx, fetch_err) }
+    end
 
     if fetched.nil?
       return {
@@ -269,12 +272,14 @@ class ProjectNameSDK
       # skip JSON parsing — calling json() on an empty body errors.
       content_length = headers.is_a?(Hash) ? headers["content-length"] : nil
       no_body = status == 204 || status == 304 || content_length.to_s == "0"
+      events = ProjectNameUtilities.event_stream?(status, headers)
 
       json_data = nil
       body_err = nil
+      jf = ProjectNameStruct.getprop(fetched, "json")
+      reads = !no_body && jf.is_a?(Proc) && ProjectNameUtilities.body?(fetched)
       unless no_body
-        jf = ProjectNameStruct.getprop(fetched, "json")
-        if jf.is_a?(Proc) && ProjectNameUtilities.body?(fetched)
+        if reads
           begin
             json_data = jf.call
           rescue StandardError
@@ -282,13 +287,15 @@ class ProjectNameSDK
             json_data = nil
           end
         end
-        if true == ProjectNameStruct.getprop(fetched, "unreadable")
+        if true == ProjectNameStruct.getprop(fetched, "unreadable") && !events
           failed = status >= 200 && status < 300 ? nil : ctx.make_error("request_status",
             "request: #{status}: #{ProjectNameStruct.getprop(fetched, 'statusText')}")
           body_err = ProjectNameUtilities::UnreadableBody.call(ctx, status, headers,
             ProjectNameStruct.getprop(fetched, "body"), fetchdef["headers"], failed)
         end
       end
+      # An answer whose body direct() does not read is let go.
+      ProjectNameUtilities.cancel_body(fetched) unless reads
 
       out = {
         "ok" => body_err.nil? && status >= 200 && status < 300,
@@ -301,6 +308,7 @@ class ProjectNameSDK
       if text.is_a?(String) &&
           !ProjectNameUtilities.binary_response?(nil, ProjectNameUtilities.header_value(headers, "content-type"))
         out["text"] = text
+        out["data"] = ProjectNameUtilities.body_text(text) if events && json_data.nil?
       end
       out["err"] = utility.clean.call(ctx, body_err) unless body_err.nil?
       return out

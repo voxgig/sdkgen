@@ -1689,6 +1689,129 @@ static void t_refusal_reads_bare() {
               seen[0], seen[1], seen[2]);
 }
 
+// ---- an answer the feature does not hand on is let go, once ----------------
+
+struct LetGo {
+  std::vector<int> status;
+  std::vector<std::string> location;
+  std::vector<std::string> seen;
+  std::vector<std::shared_ptr<int>> released;
+};
+
+// Answers each call by the script, with a stream that counts its let-go.
+static Value letGoFetch(std::shared_ptr<LetGo> g) {
+  vs::Injector fn = [g](vs::Injection&, const Value& args, const std::string&,
+                        const Value&) -> Value {
+    size_t n = std::min(g->seen.size(), g->status.size() - 1);
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    size_t host = url.find("://");
+    size_t path = std::string::npos == host ? std::string::npos : url.find('/', host + 3);
+    std::string at = std::string::npos == path ? url : url.substr(path);
+    g->seen.push_back(std::to_string(g->status[n]) + " " + at.substr(0, at.find('?')));
+    auto count = std::make_shared<int>(0);
+    g->released.push_back(count);
+    Value headers = n < g->location.size() && !g->location[n].empty()
+      ? vmap({{"location", Value(g->location[n])}}) : Value::undef();
+    Value res = fhResponse(g->status[n], vmap({{"access_token", Value(std::string("ACCESS01"))}}),
+                           headers);
+    map_put(res, "stream", Value(vs::Injector([count](vs::Injection&, const Value& arg,
+                                                      const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*count)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+  return Value(fn);
+}
+
+static std::string letGoLine(const LetGo& g) {
+  std::string out;
+  for (size_t i = 0; i < g.seen.size(); i++) {
+    out += (0 < i ? ", " : "") + g.seen[i] + ": " + std::to_string(*g.released[i]);
+  }
+  return out;
+}
+
+static void letGoDirect(std::shared_ptr<LetGo> g, Value secretsopts, const Value& extra) {
+  map_put(secretsopts, "active", Value(true));
+  Value opts = vmap({
+    {"base", Value(std::string("http://api.test"))},
+    {"system", vmap({{"fetch", letGoFetch(g)}})},
+    {"feature", vmap({{"secrets", secretsopts}})}});
+  withCred(opts, extra);
+  direct(std::make_shared<ProjectNameSDK>(keyedOr(sdktest::atPath(opts))));
+}
+
+static void t_exchange_answers_let_go() {
+  auto retried = std::make_shared<LetGo>();
+  retried->status = {200, 401, 200, 200};
+  letGoDirect(retried, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                   vmap({{"exchange", exchangeOn()}})), Value::undef());
+  ASSERT_EQ(letGoLine(*retried),
+            std::string("200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 0"),
+            "let go: the 401 a token is bought for, once");
+
+  auto refused = std::make_shared<LetGo>();
+  refused->status = {401, 500};
+  letGoDirect(refused, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                   vmap({{"exchange", exchangeOn()}})), cred("STALE01"));
+  ASSERT_EQ(letGoLine(*refused), std::string("401 /thing: 0, 500 /auth/token: 1"),
+            "let go: the answer the exchange refuses, once");
+
+  auto moved = std::make_shared<LetGo>();
+  moved->status = {307, 200, 200};
+  moved->location = {"/auth/moved"};
+  letGoDirect(moved, vmap({{"name", Value(std::string("refresh_token"))},
+    {"exchange", exchangeOn(vmap({{"url", Value(std::string("http://api.test/auth/token"))},
+                                  {"redirect", Value(std::string("same-origin"))}}))}}),
+              vmap({{"refresh", Value(std::string("REFRESH01"))}}));
+  ASSERT_EQ(letGoLine(*moved), std::string("307 /auth/token: 1, 200 /auth/moved: 0, 200 /thing: 0"),
+            "let go: the redirect the exchange follows, once");
+}
+
+// The exchange answers 2xx in one shape: a reader alone, data beside it, or
+// json. The times that answer is let go, and whether the call succeeds.
+static int unreadReleased(const std::string& shape, bool* ok) {
+  auto released = std::make_shared<int>(0);
+  vs::Injector fn = [released, shape](vs::Injection&, const Value& args, const std::string&,
+                                      const Value&) -> Value {
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    if (std::string::npos == url.find("/auth/token")) {
+      return fhResponse(200, vmap({{"ok", Value(true)}}), Value::undef());
+    }
+    Value token = vmap({{"access_token", Value(std::string("ACCESS01"))}});
+    Value res = "read by its json" == shape ? fhResponse(200, token, Value::undef())
+      : vmap({{"status", Value(200)}, {"statusText", Value(std::string("OK"))}, {"headers", vmap()}});
+    if ("data" == shape) map_put(res, "body", token);
+    map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
+                                                         const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+  Value secretsopts = secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                  vmap({{"exchange", exchangeOn()}}));
+  map_put(secretsopts, "active", Value(true));
+  Value opts = vmap({
+    {"base", Value(std::string("http://api.test"))},
+    {"system", vmap({{"fetch", Value(fn)}})},
+    {"feature", vmap({{"secrets", secretsopts}})}});
+  withCred(opts, Value::undef());
+  *ok = okOf(direct(std::make_shared<ProjectNameSDK>(keyedOr(sdktest::atPath(opts)))));
+  return *released;
+}
+
+static void t_exchange_unread_answer_let_go() {
+  bool ok[3];
+  std::string got = "a reader " + std::to_string(unreadReleased("a reader", &ok[0])) +
+    ", data " + std::to_string(unreadReleased("data", &ok[1])) +
+    ", read by its json " + std::to_string(unreadReleased("read by its json", &ok[2]));
+  ASSERT_TRUE(!ok[0] && ok[1] && ok[2], "let go: the token is taken from data or json, not a reader");
+  ASSERT_EQ(got, std::string("a reader 1, data 1, read by its json 0"),
+            "let go: an exchange answer json does not read, once");
+}
+
 // ---- beside a credential the caller set -------------------------------------------
 
 static const std::vector<std::string> STATES = {"option", "empty", "key", "token"};
@@ -2397,6 +2520,8 @@ int main() {
     RUN(t_exchange_test_mode_buys_nothing);
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);
+    RUN(t_exchange_answers_let_go);
+    RUN(t_exchange_unread_answer_let_go);
     RUN(t_exchange_client_credentials);
     RUN(t_sets);
   }

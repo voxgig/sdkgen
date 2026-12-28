@@ -923,8 +923,11 @@ defmodule ProjectName.ConstructionTest do
 
   # A request the server refuses as unauthorized, for a client of these options:
   # the message, and what it carried. Its operation declares the scheme's name
-  # as an argument, which the match gives or not.
-  defp answer401(options, scheme \\ nil, match \\ []) do
+  # as an argument, which the call's fields give or not.
+  defp answer401(options, scheme \\ nil, match \\ []),
+    do: refused_call(options, scheme, ["reqmatch", S.jm(match)])
+
+  defp refused_call(options, scheme, fields) do
     {fetcher, sent} = answering(401, "Unauthorized")
     client = client_of(options, fetcher)
     utility = ProjectName.get_utility(client)
@@ -936,7 +939,7 @@ defmodule ProjectName.ConstructionTest do
     end
 
     point = S.jm(["parts", S.jt([]), "args", args, "params", S.jt([]), "alias", S.jm([]), "transform", S.jm([])])
-    given = S.jm(["opname", "list", "point", point, "reqmatch", S.jm(match)])
+    given = S.jm(["opname", "list", "point", point | fields])
     ctx = S.getprop(utility, "make_context").(given, ProjectName.get_root_ctx(client))
 
     for step <- ["make_spec", "make_request", "make_response"] do
@@ -1100,6 +1103,14 @@ defmodule ProjectName.ConstructionTest do
         want = if yields, do: "KEYED01", else: "CALL01"
         assert want == carried(argued.wire, scheme), "an argument: " <> inspect(argued.wire)
         refute yields and registered?(argued, "CALL01"), "what gave way was registered"
+
+        # Through a binary handle, what the entity's match holds is the call's own.
+        held =
+          refused_call(options, scheme, ["match", S.jm([Omni.sent_as(scheme), "HELD01"]),
+            "ctrl", S.jm(["transfer", S.jm(["slot", "", "direction", "write"])])])
+
+        want = if yields, do: "KEYED01", else: "HELD01"
+        assert want == carried(held.wire, scheme), "a handle's argument: " <> inspect(held.wire)
         if yields, do: 1, else: 2
       end
 

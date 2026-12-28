@@ -96,6 +96,15 @@ local function make_texted(text, headers)
 end
 
 
+-- A response that counts the times it is let go.
+local function held(status)
+  local res = make_response(status, { ok = status < 400 })
+  res.released = 0
+  res.cancel = function() res.released = res.released + 1 end
+  return res
+end
+
+
 -- What a feature that lists its records on the client keeps of them: the
 -- records made, those kept, and its options. The default keeps a thousand.
 local MAX_CASES = {
@@ -732,6 +741,36 @@ describe("feature", function()
       assert.are.equal(1, #rec.calls)
     end)
 
+    it("does not repeat a refusal of the SDK's own, but a failure", function()
+      local once, thrice = { 1, 0, 0 }, { 3, 2, 3 }
+      for code, want in pairs({
+        fetch_getonly_block = once, fetch_tls = once, hmac_secret = once, request_aborted = once,
+        timeout = thrice, netsim_conn = thrice, [""] = thrice,
+      }) do
+        local clock = make_clock()
+        local calls = 0
+        local h = make_client({ features = {
+          { name = "retry", options = {
+            retries = 2, minDelay = 1, jitter = false, sleep = clock.sleep } },
+        }, server = function()
+          calls = calls + 1
+          return nil, code == "" and "no answer" or make_err(code, "no answer")
+        end })
+        assert.is_false(h.op({ op = "load" }).ok)
+        local records = (h.client._retry or { retries = {} }).retries
+        assert.are.same(want, { calls, #records, clock.time() }, code)
+      end
+    end)
+
+    it("refuses a fingerprint that is none once", function()
+      local clock = make_clock()
+      local client = require("project-name-_sdk").new(runner.at_path({
+        base = "https://127.0.0.1:1", auth = { active = false }, tls = { fingerprint = "none" },
+        feature = { retry = { active = true, sleep = clock.sleep } } }))
+      local res = client:direct({ path = "/w" })
+      assert.are.same({ "fetch_tls", 0 }, { res.err.code, clock.time() })
+    end)
+
     it("retries a nil transport result", function()
       local n = 0
       local function server()
@@ -757,6 +796,37 @@ describe("feature", function()
       }, server = rec.server })
       h.op({ op = "load" })
       assert.are.equal(1, #rec.calls)
+    end)
+
+    it("an answer it tries again after is let go once", function()
+      local clock = make_clock()
+      local answers = {}
+      local rec = recording_server(function(n)
+        answers[n] = held(n < 3 and 503 or 200)
+        return answers[n]
+      end)
+      local h = make_client({ features = {
+        { name = "retry", options = {
+          retries = 3, minDelay = 1, jitter = false, sleep = clock.sleep } },
+      }, server = rec.server })
+      assert.is_true(h.op({ op = "load" }).ok)
+      local released = {}
+      for i, answer in ipairs(answers) do released[i] = answer.released end
+      assert.are.same({ 1, 1, 0 }, released,
+        "the answers were let go [" .. table.concat(released, ", ") .. "] time(s)")
+    end)
+
+    it("an answer in hand as the wait is aborted is let go once", function()
+      local stopped = false
+      local answer = held(503)
+      local rec = recording_server(function() return answer end)
+      local h = make_client({ features = {
+        { name = "retry", options = { retries = 3, minDelay = 1, jitter = false,
+          sleep = function() stopped = true end } },
+      }, server = rec.server })
+      local res = h.op({ op = "load", ctrl = { signal = function() return stopped end } })
+      assert.are.equal("request_aborted", res.error and res.error.code)
+      assert.are.equal(1, answer.released, "the answer was let go " .. answer.released .. " time(s)")
     end)
   end) end
 
@@ -844,6 +914,21 @@ describe("feature", function()
         { name = "timeout", options = { active = false } },
       } })
       assert.is_true(h.op({ op = "load" }).ok)
+    end)
+
+    it("an answer that comes after the deadline is let go once", function()
+      local clock = make_clock()
+      local answer = held(200)
+      local function server()
+        clock.advance(80)
+        return answer
+      end
+      local h = make_client({ features = {
+        { name = "timeout", options = { ms = 10, now = clock.now } },
+      }, server = server })
+      local res = h.op({ op = "load" })
+      assert.are.equal("timeout", res.error and res.error.code)
+      assert.are.equal(1, answer.released, "the late answer was let go " .. answer.released .. " time(s)")
     end)
   end) end
 
@@ -939,6 +1024,29 @@ describe("feature", function()
       assert.are.equal(sent[1], a.ctx.response, "the cache handed on a copy it had read")
       assert.are.equal(sent[2], b.ctx.response)
       assert.are.equal(2, h.client._cache.bypass)
+    end)
+
+    it("lets go once an answer the replay stands in for, its body unread", function()
+      local shapes = {}
+      for _, shape in ipairs({ { "no reader", false, nil }, { "a null body", true, nil },
+          { "read by its json", true, nil }, { "another type than json", false, "audio/wav" } }) do
+        local name, reads, mtype = shape[1], shape[2], shape[3]
+        local answer = held(200)
+        if not reads then
+          answer.json = nil
+        end
+        if name == "a null body" then
+          answer.body = require("dkjson").null
+        end
+        if mtype ~= nil then
+          answer.headers = { ["content-type"] = mtype }
+        end
+        local rec = recording_server(function() return answer end)
+        make_client({ features = { { name = "cache" } }, server = rec.server }).op({ op = "load", path = "/w/1" })
+        shapes[name] = answer.released
+      end
+      assert.are.same({ ["no reader"] = 1, ["a null body"] = 1, ["read by its json"] = 0,
+        ["another type than json"] = 0 }, shapes)
     end)
 
     it("re-fetches after the ttl", function()
@@ -1186,6 +1294,44 @@ describe("feature", function()
       h.op({ op = "load", path = "/w/1", headers = { ["x-tenant"] = "tenant-b" } })
       assert.are.equal(2, #rec.calls)
     end)
+
+    -- A feature, the names it gives its headers, and a header of the caller's.
+    for _, case in ipairs({
+      { "clienttrack", {}, "X-Client-Id" },
+      { "clienttrack", { request = "X-Call" }, "X-Request-Id" },
+      { "telemetry", {}, "X-Mine" },
+      { "telemetry", { trace = "X-A", span = "X-B", parent = "X-C" }, "traceparent" },
+    }) do
+      local name, headers, own = case[1], case[2], case[3]
+      if has_feature(name) then
+        it("keeps a header " .. name .. " writes anew for each call out of the key, not " .. own, function()
+          local rec = recording_server()
+          local h = make_client({ features = {
+            { name = "cache", options = { ttl = 10000 } },
+            { name = name, options = { headers = headers } },
+          }, server = rec.server })
+          local sent = {}
+          for _, mine in ipairs({ {}, {}, { [own] = "a" }, { [own] = "b" }, { [own] = "b" } }) do
+            h.op({ op = "load", path = "/w/1", headers = mine })
+            sent[#sent + 1] = #rec.calls
+          end
+          assert.are.same({ 1, 1, 2, 3, 3 }, sent)
+        end)
+      end
+    end
+
+    if has_feature("idempotency") then
+      it("keeps two equal writes apart by their idempotency keys", function()
+        local rec = recording_server()
+        local h = make_client({ features = {
+          { name = "cache", options = { methods = { "GET", "POST" } } },
+          { name = "idempotency" },
+        }, server = rec.server })
+        h.op({ op = "create", path = "/w" })
+        h.op({ op = "create", path = "/w" })
+        assert.are.equal(2, #rec.calls)
+      end)
+    end
 
     it("drops a write's collection", function()
       local rec = recording_server()
@@ -1729,6 +1875,15 @@ describe("feature", function()
       assert.is_truthy(tostring(res.error.msg):find("status 503", 1, true))
       assert.is_truthy(tostring(res.error.msg):find("cannot be sent again", 1, true))
       assert.are.equal(503, res.error.cause and res.error.cause.status)
+    end)
+
+    it("an answer a spent stream is not sent again for is let go once", function()
+      local answer = held(503)
+      local rec = recording_server(function() return answer end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "update", method = "PUT", body = body_reader("abc") })
+      assert.are.equal("binary_source_spent", res.error and res.error.code)
+      assert.are.equal(1, answer.released, "the answer was let go " .. answer.released .. " time(s)")
     end)
 
     it("D3: a POST stream is not retried", function()

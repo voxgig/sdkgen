@@ -14,6 +14,12 @@ func isJsonMedia(_ v: Value) -> Bool {
   return m == "application/json" || m == "text/json" || m.hasSuffix("+json")
 }
 
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+func isEventStream(_ status: Int, _ headers: Value) -> Bool {
+  return status < 400 && status != 204 && status != 304
+    && essence(Response.headerValue(headers, "content-type")) == "text/event-stream"
+}
+
 // The declared JSON type alone, else every declared type in the model's
 // order; nil when no success response declares a body.
 // Every response type a point declares, in model order.

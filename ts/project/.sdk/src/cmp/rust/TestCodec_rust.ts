@@ -86,6 +86,10 @@ ${CODEC_OPS.map((op) => `                        "${op}" => e.${op}_with(args, c
                     e.matchv(Some(&val));
                 }
             }),
+            matchv: Box::new({
+                let e = e.clone();
+                move |val| e.matchv(val.as_ref())
+            }),
 ${handle}
 ${adapter}
             session: ${null == entitySession(e) ? 'None' : `Some(Box::new(S${cls}(e.clone())))`},
@@ -214,6 +218,8 @@ pub struct CodecEntity {
     // Whether binary() takes a slot name.
     pub named: bool,
     pub set: Box<dyn Fn(Value)>,
+    // The entity's match, replaced by a value given.
+    pub matchv: Box<dyn Fn(Option<Value>) -> Value>,
     pub bytes: Option<BytesFn>,
     pub put: Option<PutFn>,
     pub inactive: Option<InactiveFn>,

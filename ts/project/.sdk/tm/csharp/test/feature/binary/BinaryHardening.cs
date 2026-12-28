@@ -125,7 +125,7 @@ public partial class BinaryTest
     }
 
     private static ProjectNameSDK Via(Script s, Dictionary<string, object?>? opts = null,
-        Dictionary<string, object?>? features = null)
+        Dictionary<string, object?>? features = null, Dictionary<string, object?>? sdkopts = null)
     {
         var binary = new Dictionary<string, object?> { ["active"] = true };
         foreach (var kv in opts ?? new Dictionary<string, object?>())
@@ -137,13 +137,13 @@ public partial class BinaryTest
         {
             feature[kv.Key] = kv.Value;
         }
-        return new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        return new ProjectNameSDK(TestRunner.AtPath(Merge(new Dictionary<string, object?>
         {
             ["base"] = "http://api.test",
             ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["feature"] = feature,
             ["system"] = Map(("fetch", (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)s.Fetch)),
-        }));
+        }, sdkopts ?? Map())));
     }
 
     // A body that counts what its reader pulled, and whether it was closed.
@@ -153,6 +153,7 @@ public partial class BinaryTest
         private readonly int _size;
         private int _pulls;
         private bool _closed;
+        private int _closes;
 
         public Counted(int chunks, int size)
         {
@@ -165,6 +166,17 @@ public partial class BinaryTest
             lock (this)
             {
                 return (_pulls, _closed);
+            }
+        }
+
+        public int Closes
+        {
+            get
+            {
+                lock (this)
+                {
+                    return _closes;
+                }
             }
         }
 
@@ -192,6 +204,7 @@ public partial class BinaryTest
             lock (this)
             {
                 _closed = true;
+                _closes++;
             }
             base.Dispose(disposing);
         }
@@ -371,6 +384,18 @@ public partial class BinaryTest
 
     private static Dictionary<string, object?>? DigestOf(IBinaryHandle h) =>
         h.Info()?.GetValueOrDefault("digest") as Dictionary<string, object?>;
+
+    // A supplied fetch that answers when the transfer timer cancels its signal,
+    // or 150 ms on, deaf to it.
+    private static void Hold(Dictionary<string, object?> def, bool woken)
+    {
+        if (woken && def.GetValueOrDefault("signal") is CancellationToken signal)
+        {
+            signal.WaitHandle.WaitOne(5000);
+            return;
+        }
+        Thread.Sleep(150);
+    }
 
     private static void Settle(Func<bool> until)
     {
@@ -663,6 +688,27 @@ public partial class BinaryTest
                     reader.Dispose();
                     Check(left.Seen().Closed, "an abandoned Stream() did not close its body");
                 }
+            });
+
+            Add("H47: an answer that comes once the transfer timer has lapsed is let go", () =>
+            {
+                var shapes = new Dictionary<string, int>();
+                foreach (var shape in new[] { "after the lapse", "at the lapse" })
+                {
+                    var body = new Counted(10, 100);
+                    var s = new Script((_, d, _) =>
+                    {
+                        Hold(d, "at the lapse" == shape);
+                        return Answer(200, T(), body);
+                    });
+                    var (_, h) = HandleOf(Via(s, Map(("connect", 20))), read);
+                    RefusedAs("timeout", () => h.Bytes());
+                    Settle(() => 0 < body.Closes);
+                    shapes[shape] = body.Closes;
+                }
+                Check(1 == shapes["after the lapse"] && 1 == shapes["at the lapse"],
+                    "the answers were let go " + string.Join(", ", shapes.Select(kv => kv.Key + ": " + kv.Value)) +
+                    " time(s)");
             });
 
             if (Has("stream"))
@@ -1433,9 +1479,12 @@ public partial class BinaryTest
                     var err = Refused(() => h.Save(Path.Combine(dir, "a.bin"), Map(("keepPartial", true))));
                     Check(Equals(7000L, err.Resume?.GetValueOrDefault("offset")), Text(err.Resume));
                     Check(!ErrText(err).Contains(dir), "the error names a path");
-                    Check(Text(h.Token()) == Text(err.Resume), Text(h.Token()) + " " + Text(err.Resume));
+                    // The error masks a credential that the token's match holds.
+                    var token = h.Token()!;
+                    var shown = new Dictionary<string, object?>(err.Resume!) { ["match"] = token["match"] };
+                    Check(Text(token) == Text(shown), Text(token) + " " + Text(shown));
                     h.Save(Path.Combine(dir, "b.bin"));
-                    Check(Text(h.Token()) == Text(err.Resume), "a later save dropped the token");
+                    Check(Text(h.Token()) == Text(token), "a later save dropped the token");
                     h.Save(Path.Combine(dir, "a.bin"), Map(("resume", err.Resume)));
                     Check(File.ReadAllBytes(Path.Combine(dir, "a.bin")).SequenceEqual(full), "the file differs");
                     Check(h.Token() == null, Text(h.Token()));

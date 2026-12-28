@@ -63,6 +63,15 @@ sub make_texted {
   return $res;
 }
 
+# A response whose body counts the times it is let go, and that count.
+sub held {
+  my ($status) = @_;
+  my $let = { 'released' => 0 };
+  my $res = make_response($status, { 'ok' => ($status < 400 ? 1 : 0) });
+  $res->{cancel} = sub { $let->{released}++ };
+  return ($res, $let);
+}
+
 sub default_server {
   return sub {
     my ($fctx, $fullurl, $fetchdef) = @_;
@@ -601,6 +610,34 @@ if (has_feature('retry')) {
     is(scalar @$calls, 3, 'retry exhausted: 3 calls');
   }
 
+  for (['fetch_getonly_block', 1, 0, 0], ['fetch_tls', 1, 0, 0], ['hmac_secret', 1, 0, 0],
+       ['request_aborted', 1, 0, 0], ['timeout', 3, 2, 3], ['netsim_conn', 3, 2, 3], ['', 3, 2, 3]) {
+    my ($code, @want) = @$_;
+    my $clock = HarnessClock->new;
+    my ($server, $calls) = recording_server(sub {
+      (undef, '' eq $code ? "no answer\n" : ProjectNameError->new($code, 'no answer'));
+    });
+    my $h = harness([fspec('retry',
+      'retries' => 2, 'minDelay' => 1, 'jitter' => 0, 'sleep' => $clock->sleeper)],
+      server => $server);
+    my (undef, $err) = $h->{utility}{fetcher}->($h->{rootctx}, 'http://api.test/w',
+      { 'method' => 'GET', 'headers' => {} });
+    ok(defined $err, "retry: a failure '$code' is the caller's");
+    my $track = $h->track('_retry') || { retries => [] };
+    is_deeply([scalar @$calls, scalar @{$track->{retries}}, $clock->time], \@want,
+      "retry: a failure '$code' is sent $want[0] time(s)");
+  }
+
+  {
+    my $clock = HarnessClock->new;
+    my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+      'base' => 'https://127.0.0.1:1', 'auth' => { 'active' => 0 }, 'tls' => { 'fingerprint' => 'none' },
+      'feature' => { 'retry' => { 'active' => 1, 'sleep' => $clock->sleeper } } }));
+    my $res = $client->direct({ 'path' => '/w' });
+    is_deeply([$res->{err}{code}, $clock->time], ['fetch_tls', 0],
+      'retry: a fingerprint that is none is refused once');
+  }
+
   if (has_feature('netsim')) {
     my $clock = HarnessClock->new;
     my $h = harness([
@@ -630,6 +667,36 @@ if (has_feature('retry')) {
     my $h = harness([fspec('retry', 'active' => 0)], server => $server);
     $h->op;
     is(scalar @$calls, 1, 'retry inactive does not wrap');
+  }
+
+  {
+    my $clock = HarnessClock->new;
+    my @lets;
+    my ($server) = recording_server(sub {
+      my ($res, $let) = held($_[0] < 3 ? 503 : 200);
+      push @lets, $let;
+      return ($res, undef);
+    });
+    my $h = harness([fspec('retry', 'retries' => 3, 'minDelay' => 1, 'jitter' => 0,
+      'sleep' => $clock->sleeper)], server => $server);
+    ok($h->op->{ok}, 'retry: the third answer is the result');
+    my @released = map { $_->{released} } @lets;
+    is_deeply(\@released, [1, 1, 0], 'retry: an answer it tries again after is let go once: '
+      . 'the answers were let go [' . join(', ', @released) . '] time(s)');
+  }
+
+  {
+    my ($res, $let) = held(503);
+    my $stopped = 0;
+    my ($server) = recording_server(sub { ($res, undef) });
+    my $h = harness([fspec('retry', 'retries' => 3, 'minDelay' => 1, 'jitter' => 0,
+      'sleep' => sub { $stopped = 1 })], server => $server);
+    my ($got, $err) = $h->{utility}{fetcher}->($h->{rootctx}, 'http://api.test/x',
+      { 'method' => 'GET', 'headers' => {}, 'signal' => sub { $stopped } });
+    ok(!defined $got, 'retry: an aborted wait hands on no answer');
+    is($err && $err->code, 'request_aborted', 'retry: the wait was aborted');
+    is($let->{released}, 1, 'retry: an answer in hand as the wait is aborted is let go once: '
+      . "the answer was let go $let->{released} time(s)");
   }
 }
 else { note('feature "retry" not present in this SDK') }
@@ -676,6 +743,29 @@ if (has_feature('timeout')) {
   {
     my $h = harness([fspec('timeout', 'active' => 0)]);
     ok($h->op->{ok}, 'timeout inactive does not wrap');
+  }
+
+  {
+    require Time::HiRes;
+    my $clock = HarnessClock->new;
+    my %late = (
+      'on its clock' => [{ 'now' => $clock->now }, sub { $clock->advance(80) }],
+      # The alarm's die lands in the transport, which answers all the same.
+      'as the alarm rings' => [{}, sub { eval { Time::HiRes::sleep(2); 1 } }],
+      'past the deadline' => [{}, sub { local $SIG{ALRM} = 'IGNORE'; Time::HiRes::sleep(0.05) }],
+    );
+    my %released;
+    for my $shape (sort keys %late) {
+      my ($opts, $wait) = @{ $late{$shape} };
+      my ($res, $let) = held(200);
+      my $h = harness([fspec('timeout', 'ms' => 10, %$opts)],
+        server => sub { $wait->(); return ($res, undef) });
+      is($h->op->{error}{code}, 'timeout', "timeout: $shape, the call timed out");
+      $released{$shape} = $let->{released};
+    }
+    is_deeply(\%released, { 'on its clock' => 1, 'as the alarm rings' => 1, 'past the deadline' => 1 },
+      'timeout: an answer that comes after the deadline is let go once: the late answers were let go '
+        . join(', ', map { "$_ $released{$_}" } sort keys %released) . ' time(s)');
   }
 }
 else { note('feature "timeout" not present in this SDK') }
@@ -946,6 +1036,25 @@ if (has_feature('cache')) {
   }
 
   {
+    my %shapes;
+    for my $shape (['no reader', 0, undef], ['a null body', 1, undef], ['read by its json', 1, undef],
+      ['another type than json', 0, 'audio/wav']) {
+      my ($name, $reads, $mtype) = @$shape;
+      my ($res, $let) = held(200);
+      delete $res->{json} unless $reads;
+      $res->{body} = undef if 'a null body' eq $name;
+      $res->{headers} = { 'content-type' => $mtype } if defined $mtype;
+      my ($server) = recording_server(sub { ($res, undef) });
+      harness([fspec('cache')], server => $server)->op('path' => '/w/1');
+      $shapes{$name} = $let->{released};
+    }
+    is_deeply(\%shapes,
+      { 'no reader' => 1, 'a null body' => 1, 'read by its json' => 0, 'another type than json' => 0 },
+      'cache: an answer the replay stands in for, its body unread, is let go once: '
+      . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes));
+  }
+
+  {
     my $clock = HarnessClock->new;
     my ($server, $calls) = recording_server();
     my $h = harness([fspec('cache', 'ttl' => 1000, 'now' => $clock->now)],
@@ -981,6 +1090,35 @@ if (has_feature('cache')) {
     is(scalar @$calls, 2, 'cache keys on the request headers');
     $h->op('path' => '/w/1', 'headers' => { 'x-tenant' => 'tenant-b' });
     is(scalar @$calls, 2, 'cache shares an entry between the same headers');
+  }
+
+  # A feature, the names it gives its headers, and a header of the caller's.
+  for my $case (
+    ['clienttrack', {}, 'X-Client-Id'],
+    ['clienttrack', { 'request' => 'X-Call' }, 'X-Request-Id'],
+    ['telemetry', {}, 'X-Mine'],
+    ['telemetry', { 'trace' => 'X-A', 'span' => 'X-B', 'parent' => 'X-C' }, 'traceparent'],
+  ) {
+    my ($name, $headers, $own) = @$case;
+    next unless has_feature($name);
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('cache', 'ttl' => 10000), fspec($name, 'headers' => $headers)],
+      server => $server);
+    my @sent;
+    for my $mine ({}, {}, { $own => 'a' }, { $own => 'b' }, { $own => 'b' }) {
+      $h->op('path' => '/w/1', 'headers' => $mine);
+      push @sent, scalar @$calls;
+    }
+    is_deeply(\@sent, [1, 1, 2, 3, 3],
+      "cache: a header $name writes anew for each call stays out of the key, $own does not");
+  }
+
+  if (has_feature('idempotency')) {
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('cache', 'methods' => ['GET', 'POST']), fspec('idempotency')],
+      server => $server);
+    $h->op('opname' => 'create', 'path' => '/w') for 1, 2;
+    is(scalar @$calls, 2, 'cache: idempotency keys keep two equal writes apart');
   }
 
   {
@@ -1409,6 +1547,16 @@ if (has_feature('retry')) {
     is(scalar @$calls, 1, 'D2: a stream without reopen is sent once');
     is($res->{error} && $res->{error}->code, 'binary_source_spent', 'D2: binary_source_spent');
     like("$res->{error}", qr/status 503.*cannot be sent again/, 'D2: message');
+  }
+
+  {
+    my ($answer, $let) = held(503);
+    my ($server) = recording_server(sub { ($answer, undef) });
+    my $h = harness([$retry], server => $server);
+    my $res = $h->op('opname' => 'update', 'method' => 'PUT', 'body' => body_reader('abc'));
+    is($res->{error} && $res->{error}->code, 'binary_source_spent', 'D2: spent, with its answer in hand');
+    is($let->{released}, 1, 'D2: an answer a spent stream is not sent again for is let go once: '
+      . "the answer was let go $let->{released} time(s)");
   }
 
   {

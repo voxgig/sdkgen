@@ -324,17 +324,24 @@ public class ProjectNameSDK
                 contentLength = global::Voxgig.Struct.StructUtils.Stringify(cl);
             }
             var noBody = status == 204 || status == 304 || contentLength == "0";
+            var events = global::ProjectNameSdk.Util.SdkUtility.IsEventStream(status, headers);
 
             object? jsonData = null;
             if (!noBody && global::ProjectNameSdk.Response.HasBody(fm) &&
                 global::Voxgig.Struct.StructUtils.GetProp(fm, "json") is Func<object?> jf)
             {
                 // jf() returns null on parse error in our fetcher.
-                jsonData = jf();
+                try
+                {
+                    jsonData = jf();
+                }
+                catch (Exception) when (events)
+                {
+                }
             }
 
             Exception? bodyErr = null;
-            if (!noBody && global::Voxgig.Struct.StructUtils.GetProp(fm, "unreadable") is true)
+            if (!noBody && !events && global::Voxgig.Struct.StructUtils.GetProp(fm, "unreadable") is true)
             {
                 var failed = status >= 200 && status < 300 ? null : ctx.MakeError("request_status",
                     "request: " + status + ": " + global::Voxgig.Struct.StructUtils.GetProp(fm, "statusText"));
@@ -356,11 +363,17 @@ public class ProjectNameSDK
                 global::ProjectNameSdk.Response.HeaderValue(headers, "content-type")))
             {
                 direct["text"] = text;
+                if (events)
+                {
+                    direct["data"] ??= text;
+                }
             }
             if (bodyErr != null)
             {
                 direct["err"] = CleanErr(ctx, bodyErr);
             }
+            // No reader is handed on: a body Direct did not read is let go.
+            global::ProjectNameSdk.Util.SdkUtility.Release(fm);
             return direct;
         }
 

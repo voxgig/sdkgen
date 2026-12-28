@@ -54,6 +54,7 @@ import { ReadmeEntity } from './cmp/ReadmeEntity'
 import { ReadmeHowto } from './cmp/ReadmeHowto'
 import { ReadmeExplanation, explainDirect, explainFeatureClass, explainState } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
+import { ReadmeRefEvents } from './cmp/ReadmeRefEvents'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefFieldUse } from './cmp/ReadmeRefFieldUse'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
@@ -127,7 +128,8 @@ import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
 import type { Consumed } from './helpers/consumer'
 import {
-  idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems,
+  idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems, fileCallItems,
+  slotMatchItems, sessionMatchItems,
 } from './helpers/opExample'
 import type { PrimaryCall, ArgItem, MockExample, MockItem } from './helpers/opExample'
 import type { ExampleInput, ExampleParts, Grammar, OwnFetchLoad } from './helpers/exampleCall'
@@ -1217,6 +1219,7 @@ export {
   explainFeatureClass,
   explainState,
   ReadmeRef,
+  ReadmeRefEvents,
   ReadmeRefFeatures,
   ReadmeRefFieldUse,
   ReadmeRefServers,
@@ -1418,6 +1421,9 @@ export {
   requestExampleItems,
   sendsId,
   matchExampleItems,
+  fileCallItems,
+  slotMatchItems,
+  sessionMatchItems,
   featureOf,
   availableFeatures,
   findFeatureSources,

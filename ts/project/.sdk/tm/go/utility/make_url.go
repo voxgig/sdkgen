@@ -1,6 +1,7 @@
 package utility
 
 import (
+	"maps"
 	"regexp"
 	"strings"
 
@@ -35,7 +36,11 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 		}
 		url = spec.Base + "/" + path
 	}
+	handled := ThroughHandle(ctx)
 	resmatch := map[string]any{}
+	if handled {
+		maps.Copy(resmatch, ctx.Match)
+	}
 
 	// A route ending in a slash keeps it, as defined or as passed to direct(), for
 	// Django, and a host with no path takes /, or luasocket reads a query as the host.
@@ -93,7 +98,7 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 				url += qsep + pair
 				qsep = "&"
 			}
-			if !authQueryHas(spec, key) {
+			if !handled && !authQueryHas(spec, key) {
 				resmatch[key] = val
 			}
 		}

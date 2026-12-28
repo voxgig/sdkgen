@@ -12,7 +12,8 @@ from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.utility.option import feature_path
 from projectname_sdk.utility.transfer import (
-    MAX_SAFE_INTEGER, answered_file, body_failure, content_coding, content_range, numeric_option)
+    MAX_SAFE_INTEGER, answered_file, body_failure, cancel_body, content_coding, content_range,
+    numeric_option)
 
 
 ATTEMPTS = 5
@@ -71,7 +72,10 @@ class _ResumePlugin:
             raise _invalid(ctx, "it is not a resume token")
         if token.get("entity") != call["entity"] or token.get("slot") != call["slot"]:
             raise _invalid(ctx, "it is for another entity or slot")
-        if _sorted(token.get("match") or {}) != _sorted(call["match"] or {}):
+        # The token an error carries is a cleaned copy, its match too.
+        match = call["match"] or {}
+        if _sorted(token.get("match") or {}) not in \
+                (_sorted(match), _sorted(ctx.utility.clean(ctx, match))):
             raise _invalid(ctx, "it is for another record")
         if not _strong(token.get("etag")):
             raise _invalid(ctx, "it holds no strong validator")
@@ -242,6 +246,7 @@ class _Receive:
         except Exception as thrown:
             return thrown
         if err is not None:
+            cancel_body(fetched)
             return err
         if not isinstance(fetched, dict):
             return None

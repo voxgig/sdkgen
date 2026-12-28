@@ -1,6 +1,6 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileMethods,
-  entitySession, fileExampleVarName, clientPairs, optionPath,
+  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  fileMethods, entitySession, fileExampleVarName, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -20,19 +20,11 @@ const LOCALS = [
 ]
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes, as the pairs of a cmap. A handle sends
-// no header and no cookie from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): string[] {
+// What a file example passes, as the pairs of a cmap.
+function examplePairs(ent: any, items: any[]): string[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => cString(it.name) + ', ' +
-      ('size' === it.name && 'create' === op && null != entitySession(ent) ? 'v_int(4)' :
-        cLit(it.type, it.name === idF ? ent.name + '_id' : it.name)))
+  return items.map((it: any) =>
+    cString(it.name) + ', ' + cLit(it.type, it.name === idF ? ent.name + '_id' : it.name))
 }
 
 
@@ -60,16 +52,18 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     cOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'v_bool(true)']], ['binary'])) + ', &err);\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
-  const instance = 'Entity* ' + evar + ' = ' + ident + '_' + fn + '(client, NULL);\n'
+  const matched = (slot: any, way: 'read' | 'write') =>
+    'Entity* ' + evar + ' = ' + ident + '_' + fn + '(client, NULL);\n' +
+    evar + '->vt->matchv(' + evar + ', ' +
+    cmapOf(examplePairs(ent, slotMatchItems(ent, slot, way))) + ');\n\n'
   const digest = plugins.includes('digest')
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
   const read = null == reader ? undefined :
-    '#include <stdio.h>\n#include <stdlib.h>\n#include "core/api.h"\n\n' + opened + instance +
-    evar + '->vt->matchv(' + evar + ', ' +
-    cmapOf(fileIdentity(ent, String(reader.read), 'read')) + ');\n\n' +
+    '#include <stdio.h>\n#include <stdlib.h>\n#include "core/api.h"\n\n' + opened +
+    matched(reader, 'read') +
     'BinaryHandle handle = ' + handle(reader.name) + ';\n' +
     'size_t len = 0;\n' +
     (feature ?
@@ -87,9 +81,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'free(content);')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened + instance +
-    evar + '->vt->data(' + evar + ', ' +
-    cmapOf(fileIdentity(ent, String(writer.write), 'write')) + ');\n\n' +
+  const write = null == writer ? undefined : opened + matched(writer, 'write') +
     'static const uint8_t content[] = {1, 2, 3, 4};\n' +
     'BinaryHandle handle = ' + handle(writer.name) + ';\n' +
     'Entity* written = binary_handle_put(&handle,\n' +
@@ -100,9 +92,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'if (NULL == written) {\n' + FAIL + '}'
 
   const file = cString(ent.name + '.bin')
-  const resume = null == reader ? undefined : opened + instance +
-    evar + '->vt->matchv(' + evar + ', ' +
-    cmapOf(fileIdentity(ent, String(reader.read), 'read')) + ');\n\n' +
+  const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'BinaryHandle handle = ' + handle(reader.name) + ';\n' +
     'if (NULL == binary_handle_save(&handle, ' + file + ',\n' +
     '        cmap(1, "keepPartial", v_bool(true)), NULL, &err)) {\n' +
@@ -257,13 +247,18 @@ function sessionExample(ent: any, evar: string, fn: string, ident: string,
     return undefined
   }
   const acc = ident + '_' + fn
+  const items = fileCallItems(ent, 'create')
+  const pairs = examplePairs(ent, items)
+    .map((pair, i) => 'size' === items[i].name ? '"size", v_int(4)' : pair)
+  const held = examplePairs(ent, sessionMatchItems(ent))
   return opened +
     'static const uint8_t content[] = {1, 2, 3, 4};\n' +
     'BinarySource source = binary_bytes(content, sizeof(content), NULL, NULL);\n' +
     'Entity* ' + evar + ' = ' + acc + '(client, NULL);\n' +
     'Entity* created = ' + evar + '->vt->create(' + evar + ', ' +
-    cmapOf(fileIdentity(ent, 'create', 'call')) + ', NULL, &err);\n' +
-    'if (NULL == created) {\n' + FAIL + '    return;\n}\n\n' +
+    cmapOf(pairs) + ', NULL, &err);\n' +
+    'if (NULL == created) {\n' + FAIL + '    return;\n}\n' +
+    (0 === held.length ? '' : 'created->vt->matchv(created, ' + cmapOf(held) + ');\n') + '\n' +
     'if (NULL == ' + fn + '_send(created, source, NULL, NULL, &err)) {\n' +
     '    BinarySessionToken* token = ' + fn + '_token(created, &err);\n' +
     '    if (NULL == token) {\n' +

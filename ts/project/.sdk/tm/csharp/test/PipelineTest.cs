@@ -337,6 +337,47 @@ public class PipelineTest
             $"expected parsed body, got {ctx.Result.Body}");
     }
 
+    // A failed call's answer that offers no json(): no step reads its body.
+    [Fact]
+    public void MakeResponseLetsGoAnUnreadAnswerToAFailedCallOnce()
+    {
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "its own error", "a failed status", "read by its json" })
+        {
+            var (client, utility) = PlClient(null);
+            var ctx = PlCtx(client, utility, null);
+            var body = new FhLetGo();
+            var answer = Fh.Held("its own error" == shape ? 200 : 503, body);
+            if ("read by its json" != shape)
+            {
+                answer.Remove("json");
+            }
+            if ("its own error" == shape)
+            {
+                answer["err"] = ctx.MakeError("own", "own");
+            }
+            utility.Fetcher = (_, _, _) => answer;
+            ctx.Spec = ReqSpec();
+            ctx.Point = new Dictionary<string, object?>
+            {
+                ["response"] = new Dictionary<string, object?>
+                {
+                    ["kind"] = "its own error" == shape ? "raw" : "json",
+                },
+            };
+            utility.MakeRequest(ctx);
+            utility.MakeResponse(ctx);
+            Assert.True(ctx.Result?.Err != null, shape + ": the call did not fail");
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["its own error"] = 1,
+            ["a failed status"] = 1,
+            ["read by its json"] = 0,
+        }, shapes);
+    }
+
     [Fact]
     public void MakeResponseRecordsToCtrlExplain()
     {
@@ -778,6 +819,45 @@ public class PipelineTest
         utility.MakeRequest(ctx);
         Assert.True(ctx.Ctrl.Explain!.ContainsKey("fetchdef"),
             "expected explain.fetchdef recorded");
+    }
+
+    [Fact]
+    public void DirectLetsGoAnAnswerItDoesNotReadOnce()
+    {
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "no content", "a stream", "held as both" })
+        {
+            var body = new FhLetGo();
+            Func<string, Dictionary<string, object?>, object?> fetch = (_, _) =>
+            {
+                var res = Fh.Held("no content" == shape ? 204 : 200, body);
+                if ("no content" != shape)
+                {
+                    res.Remove("json");
+                    res["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/octet-stream" };
+                }
+                if ("held as both" == shape)
+                {
+                    res["stream"] = body;
+                }
+                return res;
+            };
+            var res = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+            {
+                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+                ["base"] = "http://direct.test/api",
+                ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
+                ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
+            })).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+            Assert.True(Equals(true, res["ok"]), shape + ": " + res.GetValueOrDefault("err"));
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["no content"] = 1,
+            ["a stream"] = 1,
+            ["held as both"] = 1,
+        }, shapes);
     }
 
     [Fact]
@@ -1294,5 +1374,188 @@ public class PipelineTest
         Assert.Equal("Basic " + Sent(null, "K"), Placed("K", null));
         Assert.Equal("Basic " + Sent(null, "K"), Placed("K", ""));
         Assert.Equal(Left(cred), Placed("", "S"));
+    }
+
+    // --- event stream ---------------------------------------------------------
+
+    private const string EventType = "text/event-stream";
+    private const string EventText = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n";
+
+    // What the SDK's own transport makes of this answer.
+    private static Dictionary<string, object?> Answer(int status, string type, string text, object? json = null) =>
+        new()
+        {
+            ["status"] = status,
+            ["statusText"] = 400 <= status ? "ERR" : "OK",
+            ["headers"] = new Dictionary<string, object?> { ["content-type"] = type },
+            ["json"] = (Func<object?>)(() => json),
+            ["body"] = text,
+            ["unreadable"] = json == null && "" != text,
+        };
+
+    private static Dictionary<string, object?> Thing() => new() { ["id"] = "e1" };
+
+    private static ProjectNameSDK Answering(Dictionary<string, object?> answer,
+        Dictionary<string, object?>? sdkopts = null)
+    {
+        FetcherFunc fetcher = (_, _, _) => answer;
+        var opts = new Dictionary<string, object?>
+        {
+            ["base"] = "http://h",
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+            ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
+        };
+        foreach (var kv in sdkopts ?? new())
+        {
+            opts[kv.Key] = kv.Value;
+        }
+        return new ProjectNameSDK(TestRunner.AtPath(opts));
+    }
+
+    // One operation through the pipeline's own steps, whose request is answered so.
+    private static Context Answered(string opname, Dictionary<string, object?> answer,
+        Dictionary<string, object?>? sdkopts = null)
+    {
+        var client = Answering(answer, sdkopts);
+        var utility = client.GetUtility();
+        var ctx = PlCtx(client, utility, null);
+        ctx.Op = new Operation(new Dictionary<string, object?> { ["name"] = opname });
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["response"] = new Dictionary<string, object?> { ["kind"] = "json", ["media"] = "application/json" },
+            ["transform"] = new Dictionary<string, object?> { ["res"] = "`body.item`" },
+        };
+        ctx.Spec = ReqSpec();
+        utility.MakeRequest(ctx);
+        utility.MakeResponse(ctx);
+        utility.MakeResult(ctx);
+        return ctx;
+    }
+
+    private static void HasTextRecord(string text, object? record) =>
+        Assert.Equal(new Dictionary<string, object?> { ["$body"] = text },
+            Assert.IsType<Dictionary<string, object?>>(record));
+
+    [Theory]
+    [InlineData("load", EventType)]
+    [InlineData("create", EventType + "; charset=utf-8")]
+    [InlineData("update", "TEXT/Event-Stream")]
+    [InlineData("patch", EventType + ";x=y")]
+    [InlineData("remove", EventType)]
+    public void EventStreamItsTextIsTheRecordWhichNoResponseTransformReads(string opname, string type)
+    {
+        var result = Answered(opname, Answer(200, type, EventText)).Result!;
+        Assert.True(result.Ok, result.Err?.ToString());
+        Assert.Equal(EventText, result.Text);
+        HasTextRecord(EventText, result.Resdata);
+    }
+
+    [Fact]
+    public void EventStreamAnEmptyOneIsAnEmptyTextAndA204HasNone()
+    {
+        var result = Answered("load", Answer(200, EventType, "")).Result!;
+        Assert.True(result.Ok, result.Err?.ToString());
+        HasTextRecord("", result.Resdata);
+        result = Answered("load", Answer(204, EventType, "")).Result!;
+        Assert.True(result.Ok, result.Err?.ToString());
+        Assert.Null(result.Resdata);
+    }
+
+    // A server may send plain JSON under this type, which has always given its record.
+    [Fact]
+    public void EventStreamABodyThatIsOneJsonValueIsItsRecordNotAText()
+    {
+        var answer = Answer(200, EventType, "{\"item\": {\"id\": \"e1\"}}",
+            new Dictionary<string, object?> { ["item"] = Thing() });
+        Assert.Equal(Thing(), Assert.IsType<Dictionary<string, object?>>(Answered("load", answer).Result!.Resdata));
+    }
+
+    [Fact]
+    public void EventStreamAStreamATransportHandsOverIsReadOnce()
+    {
+        var answer = Answer(200, EventType, "");
+        answer["json"] = (Func<object?>)(() => throw new FormatException("read twice"));
+        answer["body"] = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(EventText));
+        var result = Answered("load", answer).Result!;
+        Assert.True(result.Ok, result.Err?.ToString());
+        Assert.Equal(EventText, result.Text);
+        HasTextRecord(EventText, result.Resdata);
+
+        answer["body"] = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"item\": {\"id\": \"e1\"}}"));
+        Assert.Equal(Thing(), Assert.IsType<Dictionary<string, object?>>(Answered("load", answer).Result!.Resdata));
+    }
+
+    [Theory]
+    [InlineData("list", 200, EventType, "response_content_type")]
+    [InlineData("load", 200, "text/html", "response_content_type")]
+    [InlineData("load", 200, "text/plain", "response_content_type")]
+    [InlineData("load", 401, EventType, "request_status")]
+    public void EventStreamAListAnotherTypeAndAFailedStatusKeepTheirErrors(string opname, int status, string type,
+        string code)
+    {
+        var result = Answered(opname, Answer(status, type, EventText)).Result!;
+        Assert.False(result.Ok);
+        Assert.Equal(code, Fh.ErrCode(result.Err));
+        Assert.Contains("body: event: ping", result.Err!.Message);
+    }
+
+    [Fact]
+    public void EventStreamIsHeldToLimitBuffer()
+    {
+        var bound = new Dictionary<string, object?>
+        {
+            ["limit"] = new Dictionary<string, object?> { ["buffer"] = 64 },
+        };
+        var kept = new string('x', 64);
+        HasTextRecord(kept, Answered("load", Answer(200, EventType, kept), bound).Result!.Resdata);
+        var refused = Answered("load", Answer(200, EventType, kept + "x"), bound).Result!;
+        Assert.Equal("response_too_large", Fh.ErrCode(refused.Err));
+    }
+
+    [Fact]
+    public void EventStreamACleanedCopyMasksASecretInItAndCallsItNoFile()
+    {
+        const string secret = "PIPELINE-STREAM-a1b2c3d4e5f6";
+        var ctx = Answered("load", Answer(200, EventType, "data: " + secret + "\n\n"), new()
+        {
+            ["clean"] = new Dictionary<string, object?>
+            {
+                ["values"] = new List<object?> { secret },
+                ["mask"] = "[redacted]",
+            },
+        });
+        HasTextRecord("data: [redacted]\n\n", ctx.Utility!.Clean(ctx, ctx.Result!.Body));
+    }
+
+    [Fact]
+    public void EventStreamDirectAnswersItsTextAsTheData()
+    {
+        static Dictionary<string, object?> Direct(Dictionary<string, object?> answer) =>
+            Answering(answer).Direct(new Dictionary<string, object?>
+            {
+                ["method"] = "POST",
+                ["path"] = "thing",
+                ["body"] = new Dictionary<string, object?> { ["stream"] = true },
+            });
+
+        foreach (var text in new[] { EventText, "" })
+        {
+            var res = Direct(Answer(200, EventType + "; charset=utf-8", text));
+            Assert.Equal(true, res["ok"]);
+            Assert.Equal(text, res["data"]);
+            Assert.Equal(text, res["text"]);
+            Assert.False(res.ContainsKey("err"));
+        }
+        Assert.Equal(Thing(), Assert.IsType<Dictionary<string, object?>>(
+            Direct(Answer(200, EventType, "{\"id\": \"e1\"}", Thing()))["data"]));
+        foreach (var (status, type, code) in new[]
+        {
+            (200, "text/html", "response_content_type"), (401, EventType, "request_status"),
+        })
+        {
+            var res = Direct(Answer(status, type, EventText));
+            Assert.Equal(false, res["ok"]);
+            Assert.Equal(code, Fh.ErrCode(res["err"] as Exception));
+        }
     }
 }

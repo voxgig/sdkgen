@@ -86,10 +86,14 @@ function TelemetryFeature:PreRequest(ctx)
     spec.headers = {}
   end
   local h = self.options["headers"] or {}
-  spec.headers[h["trace"] or "X-Trace-Id"] = span.traceId
-  spec.headers[h["span"] or "X-Span-Id"] = span.spanId
-  spec.headers[h["parent"] or "traceparent"] =
-    "00-" .. span.traceId .. "-" .. span.spanId .. "-01"
+  local names = { h["trace"] or "X-Trace-Id", h["span"] or "X-Span-Id", h["parent"] or "traceparent" }
+  spec.headers[names[1]] = span.traceId
+  spec.headers[names[2]] = span.spanId
+  spec.headers[names[3]] = "00-" .. span.traceId .. "-" .. span.spanId .. "-01"
+  ctx.out["percall"] = ctx.out["percall"] or {}
+  for _, name in ipairs(names) do
+    table.insert(ctx.out["percall"], name)
+  end
 end
 
 

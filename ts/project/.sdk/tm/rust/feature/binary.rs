@@ -8,6 +8,7 @@ pub mod plugin;
 mod session;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -26,6 +27,7 @@ use crate::utility::binary::{
     aborted, cut_utf8, io_error, max_buffer, plugin_inactive, sdk_error, stream_failed, BinaryCall,
     BinaryExt, BinaryReadStream, BinarySource, SessionCall, Sink, SlotInfos,
 };
+use crate::utility::clean::clean_cfg;
 use crate::utility::media::{body_bytes, RAW_BODY};
 use crate::utility::option::{feature_path, path};
 use crate::utility::transfer::{
@@ -122,7 +124,13 @@ thread_local! {
 
 // The loop that resumes a broken save(), and the check of a caller's token.
 pub trait ResumePlugin {
-    fn check(&self, token: &ResumeToken, owner: &Owner, slot: &str) -> Res<ResumeToken>;
+    fn check(
+        &self,
+        token: &ResumeToken,
+        owner: &Owner,
+        cleaned: &BTreeMap<String, String>,
+        slot: &str,
+    ) -> Res<ResumeToken>;
     fn receive(
         &self,
         env: &ResumeEnv,
@@ -139,7 +147,7 @@ pub trait ResumePlugin {
 pub struct Owner {
     pub infos: SlotInfos,
     pub entity: String,
-    pub matched: std::collections::BTreeMap<String, String>,
+    pub matched: BTreeMap<String, String>,
 }
 
 // What the resume plugin needs of this module, as values, so the feature
@@ -191,7 +199,7 @@ pub trait SessionPlugin {
     }
 }
 
-pub type SessionAnswer = std::collections::BTreeMap<String, String>;
+pub type SessionAnswer = BTreeMap<String, String>;
 
 #[derive(Clone, Default)]
 pub struct Plugins {
@@ -434,6 +442,7 @@ impl BinaryFeature {
             active: true,
             core: Rc::new(BinaryCore {
                 options: RefCell::new(Value::Noval),
+                cleancfg: RefCell::new(Value::Noval),
                 plugins: plugin::plugins(),
             }),
         }
@@ -457,6 +466,7 @@ impl Feature for BinaryFeature {
 
     fn init(&mut self, ctx: &Rc<Context>, options: &Value) {
         *self.core.options.borrow_mut() = options.clone();
+        *self.core.cleancfg.borrow_mut() = ctx.cleancfg.borrow().clone();
         self.active = fopt_bool(options, "active", false);
         if self.active {
             if let Some(client) = ctx.client() {
@@ -598,6 +608,7 @@ pub struct Expect {
 
 pub struct BinaryCore {
     options: RefCell<Value>,
+    cleancfg: RefCell<Value>,
     plugins: Plugins,
 }
 
@@ -1210,7 +1221,16 @@ impl BinaryExt for BinaryCore {
         let owner = self.owner(call);
         let from = match (resume, &self.plugins.resume, &owner) {
             (None, _, _) => None,
-            (Some(token), Some(plugin), Some(owner)) => Some(plugin.check(token, owner, &call.slot)?),
+            (Some(token), Some(plugin), Some(owner)) => {
+                // The token an error carries is a cleaned copy, its match too.
+                let block = self.cleancfg.borrow().clone();
+                let clean = |text: &String| match clean_cfg(&block, &Value::str(text.clone())) {
+                    Value::Str(cleaned) => cleaned,
+                    _ => text.clone(),
+                };
+                let cleaned = owner.matched.iter().map(|(k, v)| (clean(k), clean(v))).collect();
+                Some(plugin.check(token, owner, &cleaned, &call.slot)?)
+            }
             _ => return Err(self.plugin_missing("save() with a resume token", "resume")),
         };
         let overwrite = getp(opts, "overwrite") == Value::Bool(true);

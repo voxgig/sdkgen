@@ -470,6 +470,68 @@ public class FeatureRetryTest
     }
 
     [Fact]
+    public void ARefusalOfTheSdksOwnIsNotRepeatedAFailureIs()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        foreach (var code in new[] { "fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted" })
+        {
+            Assert.Equal($"{code}: 1 sent, 0 records, 0 ms", Retried(code));
+        }
+        foreach (var code in new string?[] { "timeout", "netsim_conn", null })
+        {
+            Assert.Equal($"{code}: 3 sent, 2 records, 3 ms", Retried(code));
+        }
+    }
+
+    [Fact]
+    public void AFingerprintThatIsNoneIsRefusedOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var clock = new FhClock();
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = "https://127.0.0.1:1",
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+            ["tls"] = new Dictionary<string, object?> { ["fingerprint"] = "none" },
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["retry"] = new Dictionary<string, object?> { ["active"] = true, ["sleep"] = (Action<int>)clock.Sleep },
+            },
+        }));
+        var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+            client.GetRootCtx());
+        var err = Assert.ThrowsAny<ProjectNameError>(() => client.GetUtility().Fetcher(ctx, "https://127.0.0.1:1/w",
+            new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = new Dictionary<string, object?>() }));
+        Assert.Equal("fetch_tls after 0 ms", $"{err.Code} after {clock.T} ms");
+    }
+
+    // What a call with retry on does where the transport fails with `code`.
+    private static string Retried(string? code)
+    {
+        var clock = new FhClock();
+        var rf = new RetryFeature();
+        var n = 0;
+        FetcherFunc server = (ctx, _, _) =>
+        {
+            n++;
+            if (code == null)
+            {
+                throw new InvalidOperationException("no answer");
+            }
+            throw ctx.MakeError(code, "no answer");
+        };
+        var h = Fh.Make(server, (rf, new Dictionary<string, object?>
+        {
+            ["retries"] = 2,
+            ["minDelay"] = 1,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)clock.Sleep,
+        }));
+        Assert.False(h.Op(new FhOpSpec { Op = "load" }).Ok, "expected failure");
+        return $"{code}: {n} sent, {rf.Retries.Count} records, {clock.T} ms";
+    }
+
+    [Fact]
     public void TheRecordMasksASecretItsErrorQuotes()
     {
         if (Fh.SkipWithout("retry")) return;
@@ -548,6 +610,66 @@ public class FeatureRetryTest
         h.Op(new FhOpSpec { Op = "load" });
         Assert.Single(rec.Calls);
     }
+
+    [Fact]
+    public void AnAnswerRetryTriesAgainAfterIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var clock = new FhClock();
+        var bodies = new List<FhLetGo>();
+        FetcherFunc server = (_, _, _) =>
+        {
+            bodies.Add(new FhLetGo());
+            return Fh.Held(bodies.Count < 3 ? 503 : 200, bodies[^1]);
+        };
+        var h = Fh.Make(server, (new RetryFeature(), new Dictionary<string, object?>
+        {
+            ["retries"] = 3,
+            ["minDelay"] = 1,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)clock.Sleep,
+        }));
+        var res = h.Op(new FhOpSpec { Op = "load" });
+        Assert.True(res.Ok, $"expected success after retries: {res.Err}");
+        Assert.Equal(new[] { 1, 1, 0 }, bodies.Select(body => body.Count).ToArray());
+    }
+
+    [Fact]
+    public void AnAnswerASpentStreamIsNotSentAgainForIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var body = new FhLetGo();
+        var h = Fh.Make((_, _, _) => Fh.Held(503, body), (new RetryFeature(),
+            new Dictionary<string, object?> { ["retries"] = 3, ["minDelay"] = 0 }));
+        var err = Assert.Throws<ProjectNameError>(() => h.Utility.Fetcher(h.Rootctx, "http://api.test/x",
+            new Dictionary<string, object?>
+            {
+                ["method"] = "PUT",
+                ["headers"] = new Dictionary<string, object?>(),
+                ["body"] = new MemoryStream(new byte[] { 1 }),
+            }));
+        Assert.Equal("binary_source_spent", err.Code);
+        Assert.Equal(1, body.Count);
+    }
+
+    [Fact]
+    public void AnAnswerInHandWhenTheWaitIsAbortedIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var body = new FhLetGo();
+        var caller = new CancellationTokenSource();
+        var h = Fh.Make((_, _, _) => Fh.Held(503, body), (new RetryFeature(), new Dictionary<string, object?>
+        {
+            ["retries"] = 3,
+            ["minDelay"] = 1,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)(_ => caller.Cancel()),
+        }));
+        var err = Assert.Throws<ProjectNameError>(() => h.Utility.Fetcher(h.Rootctx, "http://api.test/widget",
+            new Dictionary<string, object?> { ["method"] = "GET", ["signal"] = caller.Token }));
+        Assert.Equal("request_aborted", err.Code);
+        Assert.Equal(1, body.Count);
+    }
 }
 
 // --- timeout ----------------------------------------------------------------
@@ -596,6 +718,60 @@ public class FeatureTimeoutTest
         var res = h.Op(new FhOpSpec { Op = "load" });
         Assert.Equal("timeout", Fh.ErrCode(res.Err));
         Assert.Equal(1, f.Count);
+    }
+
+    // An answer no one waits for any more is let go, now or when it lands: one
+    // late by the clock, one after the deadline, one after the caller's cancel,
+    // each from a transport that does not heed the cancel.
+    [Fact]
+    public void AnAnswerThatComesTooLateIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "late by the clock", "after the deadline", "after the cancel" })
+        {
+            var body = new FhLetGo();
+            var caller = new CancellationTokenSource();
+            var returned = new ManualResetEventSlim();
+            var opts = "late by the clock" == shape
+                ? new Dictionary<string, object?> { ["ms"] = 20, ["now"] = WorkerClock(300L) }
+                : new Dictionary<string, object?> { ["ms"] = "after the deadline" == shape ? 10 : 2000 };
+            var h = Fh.Make((_, _, _) =>
+            {
+                if ("after the cancel" == shape)
+                {
+                    caller.Cancel();
+                }
+                if ("late by the clock" != shape)
+                {
+                    returned.Wait(TimeSpan.FromSeconds(5));
+                }
+                return Fh.Held(200, body);
+            }, (new TimeoutFeature(), opts));
+            Exception? err = null;
+            try
+            {
+                h.Utility.Fetcher(h.Rootctx, "http://api.test/widget",
+                    new Dictionary<string, object?> { ["method"] = "GET", ["signal"] = caller.Token });
+            }
+            catch (Exception e)
+            {
+                err = e;
+            }
+            returned.Set();
+            Assert.Equal("after the cancel" == shape ? "request_aborted" : "timeout", Fh.ErrCode(err));
+            for (var i = 0; i < 200 && 0 == body.Count; i++)
+            {
+                Thread.Sleep(5);
+            }
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["late by the clock"] = 1,
+            ["after the deadline"] = 1,
+            ["after the cancel"] = 1,
+        }, shapes);
     }
 
     // A clock standing at 0 for the calling thread and at later for any other.
@@ -1193,6 +1369,50 @@ public class FeatureCacheTest
         Assert.Equal(2, f.Bypass);
     }
 
+    // The answer a replay stands in for, its body unread, is let go once; one
+    // read by its json, or passed by unread for another type, is not.
+    [Fact]
+    public void AnAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "no reader", "a null body", "read by its json", "another type than JSON" })
+        {
+            var body = new FhLetGo();
+            var rec = new FhRecorder
+            {
+                Reply = (_, _) =>
+                {
+                    var res = Fh.Held(200, body);
+                    if ("a null body" == shape)
+                    {
+                        res["stream"] = body;
+                        res["body"] = null;
+                    }
+                    else if ("read by its json" != shape)
+                    {
+                        res.Remove("json");
+                    }
+                    if ("another type than JSON" == shape)
+                    {
+                        res["headers"] = new Dictionary<string, object?> { ["content-type"] = "audio/wav" };
+                    }
+                    return res;
+                },
+            };
+            var h = Fh.Make(rec.Fetch, (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }));
+            h.Op(new FhOpSpec { Op = "load", Path = "/w/1" });
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["no reader"] = 1,
+            ["a null body"] = 1,
+            ["read by its json"] = 0,
+            ["another type than JSON"] = 0,
+        }, shapes);
+    }
+
     [Fact]
     public void KeysOnRequestHeaders()
     {
@@ -1203,6 +1423,51 @@ public class FeatureCacheTest
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["X-Tenant"] = "tenant-b" } });
         Assert.Equal(2, rec.Calls.Count);
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = "tenant-b" } });
+        Assert.Equal(2, rec.Calls.Count);
+    }
+
+    [Fact]
+    public void AHeaderWrittenAnewForEachCallStaysOutOfTheKey()
+    {
+        if (Fh.SkipWithout("cache", "clienttrack", "telemetry")) return;
+        // Each writer, under names of its own as well, and a header of the caller's.
+        var cases = new (BaseFeature Writer, Dictionary<string, object?> Names, string Own)[]
+        {
+            (new ClienttrackFeature(), new Dictionary<string, object?>(), "X-Client-Id"),
+            (new ClienttrackFeature(), new Dictionary<string, object?> { ["request"] = "X-Call" }, "X-Request-Id"),
+            (new TelemetryFeature(), new Dictionary<string, object?>(), "X-Mine"),
+            (new TelemetryFeature(),
+                new Dictionary<string, object?> { ["trace"] = "X-A", ["span"] = "X-B", ["parent"] = "X-C" },
+                "traceparent"),
+        };
+        foreach (var (writer, names, own) in cases)
+        {
+            var rec = new FhRecorder();
+            var h = Fh.Make(rec.Fetch,
+                (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }),
+                (writer, new Dictionary<string, object?> { ["headers"] = names }));
+            var sent = new List<int>();
+            foreach (var mine in new[] { "", "", "a", "b", "b" })
+            {
+                var headers = new Dictionary<string, object?>();
+                if ("" != mine) headers[own] = mine;
+                h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = headers });
+                sent.Add(rec.Calls.Count);
+            }
+            Assert.Equal(new List<int> { 1, 1, 2, 3, 3 }, sent);
+        }
+    }
+
+    [Fact]
+    public void IdempotencyKeysKeepTwoEqualWritesApart()
+    {
+        if (Fh.SkipWithout("cache", "idempotency")) return;
+        var rec = new FhRecorder();
+        var h = Fh.Make(rec.Fetch,
+            (new CacheFeature(), new Dictionary<string, object?> { ["methods"] = new List<object?> { "GET", "POST" } }),
+            (new IdempotencyFeature(), null));
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
         Assert.Equal(2, rec.Calls.Count);
     }
 

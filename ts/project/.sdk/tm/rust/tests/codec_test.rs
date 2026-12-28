@@ -135,6 +135,11 @@ fn keys(val: &Value) -> Vec<String> {
     }
 }
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+const TRANSFER_HEADERS: [&str; 6] =
+    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"];
+
 // What a call on the point must carry: its path parameters, and the fields
 // its selector requires to exist.
 fn params(point: &Value) -> Value {
@@ -151,9 +156,14 @@ fn params(point: &Value) -> Value {
             setp(&out, &name, Value::str("p1"));
         }
     }
+    let left: Vec<String> = strs(&getp(&getp(point, "args"), "header")).iter()
+        .filter(|arg| get_str(arg, "orig").or_else(|| get_str(arg, "name"))
+            .is_some_and(|wire| TRANSFER_HEADERS.contains(&wire.to_lowercase().as_str())))
+        .filter_map(|arg| get_str(arg, "name"))
+        .collect();
     for name in strs(&getp(&getp(point, "select"), "exist")) {
         if let Value::Str(name) = name {
-            if getp(&out, &name).is_noval() {
+            if getp(&out, &name).is_noval() && !left.contains(&name) {
                 setp(&out, &name, Value::str("p1"));
             }
         }
@@ -366,6 +376,12 @@ fn given_bytes() -> Vec<(&'static str, Value, Vec<&'static str>)> {
     ]
 }
 
+// A raw body's list holding an item that is not a byte, with that item's
+// index and how the refusal names it.
+fn not_bytes() -> Vec<(Vec<f64>, usize, &'static str)> {
+    vec![(vec![1.0, 256.0, 2.0], 1, "256"), (vec![0.0, -1.0], 1, "-1"), (vec![1.5, 300.0], 0, "1.5")]
+}
+
 fn code(res: Result<impl Sized, RUSTCRATE::ProjectNameError>) -> String {
     match res {
         Ok(_) => "ok".to_string(),
@@ -482,6 +498,28 @@ fn cases() -> Vec<Case> {
                 // A session's append is sent through its operation here, as
                 // the reference does; the session's own rules are its driver's.
                 if "raw" == rbkind && writes {
+                    for (items, at, shown) in not_bytes() {
+                        let (ename, opname, point) = (ename.clone(), opname.clone(), point.clone());
+                        out.push(Case {
+                            name: format!("{} refuses a raw list holding {}", label, shown),
+                            run: Box::new(move |base, net| {
+                                let e = ent(base, &ename);
+                                net.answer("application/json", b"{\"id\":\"p1\"}");
+                                (e.set)(params(&point));
+                                let a = args(&point);
+                                setp(&a, "$body", Value::list(items.iter().map(|n| Value::Num(*n)).collect()));
+                                let err = match (e.op)(&opname, a, Value::Noval, OpWith::default()) {
+                                    Ok(_) => panic!("a raw list holding {} answered ok", shown),
+                                    Err(err) => err,
+                                };
+                                assert_eq!(err.code, "binary_source_refused", "{}", err.msg);
+                                let named = format!("{} at index {}", shown, at);
+                                assert!(err.msg.contains(&named), "{}", err.msg);
+                                assert!(net.arrivals.lock().unwrap().is_empty(), "the refused body was sent");
+                            }),
+                        });
+                    }
+
                     let (ename, opname, point, rb, label2) =
                         (ename.clone(), opname.clone(), point.clone(), rb.clone(), label.clone());
                     let way = if slotted { "binary" } else if binary { "plain binary" } else { "text" };
@@ -708,14 +746,19 @@ fn store_cases(ename: &str, ops: &Value) -> Vec<Case> {
             let rb = getp(&point, "body");
             let slot = action(&point).unwrap_or_default();
             let raw = Some("raw".to_string()) == get_str(&rb, "kind") && getp(&rb, "binary") == Value::Bool(true);
-            if raw && reads.iter().any(|(s, _)| *s == slot) {
+            let read = reads.iter().find(|(s, _)| *s == slot).map(|(_, p)| p.clone());
+            if let (true, Some(read)) = (raw, read) {
                 let (ename, opname, point, rb) = (ename.to_string(), opname.to_string(), point.clone(), rb.clone());
                 out.push(Case {
                     name: format!("{}.{}: slot \"{}\" round-trips offline, outside the record", ename, opname, slot),
                     run: Box::new(move |_base, _net| {
                         let client = seeded(&ename, &point, Value::Noval);
                         let e = entity(&client, &ename).expect("the entity");
-                        (e.set)(params(&point));
+                        let both = params(&read);
+                        for name in keys(&params(&point)) {
+                            setp(&both, &name, Value::str("p1"));
+                        }
+                        (e.set)(both);
                         let bytes = content(&format!("offline {}", slot));
                         let media = get_str(&rb, "media");
                         let src = BinarySource::bytes(bytes.clone(), None, media.as_deref());
@@ -1093,19 +1136,25 @@ fn binary_origins_at_the_transport() {
     assert!(cleaned.contains(CAPABILITY), "O2: a capability was registered without a transfer");
     o.take();
 
-    // O3: an upload never follows to another origin.
-    let ctx = transfer_ctx(&client, Some("write"), None);
-    let err = fetch(&client, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().expect("O3 bytes");
+    // O3: an upload never follows to another origin, nor with retry on.
+    let retrying = opts(vec![]);
+    if common::fh_has_feature("retry") {
+        let on = jo(vec![("active", Value::Bool(true)), ("delay", jo(vec![("min", Value::Num(1.0))]))]);
+        common::place(&retrying, "feature.retry", on, false);
+    }
+    let retrying = new_client(retrying);
+    let ctx = transfer_ctx(&retrying, Some("write"), None);
+    let err = fetch(&retrying, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().expect("O3 bytes");
     assert_eq!(err.code, "binary_redirect_refused");
     assert!(err.msg.contains("an upload never follows"), "{}", err.msg);
     let (plan, _) = abc(false);
-    let ctx = transfer_ctx(&client, Some("write"), Some(plan));
-    assert_eq!(fetch(&client, &ctx, &format!("{}/up-out", o.api), "PUT", None).err().map(|e| e.code),
+    let ctx = transfer_ctx(&retrying, Some("write"), Some(plan));
+    assert_eq!(fetch(&retrying, &ctx, &format!("{}/up-out", o.api), "PUT", None).err().map(|e| e.code),
         Some("binary_redirect_refused".to_string()), "O3 stream");
-    let ctx = transfer_ctx(&client, Some("read"), None);
-    assert_eq!(fetch(&client, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().map(|e| e.code),
+    let ctx = transfer_ctx(&retrying, Some("read"), None);
+    assert_eq!(fetch(&retrying, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().map(|e| e.code),
         Some("binary_redirect_refused".to_string()), "O3 a body on a read");
-    assert!(o.take().iter().all(|h| "api" == h.where_));
+    assert_eq!(o.take().iter().map(|h| h.where_.as_str()).collect::<Vec<_>>(), vec!["api", "api", "api"], "O3");
 
     // O4: a listed host takes the upload, bare.
     let listed = new_client(opts(vec!["localhost"]));

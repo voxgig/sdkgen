@@ -3,7 +3,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, requiredItems, dataArg, idLiteral,
-  consumedTarget, fact, targetFeatures, entitySlots,
+  consumedTarget, fact, targetFeatures, entitySlots, slotMatchItems, activeArgs,
   File, Content, Fragment, Slot, packageVersion, MCP_WRITE_OPS,
   credentialIds, optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
@@ -161,6 +161,19 @@ function toolExample(tool: McpTool): string {
 function phrase(items: string[]): string {
   return items.length < 2 ? items.join('') :
     items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1]
+}
+
+
+// The arguments that a slot needs beside its path, which no other tool tells an agent.
+function slotNeeds(slotted: any[], way: 'read' | 'write'): string {
+  return slotted.flatMap((item: any) => item.slots.filter((slot: any) => null != slot[way]).map((slot: any) => {
+    const inPath = each(item.ent.op[slot[way]].points)
+      .flatMap((pt: any) => (activeArgs(pt?.g).params || []).map((p: any) => p.n))
+    const names = slotMatchItems(item.ent, slot, way)
+      .filter((it: any) => !it.optional && !inPath.includes(it.name)).map((it: any) => it.name)
+    return 0 === names.length ? '' : '; ' + String(item.ent.name).toLowerCase() +
+      ('' === slot.name ? '' : ' ' + slot.name) + ' also needs ' + phrase(names)
+  })).join('')
 }
 
 
@@ -885,10 +898,10 @@ clean:
           const width = Math.max(...rows.map((row) => row[0].length))
           return rows.map(([field, type, tag]) => `\t${field.padEnd(width)} ${type.padEnd(14)} ${tag}`).join('\n')
         }
-        const common = (ents: any[]) => [
+        const common = (ents: any[], way: 'read' | 'write') => [
           arg('Entity', 'entity', 'one of: ' + ents.map(lower).join(' | ')),
           arg('Slot', 'slot,omitempty', 'the slot, by entity (empty for the entity\'s own): ' + slotHelp),
-          arg('Query', 'query', 'match map naming the record', 'map[string]any'),
+          arg('Query', 'query', 'match map naming the record' + slotNeeds(files.slotted, way), 'map[string]any'),
         ]
         const readers = files.slotted.filter((item: any) => item.slots.some((slot: any) => null != slot.read))
           .map((item: any) => item.ent)
@@ -896,14 +909,14 @@ clean:
           .map((item: any) => item.ent)
         Slot({ name: 'fileArgs' }, () => Content(`// SaveFileArgs is what an agent sends to save a slot into a file.
 type SaveFileArgs struct {
-${struct([...common(readers),
+${struct([...common(readers, 'read'),
     arg('Path', 'path', 'the file to write, relative to the file root'),
     arg('Overwrite', 'overwrite,omitempty', 'true replaces an existing file', 'bool')])}
 }
 
 // SaveFileIntoArgs is what an agent sends to save a slot into a directory.
 type SaveFileIntoArgs struct {
-${struct([...common(readers),
+${struct([...common(readers, 'read'),
     arg('Dir', 'dir', 'the directory to save into, relative to the file root; empty for the root'),
     arg('Name', 'name,omitempty', 'the file name to use when the server gives none'),
     arg('Overwrite', 'overwrite,omitempty', 'true replaces an existing file', 'bool')])}
@@ -911,7 +924,7 @@ ${struct([...common(readers),
 
 // PutFileArgs is what an agent sends to upload a file as a slot.
 type PutFileArgs struct {
-${struct([...common(0 < writers.length ? writers : readers),
+${struct([...common(0 < writers.length ? writers : readers, 'write'),
     arg('Path', 'path', 'the file to send, relative to the file root'),
     arg('IfMatch', 'if_match,omitempty', 'send only if the slot still has this etag')])}
 }`))

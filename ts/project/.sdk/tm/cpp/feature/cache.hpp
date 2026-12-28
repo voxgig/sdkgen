@@ -162,7 +162,7 @@ private:
       return inner(ctx, url, fetchdef);
     }
 
-    std::string key = method + " " + url + " " + digest(getp(fetchdef, "headers"));
+    std::string key = method + " " + url + " " + digest(ctx, getp(fetchdef, "headers"));
     long long now = fopt::foptNow(options)();
 
     std::shared_ptr<const CacheSnapshot> found;
@@ -241,10 +241,17 @@ private:
     return false;
   }
 
-  std::string digest(const Value& headers) {
+  // A header that a feature writes anew for each call is no part of the request.
+  std::string digest(const CtxPtr& ctx, const Value& headers) {
+    std::vector<std::string> percall;
+    auto named = ctx->out.extra.find("percall");
+    if (named != ctx->out.extra.end() && named->second.is_list()) {
+      for (const auto& name : *named->second.as_list()) percall.push_back(name.as_string());
+    }
     std::vector<std::pair<std::string, std::string>> pairs;
     if (headers.is_map()) {
       for (const auto& kv : *headers.as_map()) {
+        if (std::find(percall.begin(), percall.end(), kv.first) != percall.end()) continue;
         std::string text;
         if (headerText(kv.second, text)) pairs.emplace_back(lower(kv.first), text);
       }
@@ -383,6 +390,8 @@ private:
     Value text = getp(res, "body");
     if (text.is_string()) snap.text = text;
     snap.empty = !Response::hasBody(res);
+
+    if (snap.empty || !mapget(res, "json").is_injector()) util::cancelBody(res);
 
     Value headers = getp(res, "headers");
     if (headers.is_map()) {

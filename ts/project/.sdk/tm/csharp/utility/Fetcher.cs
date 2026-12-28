@@ -307,18 +307,42 @@ public static partial class SdkUtility
         }
     }
 
-    // A body that is not read is let go, whatever carries it.
-    internal static void Release(Dictionary<string, object?> res)
+    // A body that is not read is let go, whatever carries it, from the answer
+    // the transport gave or a Response: a reader held as both its stream and
+    // its body is disposed once.
+    internal static void Release(object? answer)
     {
-        foreach (var key in new[] { "stream", "body" })
+        object? stream;
+        object? body;
+        if (answer is Response response)
         {
-            try
-            {
-                (res.GetValueOrDefault(key) as IDisposable)?.Dispose();
-            }
-            catch (Exception)
-            {
-            }
+            stream = response.Stream;
+            body = response.Body;
+        }
+        else if (answer is Dictionary<string, object?> res)
+        {
+            stream = res.GetValueOrDefault("stream");
+            body = res.GetValueOrDefault("body");
+        }
+        else
+        {
+            return;
+        }
+        LetGo(stream);
+        if (!ReferenceEquals(body, stream))
+        {
+            LetGo(body);
+        }
+    }
+
+    private static void LetGo(object? body)
+    {
+        try
+        {
+            (body as IDisposable)?.Dispose();
+        }
+        catch (Exception)
+        {
         }
     }
 

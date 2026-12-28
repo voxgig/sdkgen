@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Media.php';
+require_once __DIR__ . '/../utility/Transfer.php';
 
 // Response caching for safe (read) requests, per client: see the features
 // reference for the key, the write invalidation and the Cache-Control rules.
@@ -70,7 +71,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
             }
         }
 
-        $key = $method . ' ' . $url . ' ' . $this->_digest($fetchdef['headers'] ?? null);
+        $key = $method . ' ' . $url . ' ' . $this->_digest($ctx, $fetchdef['headers'] ?? null);
         $now = $this->_now();
         if (isset($this->store[$key]) && $this->store[$key]['expiry'] <= $now) {
             $this->_drop($key);
@@ -100,6 +101,8 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
                     $this->_track('bypass');
                     return [['json' => static fn () => throw $failed] + $res, null];
                 }
+            } else {
+                ProjectNameTransfer::cancelBody($res);
             }
             [$snapshot, $data] = self::snapshot($res, $given);
             $size = self::size($snapshot);
@@ -118,12 +121,14 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         return [$res, $err];
     }
 
-    private function _digest(mixed $headers): string
+    // A header that a feature writes anew for each call is no part of the request.
+    private function _digest(ProjectNameContext $ctx, mixed $headers): string
     {
+        $percall = $ctx->out['percall'] ?? [];
         $pairs = [];
         if (is_array($headers)) {
             foreach ($headers as $name => $val) {
-                if ($val !== null) {
+                if ($val !== null && !in_array((string)$name, $percall, true)) {
                     $pairs[] = [strtolower((string)$name), is_scalar($val) ? (string)$val : json_encode($val)];
                 }
             }

@@ -26,6 +26,16 @@ let opt_str_list opts key ~default =
   | List r -> List.filter_map (function Str s -> Some s | _ -> None) !r
   | _ -> default
 
+(* Names headers a feature wrote anew for this call: the cache leaves them out
+   of its key. *)
+let percall (ctx : ctx) : string list =
+  match scratch_get ctx "percall" with
+  | Some (List r) -> List.filter_map (function Str s -> Some s | _ -> None) !r
+  | _ -> []
+
+let add_percall (ctx : ctx) (names : string list) : unit =
+  scratch_set ctx "percall" (ja (List.map (fun s -> Str s) (percall ctx @ names)))
+
 let now_of opts =
   match getp opts "now" with
   | Func _ as f -> (match call_vfn f Noval with Num n -> n | _ -> 0.0)
@@ -224,12 +234,21 @@ let retry_feature () : feature =
   let statuses () = match getp !options "statuses" with
     | List r -> List.filter_map (function Num n -> Some (int_of_float n) | _ -> None) !r
     | _ -> [408; 425; 429; 500; 502; 503; 504] in
+  (* The SDK's own refusals: another attempt would be refused the same way. *)
+  let refused = [
+    "binary_redirect_refused"; "binary_source_refused"; "binary_source_spent";
+    "fetch_getonly_block"; "fetch_invalid"; "fetch_mode_block"; "fetch_no_transport";
+    "fetch_test_block"; "hmac_body"; "hmac_credential"; "hmac_digest"; "hmac_secret";
+    "request_aborted"] in
   let retryable res_v err raised =
-    if raised <> None || err <> None then true
-    else if is_noval res_v then true
-    else (match getp res_v "status" with
-        | Num n -> List.mem (int_of_float n) (statuses ())
-        | _ -> false) in
+    match raised, err with
+    | Some (Sdk_error_exc e | Body_error e), _ | None, Some e -> not (List.mem e.err_code refused)
+    | Some _, _ -> true
+    | None, None when is_noval res_v -> true
+    | None, None ->
+      (match getp res_v "status" with
+       | Num n -> List.mem (int_of_float n) (statuses ())
+       | _ -> false) in
   let backoff res_v attempt =
     let min_delay = opt_num !options "minDelay" ~default:50. in
     let max_delay = opt_num !options "maxDelay" ~default:2000. in
@@ -293,11 +312,13 @@ let retry_feature () : feature =
         result := (!res, !err); running := false
       end
       else if streamed && not (is_callable (getp fetchdef "reopen")) then begin
+        Sdk_binary.cancel_answer !res;
         result := (Noval, Some (spent !res !err !raised)); running := false
       end
       else begin
         let wait = backoff !res !attempt in
         track ctx (!attempt + 1) !res !err !raised wait;
+        Sdk_binary.cancel_answer !res;
         if wait_of !options fetchdef wait then begin
           result := (Noval, Some (ctx_make_error ctx "request_aborted" "request aborted"));
           running := false
@@ -348,6 +369,7 @@ let timeout_feature () : feature =
       let (res, err) = inner ctx url fd in
       let elapsed = now_of !options -. start in
       if elapsed > ms then begin
+        Sdk_binary.cancel_answer res;
         track ctx ms;
         (Noval, Some (ctx_make_error ctx "timeout" ("Request exceeded timeout of " ^ string_of_int (int_of_float ms) ^ "ms")))
       end else (res, err)
@@ -435,11 +457,14 @@ let cache_secret () : string =
 let cache_header_text (v : value) : string option =
   match v with Noval | Null -> None | Str s -> Some s | _ -> Some (vstr_of v)
 
-let cache_digest (secret : string) (headers : value) : string =
+(* A header that a feature writes anew for each call is no part of the request. *)
+let cache_digest (secret : string) (ctx : ctx) (headers : value) : string =
+  let anew = percall ctx in
   let pairs = match headers with
     | Map _ ->
       List.filter_map (fun k ->
-          Option.map (fun t -> (string_lower k, t)) (cache_header_text (getp headers k))) (keysof headers)
+          if List.mem k anew then None
+          else Option.map (fun t -> (string_lower k, t)) (cache_header_text (getp headers k))) (keysof headers)
     | _ -> [] in
   let text = String.concat "" (List.map (fun (k, v) -> k ^ ":" ^ v ^ "\n") (List.sort compare pairs)) in
   cache_hmac secret text
@@ -563,13 +588,15 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
       && (match getp res "body" with Str t -> not (over (String.length t)) | _ -> true)
     | _ -> false in
   let snapshot res =
+    let full = has_body res in
+    (match getp res "json" with Func _ when full -> () | _ -> Sdk_binary.cancel_answer res);
     let headers = empty_map () in
     (match getp res "headers" with
      | Map _ as h -> List.iter (fun k -> setp headers (string_lower k) (getp h k)) (keysof h)
      | _ -> ());
     { cn_status = getp res "status"; cn_status_text = getp res "statusText"; cn_headers = headers;
       cn_text = (match getp res "body" with Str t -> Some t | _ -> None);
-      cn_empty = not (has_body res); cn_values = None } in
+      cn_empty = not full; cn_values = None } in
   (* What the answer's json gave, or what it raised. *)
   let read res = match getp res "json" with
     | Func _ as fn when has_body res -> (try Ok (call_json fn) with e -> Error e)
@@ -621,7 +648,7 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
       if meth = "GET" || meth = "HEAD" then inner ctx url fetchdef
       else Fun.protect ~finally:(fun () -> invalidate url) (fun () -> inner ctx url fetchdef)
     end else begin
-      let key = meth ^ " " ^ url ^ " " ^ cache_digest !secret (getp fetchdef "headers") in
+      let key = meth ^ " " ^ url ^ " " ^ cache_digest !secret ctx (getp fetchdef "headers") in
       let now = now_of !options in
       let hit = locked lock (fun () ->
           match List.assoc_opt key store.ca_entries with
@@ -852,6 +879,27 @@ let validate_feature () : feature =
 
   let entity_spec ctx = getp !spec (entname ctx) in
 
+  (* A call through a handle takes its arguments from the entity's match, which
+   * may hold one under the name it is sent by. One the spec does not name is
+   * the slot's own: it is left out, for strict to find no unknown key. *)
+  let handle_payload ctx opspec out =
+    List.iter (fun kind ->
+        List.iter (fun arg ->
+            let v = handle_arg ctx ctx.c_point kind arg in
+            if given v then begin
+              ignore (delprop out (getp arg "orig"));
+              ignore (delprop out (getp arg "name"));
+              let name = get_str_d arg "name" "" in
+              if given (getp opspec name) then setp out name v
+            end)
+          (declared_args ctx.c_point kind))
+      ["query"; "header"; "cookie"];
+    List.iter (fun arg ->
+        let name = get_str_d arg "name" "" in
+        let v = param_value ctx ctx.c_point name in
+        if given v then setp out name v)
+      (declared_args ctx.c_point "params") in
+
   (* The payload an operation is about to send.
    *
    * TWO SLOTS, AND THE OP PICKS. A body op (create/update/patch) carries the
@@ -859,7 +907,7 @@ let validate_feature () : feature =
    * (load/list/remove) carries it in c_reqmatch over c_match. So reading
    * c_reqdata for every op would check a load against the entity's STALE
    * stored match and reject it for the id the caller had just supplied. *)
-  let payload ctx opname =
+  let payload ctx opname opspec =
     let body = opname = "create" || opname = "update" || opname = "patch" in
     let base = if body then ctx.c_data else ctx.c_match in
     let req = if body then ctx.c_reqdata else ctx.c_reqmatch in
@@ -868,6 +916,7 @@ let validate_feature () : feature =
         match src with
         | Map m -> List.iter (fun (k, v) -> ignore (setp out k v)) m.entries
         | _ -> ()) [base; req];
+    if through_handle ctx then handle_payload ctx opspec out;
     (* `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record,
      * and under `strict` every custom-action call would be rejected for the
      * one key that made it reachable. *)
@@ -923,7 +972,7 @@ let validate_feature () : feature =
         let opname = ctx.c_op.op_name in
         let opspec = getp (getp (entity_spec ctx) "op") opname in
         if not (is_nullish opspec) then begin
-          let data = payload ctx opname in
+          let data = payload ctx opname opspec in
           let (opspec, contenterrs) = lifted_content ctx opspec data in
           let errs = contenterrs @ check ctx data opspec in
           if errs <> [] && !mode <> "report" then
@@ -1110,10 +1159,13 @@ let telemetry_feature () : feature =
            | Some (Map _ as span), Some spec ->
              let hopt = match getp !options "headers" with Map _ as h -> h | _ -> empty_map () in
              let hget k d = match getp hopt k with Str s -> s | _ -> d in
-             setp spec.sp_headers (hget "trace" "X-Trace-Id") (getp span "traceId");
-             setp spec.sp_headers (hget "span" "X-Span-Id") (getp span "spanId");
-             setp spec.sp_headers (hget "parent" "traceparent")
-               (Str ("00-" ^ vstr_of (getp span "traceId") ^ "-" ^ vstr_of (getp span "spanId") ^ "-01"))
+             let trace = hget "trace" "X-Trace-Id" and own = hget "span" "X-Span-Id" in
+             let parent = hget "parent" "traceparent" in
+             setp spec.sp_headers trace (getp span "traceId");
+             setp spec.sp_headers own (getp span "spanId");
+             setp spec.sp_headers parent
+               (Str ("00-" ^ vstr_of (getp span "traceId") ^ "-" ^ vstr_of (getp span "spanId") ^ "-01"));
+             add_percall ctx [trace; own; parent]
            | _ -> ())
         | "PreDone" ->
           let ok = (match ctx.c_result with Some r -> r.rt_ok && r.rt_err = None | None -> false) in
@@ -1593,7 +1645,9 @@ let clienttrack_feature () : feature =
              let hget k d = match getp hopt k with Str s -> s | _ -> d in
              set_nc spec.sp_headers (hget "agent" "User-Agent") (name ());
              set_nc spec.sp_headers (hget "client" "X-Client-Id") sid;
-             setp spec.sp_headers (hget "request" "X-Request-Id") (Str request_id))
+             let request = hget "request" "X-Request-Id" in
+             setp spec.sp_headers request (Str request_id);
+             add_percall ctx [request])
         | _ -> ());
   f
 
@@ -2962,7 +3016,9 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
     let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
     let (fetched, fetch_err) = u.u_fetcher ctx url fetchdef in
     (match fetch_err with
-     | Some fe -> jo [("ok", Bool false); ("err", u.u_clean ctx (err_to_value fe))]
+     | Some fe ->
+       Sdk_binary.cancel_answer fetched;
+       jo [("ok", Bool false); ("err", u.u_clean ctx (err_to_value fe))]
      | None ->
        if is_noval fetched || fetched = Null then
          jo [("ok", Bool false); ("err", err_to_value (ctx_make_error ctx "direct_no_response" "response: undefined"))]
@@ -2972,10 +3028,12 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
            let headers = match getp fetched "headers" with Map _ as m -> m | _ -> empty_map () in
            let content_length = match getp headers "content-length" with Str s -> s | Num n -> num_to_string n | _ -> "" in
            let no_body = status = 204 || status = 304 || content_length = "0" in
-           let json_data = if no_body || not (has_body fetched) then Noval
-             else (match getp fetched "json" with Func _ as jf -> (try call_json jf with _ -> Noval) | _ -> Noval) in
+           let events = is_event_stream status headers in
+           let json_data = match if no_body || not (has_body fetched) then Noval else getp fetched "json" with
+             | Func _ as jf -> (try call_json jf with _ -> Noval)
+             | _ -> Sdk_binary.cancel_answer fetched; Noval in
            let body_err =
-             if not no_body && getp fetched "unreadable" = Bool true then begin
+             if not no_body && not events && getp fetched "unreadable" = Bool true then begin
                let failed = if status >= 200 && status < 300 then None
                  else Some (ctx_make_error ctx "request_status"
                               ("request: " ^ string_of_int status ^ ": " ^ vstring (getp fetched "statusText"))) in
@@ -2986,13 +3044,16 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
              if is_binary_response Noval (vstring (header_ci headers "content-type")) then []
              else if no_body then [("text", Str "")]
              else match getp fetched "body" with Str _ as t -> [("text", t)] | _ -> [] in
+           let data = match json_data, text with
+             | (Noval | Null), [(_, t)] when events -> t
+             | _ -> json_data in
            (match body_err with
             | Some e ->
               jo ([("ok", Bool false); ("status", vint_of status); ("headers", headers);
                    ("data", json_data)] @ text @ [("err", u.u_clean ctx (err_to_value e))])
             | None ->
               jo ([("ok", Bool (status >= 200 && status < 300)); ("status", vint_of status);
-                   ("headers", headers); ("data", json_data)] @ text))
+                   ("headers", headers); ("data", data)] @ text))
          | _ -> jo [("ok", Bool false); ("err", err_to_value (ctx_make_error ctx "direct_invalid" "invalid response type"))]))
 
 (* Raw endpoint access is operator-controllable, like every entity op.

@@ -10,6 +10,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/param.pm"));
 
 package ProjectNameUtilities;
 
@@ -35,7 +36,8 @@ $REGISTRY{make_url} = sub {
     my $lead = '' eq $spec->{base} ? qr{\A/+} : qr{\A/};
     $url = $spec->{base} . '/' . ($route =~ s{$lead}{}r);
   }
-  my $resmatch = {};
+  my $handled = through_handle($ctx);
+  my $resmatch = $handled ? { %{ $ctx->{match} || {} } } : {};
 
   # Sent with the request, never recorded as the entity's match.
   my %authquery = map { $_ => 1 } @{ $spec->{authquery} || [] };
@@ -88,7 +90,7 @@ $REGISTRY{make_url} = sub {
           $url .= $qsep . $pair;
           $qsep = '&';
         }
-        $resmatch->{$key} = $val unless $authquery{$key};
+        $resmatch->{$key} = $val unless $handled || $authquery{$key};
       }
     }
   }

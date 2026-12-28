@@ -60,10 +60,14 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
       # method may be repeated; nothing buffers it to make it so.
       streamed = ProjectNameUtilities.stream_body?(fetchdef["body"])
       return res, err if streamed && !ProjectNameUtilities.idempotent?(ctx, fetchdef)
-      return nil, _spent(ctx, res, err) if streamed && !fetchdef["reopen"].respond_to?(:call)
+      if streamed && !fetchdef["reopen"].respond_to?(:call)
+        ProjectNameUtilities.cancel_body(res)
+        return nil, _spent(ctx, res, err)
+      end
 
       wait = _backoff(res, attempt, min_delay, max_delay, factor)
       _track(ctx, attempt + 1, res, err, wait)
+      ProjectNameUtilities.cancel_body(res)
       return nil, _aborted(ctx) if _sleep(wait, fetchdef)
       attempt += 1
       fetchdef = fetchdef.merge("body" => ProjectNameUtilities.resend_body(fetchdef)["body"]) if streamed
@@ -79,8 +83,15 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
     spent
   end
 
+  # The SDK's own refusals: another attempt would be refused the same way.
+  REFUSED = %w[
+    binary_redirect_refused binary_source_refused binary_source_spent
+    fetch_getonly_block fetch_invalid fetch_mode_block fetch_test_block fetch_tls
+    hmac_body hmac_credential hmac_secret request_aborted
+  ].freeze
+
   def _retryable(res, err)
-    return true unless err.nil?
+    return !(err.respond_to?(:code) && REFUSED.include?(err.code)) unless err.nil?
     return true if res.nil?
     status = res.is_a?(Hash) ? res["status"] : nil
     return false unless status.is_a?(Numeric)

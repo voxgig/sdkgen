@@ -22,8 +22,10 @@ from projectname_sdk.utility.media import json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
+from projectname_sdk.utility.result_body import event_answer, max_buffer
 from projectname_sdk.utility.transfer import (
-    transfer_of, hop_refusal, redirect_refused, register_capability, timed_transfer, watch_signal)
+    cancel_body, transfer_of, hop_refusal, redirect_refused, register_capability, timed_transfer,
+    watch_signal)
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -511,12 +513,12 @@ class _ConnectTimeout(TimeoutError):
     pass
 
 
-# One request and its response, read whole, on a pooled connection; under
-# `stream`, a success body is left unread. A timeout is seconds, or a pair:
-# the connect's, then each read's.
+# One request and its response, read whole, on a pooled connection; an answer
+# `unread` names keeps its body unread. A timeout is seconds, or a pair: the
+# connect's, then each read's.
 def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: str | None,
               timeout: Any, trust: tuple[bytes | None, str] | None = None,
-              stream: bool = False,
+              unread: Callable[[http.client.HTTPResponse], bool] | None = None,
               bound: int | None = None) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
     connect_t, read_t = timeout if isinstance(timeout, tuple) else (timeout, timeout)
     parts = urlsplit(url)
@@ -546,7 +548,7 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
             conn.request(method, target, body=data, headers=sent)
             sock = conn.sock
             resp = conn.getresponse()
-            if stream and resp.status < 400:
+            if unread is not None and unread(resp):
                 return resp, _StreamBody(resp, conn, sock)
             if bound is not None and 400 <= resp.status:
                 raw = resp.read(bound)
@@ -652,6 +654,21 @@ def _response(status: int, reason: str | None, headers: dict[str, str], body: st
     }
 
 
+# An event stream need not end: this reads one byte past the bound, and the
+# result step refuses the text by that byte.
+def _read_events(body: Any, bound: int) -> bytes:
+    data = bytearray()
+    try:
+        while len(data) <= bound:
+            chunk = body.read(bound + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        body.close()
+    return bytes(data)
+
+
 # The standard library's transport: pooled keep-alive connections, no
 # cookie store, and redirects followed by hand. Another origin is sent no
 # credential, and a body is not sent on to it: the 3xx is the answer.
@@ -674,13 +691,17 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
 
     pin, ca, untrusted = _tls_trust(ctx)
     if untrusted is not None:
-        return None, untrusted
+        return None, ctx.make_error("fetch_tls", untrusted)
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
     # An error answer to a file point is read to _ERROR_BODY_MAX.
     point = getattr(ctx, "point", None)
     stream = ctx is not None and "raw" == vs.getpath(point, "response.kind")
     bound = _ERROR_BODY_MAX if ctx is not None and vs.getpath(point, "response.binary") is True else None
+
+    def unread(resp: http.client.HTTPResponse) -> bool:
+        return resp.status < 400 if stream else \
+            ctx is not None and point is not None and event_answer(ctx, resp.status, _headers_of(resp))
 
     url = fullurl
     raw: bytes | _StreamBody | None = None
@@ -690,7 +711,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         while True:
             trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
             proxy = _proxy_for(url, fetchdef, trust is None)
-            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, stream, bound)
+            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, unread, bound)
             resp_headers = _headers_of(resp)
             location = resp_headers.get("location")
             if not follow or resp.status not in _REDIRECT_STATUS or not location:
@@ -722,6 +743,16 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
                 headers = signed["headers"]
             url = nxt
             hops += 1
+        if isinstance(raw, _StreamBody):
+            raw.decode(resp_headers.get("content-encoding"))
+            if ctx is not None and not stream:
+                most = max_buffer(ctx)
+                raw = _read_events(raw, most)
+                # http.client ends a body that was cut short as if it were whole.
+                if len(raw) <= most and resp.length:
+                    raise http.client.IncompleteRead(raw, resp.length)
+        else:
+            raw = _decode(raw, resp_headers.get("content-encoding"))
     except Exception as e:
         if isinstance(raw, _StreamBody):
             raw.close()
@@ -731,7 +762,6 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         return None, str(e) or e.__class__.__name__
 
     if isinstance(raw, _StreamBody):
-        raw.decode(resp_headers.get("content-encoding"))
         return {
             "status": resp.status,
             "statusText": resp.reason or "OK",
@@ -740,7 +770,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         }, None
 
     # Bytes that are not text still reach the unreadable-body error.
-    body = _decode(raw, resp_headers.get("content-encoding")).decode("utf-8", errors="replace")
+    body = raw.decode("utf-8", errors="replace")
     return _response(resp.status, resp.reason, resp_headers, body), None
 
 
@@ -751,17 +781,6 @@ def _governed(ctx: ProjectNameContext, fetchdef: dict[str, Any]) -> bool:
 
 def _carries_file(ctx: ProjectNameContext) -> bool:
     return 0 < len(getattr(ctx, "sources", None) or {})
-
-
-# A body that is not read is let go.
-def _cancel_body(res: dict[str, Any]) -> None:
-    for body in (res.get("stream"), res.get("body")):
-        close = getattr(body, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception:
-                pass
 
 
 # The body for another attempt: a stream only from its reopen, never a
@@ -793,7 +812,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
         status = res.get("status")
 
         def refuse(why: str) -> tuple[None, Any]:
-            _cancel_body(res)
+            cancel_body(res)
             return None, redirect_refused(ctx, status, why)
 
         final = res.get("url")
@@ -858,7 +877,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
 
         refused = _getonly_refusal(nxt, nextdef["method"])
         if refused is not None:
-            _cancel_body(res)
+            cancel_body(res)
             return None, refused
 
         # As the platform loop: a hop is signed afresh while the chain is on its first origin.
@@ -867,11 +886,11 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
         if not left and signer is not None:
             signed, refused = signer(ctx, nxt, nextdef)
             if refused is not None:
-                _cancel_body(res)
+                cancel_body(res)
                 return None, refused
             nextdef = signed
 
-        _cancel_body(res)
+        cancel_body(res)
         url = nxt
         fdef = nextdef
         hops += 1

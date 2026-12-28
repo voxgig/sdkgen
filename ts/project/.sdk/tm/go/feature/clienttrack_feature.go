@@ -78,7 +78,9 @@ func (f *ClienttrackFeature) PreRequest(ctx *core.Context) {
 	h := foptMap(f.options, "headers")
 	fheaderSetDefault(spec.Headers, foptStr(h, "agent", "User-Agent"), f.name())
 	fheaderSetDefault(spec.Headers, foptStr(h, "client", "X-Client-Id"), session)
-	spec.Headers[foptStr(h, "request", "X-Request-Id")] = requestId
+	request := foptStr(h, "request", "X-Request-Id")
+	spec.Headers[request] = requestId
+	fpercall(ctx, request)
 }
 
 func (f *ClienttrackFeature) name() string {

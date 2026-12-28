@@ -299,6 +299,32 @@ static void add_names_in(voxgig_strvec* names, voxgig_value* headers, voxgig_val
   voxgig_strvec_free(&pairs);
 }
 
+// The arguments given for one location. One that the entity's match holds gives
+// way to the call's own headers.
+static voxgig_value* carried_args(Context* ctx, const char* kind) {
+  voxgig_value* headers = NULL == ctx->ctrl ? NULL : ctx->ctrl->headers;
+  voxgig_strvec own = { 0 };
+  voxgig_strvec cookies = sent_cookies(headers, NULL);
+  add_cookies(&own, &cookies);
+  voxgig_strvec_free(&cookies);
+  voxgig_map* hm = map_of(headers);
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) names_add(&own, "header", hm->entries[i].key);
+
+  voxgig_value* out = voxgig_new_list();
+  voxgig_value* args = call_args(ctx, kind);
+  voxgig_list* al = voxgig_as_list(args);
+  for (size_t i = 0; i < al->len; i++) {
+    voxgig_list* arg = voxgig_as_list(al->items[i]);
+    if (given(arg->items[2]) && !(voxgig_as_bool(arg->items[3]) &&
+                                  names_hold(&own, kind, voxgig_as_string(arg->items[1])))) {
+      voxgig_list_push(voxgig_as_list(out), v_share(al->items[i]));
+    }
+  }
+  voxgig_release(args);
+  voxgig_strvec_free(&own);
+  return out;
+}
+
 // The names a call passes itself: in its headers, in the header and cookie
 // arguments its operation declares, and in the query of a direct call or of
 // the path. A query argument gives way to the client's credential: the types
@@ -307,11 +333,10 @@ voxgig_strvec own_names(Context* ctx) {
   static const char* const places[] = { "header", "cookie" };
   voxgig_strvec own = { 0 };
   for (size_t p = 0; p < 2; p++) {
-    voxgig_value* args = call_args(ctx, places[p]);
+    voxgig_value* args = carried_args(ctx, places[p]);
     voxgig_list* al = voxgig_as_list(args);
     for (size_t i = 0; i < al->len; i++) {
       voxgig_list* arg = voxgig_as_list(al->items[i]);
-      if (!given(arg->items[2])) continue;
       if (1 == p) {
         voxgig_strvec cookies = arg_cookies(arg);
         add_cookies(&own, &cookies);
@@ -508,17 +533,13 @@ voxgig_value* prepare_headers_util(Context* ctx) {
   media_headers(ctx->point, out);
 
   // A header argument replaces a default of the same name, whatever its case.
-  voxgig_value* hargs = call_args(ctx, "header");
+  voxgig_value* hargs = carried_args(ctx, "header");
   voxgig_list* hl = voxgig_as_list(hargs);
   for (size_t i = 0; i < hl->len; i++) {
     voxgig_list* arg = voxgig_as_list(hl->items[i]);
-    const char* wire = voxgig_as_string(arg->items[1]);
-    voxgig_value* val = arg->items[2];
-    if (!given(val)) continue;
-
-    char* key = header_lower(wire);
+    char* key = header_lower(voxgig_as_string(arg->items[1]));
     drop_header(out, key);
-    char* text = voxgig_stringify(val, -1);
+    char* text = voxgig_stringify(arg->items[2], -1);
     setp(out, key, voxgig_new_string_take(text, strlen(text)));
     free(key);
   }
@@ -526,12 +547,11 @@ voxgig_value* prepare_headers_util(Context* ctx) {
 
   // A cookie argument travels in the cookie header, form serialized and
   // percent-encoded, replacing a same-named cookie the caller's headers send.
-  voxgig_value* cargs = call_args(ctx, "cookie");
+  voxgig_value* cargs = carried_args(ctx, "cookie");
   voxgig_list* cl = voxgig_as_list(cargs);
   voxgig_strvec names = { 0 }, pairs = { 0 };
   for (size_t i = 0; i < cl->len; i++) {
     voxgig_list* arg = voxgig_as_list(cl->items[i]);
-    if (!given(arg->items[2])) continue;
     voxgig_strvec cookies = arg_cookies(arg);
     if (!voxgig_is_map(arg->items[2])) names_add(&names, "cookie", voxgig_as_string(arg->items[1]));
     add_cookies(&names, &cookies);

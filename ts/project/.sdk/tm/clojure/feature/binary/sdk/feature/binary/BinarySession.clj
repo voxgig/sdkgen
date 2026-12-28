@@ -257,10 +257,14 @@
 
 (defn- entity-name [ent] ((:get-name ent)))
 
+(defn- nested? [v] (or (map? v) (sequential? v) (instance? java.util.Collection v)))
+
 (defn- token* [ent def]
   (let [st (state ent)
         record (plain (or ((:data-get ent)) {}))
-        match (merge (if (nil? (get record "id")) {} {"id" (get record "id")}) (plain (or ((:match-get ent)) {})))
+        ;; resume* takes no list and no map in a token's match.
+        match (into {} (remove (comp nested? val))
+                    (merge (if (nil? (get record "id")) {} {"id" (get record "id")}) (plain (or ((:match-get ent)) {}))))
         size (or (whole (:size st)) (whole (get record "size")))
         token (cond-> {"binary$" TOKEN "entity" (entity-name ent) "dialect" (get def "dialect")
                        "match" match "offset" (or (whole (:offset st)) 0)}
@@ -279,7 +283,7 @@
     (when-not (and (= (entity-name ent) (get t "entity")) (= (get def "dialect") (get t "dialect")))
       (invalid "is for another entity or dialect"))
     (let [match (get t "match")]
-      (when-not (and (map? match) (every? #(not (or (map? %) (sequential? %) (instance? java.util.Collection %))) (vals match)))
+      (when-not (and (map? match) (not-any? nested? (vals match)))
         (invalid "names no record"))
       (let [offset (whole (get t "offset"))
             size (get t "size")

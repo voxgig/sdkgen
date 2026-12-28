@@ -248,7 +248,7 @@ function asSource(entity: any, source: any): any {
 }
 
 
-function apiOrigin(ctx: any): string | undefined {
+function baseOrigin(ctx: any): string | undefined {
   try {
     return new URL(option(ctx, OPTION.base)).origin
   }
@@ -329,11 +329,15 @@ class BinarySessions {
   token(entity: any, def: SessionDef): Record<string, any> {
     const state = this.state(entity)
     const record = entity.data() || {}
+    // resume() takes no list and no map in a token's match.
+    const match = Object.entries({
+      ...(null == record.id ? {} : { id: record.id }), ...(entity.match() || {}),
+    }).filter(([, val]) => null == val || 'object' !== typeof val)
     const token: Record<string, any> = {
       binary$: TOKEN,
       entity: entity.name,
       dialect: def.dialect,
-      match: { ...(null == record.id ? {} : { id: record.id }), ...(entity.match() || {}) },
+      match: Object.fromEntries(match),
       offset: whole(state.offset) ? state.offset : 0,
       size: whole(state.size) ? state.size : whole(record.size) ? record.size : undefined,
     }
@@ -377,7 +381,7 @@ class BinarySessions {
       if ('' !== url.username || '' !== url.password) {
         throw invalid('holds a session URL with credentials in it')
       }
-      if (!reachable(ctx, apiOrigin(ctx), url)) {
+      if (!reachable(ctx, baseOrigin(ctx), url)) {
         throw invalid('holds a session URL on an origin this client does not reach')
       }
     }
@@ -391,7 +395,7 @@ class BinarySessions {
     state.size = token.size
     state.sha256 = token.sha256
     state.location = url?.href
-    state.origin = apiOrigin(ctx)
+    state.origin = baseOrigin(ctx)
     state.resumed = true
     return next
   }

@@ -396,6 +396,52 @@ func TestFeatureRetry(t *testing.T) {
 		}
 	})
 
+	t.Run("a-refusal-of-the-sdks-own-is-not-repeated-a-failure-is", func(t *testing.T) {
+		once, thrice := [3]int64{1, 0, 0}, [3]int64{3, 2, 3}
+		for _, c := range []struct {
+			code string
+			want [3]int64
+		}{
+			{"fetch_getonly_block", once}, {"fetch_tls", once}, {"hmac_secret", once}, {"request_aborted", once},
+			{"timeout", thrice}, {"netsim_conn", thrice}, {"", thrice},
+		} {
+			clock := &fhClock{}
+			calls := int64(0)
+			server := func(ctx *sdk.Context, _ string, _ map[string]any) (any, error) {
+				calls++
+				if "" == c.code {
+					return nil, errors.New("no answer")
+				}
+				return nil, ctx.MakeError(c.code, "no answer")
+			}
+			rf := feat.NewRetryFeature()
+			h := fhMake(server, fhF(rf,
+				map[string]any{"retries": 2, "minDelay": 1, "jitter": false, "sleep": clock.sleep}))
+			if res := h.op(fhOpSpec{op: "load"}); res.ok {
+				t.Errorf("%q: expected failure", c.code)
+			}
+			if got := [3]int64{calls, int64(len(rf.Retries)), clock.t}; c.want != got {
+				t.Errorf("%q: calls, records and ms waited are %v, want %v", c.code, got, c.want)
+			}
+		}
+	})
+
+	t.Run("a-fingerprint-that-is-none-is-refused-once", func(t *testing.T) {
+		clock := &fhClock{}
+		client, err := sdk.NewProjectNameSDK(atPath(map[string]any{
+			"base": "https://127.0.0.1:1", "auth": map[string]any{"active": false},
+			"tls":     map[string]any{"fingerprint": "none"},
+			"feature": map[string]any{"retry": map[string]any{"active": true, "sleep": clock.sleep}}}))
+		if nil != err {
+			t.Fatal(err)
+		}
+		res, err := client.Direct(map[string]any{"path": "/w"})
+		refused, _ := res["err"].(*sdk.ProjectNameError)
+		if nil != err || nil == refused || "fetch_tls" != refused.Code || 0 != clock.t {
+			t.Errorf("err %v, answered %v after %d ms", err, res["err"], clock.t)
+		}
+	})
+
 	t.Run("retries-nil-transport-result", func(t *testing.T) {
 		n := 0
 		server := func(_ *sdk.Context, _ string, _ map[string]any) (any, error) {
@@ -838,6 +884,42 @@ func TestFeatureCache(t *testing.T) {
 		}
 	})
 
+	t.Run("an-answer-the-replay-stands-in-for-its-body-unread-is-let-go-once", func(t *testing.T) {
+		shapes := map[string]func(*fhLetGo) map[string]any{
+			"no reader": func(body *fhLetGo) map[string]any {
+				res := fhHeld(200, body)
+				delete(res, "json")
+				return res
+			},
+			"a null body": func(body *fhLetGo) map[string]any {
+				res := fhHeld(200, body)
+				res["stream"], res["body"] = body, nil
+				return res
+			},
+			"read by its json": func(body *fhLetGo) map[string]any { return fhHeld(200, body) },
+			"another type than json": func(body *fhLetGo) map[string]any {
+				res := fhHeld(200, body)
+				delete(res, "json")
+				res["headers"] = map[string]any{"content-type": "audio/wav"}
+				return res
+			},
+		}
+		got := map[string]int{}
+		for shape, answer := range shapes {
+			body := &fhLetGo{}
+			rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+				return answer(body), nil
+			}}
+			h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), nil))
+			h.op(fhOpSpec{op: "load", path: "/w/1"})
+			got[shape] = body.count()
+		}
+		want := map[string]int{"no reader": 1, "a null body": 1, "read by its json": 0, "another type than json": 0}
+		if !reflect.DeepEqual(want, got) {
+			t.Fatalf("the answers were let go %v time(s), not %v", got, want)
+		}
+	})
+
 	t.Run("refetches-after-ttl", func(t *testing.T) {
 		clock := &fhClock{}
 		rec := &fhRecorder{}
@@ -1111,6 +1193,43 @@ func TestFeatureCache(t *testing.T) {
 		h.op(fhOpSpec{op: "load", path: "/w/1", headers: map[string]any{"x-tenant": "tenant-b"}})
 		if len(rec.calls) != 2 {
 			t.Errorf("the same headers did not share an entry: %d calls", len(rec.calls))
+		}
+	})
+
+	t.Run("a-header-written-anew-for-each-call-stays-out-of-the-key", func(t *testing.T) {
+		// A feature, the names it gives its headers, and a header of the caller's.
+		for _, c := range []struct {
+			f       sdk.Feature
+			headers map[string]any
+			own     string
+		}{
+			{feat.NewClienttrackFeature(), map[string]any{}, "X-Client-Id"},
+			{feat.NewClienttrackFeature(), map[string]any{"request": "X-Call"}, "X-Request-Id"},
+			{feat.NewTelemetryFeature(), map[string]any{}, "X-Mine"},
+			{feat.NewTelemetryFeature(), map[string]any{"trace": "X-A", "span": "X-B", "parent": "X-C"}, "traceparent"},
+		} {
+			rec := &fhRecorder{}
+			h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}),
+				fhF(c.f, map[string]any{"headers": c.headers}))
+			sent := []int{}
+			for _, mine := range []map[string]any{{}, {}, {c.own: "a"}, {c.own: "b"}, {c.own: "b"}} {
+				h.op(fhOpSpec{op: "load", path: "/w/1", headers: mine})
+				sent = append(sent, len(rec.calls))
+			}
+			if want := []int{1, 1, 2, 3, 3}; !reflect.DeepEqual(sent, want) {
+				t.Errorf("%s beside %s: %v requests, want %v", c.f.GetName(), c.own, sent, want)
+			}
+		}
+	})
+
+	t.Run("idempotency-keys-keep-two-equal-writes-apart", func(t *testing.T) {
+		rec := &fhRecorder{}
+		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"methods": []any{"GET", "POST"}}),
+			fhF(feat.NewIdempotencyFeature(), nil))
+		h.op(fhOpSpec{op: "create", path: "/w"})
+		h.op(fhOpSpec{op: "create", path: "/w"})
+		if len(rec.calls) != 2 {
+			t.Errorf("the second write was served from the cache: %d calls", len(rec.calls))
 		}
 	})
 

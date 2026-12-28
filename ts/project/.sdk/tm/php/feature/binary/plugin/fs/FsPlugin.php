@@ -173,6 +173,13 @@ class ProjectNameBinaryFsPlugin
         return $err;
     }
 
+    // On Windows a drive's letter or either separator starts a whole path.
+    private static function absolute(string $path): string
+    {
+        $whole = '\\' === DIRECTORY_SEPARATOR ? '/^([a-z]:|[\/\\\\])/i' : '/^\//';
+        return 1 === preg_match($whole, $path) ? $path : getcwd() . '/' . $path;
+    }
+
     // The caller's destination, checked before any request: a link, a
     // directory or a special file there is refused, and an existing file is
     // kept unless overwrite.
@@ -181,7 +188,7 @@ class ProjectNameBinaryFsPlugin
         if (!is_string($path) || '' === $path) {
             throw $ctx->make_error('binary_path_refused', 'save() takes the path of the file to write.');
         }
-        $file = str_starts_with($path, '/') ? $path : getcwd() . '/' . $path;
+        $file = self::absolute($path);
         clearstatcache(true, $file);
         error_clear_last();
         $parent = @stat(dirname($file));

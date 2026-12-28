@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,7 +158,7 @@ func sorted(value any) string {
 }
 
 // A token the caller kept, checked against the call that would use it.
-func (plugin) Check(given any, entity string, match map[string]any, slot string) (map[string]any, error) {
+func (plugin) Check(given any, entity string, matches []any, slot string) (map[string]any, error) {
 	token, ok := given.(map[string]any)
 	if !ok || "resume" != token["binary$"] {
 		return nil, invalid("it is not a resume token")
@@ -172,10 +173,7 @@ func (plugin) Check(given any, entity string, match map[string]any, slot string)
 	if nil == tmatch {
 		tmatch = map[string]any{}
 	}
-	if nil == match {
-		match = map[string]any{}
-	}
-	if sorted(tmatch) != sorted(match) {
+	if !slices.ContainsFunc(matches, func(match any) bool { return sorted(tmatch) == sorted(match) }) {
 		return nil, invalid("it is for another record")
 	}
 	etag, _ := token["etag"].(string)

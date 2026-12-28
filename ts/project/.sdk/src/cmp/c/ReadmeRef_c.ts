@@ -1,7 +1,7 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -170,6 +170,9 @@ Prepare a fetch definition without sending. Returns the fetchdef and sets
 \`*err\` on failure.
 
 `)
+
+
+    ReadmeRefEvents({ target, data: '`vt->data`', direct: '`sdk_direct()`' })
 
 
     // Entity reference sections

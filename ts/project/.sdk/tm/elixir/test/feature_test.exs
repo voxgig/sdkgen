@@ -376,6 +376,54 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "retry does not repeat a refusal of the SDK's own, but a failure" do
+    if has?("retry") do
+      once = [1, 0, 0]
+      thrice = [3, 2, 3]
+
+      for raised <- [true, false],
+          {code, want} <- %{
+            "fetch_getonly_block" => once,
+            "fetch_tls" => once,
+            "hmac_secret" => once,
+            "request_aborted" => once,
+            "timeout" => thrice,
+            "netsim_conn" => thrice,
+            "" => thrice
+          } do
+        clock = FH.make_clock()
+
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            failed = ProjectName.Error.new(code, "no answer")
+            if raised, do: raise(failed), else: {nil, failed}
+          end)
+
+        h =
+          harness([fspec("retry", %{"retries" => 2, "minDelay" => 1, "jitter" => false, "sleep" => FH.clock_sleep(clock)})],
+            %{server: server})
+
+        assert FH.op(h, %{}).ok == false
+        records = S.size(S.getprop(track(h, "_retry"), "retries"))
+        assert {code, [S.size(calls), records, FH.clock_time(clock)]} == {code, want}
+      end
+    end
+  end
+
+  test "retry refuses a fingerprint that is none once" do
+    if has?("retry") do
+      clock = FH.make_clock()
+
+      client =
+        ProjectName.new(ProjectName.Omni.at_path(
+          S.jm(["base", "https://127.0.0.1:1", "auth", ProjectName.Omni.auth_off(), "tls", S.jm(["fingerprint", "none"]),
+            "feature", S.jm(["retry", S.jm(["active", true, "sleep", FH.clock_sleep(clock)])])])))
+
+      res = ProjectName.direct(client, S.jm(["path", "/w"]))
+      assert {S.getprop(res, "err").code, FH.clock_time(clock)} == {"fetch_tls", 0}
+    end
+  end
+
   test "retry honours a server retry-after" do
     if has?("retry") and has?("netsim") do
       clock = FH.make_clock()
@@ -403,6 +451,54 @@ defmodule ProjectName.FeatureTest do
       h = harness([fspec("retry", %{"active" => false})], %{server: server})
       FH.op(h, %{})
       assert S.size(calls) == 1
+    end
+  end
+
+  # Each answer retry does not hand on is let go once, before it waits; the
+  # one it hands on is not. One count per answer, in the order they came.
+  defp let_go_retry(reply, fd, sleep \\ nil) do
+    released = :counters.new(8, [])
+    made = :counters.new(1, [])
+
+    server = fn _fctx, _u, _fd ->
+      :counters.add(made, 1, 1)
+      n = :counters.get(made, 1)
+      {status, err} = reply.(n)
+      res = FH.make_response(status, S.jm(["n", n]))
+      S.setprop(res, "cancel", fn -> :counters.add(released, n, 1) end)
+      {res, err}
+    end
+
+    sleep = sleep || FH.clock_sleep(FH.make_clock())
+    h = harness([fspec("retry", %{"retries" => 3, "minDelay" => 10, "jitter" => false, "sleep" => sleep})],
+      %{server: server})
+
+    S.getprop(h.utility, "fetcher").(h.rootctx, "http://api.test/x", fd)
+    Enum.map_join(1..:counters.get(made, 1), " ", &Integer.to_string(:counters.get(released, &1)))
+  end
+
+  test "retry lets go of an answer it does not hand on, once" do
+    if has?("retry") do
+      get = fn -> S.jm(["method", "GET", "headers", S.jm([])]) end
+      retried = let_go_retry(fn n -> {if(n < 3, do: 503, else: 200), nil} end, get.())
+
+      spent =
+        let_go_retry(fn _ -> {503, nil} end,
+          S.jm(["method", "PUT", "headers", S.jm([]), "body", Stream.map(["str", "eam"], & &1)]))
+
+      cancelled = :counters.new(1, [])
+
+      aborted =
+        let_go_retry(fn _ -> {503, nil} end,
+          S.jm(["method", "GET", "headers", S.jm([]), "signal", fn -> :counters.get(cancelled, 1) == 1 end]),
+          fn _ -> :counters.put(cancelled, 1, 1) end)
+
+      beside =
+        let_go_retry(fn n -> if(n == 1, do: {500, ProjectName.Error.new("boom", "boom")}, else: {200, nil}) end,
+          get.())
+
+      assert "retried #{retried}, spent #{spent}, aborted #{aborted}, beside an error #{beside}" ==
+               "retried 1 1 0, spent 1, aborted 1, beside an error 1 0"
     end
   end
 
@@ -551,6 +647,31 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # The transport answers at once, so the answer is late by the clock alone.
+  test "timeout lets go of an answer it gives up on, once" do
+    if has?("timeout") do
+      let_go = fn err ->
+        clock = FH.make_clock()
+        released = :counters.new(1, [])
+
+        server = fn _fctx, _u, _fd ->
+          FH.clock_advance(clock, 5000)
+          res = FH.make_response(200, H.deep(%{"ok" => true}))
+          S.setprop(res, "cancel", fn -> :counters.add(released, 1, 1) end)
+          {res, err}
+        end
+
+        h = harness([fspec("timeout", %{"ms" => 2000, "now" => FH.clock_now(clock)})], %{server: server})
+        assert FH.op(h, %{}).error.code == "timeout"
+        :counters.get(released, 1)
+      end
+
+      late = let_go.(nil)
+      beside = let_go.(ProjectName.Error.new("boom", "boom"))
+      assert "late #{late}, beside an error #{beside}" == "late 1, beside an error 1"
+    end
+  end
+
   # === ratelimit ===
 
   test "ratelimit throttles once the burst is spent" do
@@ -657,6 +778,41 @@ defmodule ProjectName.FeatureTest do
              "the cache handed on a copy it had read"
       assert S.getprop(S.getprop(b.ctx, "response"), "sent") == 2
       assert S.getprop(track(h, "_cache"), "bypass") == 2
+    end
+  end
+
+  test "cache lets go of the answer a replay stands in for, its body unread, once" do
+    if has?("cache") do
+      let_go = fn shape ->
+        released = :counters.new(1, [])
+
+        server = fn _fctx, _u, _fd ->
+          headers =
+            if shape == "another type than JSON", do: S.jm(["content-type", "audio/wav"]), else: S.jm([])
+
+          res =
+            if shape in ["a null body", "read by its json"],
+              do: FH.make_response(200, H.deep(%{"id" => "w1"}), headers),
+              else: S.jm(["status", 200, "statusText", "OK", "headers", headers])
+
+          if shape == "a null body", do: S.setprop(res, "body", nil)
+          S.setprop(res, "cancel", fn -> :counters.add(released, 1, 1) end)
+          {res, nil}
+        end
+
+        h = harness([fspec("cache")], %{server: server})
+        FH.op(h, %{path: "/w/1"})
+        :counters.get(released, 1)
+      end
+
+      unread = let_go.("no reader")
+      null_body = let_go.("a null body")
+      read = let_go.("read by its json")
+      other = let_go.("another type than JSON")
+
+      assert "no reader #{unread}, a null body #{null_body}, read by its json #{read}, " <>
+               "another type than JSON #{other}" ==
+               "no reader 1, a null body 1, read by its json 0, another type than JSON 0"
     end
   end
 
@@ -945,6 +1101,43 @@ defmodule ProjectName.FeatureTest do
       FH.op(h, %{path: "/w/1", headers: S.jm(["X-Tenant", "tenant-b"])})
       assert S.size(calls) == 2
       FH.op(h, %{path: "/w/1", headers: S.jm(["x-tenant", "tenant-b"])})
+      assert S.size(calls) == 2
+    end
+  end
+
+  # Each writer, under names of its own as well, and a header of the caller's.
+  for {writer, names, own} <- [
+        {"clienttrack", %{}, "X-Client-Id"},
+        {"clienttrack", %{"request" => "X-Call"}, "X-Request-Id"},
+        {"telemetry", %{}, "X-Mine"},
+        {"telemetry", %{"trace" => "X-A", "span" => "X-B", "parent" => "X-C"}, "traceparent"}
+      ] do
+    test "cache leaves out a header #{writer} writes anew for each call, not #{own}" do
+      writer = unquote(writer)
+      own = unquote(own)
+
+      if has?("cache") and has?(writer) do
+        {server, calls} = FH.recording_server()
+        specs = [fspec("cache", %{"ttl" => 10000}), fspec(writer, %{"headers" => unquote(Macro.escape(names))})]
+        h = harness(specs, %{server: server})
+
+        sent =
+          for mine <- [nil, nil, "a", "b", "b"] do
+            FH.op(h, %{path: "/w/1", headers: S.jm(if(mine == nil, do: [], else: [own, mine]))})
+            S.size(calls)
+          end
+
+        assert sent == [1, 1, 2, 3, 3]
+      end
+    end
+  end
+
+  test "cache keeps two equal writes apart by their idempotency keys" do
+    if has?("cache") and has?("idempotency") do
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("cache", %{"methods" => ["GET", "POST"]}), fspec("idempotency")], %{server: server})
+      FH.op(h, %{op: "create", path: "/w"})
+      FH.op(h, %{op: "create", path: "/w"})
       assert S.size(calls) == 2
     end
   end

@@ -64,7 +64,7 @@ defmodule ProjectName.Feature.Cache do
 
   defp lookup(f, opts, method, ctx, url, fetchdef, inner) do
     headers = if S.ismap(fetchdef), do: S.getprop(fetchdef, "headers"), else: nil
-    key = method <> " " <> url <> " " <> digest(S.getprop(f, "secret"), headers)
+    key = method <> " " <> url <> " " <> digest(S.getprop(f, "secret"), ctx, headers)
     now = F.now(f)
 
     case F.locked(f, fn -> live(f, key, now) end) do
@@ -176,10 +176,14 @@ defmodule ProjectName.Feature.Cache do
   defp header_text(v) when is_float(v) and v == trunc(v), do: Integer.to_string(trunc(v))
   defp header_text(v), do: to_string(v)
 
-  defp digest(secret, headers) do
+  # A header that a feature writes anew for each call is no part of the request.
+  defp digest(secret, ctx, headers) do
+    percall = F.percall(ctx)
+
     pairs =
       if S.ismap(headers) do
         H.entries(headers)
+        |> Enum.reject(fn {k, _v} -> k in percall end)
         |> Enum.flat_map(fn {k, v} ->
           case header_text(v) do
             nil -> []
@@ -302,6 +306,8 @@ defmodule ProjectName.Feature.Cache do
   end
 
   defp snapshot(res) do
+    full = ProjectName.Response.has_body?(res)
+    unless full and S.isfunc(S.getprop(res, "json")), do: ProjectName.Transfer.cancel_body(res)
     headers = S.jm([])
     raw = S.getprop(res, "headers")
 
@@ -316,7 +322,7 @@ defmodule ProjectName.Feature.Cache do
       status_text: S.getprop(res, "statusText"),
       headers: values(headers),
       text: text(res),
-      empty: not ProjectName.Response.has_body?(res)
+      empty: not full
     }
   end
 

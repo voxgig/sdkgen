@@ -43,6 +43,11 @@ let json_text (text : string) : string =
   if String.length text >= 3 && String.sub text 0 3 = "\xEF\xBB\xBF"
   then String.sub text 3 (String.length text - 3) else text
 
+(* A server's event stream: text, and no record. A 204 or a 304 has no body. *)
+let is_event_stream (status : int) (headers : value) : bool =
+  status < 400 && status <> 204 && status <> 304
+  && Sdk_binary.essence (vstring (header_ci headers "content-type")) = "text/event-stream"
+
 let is_json_media (media : string) : bool =
   let base = match String.index_opt media ';' with
     | Some i -> String.sub media 0 i

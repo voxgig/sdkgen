@@ -72,7 +72,11 @@ class ProjectNameBinaryResumePlugin
         if (($token['entity'] ?? null) !== $call['entity'] || ($token['slot'] ?? null) !== $call['slot']) {
             throw self::invalid($ctx, 'it is for another entity or slot');
         }
-        if (json_encode(self::canonical($token['match'] ?? [])) !== json_encode(self::canonical($call['match'] ?? []))) {
+        // The token an error carries is a cleaned copy, its match too.
+        $match = $call['match'] ?? [];
+        $matches = array_map(fn ($held) => json_encode(self::canonical($held)),
+            [$match, ($ctx->utility->clean)($ctx, $match)]);
+        if (!in_array(json_encode(self::canonical($token['match'] ?? [])), $matches, true)) {
             throw self::invalid($ctx, 'it is for another record');
         }
         if (!self::strong($token['etag'] ?? null)) {
@@ -307,11 +311,9 @@ class ProjectNameBinaryResumePlugin
                 } catch (\Throwable $e) {
                     return $e;
                 }
-                if ($gerr instanceof \Throwable) {
-                    return $gerr;
-                }
                 if (null !== $gerr) {
-                    return new \RuntimeException((string)$gerr);
+                    ProjectNameTransfer::cancelBody($got);
+                    return $gerr instanceof \Throwable ? $gerr : new \RuntimeException((string)$gerr);
                 }
                 return is_array($got) ? new ProjectNameResponse($got) : null;
             };

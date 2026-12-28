@@ -139,7 +139,8 @@ extension BinaryFeature {
       if let id = record.entries["id"], !isNil(id) {
         match.entries["id"] = id
       }
-      for (key, value) in entity.match.entries {
+      // resume() takes no list and no map in a token's match.
+      for (key, value) in entity.match.entries where value.asMap == nil && value.asList == nil {
         match.entries[key] = value
       }
       let token = vm(

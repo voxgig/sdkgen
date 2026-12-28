@@ -12,7 +12,7 @@ import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
 import { ReadmeRefSession } from '../dist/cmp/ReadmeFiles.js'
 
 import { bundledLanguage, makeModel } from './generateharness'
-import { CODEC_MODEL, SESSION_MODEL } from './codeccases'
+import { CODEC_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
 
 
 const PLUGINS = ['digest', 'fs', 'stream']
@@ -20,6 +20,10 @@ const PLUGINS = ['digest', 'fs', 'stream']
 const withPlugins = (plugins: string[], extra = '') =>
   CODEC_MODEL + '\n' + extra + '\n' +
   plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+
+const HELD = 'The entity\'s match gives the endpoint\'s arguments: path parameters, which the record can ' +
+  'give too, and any in the query, a header or a cookie.'
 
 
 // A stand-in for a target's own spelling, so a test can tell which of its
@@ -158,11 +162,34 @@ describe('readme files', () => {
     ok(!out.includes('info-sig') && !out.includes('stream-sig'), out)
     ok(out.includes('```zz\nREAD-EXAMPLE\n```') && out.includes('```zz\nWRITE-EXAMPLE\n```'), out)
     ok(out.includes('CONTROL.'), out)
+    ok(out.replace(/\s+/g, ' ').includes('applies to it. ' + HELD), out)
     ok(!/`binary`|Binary/.test(out), 'the feature is named in an SDK without it:\n' + out)
 
     const none = await render(model, () =>
       ReadmeRefFiles({ target, entity: { name: 'plain', op: {} }, lang: LANG }))
     strictEqual(none, '')
+  })
+
+
+  test('the reference lists a header or a cookie that a slot takes, and says from where', async () => {
+    const taken = 'A slot\'s handle, or an upload session, takes it from the entity\'s match.'
+    const model = makeModel(['ts'], undefined, CODEC_MODEL + '\n' + LEDGER_MODEL, ['test', 'log'])
+    const target = model.main.kit.target.ts
+    const out = await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'ledger'), lang: LANG }))
+    ok(out.startsWith('### Headers and cookies\n'), out)
+    ok(out.replace(/\s+/g, ' ').includes('as the header or cookie named. ' + taken), out)
+    ok(out.includes('| `x_region` | header `X-Region` | `load` (action `content`), `update` (action `content`) | Yes |'),
+      out)
+    ok(out.includes('| `viewer_token` | cookie `viewerToken` | `load` (action `content`) | No |'), out)
+
+    // A plain operation's alone is its caller's to pass.
+    const ledger = entity(model, 'ledger')
+    for (const op of ['load', 'update']) {
+      ledger.op[op].points.forEach((pt: any) => { delete pt.rs; delete pt.rb })
+    }
+    const plain = await render(model, () => ReadmeRefFiles({ target, entity: ledger, lang: LANG }))
+    ok(plain.startsWith('### Headers and cookies\n') && !plain.includes(taken), plain)
   })
 
 
@@ -276,6 +303,7 @@ describe('readme files', () => {
     strictEqual(await render(model, () =>
       ReadmeRefFiles({ target, entity: entity(model, 'upload'), lang: RESUMING })), upload)
     ok(upload.replace(/\s+/g, ' ').includes('an upload that survives a broken connection, in `tus` 1.0.0.'), upload)
+    ok(upload.replace(/\s+/g, ' ').includes('applies to each request. ' + HELD), upload)
     for (const m of ['ssend', 'stoken', 'sresume']) {
       ok(upload.includes('| `' + m + '-sig` | `R\\|' + m + '` | ' + m + '-desc |'), m + ':\n' + upload)
     }

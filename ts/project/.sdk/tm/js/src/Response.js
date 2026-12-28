@@ -9,6 +9,7 @@ class Response {
     this.statusText = getprop(resmap, 'statusText', '')
     this.headers = getprop(resmap, 'headers')
     this.text = readText(resmap)
+    // Undefined where the answer offers neither text nor json.
     this.json = readJson(resmap, this.text)
     // Null where the answer names no content, undefined where it names no body.
     this.body = resmap.body
@@ -20,10 +21,11 @@ class Response {
 
 
 // The body as the transport read it, once; undefined where it offers no text.
+// The first caller may read it itself, to a bound of its own.
 function readText(resmap) {
   let read
   return 'function' === typeof resmap.text ?
-    () => read = read || Promise.resolve(resmap.text()) :
+    (reader) => read = read || Promise.resolve(null == reader ? resmap.text() : reader(resmap)) :
     async () => undefined
 }
 
@@ -47,7 +49,7 @@ function readJson(resmap, readtext) {
       }
     }
   }
-  return resmap.json ? resmap.json.bind(resmap) : async () => undefined
+  return resmap.json ? resmap.json.bind(resmap) : undefined
 }
 
 

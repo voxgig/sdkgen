@@ -3,7 +3,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
-  entityIdField, matchArg, listMatchArg, dataArg, idLiteral, requiredItems,
+  entityIdField, matchArg, listMatchArg, dataArg, idLiteral, slotMatchItems, litFor,
   File, Content, Fragment, Slot, packageVersion, credentialIds, optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
@@ -422,16 +422,17 @@ record is printed back.`)
     const readSlot = fileItem.slots.find((one: any) => null != one.read)
     const writeSlot = fileItem.slots.find((one: any) => null != one.write)
     const idF = entityIdField(ent)
-    const match = JSON.parse(matchArg(JSON_LANG, ent, 'load', idF, idLiteral(ent, 'load', idF)))
-    // A file word sends no header and no cookie from the map.
-    requiredItems(ent, 'load').filter((it: any) => null != it.wire).forEach((it: any) => { delete match[it.name] })
-    const record = boruMap(JSON.stringify(match)).slice(1, -1)
-    const keyed = (slot: any, keys: string) => "'{" + [record, ...('' === slot.name ? [] :
-      ['"$action":' + JSON.stringify(slot.name)]), keys].filter((part) => '' !== part).join(',') + "}'"
+    const keyed = (slot: any, way: 'read' | 'write', keys: string) => {
+      const record = Object.fromEntries(slotMatchItems(ent, slot, way).map((it: any) => [it.name,
+        JSON.parse(idF === it.name ? idLiteral(ent, String(slot[way]), idF) : litFor(JSON_LANG, it.type))]))
+      return "'{" + [boruMap(JSON.stringify(record)).slice(1, -1), ...('' === slot.name ? [] :
+        ['"$action":' + JSON.stringify(slot.name)]), keys].filter((part) => '' !== part).join(',') + "}'"
+    }
     const lines = [
-      ...(null == readSlot ? [] : [`./${bin} save ${keyed(readSlot, '"$to":"./' + name + '.bin"')} ${name}`,
-        `./${bin} saveinto ${keyed(readSlot, '"$dir":"./downloads"')} ${name}`]),
-      ...(null == writeSlot ? [] : [`./${bin} put ${keyed(writeSlot, '"$from":"./' + name + '.bin"')} ${name}`]),
+      ...(null == readSlot ? [] : [`./${bin} save ${keyed(readSlot, 'read', '"$to":"./' + name + '.bin"')} ${name}`,
+        `./${bin} saveinto ${keyed(readSlot, 'read', '"$dir":"./downloads"')} ${name}`]),
+      ...(null == writeSlot ? [] :
+        [`./${bin} put ${keyed(writeSlot, 'write', '"$from":"./' + name + '.bin"')} ${name}`]),
     ]
     howtos.push(`### Save and send files
 
@@ -439,11 +440,12 @@ record is printed back.`)
 ${lines.join('\n')}
 \`\`\`
 
-The map names the record as \`load\` takes it, and the slot as \`"$action"\`
-(left out for the entity's own). A file is never replaced unless the map says
-\`"$overwrite":true\`; \`saveinto\` takes the server's file name, made safe, inside a
-directory that must exist. Each word prints what it moved (path, size, type and,
-where the server gave them, its etag, digest and name), never the bytes.`)
+The map names the record, gives each other argument the slot's endpoint takes,
+and names the slot as \`"$action"\` (left out for the entity's own). A file is
+never replaced unless the map says \`"$overwrite":true\`; \`saveinto\` takes the
+server's file name, made safe, inside a directory that must exist. Each word
+prints what it moved (path, size, type and, where the server gave them, its
+etag, digest and name), never the bytes.`)
   }
 
   const code = (text: string) => '`' + text + '`'

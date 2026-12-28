@@ -78,6 +78,11 @@
   (let [max (opt fa "max" 1000)]
     (while (and (pos? (.size records)) (> (.size records) max)) (.remove records 0))))
 
+;; Names headers a feature wrote anew for this call: the cache leaves them out
+;; of its key.
+(defn- percall! [ctx & names]
+  (core/out-set! ctx "percall" (into (or (core/out-get ctx "percall") []) names)))
+
 ;; A feature atom seeded with the common metadata.
 (defn- new-feature [name active version]
   (atom {:name name :active active :version (or version "0.0.1") :_options nil
@@ -695,8 +700,14 @@
 ;; retry
 ;; ---------------------------------------------------------------------------
 
+;; The SDK's own refusals: another attempt would be refused the same way.
+(def ^:private retry-refused
+  #{"binary_redirect_refused" "binary_source_refused" "binary_source_spent"
+    "fetch_getonly_block" "fetch_invalid" "fetch_mode_block" "fetch_test_block" "fetch_tls"
+    "hmac_body" "hmac_credential" "hmac_secret" "request_aborted"})
+
 (defn- retry-retryable? [fa res err]
-  (cond (some? err) true
+  (cond (some? err) (not (contains? retry-refused (core/err-code err)))
         (nil? res) true
         :else (let [status (when (vs/ismap res) (vs/getprop res "status"))]
                 (if (number? status)
@@ -775,7 +786,7 @@
                   [res err]
 
                   (and streamed (not (fn? reopen)))
-                  (do (when (some? err) (core/cancel-body res))
+                  (do (core/cancel-body res)
                       [nil (retry-spent ctx res err)])
 
                   :else
@@ -788,8 +799,7 @@
                         (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
                           (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
                           (push-record! fa (mget track "retries") entry))))
-                    ;; A transport may return an answer beside its error.
-                    (when (some? err) (core/cancel-body res))
+                    (core/cancel-body res)
                     (if (cancel-wait fa wait fetchdef)
                       (aborted ctx)
                       (recur (inc attempt)
@@ -857,12 +867,20 @@
                 ;; caller paused between the two would otherwise find a late
                 ;; response complete and take it. The future notes when it
                 ;; finished, so a response or a failure after the deadline is
-                ;; a timeout however late the caller looks.
+                ;; a timeout however late the caller looks. An answer no one
+                ;; waits for any more is let go by whichever of landing and
+                ;; abandoning comes second.
                 (let [now (let [n (opt fa "now")] (if (fn? n) n #(System/currentTimeMillis)))
                       start (now)
                       arrived (atom Long/MAX_VALUE)
                       [own sent keep!] (apart ctx fetchdef)
-                      fut (future (try (inner own url sent) (finally (reset! arrived (now)))))
+                      lock (Object.)
+                      gone (atom false)
+                      landed (atom nil)
+                      fut (future (let [r (try (inner own url sent) (finally (reset! arrived (now))))]
+                                    (when (locking lock (reset! landed r) @gone)
+                                      (core/cancel-body (first r)))
+                                    r))
                       remaining (max 0 (- ms (- (now) start)))
                       late? (fn [] (< ms (- @arrived start)))
                       r (try (deref fut (long remaining) ::timeout)
@@ -872,7 +890,7 @@
                                  (do (keep!) (throw (or (.getCause e) e))))))]
                   (if (or (= r ::timeout) (late?))
                     (do (future-cancel fut) (track! ms)
-                        (when (and (vector? r) (some? (second r))) (core/cancel-body (first r)))
+                        (core/cancel-body (first (locking lock (reset! gone true) @landed)))
                         [nil (core/ctx-error ctx "timeout" (str "Request exceeded timeout of " ms "ms"))])
                     (do (keep!) r))))))]
     (swap! fa assoc
@@ -931,9 +949,13 @@
         (and (number? v) (== v (Math/floor (double v)))) (str (long v))
         :else (str v)))
 
-(defn- cache-digest [^javax.crypto.spec.SecretKeySpec secret headers]
-  (let [pairs (if (instance? java.util.Map headers)
-                (sort (keep (fn [[k v]] (when-let [t (cache-header-text v)] [(core/lower (str k)) t]))
+;; A header that a feature writes anew for each call is no part of the request.
+(defn- cache-digest [^javax.crypto.spec.SecretKeySpec secret ctx headers]
+  (let [percall (set (core/out-get ctx "percall"))
+        pairs (if (instance? java.util.Map headers)
+                (sort (keep (fn [[k v]]
+                              (when-not (contains? percall k)
+                                (when-let [t (cache-header-text v)] [(core/lower (str k)) t])))
                             (seq ^java.util.Map headers)))
                 [])
         mac (doto (javax.crypto.Mac/getInstance "HmacSHA256") (.init secret))]
@@ -1013,10 +1035,12 @@
                                  (json? res)
                                  (<= (count (text-of res)) (size-max))))
         snapshot (fn [res]
-                   (let [headers (vs/getprop res "headers")]
+                   (let [headers (vs/getprop res "headers") full (core/has-body? res)]
+                     (when-not (or (and full (fn? (vs/getprop res "json"))) (text-of res))
+                       (core/cancel-body res))
                      {:status (vs/getprop res "status") :status-text (vs/getprop res "statusText")
                       :headers (if (vs/ismap headers) (vs/clone headers) (vs/jm)) :text (text-of res)
-                      :empty (not (core/has-body? res))}))
+                      :empty (not full)}))
         ;; What the answer's json gave, and what it threw.
         read-of (fn [res]
                   (let [jf (vs/getprop res "json")]
@@ -1069,7 +1093,7 @@
                     (cond
                       (some #(= % method) (vec methods))
                       (let [key (str method " " url " "
-                                     (cache-digest (:secret @fa) (when (vs/ismap fetchdef) (vs/getprop fetchdef "headers"))))
+                                     (cache-digest (:secret @fa) ctx (when (vs/ismap fetchdef) (vs/getprop fetchdef "headers"))))
                             now (now-ms fa)
                             hit (locking fa
                                   (when-let [entry (.get ^java.util.Map (:store @fa) key)]
@@ -1849,11 +1873,15 @@
                (let [span (get (:spans @fa) ctx) spec (core/oget ctx :spec)]
                  (when (and span spec)
                    (when (nil? (core/oget spec :headers)) (core/oset! spec :headers (vs/jm)))
-                   (let [h (or (opt fa "headers") (vs/jm)) headers (core/oget spec :headers)]
-                     (.put ^java.util.Map headers (or (mget h "trace") "X-Trace-Id") (mget span "traceId"))
-                     (.put ^java.util.Map headers (or (mget h "span") "X-Span-Id") (mget span "spanId"))
-                     (.put ^java.util.Map headers (or (mget h "parent") "traceparent")
-                           (str "00-" (mget span "traceId") "-" (mget span "spanId") "-01")))))))
+                   (let [h (or (opt fa "headers") (vs/jm)) headers (core/oget spec :headers)
+                         trace (or (mget h "trace") "X-Trace-Id")
+                         own (or (mget h "span") "X-Span-Id")
+                         parent (or (mget h "parent") "traceparent")]
+                     (.put ^java.util.Map headers trace (mget span "traceId"))
+                     (.put ^java.util.Map headers own (mget span "spanId"))
+                     (.put ^java.util.Map headers parent
+                           (str "00-" (mget span "traceId") "-" (mget span "spanId") "-01"))
+                     (percall! ctx trace own parent))))))
            "PreDone"
            (fn [ctx]
              (when (active? fa)
@@ -2154,7 +2182,9 @@
                              [session request-id]))]
                      (setk headers (or (mget h "agent") "User-Agent") (client-name))
                      (setk headers (or (mget h "client") "X-Client-Id") session)
-                     (.put ^java.util.Map headers (or (mget h "request") "X-Request-Id") request-id)))))))
+                     (let [request (or (mget h "request") "X-Request-Id")]
+                       (.put ^java.util.Map headers request request-id)
+                       (percall! ctx request))))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -2385,6 +2415,24 @@
                         msg))]
         [spec data errs]))))
 
+;; A call through a handle takes its arguments from the entity's match, which
+;; may hold one under the name it is sent by. One the spec does not name is
+;; the slot's own: it is left out, for strict to find no unknown key.
+(defn- validate-handle! [ctx spec ^java.util.Map out]
+  (let [point (core/oget ctx :point)]
+    (doseq [kind ["query" "header" "cookie"]
+            arg (core/declared-args point kind)
+            :let [name (vs/getprop arg "name")
+                  v (core/handle-arg ctx point kind arg)]
+            :when (some? v)]
+      (.remove out (vs/getprop arg "orig"))
+      (.remove out name)
+      (when (some? (mget spec name)) (.put out name v)))
+    (doseq [{:keys [name]} (core/param-defs point)
+            :let [v (core/param-value ctx point name)]
+            :when (some? v)]
+      (.put out name v))))
+
 (defn validate-feature []
   (let [fa (new-feature "validate" false "0.0.1")
         entname (fn [ctx]
@@ -2431,7 +2479,7 @@
         ;; `match`. So reading `reqdata` for every op would check a
         ;; `load({id})` against the entity's STALE stored match and reject it
         ;; for the id the caller had just supplied.
-        payload (fn [ctx op]
+        payload (fn [ctx op opspec]
                   (let [body (contains? #{"create" "update" "patch"} op)
                         base (core/oget ctx (if body :data :match))
                         req (core/oget ctx (if body :reqdata :reqmatch))
@@ -2440,6 +2488,7 @@
                       (when (vs/ismap src)
                         (doseq [k (vec (vs/keysof src))]
                           (.put ^java.util.Map out k (mget src k)))))
+                    (when (core/through-handle? ctx) (validate-handle! ctx opspec out))
                     ;; `$action` SELECTS A CUSTOM ENDPOINT; it is not a field
                     ;; of the record, and under `strict` every custom-action
                     ;; call would be rejected for the one key that made it
@@ -2481,7 +2530,7 @@
                (let [op (opname ctx)
                      opspec (mget (mget (espec ctx) "op") op)]
                  (when (some? opspec)
-                   (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op))
+                   (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op opspec))
                          errs (check ctx data checked "request" contenterrs)]
                      (when (and (seq errs) (not= "report" (:mode @fa)))
                        (let [err (core/ctx-error ctx "validate_failed"

@@ -79,7 +79,7 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, SESSION_MODEL } from './codeccases'
+import { APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -228,7 +228,8 @@ type Launch = { file: string, args: string[], env?: NodeJS.ProcessEnv, shell?: b
 // Every toolchain child starts here. On POSIX it runs under childgroup.js,
 // which stops its whole process group at the timeout and, off CI, sweeps
 // what the group leaves. A windows BATCH FILE shim (`mvn.cmd`) needs a shell
-// (CVE-2024-27980), and its path quoted so `C:\Program Files` stays one word.
+// (CVE-2024-27980), and its path quoted so `C:\Program Files` stays one word,
+// as is an argument the shell would read otherwise.
 function launch(cmd: string, args: string[], timeoutMs: number, env?: NodeJS.ProcessEnv): Launch {
   const childEnv = LANE_LEAN ? laneEnv(env ?? process.env) : env
   if (GROUPED) {
@@ -236,7 +237,8 @@ function launch(cmd: string, args: string[], timeoutMs: number, env?: NodeJS.Pro
       args: [CHILDGROUP, String(timeoutMs), LANE_LEAN ? '1' : '0', cmd, ...args] }
   }
   const shim = /\.(cmd|bat)$/i.test(cmd)
-  return { file: shim ? '"' + cmd + '"' : cmd, args, env: childEnv, ...(shim ? { shell: true } : {}) }
+  return !shim ? { file: cmd, args, env: childEnv } : { file: '"' + cmd + '"', shell: true, env: childEnv,
+    args: args.map((arg) => /[\s&|<>^()]/.test(arg) ? '"' + arg + '"' : arg) }
 }
 
 
@@ -1541,6 +1543,8 @@ main: kit: feature: secrets: { active: true plugin: vault: active: true }`, ['te
       materialise({ [two.file]: two.source, ...two.beside }, dir)
       const ran = two.run(tool, Path.join(dir, two.file), roots)
       if (ran.timedOut) return t.skip(target + ': ' + ran.out)
+      const gap = missingHere(ran, ['c', 'cpp'].includes(target) ? SECRETS_PLUGIN_UNBUILDABLE : undefined)
+      if (null != gap) return t.skip(target + ': not buildable here: ' + gap)
       ok(ran.ok, target + ': a program with two generated SDKs fails:\n' + tail(ran.out))
       deepStrictEqual(ran.out.trim().split(/\r?\n/), [...TWO_KEYS, ...(two.says ?? [])], tail(ran.out))
     })
@@ -1919,7 +1923,7 @@ pub fn main() void {
       BASIC_OPEN],
     // An entity's files as the README and the reference show them: by the
     // handle alone, and with the feature, its plugins and an upload session.
-    ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL],
+    ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL + '\n' + LEDGER_MODEL],
     ['the file examples of a slot whose route has no path parameter', 'ts-readme-files-lone',
       idlessArtworkModel],
     ['the file examples, with the binary feature', 'ts-readme-files',
@@ -3656,6 +3660,44 @@ int main(void) {
   })
 
 
+  // A header the compiler refuses stands for one that is not installed, and an
+  // empty one for one that is, whatever this machine holds.
+  test('c: make binds OpenSSL only where its headers are', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return t.skip('needs make and a C compiler')
+
+    const sdkroot = Path.join(tmp, 'c-tls-auto', 'c')
+    await generateTo('c', sdkroot)
+    const linked = (name: string, header: string) => {
+      Fs.mkdirSync(Path.join(sdkroot, name, 'openssl'), { recursive: true })
+      Fs.writeFileSync(Path.join(sdkroot, name, 'openssl', 'ssl.h'), header)
+      const ran = run(make, ['-s', '--no-print-directory', 'CC=' + cc,
+        'OPENSSL_CFLAGS=-I' + name, 'ldlibs'], sdkroot)
+      ok(ran.ok, 'c: make ldlibs failed:\n' + tail(ran.out))
+      return ran.out.trim()
+    }
+    strictEqual(linked('without', '#error no OpenSSL here\n'), '-lm')
+    if (cHasHeaders(cc, ['sys/socket.h'])) strictEqual(linked('with', ''), '-lm -lssl -lcrypto')
+  })
+
+
+  test('c: a library with the hmac and secrets features defines no name twice', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return t.skip('needs make and a C compiler')
+
+    const sdkroot = Path.join(tmp, 'c-hmac-secrets', 'c')
+    await generateTo('c', sdkroot, 'main: kit: feature: secrets: active: true',
+      ['test', 'log', 'hmac', 'secrets'])
+    ok(['hmac.c', 'secrets/sekreto/providers.c'].every((file) =>
+      Fs.existsSync(Path.join(sdkroot, 'feature', file))), 'c: the SDK lacks one of the two features')
+    const built = run(make, ['CC=' + cc, 'TLS=none', 'libsdk.a'], sdkroot)
+    ok(built.ok, 'c: the library did not build:\n' + tail(built.out))
+    deepStrictEqual(built.out.split(/\r?\n/).filter((line) => /redefined/.test(line)), [])
+  })
+
+
   test('perl: the secrets feature runs with the feature active', async (t) => {
     const sdkroot = Path.join(tmp, 'perl-secrets')
     await generateTo('perl', sdkroot,
@@ -4940,11 +4982,18 @@ function failureExcerpt(out: string, lines = 40): string {
 }
 
 
-// scala-cli prints its warnings after the error that stopped it.
+// What stopped a C or C++ build, as the compiler or the linker says it.
+const BUILD_ERROR = /^\S.*:\d+(:\d+)?: (fatal )?error: |undefined reference to|(^|[\/\\])(ld|collect2)(\.exe)?: /
+
+
+// scala-cli prints its warnings after the error that stopped it, and make its
+// commands after a compiler's, so a build error the tail misses leads it.
 function tail(out: string, lines = 40): string {
   const all = out.split(/\r?\n/)
-  return all.length <= lines ? out
-    : all.filter((line) => !/^\s*\[warn\]/.test(line)).slice(-lines).join('\n')
+  if (all.length <= lines) return out
+  const kept = all.filter((line) => !/^\s*\[warn\]/.test(line))
+  const missed = kept.slice(0, -lines).filter((line) => BUILD_ERROR.test(line)).slice(0, 12)
+  return [...missed, ...(0 < missed.length ? ['...'] : []), ...kept.slice(-lines)].join('\n')
 }
 
 
@@ -5605,6 +5654,12 @@ type SecretsSuiteLane = Pick<SecretsSkipLane, 'target' | 'suite' | 'needs' | 'pr
 const SECRETS_PLUGIN_UNBUILDABLE =
   /(netdb|poll|arpa\/inet|netinet\/\w+|sys\/(socket|wait)|openssl\/\w+)\.h(: No such file|' file not found)/
 
+// The line of a failed build that names what this machine lacks.
+function missingHere(built: Run, unbuildable?: RegExp): string | undefined {
+  return built.ok || null == unbuildable ? undefined
+    : built.out.split(/\r?\n/).find((line) => unbuildable.test(line))?.trim()
+}
+
 const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
   ...SECRETS_SKIP_LANES.map((lane) => 'c' === lane.target || 'cpp' === lane.target
     ? { ...lane, unbuildable: SECRETS_PLUGIN_UNBUILDABLE } : lane),
@@ -6135,10 +6190,8 @@ function secretsSuiteOut(t: TestContext, lane: SecretsSuiteLane, sdkroot: string
   if (null != lane.prepare) {
     const built = lane.prepare(sdkroot)
     if (built.timedOut) return skip(lane.target + ': ' + built.out)
-    const unbuildable = lane.unbuildable
-    const gap = built.ok || null == unbuildable ? undefined
-      : built.out.split('\n').find((line) => unbuildable.test(line))
-    if (null != gap) return skip(lane.target + ': not buildable here: ' + gap.trim())
+    const gap = missingHere(built, lane.unbuildable)
+    if (null != gap) return skip(lane.target + ': not buildable here: ' + gap)
     ok(built.ok, lane.target + ': the secrets suite did not build:\n' + tail(built.out))
   }
 
@@ -9089,6 +9142,10 @@ describe('a client refuses each option key 5.0.0 moves, retypes, retires or does
     return built.get(key)!
   }
 
+  // A c or cpp SDK of the migration model compiles the secrets feature's plugins.
+  const unbuildable = (target: string, ran: Run): string | undefined =>
+    missingHere(ran, ['c', 'cpp'].includes(target) ? SECRETS_PLUGIN_UNBUILDABLE : undefined)
+
   // What a target's probe printed for the cases, or null without its toolchain.
   const probed = (target: string, sdkroot: string, cases: MigrationCase[]): string | null => {
     Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
@@ -9156,6 +9213,8 @@ describe('a client refuses each option key 5.0.0 moves, retypes, retires or does
         let out = ''
         for (const cmd of cmds) {
           const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, MIGRATION_TIMEOUT_MS)
+          const gap = unbuildable(target, ran)
+          if (null != gap) return t.skip(target + ': not buildable here: ' + gap)
           ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
           out = ran.out
         }
@@ -17264,8 +17323,8 @@ describe('the README examples run for a slug carrying the word client', () => {
         if (ran.unlaunchable) return t.skip('rb: the toolchain could not be started here: ' + tail(ran.out, 3))
         ok(!ran.ok && /\b1 runs, \d+ assertions, 1 failures, 0 errors/.test(ran.out),
           'rb: the syntax check ' + how + ' passed a block that does not parse:\n' + tail(ran.out, 40))
-        ok(ran.out.includes('rb README #' + (before + stoppers.length) + ':\n') && ran.out.includes(broken) &&
-          /syntax error/.test(ran.out),
+        ok(new RegExp('rb README #' + (before + stoppers.length) + ':\\r?\\n').test(ran.out) &&
+          ran.out.includes(broken) && /syntax error/.test(ran.out),
         'rb: the syntax check ' + how + ' does not name the block:\n' + tail(ran.out, 40))
         ok(!/RAN-\d/.test(ran.out), 'rb: the syntax check ' + how + ' ran a block:\n' + tail(ran.out, 40))
       }
@@ -20592,12 +20651,12 @@ const FILE_LINE = /file: (\w+) moved (\d+) transfer\(s\), (\d+) left to a live r
 
 
 const C_FILEFLOW_TESTS = ['tests/episode_entity_test.out', 'tests/artwork_entity_test.out',
-  'tests/filecontent_test.out']
+  'tests/ledger_entity_test.out', 'tests/filecontent_test.out']
 
 
 // The cpp entity tests of the codec model's file flows, and the content rule's.
 const CPP_FILEFLOW_TESTS = ['test/episode_entity_test.out', 'test/artwork_entity_test.out',
-  'test/filecontent_test.out']
+  'test/ledger_entity_test.out', 'test/filecontent_test.out']
 
 
 // A row per target: build the generated SDK, then run the tests of each
@@ -20612,6 +20671,7 @@ type FileFlowLane = {
 const fileFlowTests = (dir: string) => [
   Path.join(dir, 'entity', 'episode', 'EpisodeEntity.test.js'),
   Path.join(dir, 'entity', 'artwork', 'ArtworkEntity.test.js'),
+  Path.join(dir, 'entity', 'ledger', 'LedgerEntity.test.js'),
   Path.join(dir, 'filecontent.test.js'),
 ]
 
@@ -20686,7 +20746,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
         bin: rb,
         args: ['-e', 'files = ARGV.dup; ARGV.clear; files.each { |f| require File.expand_path(f) }',
           Path.join('test', 'episode_entity_test.rb'), Path.join('test', 'artwork_entity_test.rb'),
-          Path.join('test', 'filecontent_test.rb')],
+          Path.join('test', 'ledger_entity_test.rb'), Path.join('test', 'filecontent_test.rb')],
         env: rubyEnv(),
       }
     },
@@ -20700,12 +20760,14 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       const cmd = phpunitViaComposer([])
       if (null == php || null == cmd) return null
       // A run per file: an older PHPUnit takes one test file a run.
+      const files = ['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'LedgerEntityTest.php', 'FileContentTest.php']
+        .map((f) => Path.join('test', f))
       return {
         bin: php,
-        args: ['-r', '$rc = 0; foreach (array_slice($argv, 2) as $f) { passthru($argv[1] . ' +
-          '" " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
-          [cmd.bin, ...cmd.args].map((p) => "'" + p + "'").join(' '),
-          ...['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'FileContentTest.php'].map((f) => Path.join('test', f))],
+        args: ['-r', '$cmd = array_map("escapeshellarg", array_slice($argv, 1)); $rc = 0; ' +
+          'foreach (array_splice($cmd, 0, ' + files.length + ') as $f) { ' +
+          'passthru(implode(" ", [...$cmd, $f]), $code); $rc = $rc ?: $code; } exit($rc);',
+        ...files, cmd.bin, ...cmd.args],
       }
     },
   },
@@ -20728,7 +20790,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
         args: ['test', '--nologo', '--no-build', '-v', 'quiet',
           '--logger', 'console;verbosity=detailed', '--filter',
           'FullyQualifiedName~EpisodeEntityTest|FullyQualifiedName~ArtworkEntityTest|' +
-          'FullyQualifiedName~FileContentTest', 'test'],
+          'FullyQualifiedName~LedgerEntityTest|FullyQualifiedName~FileContentTest', 'test'],
       }
     },
   },
@@ -20743,7 +20805,8 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/', '-run', '^Test(EpisodeEntity|ArtworkEntity|FileContent)$', '-v', '-count=1'],
+        args: ['test', './test/', '-run', '^Test(EpisodeEntity|ArtworkEntity|LedgerEntity|FileContent)$',
+          '-v', '-count=1'],
       }
     },
   },
@@ -20761,7 +20824,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       return {
         bin: py,
         args: ['-m', 'pytest', 'test/test_episode_entity.py', 'test/test_artwork_entity.py',
-          'test/test_filecontent.py', '-q', '-s', '-p', 'no:cacheprovider'],
+          'test/test_ledger_entity.py', 'test/test_filecontent.py', '-q', '-s', '-p', 'no:cacheprovider'],
         env: pythonEnv(),
       }
     },
@@ -20772,7 +20835,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     prepare: () => null,
     // cargo hides a passing test's stdout; the file lines must reach the lane.
     command: () => cargoTest(['--test', 'entity', '--test', 'filecontent_test', '--', '--nocapture',
-      'episode_entity_test::', 'artwork_entity_test::', 'file_content_']),
+      'episode_entity_test::', 'artwork_entity_test::', 'ledger_entity_test::', 'file_content_']),
   },
   {
     target: 'perl',
@@ -20783,7 +20846,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       return null == perl ? null : {
         bin: perl,
         args: ['-e', 'for (@ARGV) { system($^X, "-Ilib", $_) == 0 or exit 1 }',
-          ...['episode_entity.t', 'artwork_entity.t', 'filecontent.t'].map((f) => Path.join('t', f))],
+          ...['episode_entity.t', 'artwork_entity.t', 'ledger_entity.t', 'filecontent.t'].map((f) => Path.join('t', f))],
       }
     },
   },
@@ -20793,7 +20856,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     prepare: () => null,
     command: () => {
       const lua = mediaLua()
-      const suite = busted(['--no-auto-insulate', ...['episode', 'artwork']
+      const suite = busted(['--no-auto-insulate', ...['episode', 'artwork', 'ledger']
         .map((e) => Path.join('test', e + '_entity_test.lua')), Path.join('test', 'filecontent_test.lua')])
       return null == lua || null == suite ? null : { ...suite, env: { ...process.env, LUA: lua } }
     },
@@ -20803,7 +20866,8 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     needs: 'elixir + mix',
     prepare: () => null,
     command: () => mixTest([Path.join('test', 'episode_entity_test.exs'),
-      Path.join('test', 'artwork_entity_test.exs'), Path.join('test', 'filecontent_test.exs')]),
+      Path.join('test', 'artwork_entity_test.exs'), Path.join('test', 'ledger_entity_test.exs'),
+      Path.join('test', 'filecontent_test.exs')]),
   },
   {
     target: 'clojure',
@@ -20820,7 +20884,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     target: 'java',
     needs: 'java and maven',
     prepare: () => null,
-    command: () => maven(['-Dtest=EpisodeEntityTest,ArtworkEntityTest,FileContentTest']),
+    command: () => maven(['-Dtest=EpisodeEntityTest,ArtworkEntityTest,LedgerEntityTest,FileContentTest']),
   },
   {
     target: 'kotlin',
@@ -20831,7 +20895,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       return 'win32' === process.platform || null == gradle ? null : {
         bin: gradle,
         args: ['--console=plain', 'test', '--tests', '*EpisodeEntityTest*', '--tests',
-          '*ArtworkEntityTest*', '--tests', '*FileContentTest*'],
+          '*ArtworkEntityTest*', '--tests', '*LedgerEntityTest*', '--tests', '*FileContentTest*'],
       }
     },
   },
@@ -20857,8 +20921,8 @@ const FILEFLOW_LANES: FileFlowLane[] = [
   },
 ]
 
-// One target's entity tests for `artwork` and `episode`, generated from
-// `model` under `base`: each file flow must move something.
+// One target's entity tests for `artwork`, `episode` and `ledger`, generated
+// from `model` under `base`: each file flow must move something.
 async function fileFlowRun(t: any, lane: FileFlowLane, base: string, model: string) {
   const root = Path.join(base, lane.target)
   await generateTo(lane.target, root, model)
@@ -20878,18 +20942,19 @@ async function fileFlowRun(t: any, lane: FileFlowLane, base: string, model: stri
 
   ok(res.ok, lane.target + ': the file flows failed:\n' + failedTail(res.out))
   const moved = Object.fromEntries([...res.out.matchAll(FILE_LINE)].map((m) => [m[1], Number(m[2])]))
-  deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow'], tail(res.out))
+  deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow', 'FileLedgerFlow'], tail(res.out))
   ok(Object.values(moved).every((n) => 0 < n), JSON.stringify(moved))
 }
 
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
 
+  const flowModel = CODEC_MODEL + '\n' + LEDGER_MODEL
   let tmp = ''
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
-    writeEntityData(tmp, makeModel(['ts'], undefined, CODEC_MODEL))
+    writeEntityData(tmp, makeModel(['ts'], undefined, flowModel))
   })
 
   after(() => {
@@ -20898,7 +20963,7 @@ describe('the codec model\'s file flows run as generated entity tests', () => {
 
   for (const lane of FILEFLOW_LANES) {
     test(lane.target + ': file flow lane: every file step runs', async (t) => {
-      await fileFlowRun(t, lane, tmp, CODEC_MODEL)
+      await fileFlowRun(t, lane, tmp, flowModel)
     })
   }
 })
@@ -21005,7 +21070,10 @@ const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
 // reader slower than the network, a file's request met by a redirect.
 const TRANSPORT_LINE = /binary: transport ran (\d+) case\(s\), (\d+) failed/
 
-const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' +
+// The arguments outside its path that a slot's call takes from the match.
+const ARGUMENTS_LINE = /binary: arguments ran (\d+) case\(s\), (\d+) failed/
+
+const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' + LEDGER_MODEL + '\n' +
   (sessions ? SESSION_MODEL + '\n' : '') +
   plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
 
@@ -21665,7 +21733,7 @@ const BINARY_LANES: BinaryLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Hardening|Transport|Resume|Session)?$', '-v', '-count=1'],
+        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Arguments|Hardening|Transport|Resume|Session)?$', '-v', '-count=1'],
       }
     },
     probe: (sdkroot, _script) => {
@@ -22306,6 +22374,12 @@ function binaryVerdict(lane: BinaryLane, ran: Run): void {
     strictEqual(Number(transport![2]), 0, 'the ' + lane.target + ' transport block reported failures')
   }
 
+  const argued = ran.out.match(ARGUMENTS_LINE)
+  ok(null != argued, 'the ' + lane.target + ' binary suite did not run its arguments block:\n' +
+    tail(ran.out))
+  ok(0 < Number(argued![1]), 'the ' + lane.target + ' arguments block ran nothing')
+  strictEqual(Number(argued![2]), 0, 'the ' + lane.target + ' arguments block reported failures')
+
   // A broken save() resumed, against a listener and the store's faults.
   const nofiles = RESUME_NEEDS_POSIX.includes(lane.target) && NO_POSIX_LINE.test(ran.out)
   if (RESUME_TARGETS.includes(lane.target) && !nofiles) {
@@ -22370,7 +22444,7 @@ describe('the binary feature runs from a generated SDK', () => {
       const sdkroot = Path.join(tmp, lane.target)
       const files = await generateTo(lane.target, sdkroot,
         binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
-          mixed(lane.target), ['test', 'log', 'binary', 'netsim'])
+          mixed(lane.target), ['test', 'log', 'binary', 'netsim', 'validate'])
 
       ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -22625,7 +22699,7 @@ describe('the consumer targets move files through the SDK they wrap', () => {
   let tmp = ''
   const FILES_PLUGINS = 'digest,fs,stream'.split(',')
     .map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
-  const FILES_MODEL = CODEC_MODEL + '\n' + FILES_PLUGINS
+  const FILES_MODEL = [CODEC_MODEL, LEDGER_MODEL, FILES_PLUGINS].join('\n')
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-files-')) })
   after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
@@ -22658,8 +22732,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
   // A file API: a read answers the bytes of its URL under a name that leads
   // out of any directory, and every request is kept.
   type FileApi = {
-    base: string, seen: { method: string, url: string, body: string, authorization?: string }[],
-    close: () => void,
+    base: string, close: () => void,
+    seen: { method: string, url: string, body: string, headers: Http.IncomingHttpHeaders, authorization?: string }[],
   }
 
   function fileApi(): Promise<FileApi> {
@@ -22669,11 +22743,13 @@ describe('the consumer targets move files through the SDK they wrap', () => {
       req.on('data', (c) => chunks.push(c))
       req.on('end', () => {
         seen.push({ method: String(req.method), url: String(req.url), body: Buffer.concat(chunks).toString('utf8'),
-          authorization: req.headers.authorization })
+          headers: req.headers, authorization: req.headers.authorization })
         if ('GET' === req.method) {
           const data = 'FILE ' + req.url
+          const [, type] = [['/audio', 'audio/wav'], ['/content', 'application/zip'], ['', 'image/png']]
+            .find(([part]) => String(req.url).includes(part))!
           res.writeHead(200, {
-            'content-type': String(req.url).includes('/audio') ? 'audio/wav' : 'image/png',
+            'content-type': type,
             'content-length': Buffer.byteLength(data),
             'content-disposition': 'attachment; filename="../../escape.bin"',
             etag: '"v1"',
@@ -22776,6 +22852,16 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           strictEqual(res.code, 0, res.out)
           const last = api.seen[api.seen.length - 1]
           deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
+        }],
+        ['the map gives each other argument the slot takes', async () => {
+          const shared = 'id:"l01",path:"docs",x_region:"eu","$action":"content"'
+          const read = await cliRun('save', `{${shared},"$to":"ledger.zip"}`, 'ledger')
+          strictEqual(read.code, 0, read.out)
+          const sent = await cliRun('put', `{${shared},"X-Trace":"t1","$from":"ledger.zip"}`, 'ledger')
+          strictEqual(sent.code, 0, sent.out)
+          deepStrictEqual(api.seen.slice(-2).map((req) => [req.method, req.url, req.headers['x-region'],
+            req.headers['x-trace']]), [['GET', '/ledger/l01/content?path=docs', 'eu', undefined],
+            ['PUT', '/ledger/l01/content?path=docs', 'eu', 't1']])
         }],
         ['a slot the entity does not have is refused before any request', async () => {
           const before = requests()
@@ -22911,6 +22997,19 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           const last = api.seen[api.seen.length - 1]
           deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
         }],
+        ['the query gives each other argument the slot takes, and its schema names those it needs', async () => {
+          const query = { id: 'l01', path: 'docs', x_region: 'eu' }
+          const res = await files.call('demo_save_file', { entity: 'ledger', slot: 'content', query, path: 'ledger.zip' })
+          ok(!res.error, res.text)
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.url, last.headers['x-region']], ['/ledger/l01/content?path=docs', 'eu'])
+          const help = Object.fromEntries((await files.tools())
+            .map((tool: any) => [tool.name, tool.inputSchema.properties.query?.description]))
+          deepStrictEqual([help.demo_save_file, help.demo_put_file], [
+            'match map naming the record; ledger content also needs path and x_region',
+            'match map naming the record; ledger content also needs path, X-Trace and x_region',
+          ])
+        }],
         ['.. is refused before any request', async () => {
           await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: '../out.png' }, /stay inside/)
           await refused('demo_put_file', { entity: 'artwork', query: { id: 'a01' },
@@ -22959,7 +23058,8 @@ if "methods" == sys.argv[1]:
     print(json.dumps(sorted(n for n in dir(ad) if not n.startswith("_"))))
     sys.exit(0)
 try:
-    df = getattr(ad, sys.argv[1])(sys.argv[2].split(","), sys.argv[3], slot=sys.argv[4] or None)
+    df = getattr(ad, sys.argv[1])(sys.argv[2].split(","), sys.argv[3], slot=sys.argv[4] or None,
+                                  **json.loads("".join(sys.argv[5:]) or "{}"))
 except ValueError as err:
     print("REFUSED " + str(err))
     sys.exit(3)
@@ -23002,6 +23102,16 @@ print(df.to_json(orient="records"))
           deepStrictEqual([row.id, row.slot, row.path, row.size, row.type, row.error],
             ['e01', 'audio', Path.join(work, 'dl', 'escape.bin'), 23, 'audio/wav', null])
           ok(!res.out.includes('FILE /episode'), 'the bytes reached the frame: ' + res.out)
+        }],
+        ['a save passes on each other argument the slot takes, by keyword or in params', async () => {
+          Fs.mkdirSync(Path.join(work, 'dl2'))
+          const res = await drive('save_ledger_slot', 'l01', Path.join(work, 'dl2'), '',
+            JSON.stringify({ path: 'docs', params: { x_region: 'eu' } }))
+          strictEqual(res.code, 0, res.out)
+          deepStrictEqual([res.rows[0].id, res.rows[0].slot, res.rows[0].error], ['l01', 'content', null])
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.url, last.headers['x-region']], ['/ledger/l01/content?path=docs', 'eu'])
+          ok(/The API requires path, x_region\.$/m.test(files['py-data/demo_data/entity_frames.py']))
         }],
         ['a file the server names is never replaced', async () => {
           const res = await drive('save_episode_slot', 'e02', Path.join(work, 'dl'), 'audio')
@@ -24672,11 +24782,12 @@ print("loaded: " .. (err and tostring(err) or planet:data_get().name))
 
 
 const PERL_INSTALLED = `use strict; use warnings;
+use Cwd ();
 use DemoSDK;
-my $tree = shift;
+my $tree = Cwd::realpath(shift);
 my $client = DemoSDK->test({ entity => { planet => { p1 => { id => 'p1', name => 'Mars' } } } });
 my $planet = $client->Planet->load({ id => 'p1' });
-my @from = grep { m{/DemoSDK[/.]} } values %INC;
+my @from = map { Cwd::realpath($_) } grep { m{/DemoSDK[/.]} } values %INC;
 print 'installed: ', scalar(@from), ' module(s), ', scalar(grep { !m{^\\Q$tree\\E/} } @from), " from elsewhere\\n";
 print 'loaded: ', $planet->data_get->{name}, "\\n";
 `
@@ -25024,6 +25135,127 @@ const SHAPE_DOC = shapeEntity('doc', shapeLoad('doc', 'd01', `
       } ]
     }`)
 
+const shapeArg = (kind: string, name: string, required: boolean, type = 'STRING') =>
+  `{ k: "${kind}", n: "${name}", or: "${name}", r: ${required}, t: "\`$${type}\`" }`
+
+// Slots that take what a suite has no value of its own for: an argument by the
+// name of another, or of a header a transfer sends, one that is no plain value,
+// one the client sends by itself, and one that a log masks. Each endpoint of
+// `scroll` stands beside a plain one, each of `crest` is the only one, and
+// `tally` is read and written at a route with no path parameter.
+const SHAPE_SCROLL = `
+main: kit: config: headers: { "X-Api-Version": "v1" }
+` + shapeEntity('scroll', `
+    load: {
+      name: "load"
+      points: [
+        {
+          g: {
+            params: [ ${shapeId('s01')} ]
+            query: [ ${shapeArg('query', 'page', true, 'INTEGER')} ]
+            header: [ ${shapeArg('header', 'X-Lang', false)} ]
+          }
+          m: "GET", o: "/scroll/{id}", s: [{ lit: "scroll" }, { var: "id" }]
+          q: { exist: ["id", "page"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: {
+            params: [ ${shapeId('s01')} ]
+            query: [
+              ${shapeArg('query', 'id', false)}
+              ${shapeArg('query', 'page', true, 'INTEGER')}
+              ${shapeArg('query', 'range', false)}
+              ${shapeArg('query', 'tags', true, 'ARRAY')}
+            ]
+            header: [
+              ${shapeArg('header', 'X-Api-Version', true)}
+              ${shapeArg('header', 'X-Lang', false)}
+              ${shapeArg('header', 'X-Request-Id', true)}
+            ]
+          }
+          m: "GET", o: "/scroll/{id}/page", s: [{ lit: "scroll" }, { var: "id" }, { lit: "page" }]
+          q: { "$action": "page", exist: ["X-Api-Version", "X-Request-Id", "id", "page", "tags"] }
+          rs: { kind: "raw", media: "application/pdf", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+    update: {
+      name: "update"
+      points: [
+        {
+          g: { params: [ ${shapeId('s01')} ] }
+          m: "PATCH", o: "/scroll/{id}", s: [{ lit: "scroll" }, { var: "id" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: {
+            params: [ ${shapeId('s01')} ]
+            query: [ ${shapeArg('query', 'final', true, 'BOOLEAN')} ]
+            header: [ ${shapeArg('header', 'X-Lang', false)} ]
+          }
+          m: "PUT", o: "/scroll/{id}/page", s: [{ lit: "scroll" }, { var: "id" }, { lit: "page" }]
+          q: { "$action": "page", exist: ["final", "id"] }
+          rb: { kind: "raw", media: "application/pdf", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }`) + shapeEntity('crest', `
+    load: {
+      name: "load"
+      points: [ {
+        g: {
+          params: [ ${shapeId('c01')} ]
+          query: [ ${shapeArg('query', 'api_token', true)} ]
+        }
+        m: "GET", o: "/crest/{id}/print", s: [{ lit: "crest" }, { var: "id" }, { lit: "print" }]
+        q: { "$action": "print", exist: ["api_token", "id"] }
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: {
+          params: [ ${shapeId('c01')} ]
+          header: [
+            ${shapeArg('header', 'Content-Length', true, 'INTEGER')}
+            ${shapeArg('header', 'If-Match', true)}
+          ]
+        }
+        m: "PUT", o: "/crest/{id}/print", s: [{ lit: "crest" }, { var: "id" }, { lit: "print" }]
+        q: { "$action": "print", exist: ["Content-Length", "If-Match", "id"] }
+        rb: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`) + shapeEntity('tally', `
+    load: {
+      name: "load"
+      points: [ {
+        g: { query: [
+          ${shapeArg('query', 'from', true)}
+          ${shapeArg('query', 'to', true)}
+          ${shapeArg('query', 'zone', false)}
+        ] }
+        m: "GET", o: "/tally/file", s: [{ lit: "tally" }, { lit: "file" }]
+        q: { "$action": "file", exist: ["from", "to"] }
+        rs: { kind: "raw", media: "text/csv", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: { query: [ ${shapeArg('query', 'reason', true)} ] }
+        m: "PUT", o: "/tally/file", s: [{ lit: "tally" }, { lit: "file" }]
+        q: { "$action": "file", exist: ["reason"] }
+        rb: { kind: "raw", media: "text/csv", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
 
 // The entity is its bytes, at a route with no path parameter: read, and
 // written beside the read.
@@ -25102,10 +25334,12 @@ const SHAPES: Shape[] = [
   { key: 'request-body', holds: 'what apidef builds from its request-body definition',
     model: () => apidefShape('shape-request-body.json'), codec: true, slot: true,
     nightly: ['codec'] },
+  { key: 'argued', holds: 'only a slot whose endpoints take arguments outside their path',
+    model: () => LEDGER_MODEL + '\n' + SHAPE_SCROLL, codec: true, slot: true, nightly: [] },
   // A client with no credential is refused, so every client a suite builds
   // carries one or says it needs none.
   { key: 'credential', holds: 'a credential every call needs',
-    model: () => SHAPE_POSTER + '\n' + SHAPE_DOC + '\n' + CODEC_AUTH[0][1],
+    model: () => [LEDGER_MODEL, SHAPE_SCROLL, SHAPE_POSTER, SHAPE_DOC, CODEC_AUTH[0][1]].join('\n'),
     codec: true, slot: true, nightly: ['binary', 'codec'] },
 ]
 
@@ -25165,8 +25399,8 @@ main: kit: flow: BasicArtworkFlow: { entity: "artwork", kind: "basic", name: "Ba
 `
 }
 
-// The file-flow lanes run the entity tests of `artwork` and `episode` by
-// name, so a flow shape gives those names to entities of another shape.
+// The file-flow lanes run entity tests by name, so a flow shape gives
+// `artwork` and `episode` to entities of another shape, beside the ledger.
 const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: boolean }[] = [
   { key: 'plain-update', holds: 'an update that takes a plain raw body',
     model: () => apidefShape('shape-file-slot.json', { part: 'artwork', track: 'episode' }),
@@ -25316,7 +25550,7 @@ describe('a generated suite passes whatever its API holds', () => {
         if (null != skip) return t.skip(skip)
 
         const base = Path.join(tmp, 'flow-' + shape.key + '-' + lane.target)
-        const model = shape.model()
+        const model = shape.model() + '\n' + LEDGER_MODEL
         writeEntityData(base, makeModel(['ts'], undefined, model))
         await fileFlowRun(t, lane, base, model)
       })

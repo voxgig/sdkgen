@@ -85,15 +85,19 @@ defmodule ProjectName.Feature.Telemetry do
         headers = S.getprop(spec, "headers")
         hopt = H.or_(H.to_map(S.getprop(F.opts(f), "headers")), S.jm([]))
 
-        S.setprop(headers, por(S.getprop(hopt, "trace"), "X-Trace-Id"), S.getprop(span, "traceId"))
-        S.setprop(headers, por(S.getprop(hopt, "span"), "X-Span-Id"), S.getprop(span, "spanId"))
+        trace = por(S.getprop(hopt, "trace"), "X-Trace-Id")
+        own = por(S.getprop(hopt, "span"), "X-Span-Id")
+        parent = por(S.getprop(hopt, "parent"), "traceparent")
+        S.setprop(headers, trace, S.getprop(span, "traceId"))
+        S.setprop(headers, own, S.getprop(span, "spanId"))
 
         S.setprop(
           headers,
-          por(S.getprop(hopt, "parent"), "traceparent"),
+          parent,
           "00-" <> S.getprop(span, "traceId") <> "-" <> S.getprop(span, "spanId") <> "-01"
         )
 
+        F.add_percall(ctx, [trace, own, parent])
         nil
       end
     end

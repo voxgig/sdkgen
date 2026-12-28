@@ -3,13 +3,18 @@ import { getprop } from './utility/StructUtility'
 import { isStream, jsonText } from './utility/MediaUtility'
 
 
+type TextReader = (res: any) => Promise<string>
+
+
 class Response {
   status: number
   statusText: string
   headers: any
-  json: Function
-  // The body as the transport read it, once; undefined where it offers no text.
-  text: () => Promise<string | undefined>
+  // Undefined where the answer offers neither text nor json.
+  json?: Function
+  // The body as the transport read it, once; undefined where it offers no
+  // text. The first caller may read it itself, to a bound of its own.
+  text: (reader?: TextReader) => Promise<string | undefined>
   err?: Error
   body?: any
   // A reader of the body, its headers readable before the first byte.
@@ -29,10 +34,10 @@ class Response {
 }
 
 
-function readText(resmap: Record<string, any>): () => Promise<string | undefined> {
+function readText(resmap: Record<string, any>): (reader?: TextReader) => Promise<string | undefined> {
   let read: Promise<string | undefined> | undefined
   return 'function' === typeof resmap.text ?
-    () => read = read ?? Promise.resolve(resmap.text()) :
+    (reader) => read = read ?? Promise.resolve(null == reader ? resmap.text() : reader(resmap)) :
     async () => undefined
 }
 
@@ -40,7 +45,8 @@ function readText(resmap: Record<string, any>): () => Promise<string | undefined
 // Parsed from the text, so the body is read once. An empty body, such as the
 // one an accepted delete answers with, is no body: parsing it as JSON would
 // throw after the call has succeeded.
-function readJson(resmap: Record<string, any>, readtext: () => Promise<string | undefined>): Function {
+function readJson(resmap: Record<string, any>,
+  readtext: () => Promise<string | undefined>): Function | undefined {
   if ('function' === typeof resmap.text) {
     return async () => {
       const text = String(await readtext())
@@ -56,7 +62,7 @@ function readJson(resmap: Record<string, any>, readtext: () => Promise<string | 
       }
     }
   }
-  return resmap.json ? resmap.json.bind(resmap) : async () => undefined
+  return resmap.json ? resmap.json.bind(resmap) : undefined
 }
 
 

@@ -819,10 +819,11 @@ def buildable(found):
         0 == len(found.get("credential") or [])
 
 
-def answer401(options, scheme=None, match=None):
+def answer401(options, scheme=None, match=None, held=None):
     """A request the server refuses as unauthorized, for a client of these options:
     the client, what it sent, and the message. Its operation declares the
-    scheme's name as an argument, which the match gives or not."""
+    scheme's name as an argument, which the call's match gives or not, or that
+    of the entity whose binary handle makes the call."""
     wire = {}
 
     def fetcher(ctx, fullurl, fetchdef):
@@ -839,7 +840,9 @@ def answer401(options, scheme=None, match=None):
         args[where_of(scheme)] = [
             {"name": name_of(scheme), "orig": name_of(scheme), "kind": where_of(scheme)}]
     point = {"parts": [], "args": args, "params": [], "alias": {}, "transform": {}}
-    ctx = utility.make_context({"opname": "list", "point": point, "reqmatch": match},
+    through = {} if held is None else \
+        {"match": held, "ctrl": {"transfer": {"slot": "", "direction": "write"}}}
+    ctx = utility.make_context(dict({"opname": "list", "point": point, "reqmatch": match}, **through),
                                client.get_root_ctx())
     for step in (utility.make_spec, utility.make_request, utility.make_response):
         _, err = step(ctx)
@@ -1106,6 +1109,10 @@ def test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers
             assert ("KEYED01" if yields else "CALL01") == carried(wire, scheme), \
                 repr(["an argument", given, wire])
             assert not yields or not registered(client, "CALL01"), "what gave way was registered"
+            # Through a binary handle, what the entity's match holds is the call's own.
+            _, wire, _ = answer401(given, scheme, None, {name: "HELD01"})
+            assert ("KEYED01" if yields else "HELD01") == carried(wire, scheme), \
+                repr(["a handle", given, wire])
             sent += 1 if yields else 2
     print("call: what a call passed went out %d time(s)" % sent)
 

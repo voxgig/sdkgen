@@ -82,7 +82,7 @@ public:
     Value opspec = getp(getp(entitySpec(ctx), "op"), opname);
     if (is_nullish(opspec)) return;
 
-    Value data = payload(ctx, opname);
+    Value data = payload(ctx, opname, opspec);
     std::vector<std::string> content;
     Value checked = liftedContent(ctx, opspec, data, content);
     std::vector<std::string> errs = check(ctx, data, checked, "request", content);
@@ -159,6 +159,27 @@ public:
   }
 
 private:
+  // A call through a handle takes its arguments from the entity's match, which
+  // may hold one under the name it is sent by. One the spec does not name is
+  // the slot's own: it is left out, for strict to find no unknown key.
+  static void handlePayload(CtxPtr ctx, const Value& opspec, const Value& out) {
+    for (const std::string kind : {"query", "header", "cookie"}) {
+      for (const Value& arg : util::declaredArgs(ctx->point, kind)) {
+        Value val = util::handleArg(ctx, ctx->point, kind, arg);
+        if (is_nullish(val)) continue;
+        const std::string name = as_str(getp(arg, "name"));
+        map_remove(out, as_str(getp(arg, "orig")));
+        map_remove(out, name);
+        if (!getp(opspec, name).is_undef()) map_put(out, name, val);
+      }
+    }
+    for (const Value& pd : util::declaredArgs(ctx->point, "params")) {
+      const std::string name = as_str(getp(pd, "name"));
+      Value val = util::paramValue(ctx, ctx->point, name);
+      if (!is_nullish(val)) map_put(out, name, val);
+    }
+  }
+
   // The payload an operation is about to send.
   //
   // TWO SLOTS, AND THE OP PICKS. A body op (create/update/patch) carries the
@@ -168,7 +189,7 @@ private:
   // reading `reqdata` for every op would check a `load({id})` against the
   // entity's STALE stored match and reject it for the id the caller had just
   // supplied.
-  Value payload(CtxPtr ctx, const std::string& opname) {
+  Value payload(CtxPtr ctx, const std::string& opname, const Value& opspec) {
     bool body = "create" == opname || "update" == opname || "patch" == opname;
 
     Value base = body ? ctx->data : ctx->match;
@@ -180,6 +201,7 @@ private:
         for (const auto& [k, v] : *src->as_map()) map_put(out, k, v);
       }
     }
+    if (util::throughHandle(ctx)) handlePayload(ctx, opspec, out);
 
     // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
     // makePoint reads it off this same argument and the request transformer

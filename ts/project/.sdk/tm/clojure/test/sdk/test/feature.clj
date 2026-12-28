@@ -5,7 +5,8 @@
 ;; ops) against a configurable mock transport. Timing uses an injectable
 ;; virtual clock, so the suite is deterministic.
 (ns sdk.test.feature
-  (:require [sdk.core :as core]
+  (:require [sdk.client :as client]
+            [sdk.core :as core]
             [sdk.features :as features]
             [sdk.config :as config]
             [sdk.testutil :as t]
@@ -290,6 +291,18 @@
   (t/is-eq (get res "ok") false "not ok")
   (t/is-eq (rcode res) "request_aborted" "request_aborted")
   (t/is-true (< (- (System/currentTimeMillis) started) 5000) "ended at the cancel"))
+
+;; An answer whose reader counts the times it is let go.
+(defn- held [status released]
+  (doto ^java.util.Map (make-response status (vs/jm "ok" true) nil)
+    (.put "stream" (proxy [java.io.ByteArrayInputStream] [(.getBytes "held" "UTF-8")]
+                     (close [] (swap! released inc))))))
+
+;; Waits up to a second for an answer let go on another thread, then a little
+;; longer, so a second let-go would be seen too.
+(defn- settle [done?]
+  (loop [n 0] (when (and (not (done?)) (< n 100)) (Thread/sleep 10) (recur (inc n))))
+  (Thread/sleep 50))
 
 ;; ---------------------------------------------------------------------------
 ;; The suite.
@@ -654,6 +667,26 @@
                         res (h-op h)]
                     (t/is-eq (get res "ok") false "not ok")
                     (t/is-eq (count @calls) 3 "3 calls"))))
+    (check "retry-does-not-repeat-a-refusal-of-the-sdks-own-but-a-failure" "retry"
+           (fn [] (let [once [1 0 0] thrice [3 2 3]]
+                    (doseq [[code want] {"fetch_getonly_block" once "fetch_tls" once "hmac_secret" once "request_aborted" once
+                                         "timeout" thrice "netsim_conn" thrice "" thrice}]
+                      (let [c (make-clock)
+                            [server calls] (recording-server (fn [_n _fd] [nil (core/make-error-obj code "no answer")]))
+                            h (make-harness [(fspec "retry" "retries" 2 "minDelay" 1 "jitter" false "sleep" (clock-sleeper c))] :server server)
+                            res (h-op h)
+                            track (h-track h "_retry")]
+                        (t/is-eq (get res "ok") false code)
+                        (t/is-eq [(count @calls) (count (when track (mget track "retries"))) (long @c)] want code))))))
+    (check "retry-refuses-a-fingerprint-that-is-none-once" "retry"
+           (fn [] (let [c (make-clock)
+                        ctx (core/client-root-ctx
+                             (client/make-sdk
+                              (t/at-path (vs/jm "base" "https://127.0.0.1:1" "auth" (vs/jm "active" false)
+                                                "tls" (vs/jm "fingerprint" "none")
+                                                "feature" (vs/jm "retry" (vs/jm "active" true "sleep" (clock-sleeper c)))))))
+                        [_ e] ((core/uget ctx :fetcher) ctx "https://127.0.0.1:1/w" (vs/jm "method" "GET" "headers" (vs/jm)))]
+                    (t/is-eq [(:code e) (long @c)] ["fetch_tls" 0] "refused once"))))
     (check "retry-honours-retry-after" "retry"
            (fn [] (when (present? "netsim")
                     (let [c (make-clock)
@@ -665,6 +698,32 @@
            (fn [] (let [[server calls] (recording-server (fn [_n _fd] [(make-response 503 nil nil) nil]))
                         h (make-harness [(fspec "retry" "active" false)] :server server)]
                     (h-op h) (t/is-eq (count @calls) 1 "one call"))))
+    (check "retry-lets-go-once-an-answer-it-tries-again-after" "retry"
+           (fn [] (let [released [(atom 0) (atom 0) (atom 0)]
+                        [server _] (recording-server (fn [n _fd] [(held ([503 503 200] (dec n)) (released (dec n))) nil]))
+                        h (make-harness [(fspec "retry" "retries" 3 "minDelay" 0 "maxDelay" 0 "jitter" false)] :server server)
+                        [res _] ((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x" (vs/jm "method" "GET" "headers" (vs/jm)))]
+                    (t/is-eq (vs/getprop res "status") 200 "the last answer is handed on")
+                    (t/is-eq (mapv deref released) [1 1 0] "the answers were let go"))))
+    (check "retry-lets-go-once-an-answer-a-spent-stream-is-not-sent-again-for" "retry"
+           (fn [] (let [released (atom 0)
+                        h (make-harness [(fspec "retry" "retries" 3 "minDelay" 0 "maxDelay" 0 "jitter" false)]
+                                        :server (fn [_ _ _] [(held 503 released) nil]))
+                        fd (vs/jm "method" "PUT" "headers" (vs/jm) "duplex" "half"
+                                  "body" (java.io.ByteArrayInputStream. (.getBytes "stream" "UTF-8")))
+                        [_ err] ((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x" fd)]
+                    (t/is-eq (:code err) "binary_source_spent" "spent")
+                    (t/is-eq @released 1 "the answer was let go"))))
+    (check "retry-lets-go-once-an-answer-in-hand-when-the-wait-is-aborted" "retry"
+           (fn [] (let [released (atom 0)
+                        aborted (atom false)
+                        h (make-harness [(fspec "retry" "retries" 3 "minDelay" 10 "maxDelay" 10 "jitter" false
+                                                "sleep" (fn [_] (reset! aborted true)))]
+                                        :server (fn [_ _ _] [(held 503 released) nil]))
+                        fd (vs/jm "method" "GET" "headers" (vs/jm) "signal" (fn [] @aborted))
+                        [_ err] ((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x" fd)]
+                    (t/is-eq (:code err) "request_aborted" "aborted")
+                    (t/is-eq @released 1 "the answer was let go"))))
 
     ;; ---- cancel ----
     ;; A signal answering true soon after the call starts ends each wait at
@@ -746,6 +805,24 @@
     (check "timeout-inactive-does-not-wrap" "timeout"
            (fn [] (let [h (make-harness [(fspec "timeout" "active" false)])]
                     (t/is-eq (get (h-op h) "ok") true "ok"))))
+    ;; The future is cancelled, which interrupts it; a transport that answers
+    ;; all the same answers after the call has given up.
+    (check "timeout-lets-go-once-an-answer-that-comes-too-late" "timeout"
+           (fn [] (let [late (atom 0)
+                        slow (atom 0)
+                        clocked (make-harness [(fspec "timeout" "ms" 20 "now" (worker-clock 300))]
+                                              :server (fn [_ _ _] [(held 200 late) nil]))
+                        deadline (make-harness [(fspec "timeout" "ms" 20)]
+                                               :server (fn [_ _ _]
+                                                         (let [until (+ (System/currentTimeMillis) 150)]
+                                                           (while (< (System/currentTimeMillis) until)
+                                                             (try (Thread/sleep 10) (catch InterruptedException _ nil))))
+                                                         [(held 200 slow) nil]))]
+                    (t/is-eq (rcode (h-op clocked)) "timeout" "late by the clock")
+                    (t/is-eq (rcode (h-op deadline)) "timeout" "after the deadline")
+                    (settle #(and (pos? @late) (pos? @slow)))
+                    (t/is-eq {"late by the clock" @late "after the deadline" @slow}
+                             {"late by the clock" 1 "after the deadline" 1} "the answers were let go"))))
 
     ;; ---- ratelimit ----
     (check "ratelimit-throttles-after-burst" "ratelimit"
@@ -800,6 +877,31 @@
                     (t/is-true (handed a 0) "the cache handed on a copy it had read")
                     (t/is-true (handed b 1) "the second read was handed on as returned")
                     (t/is-eq (mget (h-track h "_cache") "bypass") 2 "bypass"))))
+    ;; The answer a replay stands in for, its body unread, is let go once; one
+    ;; read by its json or its text, or passed by unread for another type, is not.
+    (check "cache-lets-go-once-an-answer-the-replay-stands-in-for-its-body-unread" "cache"
+           (fn [] (let [shape (fn [as]
+                                (let [released (atom 0)
+                                      [server _] (recording-server
+                                                  (fn [_n _fd]
+                                                    (let [res (held 200 released)]
+                                                      (when-not (#{:json :null} as) (.remove ^java.util.Map res "json"))
+                                                      (case as
+                                                        :json nil
+                                                        :null (.put ^java.util.Map res "body" nil)
+                                                        :text (.put ^java.util.Map res "body" "{}")
+                                                        (.remove ^java.util.Map res "body"))
+                                                      (when (= :wav as)
+                                                        (.put ^java.util.Map res "headers" (vs/jm "content-type" "audio/wav")))
+                                                      [res nil])))
+                                      h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
+                                  (h-op h :path "/w/1")
+                                  @released))]
+                    (t/is-eq {"no reader" (shape :none) "a null body" (shape :null) "read by its json" (shape :json)
+                              "read by its text" (shape :text) "another type than JSON" (shape :wav)}
+                             {"no reader" 1 "a null body" 1 "read by its json" 0 "read by its text" 0
+                              "another type than JSON" 0}
+                             "the answers were let go"))))
     (check "cache-refetches-after-ttl" "cache"
            (fn [] (let [c (make-clock)
                         [server calls] (recording-server nil)
@@ -958,6 +1060,27 @@
                     (t/is-eq (count @calls) 2 "a second tenant was not served the first tenant's entry")
                     (h-op h :path "/w/1" :headers (vs/jm "x-tenant" "tenant-b"))
                     (t/is-eq (count @calls) 2 "the same headers share an entry"))))
+    ;; Each writer, under names of its own as well, and a header of the caller's.
+    (doseq [[writer names own] [["clienttrack" (vs/jm) "X-Client-Id"]
+                                ["clienttrack" (vs/jm "request" "X-Call") "X-Request-Id"]
+                                ["telemetry" (vs/jm) "X-Mine"]
+                                ["telemetry" (vs/jm "trace" "X-A" "span" "X-B" "parent" "X-C") "traceparent"]]]
+      (check (str "cache-leaves-out-a-header-" writer "-writes-anew-not-" own) "cache"
+             (fn [] (or (not (present? writer))
+                        (let [[server calls] (recording-server nil)
+                              h (make-harness [(fspec "cache" "ttl" 10000) (fspec writer "headers" names)] :server server)
+                              sent (mapv (fn [mine]
+                                           (h-op h :path "/w/1" :headers (if mine (vs/jm own mine) (vs/jm)))
+                                           (count @calls))
+                                         [nil nil "a" "b" "b"])]
+                          (t/is-eq sent [1 1 2 3 3] "requests sent"))))))
+    (check "cache-idempotency-keys-keep-two-equal-writes-apart" "cache"
+           (fn [] (or (not (present? "idempotency"))
+                      (let [[server calls] (recording-server nil)
+                            h (make-harness [(fspec "cache" "methods" (vs/jt "GET" "POST")) (fspec "idempotency")]
+                                            :server server)]
+                        (dotimes [_ 2] (h-op h :opname "create" :path "/w"))
+                        (t/is-eq (count @calls) 2 "the second write was sent")))))
     (check "cache-a-write-drops-its-collection" "cache"
            (fn [] (let [[server calls] (recording-server nil)
                         h (make-harness [(fspec "cache" "ttl" 10000)] :server server)

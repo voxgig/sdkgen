@@ -11,6 +11,7 @@ import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.Media
+import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.struct.Struct
 
 // Response caching for safe (read) requests, per client: see the features
@@ -98,7 +99,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
       }
     }
 
-    val key = "$method $url " + digest(fetchdef["headers"])
+    val key = "$method $url " + digest(ctx, fetchdef["headers"])
     val now = FeatureOptions.foptNow(this.options).getAsLong()
 
     val hitEntry = synchronized(this.lock) {
@@ -168,11 +169,13 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     }
   }
 
-  private fun digest(headers: Any?): String {
+  // A header that a feature writes anew for each call is no part of the request.
+  private fun digest(ctx: Context, headers: Any?): String {
+    val percall = ctx.out["percall"] as? List<*> ?: emptyList<String>()
     val pairs = mutableListOf<Pair<String, String>>()
     if (headers is Map<*, *>) {
       for ((name, value) in headers) {
-        if (value != null) {
+        if (value != null && name !in percall) {
           pairs.add(Pair(name.toString().lowercase(), value.toString()))
         }
       }
@@ -219,6 +222,9 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     snap.statusText = res["statusText"] as? String ?: ""
     snap.text = res["body"] as? String
     snap.empty = !Response.hasBody(res)
+    if (snap.text == null && (snap.empty || res["json"] !is Supplier<*>)) {
+      release(res)
+    }
     val headers = res["headers"]
     if (headers is Map<*, *>) {
       for ((name, value) in headers) {

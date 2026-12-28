@@ -70,6 +70,7 @@ class ProjectNameTimeoutFeature extends ProjectNameBaseFeature
         $elapsed = $this->_now() - $start;
 
         if ($elapsed > $ms) {
+            ProjectNameTransfer::cancelBody($res);
             $this->_track($ctx, $ms);
             return [null, $ctx->make_error('timeout',
                 "Request exceeded timeout of {$ms}ms")];

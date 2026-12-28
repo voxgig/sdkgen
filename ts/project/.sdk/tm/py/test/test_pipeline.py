@@ -14,7 +14,11 @@
 #   omitted.
 
 import base64
+import http.server
+import importlib.util
+import json
 import re
+import threading
 
 import pytest
 
@@ -28,6 +32,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import DERIVED, feature_option, option
 
+from test.feature_harness import LetGo, held
 from test.runner import at_home, at_path, credential, path_of, walk
 
 
@@ -289,6 +294,31 @@ class TestMakeResponse:
         assert err is None
         assert out is preset
 
+    # A failed call's answer that offers no json(): no step reads its body.
+    def test_an_unread_answer_to_a_failed_call_is_let_go_once(self):
+        shapes = {}
+        for shape, status, reads in (("its own error", 200, False),
+                                     ("a failed status", 503, False),
+                                     ("read by its json", 503, True)):
+            body = LetGo()
+            client = _client()
+            ctx = _ctx(client)
+            answer = held(status, body)
+            if not reads:
+                del answer["json"]
+            if 200 == status:
+                answer["err"] = ctx.make_error("own", "own")
+            utility = client.get_utility()
+            utility.fetcher = lambda _c, _u, _fd, answer=answer: (answer, None)
+            ctx.utility = utility
+            ctx.spec = _full_spec()
+            utility.make_request(ctx)
+            _, err = utility.make_response(ctx)
+            assert err is None and ctx.result.err is not None, shape
+            shapes[shape] = body.released
+        assert {"its own error": 1, "a failed status": 1, "read by its json": 0} == shapes, \
+            "the answers were let go %s time(s)" % shapes
+
 
 class TestMakeResult:
 
@@ -546,6 +576,93 @@ class TestMakeRequest:
         out, err = client._utility.make_request(ctx)
         assert err is None
         assert out is preset
+
+    def test_an_answer_beside_an_error_held_as_stream_and_body_is_let_go_once(self):
+        body = LetGo()
+        client = _client()
+        ctx = _ctx(client)
+        boom = ctx.make_error("boom", "boom")
+        ctx.utility = self._util_with_fetcher(
+            client, lambda _c, _u, _fd: (dict(held(200, body), stream=body), boom))
+        ctx.spec = _full_spec()
+        response, err = ctx.utility.make_request(ctx)
+        assert err is None and response.err is boom
+        assert 1 == body.released, "the answer was let go %d time(s)" % body.released
+
+    def test_an_answer_whose_stream_reads_its_body_closes_each_reader_once(self):
+        class Reading(LetGo):
+            def __init__(self, body):
+                super().__init__()
+                self.body = body
+
+            def read(self, size=-1):
+                return self.body.read(size)
+
+            def close(self):
+                super().close()
+                self.body.close()
+
+        body = LetGo()
+        stream = Reading(body)
+        client = _client()
+        ctx = _ctx(client)
+        boom = ctx.make_error("boom", "boom")
+        ctx.utility = self._util_with_fetcher(
+            client, lambda _c, _u, _fd: (dict(held(200, body), stream=stream), boom))
+        ctx.spec = _full_spec()
+        response, err = ctx.utility.make_request(ctx)
+        assert err is None and response.err is boom
+        got = {"stream": stream.released, "body": body.released}
+        assert {"stream": 1, "body": 1} == got, "the readers were closed %s time(s)" % got
+
+    def test_an_answer_that_comes_as_the_signal_is_set_is_let_go_once(self):
+        body = LetGo()
+        signal = threading.Event()
+
+        def fetcher(_c, _u, _fd):
+            signal.set()
+            return held(200, body), None
+
+        client = _client()
+        ctx = _ctx(client, ctrl={"signal": signal})
+        ctx.utility = self._util_with_fetcher(client, fetcher)
+        ctx.spec = _full_spec()
+        response, err = ctx.utility.make_request(ctx)
+        assert err is None and "request_aborted" == getattr(response.err, "code", None)
+        assert 1 == body.released, "the answer was let go %d time(s)" % body.released
+
+
+class TestDirect:
+
+    @staticmethod
+    def _direct(fetch):
+        client = ProjectNameSDK(at_path({"auth": {"active": False},
+                                         "base": "http://direct.test/api",
+                                         "system": {"fetch": fetch}}))
+        return client.direct({"path": "/thing"})
+
+    def test_an_answer_returned_beside_an_error_is_let_go_once(self):
+        body = LetGo()
+        res = self._direct(lambda _u, _fd: (held(200, body), "read: connection reset by peer"))
+        assert res["ok"] is False and res.get("err") is not None, res
+        assert 1 == body.released, \
+            "the answer returned beside the error was let go %d time(s)" % body.released
+
+    def test_an_answer_whose_body_direct_does_not_read_is_let_go_once(self):
+        shapes = {}
+        for shape, status, reads in (("no content", 204, True), ("no reader", 200, False),
+                                     ("a null body", 200, True), ("read", 200, True)):
+            body = LetGo()
+            answer = held(status, body)
+            if not reads:
+                del answer["json"]
+            if "a null body" == shape:
+                answer.update(stream=body, body=None)
+            res = self._direct(lambda _u, _fd, answer=answer: (answer, None))
+            assert res["ok"] is True, (shape, res)
+            shapes[shape] = body.released
+        assert {"no content": 1, "no reader": 1, "a null body": 1, "read": 0} == shapes, \
+            "the answers were let go %s time(s)" % shapes
 
 
 class TestPrepareBody:
@@ -1090,6 +1207,146 @@ class TestAnAnswerAndItsBody:
         more, json_func, operation, direct, _, calls = ANSWERS[name]
         assert self._read(more, json_func, {"cache": {"active": True, "ttl": 10000}}) == \
             ([operation] * 2, [direct] * 2, calls)
+
+
+_TEXT = 'event: ping\ndata: {"id": "e1"}\n\ndata: [DONE]\n\n'
+_EVENTS = "text/event-stream"
+
+
+# The client options of each transport: the default, and the opt-in requests
+# transport where requests is installed.
+def _transports():
+    out = [{}]
+    if importlib.util.find_spec("requests") is not None:
+        from projectname_sdk.utility.requests_fetch import requests_fetch
+        out.append({"system": {"fetch": requests_fetch}})
+    return out
+
+
+# A server that answers with an event stream where the model gives JSON: its
+# text is the record.
+@pytest.mark.parametrize("transport", _transports())
+class TestEventStream:
+
+    class _Server:
+        def __init__(self, status, ctype, text, parts=1, length=None):
+            self.sent = 0
+            outer = self
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    self.send_response(status)
+                    self.send_header("Content-Type", ctype)
+                    if length is not None:
+                        self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    try:
+                        for _ in range(parts):
+                            self.wfile.write(text.encode("utf-8"))
+                            outer.sent += 1
+                    except OSError:
+                        pass
+
+                def log_message(self, *_args):
+                    pass
+
+            self._http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            self.base = "http://127.0.0.1:%d" % self._http.server_port
+
+        def __enter__(self):
+            threading.Thread(target=self._http.serve_forever, args=(0.01,), daemon=True).start()
+            return self
+
+        def __exit__(self, *_exc):
+            self._http.shutdown()
+            self._http.server_close()
+
+    def _ran(self, transport, opname, server, options=None):
+        client = ProjectNameSDK(at_path({**transport, **(options or {})}))
+        utility = client._utility
+        ctx = _ctx(client, opname=opname)
+        ctx.point = {
+            "response": {"kind": "json", "media": "application/json"},
+            "transform": {"res": "`body.item`"},
+        }
+        with server:
+            ctx.spec = ProjectNameSpec({
+                "base": server.base, "path": "thing", "method": "POST", "headers": {}, "step": "s"})
+            for step in (utility.make_request, utility.make_response, utility.make_result):
+                _, err = step(ctx)
+                assert err is None
+        return ctx
+
+    def test_its_text_is_the_record_which_no_response_transform_reads(self, transport):
+        for opname in ("load", "create", "update", "patch", "remove"):
+            result = self._ran(transport, opname, self._Server(200, _EVENTS, _TEXT)).result
+            assert (result.err, result.ok, result.text) == (None, True, _TEXT)
+            assert result.resdata == {"$body": _TEXT}
+
+    def test_its_type_counts_in_any_case_and_with_parameters(self, transport):
+        for ctype in (_EVENTS + "; charset=utf-8", "TEXT/Event-Stream", _EVENTS + ";x=y"):
+            result = self._ran(transport, "create", self._Server(200, ctype, _TEXT)).result
+            assert result.resdata == {"$body": _TEXT}
+
+    def test_an_empty_one_is_an_empty_text_and_a_204_has_none(self, transport):
+        result = self._ran(transport, "load", self._Server(200, _EVENTS, "")).result
+        assert (result.ok, result.resdata) == (True, {"$body": ""})
+        result = self._ran(transport, "load", self._Server(204, _EVENTS, "")).result
+        assert (result.ok, result.resdata) == (True, None)
+
+    # A server may send plain JSON under this type, which has always given its record.
+    def test_a_body_that_is_one_json_value_is_its_record_not_a_text(self, transport):
+        server = self._Server(200, _EVENTS, '{"item": {"id": "e1"}}')
+        assert self._ran(transport, "load", server).result.resdata == {"id": "e1"}
+
+    def test_a_list_another_type_and_a_failed_status_keep_their_errors(self, transport):
+        for opname, status, ctype, code in (
+                ("list", 200, _EVENTS, "response_content_type"),
+                ("load", 200, "text/html", "response_content_type"),
+                ("load", 200, "text/plain", "response_content_type"),
+                ("load", 401, _EVENTS, "request_status")):
+            result = self._ran(transport, opname, self._Server(status, ctype, _TEXT)).result
+            assert result.ok is False
+            assert result.err.code == code
+            assert "body: event: ping" in str(result.err)
+
+    # The long one ends far past what the sockets hold.
+    def test_it_is_held_to_limit_buffer_and_a_long_one_is_let_go(self, transport):
+        options = {"limit": {"buffer": 64}}
+        result = self._ran(transport, "load", self._Server(200, _EVENTS, "x" * 64), options).result
+        assert result.resdata == {"$body": "x" * 64}
+        server = self._Server(200, _EVENTS, _TEXT * 1024, 1024)
+        result = self._ran(transport, "load", server, options).result
+        assert result.err.code == "response_too_large"
+        assert server.sent < 1024
+
+    def test_one_cut_short_is_an_error_not_a_shorter_text(self, transport):
+        result = self._ran(transport, "load", self._Server(200, _EVENTS, _TEXT, length=500)).result
+        assert result.ok is False
+        assert "IncompleteRead" in str(result.err)
+
+    def test_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file(self, transport):
+        secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+        ctx = self._ran(transport, "load", self._Server(200, _EVENTS, "data: " + secret + "\n\n"),
+                        {"clean": {"values": [secret], "mask": "[redacted]"}})
+        assert json.dumps(ctx.utility.clean(ctx, ctx.result.body)) == \
+            json.dumps({"$body": "data: [redacted]\n\n"})
+
+    def test_direct_answers_its_text_as_the_data(self, transport):
+        def direct(status, ctype, text):
+            with self._Server(status, ctype, text) as server:
+                client = ProjectNameSDK(at_path({**transport, "base": server.base}))
+                return client.direct({"method": "POST", "path": "thing", "body": {"stream": True}})
+
+        for text in (_TEXT, ""):
+            res = direct(200, _EVENTS + "; charset=utf-8", text)
+            assert (res["ok"], res["data"], res["text"], res.get("err")) == (True, text, text, None)
+        assert direct(200, _EVENTS, '{"id": "e1"}')["data"] == {"id": "e1"}
+        for status, ctype, code in ((200, "text/html", "response_content_type"),
+                                    (401, _EVENTS, "request_status")):
+            res = direct(status, ctype, _TEXT)
+            assert (res["ok"], res["err"].code) == (False, code)
 
 
 class TestFeatureOrder:

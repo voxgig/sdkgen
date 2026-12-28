@@ -71,7 +71,9 @@ class ClienttrackFeature extends BaseFeature("clienttrack", "0.0.1", true) {
       FeatureOptions.foptStr(h, "agent", "User-Agent"), agentName())
     FeatureOptions.fheaderSetDefault(spec.headers,
       FeatureOptions.foptStr(h, "client", "X-Client-Id"), session)
-    spec.headers.put(FeatureOptions.foptStr(h, "request", "X-Request-Id"), requestId)
+    val request = FeatureOptions.foptStr(h, "request", "X-Request-Id")
+    spec.headers.put(request, requestId)
+    FeatureOptions.fpercall(ctx, request)
   }
 
   private def agentName(): String = {

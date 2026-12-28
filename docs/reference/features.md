@@ -353,15 +353,19 @@ is not: the redirect response is the answer. In the other targets a `POST`
 answered by a `301`, `302` or `303` becomes a `GET` without the body. Where
 the SDK follows, a request rewritten to `GET` loses its `content-*` headers.
 
-A credential stays on its origin. A hop to another origin goes without the
-`authorization`, `cookie` and `proxy-authorization` headers, and without any
-header the SDK holds as a secret: one whose name `clean.keys` covers, such
-as `x-api-key`, or one whose value holds a registered secret. This does not
-depend on `clean.active`. A request body is not sent on to another origin
-either: a `307` or `308` that points a `PUT` elsewhere is the answer, and
-the body goes nowhere. A hop on the same origin keeps every header. In `go`
-the `Referer` header its client adds, which names the URL the request came
-from, is dropped on a hop to another origin too.
+A credential stays on the API's origins. A hop that changes origin goes
+without the `authorization`, `cookie` and `proxy-authorization` headers, and
+without any header the SDK holds as a secret: one whose name `clean.keys`
+covers, such as `x-api-key`, or one whose value holds a registered secret.
+This does not depend on `clean.active`. In `ts` and `js` a hop between two
+of the API's origins keeps those headers. They are the client's base and the
+servers the operation declares for itself; a `direct()` call counts the
+client's base, or, on a client without one, the origin of the URL it was
+given. A request body is not sent on to
+another origin either: a `307` or `308` that points a `PUT` elsewhere is the
+answer, and the body goes nowhere. A hop on the same origin keeps every
+header. In `go` the `Referer` header its client adds, which names the URL
+the request came from, is dropped on a hop to another origin too.
 
 In `ts` and `js` this holds outside a browser, where the SDK follows a
 redirect itself. A browser does not show a script where a redirect points,
@@ -601,6 +605,24 @@ Anything else, including a `404` or a `422`, is returned to the caller
 immediately: retrying a request the server understood and rejected only
 wastes time.
 
+An error with which the SDK itself refuses the request is final too, because
+the next attempt would meet the same refusal. The call fails with it at once,
+and `client._retry` records nothing. `retry` knows such an error by its code:
+
+| Code | Why the SDK refuses |
+| --- | --- |
+| `fetch_getonly_block`, `fetch_mode_block`, `fetch_test_block` | The run the client is part of allows no such request. |
+| `fetch_tls` | The `tls` options cannot be honoured. |
+| `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing to send the request with. |
+| `binary_redirect_refused` | The file may not go where the server redirects it. |
+| `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
+| `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |
+| `request_aborted` | The caller cancelled the call. |
+
+An error with any other code, or with none, is retried. So is one that a
+transport or a feature of your own raises, unless it carries a code of this
+table.
+
 Backoff is `delay.min * factor ^ attempt`, plus a random jitter of up to
 `delay.min`, capped at `delay.max`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `delay.max`), so a server that
@@ -747,7 +769,7 @@ request was answered within `ttl` milliseconds. Only successful (2xx)
 responses to cacheable methods are stored. A body that is not JSON is never
 stored: it passes through, so the operation raises the same
 `response_content_type` or `response_json_invalid` error it raises without
-the cache.
+the cache, or gives the text of an event stream.
 
 The store is bounded twice, by its number of entries (`max`) and by the
 text of the bodies it holds (`size.max`). An answer that would pass either
@@ -803,6 +825,14 @@ its value. It is a keyed hash under a secret drawn at random when the
 client is built, so no header value appears in the key in plain form, and
 two clients digest the same headers differently. Two requests that differ
 only in a header, such as a tenant or a credential, never share an entry.
+
+A header that a feature writes anew for each call is left out, since no two
+calls would share an entry with it in the key: the request id of
+[`clienttrack`](#clienttrack) and the three headers of
+[`telemetry`](#telemetry), under the names your options give them. An answer
+from the cache sends no request, so the ids of that call never reach the
+server. The key that [`idempotency`](#idempotency) writes stays in the digest:
+where `methods` names a write, two writes are two requests.
 
 The keyed hash is HMAC-SHA256 wherever the standard library has it: `ts`,
 `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `kotlin`, `scala`,
@@ -1105,7 +1135,10 @@ attributes the running total to the operation's
 The price of an attempt comes from the first source that answers:
 
 1. **A response header** — `header` names it, `price` converts the
-   reported figure to money. Read per attempt.
+   reported figure to money. Read per attempt, and in `ts` and `js` never
+   from an answer on another origin than the
+   [API's](#redirects-are-followed), so a redirect elsewhere cannot set the
+   price.
 2. **The rate table** — `rates`, looked up by the
    [operation keys](#operation-keys), most specific first, as
    [`rbac`](#rbac) looks up its rules.
@@ -1333,11 +1366,16 @@ cursors can start with `/`, and `'url'` reads every one as a link.
 A relative link is resolved against the URL of the request that returned
 it, by the rules of RFC 3986: `?page=2` keeps that request's path,
 `items?page=2` replaces its last segment, and the record holds the result
-as a path and query.
+as a path and query. In `ts` and `js`, where that request had followed a
+link to another of the API's servers than the one the operation is sent
+to, the record holds the whole URL, so the next page is asked of the same
+server.
 
 A link to another origin than the SDK's `base` is never followed: the
 record holds it as `foreign`, with `hasMore` false, so the walk ends there
-and the caller can see where the server pointed.
+and the caller can see where the server pointed. In `ts` and `js` a link to
+one of the servers the operation declares for itself is followed as well,
+on that server.
 
 The request keeps the link's path as the server wrote it, with any double
 slash in it. Where `base` names no host, as `/api` does in a web page, the URL
@@ -1463,6 +1501,11 @@ and an empty list yields none, without error.
 `callopts.signal`, which cancels the request as well as ending the
 iteration. It sends no request body of its own: a `body` in `callopts` is
 not read.
+
+What the feature streams is the records of an answer that has arrived. It
+reads no event stream from a server: an answer of the type
+`text/event-stream` gives its whole text at once, as
+[Event streams](./model.md#event-streams) describes.
 
 ## `rbac`
 
@@ -2326,6 +2369,30 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 | `info()` | what the server said of the last transfer of this slot | |
 | `token()` | the resume token of this slot's last kept partial, if any | |
 
+No method takes a record: a call through a handle takes the arguments its
+endpoint declares from the entity's match. Each is found under the name the
+model gives it, or else under the name it is sent by, and is sent once, under
+the latter. For each place an argument travels in, the first of these that
+has a value gives it:
+
+| Argument | Given by |
+| --- | --- |
+| path | the entity's match, its data, the client's `params` option |
+| query | the entity's match, the client's `params` option |
+| header, cookie | the headers in the call's control, the entity's match, the client's `headers` option |
+
+An argument no source gives is left out. Where a named slot shares its
+operation with other endpoints, a call that lacks a required argument fails
+with `point_no_match` before any request. A header or cookie argument stands in
+for a credential the client sends under the same name, and a query argument
+gives way to it, as an argument that a `load` passes does.
+
+A call leaves the match as it was, so the next one sends the same arguments
+until `match()` replaces them. A `save()` that asks again for the rest of a
+file, and each request of a `send()`, sends them too. The entity's data gives
+no query, header or cookie argument, and an operation called without a
+handle takes those from its own record alone.
+
 A `range` is `{ start, length }` or `{ last }`, one per call. A range the
 server answers with the whole file fails with `binary_range_ignored` unless
 `acceptWhole` is set. The control (`ctrl`) takes the caller's `signal`, and a
@@ -2375,7 +2442,9 @@ await client.Upload().resume(token).send(client.binary.path('./big.wav'))
 in chunks, and after a failed append reads the offset again and carries on,
 until the session holds the whole source; it resolves to the entity. Each
 offset read and each append is one run of the entity's own operation, so
-every hook and feature applies. The dialect's own headers are the plugin's
+every hook and feature applies, and each sends the query, header and cookie
+arguments its endpoint declares from the entity's match, as
+[a handle](#the-handle) does. The dialect's own headers are the plugin's
 to send: a caller never supplies them. A `409` answer is a failed append:
 the next append starts from the offset an offset read then states, never
 from the `409`'s own header. Every offset the server states is checked: a
@@ -2406,13 +2475,13 @@ limit; a `max-append-size` of `0` is no limit. `send()` lets the caller's
 source go on every exit, success included: a stream is returned or
 cancelled, and a file's handle closed.
 
-`token()` returns plain data: the entity, its match, the offset, the size,
-the session URL where the server gave one, and `sha256`, the base64 SHA-256
-of the bytes the server has acknowledged, where the runtime has SHA-256 and
-the source could be hashed from its start. It is a capability, registered as
-a secret when it is made, and the SDK writes it nowhere. `resume(token)`
-returns a new instance of the entity, ready to send; a token for another
-entity or dialect, or one that is malformed, fails with
+`token()` returns plain data: the entity, its match less any list or map in
+it, the offset, the size, the session URL where the server gave one, and
+`sha256`, the base64 SHA-256 of the bytes the server has acknowledged, where
+the runtime has SHA-256 and the source could be hashed from its start. It is a
+capability, registered as a secret when it is made, and the SDK writes it
+nowhere. `resume(token)` returns a new instance of the entity, ready to send; a
+token for another entity or dialect, or one that is malformed, fails with
 `binary_resume_invalid`. So does a token whose URL carries a user name or
 password, is not `http` or `https`, or is on an origin that is neither the
 API's own nor a host in `hosts`, and one whose offset is past its size.
@@ -2554,9 +2623,11 @@ destination and `sha256` the SHA-256 of the bytes it holds, kept as they
 were written. It holds no bytes and no path. `handle.token()` returns the
 slot's last one only as a convenience, and a later transfer of the slot
 does not clear it unless it resumed that partial. Pass it back as
-`save(path, { resume: token })`: a token for another slot, entity or
-record, or one without a strong `ETag`, fails with `binary_resume_invalid`
-before any request. The SDK
+`save(path, { resume: token })`: a token for another slot or entity, for
+another match than the entity now holds, or without a strong `ETag`, fails
+with `binary_resume_invalid` before any request. The copy on the error masks
+a match value held under a sensitive name, such as a key, and both forms are
+accepted. The SDK
 writes no state file of its own.
 
 A resume from a token opens the partial before any request, never through
@@ -2746,8 +2817,10 @@ meet, since they sign with SHA-256 alone.
 **Redirects.** Where the SDK follows a redirect itself, it signs each hop
 again, with a new nonce and timestamp, over the hop's own method, path, and
 body, but only while every request of the chain is on the first request's
-origin. A hop to another origin goes unsigned and without credentials, and
-so does every later hop, even one that comes back to the first origin. Where
+origin, or in `ts` and `js` on the
+[API's origins](#redirects-are-followed). A hop off them goes unsigned and
+without credentials, and so does every later hop, even one that comes back.
+Where
 the hop never reaches the SDK, nothing signs it again: it is sent with the
 signature of the request that drew it, and an API that verifies it refuses
 the hop. That is so in a browser, which follows a redirect without showing

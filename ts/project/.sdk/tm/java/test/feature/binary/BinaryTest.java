@@ -180,6 +180,10 @@ public class BinaryTest {
     return val instanceof Map ? (Map<String, Object>) val : Map.of();
   }
 
+  static List<Map<String, Object>> points(String entity, String opname) {
+    return points(mapOf(mapOf(config(), "entity").get(entity), "op"), opname);
+  }
+
   private static List<Map<String, Object>> points(Map<String, Object> ops, String opname) {
     Object points = mapOf(ops, opname).get("points");
     List<Map<String, Object>> out = new ArrayList<>();
@@ -189,11 +193,11 @@ public class BinaryTest {
     return out;
   }
 
-  private static boolean rawBinary(Map<String, Object> part) {
+  static boolean rawBinary(Map<String, Object> part) {
     return "raw".equals(part.get("kind")) && Boolean.TRUE.equals(part.get("binary"));
   }
 
-  private static String slotName(Map<String, Object> point) {
+  static String slotName(Map<String, Object> point) {
     Object action = mapOf(point, "select").get("$action");
     return action == null ? "" : String.valueOf(action);
   }
@@ -250,9 +254,13 @@ public class BinaryTest {
     final Object handle;
 
     H(ProjectNameSDK sdk, Slot slot) throws Exception {
+      this(sdk, slot, BinaryArguments.held(slot));
+      this.ent.data(BinaryArguments.held(slot));
+    }
+
+    H(ProjectNameSDK sdk, Slot slot, Map<String, Object> match) throws Exception {
       this.ent = (SdkEntity) slot.accessor().invoke(sdk, new Object[] {null});
-      this.ent.data(params(slot.point()));
-      this.ent.match(params(slot.point()));
+      this.ent.match(match);
       this.handle = "".equals(slot.slot())
           ? call(this.ent, "binary", new Class<?>[] {})
           : call(this.ent, "binary", new Class<?>[] {String.class}, slot.slot());
@@ -1168,6 +1176,13 @@ public class BinaryTest {
         RunnerSupport.atPath(ctrl("feature", ctrl("binary", ctrl("active", true)))));
   }
 
+  // The handle that writes a slot, on an entity whose match serves its read too.
+  private static H stored(ProjectNameSDK sdk, Slot slot, Slot read) throws Exception {
+    Map<String, Object> match = BinaryArguments.held(read);
+    match.putAll(BinaryArguments.held(slot));
+    return new H(sdk, slot, match);
+  }
+
   private static List<Case> storeCases() {
     Map<String, List<Slot>> found = slots();
     List<Case> out = new ArrayList<>();
@@ -1267,7 +1282,7 @@ public class BinaryTest {
       out.add(new Case(label.apply(slot, "put() stores what bytes() then reads, under its "
           + "conditions"), () -> {
             ProjectNameSDK sdk = offline(read, Map.of());
-            H h = new H(sdk, slot);
+            H h = stored(sdk, slot, read);
             h.bytes(null, null);
             Object before = h.info().get("etag");
             assertEquals(412, refused(() -> h.put(sdk.binary.bytes(content),
@@ -1282,7 +1297,7 @@ public class BinaryTest {
       if (has("digest")) {
         out.add(new Case(label.apply(slot, "put() with a digest is checked by the store"), () -> {
           ProjectNameSDK sdk = offline(read, Map.of());
-          H h = new H(sdk, slot);
+          H h = stored(sdk, slot, read);
           h.put(sdk.binary.bytes(content), ctrl("digest", "sha-256"), null);
           assertArrayEquals(content, h.bytes(null, null));
         }));
@@ -1291,7 +1306,7 @@ public class BinaryTest {
       if (has("stream")) {
         out.add(new Case(label.apply(slot, "put() of a stream source stores it whole"), () -> {
           ProjectNameSDK sdk = offline(read, Map.of());
-          H h = new H(sdk, slot);
+          H h = stored(sdk, slot, read);
           InputStream parts = new java.io.SequenceInputStream(
               new ByteArrayInputStream(content, 0, 3),
               new ByteArrayInputStream(content, 3, content.length - 3));
@@ -1306,6 +1321,9 @@ public class BinaryTest {
   private static final String NO_SLOT = "this SDK declares no binary slot";
 
   private static final String NO_READ = "this SDK declares no binary slot to read";
+
+  private static final String NO_ARGUMENT =
+      "this SDK declares no binary slot that takes an argument outside its path";
 
   private static final String NO_SESSION = "this SDK declares no upload session";
 
@@ -1391,8 +1409,9 @@ public class BinaryTest {
     boolean sessions = !BinaryUpload.sessions().isEmpty();
     if (noSlot() && !sessions) {
       System.out.println("binary: skipped, " + NO_SLOT);
-      for (String line : List.of("binary: ran", "binary: store ran", "binary: resume ran",
-          "binary: session ran", "binary: hardening ran", "binary: transport ran")) {
+      for (String line : List.of("binary: ran", "binary: store ran", "binary: arguments ran",
+          "binary: resume ran", "binary: session ran", "binary: hardening ran",
+          "binary: transport ran")) {
         System.out.println(line + " 0 case(s), 0 failed");
       }
     }
@@ -1401,6 +1420,9 @@ public class BinaryTest {
       String read = noRead() ? NO_READ : null;
       counted("binary: ran", "binary: skipped", ran, failed, any);
       counted("binary: store ran", "binary: store skipped", storeRan, storeFailed, read);
+      counted("binary: arguments ran", "binary: arguments skipped",
+          BinaryArguments.TALLY[0], BinaryArguments.TALLY[1],
+          BinaryArguments.cases().isEmpty() ? NO_ARGUMENT : null);
       counted("binary: hardening ran", "binary: hardening skipped",
           BinaryHardening.HARD[0], BinaryHardening.HARD[1], any);
       counted("binary: transport ran", "binary: transport skipped",
@@ -1436,6 +1458,13 @@ public class BinaryTest {
   public Stream<DynamicTest> transport() {
     Assumptions.assumeFalse(noSlot(), NO_SLOT);
     return BinaryHardening.counted(BinaryHardening.transport(), BinaryHardening.WIRE);
+  }
+
+  @TestFactory
+  public Stream<DynamicTest> arguments() {
+    List<Case> argued = BinaryArguments.cases();
+    Assumptions.assumeFalse(argued.isEmpty(), NO_ARGUMENT);
+    return BinaryHardening.counted(argued, BinaryArguments.TALLY);
   }
 
   @Test
