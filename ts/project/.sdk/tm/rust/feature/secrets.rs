@@ -913,6 +913,7 @@ fn with_refresh(
             }
         };
 
+        *ctx.stream_in.borrow_mut() = None;
         sent = reauth(state, &sent, fetchdef, &token);
 
         attempt += 1;

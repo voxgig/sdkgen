@@ -17,8 +17,9 @@ import requests
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.fetcher import (
-    _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of, _request_data,
-    _request_headers, _response)
+    _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of, _read_events,
+    _request_data, _request_headers, _response)
+from projectname_sdk.utility.result_body import event_answer, max_buffer
 
 
 _SESSION: _Session | None = None
@@ -137,21 +138,25 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
     ctx = _SENDING.get()
-    raw = ctx is not None and "raw" == vs.getpath(getattr(ctx, "point", None), "response.kind")
-    if raw:
+    point = getattr(ctx, "point", None)
+    raw = "raw" == vs.getpath(point, "response.kind")
+    if point is not None:
         kwargs["stream"] = True
 
     try:
         resp = _session().request(method, fullurl, data=data, headers=headers, **kwargs)
+        resp_headers = {k.lower(): v for k, v in resp.headers.items()}
         if raw and resp.status_code < 400:
             return {
                 "status": resp.status_code,
                 "statusText": resp.reason or "OK",
-                "headers": {k.lower(): v for k, v in resp.headers.items()},
+                "headers": resp_headers,
                 "body": _StreamBody(resp),
             }, None
+        events = point is not None and event_answer(ctx, resp.status_code, resp_headers)
+        content = _read_events(_StreamBody(resp), max_buffer(ctx)) if events else resp.content
         # Bytes that are not text still reach the unreadable-body error.
-        body = resp.content.decode("utf-8", errors="replace")
+        body = content.decode("utf-8", errors="replace")
     except _Refused as e:
         return None, e.err
     except Exception as e:
@@ -160,5 +165,4 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
             return None, e
         return None, str(e)
 
-    resp_headers = {k.lower(): v for k, v in resp.headers.items()}
     return _response(resp.status_code, resp.reason, resp_headers, body), None

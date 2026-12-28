@@ -2,7 +2,11 @@
 mod common;
 
 use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use common::*;
 
@@ -1270,4 +1274,191 @@ fn pipeline_allow_lists_name_whole_operations_and_methods() {
     );
     *ctx.point.borrow_mut() = jo(vec![("method", Value::str("pu")), ("parts", ja(vec![Value::str("a")]))]);
     assert_eq!(utility.make_spec(&ctx).err().map(|e| e.code), Some("spec_method_allow".to_string()));
+}
+
+// --- event stream ---
+
+const STREAM: &str = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n";
+const EVENTS: &str = "text/event-stream";
+
+// The base URL of a server that answers one request with a head and what `write` adds to it.
+fn served(head: String, write: impl FnOnce(&mut TcpStream) + Send + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let base = format!("http://{}", listener.local_addr().expect("its address"));
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("a request");
+        let mut reader = BufReader::new(socket.try_clone().expect("its reader"));
+        let (mut line, mut size) = (String::from("-"), 0);
+        while !line.trim().is_empty() {
+            line.clear();
+            reader.read_line(&mut line).expect("a header");
+            if let Some(length) = line.to_lowercase().strip_prefix("content-length:") {
+                size = length.trim().parse().expect("a length");
+            }
+        }
+        reader.read_exact(&mut vec![0u8; size]).expect("the body");
+        let _ = socket.write_all(head.as_bytes());
+        write(&mut socket);
+    });
+    base
+}
+
+fn reply(status: u16, media: &str, text: &str) -> String {
+    let head = format!(
+        "HTTP/1.1 {} Said\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        status, media, text.len(), text
+    );
+    served(head, |_| {})
+}
+
+fn live(mut sdkopts: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
+    sdkopts.push(("auth", jo(vec![("active", Value::Bool(false))])));
+    ProjectNameSDK::new(at_path(&jo(sdkopts))).expect("a live client")
+}
+
+// One operation through the pipeline's own steps and the SDK's own transport.
+fn answered(opname: &str, sdkopts: Vec<(&str, Value)>, base: String) -> Rc<Context> {
+    let client = live(sdkopts);
+    let utility = client.get_utility();
+    let ctx = pl_ctx(&client, &utility, None);
+    *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![("name", Value::str(opname))])));
+    *ctx.point.borrow_mut() = jo(vec![
+        ("response", jo(vec![("kind", Value::str("json")), ("media", Value::str("application/json"))])),
+        ("transform", jo(vec![("res", Value::str("`body.item`"))])),
+    ]);
+    *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
+        ("base", Value::str(base)),
+        ("path", Value::str("thing")),
+        ("method", Value::str("POST")),
+        ("headers", Value::empty_map()),
+        ("step", Value::str("s")),
+    ])))));
+    utility.make_request(&ctx).expect("a request");
+    utility.make_response(&ctx).expect("a response");
+    utility.make_result(&ctx).expect("a result");
+    ctx
+}
+
+fn result_of(ctx: &Rc<Context>) -> Rc<RefCell<SdkResult>> {
+    ctx.result.borrow().clone().expect("a result")
+}
+
+fn record_of(ctx: &Rc<Context>) -> Value {
+    result_of(ctx).borrow().resdata.clone()
+}
+
+fn text_record(text: &str) -> Value {
+    jo(vec![("$body", Value::str(text))])
+}
+
+#[test]
+fn pipeline_event_stream_its_text_is_the_record_which_no_response_transform_reads() {
+    for opname in ["load", "create", "update", "patch", "remove"] {
+        let ctx = answered(opname, vec![], reply(200, EVENTS, STREAM));
+        let result = result_of(&ctx);
+        let result = result.borrow();
+        assert!(result.ok, "{}: {:?}", opname, result.err);
+        assert_eq!((&result.text, &result.resdata), (&Value::str(STREAM), &text_record(STREAM)), "{}", opname);
+    }
+}
+
+#[test]
+fn pipeline_event_stream_its_type_counts_in_any_case_and_with_parameters() {
+    for media in ["text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y"] {
+        let ctx = answered("create", vec![], reply(200, media, STREAM));
+        assert_eq!(record_of(&ctx), text_record(STREAM), "{}", media);
+    }
+}
+
+#[test]
+fn pipeline_event_stream_an_empty_one_is_an_empty_text_and_a_204_has_none() {
+    let ctx = answered("load", vec![], reply(200, EVENTS, ""));
+    assert!(result_of(&ctx).borrow().ok);
+    assert_eq!(record_of(&ctx), text_record(""));
+    let ctx = answered("load", vec![], reply(204, EVENTS, ""));
+    assert!(result_of(&ctx).borrow().ok);
+    assert_eq!(record_of(&ctx), Value::Noval);
+}
+
+// A server may send plain JSON under this type, which has always given its record.
+#[test]
+fn pipeline_event_stream_a_body_that_is_one_json_value_is_its_record_not_a_text() {
+    let ctx = answered("load", vec![], reply(200, EVENTS, "{\"item\": {\"id\": \"e1\"}}"));
+    assert_eq!(record_of(&ctx), jo(vec![("id", Value::str("e1"))]));
+}
+
+#[test]
+fn pipeline_event_stream_a_list_another_type_and_a_failed_status_keep_their_errors() {
+    for (opname, status, media, code) in [
+        ("list", 200, EVENTS, "response_content_type"),
+        ("load", 200, "text/html", "response_content_type"),
+        ("load", 200, "text/plain", "response_content_type"),
+        ("load", 401, EVENTS, "request_status"),
+    ] {
+        let ctx = answered(opname, vec![], reply(status, media, STREAM));
+        let result = result_of(&ctx);
+        let result = result.borrow();
+        let err = result.err.clone().expect("an error");
+        assert_eq!((result.ok, err.code.as_str()), (false, code), "{} {}", opname, media);
+        assert!(err.msg.contains("body: event: ping"), "{}", err.msg);
+    }
+}
+
+// The second goes on for seconds, so a client that reads it whole waits for its end.
+#[test]
+fn pipeline_event_stream_it_is_held_to_limit_buffer_and_one_past_it_is_let_go() {
+    let bound = || vec![("limit", jo(vec![("buffer", Value::Num(64.0))]))];
+    let full = "x".repeat(64);
+    let ctx = answered("load", bound(), reply(200, EVENTS, &full));
+    assert_eq!(record_of(&ctx), text_record(&full));
+
+    let whole = Arc::new(AtomicBool::new(false));
+    let sent = whole.clone();
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {}\r\nconnection: close\r\n\r\n", EVENTS);
+    let ctx = answered("load", bound(), served(head, move |socket| {
+        for _ in 0..500 {
+            if socket.write_all(STREAM.as_bytes()).is_err() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        sent.store(true, Ordering::SeqCst);
+    }));
+    assert_eq!(result_of(&ctx).borrow().err.clone().map(|e| e.code), Some("response_too_large".to_string()));
+    assert!(!whole.load(Ordering::SeqCst), "the stream was read whole");
+}
+
+#[test]
+fn pipeline_event_stream_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file() {
+    let secret = "PIPELINE-STREAM-a1b2c3d4e5f6";
+    let clean = jo(vec![("values", ja(vec![Value::str(secret)])), ("mask", Value::str("[redacted]"))]);
+    let base = reply(200, EVENTS, &format!("data: {}\n\n", secret));
+    let ctx = answered("load", vec![("clean", clean)], base);
+    let body = result_of(&ctx).borrow().body.clone();
+    let utility = ctx.util();
+    assert_eq!(utility.clean(&ctx, &body), text_record("data: [redacted]\n\n"));
+}
+
+#[test]
+fn pipeline_event_stream_direct_answers_its_text_as_the_data() {
+    let direct = |base: String| {
+        let asked = jo(vec![
+            ("method", Value::str("POST")),
+            ("path", Value::str("thing")),
+            ("body", jo(vec![("stream", Value::Bool(true))])),
+        ]);
+        live(vec![("base", Value::str(base))]).direct(asked).expect("an envelope")
+    };
+    for text in [STREAM, ""] {
+        let res = direct(reply(200, "text/event-stream; charset=utf-8", text));
+        assert_eq!((getp(&res, "ok"), getp(&res, "err")), (Value::Bool(true), Value::Noval));
+        assert_eq!((getp(&res, "data"), getp(&res, "text")), (Value::str(text), Value::str(text)));
+    }
+    let res = direct(reply(200, EVENTS, "{\"id\": \"e1\"}"));
+    assert_eq!(getp(&res, "data"), jo(vec![("id", Value::str("e1"))]));
+    for (status, media, said) in [(200, "text/html", "expected JSON, got text/html"), (401, EVENTS, "request: 401: Said")] {
+        let res = direct(reply(status, media, STREAM));
+        assert_eq!(getp(&res, "ok"), Value::Bool(false));
+        assert!(vs::stringify(&getp(&res, "err"), None, false).contains(said), "{:?}", getp(&res, "err"));
+    }
 }

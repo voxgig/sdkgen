@@ -3,7 +3,7 @@
 defmodule ProjectName.Media do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Utility}
+  alias ProjectName.{Context, Transfer, Utility}
 
   # The media types a point declares: `response` (the model's `rs`) for the
   # Accept header, and `body` (the model's `rb`) for the request body.
@@ -44,6 +44,13 @@ defmodule ProjectName.Media do
   @spec binary_response?(Utility.vmap() | nil, term()) :: boolean()
   def binary_response?(point, type) do
     S.getprop(S.getprop(point, "response"), "binary") == true or not text_media?(type)
+  end
+
+  # A server's event stream: text, and no record. A 204 or a 304 has no body.
+  @spec event_stream?(term(), term()) :: boolean()
+  def event_stream?(status, headers) do
+    is_integer(status) and status < 400 and status not in [204, 304] and
+      Transfer.essence(Transfer.header(headers, "content-type")) == "text/event-stream"
   end
 
   # Every response type a point declares, in model order.

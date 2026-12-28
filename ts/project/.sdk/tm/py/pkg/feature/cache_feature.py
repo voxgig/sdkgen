@@ -12,6 +12,7 @@ import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.media import header_value, is_json_media
+from projectname_sdk.utility.transfer import cancel_body
 
 
 SAFE_METHODS = ("GET", "HEAD")
@@ -99,7 +100,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         if ttl > 0:
             snapshot, data = self._snapshot(res)
             size = snapshot_size(snapshot)
-            if size > self._max_bytes():
+            if size > self._size_max():
                 self._track("bypass")
                 return self._replay(snapshot, data), None
             with self._lock:
@@ -138,7 +139,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         if not isinstance(status, (int, float)) or isinstance(status, bool):
             return False
         text = res.get("body")
-        if isinstance(text, str) and len(text) > self._max_bytes():
+        if isinstance(text, str) and len(text) > self._size_max():
             return False
         return 200 <= status < 300 and self._json(res)
 
@@ -158,6 +159,8 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
                 given = json_func()
             except Exception:
                 given = None
+        else:
+            cancel_body(res)
         headers = {}
         raw = res.get("headers")
         if isinstance(raw, dict):
@@ -205,7 +208,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         self._drop(key)
         mx = 256 if self.options.get("max") is None else self.options.get("max")
         while self.store and (len(self.store) >= mx or
-                              self._size + entry["size"] > self._max_bytes()):
+                              self._size + entry["size"] > self._size_max()):
             self._drop(next(iter(self.store)))
         self.store[key] = entry
         self._size += entry["size"]
@@ -215,8 +218,9 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         if entry is not None:
             self._size -= entry["size"]
 
-    def _max_bytes(self):
-        mx = self.options.get("maxBytes")
+    def _size_max(self):
+        size = self.options.get("size")
+        mx = size.get("max") if isinstance(size, dict) else None
         return 33554432 if mx is None else mx
 
     def _now(self):

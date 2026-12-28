@@ -6,6 +6,7 @@ exports.fact = fact;
 exports.namedSet = namedSet;
 exports.refuseRootPlan = refuseRootPlan;
 exports.unsignedDigests = unsignedDigests;
+exports.variableDefault = variableDefault;
 exports.warnCredentialNames = warnCredentialNames;
 exports.warnDroppedSets = warnDroppedSets;
 exports.warnSetFeatures = warnSetFeatures;

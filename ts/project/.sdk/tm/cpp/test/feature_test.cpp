@@ -7,6 +7,7 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <regex>
 #include <thread>
 #include <vector>
@@ -796,7 +797,7 @@ static void cache_handsOnUnreadWhatItWillNotStore() {
     Value res = c.res;
     auto f = std::make_shared<CacheFeature>();
     auto h = fhMake([res](CtxPtr, const std::string&, const Value&) { return res; },
-                    {FF(f, fhMap({{"ttl", Value(10000)}, {"maxBytes", Value(100)}}))});
+                    {FF(f, fhMap({{"ttl", Value(10000)}, {"size", fhMap({{"max", Value(100)}})}}))});
     Value out = h->utility->fetcher(h->rootctx, "http://api.test/w/1", fhMap({{"method", Value("GET")}}));
     ASSERT_EQ(*seen, c.reads, "times the json was read: " + c.what);
     ASSERT_EQ_VAL(readJson(out), want, c.what);
@@ -814,7 +815,7 @@ static void cache_boundsTheTextOfTheStore() {
     calls++;
     return fhTexted("\"" + std::string(sized(url.substr(std::string("http://api.test").size())) - 2, 'x') + "\"",
                     Value::undef());
-  }, {FF(f, fhMap({{"ttl", Value(10000)}, {"maxBytes", Value(100)}}))});
+  }, {FF(f, fhMap({{"ttl", Value(10000)}, {"size", fhMap({{"max", Value(100)}})}}))});
   struct Step { std::string path; int calls; size_t total; };
   const std::vector<Step> steps = {
     {"/a", 1, 40}, {"/b", 2, 80},
@@ -2358,6 +2359,129 @@ static void transfer_liftRefusesASourceInAPlainField() {
   ASSERT_TRUE("binary_source_refused" == code, "F6: the lift refuses it");
 }
 
+// ============================ let go ===================================
+
+// Answers by a script of statuses, each with a stream that counts the times
+// it is let go: 1 for an answer dropped, 0 for one handed on.
+struct LetGo {
+  LetGo(std::vector<int> s, int l = 0) : statuses(std::move(s)), lag(l) {}
+  std::vector<int> statuses;
+  int lag;
+  std::mutex mu;
+  std::vector<std::shared_ptr<std::atomic<int>>> released;
+
+  // Waits up to a second for the counts to read `want`, for an answer a
+  // worker lets go after the call has ended.
+  std::string counts(const std::string& want = "") {
+    std::string got;
+    for (int i = 0; i < 100; i++) {
+      {
+        std::lock_guard<std::mutex> lk(mu);
+        got.clear();
+        for (const auto& c : released) got += (got.empty() ? "" : " ") + std::to_string(c->load());
+      }
+      if (want.empty() || want == got) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return got;
+  }
+};
+
+static FetcherFn letGoFetch(std::shared_ptr<LetGo> lg) {
+  return [lg](CtxPtr, const std::string&, const Value&) -> Value {
+    if (0 < lg->lag) std::this_thread::sleep_for(std::chrono::milliseconds(lg->lag));
+    auto count = std::make_shared<std::atomic<int>>(0);
+    int status = 200;
+    {
+      std::lock_guard<std::mutex> lk(lg->mu);
+      status = lg->statuses[std::min<size_t>(lg->released.size(), lg->statuses.size() - 1)];
+      lg->released.push_back(count);
+    }
+    Value res = fhResponse(status, vmap(), vmap());
+    map_put(res, "stream", Value(vs::Injector([count](vs::Injection&, const Value& arg,
+                                                      const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*count)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+}
+
+static void letGo_retry() {
+  if (!have({"retry"})) return;
+  auto retried = std::make_shared<LetGo>(std::vector<int>{503, 503, 200});
+  auto h = fhMake(letGoFetch(retried), {FF(std::make_shared<RetryFeature>(), retryOpts())});
+  ASSERT_TRUE(h->op(fhOp("load")).ok, "let go: the third attempt answers");
+  ASSERT_EQ(retried->counts(), std::string("1 1 0"),
+            "let go: each answer retried, once, and the last handed on");
+
+  auto spent = std::make_shared<LetGo>(std::vector<int>{503});
+  h = fhMake(letGoFetch(spent), {FF(std::make_shared<RetryFeature>(), retryOpts())});
+  FhOpResult res = h->op(fhOp("update").setMethod("PUT").setBody(streamBody(1, "x", nullptr, 1)));
+  ASSERT_EQ(fhErrCode(res.err), std::string("binary_source_spent"), "let go: spent");
+  ASSERT_EQ(spent->counts(), std::string("1"), "let go: the answer a spent stream cannot retry");
+
+  auto aborted = std::make_shared<LetGo>(std::vector<int>{503});
+  h = fhMake(letGoFetch(aborted), {FF(std::make_shared<RetryFeature>(), fhMap({{"retries", Value(3)},
+      {"minDelay", Value(20000)}, {"maxDelay", Value(20000)}, {"jitter", Value(false)}}))});
+  ASSERT_EQ(fhErrCode(h->op(cancelledOp()).err), std::string("request_aborted"), "let go: aborted");
+  ASSERT_EQ(aborted->counts(), std::string("1"), "let go: the answer whose wait is aborted");
+}
+
+static void letGo_timeout() {
+  if (!have({"timeout"})) return;
+  auto byClock = std::make_shared<LetGo>(std::vector<int>{200});
+  auto h = fhMake(letGoFetch(byClock), {FF(std::make_shared<TimeoutFeature>(),
+      fhMap({{"ms", Value(20)}, {"now", Value(workerClock(300))}}))});
+  ASSERT_EQ(fhErrCode(h->op(fhOp("load")).err), std::string("timeout"), "let go: late by the clock");
+
+  auto late = std::make_shared<LetGo>(std::vector<int>{200}, 60);
+  h = fhMake(letGoFetch(late), {FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(10)}}))});
+  ASSERT_EQ(fhErrCode(h->op(fhOp("load")).err), std::string("timeout"), "let go: after the deadline");
+
+  auto cancelled = std::make_shared<LetGo>(std::vector<int>{200}, 300);
+  h = fhMake(letGoFetch(cancelled), {FF(std::make_shared<TimeoutFeature>(),
+      fhMap({{"ms", Value(20000)}}))});
+  ASSERT_EQ(fhErrCode(h->op(cancelledOp()).err), std::string("request_aborted"),
+            "let go: after the cancel");
+
+  std::string got = "late by the clock " + byClock->counts("1") + ", after the deadline " +
+    late->counts("1") + ", after the cancel " + cancelled->counts("1");
+  ASSERT_EQ(got, std::string("late by the clock 1, after the deadline 1, after the cancel 1"),
+            "let go: an answer the timeout gave up on, once");
+}
+
+// The times the answer a cache replay stands in for is let go: 1 for one
+// that offers no json, whose body the snapshot does not read, 0 for one it
+// reads or passes by unread.
+static int cachedReleased(const std::string& shape) {
+  auto count = std::make_shared<std::atomic<int>>(0);
+  FetcherFn server = [count, shape](CtxPtr, const std::string&, const Value&) -> Value {
+    Value headers = "another type than JSON" == shape
+      ? vmap({{"content-type", Value(std::string("audio/wav"))}}) : vmap();
+    Value res = "read by its json" == shape ? fhResponse(200, vmap({{"id", Value("w1")}}), headers)
+      : vmap({{"status", Value(200)}, {"statusText", Value("OK")}, {"headers", headers}});
+    map_put(res, "stream", Value(vs::Injector([count](vs::Injection&, const Value& arg,
+                                                      const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*count)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+  auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(), Value::undef())});
+  h->op(fhOp("load").setPath("/w/1"));
+  return count->load();
+}
+
+static void letGo_cache() {
+  if (!have({"cache"})) return;
+  std::string got = "no reader " + std::to_string(cachedReleased("no reader")) +
+    ", read by its json " + std::to_string(cachedReleased("read by its json")) +
+    ", another type than JSON " + std::to_string(cachedReleased("another type than JSON"));
+  ASSERT_EQ(got, std::string("no reader 1, read by its json 0, another type than JSON 0"),
+            "let go: the answer a replay stands in for, its body unread, once");
+}
+
 int main() {
   T_RUN(transfer_retryStreamReopened);
   T_RUN(transfer_retryStreamSpent);
@@ -2365,6 +2489,9 @@ int main() {
   T_RUN(transfer_retryStreamPostKeyed);
   T_RUN(transfer_retryBytesUnchanged);
   T_RUN(transfer_retryDownloadBodyNotRetried);
+  T_RUN(letGo_retry);
+  T_RUN(letGo_timeout);
+  T_RUN(letGo_cache);
   T_RUN(transfer_metricsAuditBytesMoved);
   T_RUN(transfer_validateBinaryContent);
   T_RUN(transfer_liftRefusesASourceInAPlainField);

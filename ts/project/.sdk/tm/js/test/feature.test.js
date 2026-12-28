@@ -613,11 +613,11 @@ describe('feature', () => {
       strictEqual(rec.calls.length, 1)
     })
 
-    test('maxBytes bounds the text of the whole store', async () => {
+    test('size.max bounds the text of the whole store', async () => {
       const sizes = { '/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101 }
       let calls = 0
       const h = makeClient({
-        features: [{ name: 'cache', options: { ttl: 10000, maxBytes: 100 } }],
+        features: [{ name: 'cache', options: { ttl: 10000, size: { max: 100 } } }],
         server: (_ctx, url) => {
           calls++
           return makeTexted(JSON.stringify('x'.repeat(sizes[url.slice(url.lastIndexOf('/'))] - 2)))
@@ -697,6 +697,38 @@ describe('feature', () => {
       await h.op({ op: 'create', path: '/w' })
       await h.op({ op: 'create', path: '/w' })
       strictEqual(rec.calls.length, 2)
+    })
+
+    test('an answer the replay stands in for, its body unread, is let go once', async () => {
+      const shapes = {
+        'no reader': (answers) => {
+          const res = counting(answers, 200)
+          delete res.json
+          return res
+        },
+        'read by its json': (answers) => counting(answers, 200),
+        'read by its text': (answers) => {
+          const res = counting(answers, 200)
+          res.text = async () => '{"ok":true}'
+          return res
+        },
+        'another type than JSON': (answers) => {
+          const res = counting(answers, 200)
+          delete res.json
+          res.headers = makeResponse(200, undefined, { 'content-type': 'audio/wav' }).headers
+          return res
+        },
+      }
+      const released = {}
+      for (const [shape, answer] of Object.entries(shapes)) {
+        const answers = []
+        const h = makeClient({ features: [{ name: 'cache' }], server: () => answer(answers) })
+        await h.op({ op: 'load', path: '/w/1' })
+        released[shape] = releases(answers)
+      }
+      deepStrictEqual(released, {
+        'no reader': [1], 'read by its json': [0], 'read by its text': [0], 'another type than JSON': [0],
+      })
     })
   })
 

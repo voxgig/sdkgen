@@ -272,6 +272,51 @@ let () =
       | (Some r, None) -> (match r.rs_err with Some e -> check_str "code" e.err_code "request_no_response" | None -> failwith "expected resp err")
       | _ -> failwith "unexpected");
 
+  test "make_request.lets_go_of_an_answer_beside_an_error" (fun () ->
+      let cl = client () in
+      let released = ref 0 in
+      let beside cancels =
+        released := 0;
+        let flag = ref false in
+        let ctx = mk_ctx cl "load" ~ctrl:(jo [("signal", vfunc0 (fun () -> Bool !flag))]) in
+        let u = copy_utility cl.cl_utility in
+        u.u_fetcher <- (fun c _ _ ->
+            flag := cancels;
+            (jo [("status", Num 500.); ("statusText", Str "ERR"); ("headers", empty_map ());
+                 ("cancel", vfunc0 (fun () -> incr released; Noval))],
+             Some (ctx_make_error c "boom" "boom")));
+        ctx.c_utility <- Some u;
+        ctx.c_spec <- Some (full_spec ());
+        ignore (u.u_make_request ctx);
+        !released in
+      let failed = beside false in
+      let cancelled = beside true in
+      check_str "let go" (Printf.sprintf "beside an error %d, once cancelled %d" failed cancelled)
+        "beside an error 1, once cancelled 1");
+
+  test "make_response.lets_go_of_an_unread_answer_to_a_failed_call" (fun () ->
+      let cl = client () in
+      let released = ref 0 in
+      let failed json =
+        released := 0;
+        let ctx = mk_ctx cl "load" in
+        let u = copy_utility cl.cl_utility in
+        u.u_fetcher <- (fun _ _ _ ->
+            (jo ([("status", Num 503.); ("statusText", Str "ERR"); ("headers", empty_map ());
+                  ("cancel", vfunc0 (fun () -> incr released; Noval))]
+                 @ (if json then [("json", json_thunk (empty_map ())); ("body", Str "body")] else [])),
+             None));
+        ctx.c_utility <- Some u;
+        ctx.c_spec <- Some (full_spec ());
+        ignore (u.u_make_request ctx);
+        ignore (u.u_make_response ctx);
+        check "failed" (match ctx.c_result with Some r -> r.rt_err <> None | None -> false);
+        !released in
+      let unread = failed false in
+      let read = failed true in
+      check_str "let go" (Printf.sprintf "a failed status %d, read by its json %d" unread read)
+        "a failed status 1, read by its json 0");
+
   test "done.explain_keeps_the_body_size_never_a_sensitive_field" (fun () ->
       let field = "CANARY-PW-j4k8m2n6p0" in
       let cl = client () in
@@ -766,4 +811,174 @@ let () =
          (* A project may start retry for every client, whose next attempt would succeed. *)
          Sdk_client.test_with
            (jo [("net", jo [("fail", jo [("times", Num 1.); ("status", Num 503.)])])])
-           (at_path (jo [("feature", jo [("retry", jo [("active", Bool false)])])]))])
+           (at_path (jo [("feature", jo [("retry", jo [("active", Bool false)])])]))]);
+
+  test "direct.lets_go_of_a_body_it_does_not_read" (fun () ->
+      let cl = client () in
+      let released = ref 0 in
+      let answer ?(json = true) status =
+        jo ([("status", vint_of status); ("statusText", Str "OK"); ("headers", empty_map ());
+             ("cancel", vfunc0 (fun () -> incr released; Noval))]
+            @ (if json then [("json", json_thunk (jo [("ok", Bool true)]))] else [])) in
+      let let_go reply =
+        released := 0;
+        cl.cl_utility.u_fetcher <- (fun c _ _ -> reply c);
+        ignore (Sdk_client.direct cl (jo [("path", Str "/ping")]));
+        !released in
+      let beside = let_go (fun c -> (answer 500, Some (ctx_make_error c "boom" "boom"))) in
+      let no_content = let_go (fun _ -> (answer 204, None)) in
+      let no_json = let_go (fun _ -> (answer ~json:false 200, None)) in
+      let read = let_go (fun _ -> (answer 200, None)) in
+      check_str "let go"
+        (Printf.sprintf "beside an error %d, 204 %d, no json %d, read %d" beside no_content no_json read)
+        "beside an error 1, 204 1, no json 1, read 0")
+
+(* ---- event stream ---- *)
+
+let event_type = "text/event-stream"
+let event_text = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+(* What a supplied fetch makes of this answer. *)
+let event_answer ?(status = 200) ?(media = event_type) ?(json = Noval) (text : string) : value =
+  jo [("status", vint_of status); ("statusText", Str (if status < 400 then "OK" else "ERR"));
+      ("headers", jo [("content-type", Str media)]); ("json", json_thunk json); ("body", Str text);
+      ("unreadable", Bool (is_noval json && text <> ""))]
+
+(* The same body as a stream: how many chunks were read, and whether it was
+ * let go. *)
+let event_chunks (chunks : string list) : value * int ref * int ref =
+  let left = ref chunks and read = ref 0 and released = ref 0 in
+  let next () = match !left with
+    | [] -> Noval
+    | chunk :: rest -> left := rest; incr read; Str chunk in
+  (jo [("status", Num 200.); ("statusText", Str "OK");
+       ("headers", jo [("content-type", Str event_type)]); ("stream", vfunc0 next);
+       ("cancel", vfunc0 (fun () -> incr released; Noval))],
+   read, released)
+
+let event_client (opts : value) (answer : value) : sdk_client =
+  let given = match opts with Map _ -> clone opts | _ -> empty_map () in
+  place given (id_home "base") (Str "http://events.test");
+  place given "auth" (auth_off ());
+  place given "system" (jo [("fetch", vfunc0 (fun () -> answer))]);
+  Sdk_client.make (at_path given)
+
+(* One operation through the pipeline's own steps, whose request is answered
+ * so. *)
+let event_call ?(opts = Noval) (opname : string) (answer : value) : ctx * result =
+  let cl = event_client opts answer in
+  let ctx = mk_ctx cl opname in
+  ctx.c_op <- new_operation (jo [("name", Str opname)]);
+  ctx.c_point <- jo [("response", jo [("kind", Str "json"); ("media", Str "application/json")]);
+                     ("transform", jo [("res", Str "`body.item`")])];
+  ctx.c_spec <- Some (full_spec ());
+  let u = cl.cl_utility in
+  ignore (u.u_make_request ctx);
+  ignore (u.u_make_response ctx);
+  match u.u_make_result ctx with
+  | (Some result, None) -> (ctx, result)
+  | _ -> failwith (opname ^ ": no result")
+
+let event_record (text : string) : value = jo [("$body", Str text)]
+
+let event_code (result : result) : string =
+  match result.rt_err with Some e -> e.err_code | None -> "none"
+
+let event_bound () : value = jo [("limit", jo [("buffer", Num 64.)])]
+
+let check_event (label : string) (got : value) (want : value) : unit =
+  check (label ^ ": got " ^ stringify got) (veq got want)
+
+let () =
+  test "event_stream.its_text_is_the_record_which_no_response_transform_reads" (fun () ->
+      List.iter (fun opname ->
+          let (_, result) = event_call opname (event_answer event_text) in
+          check (opname ^ " ok") result.rt_ok;
+          check_event (opname ^ " text") result.rt_text (Str event_text);
+          check_event (opname ^ " record") result.rt_resdata (event_record event_text))
+        ["load"; "create"; "update"; "patch"; "remove"]);
+
+  test "event_stream.its_type_counts_in_any_case_and_with_parameters" (fun () ->
+      List.iter (fun media ->
+          let (_, result) = event_call "create" (event_answer ~media event_text) in
+          check_event media result.rt_resdata (event_record event_text))
+        [event_type ^ "; charset=utf-8"; "TEXT/Event-Stream"; event_type ^ ";x=y"]);
+
+  test "event_stream.an_empty_one_is_an_empty_text_and_a_204_has_none" (fun () ->
+      let (_, empty) = event_call "load" (event_answer "") in
+      check "empty ok" empty.rt_ok;
+      check_event "empty" empty.rt_resdata (event_record "");
+      let (_, none) = event_call "load" (event_answer ~status:204 "") in
+      check "204 ok" none.rt_ok;
+      check "204 has no record" (is_nullish none.rt_resdata));
+
+  (* A server may send plain JSON under this type, which has always given its
+   * record. *)
+  test "event_stream.a_body_that_is_one_json_value_is_its_record_not_a_text" (fun () ->
+      let record = jo [("id", Str "e1")] in
+      let (_, result) =
+        event_call "load" (event_answer ~json:(jo [("item", record)]) "{\"item\": {\"id\": \"e1\"}}") in
+      check_event "record" result.rt_resdata record);
+
+  test "event_stream.a_stream_a_transport_hands_over_is_read_once_and_let_go_past_the_bound" (fun () ->
+      let (two, _, released) = event_chunks ["data: one\n\n"; "data: two\n\n"] in
+      let (_, result) = event_call "load" two in
+      check_event "its chunks" result.rt_resdata (event_record "data: one\n\ndata: two\n\n");
+      check_int "read to its end" !released 0;
+      let (one, _, _) = event_chunks ["{\"item\": {\"id\":"; " \"e1\"}}"] in
+      let (_, result) = event_call "load" one in
+      check_event "one JSON value" result.rt_resdata (jo [("id", Str "e1")]);
+      let (word, _, _) = event_chunks ["true: one\n\n"] in
+      let (_, result) = event_call "load" word in
+      check_event "a word JSON has" result.rt_resdata (event_record "true: one\n\n");
+      let chunk = String.make 40 'x' in
+      let (long, read, released) = event_chunks [chunk; chunk; chunk] in
+      let (_, result) = event_call ~opts:(event_bound ()) "load" long in
+      check_str "past the bound" (event_code result) "response_too_large";
+      check_int "read no further" !read 2;
+      check_int "let go" !released 1);
+
+  test "event_stream.a_list_another_type_and_a_failed_status_keep_their_errors" (fun () ->
+      List.iter (fun (opname, status, media, code) ->
+          let (_, result) = event_call opname (event_answer ~status ~media event_text) in
+          check (media ^ " failed") (not result.rt_ok);
+          check_str media (event_code result) code;
+          let said = match result.rt_err with Some e -> e.err_msg | None -> "" in
+          check said (substr_contains said "body: event: ping"))
+        [("list", 200, event_type, "response_content_type");
+         ("load", 200, "text/html", "response_content_type");
+         ("load", 200, "text/plain", "response_content_type");
+         ("load", 401, event_type, "request_status")]);
+
+  test "event_stream.it_is_held_to_limit_buffer" (fun () ->
+      let text = String.make 64 'x' in
+      let (_, kept) = event_call ~opts:(event_bound ()) "load" (event_answer text) in
+      check_event "at the bound" kept.rt_resdata (event_record text);
+      let (_, refused) = event_call ~opts:(event_bound ()) "load" (event_answer (text ^ "x")) in
+      check_str "past it" (event_code refused) "response_too_large");
+
+  test "event_stream.a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file" (fun () ->
+      let secret = "PIPELINE-STREAM-a1b2c3d4e5f6" in
+      let opts = jo [("clean", jo [("values", lst [Str secret]); ("mask", Str "[redacted]")])] in
+      let (ctx, result) = event_call ~opts "load" (event_answer ("data: " ^ secret ^ "\n\n")) in
+      check_event "the copy" ((cu ctx).u_clean ctx result.rt_body) (event_record "data: [redacted]\n\n"));
+
+  test "event_stream.direct_answers_its_text_as_the_data" (fun () ->
+      let answered answer =
+        Sdk_client.direct (event_client Noval answer)
+          (jo [("method", Str "POST"); ("path", Str "/thing"); ("body", jo [("stream", Bool true)])]) in
+      List.iter (fun text ->
+          let res = answered (event_answer ~media:(event_type ^ "; charset=utf-8") text) in
+          check_event "ok" (getp res "ok") (Bool true);
+          check_event "data" (getp res "data") (Str text);
+          check_event "text" (getp res "text") (Str text);
+          check "no error" (is_noval (getp res "err")))
+        [event_text; ""];
+      let record = jo [("id", Str "e1")] in
+      check_event "one JSON value"
+        (getp (answered (event_answer ~json:record "{\"id\": \"e1\"}")) "data") record;
+      List.iter (fun (status, media, said) ->
+          let res = answered (event_answer ~status ~media event_text) in
+          check_event media (getp res "ok") (Bool false);
+          check said (substr_contains (stringify (getp res "err")) said))
+        [(200, "text/html", "expected JSON, got text/html"); (401, event_type, "request: 401: ERR")])

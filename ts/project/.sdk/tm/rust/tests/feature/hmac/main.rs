@@ -12,7 +12,7 @@ use RUSTCRATE::utility::jsonparse::json_parse;
 use RUSTCRATE::utility::make_options::{digest_refusal, uncarried_digest};
 use RUSTCRATE::utility::voxgigstruct::jsonify;
 use RUSTCRATE::utility::binary::{BodyPlan, PlanPart, SourceContent};
-use RUSTCRATE::{BinarySource, Context, CtxSpec, ProjectNameError, ProjectNameSDK, Value};
+use RUSTCRATE::{bytes_value, BinarySource, Context, CtxSpec, ProjectNameError, ProjectNameSDK, Value};
 
 // The vendor's published example request, and the same request as a POST.
 const APIKEY: &str = "api_0c169931aa624727a6d7202ab1e9d320";
@@ -219,16 +219,57 @@ fn vendor_format() -> Value {
 
 // What the vendor's format signs for a request the transport received, keyed
 // by the secret given; the nonce it was signed with.
-fn verify(method: &str, path: &str, authorization: &str, body: &str, secret: &str) -> String {
+fn verify(method: &str, path: &str, authorization: &str, body: impl AsRef<[u8]>, secret: &str) -> String {
     let field = |name: &str| {
         let from = authorization.find(&format!("{}=\"", name)).expect(name) + name.len() + 2;
         authorization[from..from + authorization[from..].find('"').expect(name)].to_string()
     };
     let (nonce, timestamp) = (field("nonce"), field("timestamp"));
     let signed = format!("{} {}\n{}\n{}\n\n{}", method, path, nonce, timestamp,
-        crypto::hex(&crypto::sha256(body.as_bytes())));
+        crypto::hex(&crypto::sha256(body.as_ref())));
     assert_eq!(field("response"), crypto::hex(&hmac(secret.as_bytes(), signed.as_bytes())));
     nonce
+}
+
+// A local listener answering every request 200, which keeps each one's
+// method, path, authorization and body.
+fn listen() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String, String, Vec<u8>)>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::{Arc, Mutex};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().expect("a connection"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let mut words = line.split(' ');
+            let (method, path) = (words.next().unwrap_or("").to_string(), words.next().unwrap_or("").to_string());
+            let (mut authorization, mut length) = (String::new(), 0);
+            loop {
+                let mut head = String::new();
+                if 0 == reader.read_line(&mut head).unwrap_or(0) || head.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = head.split_once(':') {
+                    if k.eq_ignore_ascii_case("authorization") {
+                        authorization = v.trim().to_string();
+                    } else if k.eq_ignore_ascii_case("content-length") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body = vec![0u8; length];
+            let _ = reader.read_exact(&mut body);
+            log.lock().unwrap().push((method, path, authorization, body));
+            let mut out = stream;
+            let _ = out.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                Content-Length: 11\r\nConnection: close\r\n\r\n{\"id\":\"i1\"}");
+        }
+    });
+    (base, seen)
 }
 
 fn direct(sdk: &Rc<ProjectNameSDK>, method: &str, body: Option<&str>, headers: Value) -> Value {
@@ -291,6 +332,30 @@ fn a_post_hashes_its_body_exactly_as_sent() {
     assert_eq!(sent.borrow()[0].method, "POST");
     assert_eq!(sent.borrow()[0].body.as_deref(), Some(POSTED_BODY));
     assert_eq!(sent.borrow()[0].header("authorization").as_deref(), Some(POSTED_HEADER));
+
+    // A list in the definition is hashed as the transport reads it: byte values
+    // as those bytes, and any other list as the nothing it sends.
+    let (base, seen) = listen();
+    let opts = signer(false, APIKEY, SECRET, &base);
+    place(&opts, "feature", jo(vec![("hmac", active())]), false);
+    let sdk = ProjectNameSDK::new(at_path(&opts)).map_err(|e| e.msg.clone()).unwrap();
+    signing_as(&sdk, &vendor_format());
+    let bytes = vec![0u8, 0xFF, b'\r', b'\n'];
+    for (body, arrives) in [
+        (bytes_value(&bytes), bytes.clone()),
+        (Value::list(vec![Value::Num(1.0), Value::Num(256.0)]), Vec::new()),
+    ] {
+        let ctx = sdk.get_utility().make_context(
+            CtxSpec { point: Some(Value::empty_map()), ..Default::default() },
+            Some(&sdk.get_root_ctx()),
+        );
+        let fetchdef = jo(vec![("method", Value::str("POST")), ("headers", Value::empty_map()), ("body", body)]);
+        sdk.get_utility().fetch(&ctx, &format!("{}{}", base, PATH), &fetchdef).expect("the listener answers");
+        let (method, path, authorization, got) = seen.lock().unwrap().pop().expect("a request arrived");
+        assert_eq!(got, arrives);
+        verify(&method, &path, &authorization, &got, SECRET);
+    }
+    assert_eq!(record(&sdk), (2, 0));
 }
 
 // SHA-512 is not carried: the client refuses a scheme that needs it instead.

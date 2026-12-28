@@ -175,6 +175,25 @@ class FtHarness
             ['body' => $text, 'unreadable' => false]);
     }
 
+    // A body that counts the times it is let go.
+    public static function letGo(): object
+    {
+        return new class {
+            public int $released = 0;
+
+            public function close(): void
+            {
+                $this->released++;
+            }
+        };
+    }
+
+    // A response whose body counts the times it is let go.
+    public static function held(int $status, object $body): array
+    {
+        return array_merge(self::response($status, ['ok' => $status < 400]), ['body' => $body]);
+    }
+
     /**
      * @param array $features list of ['name' => ..., 'options' => [...]]
      */
@@ -792,6 +811,60 @@ class FeatureTest extends TestCase
         $this->assertCount(1, $rec->calls);
     }
 
+    public function test_retry_an_answer_it_tries_again_after_is_let_go_once(): void
+    {
+        $this->needs('retry');
+        $clock = new FtClock();
+        $bodies = [];
+        $rec = new FtRecorder(function (int $n) use (&$bodies) {
+            $bodies[] = FtHarness::letGo();
+            return FtHarness::held($n < 3 ? 503 : 200, $bodies[$n - 1]);
+        });
+        $h = new FtHarness([
+            ['name' => 'retry', 'options' => [
+                'retries' => 3, 'minDelay' => 1, 'jitter' => false, 'sleep' => $clock->sleep(),
+            ]],
+        ], $rec->server());
+        $this->assertTrue($h->op(['op' => 'load'])['ok']);
+        $released = array_map(fn (object $b): int => $b->released, $bodies);
+        $this->assertSame([1, 1, 0], $released, 'the answers were let go ' . json_encode($released) . ' time(s)');
+    }
+
+    public function test_retry_an_answer_a_spent_stream_is_not_sent_again_for_is_let_go_once(): void
+    {
+        $this->needs('retry');
+        $body = FtHarness::letGo();
+        [$fetch] = $this->retrying(fn (int $_n) => FtHarness::held(503, $body), ['retries' => 3]);
+        $err = $fetch(['method' => 'PUT', 'headers' => [], 'body' => self::stream('B')]);
+        $this->assertSame('binary_source_spent', self::code($err));
+        $this->assertSame(1, $body->released, "the answer was let go {$body->released} time(s)");
+    }
+
+    public function test_retry_an_answer_in_hand_as_the_wait_is_aborted_is_let_go_once(): void
+    {
+        $this->needs('retry');
+        $body = FtHarness::letGo();
+        $stopped = false;
+        $rec = new FtRecorder(fn (int $_n) => FtHarness::held(503, $body));
+        $h = new FtHarness([
+            ['name' => 'retry', 'options' => [
+                'retries' => 3, 'minDelay' => 1, 'jitter' => false,
+                'sleep' => function (mixed $_ms) use (&$stopped): void {
+                    $stopped = true;
+                },
+            ]],
+        ], $rec->server());
+        [$res, $err] = ($h->utility->fetcher)($h->rootctx, 'http://api.test/x', [
+            'method' => 'GET', 'headers' => [],
+            'signal' => function () use (&$stopped): bool {
+                return $stopped;
+            },
+        ]);
+        $this->assertNull($res);
+        $this->assertSame('request_aborted', self::code($err));
+        $this->assertSame(1, $body->released, "the answer was let go {$body->released} time(s)");
+    }
+
 
     // --- timeout ------------------------------------------------------------
 
@@ -838,6 +911,23 @@ class FeatureTest extends TestCase
             ['name' => 'timeout', 'options' => ['active' => false]],
         ]);
         $this->assertTrue($h->op(['op' => 'load'])['ok']);
+    }
+
+    public function test_timeout_an_answer_that_comes_after_the_deadline_is_let_go_once(): void
+    {
+        $this->needs('timeout');
+        $clock = new FtClock();
+        $body = FtHarness::letGo();
+        $rec = new FtRecorder(function (int $_n) use ($clock, $body) {
+            $clock->advance(80);
+            return FtHarness::held(200, $body);
+        });
+        $h = new FtHarness([
+            ['name' => 'timeout', 'options' => ['ms' => 10, 'now' => $clock->now()]],
+        ], $rec->server());
+        $res = $h->op(['op' => 'load']);
+        $this->assertSame('timeout', self::code($res['err']));
+        $this->assertSame(1, $body->released, "the late answer was let go {$body->released} time(s)");
     }
 
 
@@ -989,7 +1079,7 @@ class FeatureTest extends TestCase
                 $seen++;
                 return $want;
             };
-            $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'maxBytes' => 100]]],
+            $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'size' => ['max' => 100]]]],
                 fn (): array => [$res, null]);
             [$out] = ($h->utility->fetcher)($h->rootctx, 'http://api.test/w/1', ['method' => 'GET']);
             $this->assertSame($reads, $seen, $what);
@@ -1008,7 +1098,7 @@ class FeatureTest extends TestCase
             $calls++;
             return [FtHarness::texted('"' . str_repeat('x', $sizes[str_replace('http://api.test', '', $url)] - 2) . '"'), null];
         };
-        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'maxBytes' => 100]]], $server);
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'size' => ['max' => 100]]]], $server);
         foreach ([
             ['/a', 1, 40], ['/b', 2, 80],
             // The oldest goes, and the two newest stay.
@@ -1069,6 +1159,31 @@ class FeatureTest extends TestCase
         $this->assertSame($sent[1]['json'], $b->json_func);
         $this->assertSame('RIFF2', $b->body);
         $this->assertSame(2, $h->client->_cache['bypass']);
+    }
+
+    public function test_cache_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once(): void
+    {
+        $this->needs('cache');
+        $shapes = [];
+        foreach ([['no reader', false, null], ['read by its json', true, null],
+            ['another type than json', false, 'audio/wav']] as [$shape, $reads, $mtype]) {
+            $body = FtHarness::letGo();
+            $answer = FtHarness::held(200, $body);
+            if (!$reads) {
+                unset($answer['json']);
+            }
+            if (null !== $mtype) {
+                $answer['headers'] = ['content-type' => $mtype];
+            }
+            $rec = new FtRecorder(fn (int $_n) => $answer);
+            $h = new FtHarness([
+                ['name' => 'cache'],
+            ], $rec->server());
+            $h->op(['op' => 'load', 'path' => '/w/1']);
+            $shapes[$shape] = $body->released;
+        }
+        $this->assertSame(['no reader' => 1, 'read by its json' => 0, 'another type than json' => 0], $shapes,
+            'the answers were let go ' . json_encode($shapes) . ' time(s)');
     }
 
     public function test_cache_refetches_after_the_ttl(): void

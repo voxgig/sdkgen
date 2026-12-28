@@ -4,12 +4,14 @@ const { inspect } = require('node:util')
 const { config } = require('./Config')
 const { Utility } = require('./utility/Utility')
 const { noBody, unreadableBody } = require('./utility/ResultBodyUtility')
-const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
+const { headerValue, isBinaryResponse, isEventStream } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
+const { cancelBody } = require('./utility/TransferUtility')
 const { DERIVED, OPTION, allows, featureOption, featurePath, option } = require('./utility/OptionUtility')
 const { directParams } = require('./utility/ParamUtility')
 const { directCtrl } = require('./utility/PrepareHeadersUtility')
 const { BinarySource, binary, makeBinary } = require('./utility/BinaryUtility')
+const { bareGuard } = require('./utility/OriginUtility')
 const { ProjectNameEntityBase } = require('./ProjectNameEntityBase')
 
 
@@ -98,13 +100,17 @@ class ProjectNameSDK {
       }
     }
 
-    // A signer wraps the base transport wherever it sits in the order: it
-    // inits after the last base feature and before every wrapping one.
+    // Base features init first, then the check of a bare request wraps their
+    // transport, then signers, wherever they sit in the order, then the rest.
     const role = (f) => this._rootctx.config.feature[f.name]?.transport
     const rest = this._features.filter((f) => 'sign' !== role(f))
     const at = rest.map(role).lastIndexOf('base') + 1
     const signers = this._features.filter((f) => 'sign' === role(f))
-    for (let f of [...rest.slice(0, at), ...signers, ...rest.slice(at)]) {
+    for (let f of rest.slice(0, at)) {
+      featureInit(this._rootctx, f)
+    }
+    this._utility.fetcher = bareGuard(this._utility.fetcher)
+    for (let f of [...signers, ...rest.slice(at)]) {
       featureInit(this._rootctx, f)
     }
 
@@ -247,13 +253,14 @@ class ProjectNameSDK {
       // throw `Unexpected end of JSON input` on an empty body.
       const headers = fetched.headers
       const empty = noBody(status, headers)
+      const events = isEventStream(status, headers)
 
+      const raw = fetched
       let json = undefined
       let text = empty ? '' : undefined
       let err = undefined
       if (!empty) {
         try {
-          const raw = fetched
           if ('function' === typeof raw.text) {
             text = await raw.text()
             json = '' === text.trim() ? undefined : JSON.parse(text)
@@ -267,12 +274,17 @@ class ProjectNameSDK {
             throw parseErr
           }
           text = text ?? parseErr.text
-          err = unreadableBody(ctx, {
+          err = events && null != text ? undefined : unreadableBody(ctx, {
             status, headers, text, sent: fetchdef.headers,
             failed: 200 <= status && status < 300 ? undefined :
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
           })
         }
+      }
+
+      const unreadBody = empty || ('function' !== typeof raw.text && 'function' !== typeof raw.json)
+      if (unreadBody) {
+        await cancelBody(raw)
       }
 
       // Bytes are not text: decoding them would invent characters.
@@ -283,7 +295,7 @@ class ProjectNameSDK {
         ok: null == err && status >= 200 && status < 300,
         status,
         headers: fetched.headers,
-        data: json,
+        data: events && null == json ? text : json,
         ...(verbatim ? { text } : {}),
         ...(null == err ? {} : { err: utility.clean(ctx, err) }),
       }

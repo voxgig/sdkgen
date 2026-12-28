@@ -10,6 +10,7 @@ require 'securerandom'
 require_relative 'base_feature'
 require_relative '../utility/media'
 require_relative '../utility/struct/voxgig_struct'
+require_relative '../utility/transfer'
 
 class ProjectNameCacheFeature < ProjectNameBaseFeature
   SAFE_METHODS = ["GET", "HEAD"].freeze
@@ -88,7 +89,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     if ttl > 0
       snapshot, data = _snapshot(res)
       size = self.class.size(snapshot)
-      if size > _max_bytes
+      if size > _size_max
         _track("bypass")
       else
         entry = { "expiry" => now + ttl, "scope" => self.class.scope(url), "size" => size, "snapshot" => snapshot }
@@ -186,7 +187,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     return false if true == res["unreadable"]
     status = res["status"]
     return false unless status.is_a?(Numeric) && status >= 200 && status < 300
-    return false if res["body"].is_a?(String) && res["body"].bytesize > _max_bytes
+    return false if res["body"].is_a?(String) && res["body"].bytesize > _size_max
     _json(res)
   end
 
@@ -207,6 +208,8 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       rescue StandardError
         given = nil
       end
+    else
+      ProjectNameUtilities.cancel_body(res)
     end
     snapshot = {
       "status" => res["status"],
@@ -250,7 +253,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     _drop(key)
     max = @options["max"].nil? ? 256 : @options["max"]
     # Ruby hashes preserve insertion order, so the first key is the oldest.
-    while !@store.empty? && (@store.size >= max || @size + entry["size"] > _max_bytes)
+    while !@store.empty? && (@store.size >= max || @size + entry["size"] > _size_max)
       _drop(@store.first[0])
     end
     @store[key] = entry
@@ -262,8 +265,10 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     @size -= entry["size"] unless entry.nil?
   end
 
-  def _max_bytes
-    @options["maxBytes"].nil? ? 33554432 : @options["maxBytes"]
+  def _size_max
+    size = @options["size"]
+    max = size["max"] if size.is_a?(Hash)
+    max.nil? ? 33554432 : max
   end
 
   def _now

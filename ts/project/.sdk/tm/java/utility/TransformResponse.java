@@ -23,6 +23,11 @@ final class TransformResponse {
       return null;
     }
 
+    if (ResultBody.isEventRecord(ctx)) {
+      result.resdata = result.body;
+      return result.resdata;
+    }
+
     Map<String, Object> transform =
         Helpers.toMapAny(Struct.getprop(ctx.point, "transform"));
     if (transform == null) {

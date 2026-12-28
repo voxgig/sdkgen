@@ -9,6 +9,7 @@ const types = @import("../core/types.zig");
 const sup = @import("support.zig");
 const media = @import("../core/utility.zig");
 const jsonparse = @import("../utility/jsonparse.zig");
+const transfer = @import("../core/transfer.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -268,7 +269,7 @@ fn full(track: *CacheTrack, options: Value, more: usize) bool {
 
 // Whether this much text is over the bound.
 fn over(options: Value, size: usize) bool {
-    return sup.fopt_num(options, "maxBytes", 33554432) < @as(f64, @floatFromInt(size));
+    return sup.fopt_num(sup.fopt_map(options, "size"), "max", 33554432) < @as(f64, @floatFromInt(size));
 }
 
 fn dropEntry(track: *CacheTrack, key: []const u8) void {
@@ -365,6 +366,9 @@ fn snapshot(res: Value) CacheSnapshot {
             h.setp(headers, lowerAlloc(kv.key_ptr.*), kv.value_ptr.*);
         }
     }
+
+    const jf = h.getp(res, "json");
+    if (jf != .function) transfer.cancelBody(res);
 
     const body = h.getp(res, "body");
     return .{

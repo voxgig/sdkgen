@@ -1133,7 +1133,10 @@ fn feature_cache_hands_on_unread_what_it_will_not_store() {
             }),
         );
         let f = Rc::new(RefCell::new(CacheFeature::new()));
-        let options = jo(vec![("ttl", Value::Num(10000.0)), ("maxBytes", Value::Num(100.0))]);
+        let options = jo(vec![
+            ("ttl", Value::Num(10000.0)),
+            ("size", jo(vec![("max", Value::Num(100.0))])),
+        ]);
         let h = fh_make(Some(Rc::new(move |_ctx, _url, _fd| Ok(res.clone()))), vec![(fr(&f), options)]);
         let fetch = h.utility.fetcher.borrow().clone();
         let get = jo(vec![("method", Value::str("GET"))]);
@@ -1166,7 +1169,10 @@ fn feature_cache_bounds_the_text_of_the_store() {
         Ok(fh_texted(&format!("\"{}\"", "x".repeat(size - 2)), Value::Noval))
     });
     let f = Rc::new(RefCell::new(CacheFeature::new()));
-    let options = jo(vec![("ttl", Value::Num(10000.0)), ("maxBytes", Value::Num(100.0))]);
+    let options = jo(vec![
+        ("ttl", Value::Num(10000.0)),
+        ("size", jo(vec![("max", Value::Num(100.0))])),
+    ]);
     let h = fh_make(Some(server), vec![(fr(&f), options)]);
     let steps = [
         ("/a", 1, 40),
@@ -3976,6 +3982,82 @@ fn feature_retry_never_asks_again_for_a_body_that_fails_inside() {
     let mut rest = Vec::new();
     let body = res.ctx.stream_in.borrow_mut().take();
     assert!(body.expect("the body").read_to_end(&mut rest).is_err(), "reading the body fails");
+}
+
+// A body the server leaves for the pipeline, counting the times it is let go.
+struct LetGo(Rc<RefCell<Vec<usize>>>, usize);
+
+impl std::io::Read for LetGo {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.borrow_mut()[self.1] += 1;
+    }
+}
+
+// Answers by the statuses given, the last repeating, each with a body.
+fn letgo_server(statuses: Vec<i64>) -> (FetcherFn, Rc<RefCell<Vec<usize>>>) {
+    let released = Rc::new(RefCell::new(Vec::new()));
+    let held = released.clone();
+    let server: FetcherFn = Rc::new(move |ctx, _url, _fetchdef| {
+        let n = held.borrow().len();
+        held.borrow_mut().push(0);
+        *ctx.stream_in.borrow_mut() = Some(Box::new(LetGo(held.clone(), n)));
+        Ok(fh_response(statuses[n.min(statuses.len() - 1)], Value::Noval, Value::Noval))
+    });
+    (server, released)
+}
+
+#[test]
+fn feature_retry_lets_go_of_an_answer_before_it_waits() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let (server, retried) = letgo_server(vec![503, 503, 200]);
+    let waits = Rc::new(RefCell::new(Vec::new()));
+    let (seen, at) = (retried.clone(), waits.clone());
+    let sleep = Value::func(move |_i, _v, _r, _s| {
+        at.borrow_mut().push(seen.borrow().clone());
+        Value::Noval
+    });
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&rf), jo(vec![
+        ("retries", Value::Num(3.0)),
+        ("minDelay", Value::Num(10.0)),
+        ("jitter", Value::Bool(false)),
+        ("sleep", sleep),
+    ]))]);
+    let res = h.op(opspec("load"));
+    assert!(res.ok, "{:?}", res.err.map(|e| e.msg));
+
+    let (server, spent) = letgo_server(vec![503]);
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&rf), jo(vec![("minDelay", Value::Num(0.0))]))]);
+    let (plan, _) = counted_plan(false);
+    let res = h.op(FhOpSpec { op: "update".into(), method: "PUT".into(), plan: Some(plan), ..Default::default() });
+    assert_eq!(fh_err_code(&res.err), "binary_source_spent");
+
+    let (server, aborted) = letgo_server(vec![503]);
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&rf), jo(vec![
+        ("minDelay", Value::Num(20000.0)),
+        ("maxDelay", Value::Num(20000.0)),
+        ("jitter", Value::Bool(false)),
+    ]))]);
+    let started = std::time::Instant::now();
+    let res = h.op(cancelled_op());
+    assert_aborted(&res, started);
+
+    assert_eq!(
+        format!("waits {:?}, retried {:?}, spent {:?}, aborted {:?}",
+            waits.borrow(), retried.borrow(), spent.borrow(), aborted.borrow()),
+        "waits [[1], [1, 1]], retried [1, 1, 0], spent [1], aborted [1]",
+        "the body of each answer retry does not hand on is let go before its wait"
+    );
 }
 
 #[test]

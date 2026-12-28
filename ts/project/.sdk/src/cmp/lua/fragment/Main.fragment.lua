@@ -21,6 +21,7 @@ local Spec = require("core.spec")
 local helpers = require("core.helpers")
 local unreadable_body = require("utility.unreadable_body")
 local media = require("utility.media")
+local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
 
@@ -403,6 +404,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
   local fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
 
   if fetch_err ~= nil then
+    transfer.cancel_body(fetched)
     return { ok = false, err = utility.clean(ctx, fetch_err) }, nil
   end
 
@@ -424,11 +426,12 @@ function ProjectNameSDK:_raw_request(fetchargs)
       content_length = headers["content-length"]
     end
     local no_body = status == 204 or status == 304 or tostring(content_length) == "0"
+    local events = media.is_event_stream(status, headers)
 
     local json_data = nil
     local body_err = nil
+    local jf = vs.getprop(fetched, "json")
     if not no_body then
-      local jf = vs.getprop(fetched, "json")
       if type(jf) == "function" then
         local ok, result = pcall(jf)
         if ok then
@@ -436,7 +439,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
         end
         -- Non-JSON body: json_data stays nil, status/headers preserved.
       end
-      if vs.getprop(fetched, "unreadable") == true then
+      if vs.getprop(fetched, "unreadable") == true and not events then
         local failed = nil
         if status < 200 or status >= 300 then
           failed = ctx:make_error("request_status",
@@ -445,6 +448,10 @@ function ProjectNameSDK:_raw_request(fetchargs)
         body_err = unreadable_body(ctx, status, headers, vs.getprop(fetched, "body"),
           fetchdef["headers"], failed)
       end
+    end
+    -- An answer whose body direct() does not read is let go.
+    if no_body or type(jf) ~= "function" then
+      transfer.cancel_body(fetched)
     end
 
     local out = {
@@ -458,6 +465,9 @@ function ProjectNameSDK:_raw_request(fetchargs)
     if type(text) == "string" and
         not media.is_binary_response(nil, media.header_value(headers, "content-type")) then
       out.text = text
+      if events and json_data == nil then
+        out.data = text
+      end
     end
     if body_err ~= nil then
       out.err = utility.clean(ctx, body_err)

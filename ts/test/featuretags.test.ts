@@ -31,7 +31,8 @@ async function generated(alter: (model: any) => void): Promise<{ warnings: any[]
   }
   return {
     warnings: warnings.filter((w: any) => 'feature-not-applicable' === w.point),
-    files: vol.toJSON(),
+    files: Object.fromEntries(Object.entries(vol.toJSON())
+      .map(([p, text]) => ['/' + Path.relative(STAGE, p).split(Path.sep).join('/'), text])),
   }
 }
 
@@ -123,7 +124,7 @@ describe('the features a target carries', () => {
   test('a project switches off an entry the target wrote as a default', () => {
     const dir = Path.join(SCAFFOLD, 'model', 'target')
     const compiled = (entry: string) => compileModel(
-      `@'${Path.join(dir, 'go.aontu')}'\n` +
+      `@'${Path.join(dir, 'go.aontu').split(Path.sep).join('/')}'\n` +
       `main: kit: target: go: feature: carries: { test: ${entry}, retry: ${entry} }\n` +
       'main: kit: target: go: feature: carries: retry: false',
       Path.join(dir, 'ts.aontu'), { schema: true })
@@ -155,7 +156,7 @@ describe('the features a target carries', () => {
       model.main.kit.feature.secrets.active = false
     })).files
     const tree = (all: any) => Object.fromEntries(Object.keys(all)
-      .filter((p: string) => p.startsWith(STAGE + '/ts/')).map((p: string) => [p, all[p]]))
+      .filter((p: string) => p.startsWith('/ts/')).map((p: string) => [p, all[p]]))
     ok(Object.keys(tree(files)).some((p: string) => p.includes('/src/feature/log/')))
     deepStrictEqual(Object.keys(tree(files)), Object.keys(tree(without)))
     for (const p of Object.keys(tree(files))) {

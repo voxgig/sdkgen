@@ -109,7 +109,10 @@ the payload is there verbatim: key order, number spelling, and escapes as
 the server sent them. A response with no body, such as a `204`, a `304`,
 or a zero `content-length`, has the empty string as its `text`, as a
 `direct()` result has. An endpoint whose response is raw text keeps that
-text twice: in the record under `$body`, and as `text`. A call reaches
+text twice: in the record under `$body`, and as `text`. So does a call that
+gets an event stream, a body of the type `text/event-stream`, where the
+endpoint declares JSON. The response transform does not read that text, and
+a `list` fails instead, since a stream is no list of records. A call reaches
 the result through its control's `explain` record (`explain.result`), and
 a failed call through the error's `result`. Both are cleaned copies:
 cleaning masks a credential in the text and describes a body of bytes
@@ -306,10 +309,11 @@ body, and `text`, the body as the transport read it before parsing, so a
 caller can show a payload verbatim. A response with no body, such as a
 `204`, a `304`, or a zero `content-length`, has the empty string as its
 `text`. A body that is not JSON keeps its `text` beside the error that
-says so. A response that declares a type other than text, such as an
-image, has no `text`, since bytes decoded as characters are not the
-payload. A failure before any response, or a transport that offers no
-text, leaves `text` unset. `graphql()` returns the same `text`.
+says so. An event stream is no error: its text is the `data` as well. A
+response that declares a type other than text, such as an image, has no
+`text`, since bytes decoded as characters are not the payload. A failure
+before any response, or a transport that offers no text, leaves `text`
+unset. `graphql()` returns the same `text`.
 
 **Migration.** Before this release a `direct()` result carried no
 `text`. The field is new, and nothing that read the other fields

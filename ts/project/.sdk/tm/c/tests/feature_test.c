@@ -962,7 +962,7 @@ static void test_cache_hands_on_unread_what_it_will_not_store(void) {
     Counted c = {call_json(getp(cases[i].res, "json")), 0};
     setp(cases[i].res, "json", vfn(counted_read, &c));
     Feature* f = feature_cache_new();
-    FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "maxBytes", v_num(100))}};
+    FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "size", cmap(1, "max", v_num(100)))}};
     FhHarness h = fh_make(fh_recorder(rep_same, cases[i].res, NULL), feats, 1);
     PNError* err = NULL;
     voxgig_value* out = h.utility->fetcher->fn(h.utility->fetcher, h.rootctx, "http://api.test/w/1",
@@ -1003,7 +1003,7 @@ static void test_cache_bounds_the_text_of_the_store(void) {
   int calls = 0;
   Fetcher srv = {sized_fetch, &calls};
   Feature* f = feature_cache_new();
-  FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "maxBytes", v_num(100))}};
+  FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "size", cmap(1, "max", v_num(100)))}};
   FhHarness h = fh_make(&srv, feats, 1);
   for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
     voxgig_value* data = fh_op(&h, op_load_path(steps[i].path)).data;
@@ -2818,6 +2818,127 @@ static void test_retry_download_body_not_retried(void) {
   CHECK(NULL != err && 1 == rec_count(calls), "retry download: the body fails, not requested again");
 }
 
+// =============================================================================
+// an answer the SDK does not hand on is let go, once
+// =============================================================================
+
+typedef struct {
+  int64_t statuses[4];
+  int nstatus;
+  int64_t* clock; // advanced by lag on each call, when set
+  int64_t lag;
+  bool fail;      // an error comes beside each answer
+  int released[4];
+} LgServer;
+
+static voxgig_value* lg_stream(void* ud, voxgig_value* arg) {
+  if (v_str_eq(arg, "cancel")) (*(int*)ud)++;
+  return voxgig_new_undef();
+}
+
+static voxgig_value* lg_reply(void* ud, int64_t n, voxgig_value* fetchdef, Context* ctx,
+                              PNError** err) {
+  (void)fetchdef;
+  LgServer* srv = (LgServer*)ud;
+  if (NULL != srv->clock) *srv->clock += srv->lag;
+  int64_t status = n <= srv->nstatus ? srv->statuses[n - 1] : 200;
+  voxgig_value* res = fh_response(status, cmap(1, "id", v_str("w1")), v_undef());
+  setp(res, "stream", vfn(lg_stream, &srv->released[n < 4 ? n - 1 : 3]));
+  *err = srv->fail ? context_make_error(ctx, "boom", "boom") : NULL;
+  return res;
+}
+
+static FhHarness lg_retry(LgServer* srv, voxgig_value* sleep) {
+  FhFeat feats[] = {{feature_retry_new(), cmap(4, "retries", v_num(3), "minDelay", v_num(1),
+    "jitter", v_bool(false), "sleep", sleep)}};
+  return fh_make(fh_recorder(lg_reply, srv, NULL), feats, 1);
+}
+
+static voxgig_value* lg_raise(void* ud, voxgig_value* arg) {
+  (void)arg;
+  *(volatile int*)ud = 1;
+  return voxgig_new_undef();
+}
+
+static void test_letgo_retry(void) {
+  if (!fh_present("retry")) return;
+  FhClock clock = fh_clock_new();
+  LgServer srv = { { 503, 503 }, 2, NULL, 0, false, { 0 } };
+  FhHarness h = lg_retry(&srv, fh_sleep_fn(&clock));
+  FhOpResult res = fh_op(&h, op_load());
+  char got[32];
+  snprintf(got, sizeof(got), "%d %d %d", srv.released[0], srv.released[1], srv.released[2]);
+  CHECK(res.ok, "let go: retry succeeds on its third attempt");
+  CHECK_STR_EQ(got, "1 1 0", "let go: each answer retry tries again after, once");
+
+  LgServer spent = { { 503 }, 1, NULL, 0, false, { 0 } };
+  h = lg_retry(&spent, fh_sleep_fn(&clock));
+  res = fh_op(&h, ft_put("PUT", vfn(ft_parts, calloc(1, sizeof(int))), false));
+  CHECK_STR_EQ(fh_err_code(res.err), "binary_source_spent", "let go: a spent stream");
+  CHECK_INT_EQ(spent.released[0], 1, "let go: the answer a spent stream ends on, once");
+
+  static volatile int flag;
+  flag = 0;
+  LgServer waited = { { 503 }, 1, NULL, 0, false, { 0 } };
+  h = lg_retry(&waited, vfn(lg_raise, (void*)&flag));
+  FhOpSpec o = op_load();
+  o.ctrl = cmap(1, "signal", cancel_signal(&flag));
+  res = fh_op(&h, o);
+  CHECK_STR_EQ(fh_err_code(res.err), "request_aborted", "let go: the caller ends the wait");
+  CHECK_INT_EQ(waited.released[0], 1, "let go: the answer in hand when the wait ends, once");
+}
+
+static void test_letgo_timeout(void) {
+  if (!fh_present("timeout")) return;
+  int released[2];
+  for (int i = 0; i < 2; i++) {
+    FhClock clock = fh_clock_new();
+    LgServer srv = { { 200 }, 1, clock.t, 60, 1 == i, { 0 } };
+    FhFeat feats[] = {{feature_timeout_new(), cmap(2, "ms", v_num(10), "now", fh_now_fn(&clock))}};
+    FhHarness h = fh_make(fh_recorder(lg_reply, &srv, NULL), feats, 1);
+    CHECK_STR_EQ(fh_err_code(fh_op(&h, op_load()).err), "timeout", "let go: the deadline passed");
+    released[i] = srv.released[0];
+  }
+  char got[48];
+  snprintf(got, sizeof(got), "late %d, beside an error %d", released[0], released[1]);
+  CHECK_STR_EQ(got, "late 1, beside an error 1", "let go: the answer timeout refuses, once");
+}
+
+typedef struct {
+  const char* shape;
+  int released;
+} LgCached;
+
+static voxgig_value* lg_cached(void* ud, int64_t n, voxgig_value* fetchdef, Context* ctx,
+                               PNError** err) {
+  (void)n; (void)fetchdef; (void)ctx;
+  LgCached* c = (LgCached*)ud;
+  voxgig_value* res = 0 == strcmp(c->shape, "read by its json")
+    ? fh_response(200, cmap(1, "id", v_str("w1")), v_undef())
+    : cmap(3, "status", v_num(200), "statusText", v_str("OK"), "headers",
+        0 == strcmp(c->shape, "another type than JSON")
+          ? cmap(1, "content-type", v_str("audio/wav")) : v_map());
+  setp(res, "stream", vfn(lg_stream, &c->released));
+  *err = NULL;
+  return res;
+}
+
+static void test_letgo_cache(void) {
+  if (!fh_present("cache")) return;
+  LgCached shapes[] = { { "no reader", 0 }, { "read by its json", 0 },
+    { "another type than JSON", 0 } };
+  for (int i = 0; i < 3; i++) {
+    FhFeat feats[] = {{feature_cache_new(), v_undef()}};
+    FhHarness h = fh_make(fh_recorder(lg_cached, &shapes[i], NULL), feats, 1);
+    fh_op(&h, op_load_path("/w/1"));
+  }
+  char got[96];
+  snprintf(got, sizeof(got), "no reader %d, read by its json %d, another type than JSON %d",
+    shapes[0].released, shapes[1].released, shapes[2].released);
+  CHECK_STR_EQ(got, "no reader 1, read by its json 0, another type than JSON 0",
+    "let go: the answer a replay stands in for, its body unread, once");
+}
+
 static voxgig_value* ft_transfer(const char* direction, const char* key, voxgig_value* value) {
   voxgig_value* t = cmap(2, "slot", v_str("audio"), "direction", v_str(direction));
   if (NULL != key) setp(t, key, value);
@@ -3114,6 +3235,9 @@ int main(void) {
   RUN(test_retry_stream_post_keyed);
   RUN(test_retry_bytes_unchanged);
   RUN(test_retry_download_body_not_retried);
+  RUN(test_letgo_retry);
+  RUN(test_letgo_timeout);
+  RUN(test_letgo_cache);
   RUN(test_metrics_audit_bytes_moved);
   RUN(test_validate_binary_content);
 

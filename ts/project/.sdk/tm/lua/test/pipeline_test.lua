@@ -57,6 +57,18 @@ local function transport_resp(status, data, headers)
 end
 
 
+-- A transport's answer that counts the times it is let go; `reads` keeps its json().
+local function counted(status, reads)
+  local answer = transport_resp(status, { ok = status < 400 })
+  if not reads then
+    answer.json = nil
+  end
+  answer.released = 0
+  answer.cancel = function() answer.released = answer.released + 1 end
+  return answer
+end
+
+
 local function base_ctx(over)
   over = over or {}
   local ctx = Context.new({ opname = over.opname or "" }, nil)
@@ -270,6 +282,29 @@ describe("pipeline", function()
       local out, err = ctx.utility.make_response(ctx)
       assert.is_nil(err)
       assert.are.equal(preset, out)
+    end)
+
+    -- A failed call's answer that offers no json(): no step reads its body.
+    it("an unread answer to a failed call is let go once", function()
+      local shapes = {}
+      for _, case in ipairs({ { "its own error", 200, false }, { "a failed status", 503, false },
+          { "read by its json", 503, true } }) do
+        local shape, status, reads = case[1], case[2], case[3]
+        local answer = counted(status, reads)
+        if status == 200 then
+          answer.err = ProjectNameError.new("own", "own", nil)
+        end
+        local ctx = base_ctx({})
+        ctx.spec = Spec.new({ step = "s" })
+        ctx.response = Response.new(answer)
+        ctx.result = Result.new({})
+        local _, err = ctx.utility.make_response(ctx)
+        assert.is_nil(err, shape)
+        assert.is_not_nil(ctx.result.err, shape)
+        shapes[shape] = answer.released
+      end
+      assert.are.same({ ["its own error"] = 1, ["a failed status"] = 1, ["read by its json"] = 0 },
+        shapes, "the answers were let go " .. vs.jsonify(shapes, { indent = 0 }) .. " time(s)")
     end)
   end)
 
@@ -558,6 +593,65 @@ describe("pipeline", function()
       local out, err = ctx.utility.make_request(ctx)
       assert.is_nil(err)
       assert.are.equal(preset, out)
+    end)
+
+    it("an answer beside an error is let go once", function()
+      local boom = ProjectNameError.new("boom", "boom", nil)
+      local answer = counted(200, true)
+      local ctx = request_ctx(function() return answer, boom end)
+      local r, err = ctx.utility.make_request(ctx)
+      assert.is_nil(err)
+      assert.are.equal(boom, r.err)
+      assert.are.equal(1, answer.released, "the answer was let go " .. answer.released .. " time(s)")
+    end)
+
+    it("an answer that comes as the signal is set is let go once", function()
+      local stopped = false
+      local answer = counted(200, true)
+      local ctx = request_ctx(function()
+        stopped = true
+        return answer, nil
+      end)
+      ctx.ctrl.signal = function() return stopped end
+      local r, err = ctx.utility.make_request(ctx)
+      assert.is_nil(err)
+      assert.are.equal("request_aborted", r.err and r.err.code)
+      assert.are.equal(1, answer.released, "the answer was let go " .. answer.released .. " time(s)")
+    end)
+  end)
+
+
+  -- direct() hands on what it reads of an answer, and lets the rest go.
+  describe("direct", function()
+
+    local function direct(fetch)
+      local sdk = require("project-name-_sdk")
+      local client = sdk.new(runner.at_path({ auth = { active = false },
+        base = "http://direct.test/api", system = { fetch = fetch } }))
+      return client:direct({ path = "/thing" })
+    end
+
+    it("an answer returned beside an error is let go once", function()
+      local answer = counted(200, true)
+      local res = direct(function() return answer, "read: connection reset by peer" end)
+      assert.is_false(res.ok)
+      assert.is_not_nil(res.err)
+      assert.are.equal(1, answer.released,
+        "the answer returned beside the error was let go " .. answer.released .. " time(s)")
+    end)
+
+    it("an answer whose body direct() does not read is let go once", function()
+      local shapes = {}
+      for _, case in ipairs({ { "no content", 204, true }, { "no reader", 200, false },
+          { "read", 200, true } }) do
+        local shape, status, reads = case[1], case[2], case[3]
+        local answer = counted(status, reads)
+        local res = direct(function() return answer, nil end)
+        assert.is_true(res.ok, shape)
+        shapes[shape] = answer.released
+      end
+      assert.are.same({ ["no content"] = 1, ["no reader"] = 1, ["read"] = 0 }, shapes,
+        "the answers were let go " .. vs.jsonify(shapes, { indent = 0 }) .. " time(s)")
     end)
   end)
 
@@ -1097,6 +1191,150 @@ describe("pipeline", function()
       ctx.result = Result.new({})
       ctx.utility.result_body(ctx)
       assert.is_nil(ctx.result.body)
+    end)
+  end)
+
+
+  -- A server that answers with an event stream where the model gives JSON: its
+  -- text is the record.
+  describe("event stream", function()
+    local sdk = require("project-name-_sdk")
+    local json = require("dkjson")
+    local EVENTS = "text/event-stream"
+    local TEXT = "event: ping\ndata: {\"id\": \"é1\"}\n\ndata: [DONE]\n\n"
+
+    -- A client whose transport answers so, as the built-in one does.
+    local function client_of(status, ctype, text, options)
+      local data, _, failed = json.decode(text)
+      local opts = {
+        auth = { active = false },
+        base = "http://events.example.test",
+        system = {
+          fetch = function()
+            return {
+              status = status,
+              statusText = "X",
+              headers = { ["content-type"] = ctype },
+              json = function() return data end,
+              body = text,
+              unreadable = failed ~= nil and text ~= "",
+            }, nil
+          end,
+        },
+      }
+      for key, val in pairs(options or {}) do
+        opts[key] = val
+      end
+      return sdk.new(runner.at_path(opts))
+    end
+
+    local function ran(opname, status, ctype, text, options)
+      local client = client_of(status, ctype, text, options)
+      local utility = client:get_utility()
+      local ctx = utility.make_context({ opname = opname, client = client, utility = utility }, client:get_root_ctx())
+      ctx.point = { response = { kind = "json", media = "application/json" }, transform = { res = "`body.item`" } }
+      ctx.spec = Spec.new({
+        base = "http://events.example.test", path = "thing", method = "POST", headers = {}, step = "s",
+      })
+      for _, step in ipairs({ "make_request", "make_response", "make_result" }) do
+        local _, err = utility[step](ctx)
+        assert.is_nil(err)
+      end
+      return ctx
+    end
+
+    it("its text is the record, which no response transform reads", function()
+      for _, opname in ipairs({ "load", "create", "update", "patch", "remove" }) do
+        local result = ran(opname, 200, EVENTS, TEXT).result
+        assert.is_nil(result.err)
+        assert.is_true(result.ok)
+        assert.are.equal(TEXT, result.text)
+        assert.are.same({ ["$body"] = TEXT }, result.resdata)
+      end
+    end)
+
+    it("its type counts in any case, and with parameters", function()
+      for _, ctype in ipairs({ EVENTS .. "; charset=utf-8", "TEXT/Event-Stream", EVENTS .. " ;x=y" }) do
+        assert.are.same({ ["$body"] = TEXT }, ran("create", 200, ctype, TEXT).result.resdata)
+      end
+    end)
+
+    it("an empty one is an empty text, and a 204 has none", function()
+      assert.are.same({ ["$body"] = "" }, ran("load", 200, EVENTS, "").result.resdata)
+      local result = ran("load", 204, EVENTS, "").result
+      assert.is_true(result.ok)
+      assert.is_nil(result.resdata)
+    end)
+
+    -- A server may send plain JSON under this type, which has always given its record.
+    it("a body that is one JSON value is its record, not a text", function()
+      assert.are.same({ id = "e1" }, ran("load", 200, EVENTS, '{"item": {"id": "e1"}}').result.resdata)
+    end)
+
+    it("a list, another type and a failed status keep their errors", function()
+      for _, case in ipairs({
+        { "list", 200, EVENTS, "response_content_type" },
+        { "load", 200, "text/html", "response_content_type" },
+        { "load", 200, "text/plain", "response_content_type" },
+        { "load", 401, EVENTS, "request_status" },
+      }) do
+        local result = ran(case[1], case[2], case[3], TEXT).result
+        assert.is_false(result.ok)
+        assert.are.equal(case[4], result.err.code)
+        assert.is_truthy(string.find(result.err.msg, "body: event: ping", 1, true))
+      end
+    end)
+
+    it("it is held to limit.buffer, and read once from a reader", function()
+      local options = { limit = { buffer = 64 } }
+      local kept = string.rep("x", 64)
+      assert.are.same({ ["$body"] = kept }, ran("load", 200, EVENTS, kept, options).result.resdata)
+      assert.are.equal("response_too_large", ran("load", 200, EVENTS, kept .. "x", options).result.err.code)
+
+      local reads, cancelled = 0, 0
+      options.system = {
+        fetch = function()
+          return {
+            status = 200, statusText = "OK", headers = { ["content-type"] = EVENTS },
+            stream = function()
+              reads = reads + 1
+              return reads <= 100 and string.rep("x", 40) or nil
+            end,
+            cancel = function() cancelled = cancelled + 1 end,
+          }, nil
+        end,
+      }
+      assert.are.equal("response_too_large", ran("load", 200, EVENTS, "", options).result.err.code)
+      assert.are.same({ 2, 1 }, { reads, cancelled })
+    end)
+
+    it("a cleaned copy masks a secret in it, and calls it no file", function()
+      local secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+      local ctx = ran("load", 200, EVENTS, "data: " .. secret .. "\n\n",
+        { clean = { values = { secret }, mask = "[redacted]" } })
+      assert.are.same({ ["$body"] = "data: [redacted]\n\n" }, ctx.utility.clean(ctx, ctx.result.body))
+    end)
+
+    it("direct answers its text as the data", function()
+      local function direct(status, ctype, text)
+        return client_of(status, ctype, text):direct({ method = "POST", path = "thing", body = { stream = true } })
+      end
+      for _, text in ipairs({ TEXT, "" }) do
+        local res = direct(200, EVENTS .. "; charset=utf-8", text)
+        assert.is_true(res.ok)
+        assert.is_nil(res.err)
+        assert.are.equal(text, res.data)
+        assert.are.equal(text, res.text)
+      end
+      assert.are.same({ id = "e1" }, direct(200, EVENTS, '{"id": "e1"}').data)
+      for _, case in ipairs({
+        { 200, "text/html", "response_content_type" },
+        { 401, EVENTS, "request_status" },
+      }) do
+        local res = direct(case[1], case[2], TEXT)
+        assert.is_false(res.ok)
+        assert.are.equal(case[3], res.err.code)
+      end
     end)
   end)
 end)

@@ -7,6 +7,7 @@ import { cancelBody } from '../../utility/TransferUtility'
 import {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } from '../../utility/OptionUtility'
+import { bareOf } from '../../utility/OriginUtility'
 import {
   dropHeaders, ownNames, schemeNames, sentCookies, setCookies,
 } from '../../utility/PrepareHeadersUtility'
@@ -511,8 +512,13 @@ class SecretsFeature extends BaseFeature {
         "secrets: token exchange failed: " + status + " from " + url)
     }
 
-    const body = "function" === typeof res.json ? await res.json() : res.body
+    const read = "function" === typeof res.json
+    const body = read ? await res.json() : res.body
     const token = null == body ? undefined : body[x.response]
+
+    if (!read) {
+      await cancelBody(res)
+    }
 
     if ("string" !== typeof token || "" === token) {
       throw new Error(
@@ -547,7 +553,7 @@ class SecretsFeature extends BaseFeature {
     const x = this._exchange
     const max = null == x ? 0 : x.retries
 
-    if (!this._authon() || this._owns(ctx)) {
+    if (null != bareOf(ctx, url, fetchdef) || !this._authon() || this._owns(ctx)) {
       return inner(ctx, url, fetchdef)
     }
 

@@ -2,7 +2,9 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { headerValue, isJsonMedia } = require('../../utility/MediaUtility')
+const { bareOf } = require('../../utility/OriginUtility')
 const { jsonify } = require('../../utility/StructUtility')
+const { cancelBody } = require('../../utility/TransferUtility')
 
 
 // Response caching for safe (read) requests. Wraps the active transport and
@@ -38,8 +40,10 @@ class CacheFeature extends BaseFeature {
     const utility = ctx.utility
     const inner = utility.fetcher
 
+    // A request to another origin is not the API's to keep.
     utility.fetcher = async function (ctx2, url, fetchdef) {
-      return self._through(ctx2, url, fetchdef, inner)
+      return null != bareOf(ctx2, url, fetchdef) ? inner(ctx2, url, fetchdef) :
+        self._through(ctx2, url, fetchdef, inner)
     }
   }
 
@@ -91,7 +95,7 @@ class CacheFeature extends BaseFeature {
       const ttl = cacheLifetime(snapshot.headers,
         null == this._options.ttl ? 5000 : this._options.ttl)
       const size = (snapshot.reads ? snapshot.text : jsonify(snapshot.data, { indent: 0 })).length
-      if (ttl <= 0 || this._maxBytes() < size) {
+      if (ttl <= 0 || this._sizeMax() < size) {
         this._track('bypass')
         return this._replay(snapshot, data)
       }
@@ -161,8 +165,11 @@ class CacheFeature extends BaseFeature {
         unread = null == text ? err : undefined
       }
     }
+    else if ('function' === typeof res.json) {
+      try { data = await res.json() } catch (_e) { }
+    }
     else {
-      try { data = await res.json?.() } catch (_e) { }
+      await cancelBody(res)
     }
     const headers = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {
@@ -170,6 +177,7 @@ class CacheFeature extends BaseFeature {
     }
     const snapshot = {
       status: res.status, statusText: res.statusText, headers, reads, text, unread, failed,
+      url: res.url,
       data: reads ? undefined : copyValue(data),
     }
     return { snapshot, data: reads ? data : copyValue(data) }
@@ -190,6 +198,8 @@ class CacheFeature extends BaseFeature {
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
+      // Where the answer came from, which the cost feature checks before it reads a price.
+      ...('string' === typeof snapshot.url ? { url: snapshot.url } : {}),
       body: 'not-used',
       json: async () => data ??= this._body(snapshot),
       ...(!snapshot.reads ? {} : {
@@ -214,7 +224,7 @@ class CacheFeature extends BaseFeature {
     this._drop(key)
     const max = null == this._options.max ? 256 : this._options.max
     while (0 < this._store.size &&
-      (max <= this._store.size || this._maxBytes() < this._size + entry.size)) {
+      (max <= this._store.size || this._sizeMax() < this._size + entry.size)) {
       this._drop(this._store.keys().next().value)
     }
     this._store.set(key, entry)
@@ -231,8 +241,8 @@ class CacheFeature extends BaseFeature {
   }
 
 
-  _maxBytes() {
-    return null == this._options.maxBytes ? 33554432 : this._options.maxBytes
+  _sizeMax() {
+    return this._options.size?.max ?? 33554432
   }
 
 

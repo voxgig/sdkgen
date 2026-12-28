@@ -5,7 +5,7 @@ import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.transfer import transfer_of
+from projectname_sdk.utility.transfer import cancel_body, transfer_of
 
 
 # Per-request timeout. Wraps the active transport with a deadline of `ms`
@@ -62,6 +62,7 @@ class ProjectNameTimeoutFeature(ProjectNameBaseFeature):
 
         if elapsed > ms:
             self._track(ctx, ms)
+            cancel_body(res)
             return None, ctx.make_error("timeout",
                 "Request exceeded timeout of " + str(ms) + "ms")
 

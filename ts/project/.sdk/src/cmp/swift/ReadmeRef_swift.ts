@@ -1,7 +1,7 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityClassName, entityCollection } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -179,6 +179,9 @@ This escape hatch never throws — branch on \`result.entries["ok"]\`.
 Prepare a fetch definition without sending. Returns the \`fetchdef\` and throws on error.
 
 `)
+
+
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
 
 
     // Entity reference sections

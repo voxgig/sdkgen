@@ -454,6 +454,54 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # Each answer retry does not hand on is let go once, before it waits; the
+  # one it hands on is not. One count per answer, in the order they came.
+  defp let_go_retry(reply, fd, sleep \\ nil) do
+    released = :counters.new(8, [])
+    made = :counters.new(1, [])
+
+    server = fn _fctx, _u, _fd ->
+      :counters.add(made, 1, 1)
+      n = :counters.get(made, 1)
+      {status, err} = reply.(n)
+      res = FH.make_response(status, S.jm(["n", n]))
+      S.setprop(res, "cancel", fn -> :counters.add(released, n, 1) end)
+      {res, err}
+    end
+
+    sleep = sleep || FH.clock_sleep(FH.make_clock())
+    h = harness([fspec("retry", %{"retries" => 3, "minDelay" => 10, "jitter" => false, "sleep" => sleep})],
+      %{server: server})
+
+    S.getprop(h.utility, "fetcher").(h.rootctx, "http://api.test/x", fd)
+    Enum.map_join(1..:counters.get(made, 1), " ", &Integer.to_string(:counters.get(released, &1)))
+  end
+
+  test "retry lets go of an answer it does not hand on, once" do
+    if has?("retry") do
+      get = fn -> S.jm(["method", "GET", "headers", S.jm([])]) end
+      retried = let_go_retry(fn n -> {if(n < 3, do: 503, else: 200), nil} end, get.())
+
+      spent =
+        let_go_retry(fn _ -> {503, nil} end,
+          S.jm(["method", "PUT", "headers", S.jm([]), "body", Stream.map(["str", "eam"], & &1)]))
+
+      cancelled = :counters.new(1, [])
+
+      aborted =
+        let_go_retry(fn _ -> {503, nil} end,
+          S.jm(["method", "GET", "headers", S.jm([]), "signal", fn -> :counters.get(cancelled, 1) == 1 end]),
+          fn _ -> :counters.put(cancelled, 1, 1) end)
+
+      beside =
+        let_go_retry(fn n -> if(n == 1, do: {500, ProjectName.Error.new("boom", "boom")}, else: {200, nil}) end,
+          get.())
+
+      assert "retried #{retried}, spent #{spent}, aborted #{aborted}, beside an error #{beside}" ==
+               "retried 1 1 0, spent 1, aborted 1, beside an error 1 0"
+    end
+  end
+
   # === cancel ===
 
   # A signal that answers true soon after the call starts ends each wait at
@@ -599,6 +647,31 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # The transport answers at once, so the answer is late by the clock alone.
+  test "timeout lets go of an answer it gives up on, once" do
+    if has?("timeout") do
+      let_go = fn err ->
+        clock = FH.make_clock()
+        released = :counters.new(1, [])
+
+        server = fn _fctx, _u, _fd ->
+          FH.clock_advance(clock, 5000)
+          res = FH.make_response(200, H.deep(%{"ok" => true}))
+          S.setprop(res, "cancel", fn -> :counters.add(released, 1, 1) end)
+          {res, err}
+        end
+
+        h = harness([fspec("timeout", %{"ms" => 2000, "now" => FH.clock_now(clock)})], %{server: server})
+        assert FH.op(h, %{}).error.code == "timeout"
+        :counters.get(released, 1)
+      end
+
+      late = let_go.(nil)
+      beside = let_go.(ProjectName.Error.new("boom", "boom"))
+      assert "late #{late}, beside an error #{beside}" == "late 1, beside an error 1"
+    end
+  end
+
   # === ratelimit ===
 
   test "ratelimit throttles once the burst is spent" do
@@ -705,6 +778,38 @@ defmodule ProjectName.FeatureTest do
              "the cache handed on a copy it had read"
       assert S.getprop(S.getprop(b.ctx, "response"), "sent") == 2
       assert S.getprop(track(h, "_cache"), "bypass") == 2
+    end
+  end
+
+  test "cache lets go of the answer a replay stands in for, its body unread, once" do
+    if has?("cache") do
+      let_go = fn shape ->
+        released = :counters.new(1, [])
+
+        server = fn _fctx, _u, _fd ->
+          headers =
+            if shape == "another type than JSON", do: S.jm(["content-type", "audio/wav"]), else: S.jm([])
+
+          res =
+            if shape == "read by its json",
+              do: FH.make_response(200, H.deep(%{"id" => "w1"}), headers),
+              else: S.jm(["status", 200, "statusText", "OK", "headers", headers])
+
+          S.setprop(res, "cancel", fn -> :counters.add(released, 1, 1) end)
+          {res, nil}
+        end
+
+        h = harness([fspec("cache")], %{server: server})
+        FH.op(h, %{path: "/w/1"})
+        :counters.get(released, 1)
+      end
+
+      unread = let_go.("no reader")
+      read = let_go.("read by its json")
+      other = let_go.("another type than JSON")
+
+      assert "no reader #{unread}, read by its json #{read}, another type than JSON #{other}" ==
+               "no reader 1, read by its json 0, another type than JSON 0"
     end
   end
 
@@ -864,7 +969,7 @@ defmodule ProjectName.FeatureTest do
         end)
 
         server = fn _ctx, _url, _fd -> {res, nil} end
-        h = harness([fspec("cache", %{"ttl" => 10000, "maxBytes" => 100})], %{server: server})
+        h = harness([fspec("cache", %{"ttl" => 10000, "size" => %{"max" => 100}})], %{server: server})
         fetcher = S.getprop(h.utility, "fetcher")
         {out, err} = fetcher.(h.rootctx, "http://api.test/w/1", S.jm(["method", "GET"]))
         assert err == nil, what
@@ -886,7 +991,7 @@ defmodule ProjectName.FeatureTest do
           {FH.make_texted("\"" <> String.duplicate("x", long - 2) <> "\""), nil}
         end)
 
-      h = harness([fspec("cache", %{"ttl" => 10000, "maxBytes" => 100})], %{server: server})
+      h = harness([fspec("cache", %{"ttl" => 10000, "size" => %{"max" => 100}})], %{server: server})
       cache = FH.feature(h, "cache")
 
       for {path, wanted, total} <- [

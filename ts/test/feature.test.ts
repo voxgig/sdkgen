@@ -551,9 +551,9 @@ describe('feature:cache', () => {
       strictEqual(await res.json(), await res.json(), 'two reads of one answer give two bodies')
     })
 
-    test(lang + ': maxBytes bounds the text of the whole store, oldest out first', async () => {
+    test(lang + ': size.max bounds the text of the whole store, oldest out first', async () => {
       const sizes: Record<string, number> = { '/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101 }
-      const c = cached({ maxBytes: 100 }, (path) => texted(JSON.stringify('x'.repeat(sizes[path] - 2))))
+      const c = cached({ size: { max: 100 } }, (path) => texted(JSON.stringify('x'.repeat(sizes[path] - 2))))
       await c.load('/a')
       await c.load('/b')
       strictEqual(c.total(), 80)
@@ -579,11 +579,20 @@ describe('feature:cache', () => {
     })
 
     test(lang + ': values are counted by the length of their text', async () => {
-      const c = cached({ maxBytes: 20 }, (path) => makeResponse(200, { v: '/over' === path ? 'x'.repeat(13) : 'x' }))
+      const c = cached({ size: { max: 20 } }, (path) => makeResponse(200, { v: '/over' === path ? 'x'.repeat(13) : 'x' }))
       await c.load('/w')
       strictEqual(c.total(), '{"v":"x"}'.length)
       await c.load('/over')
       strictEqual(c.h.client._cache.bypass, 1)
+    })
+
+    test(lang + ': the store holds 33554432 characters where the option or its map is missing', async () => {
+      for (const options of [{}, { size: {} }]) {
+        const c = cached(options, (path) => texted(JSON.stringify('x'.repeat('/over' === path ? 33554431 : 33554430))))
+        await c.load('/most')
+        await c.load('/over')
+        deepStrictEqual([c.total(), c.h.client._cache.miss, c.h.client._cache.bypass], [33554432, 1, 1])
+      }
     })
 
     test(lang + ': an entry replaced, expired, evicted or dropped by a write gives its text back', async () => {
@@ -1773,6 +1782,52 @@ describe('feature:paging', () => {
     strictEqual(ctrl.paging.next, undefined)
     strictEqual(ctrl.paging.foreign, 'https://elsewhere.test/widget?after=b3')
   })
+
+  for (const lang of ['ts', 'js'] as const) {
+    test(lang + ': a link to a server the operation declares is followed there', async () => {
+      const point = { servers: [{ url: 'https://files.api.test/v1' }] }
+      let calls = 0
+      const rec = recordingServer(() => 1 === ++calls ?
+        makeResponse(200, [1], { link: '<https://files.api.test/v1/widget?after=b3>; rel="next"' }) :
+        makeResponse(200, [2]))
+      const h = makeClient({ features: [{ name: 'paging' }], server: rec.server, lang })
+      const ctrl: any = {}
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      strictEqual(ctrl.paging.foreign, undefined)
+      strictEqual(ctrl.paging.hasMore, true)
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      deepStrictEqual(rec.calls.map((c: any) => c.url),
+        ['http://api.test/widget?page=1', 'https://files.api.test/v1/widget?after=b3'])
+      strictEqual(ctrl.paging.hasMore, false)
+
+      const other = recordingServer(() => makeResponse(200, [1],
+        { link: '<https://files.api.test/v1/widget?after=b3>; rel="next"' }))
+      const without = makeClient({ features: [{ name: 'paging' }], server: other.server, lang })
+      const alone: any = {}
+      await without.op({ op: 'list', path: '/widget', ctrl: alone })
+      strictEqual(alone.paging.foreign, 'https://files.api.test/v1/widget?after=b3')
+      strictEqual(alone.paging.hasMore, false)
+    })
+
+    test(lang + ': a path in a link from a declared server it followed stays on that server', async () => {
+      const point = { servers: [{ url: 'https://files.api.test/v1' }] }
+      const links = ['<https://files.api.test/v1/widget?after=b3>; rel="next"', '</v1/widget?after=c4>; rel="next"']
+      let calls = 0
+      const rec = recordingServer(() => {
+        const link = links[calls++]
+        return makeResponse(200, [calls], null == link ? {} : { link })
+      })
+      const h = makeClient({ features: [{ name: 'paging' }], server: rec.server, lang })
+      const ctrl: any = {}
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      strictEqual(ctrl.paging.next, 'https://files.api.test/v1/widget?after=c4')
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      deepStrictEqual(rec.calls.map((c: any) => c.url), ['http://api.test/widget?page=1',
+        'https://files.api.test/v1/widget?after=b3', 'https://files.api.test/v1/widget?after=c4'])
+      strictEqual(ctrl.paging.hasMore, false)
+    })
+  }
 
   test('next: cursor sends a value starting with / as the cursor', async () => {
     const pages = ['/c3+x', null]

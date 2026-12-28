@@ -786,7 +786,7 @@
                   [res err]
 
                   (and streamed (not (fn? reopen)))
-                  (do (when (some? err) (core/cancel-body res))
+                  (do (core/cancel-body res)
                       [nil (retry-spent ctx res err)])
 
                   :else
@@ -799,8 +799,7 @@
                         (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
                           (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
                           (push-record! fa (mget track "retries") entry))))
-                    ;; A transport may return an answer beside its error.
-                    (when (some? err) (core/cancel-body res))
+                    (core/cancel-body res)
                     (if (cancel-wait fa wait fetchdef)
                       (aborted ctx)
                       (recur (inc attempt)
@@ -868,12 +867,20 @@
                 ;; caller paused between the two would otherwise find a late
                 ;; response complete and take it. The future notes when it
                 ;; finished, so a response or a failure after the deadline is
-                ;; a timeout however late the caller looks.
+                ;; a timeout however late the caller looks. An answer no one
+                ;; waits for any more is let go by whichever of landing and
+                ;; abandoning comes second.
                 (let [now (let [n (opt fa "now")] (if (fn? n) n #(System/currentTimeMillis)))
                       start (now)
                       arrived (atom Long/MAX_VALUE)
                       [own sent keep!] (apart ctx fetchdef)
-                      fut (future (try (inner own url sent) (finally (reset! arrived (now)))))
+                      lock (Object.)
+                      gone (atom false)
+                      landed (atom nil)
+                      fut (future (let [r (try (inner own url sent) (finally (reset! arrived (now))))]
+                                    (when (locking lock (reset! landed r) @gone)
+                                      (core/cancel-body (first r)))
+                                    r))
                       remaining (max 0 (- ms (- (now) start)))
                       late? (fn [] (< ms (- @arrived start)))
                       r (try (deref fut (long remaining) ::timeout)
@@ -883,7 +890,7 @@
                                  (do (keep!) (throw (or (.getCause e) e))))))]
                   (if (or (= r ::timeout) (late?))
                     (do (future-cancel fut) (track! ms)
-                        (when (and (vector? r) (some? (second r))) (core/cancel-body (first r)))
+                        (core/cancel-body (first (locking lock (reset! gone true) @landed)))
                         [nil (core/ctx-error ctx "timeout" (str "Request exceeded timeout of " ms "ms"))])
                     (do (keep!) r))))))]
     (swap! fa assoc
@@ -1009,7 +1016,7 @@
                  (locking fa
                    (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
                      (.put ^java.util.Map t kind (inc (long (mget t kind)))))))
-        max-bytes (fn [] (opt fa "maxBytes" 33554432))
+        size-max (fn [] (mget (opt fa "size") "max" 33554432))
         text-of (fn [res] (let [body (vs/getprop res "body")] (when (string? body) body)))
         json? (fn [res]
                 (let [h (vs/getprop res "headers")
@@ -1025,9 +1032,11 @@
                                  (let [s (vs/getprop res "status")] (and (number? s) (>= s 200) (< s 300)))
                                  (not (true? (vs/getprop res "unreadable")))
                                  (json? res)
-                                 (<= (count (text-of res)) (max-bytes))))
+                                 (<= (count (text-of res)) (size-max))))
         snapshot (fn [res]
                    (let [headers (vs/getprop res "headers")]
+                     (when-not (or (fn? (vs/getprop res "json")) (text-of res))
+                       (core/cancel-body res))
                      {:status (vs/getprop res "status") :status-text (vs/getprop res "statusText")
                       :headers (if (vs/ismap headers) (vs/clone headers) (vs/jm)) :text (text-of res)}))
         ;; A body of one answer's own.
@@ -1061,7 +1070,7 @@
                (let [^java.util.Map store (:store @fa)]
                  (while (and (pos? (.size store))
                              (or (>= (.size store) (opt fa "max" 256))
-                                 (< (max-bytes) (+ (:size @fa) (:size entry)))))
+                                 (< (size-max) (+ (:size @fa) (:size entry)))))
                    (drop! (first (.keySet store))))
                  (.put store key entry)
                  (swap! fa update :size + (:size entry))))
@@ -1096,7 +1105,7 @@
                                     entry {:expiry (+ now ttl) :scope (cache-scope url)
                                            :size (size-of snap) :snapshot snap}]
                                 (locking fa
-                                  (if (< (max-bytes) (:size entry))
+                                  (if (< (size-max) (:size entry))
                                     (track! "bypass")
                                     (do (put! key entry) (track! "miss"))))
                                 [(replay snap data) nil])

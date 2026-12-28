@@ -1,0 +1,166 @@
+-- ProjectName SDK utility: response_body
+
+local json = require("dkjson")
+local vs = require("utility.struct.struct")
+local media = require("utility.media")
+local schema = require("schema")
+local xfer = require("utility.transfer")
+local optionmod = require("utility.option")
+
+local BUFFER = optionmod.OPTION["limit.buffer"]
+
+local M = {}
+
+local DEFAULT_MAX = 16777216
+
+
+---@param ctx ProjectNameContext
+---@return integer
+function M.max_buffer(ctx)
+  return xfer.numeric_option(optionmod.option(ctx, BUFFER),
+    xfer.numeric_option(optionmod.walk(schema.OPTSPEC, BUFFER.path), DEFAULT_MAX))
+end
+
+
+local function too_large(ctx, code, max, declared)
+  return ctx:make_error(code, "response: body " .. (declared == nil and "is longer than" or
+    "of " .. string.format("%d", declared) .. " bytes exceeds") ..
+    " " .. BUFFER.path .. " (" .. string.format("%d", max) .. " bytes)")
+end
+
+
+-- The whole body, refused past the bound: by its declared length before a
+-- byte is read, else by the count as it arrives. A file is held to its
+-- declared length as well, and a failed read of it is the SDK's. A body is a
+-- string, or a function answering the next chunk and nil at the end.
+-- Answers (bytes, nil) or (nil, error).
+---@param ctx ProjectNameContext
+---@param response ProjectNameResponse?
+---@param max integer
+---@param code string
+---@param file boolean?
+---@return string?
+---@return ProjectNameError?
+function M.read_bounded(ctx, response, max, code, file)
+  local body = response.stream or response.body
+  local length, unfit = media.header_integer(response.headers, "content-length")
+  local function cancel()
+    if type(response.cancel) == "function" then
+      response.cancel()
+    end
+  end
+  if unfit or (length ~= nil and max < length) then
+    cancel()
+    return nil, too_large(ctx, code, max, length)
+  end
+
+  local next_chunk
+  if type(body) == "function" then
+    next_chunk = body
+  else
+    local whole = type(body) == "string" and body or ""
+    next_chunk = function()
+      local c = whole
+      whole = nil
+      return c
+    end
+  end
+
+  local chunks = {}
+  local count = 0
+  while true do
+    local ok, chunk, failed = pcall(next_chunk)
+    if not ok then
+      chunk, failed = nil, chunk
+    end
+    if chunk == nil then
+      if failed ~= nil then
+        cancel()
+        return nil, file and xfer.body_failure(ctx, failed, count, length) or failed
+      end
+      break
+    end
+    chunk = tostring(chunk)
+    count = count + #chunk
+    local over = max < count and too_large(ctx, code, max, nil)
+      or (file and xfer.length_failure(ctx, count, length, false) or nil)
+    if over then
+      cancel()
+      return nil, over
+    end
+    chunks[#chunks + 1] = chunk
+  end
+  local short = file and xfer.length_failure(ctx, count, length, true) or nil
+  if short ~= nil then
+    return nil, short
+  end
+  return table.concat(chunks), nil
+end
+
+
+-- The whole body as text, within the bound: (text, nil) or (nil, refusal).
+---@param ctx ProjectNameContext
+---@param response ProjectNameResponse?
+---@return string?
+---@return ProjectNameError?
+function M.read_text(ctx, response)
+  return M.read_bounded(ctx, response, M.max_buffer(ctx), "response_too_large")
+end
+
+
+-- An event stream where the model gives JSON. A list keeps its error: a
+-- stream is no list of records.
+---@param ctx ProjectNameContext
+---@param status integer?
+---@param headers table?
+---@return boolean
+function M.is_event_answer(ctx, status, headers)
+  return not (ctx.op ~= nil and ctx.op.name == "list")
+    and vs.getpath(ctx.point, "response.kind") ~= "raw"
+    and media.is_event_stream(status or 0, headers)
+end
+
+
+-- An event stream's text as the record. JSON sent under this type is read as
+-- JSON. A stream is read once, so its text comes first. Answers the refusal.
+---@param ctx ProjectNameContext
+---@param response ProjectNameResponse
+---@param result ProjectNameResult
+---@return ProjectNameError?
+function M.read_events(ctx, response, result)
+  if response.stream == nil and response.json_func ~= nil then
+    local ok, data = pcall(response.json_func)
+    if ok and data ~= nil then
+      result.body = data
+      result.text = type(response.body) == "string" and response.body or nil
+      return nil
+    end
+  end
+
+  local text, err = M.read_text(ctx, response)
+  if err ~= nil then
+    return err
+  end
+  result.text = text
+  local data, pos, failed = json.decode(text)
+  if data ~= nil and failed == nil and string.find(text, "%S", pos) == nil then
+    result.body = data
+  else
+    result.body = { [media.RAW_BODY] = text }
+  end
+  return nil
+end
+
+
+-- Whether the record is an event stream's text, which no response transform
+-- reads.
+---@param ctx ProjectNameContext
+---@return boolean
+function M.is_event_record(ctx)
+  local body = ctx.result.body
+  return type(body) == "table" and type(body[media.RAW_BODY]) == "string" and ctx.response ~= nil
+    and M.is_event_answer(ctx, ctx.result.status, ctx.response.headers)
+end
+
+
+return M

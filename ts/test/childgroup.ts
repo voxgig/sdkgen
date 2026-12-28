@@ -4,13 +4,14 @@ import { spawn } from 'node:child_process'
 
 
 // node childgroup.js <timeout ms> <sweep 0|1> <command> [args...]
-// Runs the command as the leader of its own process group, output passed on,
-// so a timeout, a forwarded signal or the parent's end stops all of it. A
-// timeout or a launch failure is reported on descriptor 3, which the caller
-// opens; a sweep also stops what the group holds once the output closes.
+// Runs the command as the leader of its own process group, which a timeout, a
+// forwarded signal or the parent's end stops whole, as does its own end where a
+// program it left holds the output; a sweep stops the rest as well. A timeout
+// or a launch failure is reported on descriptor 3, which the caller opens.
 
 const REPORT_FD = 3
 const GRACE_MS = 2000
+const LINGER_MS = 5000
 const POLL_MS = 100
 const PARENT_POLL_MS = 1000
 const FORWARDED: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP']
@@ -83,6 +84,8 @@ function main([ms, sweep, cmd, ...args]: string[]): void {
   const orphaned = setInterval(() => {
     if (process.ppid !== parent) kill()
   }, PARENT_POLL_MS)
+  let lingering: NodeJS.Timeout | undefined
+  child.on('exit', () => { lingering = setTimeout(kill, LINGER_MS) })
 
   for (const signal of FORWARDED) {
     process.on(signal, () => {
@@ -102,6 +105,7 @@ function main([ms, sweep, cmd, ...args]: string[]): void {
 
   child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
     clearTimeout(timer)
+    clearTimeout(lingering)
     clearInterval(orphaned)
     if (failed) return
     const end = () => {

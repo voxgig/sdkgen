@@ -54,6 +54,7 @@ import { ReadmeEntity } from './cmp/ReadmeEntity'
 import { ReadmeHowto } from './cmp/ReadmeHowto'
 import { ReadmeExplanation, explainDirect, explainFeatureClass, explainState } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
+import { ReadmeRefEvents } from './cmp/ReadmeRefEvents'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefFieldUse } from './cmp/ReadmeRefFieldUse'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
@@ -1216,6 +1217,7 @@ export {
   explainFeatureClass,
   explainState,
   ReadmeRef,
+  ReadmeRefEvents,
   ReadmeRefFeatures,
   ReadmeRefFieldUse,
   ReadmeRefServers,

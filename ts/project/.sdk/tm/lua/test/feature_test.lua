@@ -96,6 +96,15 @@ local function make_texted(text, headers)
 end
 
 
+-- A response that counts the times it is let go.
+local function held(status)
+  local res = make_response(status, { ok = status < 400 })
+  res.released = 0
+  res.cancel = function() res.released = res.released + 1 end
+  return res
+end
+
+
 -- What a feature that lists its records on the client keeps of them: the
 -- records made, those kept, and its options. The default keeps a thousand.
 local MAX_CASES = {
@@ -788,6 +797,37 @@ describe("feature", function()
       h.op({ op = "load" })
       assert.are.equal(1, #rec.calls)
     end)
+
+    it("an answer it tries again after is let go once", function()
+      local clock = make_clock()
+      local answers = {}
+      local rec = recording_server(function(n)
+        answers[n] = held(n < 3 and 503 or 200)
+        return answers[n]
+      end)
+      local h = make_client({ features = {
+        { name = "retry", options = {
+          retries = 3, minDelay = 1, jitter = false, sleep = clock.sleep } },
+      }, server = rec.server })
+      assert.is_true(h.op({ op = "load" }).ok)
+      local released = {}
+      for i, answer in ipairs(answers) do released[i] = answer.released end
+      assert.are.same({ 1, 1, 0 }, released,
+        "the answers were let go [" .. table.concat(released, ", ") .. "] time(s)")
+    end)
+
+    it("an answer in hand as the wait is aborted is let go once", function()
+      local stopped = false
+      local answer = held(503)
+      local rec = recording_server(function() return answer end)
+      local h = make_client({ features = {
+        { name = "retry", options = { retries = 3, minDelay = 1, jitter = false,
+          sleep = function() stopped = true end } },
+      }, server = rec.server })
+      local res = h.op({ op = "load", ctrl = { signal = function() return stopped end } })
+      assert.are.equal("request_aborted", res.error and res.error.code)
+      assert.are.equal(1, answer.released, "the answer was let go " .. answer.released .. " time(s)")
+    end)
   end) end
 
 
@@ -874,6 +914,21 @@ describe("feature", function()
         { name = "timeout", options = { active = false } },
       } })
       assert.is_true(h.op({ op = "load" }).ok)
+    end)
+
+    it("an answer that comes after the deadline is let go once", function()
+      local clock = make_clock()
+      local answer = held(200)
+      local function server()
+        clock.advance(80)
+        return answer
+      end
+      local h = make_client({ features = {
+        { name = "timeout", options = { ms = 10, now = clock.now } },
+      }, server = server })
+      local res = h.op({ op = "load" })
+      assert.are.equal("timeout", res.error and res.error.code)
+      assert.are.equal(1, answer.released, "the late answer was let go " .. answer.released .. " time(s)")
     end)
   end) end
 
@@ -969,6 +1024,25 @@ describe("feature", function()
       assert.are.equal(sent[1], a.ctx.response, "the cache handed on a copy it had read")
       assert.are.equal(sent[2], b.ctx.response)
       assert.are.equal(2, h.client._cache.bypass)
+    end)
+
+    it("lets go once an answer the replay stands in for, its body unread", function()
+      local shapes = {}
+      for _, shape in ipairs({ { "no reader", false, nil }, { "read by its json", true, nil },
+          { "another type than json", false, "audio/wav" } }) do
+        local name, reads, mtype = shape[1], shape[2], shape[3]
+        local answer = held(200)
+        if not reads then
+          answer.json = nil
+        end
+        if mtype ~= nil then
+          answer.headers = { ["content-type"] = mtype }
+        end
+        local rec = recording_server(function() return answer end)
+        make_client({ features = { { name = "cache" } }, server = rec.server }).op({ op = "load", path = "/w/1" })
+        shapes[name] = answer.released
+      end
+      assert.are.same({ ["no reader"] = 1, ["read by its json"] = 0, ["another type than json"] = 0 }, shapes)
     end)
 
     it("re-fetches after the ttl", function()
@@ -1111,7 +1185,7 @@ describe("feature", function()
           return want
         end
         local h = make_client({ features = {
-          { name = "cache", options = { ttl = 10000, maxBytes = 100 } },
+          { name = "cache", options = { ttl = 10000, size = { max = 100 } } },
         }, server = function() return res end })
         local out, err = h.utility.fetcher(h.rootctx, "http://api.test/w/1", { method = "GET" })
         assert.is_nil(err, what)
@@ -1128,7 +1202,7 @@ describe("feature", function()
         return make_texted(quoted(sizes[string.sub(fetchdef.url, #"http://api.test" + 1)]))
       end)
       local h = make_client({ features = {
-        { name = "cache", options = { ttl = 10000, maxBytes = 100 } },
+        { name = "cache", options = { ttl = 10000, size = { max = 100 } } },
       }, server = rec.server })
       for _, step in ipairs({
         { "/a", 1, 40 }, { "/b", 2, 80 },
@@ -1738,6 +1812,15 @@ describe("feature", function()
       assert.is_truthy(tostring(res.error.msg):find("status 503", 1, true))
       assert.is_truthy(tostring(res.error.msg):find("cannot be sent again", 1, true))
       assert.are.equal(503, res.error.cause and res.error.cause.status)
+    end)
+
+    it("an answer a spent stream is not sent again for is let go once", function()
+      local answer = held(503)
+      local rec = recording_server(function() return answer end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "update", method = "PUT", body = body_reader("abc") })
+      assert.are.equal("binary_source_spent", res.error and res.error.code)
+      assert.are.equal(1, answer.released, "the answer was let go " .. answer.released .. " time(s)")
     end)
 
     it("D3: a POST stream is not retried", function()

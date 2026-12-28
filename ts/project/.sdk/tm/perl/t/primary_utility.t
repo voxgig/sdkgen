@@ -672,6 +672,33 @@ for my $method ('PUT', 'GET') {
   }
 }
 
+# A 3xx is let go once its hop is taken; one whose hop would carry a body to
+# another origin is the answer, handed on whole.
+{
+  my %released;
+  my %routes = ('http://api.test/out307' => [307, 'http://other.test/landed'],
+    'http://api.test/in' => [302, '/landed']);
+  no warnings qw(redefine once);
+  local *ProjectNameUtilities::_send_once = sub {
+    my ($url) = @_;
+    my $hop = $routes{$url};
+    my $status = $hop ? $hop->[0] : 200;
+    my $name = $status . ' ' . ($url =~ s{\Ahttp://[^/]+}{}r);
+    $released{$name} = 0;
+    return ({ 'status' => $status, 'statusText' => 'X',
+      'headers' => $hop ? { 'location' => $hop->[1] } : {}, 'body' => '', 'json' => sub { undef },
+      'cancel' => sub { $released{$name}++ } }, undef);
+  };
+  my ($moved) = $ProjectNameUtilities::DefaultHttpFetch->('http://api.test/out307',
+    { 'method' => 'GET', 'headers' => {}, 'body' => 'B' }, undef);
+  my ($landed) = $ProjectNameUtilities::DefaultHttpFetch->('http://api.test/in',
+    { 'method' => 'GET', 'headers' => {} }, undef);
+  is_deeply([$moved && $moved->{status}, $landed && $landed->{status}, \%released],
+    [307, 200, { '307 /out307' => 0, '302 /in' => 1, '200 /landed' => 0 }],
+    'fetcher redirect: a 3xx is let go only once its hop is taken: '
+    . join(', ', map { "$_ $released{$_}" } sort keys %released));
+}
+
 # Nothing listens on port 9: a request the guard let through fails there.
 {
   my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(

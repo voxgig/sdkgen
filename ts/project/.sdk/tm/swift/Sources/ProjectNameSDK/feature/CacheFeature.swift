@@ -121,7 +121,7 @@ public final class CacheFeature: BaseFeature {
       entry.size = CacheFeature.sizeOf(snap)
       entry.snapshot = snap
       lock.lock()
-      if maxBytes() < Double(entry.size) {
+      if sizeMax() < Double(entry.size) {
         bypass += 1
       } else {
         put(key, entry)
@@ -187,7 +187,7 @@ public final class CacheFeature: BaseFeature {
     drop(key)
     let max = foptInt(options, "max", 256)
     while !order.isEmpty
-      && (store.count >= max || maxBytes() < Double(size + entry.size)) {
+      && (store.count >= max || sizeMax() < Double(size + entry.size)) {
       drop(order[0])
     }
     store[key] = entry
@@ -202,8 +202,8 @@ public final class CacheFeature: BaseFeature {
     }
   }
 
-  private func maxBytes() -> Double {
-    return foptNum(options, "maxBytes", 33554432)
+  private func sizeMax() -> Double {
+    return foptNum(foptMap(options, "size"), "max", 33554432)
   }
 
   // The configured ttl capped by the response's Cache-Control; zero when the
@@ -273,7 +273,7 @@ public final class CacheFeature: BaseFeature {
     guard let text = gp(res, "body").asString else {
       return true
     }
-    return Double(text.utf8.count) <= maxBytes()
+    return Double(text.utf8.count) <= sizeMax()
   }
 
   private static func json(_ res: Value) -> Bool {
@@ -293,6 +293,10 @@ public final class CacheFeature: BaseFeature {
         snap.statusText = st
       }
       snap.text = rm.entries["body"]?.asString
+      let json = rm.entries["json"]?.asNative as? NativeCall0
+      if json == nil && snap.text == nil {
+        releaseBody(res)
+      }
       if let headers = rm.entries["headers"]?.asMap {
         for (k, v) in headers.entries {
           snap.headers.entries[k.lowercased()] = v

@@ -807,6 +807,216 @@ static void makePoint_allowEntryMayNameAnAction() {
   ASSERT_TRUE(msg.find("Operation \"load:audio\"") != std::string::npos, "allow refusal names load:audio");
 }
 
+// --- event stream -------------------------------------------------------------
+
+using FetcherFunc = std::function<Value(CtxPtr, const std::string&, const Value&)>;
+
+static const std::string EVENTS = "text/event-stream";
+static const std::string STREAM = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n";
+
+// Answers as a transport of the caller's does: the JSON value where the text is one.
+static FetcherFunc evAnswers(int status, const std::string& media, const std::string& text) {
+  return [=](CtxPtr, const std::string&, const Value&) -> Value {
+    Value json = vs::parse_json(text);
+    bool one = !is_nullish(json);
+    return vmap({
+      {"status", Value(status)}, {"statusText", Value("Said")},
+      {"headers", vmap({{"content-type", Value(media)}})},
+      {"json", json_thunk(one ? json : Value::undef())}, {"body", Value(text)},
+      {"unreadable", Value(!one && !text.empty())},
+    });
+  };
+}
+
+static CtxPtr evCall(const std::string& opname, const FetcherFunc& fetcher,
+                     const Value& sdkopts = Value::undef()) {
+  auto client = plClient(sdkopts);
+  UtilityPtr utility = client->getUtility();
+  utility->fetcher = fetcher;
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->op = std::make_shared<Operation>(vmap({{"name", Value(opname)}}));
+  ctx->point = vmap({
+    {"response", vmap({{"kind", Value("json")}, {"media", Value("application/json")}})},
+    {"transform", vmap({{"res", Value("`body.item`")}})},
+  });
+  ctx->spec = reqSpec();
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
+  utility->makeResult(ctx);
+  return ctx;
+}
+
+// An entity may be named utility too, which hides the client's own.
+static Value evDirect(const FetcherFunc& fetcher) {
+  auto client = plClient(Value::undef());
+  SdkClient& base = *client;
+  base.utility->fetcher = fetcher;
+  return client->direct(vmap({{"method", Value("POST")}, {"path", Value("/thing")},
+    {"body", vmap({{"stream", Value(true)}})}}));
+}
+
+static Value textRecord(const std::string& text) { return vmap({{"$body", Value(text)}}); }
+
+static void eventStream_itsTextIsTheRecordWhichNoResponseTransformReads() {
+  for (const char* opname : {"load", "create", "update", "patch", "remove"}) {
+    CtxPtr ctx = evCall(opname, evAnswers(200, EVENTS, STREAM));
+    ASSERT_TRUE(ctx->result->ok, opname);
+    ASSERT_EQ_VAL(ctx->result->text, Value(STREAM), opname);
+    ASSERT_EQ_VAL(ctx->result->resdata, textRecord(STREAM), opname);
+  }
+}
+
+static void eventStream_itsTypeCountsInAnyCaseAndWithParameters() {
+  for (const char* media : {"text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y"}) {
+    ASSERT_EQ_VAL(evCall("create", evAnswers(200, media, STREAM))->result->resdata, textRecord(STREAM), media);
+  }
+}
+
+static void eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone() {
+  CtxPtr ctx = evCall("load", evAnswers(200, EVENTS, ""));
+  ASSERT_TRUE(ctx->result->ok, "an empty stream");
+  ASSERT_EQ_VAL(ctx->result->resdata, textRecord(""), "an empty stream");
+  ctx = evCall("load", evAnswers(204, EVENTS, ""));
+  ASSERT_TRUE(ctx->result->ok, "a 204");
+  ASSERT_TRUE(ctx->result->resdata.is_undef(), "a 204");
+}
+
+// A server may send plain JSON under this type, which has always given its record.
+static void eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText() {
+  CtxPtr ctx = evCall("load", evAnswers(200, EVENTS, "{\"item\": {\"id\": \"e1\"}}"));
+  ASSERT_EQ_VAL(ctx->result->resdata, vmap({{"id", Value("e1")}}), "one JSON value");
+}
+
+static void eventStream_aJsonReaderThatThrowsOnItLeavesTheText() {
+  FetcherFunc answers = evAnswers(200, EVENTS, STREAM);
+  FetcherFunc throwing = [=](CtxPtr ctx, const std::string& url, const Value& fetchdef) -> Value {
+    Value res = answers(ctx, url, fetchdef);
+    map_put(res, "json", Value(vs::Injector([](vs::Injection&, const Value&, const std::string&,
+      const Value&) -> Value { throw std::runtime_error("no JSON"); })));
+    return res;
+  };
+  ASSERT_EQ_VAL(evCall("load", throwing)->result->resdata, textRecord(STREAM), "the pipeline");
+  ASSERT_EQ_VAL(getp(evDirect(throwing), "data"), Value(STREAM), "direct");
+}
+
+static void eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors() {
+  struct Case { const char* opname; int status; std::string media; std::string code; };
+  for (const Case& c : std::vector<Case>{
+         {"list", 200, EVENTS, "response_content_type"},
+         {"load", 200, "text/html", "response_content_type"},
+         {"load", 200, "text/plain", "response_content_type"},
+         {"load", 401, EVENTS, "request_status"}}) {
+    CtxPtr ctx = evCall(c.opname, evAnswers(c.status, c.media, STREAM));
+    ASSERT_FALSE(ctx->result->ok, c.media);
+    ASSERT_NOTNULL(ctx->result->err, c.media);
+    if (!ctx->result->err) continue;
+    ASSERT_EQ(ctx->result->err->code, c.code, c.media);
+    ASSERT_TRUE(std::string::npos != ctx->result->err->msg.find("body: event: ping"), ctx->result->err->msg);
+  }
+}
+
+static void eventStream_itIsHeldToLimitBuffer() {
+  Value bound = vmap({{"limit", vmap({{"buffer", Value(64)}})}});
+  std::string text(64, 'x');
+  ASSERT_EQ_VAL(evCall("load", evAnswers(200, EVENTS, text), bound)->result->resdata, textRecord(text),
+                "a text as long as the bound");
+  ASSERT_EQ(errCodeOf([&] { evCall("load", evAnswers(200, EVENTS, text + "x"), bound); }),
+            std::string("response_too_large"), "one byte past it");
+}
+
+static void eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile() {
+  Value clean = vmap({{"values", vlist({Value("PIPELINE-STREAM-a1b2c3d4e5f6")})}, {"mask", Value("[redacted]")}});
+  CtxPtr ctx = evCall("load", evAnswers(200, EVENTS, "data: PIPELINE-STREAM-a1b2c3d4e5f6\n\n"),
+    vmap({{"clean", clean}}));
+  ASSERT_EQ_VAL(ctx->utility->clean(ctx, ctx->result->body), textRecord("data: [redacted]\n\n"), "the cleaned copy");
+}
+
+static void eventStream_directAnswersItsTextAsTheData() {
+  for (const std::string& text : {STREAM, std::string()}) {
+    Value res = evDirect(evAnswers(200, "text/event-stream; charset=utf-8", text));
+    ASSERT_EQ_VAL(getp(res, "ok"), Value(true), "the call is a success");
+    ASSERT_TRUE(getp(res, "err").is_undef(), "without an error");
+    ASSERT_EQ_VAL(getp(res, "data"), Value(text), "its data");
+    ASSERT_EQ_VAL(getp(res, "text"), Value(text), "its text");
+  }
+  Value one = evDirect(evAnswers(200, EVENTS, "{\"id\": \"e1\"}"));
+  ASSERT_EQ_VAL(getp(one, "data"), vmap({{"id", Value("e1")}}), "one JSON value");
+  struct Case { int status; std::string media; std::string said; };
+  for (const Case& c : std::vector<Case>{
+         {200, "text/html", "expected JSON, got text/html"}, {401, EVENTS, "request: 401: Said"}}) {
+    Value res = evDirect(evAnswers(c.status, c.media, STREAM));
+    ASSERT_EQ_VAL(getp(res, "ok"), Value(false), c.said);
+    std::string said = as_str(getp(getp(res, "err"), "message"));
+    ASSERT_TRUE(std::string::npos != said.find(c.said), said);
+  }
+}
+
+// --- direct: a body it does not read is let go --------------------------------
+
+// The times direct() lets go of an answer with an open stream: 1 for one
+// whose body it does not read, 0 for one it reads.
+static int directReleased(int status, bool json) {
+  auto released = std::make_shared<int>(0);
+  auto client = plClient(Value::undef());
+  // Through the base: an entity may be named utility.
+  static_cast<SdkClient&>(*client).utility->fetcher = [released, status, json](
+      CtxPtr, const std::string&, const Value&) -> Value {
+    Value res = vmap({{"status", Value(status)}, {"statusText", Value("OK")},
+                      {"headers", vmap()}});
+    map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
+                                                         const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
+      return Value::undef();
+    })));
+    if (json) {
+      map_put(res, "json", Value(vs::Injector([](vs::Injection&, const Value&, const std::string&,
+                                                 const Value&) -> Value { return vmap(); })));
+    }
+    return res;
+  };
+  client->direct(vmap({{"path", Value("/thing")}, {"method", Value("GET")}}));
+  return *released;
+}
+
+static void direct_letsGoOfABodyItDoesNotRead() {
+  std::string got = "204 " + std::to_string(directReleased(204, true)) + ", no json " +
+    std::to_string(directReleased(200, false)) + ", read " + std::to_string(directReleased(200, true));
+  ASSERT_EQ(got, std::string("204 1, no json 1, read 0"), "direct: a body it does not read is let go");
+}
+
+// --- makeResponse: a failed call's unread answer is let go ---------------------
+
+// The times the pipeline lets go of an answer to a failed call: 1 for one
+// that offers no json, whose body no step reads, 0 for one it reads.
+static int failedReleased(bool json) {
+  auto released = std::make_shared<int>(0);
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  utility->fetcher = [released, json](CtxPtr, const std::string&, const Value&) -> Value {
+    Value res = json ? fhResponse(503, vmap(), vmap())
+                     : vmap({{"status", Value(503)}, {"statusText", Value("ERR")}, {"headers", vmap()}});
+    map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
+                                                         const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->spec = reqSpec();
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
+  ASSERT_NOTNULL(ctx->result->err, "makeResponse: the call failed");
+  return *released;
+}
+
+static void makeResponse_letsGoOfAFailedCallsUnreadAnswer() {
+  std::string got = "a failed status " + std::to_string(failedReleased(false)) +
+    ", read by its json " + std::to_string(failedReleased(true));
+  ASSERT_EQ(got, std::string("a failed status 1, read by its json 0"),
+            "makeResponse: an unread answer to a failed call is let go once");
+}
+
 int main() {
   T_RUN(makeResponse_guardsMissingSpecResponseResult);
   T_RUN(makePoint_allowEntryMayNameAnAction);
@@ -839,6 +1049,17 @@ int main() {
   T_RUN(featureOrder_mapIsTestFirst);
   T_RUN(featureOrder_arrayIsExplicit);
   T_RUN(featureOrder_mapNoTestSorted);
+  T_RUN(eventStream_itsTextIsTheRecordWhichNoResponseTransformReads);
+  T_RUN(eventStream_itsTypeCountsInAnyCaseAndWithParameters);
+  T_RUN(eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone);
+  T_RUN(eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText);
+  T_RUN(eventStream_aJsonReaderThatThrowsOnItLeavesTheText);
+  T_RUN(eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors);
+  T_RUN(eventStream_itIsHeldToLimitBuffer);
+  T_RUN(eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile);
+  T_RUN(eventStream_directAnswersItsTextAsTheData);
+  T_RUN(direct_letsGoOfABodyItDoesNotRead);
+  T_RUN(makeResponse_letsGoOfAFailedCallsUnreadAnswer);
   // A first set of several schemes places each where the API declares it, and
   // takes no auth.prefix.
   std::vector<Value> sets = sdktest::sets();

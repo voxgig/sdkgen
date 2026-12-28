@@ -1,0 +1,117 @@
+From 600d2863731ba2b5ceef9c1f8f0ed922cae1c608 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 16:37:35 +0000
+Subject: [PATCH] ci: the nightly runs kotlin's lanes in a job of their own,
+ and Windows in three
+
+On 26 December two of the nightly's jobs reached the six-hour job limit and
+gave no verdict: the Windows suite, which is one job, and the macOS part with
+the JVM, .NET and BEAM lanes, which took 5 h 54 min on ubuntu. Kotlin's lanes
+are 149 of that part's 351 lane minutes on ubuntu, so they become a part of
+their own; the other five targets' take 202.
+
+The Windows suite was cancelled at the limit on 11 and 13 December as well. It
+runs as three jobs now, through ts/build/nightly-parts.js, which takes several
+parts in one call: the cpp lanes, about half of the lanes' time there, those of
+every other target, and all that is no lane. Between them they run the commands
+of `npm run test-whole`, which the one job ran. AGENTS.md says what the jobs run
+in both places that describe it.
+
+Delivery `issues-2026-12-followups`, task `fu15-workflow-patches`.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01U3n7wX81R76MSZS5owB2sc
+---
+ .github/workflows/nightly.yml | 19 ++++++++++++++++---
+ AGENTS.md                     | 11 +++++++----
+ ts/build/nightly-parts.js     |  3 ++-
+ 3 files changed, 25 insertions(+), 8 deletions(-)
+
+diff --git a/.github/workflows/nightly.yml b/.github/workflows/nightly.yml
+index 139bc47b2..c6cf3cbb1 100644
+--- a/.github/workflows/nightly.yml
++++ b/.github/workflows/nightly.yml
+@@ -42,7 +42,7 @@ jobs:
+         # MSVC's on PATH, and the rust lanes then fail to link.
+         os: [ubuntu-latest, macos-latest]
+         node-version: [24.x]
+-        part: [cpp, c-ocaml-swift, jvm-dotnet-beam, go-rust-zig-scripting, rest]
++        part: [cpp, c-ocaml-swift, kotlin, jvm-dotnet-beam, go-rust-zig-scripting, rest]
+         # Every voxgig repository shares a small pool of macOS runners, so
+         # macOS runs only on the schedule, or on a dispatch that sets macos.
+         exclude:
+@@ -81,8 +81,21 @@ jobs:
+         SDKGEN_WHOLE_SUITES: '1'
+ 
+   # The whole suite on Windows, with the toolchains the runner image carries;
+-  # a pull request runs only build.yml's recipes there.
++  # a pull request runs only build.yml's recipes there. As one job it ran past
++  # the runner's job time limit, so it runs as three: the cpp lanes, about half
++  # of the lanes' time, those of every other target, and all that is no lane.
+   windows:
++
++    name: windows (${{ matrix.parts }})
++
++    strategy:
++      fail-fast: false
++      matrix:
++        parts:
++          - cpp
++          - c-ocaml-swift kotlin jvm-dotnet-beam go-rust-zig-scripting
++          - rest
++
+     runs-on: windows-latest
+ 
+     defaults:
+@@ -97,4 +110,4 @@ jobs:
+ 
+     - run: npm ci
+     - run: npm run build
+-    - run: npm run test-whole
++    - run: node build/nightly-parts.js ${{ matrix.parts }}
+diff --git a/AGENTS.md b/AGENTS.md
+index 8bb4274fe..5c1d35b19 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -185,8 +185,9 @@ lanes, have run such a machine out of memory. So:
+   the test ends. Every workflow sets `SDKGEN_LANE_LEAN=0`, which keeps each
+   toolchain's own defaults on a runner.
+ - `npm run test-whole` is every test file at the runner's default
+-  concurrency, the lanes and the text guard subset included. The nightly
+-  Windows job runs it. Do not run it on a small machine, nor `make all` beside
++  concurrency, the lanes and the text guard subset included. No workflow
++  runs it: the nightly runs the same commands in parts, on Windows as on
++  ubuntu and macOS. Do not run it on a small machine, nor `make all` beside
+   anything else, nor `npm run textguard` (the full matrix) at all there.
+ 
+ `ts/` is the self-contained npm package root: `package.json`,
+@@ -1942,8 +1943,10 @@ The FULL run, every target's toolchain installed, is
+ macOS, since a single job outruns the hosted runner's job time limit:
+ `ts/build/nightly-parts.js` lists the targets whose lanes each part runs, and
+ its `rest` part runs every other test and the comment and dependency gates of
+-`npm test`. Its windows job runs the whole suite in one job
+-(`npm run test-whole`), with only the toolchains the runner image carries. It is the only run on macOS and
++`npm test`. Its windows job runs the same parts as three jobs, the cpp lanes,
++every other target's lanes and `rest`, with only the toolchains the runner
++image carries: as one job (`npm run test-whole`) it ran past the runner's job
++time limit. It is the only run on macOS and
+ Windows, and the first of a lane changed only in its test: read it before a
+ release that follows such a change. The local `make all` runs the
+ pull-request suite, not the lanes, and a release does not wait for it.
+diff --git a/ts/build/nightly-parts.js b/ts/build/nightly-parts.js
+index 266badcf9..2fdd02983 100644
+--- a/ts/build/nightly-parts.js
++++ b/ts/build/nightly-parts.js
+@@ -13,7 +13,8 @@ const { spawnSync } = require('node:child_process')
+ const PARTS = {
+   cpp: ['cpp'],
+   'c-ocaml-swift': ['c', 'ocaml', 'swift'],
+-  'jvm-dotnet-beam': ['clojure', 'csharp', 'elixir', 'java', 'kotlin', 'scala'],
++  kotlin: ['kotlin'],
++  'jvm-dotnet-beam': ['clojure', 'csharp', 'elixir', 'java', 'scala'],
+   'go-rust-zig-scripting': [
+     'go', 'go-cli', 'go-mcp', 'js', 'lua', 'perl', 'php', 'py', 'py-data', 'rb', 'rust', 'ts', 'zig',
+   ],
+-- 
+2.43.0
+

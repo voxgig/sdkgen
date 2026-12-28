@@ -88,6 +88,13 @@ object SdkTestMain {
     out
   }
 
+  // fhHeld is fhResponse with a body that counts the times it is let go.
+  def fhHeld(status: Int, body: FhLetGo): JMap[String, Object] = {
+    val res = fhResponse(status, om("ok" -> B(status < 400)), null)
+    res.put("body", body)
+    res
+  }
+
   final class FhRecorder {
     val calls = new ArrayList[JMap[String, Object]]()
     var reply: BiFunction[java.lang.Integer, JMap[String, Object], Object] = null
@@ -533,6 +540,31 @@ object SdkTestMain {
       val srv: FetcherFn = (c, u, fd) => { n(0) += 1; if (n(0) < 2) null else fhResponse(200, om("ok" -> B(true)), null) }
       val h = fhMake(srv, fhF(new RetryFeature(), om("retries" -> I(3), "minDelay" -> I(0))))
       val r = h.op(fhOp("load")); check("retry.nilTransport.ok", r.ok, "err=" + r.err); eqI("retry.nilTransport.attempts", 2, n(0)) }
+    // An answer retry does not hand on is let go once: one it tries again
+    // after, one a spent stream is not sent again for, one in hand when the
+    // wait is aborted.
+    { val clk = new FhClock(); val bodies = scala.collection.mutable.ListBuffer[FhLetGo]()
+      val srv: FetcherFn = (c, u, fd) => {
+        bodies += new FhLetGo()
+        fhHeld(if (bodies.size < 3) 503 else 200, bodies.last)
+      }
+      val h = fhMake(srv, fhF(new RetryFeature(), om("retries" -> I(3), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(clk.sleepFn))))
+      val r = h.op(fhOp("load")); check("retry.letGo.ok", r.ok, "err=" + r.err)
+      eq("retry.letGo.tried", "1 1 0", bodies.map(_.count).mkString(" ")) }
+    { val body = new FhLetGo()
+      val h = fhMake((c, u, fd) => fhHeld(503, body), fhF(new RetryFeature(), om("retries" -> I(3), "minDelay" -> I(0))))
+      val err = try { h.utility.fetcher(h.rootctx, "http://api.test/episode/e1/audio", om("method" -> "PUT",
+          "headers" -> om(), "body" -> new java.io.ByteArrayInputStream(Array[Byte](1)),
+          "transfer" -> om("direction" -> "write", "slot" -> "audio"))); null }
+        catch { case e: RuntimeException => e }
+      eq("retry.letGo.spent.code", "binary_source_spent", fhErrCode(err)); eqI("retry.letGo.spent", 1, body.count) }
+    { val body = new FhLetGo(); val signal = new java.util.concurrent.CompletableFuture[Object]()
+      val abort: IntConsumer = (ms: Int) => { signal.complete(null); () }
+      val h = fhMake((c, u, fd) => fhHeld(503, body), fhF(new RetryFeature(),
+        om("retries" -> I(3), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(abort))))
+      val err = try { h.utility.fetcher(h.rootctx, "http://api.test/widget", om("method" -> "GET", "signal" -> signal)); null }
+        catch { case e: RuntimeException => e }
+      eq("retry.letGo.aborted.code", "request_aborted", fhErrCode(err)); eqI("retry.letGo.aborted", 1, body.count) }
   }
 
   private def testTimeout(): Unit = {
@@ -554,6 +586,30 @@ object SdkTestMain {
       val h = fhMake((c, u, fd) => throw new IllegalStateException("socket closed"),
         fhF(f, om("ms" -> I(20), "now" -> f0(workerClock(300L)))))
       val r = h.op(fhOp("load")); eq("timeout.latefail", "timeout", fhErrCode(r.err)); eqI("timeout.latefail.count", 1, f.count) }
+    // An answer no one waits for any more is let go, now or when it lands: one
+    // late by the clock, one after the deadline, one after the caller's cancel,
+    // each from a transport that does not heed the cancel.
+    for (shape <- Seq("late by the clock", "after the deadline", "after the cancel")) {
+      val body = new FhLetGo()
+      val caller = new java.util.concurrent.CompletableFuture[Object]()
+      val returned = new java.util.concurrent.CountDownLatch(1)
+      val opts = if ("late by the clock" == shape) om("ms" -> I(20), "now" -> f0(workerClock(300L)))
+        else om("ms" -> I(if ("after the deadline" == shape) 10 else 2000))
+      val srv: FetcherFn = (c, u, fd) => {
+        if ("after the cancel" == shape) caller.complete(null)
+        if ("late by the clock" != shape) returned.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        fhHeld(200, body)
+      }
+      val h = fhMake(srv, fhF(new TimeoutFeature(), opts))
+      val err = try { h.utility.fetcher(h.rootctx, "http://api.test/widget", om("method" -> "GET", "signal" -> caller)); null }
+        catch { case e: RuntimeException => e }
+      returned.countDown()
+      eq("timeout.letGo." + shape + ".code", if ("after the cancel" == shape) "request_aborted" else "timeout",
+        fhErrCode(err))
+      var i = 0
+      while (i < 200 && 0 == body.count) { Thread.sleep(5); i += 1 }
+      eqI("timeout.letGo." + shape, 1, body.count)
+    }
     { val h = fhMake(null, fhF(new TimeoutFeature(), om("ms" -> I(1000))))
       check("timeout.fast", h.op(fhOp("load")).ok, "expected ok") }
     { val h = fhMake(null, fhF(new TimeoutFeature(), om("ms" -> I(0))))
@@ -683,6 +739,23 @@ object SdkTestMain {
       eqI("cache.insideMaxAge", 1, rec.calls.size())
       clk.advance(600); h.op(fhOp("load").withPath("/w"))
       eqI("cache.maxAge", 2, rec.calls.size()) }
+    // The answer a replay stands in for, its body unread, is let go once; one
+    // read by its json, or passed by unread for another type, is not.
+    { val shapes = new LinkedHashMap[String, Object]()
+      for (shape <- Seq("no reader", "read by its json", "another type than JSON")) {
+        val body = new FhLetGo(); val rec = new FhRecorder()
+        rec.reply = (n, fd) => {
+          val res = fhHeld(200, body)
+          if ("read by its json" != shape) res.remove("json")
+          if ("another type than JSON" == shape) res.put("headers", om("content-type" -> "audio/wav"))
+          res
+        }
+        val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))))
+        h.op(fhOp("load").withPath("/w/1"))
+        shapes.put(shape, I(body.count))
+      }
+      eq("cache.letGo", om("no reader" -> I(1), "read by its json" -> I(0), "another type than JSON" -> I(0)),
+        shapes) }
   }
 
   private def jsonOf(res: Object): Object =
@@ -758,7 +831,7 @@ object SdkTestMain {
         val want = jsonOf(res); var seen = 0; val f = new CacheFeature()
         val counted: Supplier[Object] = () => { seen += 1; want }
         res.put("json", counted)
-        val h = fhMake((c, u, fd) => res, fhF(f, om("ttl" -> I(10000), "maxBytes" -> I(100))))
+        val h = fhMake((c, u, fd) => res, fhF(f, om("ttl" -> I(10000), "size" -> om("max" -> I(100)))))
         val out = h.utility.fetcher(h.rootctx, "http://api.test/w/1", om("method" -> "GET"))
         eqI("cache.unstored." + what + ".reads", reads, seen); eq("cache.unstored." + what, want, jsonOf(out))
         eqI("cache.unstored." + what + ".bypass", 1, f.bypass); eqL("cache.unstored." + what + ".size", 0, f.size)
@@ -773,7 +846,7 @@ object SdkTestMain {
         calls += 1
         fhTexted("\"" + "x" * (sizes(u.substring("http://api.test".length)) - 2) + "\"", null)
       }
-      val h = fhMake(srv, fhF(f, om("ttl" -> I(10000), "maxBytes" -> I(100))))
+      val h = fhMake(srv, fhF(f, om("ttl" -> I(10000), "size" -> om("max" -> I(100)))))
       val steps = Seq(("/a", 1, 40), ("/b", 2, 80),
         // The oldest goes, and the two newest stay.
         ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80),
@@ -1439,6 +1512,54 @@ object SdkTestMain {
   }
 
   // ---- the explain record --------------------------------------------------
+
+  // A body direct() does not read is let go once, whether or not it is
+  // held as both the answer's stream and its body.
+  private def testDirectLetsGo(): Unit = {
+    for (shape <- Seq("no content", "a stream", "held as both")) {
+      val body = new FhLetGo()
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => {
+        val res = fhHeld(if ("no content" == shape) 204 else 200, body)
+        if ("no content" != shape) {
+          res.remove("json")
+          res.put("headers", om("content-type" -> "application/octet-stream"))
+        }
+        if ("held as both" == shape) res.put("stream", body)
+        res
+      }
+      val res = new ProjectNameSDK(SdkTestSupport.atPath(om("auth" -> om("active" -> B(false)),
+        "base" -> "http://direct.test/api", "allow" -> om("op" -> jl("direct")),
+        "system" -> om("fetch" -> fetch)))).direct(om("path" -> "/thing"))
+      eq("direct.letGo." + shape + ".ok", B(true), res.get("ok"))
+      eqI("direct.letGo." + shape, 1, body.count)
+    }
+  }
+
+  // A failed call's answer that offers no json(): no step reads its body.
+  private def testFailedAnswerLetsGo(): Unit = {
+    val shapes = new LinkedHashMap[String, Object]()
+    for (shape <- Seq("its own error", "a failed status", "read by its json")) {
+      val client = ProjectNameSDK.testSDK()
+      val utility = client.getUtility()
+      val ctxmap = new LinkedHashMap[String, Object]()
+      ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+      val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+      val body = new FhLetGo()
+      val answer = fhHeld(if ("its own error" == shape) 200 else 503, body)
+      if ("read by its json" != shape) answer.remove("json")
+      if ("its own error" == shape) answer.put("err", ctx.makeError("own", "own"))
+      utility.fetcher = (_, _, _) => answer
+      ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "GET",
+        "headers" -> om(), "step" -> "s"))
+      ctx.point = om("response" -> om("kind" -> (if ("its own error" == shape) "raw" else "json")))
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+      check("failedAnswer.letGo." + shape + ".err", ctx.result.err != null, "the call did not fail")
+      shapes.put(shape, I(body.count))
+    }
+    eq("failedAnswer.letGo", om("its own error" -> I(1), "a failed status" -> I(1), "read by its json" -> I(0)),
+      shapes)
+  }
 
   private def testExplainBodySize(): Unit = {
     val field = "CANARY-PW-j4k8m2n6p0"
@@ -2167,6 +2288,155 @@ object SdkTestMain {
     }, "expected the stream read whole, got " + body)
   }
 
+  // ---- event streams -------------------------------------------------------
+
+  private val EVENTS = "text/event-stream"
+  private val STREAM = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+  private def esReply(status: Int, ctype: String, text: String): com.sun.net.httpserver.HttpHandler =
+    (exchange: com.sun.net.httpserver.HttpExchange) => {
+      val body = text.getBytes("UTF-8")
+      exchange.getRequestBody.readAllBytes()
+      exchange.getResponseHeaders.set("content-type", ctype)
+      exchange.sendResponseHeaders(status, if (body.isEmpty) -1L else body.length.toLong)
+      exchange.getResponseBody.write(body)
+      exchange.close()
+    }
+
+  // What the call gives, handed the base URL of a server that answers so.
+  private def esServed[T](answer: com.sun.net.httpserver.HttpHandler)(call: String => T): T = {
+    val server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/", answer)
+    server.start()
+    try call("http://127.0.0.1:" + server.getAddress.getPort)
+    finally server.stop(0)
+  }
+
+  private def esLive(sdkopts: JMap[String, Object]): ProjectNameSDK =
+    new ProjectNameSDK(SdkTestSupport.atPath(SdkTestSupport.merge(om("auth" -> om("active" -> B(false))), sdkopts)))
+
+  // One operation through the pipeline's own steps and the SDK's own transport.
+  private def esAnswered(opname: String, sdkopts: JMap[String, Object],
+      answer: com.sun.net.httpserver.HttpHandler): Context = {
+    val client = esLive(sdkopts)
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> opname), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> opname))
+    ctx.point = om("response" -> om("kind" -> "json", "media" -> "application/json"),
+      "transform" -> om("res" -> "`body.item`"))
+    esServed(answer) { base =>
+      ctx.spec = new Spec(om("base" -> base, "path" -> "thing", "method" -> "POST",
+        "headers" -> om(), "step" -> "s"))
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+      utility.makeResult(ctx)
+    }
+    ctx
+  }
+
+  private def testEventStreamRecord(): Unit = {
+    for (opname <- Seq("load", "create", "update", "patch", "remove")) {
+      val result = esAnswered(opname, om(), esReply(200, EVENTS, STREAM)).result
+      check("eventStream." + opname + ".ok", result.ok, "err=" + result.err)
+      eq("eventStream." + opname + ".text", STREAM, result.text)
+      eq("eventStream." + opname + ".record", om("$body" -> STREAM), result.resdata)
+    }
+    for (ctype <- Seq(EVENTS + "; charset=utf-8", "TEXT/Event-Stream", EVENTS + ";x=y")) {
+      eq("eventStream.type." + ctype, om("$body" -> STREAM),
+        esAnswered("create", om(), esReply(200, ctype, STREAM)).result.resdata)
+    }
+
+    val empty = esAnswered("load", om(), esReply(200, EVENTS, "")).result
+    check("eventStream.empty.ok", empty.ok, "err=" + empty.err)
+    eq("eventStream.empty.record", om("$body" -> ""), empty.resdata)
+    val none = esAnswered("load", om(), esReply(204, EVENTS, "")).result
+    check("eventStream.204.ok", none.ok, "err=" + none.err)
+    eq("eventStream.204.record", null, none.resdata)
+
+    // A server may send plain JSON under this type, which has always given its record.
+    eq("eventStream.oneJsonValue", om("id" -> "e1"), esAnswered("load", om(),
+      esReply(200, EVENTS, "{\"item\": {\"id\": \"e1\"}}")).result.resdata)
+  }
+
+  // A stream that a transport of the caller's hands over is read once.
+  private def testEventStreamHandedOver(): Unit =
+    for ((text, record) <- Seq(STREAM -> om("$body" -> STREAM),
+        "{\"item\": {\"id\": \"e1\"}}" -> om("id" -> "e1"))) {
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => {
+        val body = new java.io.ByteArrayInputStream(text.getBytes("UTF-8"))
+        val json: Supplier[Object] = () => SCALAPACKAGE.utility.Json.parse(new String(body.readAllBytes(), "UTF-8"))
+        om("status" -> I(200), "headers" -> om("content-type" -> EVENTS), "body" -> body, "json" -> json)
+      }
+      val result = esAnswered("load", om("system" -> om("fetch" -> fetch)), esReply(500, "text/html", "")).result
+      check("eventStream.handedOver.ok", result.ok, "err=" + result.err)
+      eq("eventStream.handedOver.text", text, result.text)
+      eq("eventStream.handedOver.record", record, result.resdata)
+    }
+
+  private def testEventStreamKeepsErrors(): Unit =
+    for ((opname, status, ctype, code) <- Seq(("list", 200, EVENTS, "response_content_type"),
+        ("load", 200, "text/html", "response_content_type"), ("load", 200, "text/plain", "response_content_type"),
+        ("load", 401, EVENTS, "request_status"))) {
+      val name = "eventStream.kept." + opname + "." + status + "." + ctype
+      val result = esAnswered(opname, om(), esReply(status, ctype, STREAM)).result
+      check(name + ".ok", !result.ok, "the call succeeded")
+      eq(name + ".code", code, fhErrCode(result.err))
+      check(name + ".text", String.valueOf(result.err).contains("body: event: ping"), "err=" + result.err)
+    }
+
+  // The second goes on for seconds, so a client that reads it whole waits for its end.
+  private def testEventStreamBound(): Unit = {
+    val bound = om("limit" -> om("buffer" -> I(64)))
+    eq("eventStream.bound.kept", om("$body" -> "x" * 64),
+      esAnswered("load", bound, esReply(200, EVENTS, "x" * 64)).result.resdata)
+
+    val whole = new java.util.concurrent.atomic.AtomicBoolean()
+    val result = esAnswered("load", bound, (exchange: com.sun.net.httpserver.HttpExchange) => {
+      exchange.getResponseHeaders.set("content-type", EVENTS)
+      exchange.sendResponseHeaders(200, 0L)
+      for (_ <- 0 until 500) {
+        exchange.getResponseBody.write(STREAM.getBytes("UTF-8"))
+        exchange.getResponseBody.flush()
+        java.util.concurrent.locks.LockSupport.parkNanos(20000000L)
+      }
+      whole.set(true)
+      exchange.close()
+    }).result
+    eq("eventStream.bound.code", "response_too_large", fhErrCode(result.err))
+    check("eventStream.bound.letGo", !whole.get(), "the stream was read whole")
+  }
+
+  // A cleaned copy masks a secret in it, and calls it no file.
+  private def testEventStreamClean(): Unit = {
+    val secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    val ctx = esAnswered("load", om("clean" -> om("values" -> jl(secret), "mask" -> "[redacted]")),
+      esReply(200, EVENTS, "data: " + secret + "\n\n"))
+    eq("eventStream.clean", om("$body" -> "data: [redacted]\n\n"), ctx.utility.clean(ctx, ctx.result.body))
+  }
+
+  private def testEventStreamDirect(): Unit = {
+    def direct(answer: com.sun.net.httpserver.HttpHandler): JMap[String, Object] = esServed(answer) { base =>
+      esLive(om("base" -> base)).direct(om("method" -> "POST", "path" -> "thing", "body" -> om("stream" -> B(true))))
+    }
+    for (text <- Seq(STREAM, "")) {
+      val res = direct(esReply(200, EVENTS + "; charset=utf-8", text))
+      eq("eventStream.direct.ok", B(true), res.get("ok"))
+      eq("eventStream.direct.data", text, res.get("data"))
+      eq("eventStream.direct.text", text, res.get("text"))
+      check("eventStream.direct.err", !res.containsKey("err"), "err=" + res.get("err"))
+    }
+    eq("eventStream.direct.oneJsonValue", om("id" -> "e1"),
+      direct(esReply(200, EVENTS, "{\"id\": \"e1\"}")).get("data"))
+    for ((status, ctype, code) <- Seq((200, "text/html", "response_content_type"), (401, EVENTS, "request_status"))) {
+      val res = direct(esReply(status, ctype, STREAM))
+      eq("eventStream.direct.kept." + status, B(false), res.get("ok"))
+      eq("eventStream.direct.kept." + status + ".code", code, res.get("err") match {
+        case e: RuntimeException => fhErrCode(e)
+        case other => other
+      })
+    }
+  }
+
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
       "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
@@ -2187,6 +2457,7 @@ object SdkTestMain {
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
+      "directLetsGo" -> testDirectLetsGo, "failedAnswerLetsGo" -> testFailedAnswerLetsGo,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "makeUrlPathQuery" -> testMakeUrlPathQuery,
@@ -2194,7 +2465,10 @@ object SdkTestMain {
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase, "undeclaredBody" -> testUndeclaredBody,
       "unusedContentType" -> testUnusedContentType,
-      "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
+      "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer,
+      "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
+      "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
+      "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect)
 
     suites.foreach { case (name, fn) =>
       try fn()

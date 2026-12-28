@@ -34,6 +34,11 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 			}
 			return result
 		}
+		if response != nil && nil != response.Body && nil == result.Err &&
+			core.EventAnswer(ctx, result.Status, response.Headers) {
+			result.Err = readEvents(ctx)
+			return result
+		}
 		if response != nil && response.JsonFunc != nil && response.Body != nil {
 			json := response.JsonFunc()
 			result.Body = json
@@ -56,6 +61,36 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 	}
 
 	return result
+}
+
+// An event stream's text as the record. JSON sent under this type is read as
+// JSON. A stream is read once, so its text comes first.
+func readEvents(ctx *core.Context) error {
+	response, result := ctx.Response, ctx.Result
+	if nil == response.Stream && nil != response.JsonFunc {
+		result.Body = response.JsonFunc()
+	}
+	if nil != result.Body {
+		result.Text, _ = response.Body.(string)
+		return nil
+	}
+	text, err := core.ReadText(ctx, response)
+	if err != nil {
+		return err
+	}
+	result.Text = text
+	if nil != json.Unmarshal([]byte(text), &result.Body) || nil == result.Body {
+		result.Body = map[string]any{rawBodyKey: text}
+	}
+	return nil
+}
+
+// Whether the record is an event stream's text, which no response transform reads.
+func eventRecord(ctx *core.Context) bool {
+	record, _ := ctx.Result.Body.(map[string]any)
+	_, isText := record[rawBodyKey].(string)
+	return isText && nil != ctx.Response &&
+		core.EventAnswer(ctx, ctx.Result.Status, ctx.Response.Headers)
 }
 
 // A body's first max bytes as text; the rest is never read, and the body is

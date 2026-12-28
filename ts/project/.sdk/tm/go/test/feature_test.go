@@ -884,6 +884,37 @@ func TestFeatureCache(t *testing.T) {
 		}
 	})
 
+	t.Run("an-answer-the-replay-stands-in-for-its-body-unread-is-let-go-once", func(t *testing.T) {
+		shapes := map[string]func(*fhLetGo) map[string]any{
+			"no reader": func(body *fhLetGo) map[string]any {
+				res := fhHeld(200, body)
+				delete(res, "json")
+				return res
+			},
+			"read by its json": func(body *fhLetGo) map[string]any { return fhHeld(200, body) },
+			"another type than json": func(body *fhLetGo) map[string]any {
+				res := fhHeld(200, body)
+				delete(res, "json")
+				res["headers"] = map[string]any{"content-type": "audio/wav"}
+				return res
+			},
+		}
+		got := map[string]int{}
+		for shape, answer := range shapes {
+			body := &fhLetGo{}
+			rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+				return answer(body), nil
+			}}
+			h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), nil))
+			h.op(fhOpSpec{op: "load", path: "/w/1"})
+			got[shape] = body.count()
+		}
+		want := map[string]int{"no reader": 1, "read by its json": 0, "another type than json": 0}
+		if !reflect.DeepEqual(want, got) {
+			t.Fatalf("the answers were let go %v time(s), not %v", got, want)
+		}
+	})
+
 	t.Run("refetches-after-ttl", func(t *testing.T) {
 		clock := &fhClock{}
 		rec := &fhRecorder{}
@@ -1022,7 +1053,7 @@ func TestFeatureCache(t *testing.T) {
 			c.res["json"] = func() any { reads++; return want }
 			f := feat.NewCacheFeature()
 			h := fhMake(func(*sdk.Context, string, map[string]any) (any, error) { return c.res, nil },
-				fhF(f, map[string]any{"ttl": 10000, "maxBytes": 100}))
+				fhF(f, map[string]any{"ttl": 10000, "size": map[string]any{"max": 100}}))
 			res, _ := h.utility.Fetcher(h.rootctx, "http://api.test/w/1", map[string]any{"method": "GET"})
 			if reads != c.reads {
 				t.Errorf("%s: read %d times, want %d", c.name, reads, c.reads)
@@ -1043,7 +1074,7 @@ func TestFeatureCache(t *testing.T) {
 		h := fhMake(func(_ *sdk.Context, url string, _ map[string]any) (any, error) {
 			calls++
 			return fhTexted("\"" + strings.Repeat("x", sizes[strings.TrimPrefix(url, "http://api.test")]-2) + "\""), nil
-		}, fhF(f, map[string]any{"ttl": 10000, "maxBytes": 100}))
+		}, fhF(f, map[string]any{"ttl": 10000, "size": map[string]any{"max": 100}}))
 		for i, c := range []struct {
 			path  string
 			calls int
