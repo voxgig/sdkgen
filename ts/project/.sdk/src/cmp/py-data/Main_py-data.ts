@@ -17,7 +17,7 @@ import {
   KIT,
 } from '@voxgig/apidef'
 
-import { LANG, canonToDtype } from './Language_py-data'
+import { LANG, canonToDtype, pyAccessor } from './Language_py-data'
 
 
 
@@ -158,7 +158,7 @@ function writeCall(ents: any[]): string | null {
     const op = ['create', 'update', 'remove'].find((name) => entityOps(ent).includes(name))
     if (null != op) {
       const idF = entityIdField(ent)
-      return `ad.sdk.${ent.Name}().${op}(${'remove' === op ?
+      return `ad.sdk.${pyAccessor(ent.Name)}().${op}(${'remove' === op ?
         matchArg(LANG, ent, op, idF, idLiteral(ent, op, idF)) : dataArg(LANG, ent, op, idF)})`
     }
   }
@@ -688,7 +688,7 @@ ${fieldDoc(fields, '        ')}
 
         ${paging ? 'Every page is fetched by default.' : 'One page is fetched: the SDK has no paging feature.'} Pass limit= for a slice.
 ${argsDoc(ent, FRAME_OP)}        """
-        ent = self.sdk.${entMethod}()
+        ent = self.sdk.${pyAccessor(entMethod)}()
         asked = {**(params or {}), **match}
         rows = drain(
             lambda ctrl: ent.list(asked or None, ctrl or None),
@@ -731,7 +731,7 @@ function seriesAccessor(ent: any, acc: string): string {
 ${fieldDoc(fields, '        ')}
 
 ${argsDoc(ent, SERIES_OP)}        """
-        rec = self.sdk.${entMethod}().load({**(params or {}), **match, "${idField}": ${pySafe(idField)}})
+        rec = self.sdk.${pyAccessor(entMethod)}().load({**(params or {}), **match, "${idField}": ${pySafe(idField)}})
         return to_series(
             rec,
             dtypes=${dtypes},
@@ -801,7 +801,7 @@ ${'' === needs ? '' : '\n' + needs}        """
         asked = {**(params or {}), **match}
 
         def handle(client, value, slot):
-            ent = client.${ent.Name}({"${idField}": value})
+            ent = client.${pyAccessor(ent.Name)}({"${idField}": value})
             ent.match_set({**asked, "${idField}": value})
             return ent.binary(${own ? '' : 'slot'})
 

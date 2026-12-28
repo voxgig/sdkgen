@@ -25,6 +25,7 @@ import {
 
 
 import { scalaVarName } from './utility_scala'
+import { scalaAccessor } from './Language_scala'
 
 
 type GenCtx = {
@@ -59,7 +60,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   }
 
   const SDK = model.const.Name + 'SDK'
-  const accessor = scalaVarName(entity.name)
+  const accessor = scalaAccessor(entity.name)
   const ENTLOWER = entity.name
 
   // Build the placeholder idmap (name -> UPPER(name)), matching the java

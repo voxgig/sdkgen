@@ -9,7 +9,7 @@ import {
 
 import { csVarName, csOptionMap, testExample } from './utility_csharp'
 
-import { LANG } from './Language_csharp'
+import { LANG, csharpAccessor } from './Language_csharp'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -43,14 +43,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = 'list' === primaryOp
     ? `// List returns a list of entities, one per mock record; it raises on error.
-var ${eVar}List = (List<object?>)client.${eName}().List(${test.arg})!;
+var ${eVar}List = (List<object?>)client.${csharpAccessor(eName)}().List(${test.arg})!;
 foreach (var ${eVar}Item in ${eVar}List)
 {
     Console.WriteLine(StructUtils.Jsonify(((IEntity)${eVar}Item!).Data()));
 }`
     : primaryOp
     ? `// Entity ops return the entity; they raise on error.
-var ${eVar} = (IEntity)client.${eName}().${opMethod}(${test.arg})!;
+var ${eVar} = (IEntity)client.${csharpAccessor(eName)}().${opMethod}(${test.arg})!;
 // Data() reads the entity's mock record
 Console.WriteLine(StructUtils.Jsonify(${eVar}.Data()));`
     : `var result = client.Direct(new Dictionary<string, object?>

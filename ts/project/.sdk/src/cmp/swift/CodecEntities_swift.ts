@@ -9,6 +9,7 @@ import {
 } from '@voxgig/apidef'
 
 import { swiftString } from './utility_swift'
+import { swiftAccessor } from './Language_swift'
 
 
 // The codec and binary suites are templates, and swift cannot find an
@@ -25,7 +26,7 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
   const entities = each(getModelPath(model, `main.${KIT}.entity`))
 
   const accessors = entities.map((e: any) =>
-    `    ${swiftString(e.name)}: { $0.${e.Name}() },`)
+    `    ${swiftString(e.name)}: { $0.${swiftAccessor(e.Name)}() },`)
 
   const handles = entities.filter((e: any) => 0 < entitySlots(e).length).map((e: any) => {
     const slots = entitySlots(e)

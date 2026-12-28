@@ -1,12 +1,12 @@
 
-import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cppVarName } from './utility_cpp'
+import { cppAccessor, cppClassName } from './Language_cpp'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -72,9 +72,9 @@ also provided.
 `)
 
   each(entityList, (ent: any) => {
-    const acc = cppVarName(ent.name)
+    const acc = cppAccessor(ent.name)
     const article = /^[aeiou]/i.test(ent.Name) ? 'an' : 'a'
-    Content(`| \`${acc}\` | \`(entopts) -> std::shared_ptr<${entityClassName(ent, entityCollection(model))}>\` | Create ${article} ${ent.Name} entity instance. |
+    Content(`| \`${acc}\` | \`(entopts) -> std::shared_ptr<${cppClassName(ent, entityCollection(model))}>\` | Create ${article} ${ent.Name} entity instance. |
 `)
   })
 

@@ -10,7 +10,7 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { pyObject, quickOptions } from './utility_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 
 type Item = { name: string, code: string, value: any }
@@ -68,7 +68,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
   const matched = (slot: any, way: 'read' | 'write') =>
-    eVar + ' = client.' + ent.Name + '()\n' +
+    eVar + ' = client.' + pyAccessor(ent.Name) + '()\n' +
     eVar + '.match_set(' + dictLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
@@ -222,13 +222,13 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
   const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'content = client.binary.bytes(' + FOUR_BYTES + ')\n' +
-    eVar + ' = client.' + ent.Name + '().create(' + dictLiteral(items) + ')\n' +
+    eVar + ' = client.' + pyAccessor(ent.Name) + '().create(' + dictLiteral(items) + ')\n' +
     (0 === held.length ? '' : eVar + '.match_set(' + dictLiteral(held) + ')\n') + '\n' +
     'try:\n' +
     '    ' + eVar + '.send(content)\n' +
     'except Exception:\n' +
     '    token = ' + eVar + '.token()\n' +
-    '    client.' + ent.Name + '().resume(token).send(content)'
+    '    client.' + pyAccessor(ent.Name) + '().resume(token).send(content)'
 }
 
 

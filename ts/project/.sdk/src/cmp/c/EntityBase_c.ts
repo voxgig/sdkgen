@@ -16,7 +16,8 @@ import {
 } from '@voxgig/apidef'
 
 
-import { cIdent, cVarName } from './utility_c'
+import { cIdent } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
 // core/api.h — the per-API public header: declares each entity's constructor
@@ -42,7 +43,7 @@ const EntityBase = cmp(async function EntityBase(props: any) {
 
 `)
       each(entity, (ent: any) => {
-        const evar = cVarName(ent.name)
+        const evar = cEntityName(ent.name)
         Content(`// ${ent.Name} entity.
 Entity* ${evar}_entity_new(${Name}SDK* client, voxgig_value* entopts);
 Entity* ${ident}_${evar}(${Name}SDK* client, voxgig_value* entopts);

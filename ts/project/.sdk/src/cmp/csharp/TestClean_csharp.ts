@@ -11,6 +11,7 @@ import {
 import {
   KIT,
 } from '@voxgig/apidef'
+import { csharpAccessor } from './Language_csharp'
 
 
 // The canary sweep, the csharp twin of TestClean_ts.ts. The entity accessors
@@ -57,7 +58,7 @@ function render(
   cost: boolean,
 ): string {
   const candidateLines = candidates.map((c) =>
-    `        new Candidate("${c.name}", sdk => sdk.${c.Name}(null), new[] { ${c.ops.map((o) => `"${o}"`).join(', ')} }),`)
+    `        new Candidate("${c.name}", sdk => sdk.${csharpAccessor(c.Name)}(null), new[] { ${c.ops.map((o) => `"${o}"`).join(', ')} }),`)
     .join('\n')
 
   return `// The canary sweep: every credential slot holds a distinctive value, every

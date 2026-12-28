@@ -26,6 +26,19 @@ function goVersion(model: any, target: string, fallback?: string): string {
 }
 
 
+// The client's own members, which the accessor of an entity must not meet.
+const SDK_MEMBERS = new Set<string>([
+  'Binary', 'BinarySeam', 'Direct', 'Features', 'GetRootCtx', 'GetUtility',
+  'GoString', 'Graphql', 'Mode', 'Options', 'Prepare', 'SetBinarySeam',
+  'Signer', 'String',
+])
+
+
+function goAccessor(Name: any): string {
+  return SDK_MEMBERS.has(Name) ? Name + '_' : Name
+}
+
+
 const LANG: Language = {
   name: 'go',
 
@@ -42,7 +55,7 @@ const LANG: Language = {
     noMatch: 'nil',
     data: ['map[string]any{', '}'],
     method: (op) => op.charAt(0).toUpperCase() + op.slice(1),
-    factory: (Name) => `client.${Name}(nil)`,
+    factory: (Name) => `client.${goAccessor(Name)}(nil)`,
     noArg: 'nil',
     args: (arg) => arg + ', nil',
   },
@@ -68,5 +81,6 @@ const LANG: Language = {
 export {
   LANG,
   goModule,
+  goAccessor,
   goVersion,
 }

@@ -243,7 +243,7 @@ defmodule ProjectName.ConcurrencyTest do
 
   # A list of the named entity on a client: nil, or what failed.
   defp list_on(client, entname) do
-    ent = apply(ProjectName, String.to_atom(entname), [client, nil])
+    ent = ProjectName.Omni.entity(client, entname)
     res = S.getprop(ent, "_module").list(ent, nil, nil)
     if S.islist(res), do: nil, else: res
   rescue
@@ -255,12 +255,8 @@ defmodule ProjectName.ConcurrencyTest do
 
   # The first of the SDK's entities whose list succeeds on probe, or nil.
   defp first_lister(probe) do
-    Code.ensure_loaded(ProjectName)
-
     S.keysof(S.getprop(ProjectName.Config.shared_config(), "entity"))
-    |> Enum.find(fn name ->
-      function_exported?(ProjectName, String.to_atom(name), 2) and nil == list_on(probe, name)
-    end)
+    |> Enum.find(&(ProjectName.Omni.entity(probe, &1) != nil and nil == list_on(probe, &1)))
   end
 
   # The figure at path in the client's record of a feature: a count, or the
@@ -439,7 +435,7 @@ defmodule ProjectName.ConcurrencyTest do
         )
       )
 
-    ent = apply(ProjectName, String.to_atom(entname), [client, nil])
+    ent = ProjectName.Omni.entity(client, entname)
     S.getprop(ent, "_module").list(ent, nil, S.jm(["explain", S.jm([]), "throw", false]))
     assert_received {:marks, marks}
 

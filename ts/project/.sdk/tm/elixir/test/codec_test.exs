@@ -12,7 +12,7 @@ defmodule ProjectName.CodecSlots do
 
   def module(ename) do
     probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
-    mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
+    mod = S.getprop(ProjectName.Omni.entity(probe, ename), "_module")
     if Code.ensure_loaded?(mod), do: mod
   end
 
@@ -185,10 +185,8 @@ defmodule ProjectName.CodecTest do
 
   defp entity(base, ename) do
     client = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", ProjectName.Omni.auth_off()])))
-    Code.ensure_loaded(ProjectName)
-    accessor = String.to_atom(ename)
-    assert function_exported?(ProjectName, accessor, 2), "no accessor for " <> ename
-    ent = apply(ProjectName, accessor, [client, nil])
+    ent = ProjectName.Omni.entity(client, ename)
+    assert ent != nil, "no accessor for " <> ename
     {ent, S.getprop(ent, "_module")}
   end
 
@@ -443,7 +441,7 @@ defmodule ProjectName.CodecTest do
   end
 
   defp entity_of(client, ename) do
-    ent = apply(ProjectName, String.to_atom(ename), [client, nil])
+    ent = ProjectName.Omni.entity(client, ename)
     {ent, S.getprop(ent, "_module")}
   end
 
@@ -649,7 +647,7 @@ defmodule ProjectName.CodecOriginsTest do
       slot = unquote(Macro.escape(slot))
       want = if slot.way == :read, do: slot.media, else: "application/json"
       client = client(api, [{"x-want", want}])
-      ent = apply(ProjectName, String.to_atom(slot.entity), [client, nil])
+      ent = ProjectName.Omni.entity(client, slot.entity)
       mod = S.getprop(ent, "_module")
       ids = S.jm(Enum.flat_map(slot.params, &[&1, "p1"]))
       mod.data_set(ent, ids)
@@ -1211,7 +1209,7 @@ defmodule ProjectName.CodecCoreReadTest do
     end
 
     sdk = ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", "http://api.test"}, {"auth", ProjectName.Omni.auth_off()}, {"system", jmap([{"fetch", fetch}])}])))
-    ent = apply(ProjectName, String.to_atom(@slot.entity), [sdk, nil])
+    ent = ProjectName.Omni.entity(sdk, @slot.entity)
     mod = S.getprop(ent, "_module")
     ids = jmap(Enum.map(@slot.params, &{&1, "p1"}))
     mod.data_set(ent, ids)

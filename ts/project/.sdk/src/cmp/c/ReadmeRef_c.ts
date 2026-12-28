@@ -9,8 +9,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cListMatch, cString, cLit } from './utility_c'
+import { cIdent, cListMatch, cString, cLit } from './utility_c'
 import { fileLang } from './fileexample_c'
+import { cEntityName } from './Language_c'
 
 
 // Canonical type sentinel -> a C type name for the field/param tables.
@@ -136,7 +137,7 @@ ${Name}SDK* client = test_sdk(NULL, NULL);
 
     // Entity accessor functions
     publishedEntities.map((ent: any) => {
-      Content(`#### \`Entity* ${ident}_${cVarName(ent.name)}(${Name}SDK* client, voxgig_value* entopts)\`
+      Content(`#### \`Entity* ${ident}_${cEntityName(ent.name)}(${Name}SDK* client, voxgig_value* entopts)\`
 
 Create a new \`${ent.Name}\` entity instance. Pass \`NULL\` for none.
 Its \`active\` member is an entity option; any other member starts the
@@ -180,7 +181,7 @@ Prepare a fetch definition without sending. Returns the fetchdef and sets
       const opnames = entityOps(ent)
       const fields = Object.values(ent.fields || {})
       const idF = entityIdField(ent)
-      const evar = cVarName(ent.name)
+      const evar = cEntityName(ent.name)
       const acc = `${ident}_${evar}`
 
       Content(`

@@ -19,7 +19,7 @@ import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installComm
 import {
   KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ASKED_MODEL, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, DOC_MODELS, namedEntity, toolchain,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, CLIENT_NAME_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
   offFeature,
@@ -798,7 +798,7 @@ describe('generate', () => {
       ts: [/^export interface (\w+) \{/gm, ['MapType', 'MapType2', 'ArrayType', 'ArrayType2'], 'DemoTypes.ts'],
       rb: [/^\s*(\w+) = Struct\.new/gm, ['ArrayType', 'ArrayType2', 'Map'], 'Demo_types.rb'],
       php: [/^class (\w+)$/gm, ['ArrayType', 'ArrayType2', 'Map'], 'DemoTypes.php'],
-      swift: [/^public struct (\w+)/gm, ['ValueType', 'ValueType2', 'Map', 'Array'], 'DemoTypes.swift'],
+      swift: [/^public struct (\w+)/gm, ['ValueType', 'ValueType2', 'ArrayType', 'ArrayType2', 'Map'], 'DemoTypes.swift'],
     }
     for (const lang of Object.keys(want)) {
       const [decl, expected, suffix] = want[lang]
@@ -811,6 +811,26 @@ describe('generate', () => {
       for (const type of expected) {
         ok(declared.includes(type), lang + ': no type ' + type + ': ' + declared.join(', '))
       }
+    }
+  })
+
+
+  // A types file writes its members with the language's own types, and an
+  // entity's type of that name would take their place.
+  test('java, kotlin, scala, swift, py: a data type named like one of the language\'s own takes a suffix', async () => {
+    const want: Record<string, [RegExp, string[]]> = {
+      java: [/\brecord (\w+)\(/g, ['ListType', 'MapType', 'StringType', 'Error', 'Any']],
+      kotlin: [/\bdata class (\w+)\(/g, ['AnyType', 'ListType', 'MapType', 'StringType', 'Error']],
+      scala: [/\bcase class (\w+)\(/g, ['ArrayType', 'ObjectType', 'StringType', 'List', 'Map']],
+      swift: [/^public struct (\w+)/gm, ['AnyType', 'ArrayType', 'DefinitionType', 'ErrorType', 'IntType', 'StringType', 'Map']],
+      py: [/^class (\w+)\(TypedDict/gm, ['AnyType', 'NoneType', 'Error', 'List', 'String']],
+    }
+    for (const [lang, [decl, expected]] of Object.entries(want)) {
+      const files = filesFor(await generate([lang], undefined, CLIENT_NAME_ENTITY), lang)
+      const declared = files.flatMap(([, text]) => [...text.matchAll(decl)].map((m) => m[1]))
+      deepStrictEqual(expected.filter((type) => !declared.includes(type)), [], lang + ' declares ' + declared.join(', '))
+      const plain = expected.filter((type) => type.endsWith('Type')).map((type) => type.replace(/Type$/, ''))
+      deepStrictEqual(plain.filter((type) => declared.includes(type)), [], lang + ': an entity\'s type is the language\'s')
     }
   })
 

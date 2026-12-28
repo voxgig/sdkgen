@@ -73,8 +73,23 @@ function cVarName(name: string): string {
 const varName: LanguageCall['varName'] = cVarName
 
 
+// For these entities the SDK's headers, struct's and C's own already hold a
+// name of the form <entity>_<operation>.
+const SDK_FUNCTION_ENTITIES = new Set<string>([
+  'binary', 'binary_handle', 'entity', 'fopt', 'media_is_event', 'sdk',
+  'sdk_new', 'sha2', 'v', 'v_is', 'va', 'voxgig', 'voxgig_as', 'voxgig_is',
+  'voxgig_new',
+])
+
+
+// The name an entity's files, functions and accessor are built from.
+function cEntityName(name: string): string {
+  return suffixed(cVarName(name), SDK_FUNCTION_ENTITIES)
+}
+
+
 const factory: LanguageCall['factory'] = (x) => String(x.model.name).toLowerCase().replace(/[^a-z0-9]/g, '') + '_' +
-  cVarName(x.ent.name) + '(client, NULL)'
+  cEntityName(x.ent.name) + '(client, NULL)'
 
 
 const cmap = (pairs: [string, string][]): string => 0 === pairs.length ? 'v_map()' :
@@ -138,6 +153,7 @@ const LANG: Language = {
 
 
 export {
+  cEntityName,
   LANG,
   cTypeName,
   isCSdkType,

@@ -433,16 +433,16 @@ class ProjectNameSDK implements \JsonSerializable
 
     public static function test(?array $testopts = null, ?array $sdkopts = null): self
     {
-        $sdkopts = self::copy($sdkopts ?? []);
+        $sdkopts = self::_copy($sdkopts ?? []);
         $sdkopts = is_array($sdkopts) ? $sdkopts : [];
 
-        $testopts = self::copy($testopts ?? []);
+        $testopts = self::_copy($testopts ?? []);
         $testopts = is_array($testopts) ? $testopts : [];
         $testopts["active"] = true;
 
-        self::place($sdkopts, ProjectNameOption::path("feature") . ".test", []);
+        self::_place($sdkopts, ProjectNameOption::path("feature") . ".test", []);
         foreach ($testopts as $key => $val) {
-            self::place($sdkopts, ProjectNameOption::featurePath("test", (string)$key), $val);
+            self::_place($sdkopts, ProjectNameOption::featurePath("test", (string)$key), $val);
         }
 
         $sdk = new ProjectNameSDK($sdkopts);
@@ -453,7 +453,7 @@ class ProjectNameSDK implements \JsonSerializable
     // Copies maps and lists and keeps any other object, as ts's struct clone
     // does: php's Struct::clone makes a map of an object, so a feature given
     // in extend would be lost.
-    private static function copy(mixed $val): mixed
+    private static function _copy(mixed $val): mixed
     {
         if (is_array($val)) {
             return array_map([self::class, 'copy'], $val);
@@ -465,7 +465,7 @@ class ProjectNameSDK implements \JsonSerializable
     }
 
     // Sets a value at a path, making the maps on the way.
-    private static function place(array &$node, string $path, mixed $value): void
+    private static function _place(array &$node, string $path, mixed $value): void
     {
         $keys = explode(".", $path);
         $last = array_pop($keys);

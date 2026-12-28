@@ -9,7 +9,7 @@ import {
 
 import { quickClient } from './utility_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 
 // A type-correct, executable Python literal for a param: numeric/boolean/
@@ -59,7 +59,7 @@ client = ${ctor}
 
     if (opnames.includes('list')) {
       Content(`# List all ${entityItemsPhrase(eName)} (a list of entities, one per record; raises on error)
-${entityListVar(eVar, LANG)} = client.${eName}().list(${listMatchArg(LANG, exampleEntity)})
+${entityListVar(eVar, LANG)} = client.${pyAccessor(eName)}().list(${listMatchArg(LANG, exampleEntity)})
 for ${eVar} in ${entityListVar(eVar, LANG)}:
     print(${eVar}.data_get())
 `)
@@ -76,7 +76,7 @@ for ${eVar} in ${entityListVar(eVar, LANG)}:
         : ''
       Content(`
 # Load a specific ${eName.toLowerCase()} (returns the entity, raises on error)
-${eVar} = client.${eName}().load(${loadArg})
+${eVar} = client.${pyAccessor(eName)}().load(${loadArg})
 print(${eVar}.data_get())
 `)
     }

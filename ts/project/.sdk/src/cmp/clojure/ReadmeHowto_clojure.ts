@@ -8,7 +8,7 @@ import {
 
 import { cljOptions, testExample } from './utility_clojure'
 
-import { LANG } from './Language_clojure'
+import { LANG, clojureAccessor } from './Language_clojure'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -38,12 +38,12 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   const testModeExample = 'list' === primaryOp
     ? `;; list returns a vector of entities, one per mock record; it raises on error.
-(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${test.arg} nil))
+(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${clojureAccessor(eLow)} client nil) ${test.arg} nil))
 (doseq [item ${entityListVar(eLow, LANG)}]
   (println ((:data-get item))))`
     : primaryOp
     ? `;; Entity ops return the entity; they raise on error.
-(def ${eLow} (e-${eLow}/${primaryOp} (api/${eLow} client nil) ${test.arg} nil))
+(def ${eLow} (e-${eLow}/${primaryOp} (api/${clojureAccessor(eLow)} client nil) ${test.arg} nil))
 ;; ((:data-get ${eLow})) reads the entity's mock record
 (println ((:data-get ${eLow})))`
     : `(def result (api/direct client (vs/jm "path" "/api/resource" "method" "GET")))

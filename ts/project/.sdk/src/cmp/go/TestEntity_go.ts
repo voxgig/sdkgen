@@ -35,6 +35,7 @@ import {
   liveGates, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveEntity, liveIdentity, liveRepeatsId, liveLoadComparesId, liveUnrouted,
 } from '@voxgig/sdkgen'
+import { goAccessor } from './Language_go'
 
 
 // Convert snake_case to camelCase for Go variable names.
@@ -138,7 +139,7 @@ ${hasList ? failHookType(entity) : ''}
 func Test${entity.Name}Entity(t *testing.T) {
 	t.Run("instance", func(t *testing.T) {
 		testsdk := sdk.TestSDK(nil, nil)
-		ent := testsdk.${entity.Name}(nil)
+		ent := testsdk.${goAccessor(entity.Name)}(nil)
 		if ent == nil {
 			t.Fatal("expected non-nil ${entity.Name}Entity")
 		}
@@ -162,7 +163,7 @@ ${hasList ? `
 		// Fallback: streaming inactive -> yields the materialised list items.
 		base := sdk.TestSDK(seed, nil)
 		var seen []any
-		for si := range base.${entity.Name}(nil).Stream("list", nil, nil) {
+		for si := range base.${goAccessor(entity.Name)}(nil).Stream("list", nil, nil) {
 			if si.Err != nil {
 				t.Fatalf("stream failed: %v", si.Err)
 			}
@@ -182,7 +183,7 @@ ${hasList ? `
 				"feature": map[string]any{"streaming": map[string]any{"active": true}},
 			}))
 			var got []any
-			for si := range streamSdk.${entity.Name}(nil).Stream("list", nil, nil) {
+			for si := range streamSdk.${goAccessor(entity.Name)}(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
 					t.Fatalf("stream failed: %v", si.Err)
 				}
@@ -381,7 +382,7 @@ ${undefined === identity.ex ? '' : `			if _liveId == nil {
 ${liveOmit(omit, '_liveMatch', '\t\t\t')}`}			livePace()
 			liveExisting(t, ${strictConst}, setup.data, ${JSON.stringify(entity.name)}, ${JSON.stringify(identity.field)}, _liveId,
 				func() (any, error) {
-					return client.${entity.Name}(nil).List(${0 === omit.length ? match : '_liveMatch'}, nil)
+					return client.${goAccessor(entity.Name)}(nil).List(${0 === omit.length ? match : '_liveMatch'}, nil)
 				})
 		}
 `
@@ -418,7 +419,7 @@ const generateCreate: OpGen = (ctx, step, index) => {
   Content(`		// CREATE
 `)
   if (needsEnt) {
-    Content(`		${entvar} := client.${entity.Name}(nil)
+    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
 
@@ -474,7 +475,7 @@ const generateList: OpGen = (ctx, step, index) => {
   Content(`		// LIST
 `)
   if (needsEnt) {
-    Content(`		${entvar} := client.${entity.Name}(nil)
+    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
 
@@ -569,7 +570,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
   Content(`		// ${step.o.toUpperCase()}
 `)
   if (needsEnt) {
-    Content(`		${entvar} := client.${entity.Name}(nil)
+    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
   Content(`		${datavar}Up := map[string]any{
@@ -668,7 +669,7 @@ const generateLoad: OpGen = (ctx, step, index) => {
   Content(`		// LOAD
 `)
   if (!hasEntVar) {
-    Content(`		${entvar} := client.${entity.Name}(nil)
+    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
   if (!hasSrcData && (hasEntId || flowLoadReadsRecord(entity, step))) {
@@ -737,7 +738,7 @@ const generateRemove: OpGen = (ctx, step, index) => {
   Content(`		// REMOVE
 `)
   if (needsEnt) {
-    Content(`		${entvar} := client.${entity.Name}(nil)
+    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
   // Always match the prior-created entity by id to avoid mock-order flakes.
@@ -911,7 +912,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 	t.Run("stream-error", func(t *testing.T) {
 		offline := map[string]any{"net": map[string]any{"offline": true}}
 		var streamerr error
-		for si := range sdk.TestSDK(offline, nil).${Name}(nil).Stream("list", nil, nil) {
+		for si := range sdk.TestSDK(offline, nil).${goAccessor(Name)}(nil).Stream("list", nil, nil) {
 			if si.Err != nil {
 				streamerr = si.Err
 			}
@@ -921,7 +922,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 		}
 
 		quiet := map[string]any{"ctrl": map[string]any{"throw": false}}
-		for si := range sdk.TestSDK(offline, nil).${Name}(nil).Stream("list", nil, quiet) {
+		for si := range sdk.TestSDK(offline, nil).${goAccessor(Name)}(nil).Stream("list", nil, quiet) {
 			if si.Err != nil {
 				t.Fatalf("throw false: expected no error value, got %v", si.Err)
 			}
@@ -933,7 +934,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 					"rules": map[string]any{"${entity.name}.list": "nobody"}}},
 			}))
 			var denyerr error
-			for si := range denied.${Name}(nil).Stream("list", nil, nil) {
+			for si := range denied.${goAccessor(Name)}(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
 					denyerr = si.Err
 				}
@@ -947,7 +948,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 	t.Run("stream-ctrl", func(t *testing.T) {
 		explain := map[string]any{}
 		ctrl := map[string]any{"explain": explain}
-		for range sdk.TestSDK(nil, nil).${Name}(nil).Stream("list", nil, map[string]any{"ctrl": ctrl}) {
+		for range sdk.TestSDK(nil, nil).${goAccessor(Name)}(nil).Stream("list", nil, map[string]any{"ctrl": ctrl}) {
 		}
 		if _, has := ctrl["stream"]; has || 1 != len(ctrl) {
 			t.Fatalf("the stream changed the caller's ctrl")
@@ -968,7 +969,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 			t.Fatal(err)
 		}
 
-		_, err = client.${Name}(nil).List(nil, nil)
+		_, err = client.${goAccessor(Name)}(nil).List(nil, nil)
 		if nil == err || !strings.Contains(err.Error(), "hook failed") {
 			t.Fatalf("expected the hook's failure, got %v", err)
 		}
@@ -977,7 +978,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 		}
 
 		fired := hook.unexpected
-		if _, err := client.${Name}(nil).List(nil, map[string]any{"throw": false}); nil != err {
+		if _, err := client.${goAccessor(Name)}(nil).List(nil, map[string]any{"throw": false}); nil != err {
 			t.Fatalf("throw false: expected no error, got %v", err)
 		}
 		if fired == hook.unexpected {
@@ -1008,7 +1009,7 @@ function validateTest(model: Model, entity: ModelEntity): string {
 		client := sdk.TestSDK(nil, atPath(map[string]any{
 			"feature": map[string]any{"validate": map[string]any{"active": true, "sink": sink}},
 		}))
-		_, err := client.${entity.Name}(nil).${bad.op[0].toUpperCase() + bad.op.slice(1)}(map[string]any{${args}}, nil)
+		_, err := client.${goAccessor(entity.Name)}(nil).${bad.op[0].toUpperCase() + bad.op.slice(1)}(map[string]any{${args}}, nil)
 		if sdkerr, ok := err.(*${SdkError}); !ok || "validate_failed" != sdkerr.Code {
 			t.Fatalf("expected validate_failed, got %v", err)
 		}
@@ -1074,7 +1075,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
         lines.push(`		${create}[${JSON.stringify(key)}] = ${source(file)}`)
         if ('' !== (file.action ?? '')) lines.push(`		${create}["$action"] = ${JSON.stringify(file.action)}`)
       }
-      lines.push(`		${create}Result, err := client.${Name}(nil).Create(${create}, nil)
+      lines.push(`		${create}Result, err := client.${goAccessor(Name)}(nil).Create(${create}, nil)
 		if err != nil {
 			t.Fatalf("create failed: %v", err)
 		}
@@ -1208,7 +1209,7 @@ ${writes ? `		if live && os.Getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) == "TRUE
 
 		// Each step addresses its record afresh: a read of text replaces an entity's data.
 		at := func(match map[string]any) *sdkentity.${cls} {
-			ent := client.${Name}(nil).(*sdkentity.${cls})
+			ent := client.${goAccessor(Name)}(nil).(*sdkentity.${cls})
 			ent.Data(withArgs(record, match))
 			ent.Match(match)
 			return ent
@@ -1259,8 +1260,8 @@ function routeTest(model: Model, entity: ModelEntity): string {
 		for i, call := range []struct {
 			ent  core.${model.const.Name}EntityBase
 			data map[string]any
-		}{{client.${entity.Name}(given()), map[string]any{}}, {client.${entity.Name}(nil), given()},
-			{dflt.${entity.Name}(nil), map[string]any{}}} {
+		}{{client.${goAccessor(entity.Name)}(given()), map[string]any{}}, {client.${goAccessor(entity.Name)}(nil), given()},
+			{dflt.${goAccessor(entity.Name)}(nil), map[string]any{}}} {
 			explain := map[string]any{}
 			if _, err := call.ent.Create(call.data, map[string]any{"explain": explain}); err != nil {
 				t.Fatalf("create %d: %v", i, err)

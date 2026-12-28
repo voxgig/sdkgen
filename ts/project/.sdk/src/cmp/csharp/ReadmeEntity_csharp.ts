@@ -9,7 +9,7 @@ import {
 import { csVarName, csListMatch, csLit, csStringLiteral } from './utility_csharp'
 import { fileLang } from './fileexample_csharp'
 
-import { LANG } from './Language_csharp'
+import { LANG, csharpAccessor } from './Language_csharp'
 
 
 // Type names come from the shared canonToType 'csharp' column (single source of truth).
@@ -67,7 +67,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 `)
     }
 
-    Content(`Create an instance: \`var ${eVar} = client.${entity.Name}();\`
+    Content(`Create an instance: \`var ${eVar} = client.${csharpAccessor(entity.Name)}();\`
 
 `)
 
@@ -121,7 +121,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`#### Example: Load
 
 \`\`\`csharp
-var ${eVar} = client.${entity.Name}().Load(${loadArg});
+var ${eVar} = client.${csharpAccessor(entity.Name)}().Load(${loadArg});
 \`\`\`
 
 `)
@@ -131,7 +131,7 @@ var ${eVar} = client.${entity.Name}().Load(${loadArg});
       Content(`#### Example: List
 
 \`\`\`csharp
-var ${eVar}List = client.${entity.Name}().List(${csListMatch(entity)});
+var ${eVar}List = client.${csharpAccessor(entity.Name)}().List(${csListMatch(entity)});
 \`\`\`
 
 `)
@@ -146,7 +146,7 @@ var ${eVar}List = client.${entity.Name}().List(${csListMatch(entity)});
       Content(`#### Example: Create
 
 \`\`\`csharp
-var ${eVar} = client.${entity.Name}().Create(new Dictionary<string, object?>
+var ${eVar} = client.${csharpAccessor(entity.Name)}().Create(new Dictionary<string, object?>
 {
 `)
       createItems.map((it: any) => {

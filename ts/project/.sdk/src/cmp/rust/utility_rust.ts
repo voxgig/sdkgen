@@ -9,7 +9,7 @@ import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { LANG } from './Language_rust'
+import { LANG, rustMethodName } from './Language_rust'
 
 
 // Rust keywords, strict and reserved, none of them legal as an identifier.
@@ -22,21 +22,6 @@ const RUST_RESERVED = new Set<string>([
   'abstract', 'become', 'box', 'do', 'final', 'macro', 'override', 'priv',
   'try', 'typeof', 'unsized', 'virtual', 'yield',
 ])
-
-
-const RUST_METHOD_RESERVED = new Set<string>([
-  'clone', 'new', 'default', 'drop', 'from', 'into', 'to_string',
-  'as_ref', 'as_mut', 'borrow', 'borrow_mut', 'deref', 'deref_mut',
-  'eq', 'ne', 'cmp', 'partial_cmp', 'hash', 'fmt', 'next', 'iter',
-  'binary',
-])
-
-
-// rustVarName, kept off the methods the generated code calls on the same struct.
-function rustMethodName(name: string): string {
-  const ident = rustVarName(name)
-  return RUST_METHOD_RESERVED.has(ident) ? ident + '_' : ident
-}
 
 
 function rustVarName(name: string): string {

@@ -10,7 +10,7 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { exampleLiteral, goObject, quickOptions } from './utility_go'
 
-import { LANG, goModule } from './Language_go'
+import { LANG, goModule, goAccessor } from './Language_go'
 
 
 // The names the file examples declare or call, which the entity's variable must not take.
@@ -68,7 +68,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const matched = (slot: any, way: 'read' | 'write') =>
-    eVar + ' := client.' + ent.Name + '(nil).(*entity.' + cls + ')\n' +
+    eVar + ' := client.' + goAccessor(ent.Name) + '(nil).(*entity.' + cls + ')\n' +
     eVar + '.Match(' + mapLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
   const gomodule = goModule(model, target.name)
   // An example's own standard packages, then the SDK's: go refuses one it does not use.
@@ -250,7 +250,7 @@ function sessionExample(model: any, ent: any, eVar: string, cls: string,
   const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'content := client.Binary.Bytes([]byte{1, 2, 3, 4}, nil)\n' +
-    'created, err := client.' + ent.Name + '(nil).Create(' + mapLiteral(items) + ', nil)\n' + CHECK +
+    'created, err := client.' + goAccessor(ent.Name) + '(nil).Create(' + mapLiteral(items) + ', nil)\n' + CHECK +
     eVar + ' := created.(*entity.' + cls + ')\n' +
     (0 === held.length ? '' : eVar + '.Match(' + mapLiteral(held) + ')\n') + '\n' +
     'if _, err := ' + eVar + '.Send(context.Background(), content, nil, nil); err != nil {\n' +
@@ -258,7 +258,7 @@ function sessionExample(model: any, ent: any, eVar: string, cls: string,
     '    if err != nil {\n' +
     '        panic(err)\n' +
     '    }\n' +
-    '    resumed, err := client.' + ent.Name + '(nil).(*entity.' + cls + ').Resume(token)\n' +
+    '    resumed, err := client.' + goAccessor(ent.Name) + '(nil).(*entity.' + cls + ').Resume(token)\n' +
     '    if err != nil {\n' +
     '        panic(err)\n' +
     '    }\n' +

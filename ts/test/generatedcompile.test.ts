@@ -33,7 +33,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ASKED_MODEL, ROUTING_MODEL, entityTestData, ownIdEntities, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
 } from './generateharness'
@@ -4192,6 +4192,24 @@ namespace {
   })
 
 
+  test('py: every generated file parses, entities named like its constants included',
+    async () => {
+      const py = toolchain('python3')
+      if (null == py) {
+        return
+      }
+
+      const sdkroot = Path.join(tmp, 'py-names')
+      const files = await generateTo('py', sdkroot,
+        CLIENT_NAME_ENTITY + namedEntity('true') + namedEntity('false'))
+
+      const built = run(py, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
+      ok(built.ok, 'generated py does not parse:\n' + built.out)
+      ok(/def None_\(self/.test(files['demo_sdk/__init__.py']), 'the accessor was not renamed')
+      ok(/^class NoneType\(/m.test(files['demo_sdk/demo_types.py']), 'the record type was not renamed')
+    })
+
+
   test('php: every generated file parses, reserved-word entities included',
     async () => {
       const php = toolchain('php')
@@ -4205,7 +4223,7 @@ namespace {
       // case-insensitive, so are `Namespace` and `NAMESPACE`. A guard that
       // compares case-sensitively passes its own unit tests and still emits
       // an undeclarable class here.
-      const files = await generateTo('php', sdkroot, RESERVED_ENTITY + ESCAPED_TYPE_ENTITY)
+      const files = await generateTo('php', sdkroot, RESERVED_ENTITY + ESCAPED_TYPE_ENTITY + CLIENT_NAME_ENTITY)
 
       const phpfiles = Object.keys(files).filter((p) => p.endsWith('.php'))
       ok(5 < phpfiles.length,
@@ -4298,7 +4316,7 @@ echo get_class($client->ContactsField(null)), ' ',
   test('elixir: built-in type names and a case-colliding pair compile', async (t) => {
     const sdkroot = Path.join(tmp, 'elixir-names')
     await generateTo('elixir', sdkroot,
-      BUILTIN_TYPE_ENTITY + SAFE_TYPE_ENTITY + FOLD_ENTITY + KEYWORD_ACCESSOR_ENTITY)
+      BUILTIN_TYPE_ENTITY + SAFE_TYPE_ENTITY + FOLD_ENTITY + KEYWORD_ACCESSOR_ENTITY + CLIENT_NAME_ENTITY)
 
     const mix = toolchain('mix')
     const elixir = toolchain('elixir')
@@ -17975,7 +17993,8 @@ function rustExample(block: DocBlock, imports: string[]): string {
 }
 
 // zig rejects an unused local and a pointless discard, so a block is given
-// only the names it uses, and what it declares at its top level is kept used.
+// only the names it uses and does not capture, and what it declares at its top
+// level is kept used.
 function zigExamples(blocks: DocBlock[]): string {
   const parts: string[] = []
   const calls: string[] = []
@@ -17985,7 +18004,8 @@ function zigExamples(blocks: DocBlock[]): string {
     const code = body.map((l) => l.replace(/\/\/.*$/, '')).join('\n')
     const declared = [...code.matchAll(/^(?:const|var) (\w+)\b/gm)].map((m) => m[1])
     const given = ['client', 'options', 'testopts', 'sdkopts']
-      .filter((n) => !declared.includes(n) && new RegExp('\\b' + n + '\\b').test(code))
+      .filter((n) => !declared.includes(n) && !code.includes('|' + n + '|') &&
+        new RegExp('\\b' + n + '\\b').test(code))
     // A zig program reaches its environment only through what main receives.
     const init = !declared.includes('init') && /\binit\./.test(code)
     usesInit = usesInit || init
@@ -18761,7 +18781,8 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
   // The last two: a load parameter and a create field named a"b\c, and Basic
   // with every call open, whose quick starts make the client without the key, in
   // a project that requires an option of each kind.
-  const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')],
+  const docModels: [string, string | undefined][] = [...DOC_MODELS, ['client-name', CLIENT_NAME_ENTITY],
+    ['quoted-name', namedFieldEntity('a"b\\c')],
     ['basic-open', BASIC_OPEN + REQUIRED_OPTIONS]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {

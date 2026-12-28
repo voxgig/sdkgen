@@ -9,7 +9,7 @@ import {
 
 import { quickClient } from './utility_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -81,7 +81,7 @@ error; an entity's \`data_get()\` reads its record (a \`dict\`).
 
 \`\`\`python
 try:
-    ${entityListVar(eVar, LANG)} = client.${eName}().list(${listMatchArg(LANG, exampleEntity)})
+    ${entityListVar(eVar, LANG)} = client.${pyAccessor(eName)}().list(${listMatchArg(LANG, exampleEntity)})
     for ${eVar} in ${entityListVar(eVar, LANG)}:
         print(${eVar}.data_get())
 except Exception as err:
@@ -114,7 +114,7 @@ ${neName} is nested under ${parentName}, so provide the \`${parentParam}\`.
 
 \`\`\`python
 try:
-    ${neVar} = client.${neName}().load({${neMatch.join(', ')}})
+    ${neVar} = client.${pyAccessor(neName)}().load({${neMatch.join(', ')}})
     print(${neVar}.data_get())
 except Exception as err:
     print(f"load failed: {err}")
@@ -138,7 +138,7 @@ except Exception as err:
 
 \`\`\`python
 try:
-    ${eVar} = client.${eName}().load(${loadArg})
+    ${eVar} = client.${pyAccessor(eName)}().load(${loadArg})
     print(${eVar}.data_get())
 except Exception as err:
     print(f"load failed: {err}")
@@ -179,7 +179,7 @@ except Exception as err:
 `)
       if (opnames.includes('create')) {
         Content(`# Create — returns the ENTITY (call data_get() for the record)
-created = client.${eName}().create({${examplePairs('create').join(', ')}})
+created = client.${pyAccessor(eName)}().create({${examplePairs('create').join(', ')}})
 
 `)
       }
@@ -187,14 +187,14 @@ created = client.${eName}().create({${examplePairs('create').join(', ')}})
         const updatePairs = (sendsId(exampleEntity, 'update', idF) ? [`${litString(LANG, idF)}: ${idValueFor('update')}`] : []).concat(examplePairs('update'))
         const fromCreated = null != dataIdF && opnames.includes('create')
         Content(`# Update${fromCreated ? " — the created entity's record holds its id" : ''}
-client.${eName}().update({${updatePairs.join(', ')}})
+client.${pyAccessor(eName)}().update({${updatePairs.join(', ')}})
 
 `)
       }
       if (opnames.includes('patch')) {
         const patchPairs = (sendsId(exampleEntity, 'patch', idF) ? [`${litString(LANG, idF)}: ${idValueFor('patch')}`] : []).concat(examplePairs('patch'))
         Content(`# Patch — sends only the fields given
-client.${eName}().patch({${patchPairs.join(', ')}})
+client.${pyAccessor(eName)}().patch({${patchPairs.join(', ')}})
 
 `)
       }
@@ -206,7 +206,7 @@ client.${eName}().patch({${patchPairs.join(', ')}})
             ? `${litString(LANG, it.name)}: ${idValueFor('remove')}`
             : `${litString(LANG, it.name)}: ${pyLit(it.type, 'example_' + it.name)}`)
         Content(`# Remove
-client.${eName}().remove(${removePairs.length ? `{${removePairs.join(', ')}}` : ''})
+client.${pyAccessor(eName)}().remove(${removePairs.length ? `{${removePairs.join(', ')}}` : ''})
 `)
       }
       Content(`\`\`\`

@@ -11,7 +11,7 @@ import {
 
 import { fileLang } from './fileexample_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 
 // A type-correct, JSON-serialisable Python literal — never an Ellipsis (`...`),
@@ -199,7 +199,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       }
 
       Content(`\`\`\`python
-${eVar} = client.${ent.Name}()
+${eVar} = client.${pyAccessor(ent.Name)}()
 \`\`\`
 
 `)
@@ -259,14 +259,14 @@ ${desc}
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}}`
               : ''
             Content(`\`\`\`python
-result = client.${ent.Name}().${opname}(${arg})
+result = client.${pyAccessor(ent.Name)}().${opname}(${arg})
 \`\`\`
 
 `)
           }
           else if ('list' === opname) {
             Content(`\`\`\`python
-results = client.${ent.Name}().list(${listMatchArg(LANG, ent)})
+results = client.${pyAccessor(ent.Name)}().list(${listMatchArg(LANG, ent)})
 for ${eVar} in results:
     print(${eVar}.data_get())
 \`\`\`
@@ -282,7 +282,7 @@ for ${eVar} in results:
             const createItems = requestExampleItems(ent, 'create')
               .filter((it: any) => !it.optional)
             Content(`\`\`\`python
-result = client.${ent.Name}().create({
+result = client.${pyAccessor(ent.Name)}().create({
 `)
             createItems.map((it: any) => {
               Content(`    ${litString(LANG, it.name)}: ${pyLit(it.type, 'example_' + it.name)},  # ${canonToType(it.type, LANG)}
@@ -306,7 +306,7 @@ result = client.${ent.Name}().create({
               fieldsComment(ent.op[opname], opname, '    # ')
 
             Content(`\`\`\`python
-result = client.${ent.Name}().${opname}({
+result = client.${pyAccessor(ent.Name)}().${opname}({
 ${updateLines}})
 \`\`\`
 

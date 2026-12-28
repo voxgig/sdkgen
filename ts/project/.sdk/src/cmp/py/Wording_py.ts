@@ -3,7 +3,7 @@ import type { ErrorsWording, ExplanationWording, IntroWording, StationWording, W
 
 import { introCall, optionMap, stringLiteral } from '@voxgig/sdkgen'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 
 const quoted = (v: string) => JSON.stringify(v)
@@ -51,7 +51,7 @@ with hook methods named after pipeline stages (e.g. \`PrePoint\`,
 stores the returned data and match criteria internally.
 
 \`\`\`python
-${eLower} = client.${eName}()
+${eLower} = client.${pyAccessor(eName)}()
 ${eLower}.${op}(${arg})
 
 # ${eLower}.data_get() now returns the ${eLower} data from the last ${op}

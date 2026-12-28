@@ -13,7 +13,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { LANG, pyMatchTypeName } from './Language_py'
+import { LANG, pyMatchTypeName, pyTypeName } from './Language_py'
 
 
 // Python keywords, which cannot be class-syntax TypedDict field names.
@@ -164,7 +164,7 @@ from ${model.const.Name.toLowerCase()}_sdk.core.binary_source import ${SOURCE}
       Content(`
 
 `)
-      emitTypedDict(Name, fields.map((f: any) => ({
+      emitTypedDict(pyTypeName(ent, entityCollection(model)), fields.map((f: any) => ({
         name: f.n, type: f.t, optional: false === f.r,
       })), log)
 

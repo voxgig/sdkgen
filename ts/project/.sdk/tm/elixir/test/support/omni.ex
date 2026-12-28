@@ -309,6 +309,19 @@ defmodule ProjectName.Omni do
   @doc "The auth option of a client that sends no credential."
   def auth_off, do: S.jm(["active", false])
 
+  @doc "The entity of that name on a client, by the accessor the client has for it, or nil."
+  def entity(client, name) do
+    Code.ensure_loaded(ProjectName)
+
+    # An accessor whose name Elixir or the client holds ends in `_entity`,
+    # numbered where another entity has that name.
+    (Enum.map(["", "2", "3"], &(name <> "_entity" <> &1)) ++ [name])
+    |> Enum.map(&String.to_atom/1)
+    |> Enum.filter(&function_exported?(ProjectName, &1, 2))
+    |> Enum.map(&apply(ProjectName, &1, [client, nil]))
+    |> Enum.find(&(name == S.getprop(&1, "_name")))
+  end
+
   @doc "Where a test sets the option of an id: the generator's path for it."
   def id_home(id), do: home_of(ProjectName.Option.path(id))
 

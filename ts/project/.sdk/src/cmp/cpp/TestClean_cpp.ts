@@ -13,7 +13,7 @@ import {
 } from '@voxgig/apidef'
 
 
-import { cppVarName } from './utility_cpp'
+import { cppAccessor } from './Language_cpp'
 
 
 // The canary sweep (see TestClean_ts). cpp has no reflection, so the
@@ -48,7 +48,7 @@ const TestClean = cmp(function TestClean(props: any) {
         .sort((a, b) => (rank[a] ?? 2) - (rank[b] ?? 2))
       for (const op of ops) {
         candidates.push({
-          name: entity.name + '.' + op, accessor: cppVarName(entity.name), op,
+          name: entity.name + '.' + op, accessor: cppAccessor(entity.name), op,
           params: pointParams(configEntity[entity.name]?.op?.[op]),
         })
       }

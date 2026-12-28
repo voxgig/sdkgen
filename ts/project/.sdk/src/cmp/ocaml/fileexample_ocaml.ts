@@ -10,7 +10,7 @@ import { KIT } from '@voxgig/apidef'
 
 import { entityModule, ocamlOptions, ocamlString, ocamlVarName, quickOptions } from './utility_ocaml'
 
-import { LANG } from './Language_ocaml'
+import { LANG, ocamlAccessor } from './Language_ocaml'
 
 
 // The names the file examples declare or call beside the entity's own variable.
@@ -78,7 +78,7 @@ const BYTES = '"\\001\\002\\003\\004"'
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const accessor = ocamlVarName(ent.name)
+  const accessor = ocamlAccessor(ent.name)
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const handle = handleOf(ent, eVar)
   // What the page's first example shows of the credential.
@@ -266,7 +266,7 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
   const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'let content = Sdk_binary.bytes ' + BYTES + '\n' +
-    'let ' + eVar + ' = (Sdk_client.' + ocamlVarName(ent.name) + ' client Noval).e_create (' + valueMap(items) + ') Noval\n' +
+    'let ' + eVar + ' = (Sdk_client.' + ocamlAccessor(ent.name) + ' client Noval).e_create (' + valueMap(items) + ') Noval\n' +
     (0 === held.length ? '' : 'let () = ' + eVar + '.e_match_set (' + valueMap(held) + ')\n') + '\n' +
     'let sent : entity_obj =\n' +
     '  try ' + mod + '.send ' + eVar + ' content\n' +

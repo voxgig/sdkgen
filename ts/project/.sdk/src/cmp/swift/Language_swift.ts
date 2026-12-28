@@ -31,8 +31,28 @@ const SWIFT_SDK_TYPES = new Set<string>([
 ])
 
 
+// The types of the standard library, of Foundation and of the package's other
+// modules that the SDK's sources and tests name. An entity's type of that name
+// takes its place in the whole module.
+const SWIFT_STD_TYPES = new Set<string>([
+  'Any', 'AnyIterator', 'AnyObject', 'Array', 'AsyncStream', 'Bool',
+  'Character', 'CharacterSet', 'CustomDebugStringConvertible',
+  'CustomReflectable', 'CustomStringConvertible', 'Data', 'Date',
+  'Definition', 'DispatchGroup', 'DispatchQueue', 'DispatchSemaphore',
+  'DispatchTime', 'Double', 'Equatable', 'Error',
+  'ExpressibleByDictionaryLiteral', 'FileHandle', 'FileManager', 'Hashable',
+  'InputStream', 'Int', 'Int32', 'Int64', 'MemoryLayout', 'Mirror',
+  'ObjectIdentifier', 'OutputStream', 'ProcessInfo', 'Provider',
+  'ProviderSpec', 'Range', 'Sekreto', 'SekretoError', 'Self', 'Sendable',
+  'Sequence', 'Set', 'StaticString', 'Stream', 'String', 'Substring', 'Swift',
+  'SystemRandomNumberGenerator', 'Thread', 'TimeInterval', 'TimeZone', 'UInt',
+  'Unicode', 'UnicodeScalar', 'UnsafeMutablePointer', 'UnsafeRawPointer',
+  'Void',
+])
+
+
 function isSwiftSdkType(Name: string): boolean {
-  return SWIFT_SDK_TYPES.has(Name)
+  return SWIFT_SDK_TYPES.has(Name) || SWIFT_STD_TYPES.has(Name)
 }
 
 
@@ -95,7 +115,16 @@ function projectName(slug: string): string {
 const varName: LanguageCall['varName'] = swiftVarName
 
 
-const factory: LanguageCall['factory'] = (x) => `client.${entityName(x.ent)}()`
+// Keywords, and the module the client's class qualifies a standard type with.
+const SDK_NAMES = new Set<string>(['Any', 'Self', 'Swift'])
+
+
+function swiftAccessor(Name: any): string {
+  return SDK_NAMES.has(Name) ? Name + '_' : Name
+}
+
+
+const factory: LanguageCall['factory'] = (x) => `client.${swiftAccessor(entityName(x.ent))}()`
 
 
 const vmap = (pairs: [string, string][]): string => 0 === pairs.length ? 'VMap()' :
@@ -158,6 +187,7 @@ const LANG: Language = {
 
 
 export {
+  swiftAccessor,
   LANG,
   isSwiftSdkType,
   swiftSafeTypeName,

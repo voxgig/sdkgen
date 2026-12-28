@@ -7,6 +7,7 @@ import {
   opReachable,
   routeParams,
 } from '@voxgig/sdkgen'
+import { swiftAccessor } from './Language_swift'
 
 
 // Generates a per-entity smoke test: the entity accessor returns a bound
@@ -32,7 +33,7 @@ import XCTest
 final class ${entity.Name}EntityTest: XCTestCase {
   func testInstance() throws {
     let sdk = try ${Name}SDK.testSDK(nil, nil)
-    let ent = sdk.${entity.Name}()
+    let ent = sdk.${swiftAccessor(entity.Name)}()
     XCTAssertEqual(ent.getName(), "${entity.name}")
   }
 ${freedTest(Name, entity)}`)
@@ -48,7 +49,7 @@ ${freedTest(Name, entity)}`)
     let sdkopts: VMap? = !${entity.Name}EntityTest.hasFeature("streaming") ? nil : SdkRunner.atPath(vm(
       ("feature", .map(vm(("streaming", .map(vm(("active", .bool(true))))))))))
     let sdk = try ${Name}SDK.testSDK(fixtures, sdkopts)
-    let ent = sdk.${entity.Name}()
+    let ent = sdk.${swiftAccessor(entity.Name)}()
 
     // Materialised list result for the same op.
     let listed = try ent.list(VMap(), nil)
@@ -64,7 +65,7 @@ ${freedTest(Name, entity)}`)
     // Fallback: with streaming inactive, stream still yields the materialised
     // items.
     let sdk2 = try ${Name}SDK.testSDK(fixtures, nil)
-    let ent2 = sdk2.${entity.Name}()
+    let ent2 = sdk2.${swiftAccessor(entity.Name)}()
     var streamed2: [Value] = []
     let seq2 = try ent2.stream("list", VMap(), nil)
     for await item in seq2 { streamed2.append(item) }
@@ -76,12 +77,12 @@ ${freedTest(Name, entity)}`)
   func testStreamError() async throws {
     let offline = vm(("net", .map(vm(("offline", .bool(true))))))
     var err: Error? = nil
-    do { _ = try ${Name}SDK.testSDK(offline, nil).${entity.Name}().stream("list", VMap(), nil) } catch { err = error }
+    do { _ = try ${Name}SDK.testSDK(offline, nil).${swiftAccessor(entity.Name)}().stream("list", VMap(), nil) } catch { err = error }
     XCTAssertTrue((err as? ${Name}Error)?.message.contains("offline") ?? false,
       "expected the transport failure to raise from the stream, got \\(String(describing: err))")
 
     var quiet: [Value] = []
-    let seq = try ${Name}SDK.testSDK(offline, nil).${entity.Name}()
+    let seq = try ${Name}SDK.testSDK(offline, nil).${swiftAccessor(entity.Name)}()
       .stream("list", VMap(), vm(("ctrl", .map(vm(("throw", .bool(false)))))))
     for await item in seq { quiet.append(item) }
     XCTAssertEqual(quiet.count, 0, "throw false should end the stream quietly")
@@ -91,7 +92,7 @@ ${freedTest(Name, entity)}`)
         vm(("feature", .map(vm(("rbac", .map(vm(("active", .bool(true)),
           ("rules", .map(vm(("${entity.name}.list", .string("nobody"))))))))))))))
       var denyerr: Error? = nil
-      do { _ = try denied.${entity.Name}().stream("list", VMap(), nil) } catch { denyerr = error }
+      do { _ = try denied.${swiftAccessor(entity.Name)}().stream("list", VMap(), nil) } catch { denyerr = error }
       XCTAssertEqual((denyerr as? ${Name}Error)?.code, "rbac_denied",
         "expected the rbac denial to raise from the stream, got \\(String(describing: denyerr))")
     }
@@ -100,7 +101,7 @@ ${freedTest(Name, entity)}`)
   func testStreamCtrl() async throws {
     let explain = VMap()
     let ctrl = vm(("explain", .map(explain)))
-    let seq = try ${Name}SDK.testSDK(nil, nil).${entity.Name}().stream("list", VMap(), vm(("ctrl", .map(ctrl))))
+    let seq = try ${Name}SDK.testSDK(nil, nil).${swiftAccessor(entity.Name)}().stream("list", VMap(), vm(("ctrl", .map(ctrl))))
     for await _ in seq {}
     XCTAssertEqual(ctrl.entries.count, 1, "the stream changed the caller's ctrl")
     XCTAssertTrue(ctrl.entries["explain"]?.asMap === explain, "the caller's explain record is not its own")
@@ -119,13 +120,13 @@ ${freedTest(Name, entity)}`)
     let sdk = try ${Name}SDK.testSDK(vm(("net", .map(vm(("offline", .bool(true)))))), nil)
     sdk.features.append(hook)
     var err: Error? = nil
-    do { _ = try sdk.${entity.Name}().list(VMap(), nil) } catch { err = error }
+    do { _ = try sdk.${swiftAccessor(entity.Name)}().list(VMap(), nil) } catch { err = error }
     XCTAssertTrue((err as? ${Name}Error)?.message.contains("offline") ?? false,
       "expected the transport failure, got \\(String(describing: err))")
     XCTAssertGreaterThan(hook.unexpected, 0, "PreUnexpected did not fire")
 
     let fired = hook.unexpected
-    _ = try sdk.${entity.Name}().list(VMap(), vm(("throw", .bool(false))))
+    _ = try sdk.${swiftAccessor(entity.Name)}().list(VMap(), vm(("throw", .bool(false))))
     XCTAssertGreaterThan(hook.unexpected, fired, "PreUnexpected did not fire under throw false")
   }
 `)
@@ -142,7 +143,7 @@ ${freedTest(Name, entity)}`)
     let client = try ${Name}SDK.testSDK(nil, SdkRunner.atPath(
       vm(("feature", .map(vm(("validate", .map(vm(("active", .bool(true)))))))))))
     var err: Error? = nil
-    do { _ = try client.${entity.Name}().${bad.op}(vm(${args}), nil) } catch { err = error }
+    do { _ = try client.${swiftAccessor(entity.Name)}().${bad.op}(vm(${args}), nil) } catch { err = error }
     XCTAssertEqual((err as? ${Name}Error)?.code, "validate_failed",
       "expected validate_failed, got \\(String(describing: err))")
   }
@@ -182,7 +183,7 @@ function freedTest(Name: string, entity: any): string {
 
     var made = Held()
     do {
-      let ent = sdk.${entity.Name}()
+      let ent = sdk.${swiftAccessor(entity.Name)}()
       made.ent = ent
     }
     XCTAssertNil(made.ent, "an entity the caller let go outlived its scope")
@@ -190,7 +191,7 @@ function freedTest(Name: string, entity: any): string {
     var ran = Held()${listed ? `
     var items: [Held] = []` : ''}
     do {
-      let ent = sdk.${entity.Name}()
+      let ent = sdk.${swiftAccessor(entity.Name)}()
       ran.ent = ent
       ${listed ? 'let out =' : '_ ='} try? ent.${freed.op}(${args}, nil)${listed ? `
       items = (out?.asList?.items ?? []).map { Held(ent: $0.asNative as? ${Name}EntityBase) }` : ''}
@@ -204,7 +205,7 @@ function freedTest(Name: string, entity: any): string {
     do {
       let client = try ${Name}SDK.testSDK(nil, nil)
       kept = client
-      ent = client.${entity.Name}()
+      ent = client.${swiftAccessor(entity.Name)}()
     }
     XCTAssertNotNil(kept, "an entity let its client go")
 ` + (null == freed ? '' : `    do {

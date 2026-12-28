@@ -12,7 +12,7 @@ import {
 import { exampleValue, goOptionRef, goVarName } from './utility_go'
 import { fileLang } from './fileexample_go'
 
-import { LANG, goModule } from './Language_go'
+import { LANG, goModule, goAccessor } from './Language_go'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -137,7 +137,7 @@ client := sdk.TestSDK(testopts, sdkopts)
 
 
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${ent.Name}(data map[string]any) ${model.const.Name}EntityBase\`
+      Content(`#### \`${goAccessor(ent.Name)}(data map[string]any) ${model.const.Name}EntityBase\`
 
 Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
 Its \`active\` member is an entity option; any other member starts the
@@ -214,7 +214,7 @@ same parameters as \`Direct()\`.
       }
 
       Content(`\`\`\`go
-${eVar} := client.${ent.Name}(nil)
+${eVar} := client.${goAccessor(ent.Name)}(nil)
 fmt.Println(${eVar}.GetName()) // "${ent.name}"
 \`\`\`
 
@@ -276,7 +276,7 @@ ${desc}
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}}`
               : 'nil'
             Content(`\`\`\`go
-result, err := client.${ent.Name}(nil).${goOpName}(${arg}, nil)
+result, err := client.${goAccessor(ent.Name)}(nil).${goOpName}(${arg}, nil)
 if err != nil {
     panic(err)
 }
@@ -287,7 +287,7 @@ fmt.Println(result.(sdk.Entity).Data())
           }
           else if ('list' === opname) {
             Content(`\`\`\`go
-results, err := client.${ent.Name}(nil).List(${listMatchArg(LANG, ent)}, nil)
+results, err := client.${goAccessor(ent.Name)}(nil).List(${listMatchArg(LANG, ent)}, nil)
 if err != nil {
     panic(err)
 }
@@ -307,7 +307,7 @@ for _, item := range results.([]any) {
             const createItems = requestExampleItems(ent, 'create')
               .filter((it: any) => !it.optional)
             Content(`\`\`\`go
-result, err := client.${ent.Name}(nil).Create(map[string]any{
+result, err := client.${goAccessor(ent.Name)}(nil).Create(map[string]any{
 `)
             createItems.map((it: any) => {
               Content(`    ${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op.create, it.name, 'example_' + it.name)},
@@ -336,7 +336,7 @@ fmt.Println(result.(sdk.Entity).Data())
               fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`go
-result, err := client.${ent.Name}(nil).${'patch' === opname ? 'Patch' : 'Update'}(map[string]any{
+result, err := client.${goAccessor(ent.Name)}(nil).${'patch' === opname ? 'Patch' : 'Update'}(map[string]any{
 ${updateLines}}, nil)
 if err != nil {
     panic(err)

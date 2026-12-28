@@ -19,7 +19,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { goModule, goVersion } from './Language_go-mcp'
+import { goModule, goVersion, goAccessor } from './Language_go-mcp'
 
 
 const MCP_GO_SDK_VERSION = 'v1.6.0'
@@ -990,7 +990,7 @@ ${struct([...common(0 < writers.length ? writers : readers, 'write'),
           const own = item.slots.every((slot: any) => '' === slot.name)
           const named = item.slots.some((slot: any) => '' === slot.name) ? '...string' : 'string'
           return `\tcase ${JSON.stringify(lower(item.ent))}:
-\t\tent := client.${item.ent.Name}(nil)
+\t\tent := client.${goAccessor(item.ent.Name)}(nil)
 \t\tent.Data(record)
 \t\tent.Match(record)
 \t\tif slotted, ok := ent.(interface {
@@ -1040,7 +1040,7 @@ type ${spec.type} struct {
           const cases: string[] = []
           each(entityMap, (entity: ModelEntity) => {
             cases.push(`\tcase "${entity.name.toLowerCase()}":
-\t\treturn client.${(entity as any).Name}(nil), nil`)
+\t\treturn client.${goAccessor((entity as any).Name)}(nil), nil`)
           })
           Content(cases.join('\n'))
         })

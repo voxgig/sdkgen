@@ -34,6 +34,8 @@ import {
   liveEntity, liveIdentity, liveRepeatsId, liveLoadComparesId, liveUnrouted,
 } from '@voxgig/sdkgen'
 
+import { pyAccessor } from './Language_py'
+
 
 // The live prologue of a flow built from offline fixtures: blocked without
 // the ids it binds, and a create-less load reading the first listed record.
@@ -80,7 +82,7 @@ ${undefined === identity.ex ? '' : `            if _live_id is None:
 `}${0 === omit.length ? '' : `            _live_match = ${match}
 ${liveOmit(omit, '_live_match', '            ')}`}            runner.live_pace()
             runner.live_existing(setup, LIVE_STRICT, ${JSON.stringify(entity.name)},
-                                 lambda: client.${entity.Name}(None).list(${0 === omit.length ? match : '_live_match'}, None),
+                                 lambda: client.${pyAccessor(entity.Name)}(None).list(${0 === omit.length ? match : '_live_match'}, None),
                                  ${JSON.stringify(identity.field)}, _live_id)
 `
   }
@@ -193,7 +195,7 @@ class Test${entity.Name}Entity:
 
     def test_should_create_instance(self):
         testsdk = ${model.const.Name}SDK.test(None, None)
-        ent = testsdk.${entity.Name}(None)
+        ent = testsdk.${pyAccessor(entity.Name)}(None)
         assert ent is not None
 ${hasList ? `
     def test_should_stream(self):
@@ -213,7 +215,7 @@ ${hasList ? `
 
         # Fallback: streaming inactive -> yields the materialised list items.
         base = ${model.const.Name}SDK.test(seed, None)
-        seen = list(base.${entity.Name}(None).stream("list", None, None))
+        seen = list(base.${pyAccessor(entity.Name)}(None).stream("list", None, None))
         assert len(seen) == 3
 
         # Inbound: streaming active -> yields each item from the feature.
@@ -223,7 +225,7 @@ ${hasList ? `
             sdk = ${model.const.Name}SDK.test(
                 seed, runner.at_path({"feature": {"streaming": {"active": True}}}))
             got = []
-            for item in sdk.${entity.Name}(None).stream("list", None, None):
+            for item in sdk.${pyAccessor(entity.Name)}(None).stream("list", None, None):
                 if isinstance(item, list):
                     got.extend(item)
                 else:
@@ -414,7 +416,7 @@ const generateCreate: OpGen = (ctx, step, index) => {
   Content(`        # CREATE
 `)
   if (needsEnt) {
-    Content(`        ${entvar} = client.${entity.Name}(None)
+    Content(`        ${entvar} = client.${pyAccessor(entity.Name)}(None)
 `)
   }
 
@@ -462,7 +464,7 @@ const generateList: OpGen = (ctx, step, index) => {
   Content(`        # LIST
 `)
   if (needsEnt) {
-    Content(`        ${entvar} = client.${entity.Name}(None)
+    Content(`        ${entvar} = client.${pyAccessor(entity.Name)}(None)
 `)
   }
 
@@ -538,7 +540,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
   Content(`        # ${step.o.toUpperCase()}
 `)
   if (needsEnt) {
-    Content(`        ${entvar} = client.${entity.Name}(None)
+    Content(`        ${entvar} = client.${pyAccessor(entity.Name)}(None)
 `)
   }
   Content(`        ${datavar}_up = {
@@ -622,7 +624,7 @@ const generateLoad: OpGen = (ctx, step, index) => {
   Content(`        # LOAD
 `)
   if (!hasEntVar) {
-    Content(`        ${entvar} = client.${entity.Name}(None)
+    Content(`        ${entvar} = client.${pyAccessor(entity.Name)}(None)
 `)
   }
   if (!hasSrcData && (hasEntId || flowLoadReadsRecord(entity, step))) {
@@ -668,7 +670,7 @@ const generateRemove: OpGen = (ctx, step, index) => {
   Content(`        # REMOVE
 `)
   if (needsEnt) {
-    Content(`        ${entvar} = client.${entity.Name}(None)
+    Content(`        ${entvar} = client.${pyAccessor(entity.Name)}(None)
 `)
   }
   // Always match the prior-created entity by id to avoid mock-order flakes.
@@ -829,22 +831,22 @@ function failureTests(model: Model, entity: ModelEntity): string {
     def test_should_report_a_failed_stream(self):
         offline = {"net": {"offline": True}}
         with pytest.raises(Exception, match="offline"):
-            list(${Name}SDK.test(offline, None).${Entity}(None).stream("list", None, None))
+            list(${Name}SDK.test(offline, None).${pyAccessor(Entity)}(None).stream("list", None, None))
 
         quiet = {"ctrl": {"throw": False}}
-        list(${Name}SDK.test(offline, None).${Entity}(None).stream("list", None, quiet))
+        list(${Name}SDK.test(offline, None).${pyAccessor(Entity)}(None).stream("list", None, quiet))
 
         if "rbac" in (shared_config().get("feature") or {}):
             denied = ${Name}SDK.test(
                 None, runner.at_path({"feature": {"rbac": {"active": True, "rules": {"${entity.name}.list": "nobody"}}}}))
             with pytest.raises(Exception) as err:
-                list(denied.${Entity}(None).stream("list", None, None))
+                list(denied.${pyAccessor(Entity)}(None).stream("list", None, None))
             assert "rbac_denied" == getattr(err.value, "code", None)
 
     def test_should_leave_the_callers_ctrl(self):
         explain = {}
         ctrl = {"explain": explain}
-        list(${Name}SDK.test(None, None).${Entity}(None).stream("list", None, {"ctrl": ctrl}))
+        list(${Name}SDK.test(None, None).${pyAccessor(Entity)}(None).stream("list", None, {"ctrl": ctrl}))
         assert ["explain"] == list(ctrl.keys())
         assert explain is ctrl["explain"] and 0 < len(explain)
 
@@ -852,11 +854,11 @@ function failureTests(model: Model, entity: ModelEntity): string {
         hook = _FailHook()
         client = runner.extended_client({"feature": {"test": {"active": True}}, "extend": [hook]})
         with pytest.raises(Exception, match="hook failed"):
-            client.${Entity}(None).list(None, None)
+            client.${pyAccessor(Entity)}(None).list(None, None)
         assert 0 < hook.unexpected
 
         fired = hook.unexpected
-        assert client.${Entity}(None).list(None, {"throw": False}) is None
+        assert client.${pyAccessor(Entity)}(None).list(None, {"throw": False}) is None
         assert fired < hook.unexpected
 `
 }
@@ -877,7 +879,7 @@ function validateTest(model: Model, entity: ModelEntity): string {
         client = ${model.const.Name}SDK.test(
             None, runner.at_path({"feature": {"validate": {"active": True}}}))
         with pytest.raises(Exception) as err:
-            client.${entity.Name}(None).${bad.op}({${args}}, None)
+            client.${pyAccessor(entity.Name)}(None).${bad.op}({${args}}, None)
         assert "validate_failed" == getattr(err.value, "code", None)
 `
 }
@@ -895,7 +897,7 @@ function routeTest(model: Model, entity: ModelEntity): string {
     def test_should_take_create_route_params(self):
         client = ${model.const.Name}SDK.test(None, None)
         dflt = ${model.const.Name}SDK.test(None, runner.at_path({"params": ${given}}))
-        for ent, data in [(client.${entity.Name}(${given}), {}), (client.${entity.Name}(None), ${given}),
+        for ent, data in [(client.${pyAccessor(entity.Name)}(${given}), {}), (client.${pyAccessor(entity.Name)}(None), ${given}),
                           (dflt.${entity.Name}(None), {})]:
             explain = {}
             assert ent.create(data, {"explain": explain}) is ent
@@ -940,10 +942,10 @@ function validateListTest(model: Model, entity: ModelEntity): string {
         if "validate" not in (shared_config().get("feature") or {}):
             pytest.skip("feature not present in this SDK: validate")
         opts = {"feature": {"validate": {"active": True, "request": False, "response": True}}}
-        listed = ${SDK}.test(${seed(seeds.valid)}, opts).${entity.Name}(None).list(None, None)
+        listed = ${SDK}.test(${seed(seeds.valid)}, opts).${pyAccessor(entity.Name)}(None).list(None, None)
         assert ["v1"] == [ent.data_get().get("id") for ent in listed]
 ${null == seeds.invalid ? '' : `        with pytest.raises(Exception) as err:
-            ${SDK}.test(${seed(seeds.invalid)}, opts).${entity.Name}(None).list(None, None)
+            ${SDK}.test(${seed(seeds.invalid)}, opts).${pyAccessor(entity.Name)}(None).list(None, None)
         assert "validate_failed" == getattr(err.value, "code", None)
 `}`
 }
@@ -1004,7 +1006,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
         lines.push(`        ${create}[${JSON.stringify(key)}] = ${source(file)}`)
         if ('' !== (file.action ?? '')) lines.push(`        ${create}["$action"] = ${JSON.stringify(file.action)}`)
       }
-      lines.push(`        record = client.${Name}(None).create(${create}).data_get()
+      lines.push(`        record = client.${pyAccessor(Name)}(None).create(${create}).data_get()
         assert record.get(${rec}) is not None
         moved += ${files.length}`)
       return
@@ -1079,7 +1081,7 @@ ${writes ? `        if live and os.environ.get(${JSON.stringify(LIVE_GETONLY_ENV
 
         # Each step addresses its record afresh: a read of text replaces an entity's data.
         def at(match):
-            ent = client.${Name}(None)
+            ent = client.${pyAccessor(Name)}(None)
             ent.data_set({**record, **match})
             ent.match_set(match)
             return ent

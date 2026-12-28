@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { csVarName, testExample } from './utility_csharp'
+import { csharpAccessor } from './Language_csharp'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -29,13 +30,13 @@ ${seeded ? '// Seed fixture data so offline calls resolve without a live server.
     const opMethod = primaryOp.charAt(0).toUpperCase() + primaryOp.slice(1)
     const eVar = csVarName(exampleEntity.name)
     Content('list' === primaryOp
-      ? `var ${eVar}List = (List<object?>)client.${eName}().List(${arg})!;
+      ? `var ${eVar}List = (List<object?>)client.${csharpAccessor(eName)}().List(${arg})!;
 foreach (var ${eVar}Item in ${eVar}List)
 {
     Console.WriteLine(StructUtils.Jsonify(((IEntity)${eVar}Item!).Data()));
 }
 `
-      : `var ${eVar} = (IEntity)client.${eName}().${opMethod}(${arg})!;
+      : `var ${eVar} = (IEntity)client.${csharpAccessor(eName)}().${opMethod}(${arg})!;
 Console.WriteLine(StructUtils.Jsonify(${eVar}.Data()));
 `)
   }

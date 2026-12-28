@@ -7,9 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cppVarName, cppListMatch, cppEscape, quickClient, quickOptions } from './utility_cpp'
+import { cppListMatch, cppEscape, quickClient, quickOptions } from './utility_cpp'
 
-import { LANG } from './Language_cpp'
+import { LANG, cppAccessor } from './Language_cpp'
 
 
 // A type-correct C++ literal for a param.
@@ -50,7 +50,7 @@ ${ctor}
 `)
 
   if (exampleEntity) {
-    const acc = cppVarName(exampleEntity.name)
+    const acc = cppAccessor(exampleEntity.name)
     const eVar = acc
     const opnames = entityOps(exampleEntity)
     const primary = entityPrimaryOp(exampleEntity)

@@ -1,6 +1,6 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems,
-  sessionMatchItems, entityClassName, entityCollection, fileMethods, entitySession,
+  sessionMatchItems, entityCollection, fileMethods, entitySession,
   fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
@@ -8,9 +8,9 @@ import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { cppEscape, cppOptionValue, cppVarName, quickClient, quickOptions } from './utility_cpp'
+import { cppEscape, cppOptionValue, quickClient, quickOptions } from './utility_cpp'
 
-import { LANG } from './Language_cpp'
+import { LANG, cppAccessor, cppClassName } from './Language_cpp'
 
 
 // The names the file examples declare or call beside the entity's own variable.
@@ -52,9 +52,9 @@ function mapLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const acc = cppVarName(ent.name)
+  const acc = cppAccessor(ent.name)
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
-  const cls = entityClassName(ent, entityCollection(model))
+  const cls = cppClassName(ent, entityCollection(model))
   const SDK = model.const.Name + 'SDK'
   const only = 1 === slots.length && '' === slots[0].name
   const handle = (slot: string) => eVar + '->binary(' +

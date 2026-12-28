@@ -6,7 +6,8 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { kotlinPackage, kotlinVarName } from './utility_kotlin'
+import { kotlinPackage } from './utility_kotlin'
+import { kotlinAccessor } from './Language_kotlin'
 
 
 // Emits the per-entity accessor on the generated client class (injected at
@@ -19,7 +20,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
   const kotlinpackage = kotlinPackage(model)
   const entityColl = entityCollection(model)
   const cls = entityClassName(entity, entityColl)
-  const accessor = kotlinVarName(entity.name)
+  const accessor = kotlinAccessor(entity.name)
 
   Content(`
   /**

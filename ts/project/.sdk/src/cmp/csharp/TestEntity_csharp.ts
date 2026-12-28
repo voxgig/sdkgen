@@ -29,6 +29,7 @@ import {
 
 
 import { csVarName, formatCsValue } from './utility_csharp'
+import { csharpAccessor } from './Language_csharp'
 
 
 // Convert a model name to a camelCase C# local (planet_ref01 -> planetRef01).
@@ -112,7 +113,7 @@ ${undefined === identity.ex ? '' : `            liveId ??= ${formatCsValue(ident
 ${liveOmit(omit, 'liveMatch', '            ')}`}            TestRunner.LivePace();
             if (!TestRunner.LiveExisting(setup.Data, LIVE_STRICT, ${JSON.stringify(entity.name)},
                 ${JSON.stringify(identity.field)}, liveId,
-                () => client.${entity.Name}().List(${0 === omit.length ? match : 'liveMatch'}, null)))
+                () => client.${csharpAccessor(entity.Name)}().List(${0 === omit.length ? match : 'liveMatch'}, null)))
             {
                 return;
             }
@@ -241,7 +242,7 @@ ${liveStrictNote(strict, '//', '    ')}
     public void Instance()
     {
         var testsdk = ${Name}SDK.TestSDK(null, null);
-        var ent = testsdk.${entity.Name}();
+        var ent = testsdk.${csharpAccessor(entity.Name)}();
         Assert.NotNull(ent);
     }
 ${dofile ? fileFlowTest(model, entity, fileflow, ENVVAR) : ''}`)
@@ -342,7 +343,7 @@ ${liveExcludedLines(plan).map((line) => '            Console.WriteLine(' + forma
             return; // unit mode only - streams the seeded fixture data
         }
 
-        var ent = setup.Client.${entity.Name}();
+        var ent = setup.Client.${csharpAccessor(entity.Name)}();
         var match = new Dictionary<string, object?>();
 
         // Materialised list result for the same op.
@@ -360,7 +361,7 @@ ${liveExcludedLines(plan).map((line) => '            Console.WriteLine(' + forma
         // Fallback: with streaming inactive, stream still yields the
         // materialised items.
         var setup2 = ${entity.Name}BasicSetup(null);
-        var ent2 = setup2.Client.${entity.Name}();
+        var ent2 = setup2.Client.${csharpAccessor(entity.Name)}();
         var streamed2 = new List<object?>();
         await foreach (var item in ent2.Stream("list", match, null))
         {
@@ -546,7 +547,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
         lines.push(`        ${create}[${lit(key)}] = ${source(file)};`)
         if ('' !== (file.action ?? '')) lines.push(`        ${create}["$action"] = ${lit(file.action)};`)
       }
-      lines.push(`        record = Helpers.ToMapAny(((${Name}EntityBase)client.${entity.Name}().Create(${create}, null)!).Data())
+      lines.push(`        record = Helpers.ToMapAny(((${Name}EntityBase)client.${csharpAccessor(entity.Name)}().Create(${create}, null)!).Data())
             ?? new Dictionary<string, object?>();
         Assert.NotNull(StructUtils.GetProp(record, ${lit(idfield)}));
         moved += ${files.length};`)
@@ -645,7 +646,7 @@ ${writes ? `        if (setup.Live && Environment.GetEnvironmentVariable(${lit(L
         // Each step addresses its record afresh: a read of text replaces an entity's data.
         ${cls} At(Dictionary<string, object?> match)
         {
-            var ent = (${cls})client.${entity.Name}();
+            var ent = (${cls})client.${csharpAccessor(entity.Name)}();
             ent.Data(Merge(record, match));
             ent.Match(match);
             return ent;
@@ -707,7 +708,7 @@ const generateCreate: OpGen = (ctx, step, index) => {
   Content(`        // CREATE
 `)
   if (needsEnt) {
-    Content(`        var ${entvar} = client.${entity.Name}();
+    Content(`        var ${entvar} = client.${csharpAccessor(entity.Name)}();
 `)
   }
 
@@ -750,7 +751,7 @@ const generateList: OpGen = (ctx, step, index) => {
   Content(`        // LIST
 `)
   if (needsEnt) {
-    Content(`        var ${entvar} = client.${entity.Name}();
+    Content(`        var ${entvar} = client.${csharpAccessor(entity.Name)}();
 `)
   }
 
@@ -832,7 +833,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
   Content(`        // ${step.o.toUpperCase()}
 `)
   if (needsEnt) {
-    Content(`        var ${entvar} = client.${entity.Name}();
+    Content(`        var ${entvar} = client.${csharpAccessor(entity.Name)}();
 `)
   }
   Content(`        var ${datavar}Up = new Dictionary<string, object?>
@@ -924,7 +925,7 @@ const generateLoad: OpGen = (ctx, step, index) => {
   Content(`        // LOAD
 `)
   if (!hasEntVar) {
-    Content(`        var ${entvar} = client.${entity.Name}();
+    Content(`        var ${entvar} = client.${csharpAccessor(entity.Name)}();
 `)
   }
   if (!hasSrcData && (hasEntId || flowLoadReadsRecord(entity, step))) {
@@ -969,7 +970,7 @@ const generateRemove: OpGen = (ctx, step, index) => {
   Content(`        // REMOVE
 `)
   if (needsEnt) {
-    Content(`        var ${entvar} = client.${entity.Name}();
+    Content(`        var ${entvar} = client.${csharpAccessor(entity.Name)}();
 `)
   }
   // Always match the prior-created entity by id to avoid mock-order flakes.
@@ -1164,11 +1165,11 @@ function failureTests(Name: string, entity: ModelEntity, hasList: boolean): stri
         var offline = ${map('["net"] = ' + map('["offline"] = true'))};
         var err = await Assert.ThrowsAnyAsync<Exception>(async () =>
         {
-            await foreach (var _ in ${Name}SDK.TestSDK(offline, null).${Entity}().Stream("list", null, null)) { }
+            await foreach (var _ in ${Name}SDK.TestSDK(offline, null).${csharpAccessor(Entity)}().Stream("list", null, null)) { }
         });
         Assert.Contains("offline", err.Message);
 
-        await foreach (var _ in ${Name}SDK.TestSDK(offline, null).${Entity}().Stream("list", null,
+        await foreach (var _ in ${Name}SDK.TestSDK(offline, null).${csharpAccessor(Entity)}().Stream("list", null,
             ${map('["ctrl"] = ' + map('["throw"] = false'))})) { }
 
         if (Fh.HasFeature("rbac"))
@@ -1178,7 +1179,7 @@ function failureTests(Name: string, entity: ModelEntity, hasList: boolean): stri
                   map(`["${entity.name}.list"] = "nobody"`))))}));
             var denyerr = await Assert.ThrowsAnyAsync<${Name}Error>(async () =>
             {
-                await foreach (var _ in denied.${Entity}().Stream("list", null, null)) { }
+                await foreach (var _ in denied.${csharpAccessor(Entity)}().Stream("list", null, null)) { }
             });
             Assert.Equal("rbac_denied", denyerr.Code);
         }
@@ -1189,7 +1190,7 @@ function failureTests(Name: string, entity: ModelEntity, hasList: boolean): stri
     {
         var explain = new Dictionary<string, object?>();
         var ctrl = new Dictionary<string, object?> { ["explain"] = explain };
-        await foreach (var _ in ${Name}SDK.TestSDK(null, null).${Entity}().Stream("list", null,
+        await foreach (var _ in ${Name}SDK.TestSDK(null, null).${csharpAccessor(Entity)}().Stream("list", null,
             ${map('["ctrl"] = ctrl')})) { }
         Assert.Equal(new[] { "explain" }, ctrl.Keys.ToArray());
         Assert.Same(explain, ctrl["explain"]);
@@ -1206,12 +1207,12 @@ function failureTests(Name: string, entity: ModelEntity, hasList: boolean): stri
             ["extend"] = new List<object?> { hook },
         });
 
-        var err = Assert.ThrowsAny<Exception>(() => client.${Entity}().List(null, null));
+        var err = Assert.ThrowsAny<Exception>(() => client.${csharpAccessor(Entity)}().List(null, null));
         Assert.Contains("hook failed", err.Message);
         Assert.True(hook.Unexpected > 0);
 
         var fired = hook.Unexpected;
-        client.${Entity}().List(null, ${map('["throw"] = false')});
+        client.${csharpAccessor(Entity)}().List(null, ${map('["throw"] = false')});
         Assert.True(hook.Unexpected > fired);
     }
 
@@ -1233,7 +1234,7 @@ function failureTests(Name: string, entity: ModelEntity, hasList: boolean): stri
         }
         var client = ${Name}SDK.TestSDK(null, TestRunner.AtPath(
             ${map('["feature"] = ' + map('["validate"] = ' + map('["active"] = true')))}));
-        var err = Assert.ThrowsAny<${Name}Error>(() => client.${Entity}().${Op}(
+        var err = Assert.ThrowsAny<${Name}Error>(() => client.${csharpAccessor(Entity)}().${Op}(
             ${map(args)}, null));
         Assert.Equal("validate_failed", err.Code);
     }

@@ -35,7 +35,7 @@ public final class ProjectNameSDK {
 
     // The process-wide config (sdkgen rung L2): read-only on the request path,
     // so every client shares one rather than rebuilding it.
-    let config = SdkConfig.sharedConfig()
+    let config = ProjectNameSdk.SdkConfig.sharedConfig()
 
     var ctxmap: [String: Any?] = [
       "owner": self,
@@ -71,7 +71,7 @@ public final class ProjectNameSDK {
       if fname == "" || featureOption(root, fname, "active") != .bool(true) {
         continue
       }
-      let gen = SdkConfig.makeFeature(fname)
+      let gen = ProjectNameSdk.SdkConfig.makeFeature(fname)
       // An active name with no generated class is legal when an
       // extend-supplied instance carries that name (station's adopt
       // path): the instance takes the slot the order gives its name.
@@ -99,7 +99,7 @@ public final class ProjectNameSDK {
     let rest = features.filter { "sign" != role($0) }
     let at = (rest.lastIndex { "base" == role($0) } ?? -1) + 1
     let signers = features.filter { "sign" == role($0) }
-    for f in Array(rest[..<at]) + signers + Array(rest[at...]) {
+    for f in Swift.Array(rest[..<at]) + signers + Swift.Array(rest[at...]) {
       utility.featureInit(rootctx, f)
     }
 
@@ -272,7 +272,7 @@ public final class ProjectNameSDK {
 
       let r = ProjectNameSdk.VMap()
       r.entries["ok"] = .bool(bodyErr == nil && status >= 200 && status < 300)
-      r.entries["status"] = .int(Int64(status))
+      r.entries["status"] = .int(Swift.Int64(status))
       r.entries["headers"] = headers
       r.entries["data"] = jsonData
       // Bytes are not text: decoding them would invent characters.

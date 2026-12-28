@@ -22,7 +22,8 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { cIdent, cString, cVarName } from './utility_c'
+import { cIdent, cString } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
 // Generated entity instance test: constructs the SDK in test mode, obtains
@@ -35,7 +36,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const entity: ModelEntity = props.entity
 
   const ident = cIdent(model)
-  const evar = cVarName(entity.name)
+  const evar = cEntityName(entity.name)
   const Name = model.const.Name
 
   const fileflow: any = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`,

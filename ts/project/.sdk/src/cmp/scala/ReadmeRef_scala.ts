@@ -12,7 +12,7 @@ import {
 import { scalaVarName, scalaPackage, scalaListMatch, scalaLit } from './utility_scala'
 import { fileLang } from './fileexample_scala'
 
-import { LANG, javaMap, javaMapItems, javaMapOf } from './Language_scala'
+import { LANG, javaMap, javaMapItems, javaMapOf, scalaAccessor } from './Language_scala'
 
 
 // Type names come from the shared canonToType 'scala' column (single source of truth).
@@ -123,7 +123,7 @@ val client = ${SDK}.testSDK(null, null)
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${scalaVarName(ent.name)}(entopts)\`
+      Content(`#### \`${scalaAccessor(ent.name)}(entopts)\`
 
 Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
 \`null\` for none. Its \`active\` member is an entity option; any other member starts the
@@ -179,7 +179,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       const idF = entityIdField(ent)
       // Sanitise the local variable name — scalaVarName guards Scala keywords.
       const eVar = scalaVarName(ent.name)
-      const accessor = scalaVarName(ent.name)
+      const accessor = scalaAccessor(ent.name)
 
       Content(`
 ---

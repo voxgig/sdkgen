@@ -12,7 +12,7 @@ import {
 import { javaVarName, javaPackage, javaListMatch, javaLit } from './utility_java'
 import { fileLang } from './fileexample_java'
 
-import { LANG, javaMap, javaMapItems, javaMapOf } from './Language_java'
+import { LANG, javaMap, javaMapItems, javaMapOf, javaAccessor } from './Language_java'
 
 
 // Type names come from the shared canonToType 'java' column (single source of truth).
@@ -125,7 +125,7 @@ ${SDK} client = ${SDK}.testSDK(null, null);
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${javaVarName(ent.name)}(entopts)\`
+      Content(`#### \`${javaAccessor(ent.name)}(entopts)\`
 
 Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
 \`null\` for none. Its \`active\` member is an entity option; any other member starts the
@@ -181,7 +181,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       const idF = entityIdField(ent)
       // Sanitise the local variable name — javaVarName guards Java keywords.
       const eVar = javaVarName(ent.name)
-      const accessor = javaVarName(ent.name)
+      const accessor = javaAccessor(ent.name)
 
       Content(`
 ---

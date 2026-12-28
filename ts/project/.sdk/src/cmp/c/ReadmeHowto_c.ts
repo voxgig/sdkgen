@@ -6,9 +6,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cOptions, testExample } from './utility_c'
+import { cIdent, cOptions, testExample } from './utility_c'
 
-import { LANG } from './Language_c'
+import { LANG, cEntityName } from './Language_c'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -84,7 +84,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
-  const evar = exampleEntity ? cVarName(exampleEntity.name) : 'entity'
+  const evar = exampleEntity ? cEntityName(exampleEntity.name) : 'entity'
   const acc = `${ident}_${evar}`
   const test = testExample(model, exampleEntity, primaryOp)
 

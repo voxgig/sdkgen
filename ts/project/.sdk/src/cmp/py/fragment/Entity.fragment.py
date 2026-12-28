@@ -79,7 +79,7 @@ class EntyClass:
             self._data = vs.clone(args)
             self._utility.feature_hook(self._entctx, "SetData")
 
-    def data_get(self) -> EntityName:
+    def data_get(self) -> EntyDataType:
         self._utility.feature_hook(self._entctx, "GetData")
         return vs.clone(self._data)
 

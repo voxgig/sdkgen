@@ -9,7 +9,7 @@ import {
 
 import { javaVarName, javaPackage, javaListMatch, javaLit, quickClient, quickOptions } from './utility_java'
 
-import { javaMapItems, javaMapOf } from './Language_java'
+import { javaMapItems, javaMapOf, javaAccessor } from './Language_java'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -56,7 +56,7 @@ ${ctor}\`\`\`
     // Sanitise the local variable name — a camelCased Java keyword gets a
     // trailing underscore (javaVarName) so the snippet compiles.
     const eVar = javaVarName(exampleEntity.name)
-    const accessor = javaVarName(exampleEntity.name)
+    const accessor = javaAccessor(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
@@ -85,7 +85,7 @@ catch (RuntimeException err) {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
       const neVar = javaVarName(nestedEntity.name)
-      const neAccessor = javaVarName(nestedEntity.name)
+      const neAccessor = javaAccessor(nestedEntity.name)
 
       // Model-driven match: every REQUIRED load-match key. Parent keys (e.g.
       // page_id) first, the entity's own id last.

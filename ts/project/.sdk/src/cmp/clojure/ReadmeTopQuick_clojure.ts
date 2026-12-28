@@ -9,7 +9,7 @@ import {
 
 import { cljListMatch, cljString, quickClient } from './utility_clojure'
 
-import { LANG } from './Language_clojure'
+import { LANG, clojureAccessor } from './Language_clojure'
 
 
 // A type-correct Clojure literal for a param: numeric/boolean/array/object
@@ -58,7 +58,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
     if (opnames.includes('list')) {
       Content(`;; List all ${entityItemsPhrase(eName)} (a vector of entities, one per record; raises on error)
-(doseq [${eLow} (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(exampleEntity)} nil)]
+(doseq [${eLow} (e-${eLow}/list (api/${clojureAccessor(eLow)} client nil) ${cljListMatch(exampleEntity)} nil)]
   (println ((:data-get ${eLow}))))
 `)
     }
@@ -77,7 +77,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
         : 'nil'
       Content(`
 ;; Load a specific ${eLow} (returns the entity, raises on error)
-(def ${eLow} (e-${eLow}/load (api/${eLow} client nil) ${loadArg} nil))
+(def ${eLow} (e-${eLow}/load (api/${clojureAccessor(eLow)} client nil) ${loadArg} nil))
 (println ((:data-get ${eLow})))
 `)
     }
