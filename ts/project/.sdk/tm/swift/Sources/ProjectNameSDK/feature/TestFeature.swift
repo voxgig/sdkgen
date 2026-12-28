@@ -128,6 +128,32 @@ private func testRecord(_ reqdata: VMap) -> VMap {
   return out
 }
 
+// The stored records a call means. The route it took may ask for more than the
+// one testBuildArgs reads, or take it from the entity. Most seeds name no
+// parent, so that rules out only a record that holds another value.
+private func testMatching(_ ctx: Context, _ op: Operation, _ entmap: VMap, _ args: VMap?) -> Value {
+  let found = select(.map(entmap), testBuildArgs(ctx, op, args))
+  guard let point = ctx.point, isNil(gpath(point, "select", "$action")) else { return found }
+
+  let idfrom = gpath(ctx.config, "entity", op.entity, "id", "from")
+  var ents = found.asList?.items ?? []
+  for kind in ["params", "query"] {
+    for arg in gpath(point, "args", kind).asList?.items ?? [] {
+      let name = gp(arg, "name").asString ?? ""
+      if gp(arg, "reqd").asBool != true || name.isEmpty || "id" == name { continue }
+      let want = "query" == kind ? gp(args, name) : paramValue(ctx, point, name)
+      if isNil(want) { continue }
+      let from = gp(idfrom, name).asString
+      ents = ents.filter { ent in
+        let nested: Value = nil == from ? .noval : getpath(ent, .string(from!))
+        let held = [gp(ent, name), nested].filter { !isNil($0) && !isnode($0) }.map { stringify($0) }
+        return held.isEmpty || held.contains(stringify(want))
+      }
+    }
+  }
+  return .list(ents)
+}
+
 // An id is compared as text: the call or the record may hold it as a number.
 private func testIdForms(_ val: Value) -> [Value] {
   let text = stringify(val)
@@ -558,8 +584,7 @@ public final class TestFeature: BaseFeature {
       }
 
       if op.name == "load" {
-        let args = testBuildArgs(ctx2, op, ctx2.reqmatch)
-        let found = select(.map(entmap), args)
+        let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
         let ent = getelem(found, .int(0))
         if isNil(ent) {
           let extra = VMap()
@@ -569,8 +594,7 @@ public final class TestFeature: BaseFeature {
         _ = try? delprop(ent, .string("$KEY"))
         return testRespond(ctx2, 200, clone(ent), nil)
       } else if op.name == "list" {
-        let args = testBuildArgs(ctx2, op, ctx2.reqmatch)
-        let found = select(.map(entmap), args)
+        let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
         if isNil(found) {
           let extra = VMap()
           extra.entries["statusText"] = .string("Not found")
@@ -581,8 +605,7 @@ public final class TestFeature: BaseFeature {
         }
         return testRespond(ctx2, 200, clone(found), nil)
       } else if op.name == "update" || op.name == "patch" {
-        let args = testBuildArgs(ctx2, op, testRecord(ctx2.reqdata))
-        let found = select(.map(entmap), args)
+        let found = testMatching(ctx2, op, entmap, testRecord(ctx2.reqdata))
         let ent = getelem(found, .int(0))
         if isNil(ent) {
           // update miss: 404, never another record
@@ -601,8 +624,7 @@ public final class TestFeature: BaseFeature {
         }
         return testRespond(ctx2, 200, clone(ent), nil)
       } else if op.name == "remove" {
-        let args = testBuildArgs(ctx2, op, ctx2.reqmatch)
-        let found = select(.map(entmap), args)
+        let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
         let ent = getelem(found, .int(0))
         if let entm2 = ent.asMap {
           let id = gp(entm2, "id")
@@ -717,7 +739,7 @@ public final class TestFeature: BaseFeature {
       for name in names {
         args.entries[name] = paramValue(ctx, ctx.point, name)
       }
-      ent = getelem(select(.map(entmap), testBuildArgs(ctx, op, args)), .int(0))
+      ent = getelem(testMatching(ctx, op, entmap, args), .int(0))
     }
     if !isNil(ent) {
       _ = try? delprop(ent, .string("$KEY"))

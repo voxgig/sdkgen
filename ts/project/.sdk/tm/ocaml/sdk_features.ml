@@ -2782,6 +2782,28 @@ let test_feature () : feature =
     let q = jo [("`$AND`", ja !qand)] in
     (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "test" (jo [("query", q)]) | _ -> ());
     q in
+  (* The stored records a call means. The route it took may ask for more than
+     the one build_args reads, or take it from the entity. Most seeds name no
+     parent, so that rules out only a record that holds another value. *)
+  let matching ctx (op : operation) entmap args =
+    let point = ctx.c_point in
+    match select entmap (build_args ctx op args) with
+    | List found when given point && is_nullish (getp (getp point "select") "$action") ->
+      let idfrom = getpath_s ctx.c_config ("entity." ^ op.op_entity ^ ".id.from") in
+      let want kind arg = match getp arg "reqd", getp arg "name" with
+        | Bool true, Str name when name <> "id" ->
+          let v = if kind = "query" then getp args name else param_value ctx point name in
+          if given v then Some (name, vstr_of v) else None
+        | _ -> None in
+      let wants = List.concat_map (fun kind -> match getp (getp point "args") kind with
+          | List r -> List.filter_map (want kind) !r
+          | _ -> []) ["params"; "query"] in
+      let agrees ent (name, text) =
+        let at = match getp idfrom name with Str path -> getpath_s ent path | _ -> Noval in
+        let held = List.filter (fun v -> given v && not (isnode v)) [getp ent name; at] in
+        held = [] || List.exists (fun v -> vstr_of v = text) held in
+      lst (List.filter (fun ent -> List.for_all (agrees ent) wants) !found)
+    | found -> found in
   let store : (string * string * string, stored_slot) Hashtbl.t = Hashtbl.create 8 in
   (* `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`;
    * the entity's unnamed slot is seeded as `$body`. A seeded digest is
@@ -2825,7 +2847,7 @@ let test_feature () : feature =
     | [] -> (match keysof entmap with first :: _ -> getp entmap first | [] -> Noval)
     | names ->
       let args = jo (List.map (fun n -> (n, param_value fctx fctx.c_point n)) names) in
-      let ent = getelem (select entmap (build_args fctx op args)) (Num 0.0) in
+      let ent = getelem (matching fctx op entmap args) (Num 0.0) in
       (match ent with Map _ -> ignore (delprop ent (Str "$KEY")) | _ -> ());
       ent in
   let slot_answer fctx op entmap fetchdef way data =
@@ -2916,13 +2938,11 @@ let test_feature () : feature =
         | _ -> answer () in
       (match op.op_name with
        | "load" ->
-         let args = build_args fctx op fctx.c_reqmatch in
-         let ent = getelem (select entmap args) (Num 0.0) in
+         let ent = getelem (matching fctx op entmap fctx.c_reqmatch) (Num 0.0) in
          if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else (ignore (delprop ent (Str "$KEY")); respond fctx 200 (clone ent) None)
        | "list" ->
-         let args = build_args fctx op fctx.c_reqmatch in
-         let found = select entmap args in
+         let found = matching fctx op entmap fctx.c_reqmatch in
          if is_nullish found then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else begin
            (match found with List r -> List.iter (fun item -> ignore (delprop item (Str "$KEY"))) !r | _ -> ());
@@ -2932,8 +2952,7 @@ let test_feature () : feature =
          (* `$body` travels on the wire alone; the record is the rest. *)
          let rest = (match fctx.c_reqdata with Map _ -> clone fctx.c_reqdata | _ -> empty_map ()) in
          ignore (delprop rest (Str "$body"));
-         let args = build_args fctx op rest in
-         let ent = getelem (select entmap args) (Num 0.0) in
+         let ent = getelem (matching fctx op entmap rest) (Num 0.0) in
          (* update miss: 404, never another record *)
          if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else begin
@@ -2945,8 +2964,7 @@ let test_feature () : feature =
            parts ent (fun () -> respond fctx 200 (clone ent) None)
          end
        | "remove" ->
-         let args = build_args fctx op fctx.c_reqmatch in
-         let ent = getelem (select entmap args) (Num 0.0) in
+         let ent = getelem (matching fctx op entmap fctx.c_reqmatch) (Num 0.0) in
          (match ent with Map _ -> ignore (delprop entmap (getp ent "id")) | _ -> ());
          respond fctx 200 Noval None
        | "create" ->

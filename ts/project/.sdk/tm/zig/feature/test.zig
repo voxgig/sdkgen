@@ -302,6 +302,50 @@ fn reqd_names(point: Value, kind: []const u8) Value {
     return names;
 }
 
+// The stored records a call means. The route it took may ask for more than the
+// one `build_args` reads, or take it from the entity. Most seeds name no parent,
+// so that rules out only a record that holds another value.
+fn matching(ctx: *Context, entmap: Value, args: Value) Value {
+    const found = vs.select(h.A(), entmap, build_args(ctx, args)) catch h.olist();
+    const point = ctx.point;
+    if (found != .array or point != .object) return found;
+    if (!h.is_noval(h.getpath(&.{ "select", "$action" }, point))) return found;
+
+    const out = h.olist();
+    for (found.array.data.items) |ent| {
+        if (agrees(ctx, args, ent)) out.array.append(ent) catch {};
+    }
+    return out;
+}
+
+fn agrees(ctx: *Context, args: Value, ent: Value) bool {
+    const idfrom = h.getpath(&.{ "entity", ctx.op.entity, "id", "from" }, ctx.config);
+    for ([_][]const u8{ "params", "query" }) |kind| {
+        const asked = h.getpath(&.{ "args", kind }, ctx.point);
+        if (asked != .array) continue;
+        for (asked.array.data.items) |arg| {
+            const name = h.get_str(arg, "name") orelse continue;
+            if (!(h.get_bool(arg, "reqd") orelse false) or std.mem.eql(u8, name, "id")) continue;
+            const want = if (std.mem.eql(u8, kind, "query"))
+                h.getp(args, name)
+            else
+                utilmod.param_value(ctx, ctx.point, name);
+            if (h.is_noval(want)) continue;
+
+            const from = h.getp(idfrom, name);
+            const nested = if (from == .string) vs.getpath(h.A(), from, ent) catch h.vnull() else h.vnull();
+            var other = false;
+            const agreed = for ([_]Value{ h.getp(ent, name), nested }) |one| {
+                if (h.is_noval(one) or h.ismap(one) or h.islist(one)) continue;
+                if (std.mem.eql(u8, h.scalar_str(one), h.scalar_str(want))) break true;
+                other = true;
+            } else !other;
+            if (!agreed) return false;
+        }
+    }
+    return true;
+}
+
 // An id is compared as text: the call or the record may hold it as a number.
 fn id_forms(val: Value) Value {
     const text = h.scalar_str(val);
@@ -417,8 +461,7 @@ fn slotRecord(ctx: *Context, entmap: Value) Value {
     const ent = if (0 == names.len) firstRecord(entmap) else blk: {
         const args = h.omap();
         for (names) |name| h.setp(args, name, utilmod.param_value(ctx, ctx.point, name));
-        const found = vs.select(h.A(), entmap, build_args(ctx, args)) catch h.olist();
-        break :blk h.get_elem(found, h.vnum(0), h.vnull());
+        break :blk h.get_elem(matching(ctx, entmap, args), h.vnum(0), h.vnull());
     };
     if (ent != .object) return h.vnull();
     h.del_prop(ent, h.vstr("$KEY"));
@@ -459,8 +502,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
     }
 
     if (std.mem.eql(u8, op.name, "load")) {
-        const args = build_args(ctx, ctx.reqmatch);
-        const found = vs.select(h.A(), entmap, args) catch h.olist();
+        const found = matching(ctx, entmap, ctx.reqmatch);
         const ent = h.get_elem(found, h.vnum(0), h.vnull());
         if (h.is_noval(ent)) {
             return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
@@ -468,8 +510,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         h.del_prop(ent, h.vstr("$KEY"));
         return respond(ctx, 200, h.clone(ent), &.{});
     } else if (std.mem.eql(u8, op.name, "list")) {
-        const args = build_args(ctx, ctx.reqmatch);
-        const found = vs.select(h.A(), entmap, args) catch h.olist();
+        const found = matching(ctx, entmap, ctx.reqmatch);
         if (h.is_noval(found)) {
             return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
         }
@@ -482,8 +523,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         // `$body` travels on the wire alone; the record is the rest.
         const rec = if (reqdata == .object) h.clone(reqdata) else h.omap();
         h.del_prop(rec, h.vstr("$body"));
-        const args = build_args(ctx, rec);
-        const found = vs.select(h.A(), entmap, args) catch h.olist();
+        const found = matching(ctx, entmap, rec);
         var ent = h.get_elem(found, h.vnum(0), h.vnull());
         if (h.is_noval(ent)) {
             // update miss: 404, never another record
@@ -495,8 +535,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         h.del_prop(ent, h.vstr("$KEY"));
         return withParts(bs, ctx, kind, h.getp(ent, "id"), fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
     } else if (std.mem.eql(u8, op.name, "remove")) {
-        const args = build_args(ctx, ctx.reqmatch);
-        const found = vs.select(h.A(), entmap, args) catch h.olist();
+        const found = matching(ctx, entmap, ctx.reqmatch);
         const ent = h.get_elem(found, h.vnum(0), h.vnull());
         if (ent == .object) {
             h.del_prop(entmap, h.vstr(h.scalar_str(h.getp(ent, "id"))));

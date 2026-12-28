@@ -161,8 +161,7 @@ public class TestFeature : BaseFeature
 
             if (op.Name == "load")
             {
-                var args = BuildArgs(ctx2, op, ctx2.Reqmatch);
-                var found = StructUtils.Select(entmap, args);
+                var found = Matching(ctx2, op, entmap, ctx2.Reqmatch);
                 var ent = StructUtils.GetElem(found, 0);
                 if (ent == null)
                 {
@@ -177,8 +176,7 @@ public class TestFeature : BaseFeature
             }
             else if (op.Name == "list")
             {
-                var args = BuildArgs(ctx2, op, ctx2.Reqmatch);
-                var found = StructUtils.Select(entmap, args);
+                var found = Matching(ctx2, op, entmap, ctx2.Reqmatch);
                 if (found == null)
                 {
                     return Respond(404, null, new Dictionary<string, object?>
@@ -195,8 +193,7 @@ public class TestFeature : BaseFeature
             }
             else if (op.Name == "update" || op.Name == "patch")
             {
-                var args = BuildArgs(ctx2, op, Record(ctx2.Reqdata));
-                var found = StructUtils.Select(entmap, args);
+                var found = Matching(ctx2, op, entmap, Record(ctx2.Reqdata));
                 var ent = StructUtils.GetElem(found, 0);
                 if (ent == null)
                 {
@@ -219,8 +216,7 @@ public class TestFeature : BaseFeature
             }
             else if (op.Name == "remove")
             {
-                var args = BuildArgs(ctx2, op, ctx2.Reqmatch);
-                var found = StructUtils.Select(entmap, args);
+                var found = Matching(ctx2, op, entmap, ctx2.Reqmatch);
                 var ent = StructUtils.GetElem(found, 0);
                 // Remove only the first matched entity. If nothing matches,
                 // succeed as a no-op rather than erroring.
@@ -645,7 +641,7 @@ public class TestFeature : BaseFeature
             {
                 args[name] = SdkUtility.ParamValue(ctx, ctx.Point, name);
             }
-            ent = StructUtils.GetElem(StructUtils.Select(entmap, BuildArgs(ctx, op, args)), 0);
+            ent = StructUtils.GetElem(Matching(ctx, op, entmap, args), 0);
         }
         if (ent != null)
         {
@@ -930,6 +926,54 @@ public class TestFeature : BaseFeature
     {
         var v = src == null ? null : StructUtils.GetProp(src, key);
         return v != null && !Equals(v, "__UNDEFINED__");
+    }
+
+    // The stored records a call means. The route it took may ask for more than
+    // the one BuildArgs reads, or take it from the entity. Most seeds name no
+    // parent, so that rules out only a record that holds another value.
+    private static List<object?> Matching(Context ctx, Operation op, Dictionary<string, object?>? entmap,
+        Dictionary<string, object?>? args)
+    {
+        var found = StructUtils.Select(entmap, BuildArgs(ctx, op, args));
+        var action = StructUtils.GetPath(ctx.Point, StructUtils.Jt("select", "$action"));
+        if (ctx.Point == null || action != null)
+        {
+            return found;
+        }
+
+        var needs = new List<(string Name, string Val)>();
+        foreach (var kind in new[] { "params", "query" })
+        {
+            if (StructUtils.GetPath(ctx.Point, StructUtils.Jt("args", kind)) is not List<object?> list)
+            {
+                continue;
+            }
+            foreach (var arg in list)
+            {
+                if (StructUtils.GetProp(arg, "name") is not string name || name == "id" ||
+                    !true.Equals(StructUtils.GetProp(arg, "reqd")))
+                {
+                    continue;
+                }
+                var val = kind == "query"
+                    ? StructUtils.GetProp(args, name) : SdkUtility.ParamValue(ctx, ctx.Point, name);
+                if (val != null)
+                {
+                    needs.Add((name, StructUtils.Stringify(val)));
+                }
+            }
+        }
+
+        var idfrom = StructUtils.GetPath(ctx.Config, StructUtils.Jt("entity", op.Entity, "id", "from"));
+        return found.FindAll(ent => needs.TrueForAll(need =>
+        {
+            var nested = StructUtils.GetProp(idfrom, need.Name) is string path
+                ? StructUtils.GetPath(ent, path) : null;
+            var texts = new[] { StructUtils.GetProp(ent, need.Name), nested }
+                .Where(one => one != null && !StructUtils.IsNode(one))
+                .Select(one => StructUtils.Stringify(one)).ToList();
+            return texts.Count == 0 || texts.Contains(need.Val);
+        }));
     }
 
     // An id is compared as text: the call or the record may hold it as a number.

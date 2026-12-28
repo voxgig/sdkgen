@@ -266,7 +266,7 @@ tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
 tm/clojure/src/sdk/core.clj f7df933f277e
-tm/clojure/src/sdk/features.clj 2ba76b7ff5d0
+tm/clojure/src/sdk/features.clj 0e3598e8a14b
 tm/clojure/src/sdk/make_options.clj 98273f781fa5
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
@@ -515,7 +515,7 @@ tm/csharp/core/Types.cs 18d4d14b9a2c
 tm/csharp/core/Utility.cs 48a508756053
 tm/csharp/feature/BaseFeature.cs 2f5da25c6dea
 tm/csharp/feature/FeatureOptions.cs 6ec650c9e4b2
-tm/csharp/feature/TestFeature.cs 9f8263ea867c
+tm/csharp/feature/TestFeature.cs 1a8394d7394b
 tm/csharp/src/feature/README.md ddb1daf8f8fe
 tm/csharp/src/feature/base/.gitkeep e3b0c44298fc
 tm/csharp/src/feature/test/.gitkeep e3b0c44298fc
@@ -641,7 +641,7 @@ tm/elixir/lib/projectname/done.ex 451b91db6015
 tm/elixir/lib/projectname/entity_base.ex e97c26ab5824
 tm/elixir/lib/projectname/error.ex 6f324c40cce6
 tm/elixir/lib/projectname/feature.ex 797b27b810af
-tm/elixir/lib/projectname/feature/test.ex 9b5f1722ac06
+tm/elixir/lib/projectname/feature/test.ex 1baf654e0506
 tm/elixir/lib/projectname/feature_add.ex 5bba88fe2cee
 tm/elixir/lib/projectname/feature_hook.ex b18c4beead0c
 tm/elixir/lib/projectname/feature_init.ex 746826cceb1a
@@ -1460,7 +1460,7 @@ tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
 tm/ocaml/sdk_feature_hook.ml 3a741046d383
 tm/ocaml/sdk_feature_init.ml e749fecb2504
-tm/ocaml/sdk_features.ml 3bd1a9e78b1a
+tm/ocaml/sdk_features.ml 3170dca12c31
 tm/ocaml/sdk_fetcher.ml e633e55023a2
 tm/ocaml/sdk_graphql.ml ff025ecbd88c
 tm/ocaml/sdk_helpers.ml f4f3d28ea49b
@@ -2256,7 +2256,7 @@ tm/scala/feature/RetryFeature.scala b0b00806cab3
 tm/scala/feature/SecretsFeature.scala acb16a24f369
 tm/scala/feature/StreamingFeature.scala 7e5f982933ae
 tm/scala/feature/TelemetryFeature.scala c939c8aef855
-tm/scala/feature/TestFeature.scala 813a04dfef11
+tm/scala/feature/TestFeature.scala 02e5c4bff756
 tm/scala/feature/TimeoutFeature.scala 6f1de3378831
 tm/scala/feature/ValidateFeature.scala de35cd05c85c
 tm/scala/feature/binary/BinarySession.scala 3b915c33d70f
@@ -2445,7 +2445,7 @@ tm/swift/Sources/ProjectNameSDK/core/Types.swift 65128fbe2220
 tm/swift/Sources/ProjectNameSDK/core/Utility.swift f7e28424ae8d
 tm/swift/Sources/ProjectNameSDK/feature/BaseFeature.swift 37dd198da054
 tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift 8b6e2f6d3b62
-tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 5836f3bc1a78
+tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 5dffef273589
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift d4a3919b3f31
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift a6870c30e4d2
@@ -2756,7 +2756,7 @@ tm/zig/feature/secrets/sekreto/sekreto.zig 4b4e8d933722
 tm/zig/feature/streaming.zig ff5a0dad2c8f
 tm/zig/feature/support.zig 79db8f79345f
 tm/zig/feature/telemetry.zig 43717b6da216
-tm/zig/feature/test.zig adc9f7e8e1ac
+tm/zig/feature/test.zig 2449e58d9d51
 tm/zig/feature/test/store.zig ccd0edc42969
 tm/zig/feature/timeout.zig 66c2caeaef66
 tm/zig/feature/validate.zig 64ad7a9fd1bf

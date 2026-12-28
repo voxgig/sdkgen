@@ -158,7 +158,7 @@
 ;; test — installs the in-memory mock transport (optionally net-simulated).
 ;; ---------------------------------------------------------------------------
 
-(declare test-build-args make-netsim pick-point point-terminal?)
+(declare test-build-args test-matching make-netsim pick-point point-terminal?)
 
 ;; The key a list's response transform
 ;; ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under.
@@ -354,7 +354,7 @@
       (.put ^java.util.Map t "slot" (describe-slot stored))
       (.put ^java.util.Map ex "test" t))))
 
-(declare test-build-args)
+(declare test-matching)
 
 ;; The record a slot point names by its path parameters. A point with none
 ;; names the entity's one record: the first by key, where more are held.
@@ -363,7 +363,7 @@
         ent (if (seq names)
               (let [args (vs/jm)]
                 (doseq [n names] (.put ^java.util.Map args n (core/param-value fctx (core/oget fctx :point) n)))
-                (vs/getelem (vs/select entmap (test-build-args fctx op args)) 0))
+                (vs/getelem (test-matching fctx op entmap args) 0))
               (when-let [first-key (first (vs/keysof entmap))]
                 (vs/getprop entmap first-key)))]
     (when ent (vs/delprop ent "$KEY"))
@@ -530,14 +530,12 @@
                            (slot-answer fa fctx op entmap fetchdef way respond)
 
                            (= opn "load")
-                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
-                                 found (vs/select entmap args)
+                           (let [found (test-matching fctx op entmap (core/oget fctx :reqmatch))
                                  ent (vs/getelem found 0)]
                              (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
                                  (do (vs/delprop ent "$KEY") (respond 200 (vs/clone ent) nil))))
                            (= opn "list")
-                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
-                                 found (vs/select entmap args)]
+                           (let [found (test-matching fctx op entmap (core/oget fctx :reqmatch))]
                              (if (nil? found) (respond 404 nil (vs/jm "statusText" "Not found"))
                                  (do (when (vs/islist found) (doseq [item (vec found)] (vs/delprop item "$KEY")))
                                      (respond 200 (vs/clone found) nil))))
@@ -545,8 +543,7 @@
                            (let [reqdata (core/oget fctx :reqdata)
                                  ;; `$body` travels on the wire alone; the record is the rest.
                                  rec (if (vs/ismap reqdata) (doto (vs/clone reqdata) (vs/delprop "$body")) (vs/jm))
-                                 args (test-build-args fctx op rec)
-                                 found (vs/select entmap args)
+                                 found (test-matching fctx op entmap rec)
                                  ent (vs/getelem found 0)]
                              ;; update miss: 404, never another record
                              (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
@@ -555,8 +552,7 @@
                                      (vs/delprop ent "$KEY")
                                      (respond 200 (vs/clone ent) nil))))
                            (= opn "remove")
-                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
-                                 found (vs/select entmap args)
+                           (let [found (test-matching fctx op entmap (core/oget fctx :reqmatch))
                                  ent (vs/getelem found 0)]
                              (when (vs/ismap ent) (vs/delprop entmap (vs/stringify (vs/getprop ent "id"))))
                              (respond 200 nil nil))
@@ -609,6 +605,32 @@
   ;; select marks each child with its key, and the point is the shared config's.
   (vs/transform (vs/select (vs/clone (vs/getpath point (str "args." kind))) (vs/jm "reqd" true))
                 (vs/jt "`$EACH`" "" "`$KEY.name`")))
+
+(defn- test-agrees? [ent idfrom [name text]]
+  (let [from (mget idfrom name)
+        held (->> [(mget ent name) (when (string? from) (vs/getpath ent from))]
+                  (remove #(or (nil? %) (vs/isnode %)))
+                  (map vs/stringify))]
+    (or (empty? held) (boolean (some #(= text %) held)))))
+
+;; The stored records a call means. The route it took may ask for more than the
+;; one test-build-args reads, or take it from the entity. Most seeds name no
+;; parent, so that rules out only a record that holds another value.
+(defn- test-matching [ctx op entmap args]
+  (let [found (vs/select entmap (test-build-args ctx op args))
+        point (core/oget ctx :point)]
+    (if (or (nil? point) (some? (mget (mget point "select") "$action")))
+      found
+      (let [idfrom (vs/getpath (core/oget ctx :config) (str "entity." (core/op-entity op) ".id.from"))
+            wants (for [kind ["params" "query"]
+                        :let [asked (vs/getpath point (str "args." kind))]
+                        arg (if (vs/islist asked) (vec asked) [])
+                        :let [name (mget arg "name")]
+                        :when (and (= true (mget arg "reqd")) (string? name) (not= "id" name))
+                        :let [v (if (= "query" kind) (mget args name) (core/param-value ctx point name))]
+                        :when (some? v)]
+                    [name (vs/stringify v)])]
+        (apply vs/jt (filter (fn [ent] (every? #(test-agrees? ent idfrom %) wants)) (vec found)))))))
 
 ;; An id is compared as text: the call or the record may hold it as a number.
 (defn- id-forms [v]

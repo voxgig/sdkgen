@@ -19307,11 +19307,6 @@ function liveExchangeUnready(target: string): string | null {
 }
 
 
-// Targets whose test mode still compares a call with one endpoint of its
-// operation.
-const TEST_MODE_LEFT = ['scala', 'csharp', 'swift', 'elixir', 'clojure', 'zig', 'ocaml']
-
-
 describe('probes driven through a generated SDK', () => {
   let tmp = ''
   const generated = new Map<string, Promise<string>>()
@@ -19731,8 +19726,7 @@ describe('probes driven through a generated SDK', () => {
         }
 
         ok(ran.ok, name + ': the required-parameter probe failed:\n' + tail(ran.out, 60))
-        strictEqual(reqdListed(ran.out), TEST_MODE_LEFT.includes(lane.target) ?
-          's1' : REQD_EXPECT, name + ' probe output:\n' + tail(ran.out))
+        strictEqual(reqdListed(ran.out), REQD_EXPECT, name + ' probe output:\n' + tail(ran.out))
       })
 
     test(name + ': a test-mode load finds the record a number\'s text names', async (t) => {
