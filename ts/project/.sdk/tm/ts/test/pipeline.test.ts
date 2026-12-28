@@ -752,10 +752,11 @@ describe('pipeline:makeOptions', () => {
 
   test('clients built from one options object keep its maps and see its edits', () => {
     const probe = { x: 1 }
-    const testopts = { active: true, entity: { probe } }
+    const testopts = { entity: { probe } }
     const at = pathOf('feature.test')
     const options: any = {}
     place(options, at, testopts)
+    place(options, pathOf('feature.test.active'), true)
 
     const first = new ProjectNameSDK(options)
     strictEqual(walk(options, at), testopts)

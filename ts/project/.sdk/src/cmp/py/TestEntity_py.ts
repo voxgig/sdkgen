@@ -941,7 +941,7 @@ function validateListTest(model: Model, entity: ModelEntity): string {
     def test_should_validate_each_listed_record(self):
         if "validate" not in (shared_config().get("feature") or {}):
             pytest.skip("feature not present in this SDK: validate")
-        opts = {"feature": {"validate": {"active": True, "request": False, "response": True}}}
+        opts = runner.at_path({"feature": {"validate": {"active": True, "request": False, "response": True}}})
         listed = ${SDK}.test(${seed(seeds.valid)}, opts).${pyAccessor(entity.Name)}(None).list(None, None)
         assert ["v1"] == [ent.data_get().get("id") for ent in listed]
 ${null == seeds.invalid ? '' : `        with pytest.raises(Exception) as err:

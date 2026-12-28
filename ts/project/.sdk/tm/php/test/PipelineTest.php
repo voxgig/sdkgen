@@ -922,8 +922,8 @@ class PipelineTest extends TestCase
             SERVER;
         $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
         try {
-            $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
-            stream_set_blocking($pipes[1], false);
+            $origin = '127.0.0.1:' . trim((string)fgets($pipes[1]));
+            $base = 'http://' . $origin;
             $keys = Runner::credential(self::REDIRECT_SECRET);
             $clean = array_merge(is_array($options['clean'] ?? null) ? $options['clean'] : [],
                 [] === $keys ? ['values' => [self::REDIRECT_SECRET]] : []);
@@ -931,12 +931,16 @@ class PipelineTest extends TestCase
                 + $options + $keys + ['base' => $base, 'auth' => ['active' => false]]));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load'], $client->get_root_ctx());
-            $run(function (string $path, array $fetchdef) use ($utility, $ctx, $base, $pipes): array {
+            $run(function (string $path, array $fetchdef) use ($utility, $ctx, $origin, $base, $pipes): array {
                 [$res, $err] = ($utility->fetcher)($ctx, $base . $path, $fetchdef);
+                // On Windows a read of the pipe waits, so a last request ends the list.
+                $last = stream_socket_client('tcp://' . $origin);
+                fwrite($last, "GET /end HTTP/1.1\r\n\r\n");
                 $arrived = [];
-                while (false !== ($line = fgets($pipes[1]))) {
-                    $arrived[] = json_decode($line, true);
+                while (is_array($seen = json_decode((string)fgets($pipes[1]), true)) && '/end' !== $seen['path']) {
+                    $arrived[] = $seen;
                 }
+                fclose($last);
                 return [$res, $err, $arrived];
             });
         } finally {
