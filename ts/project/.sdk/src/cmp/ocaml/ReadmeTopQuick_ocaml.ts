@@ -6,9 +6,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlVarName, ocamlListMatch, ocamlString, quickClient } from './utility_ocaml'
+import { ocamlListMatch, ocamlString, quickClient } from './utility_ocaml'
 
-import { LANG } from './Language_ocaml'
+import { LANG, ocamlAccessor } from './Language_ocaml'
 
 
 // A type-correct OCaml `value` literal for a param: numeric/boolean/array/
@@ -53,7 +53,7 @@ let () =
 `)
   }
   else {
-    const fn = ocamlVarName(exampleEntity.name)
+    const fn = ocamlAccessor(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field, in which
     // case the load example takes no match argument.

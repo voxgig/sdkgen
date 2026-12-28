@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"GOMODULE/core"
 )
 
 // Shared option readers for the feature implementations. Options arrive as
@@ -286,6 +288,13 @@ func fheaderSetDefault(headers map[string]any, name string, value string) {
 		return
 	}
 	headers[name] = value
+}
+
+// fpercall names headers a feature wrote anew for this call: the cache leaves
+// them out of its key.
+func fpercall(ctx *core.Context, names ...string) {
+	had, _ := ctx.Out["percall"].([]string)
+	ctx.Out["percall"] = append(had, names...)
 }
 
 // fresStatus extracts the numeric status from a transport-shaped response

@@ -600,8 +600,10 @@ class ConstructionTest extends TestCase
             return [['status' => 200, 'statusText' => 'OK', 'headers' => [],
                 'json' => function () { return []; }, 'body' => '{}'], null];
         };
+        // A project may start cache for every client, which would answer the repeats.
         $client = new ProjectNameSDK(Runner::atPath(['base' => self::KEYLESS_BASE, 'auth' => self::OFF,
-            'headers' => ['x-probe-a' => '1'], 'utility' => ['fetcher' => $fetcher]]));
+            'headers' => ['x-probe-a' => '1'], 'feature' => ['cache' => self::OFF],
+            'utility' => ['fetcher' => $fetcher]]));
         $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
 
         $call = function () use ($client, $point): void {
@@ -1013,6 +1015,21 @@ class ConstructionTest extends TestCase
         }
     }
 
+    // An option's type alone says whether an empty array is a map, at any depth.
+    public function test_construction_an_empty_array_is_the_map_its_type_asks_for(): void
+    {
+        $either = ['`$NOF`', ['min' => 1], '`$MAP`', '`$NIL`'];
+        $spec = ['plain' => '`$MAP`', 'maybe' => $either, 'list' => '`$LIST`', 'names' => ['`$CHILD`', '`$STRING`'],
+            'deep' => ['inner' => new \stdClass(), 'items' => ['`$CHILD`', ['when' => $either, 'tags' => '`$LIST`']]],
+            'open' => ['`$CHILD`' => '`$MAP`']];
+        $given = ['plain' => [], 'maybe' => [], 'list' => [], 'names' => [], 'open' => ['any' => []],
+            'deep' => ['inner' => [], 'items' => [['when' => [], 'tags' => []]]]];
+        $this->assertSame('{"plain":{},"maybe":{},"list":[],"names":[],"open":{"any":{}},' .
+            '"deep":{"inner":{},"items":[{"when":{},"tags":[]}]}}',
+            json_encode(ProjectNameHelpers::empty_maps($given, $spec)));
+        $this->assertSame('{}', json_encode(ProjectNameHelpers::empty_maps([], $spec)));
+    }
+
     // Each map an option with a default sits in: an empty one is filled, and a
     // value of another kind is refused, never replaced by the defaults. So is one
     // in place of the feature map that test mode switches the mock on in.
@@ -1173,8 +1190,9 @@ class ConstructionTest extends TestCase
 
     // A request the server refuses as unauthorized, for a client of these
     // options: the client, what it sent, and the message. Its operation declares
-    // the scheme's name as an argument, which the match gives or not.
-    private function answer401(array $options, ?array $scheme = null, array $match = []): array
+    // the scheme's name as an argument, which the call's match gives or not, or
+    // that of the entity whose binary handle makes the call.
+    private function answer401(array $options, ?array $scheme = null, array $match = [], ?array $held = null): array
     {
         $wire = null;
         $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$wire) {
@@ -1192,7 +1210,9 @@ class ConstructionTest extends TestCase
             $args[$where] = [['name' => $name, 'orig' => $name, 'kind' => $where]];
         }
         $point = ['parts' => [], 'args' => $args, 'params' => [], 'alias' => [], 'transform' => []];
-        $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point, 'reqmatch' => $match],
+        $through = null === $held ? [] :
+            ['match' => $held, 'ctrl' => ['transfer' => ['slot' => '', 'direction' => 'write']]];
+        $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point, 'reqmatch' => $match] + $through,
             $client->get_root_ctx());
         foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
             [, $err] = $step($ctx);
@@ -1570,6 +1590,10 @@ class ConstructionTest extends TestCase
                 $this->assertSame($yields ? 'KEYED01' : 'CALL01', self::carried($wire, $scheme),
                     'an argument: ' . $which . json_encode($wire));
                 $this->assertFalse($yields && self::registered($client, 'CALL01'), 'what gave way was registered');
+                // Through a binary handle, what the entity's match holds is the call's own.
+                [, $wire] = $this->answer401($given, $scheme, [], [$name => 'HELD01']);
+                $this->assertSame($yields ? 'KEYED01' : 'HELD01', self::carried($wire, $scheme),
+                    'a handle: ' . $which . json_encode($wire));
                 $sent += $yields ? 1 : 2;
             }
         }

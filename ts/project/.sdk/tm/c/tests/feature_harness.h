@@ -136,6 +136,15 @@ FH voxgig_value* fh_response(int64_t status, voxgig_value* data, voxgig_value* h
               "body", v_str("not-used"), "json", json_thunk(data), "headers", h);
 }
 
+// fh_response as the SDK's own transport answers: the text it read, and the
+// values it parsed from it.
+FH voxgig_value* fh_texted(const char* text, voxgig_value* headers) {
+  voxgig_value* res = fh_response(200, json_parse(text), headers);
+  setp(res, "body", v_str(text));
+  setp(res, "unreadable", v_bool(false));
+  return res;
+}
+
 // ---- recording mock transport ----------------------------------------------
 // A reply callback: given the 1-based call number and the fetchdef, returns a
 // transport-shaped response (or sets *err for a transport-level failure).
@@ -256,6 +265,7 @@ typedef struct {
   const char* op;     // NULL/"" -> "load"
   const char* method; // NULL/"" -> default per op
   const char* path;   // NULL/"" -> "/<entity>"
+  voxgig_value* point;
   voxgig_value* query;
   voxgig_value* headers;
   voxgig_value* body;
@@ -411,6 +421,7 @@ FH FhOpResult fh_op(FhHarness* h, FhOpSpec o) {
   Context* ctx = make_context_util(cs, h->rootctx);
   ctx->op = operation_new(cmap(3, "entity", v_str(entity), "name", v_str(opname), "input",
                                v_str(fh_op_input(opname))));
+  if (voxgig_is_map(o.point)) ctx->point = o.point;
 
   ctx->given = o.given;
   ctx->ngiven = o.ngiven;

@@ -3,8 +3,8 @@ const { inspect } = require('node:util')
 
 const { config } = require('./Config')
 const { Utility } = require('./utility/Utility')
-const { noBody, unreadableBody } = require('./utility/ResultBodyUtility')
-const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
+const { hasBody, noBody, unreadableBody } = require('./utility/ResultBodyUtility')
+const { headerValue, isBinaryResponse, isEventStream, jsonText } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { cancelBody } = require('./utility/TransferUtility')
 const { DERIVED, OPTION, allows, featureOption, featurePath, option } = require('./utility/OptionUtility')
@@ -253,6 +253,7 @@ class ProjectNameSDK {
       // throw `Unexpected end of JSON input` on an empty body.
       const headers = fetched.headers
       const empty = noBody(status, headers)
+      const events = isEventStream(status, headers)
 
       const raw = fetched
       let json = undefined
@@ -262,9 +263,9 @@ class ProjectNameSDK {
         try {
           if ('function' === typeof raw.text) {
             text = await raw.text()
-            json = '' === text.trim() ? undefined : JSON.parse(text)
+            json = '' === text.trim() ? undefined : JSON.parse(jsonText(text))
           }
-          else {
+          else if (hasBody(raw)) {
             json = 'function' === typeof fetched.json ? await fetched.json() : fetched.json
           }
         }
@@ -273,7 +274,7 @@ class ProjectNameSDK {
             throw parseErr
           }
           text = text ?? parseErr.text
-          err = unreadableBody(ctx, {
+          err = events && null != text ? undefined : unreadableBody(ctx, {
             status, headers, text, sent: fetchdef.headers,
             failed: 200 <= status && status < 300 ? undefined :
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
@@ -281,7 +282,8 @@ class ProjectNameSDK {
         }
       }
 
-      const unreadBody = empty || ('function' !== typeof raw.text && 'function' !== typeof raw.json)
+      const unreadBody = empty || ('function' !== typeof raw.text &&
+        ('function' !== typeof raw.json || !hasBody(raw)))
       if (unreadBody) {
         await cancelBody(raw)
       }
@@ -294,7 +296,7 @@ class ProjectNameSDK {
         ok: null == err && status >= 200 && status < 300,
         status,
         headers: fetched.headers,
-        data: json,
+        data: events && null == json ? text : json,
         ...(verbatim ? { text } : {}),
         ...(null == err ? {} : { err: utility.clean(ctx, err) }),
       }

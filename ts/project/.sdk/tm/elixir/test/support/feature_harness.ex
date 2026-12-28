@@ -46,6 +46,15 @@ defmodule ProjectName.FeatureHarness do
     ])
   end
 
+  # make_response as the SDK's own transport answers: the text it read, and
+  # the values it parsed from it.
+  def make_texted(text, headers \\ nil) do
+    res = make_response(200, ProjectName.Json.parse(text), headers)
+    S.setprop(res, "body", text)
+    S.setprop(res, "unreadable", false)
+    res
+  end
+
   def default_server do
     fn _ctx, _url, fetchdef ->
       method = String.upcase(to_string(H.or_(S.getprop(fetchdef, "method"), "GET")))
@@ -266,6 +275,7 @@ defmodule ProjectName.FeatureHarness do
     ctx = mk_ctx(h.client, h.utility, mk_op(opname, entity), mk_entity(entity), ctrl)
     if S.ismap(h.options), do: S.setprop(ctx, "options", h.options)
     if S.ismap(h.cleancfg), do: S.setprop(ctx, "cleancfg", h.cleancfg)
+    S.setprop(ctx, "point", Map.get(opts, :point))
     S.setprop(ctx, "reqmatch", Map.get(opts, :reqmatch) || S.jm([]))
     S.setprop(ctx, "reqdata", Map.get(opts, :reqdata) || S.jm([]))
 

@@ -2514,6 +2514,8 @@ public class SecretsFeatureTest
             {
                 ["base"] = SecretsBase,
                 ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
+                // The project may give every client a prefix, which the paths a test names leave out.
+                ["path"] = new Dictionary<string, object?> { ["prefix"] = "" },
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
                 ["feature"] = feature,
             };
@@ -2762,7 +2764,7 @@ public class SecretsFeatureTest
         w = new Wire { Expires = 3600 };
         var client = GrantClient(w);
         client.Direct(probe);
-        client.Direct(probe);
+        client.Direct(new Dictionary<string, object?> { ["path"] = "/next" });
         Assert.Single(w.Token());
         bought += Granted(w, GrantForm, ClientPair);
         CredentialIs(w.Api()[1].Auth, "ACCESS01");

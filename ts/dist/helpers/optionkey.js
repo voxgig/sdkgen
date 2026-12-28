@@ -5,11 +5,13 @@ exports.credentialIds = credentialIds;
 exports.optionPairs = optionPairs;
 exports.optionMap = optionMap;
 exports.optionPath = optionPath;
+exports.optionVariables = optionVariables;
 exports.serverVariableOption = serverVariableOption;
 const apidef_1 = require("@voxgig/apidef");
 const facts_1 = require("./facts");
 const option_1 = require("./option");
 const optspec_1 = require("./optspec");
+const packageMeta_1 = require("./packageMeta");
 const sourcestring_1 = require("./sourcestring");
 function activeRecord(model, id) {
     const rec = (0, facts_1.fact)(model.main[apidef_1.KIT], 'option')[id];
@@ -69,6 +71,15 @@ function clientPairs(model, target, language, values, on = [], write = (code) =>
     return optionPairs(model, [...values, ...(0, optspec_1.requiredOptions)(model, target, on)
             .filter(([id]) => !given.includes(id))
             .map(([id, val]) => [id, nested(val)])]);
+}
+// The environment variable a program takes each option of `requiredOptions` from.
+function optionVariables(model, target, on = []) {
+    const kit = model.main[apidef_1.KIT];
+    const records = (0, facts_1.fact)(kit, 'option');
+    return (0, optspec_1.requiredOptions)(model, target, on).map(([id, example]) => ({
+        id, path: records[id].path, name: (0, facts_1.fact)(kit, 'env').prefix + '_' + (0, packageMeta_1.envToken)(id),
+        text: 'string' === (0, option_1.specKind)((0, option_1.recordSpec)(records[id])), example,
+    }));
 }
 // A map literal of option pairs, nested as the pairs are and spelled as the
 // language says, but for a value given as `{ code }`; '' for none.

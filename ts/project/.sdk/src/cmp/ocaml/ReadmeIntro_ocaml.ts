@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlVarName } from './utility_ocaml'
+import { ocamlAccessor } from './Language_ocaml'
 
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
@@ -29,7 +29,7 @@ following idiomatic OCaml conventions (${0 === collectDeps(model, target.name, t
     .map((o) => '`' + o + '`').join(', ')
 
   if (exampleEntity) {
-    Content(`The SDK exposes the API as semantic **Entities** — for example \`Sdk_client.${ocamlVarName(exampleEntity.name)} client Noval\` —${'' === opList ? '' : ` each
+    Content(`The SDK exposes the API as semantic **Entities** — for example \`Sdk_client.${ocamlAccessor(exampleEntity.name)} client Noval\` —${'' === opList ? '' : ` each
 carrying a small, uniform set of operations (${opList})`} instead of raw URL
 paths and query strings. You work with named resources and verbs, which
 keeps the cognitive load low.

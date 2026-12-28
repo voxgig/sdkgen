@@ -1,14 +1,16 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
-  fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  canonScalarKey, fileMethods, entitySession, fileExampleVarName,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { entityModule, ocamlOptions, ocamlString, ocamlVarName } from './utility_ocaml'
+import { KIT } from '@voxgig/apidef'
 
-import { LANG } from './Language_ocaml'
+import { entityModule, ocamlOptions, ocamlString, ocamlVarName, quickOptions } from './utility_ocaml'
+
+import { LANG, ocamlAccessor } from './Language_ocaml'
 
 
 // The names the file examples declare or call beside the entity's own variable.
@@ -31,20 +33,13 @@ function ocamlLit(type: any, placeholder: string): string {
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes. A handle sends no header and no cookie
-// from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with the literal the example writes for it.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      code: ocamlLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+  return items.map((it: any) => ({
+    name: it.name,
+    code: ocamlLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
+  }))
 }
 
 
@@ -83,25 +78,29 @@ const BYTES = '"\\001\\002\\003\\004"'
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const accessor = ocamlVarName(ent.name)
+  const accessor = ocamlAccessor(ent.name)
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const handle = handleOf(ent, eVar)
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'Bool true']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ? 'let client = Sdk_client.make (' +
-    ocamlOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'Bool true']], ['binary'])) + ')\n' : ''
+    ocamlOptions(options, own.length < options.length ? '' : undefined) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
   const resumes = plugins.includes('resume')
-  const instance = 'let ' + eVar + ' = Sdk_client.' + accessor + ' client Noval\n'
+  const matched = (slot: any, way: 'read' | 'write') =>
+    opened + 'let ' + eVar + ' = Sdk_client.' + accessor + ' client Noval\n' +
+    'let () = ' + eVar + '.e_match_set (' +
+    valueMap(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const matched = null == reader ? '' : opened + instance +
-    'let () = ' + eVar + '.e_match_set (' +
-    valueMap(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n'
-
-  const read = null == reader ? undefined : matched +
+  const read = null == reader ? undefined : matched(reader, 'read') +
     (feature ?
       'let handle = ' + handle(reader.name) + '\n' +
       'let head : string =\n' +
@@ -110,16 +109,14 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'let content : string = (' + handle(reader.name) + ').bh_bytes ()')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened + instance +
-    'let () = ' + eVar + '.e_data_set (' +
-    valueMap(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
+  const write = null == writer ? undefined : matched(writer, 'write') +
     'let source = Sdk_binary.bytes ' +
     (null == writeType ? '' : '~type_:"' + ocamlString(writeType) + '" ') + BYTES + '\n' +
     'let written : entity_obj = (' + handle(writer.name) + ').bh_put' +
     (feature && digest ? ' ~opts:(jo [("digest", Str "sha-256")])' : '') + ' source'
 
   const file = '"' + ocamlString(ent.name + '.bin') + '"'
-  const resume = null == reader ? undefined : matched +
+  const resume = null == reader ? undefined : matched(reader, 'read') +
     'let handle = ' + handle(reader.name) + '\n' +
     'let saved : entity_obj =\n' +
     '  try handle.bh_save ~opts:(jo [("keepPartial", Bool true)]) ' + file + '\n' +
@@ -264,11 +261,13 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
     return undefined
   }
   const mod = moduleOf(ent)
-  const items = fileIdentity(ent, 'create', 'call')
+  const items = exampleItems(ent, fileCallItems(ent, 'create'))
     .map((it) => 'size' === it.name ? { ...it, code: '(Num 4.)' } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'let content = Sdk_binary.bytes ' + BYTES + '\n' +
-    'let ' + eVar + ' = (Sdk_client.' + ocamlVarName(ent.name) + ' client Noval).e_create (' + valueMap(items) + ') Noval\n\n' +
+    'let ' + eVar + ' = (Sdk_client.' + ocamlAccessor(ent.name) + ' client Noval).e_create (' + valueMap(items) + ') Noval\n' +
+    (0 === held.length ? '' : 'let () = ' + eVar + '.e_match_set (' + valueMap(held) + ')\n') + '\n' +
     'let sent : entity_obj =\n' +
     '  try ' + mod + '.send ' + eVar + ' content\n' +
     '  with Sdk_error_exc _ ->\n' +

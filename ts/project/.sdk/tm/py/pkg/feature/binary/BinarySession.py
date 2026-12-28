@@ -316,6 +316,8 @@ class BinarySessions:
         record = entity.data_get() or {}
         match = {} if record.get("id") is None else {"id": record["id"]}
         match.update(entity.match_get() or {})
+        # resume() takes no list and no map in a token's match.
+        match = {name: val for name, val in match.items() if _scalar(val)}
         token = {
             "binary$": TOKEN,
             "entity": entity.get_name(),

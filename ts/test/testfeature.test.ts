@@ -221,15 +221,18 @@ for (const lang of ['ts', 'js']) describe(lang + ': feature:test what a call is 
   })
 
 
-  test('a number finds a record that holds the number, or its text, and text only text', async () => {
+  test('a whole number and its text find the same records', async () => {
     const list = { points: [{ parts: ['widget'], args: { params: [], query: [{ name: 'size', reqd: true }] } }] }
-    const call = makeMock({ widget: { a: { size: 2 }, b: { size: '2' }, c: { size: 3 } } }, undefined,
-      widget({ ...CONFIG.entity.widget.op, list }), lang)
+    const call = makeMock({ widget: {
+      a: { size: 2 }, b: { size: '2' }, c: { size: 3 }, d: { size: 2.5 }, e: { size: '2.5' },
+    } }, undefined, widget({ ...CONFIG.entity.widget.op, list }), lang)
 
     const ids = async (size: any) => (await call('list', { reqmatch: { size } })).data.map((r: any) => r.id).sort()
     deepStrictEqual(await ids(2), ['a', 'b'])
-    deepStrictEqual(await ids('2'), ['b'])
+    deepStrictEqual(await ids('2'), ['a', 'b'])
     deepStrictEqual(await ids(4), [])
+    deepStrictEqual(await ids(2.5), ['d', 'e'])
+    deepStrictEqual(await ids('2.5'), ['e'])
   })
 
 
@@ -251,12 +254,14 @@ for (const lang of ['ts', 'js']) describe(lang + ': feature:test what a call is 
   })
 
 
-  test('without {id} in its route, the last parameter is the record\'s key', async () => {
-    const call = makeMock({ widget: { w1: { box: 'b1', page: 'other', name: 'one' } } }, undefined,
-      widget({ load: route('box', 'page') }), lang)
+  test('without {id} in its route, the last parameter is the record\'s key, or what its seed gives', async () => {
+    const call = makeMock({ widget: {
+      w1: { box: 'b1', name: 'one' }, w2: { box: 'b1', page: 'other', name: 'two' },
+    } }, undefined, widget({ load: route('box', 'page') }), lang)
 
     strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'w1' } })).data.name, 'one')
-    strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'other' } })).status, 404)
+    strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'other' } })).data.name, 'two')
+    strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'w2' } })).status, 404)
   })
 })
 
@@ -372,7 +377,7 @@ describe('feature:test parity', () => {
   const SINGLE_MARK = "names the entity's one record: the first by key"
   const QUERY = /args\.query|["']query["']/
   const DECLARED = /\bid["']?(?:\s*,\s*|\s+|\.)["']?field\b/
-  const TEXT = /so a number is (?:also tried as its|compared as) text/
+  const TEXT = /\bis compared as text\b/
 
   test('the site table covers every SDK target', () => {
     const NON_SDK = ['go-cli', 'go-mcp', 'py-data']
@@ -402,7 +407,14 @@ describe('feature:test parity', () => {
         target + ': the mock no longer reads entity.id.field (' + rel + ')')
     })
 
-    test(target + ': a number is matched by its text as well', () => {
+    test(target + ': a record carries the parameter its own route names', () => {
+      const src = Fs.readFileSync(Path.join(TM, target, rel), 'utf8')
+      const read = (src.match(/own[-_]?id[-_]?fields/gi) || []).length
+      ok(3 <= read && /route[-_]?id[-_]?field/i.test(src), target + ': a seed and a create no longer ' +
+        'both read the route\'s own parameter (' + rel + ', ' + read + ' mentions)')
+    })
+
+    test(target + ': a number and its text find the same record', () => {
       ok(TEXT.test(Fs.readFileSync(Path.join(TM, target, rel), 'utf8')),
         target + ': the mock no longer finds a record by a numeric id (' + rel + ')')
     })

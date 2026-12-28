@@ -356,7 +356,8 @@ function basicSetupSource(ctx$: any, model: any, target: any, entity: any, basic
 ${liveStrictNote(liveStrict(model, target.name), '//')}
 const LIVE_STRICT = ${liveStrict(model, target.name)}
 
-function basicSetup(extra) {
+// Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+function basicSetup(extra = { feature: { rbac: { permissions: ['*'] }, validate: { active: false } } }) {
   // TODO: fix test def options
   const options = {} // ${jsonify(basicflow.test, { offset: indent - 2 })}
 
@@ -580,6 +581,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 `)
     }
   })
+  parentMatch(step, datavar, entity, hasEntIdU ? srcdatavar : undefined)
 
 
   for (let sI = 0; sI < step.s.length; sI++) {
@@ -829,7 +831,9 @@ function failureTests(model: Model, entity: ModelEntity): string {
       .stream('list', undefined, { ctrl: { throw: false } })) { }
 
     if (null != config.feature?.rbac) {
-      const denied = ${SDK}.test(undefined, atPath({ feature: { rbac: { active: true, deny: true } } }))
+      const denied = ${SDK}.test(undefined, atPath({
+        feature: { rbac: { active: true, rules: { '${entity.name}.list': 'nobody' } } },
+      }))
       await assert.rejects(async () => {
         for await (const _item of denied.${Entity}().stream('list')) { }
       }, (err) => 'rbac_denied' === err.code)

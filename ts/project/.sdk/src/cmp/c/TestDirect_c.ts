@@ -20,9 +20,9 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { cIdent, cVarName } from './utility_c'
+import { cIdent } from './utility_c'
 
-import { LANG } from './Language_c'
+import { LANG, cEntityName } from './Language_c'
 
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
@@ -72,7 +72,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const entity: ModelEntity = props.entity
 
   const ident = cIdent(model)
-  const evar = cVarName(entity.name)
+  const evar = cEntityName(entity.name)
   const Name = model.const.Name
 
   const opnames = Object.keys(entity.op || {})

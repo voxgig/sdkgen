@@ -1,7 +1,7 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
+  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import type { FileLang } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { LANG, luaKey } from './Language_lua'
-import { luaObject } from './utility_lua'
+import { luaObject, quickOptions } from './utility_lua'
 
 
 // The names the file examples declare or call beside the entity's own variable.
@@ -31,20 +31,13 @@ function luaValue(type: any, placeholder: string): { code: string, value: any } 
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes. A handle sends no header and no cookie
-// from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with its value.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      ...luaValue(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+  return items.map((it: any) => ({
+    name: it.name,
+    ...luaValue(it.type, it.name === idF ? ent.name + '_id' : it.name),
+  }))
 }
 
 
@@ -61,19 +54,24 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + ':binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'true']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ? 'local client = sdk.new(' +
-    luaObject(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + ')\n' : ''
+    luaObject(options, own.length < options.length ? '' : undefined) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
-  const instance = 'local ' + eVar + ' = client:' + ent.Name + '()\n'
   const digest = plugins.includes('digest')
+  const matched = (slot: any, way: 'read' | 'write') =>
+    'local ' + eVar + ' = client:' + ent.Name + '()\n' +
+    eVar + ':match_set(' + tableLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
-  const matched = null == reader ? '' : opened + instance +
-    eVar + ':match_set(' + tableLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n'
 
-  const read = null == reader ? undefined : matched +
+  const read = null == reader ? undefined : opened + matched(reader, 'read') +
     (feature ?
       'local handle = ' + handle(reader.name) + '\n' +
       'local head = assert(handle:bytes({ range = { start = 0, length = 4 } }))\n' +
@@ -81,15 +79,14 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'local content = assert(' + handle(reader.name) + ':bytes())')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened + instance +
-    eVar + ':data_set(' + tableLiteral(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
+  const write = null == writer ? undefined : opened + matched(writer, 'write') +
     'local source = client.binary.bytes("\\1\\2\\3\\4"' +
     (null == writeType ? '' : ', { type = ' + litString(LANG, writeType) + ' }') + ')\n' +
     'assert(' + handle(writer.name) + ':put(source' +
     (feature && digest ? ', { digest = "sha-256" }' : '') + '))'
 
   const file = litString(LANG, ent.name + '.bin')
-  const resume = null == reader ? undefined : matched +
+  const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'local handle = ' + handle(reader.name) + '\n' +
     'local _, err = handle:save(' + file + ', { keepPartial = true })\n' +
     'if err ~= nil then\n' +
@@ -222,11 +219,13 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'call')
+  const items = exampleItems(ent, fileCallItems(ent, 'create'))
     .map((it) => 'size' === it.name ? { ...it, code: '#content', value: 4 } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'local content = "\\1\\2\\3\\4"\n' +
-    'local ' + eVar + ' = assert(client:' + ent.Name + '():create(' + tableLiteral(items) + '))\n\n' +
+    'local ' + eVar + ' = assert(client:' + ent.Name + '():create(' + tableLiteral(items) + '))\n' +
+    (0 === held.length ? '' : eVar + ':match_set(' + tableLiteral(held) + ')\n') + '\n' +
     'local _, err = ' + eVar + ':send(client.binary.bytes(content))\n' +
     'if err ~= nil then\n' +
     '  local token = assert(' + eVar + ':token())\n' +
@@ -266,10 +265,10 @@ function fileSeed(model: any, entities: any[], target: any): {
     const held: Record<string, any> = {}
     for (const s of slots) {
       if (null != s.write) {
-        fileIdentity(ent, s.write, 'write').forEach((it) => { record[it.name] = it.value })
+        exampleItems(ent, slotMatchItems(ent, s, 'write')).forEach((it) => { record[it.name] = it.value })
       }
       if (null != s.read) {
-        fileIdentity(ent, s.read, 'read').forEach((it) => { record[it.name] = it.value })
+        exampleItems(ent, slotMatchItems(ent, s, 'read')).forEach((it) => { record[it.name] = it.value })
         held['' === s.name ? '$body' : s.name] = {
           data: content,
           type: slotMedia(ent, s).read || 'application/octet-stream',

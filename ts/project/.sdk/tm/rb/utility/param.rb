@@ -145,23 +145,69 @@ module ProjectNameUtilities
   end
 
   # The arguments a point declares in one location, query or header, each
-  # with the name it travels under and the value this call passes in its
-  # match or else its data. Unlike a path parameter, the entity's stored match
-  # and data never supply one.
+  # with the name it travels under, the value this call passes in its match or
+  # else its data, and whether the entity's match holds that. It gives one only
+  # to a call through a binary handle, which takes none of its own; no stored
+  # data gives one.
   # @param ctx [ProjectNameContext]
   # @param kind [String]
-  # @return [Array<Array(String, String, Object)>]
+  # @return [Array<Array(String, String, Object, Boolean)>]
   def self.call_args(ctx, kind)
-    defs = ctx.point ? ProjectNameStruct.getpath(ctx.point, "args.#{kind}") : nil
-    return [] unless defs.is_a?(Array)
-    defs.each_with_object([]) do |ad, out|
+    declared_args(ctx.point, kind).each_with_object([]) do |ad, out|
       name = ProjectNameStruct.getprop(ad, "name")
       next unless name.is_a?(String) && !name.empty?
       wire = ProjectNameStruct.getprop(ad, "orig")
       wire = name unless wire.is_a?(String) && !wire.empty?
       val = ProjectNameStruct.getprop(ctx.reqmatch || {}, name)
       val = ProjectNameStruct.getprop(ctx.reqdata || {}, name) if val.nil?
-      out << [name, wire, val]
+      own = !val.nil?
+      val = held_arg(ctx, ctx.point, ad) unless own
+      out << [name, wire, val, !own && !val.nil?]
     end
+  end
+
+  # @param point [Hash, nil]
+  # @param kind [String]
+  # @return [Array<Hash>]
+  def self.declared_args(point, kind)
+    defs = point ? ProjectNameStruct.getpath(point, "args.#{kind}") : nil
+    defs.is_a?(Array) ? defs : []
+  end
+
+  # Whether a binary handle, or an upload session, makes the call.
+  # @param ctx [ProjectNameContext]
+  # @return [Boolean]
+  def self.through_handle?(ctx)
+    ctx.respond_to?(:ctrl) && ctx.ctrl.respond_to?(:transfer) && !ctx.ctrl.transfer.nil?
+  end
+
+  # What the entity's match holds for an argument of a call through a handle,
+  # by its name or the name it is sent by, unless that is another argument's
+  # name.
+  # @param ctx [ProjectNameContext]
+  # @param point [Hash, nil]
+  # @param arg [Hash]
+  # @return [Object]
+  def self.held_arg(ctx, point, arg)
+    return nil unless through_handle?(ctx)
+    held = ProjectNameStruct.getprop(ctx.match, ProjectNameStruct.getprop(arg, "name"))
+    orig = ProjectNameStruct.getprop(arg, "orig")
+    return held if !held.nil? || !orig.is_a?(String)
+    taken = %w[params query header cookie].any? do |kind|
+      declared_args(point, kind).any? { |one| orig == ProjectNameStruct.getprop(one, "name") }
+    end
+    taken ? nil : ProjectNameStruct.getprop(ctx.match, orig)
+  end
+
+  # That or, for a query argument, what the client's params option gives.
+  # @param ctx [ProjectNameContext]
+  # @param point [Hash, nil]
+  # @param kind [String]
+  # @param arg [Hash]
+  # @return [Object]
+  def self.handle_arg(ctx, point, kind, arg)
+    held = held_arg(ctx, point, arg)
+    return held unless held.nil? && "query" == kind && through_handle?(ctx)
+    param_default(ctx, ProjectNameStruct.getprop(arg, "name"), ProjectNameStruct.getprop(arg, "orig"))
   end
 end

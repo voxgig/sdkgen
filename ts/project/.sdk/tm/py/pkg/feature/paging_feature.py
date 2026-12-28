@@ -10,15 +10,6 @@ from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
-# Pagination support for list operations. On the way out (PreRequest) it
-# stamps page/limit (or a cursor) into the request query; on the way back
-# (PreResult) it reads the server's pagination signals — a `Link:
-# rel="next"` header, `X-Page`/`X-Next-Page`/`X-Total-Count` headers, or
-# `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case forms
-# too) — and records them on `ctx.result.paging` and the caller's ctrl paging. A per-call cursor/page supplied via ctrl
-# paging takes priority (used by auto-iteration). Parameter names
-# (`pageParam`/`limitParam`/`cursorParam`), `startPage` and page size
-# (`limit`) are configurable.
 _ORIGIN = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#]*", re.IGNORECASE)
 
 
@@ -63,19 +54,25 @@ def _resolve(link, url):
     return urlunsplit((out.scheme, out.netloc, out.path, out.query, ""))
 
 
-# The request goes to the link's path and query, on the SDK's own origin.
-def _follow(spec, nxt):
-    link = _ORIGIN.match(nxt)
-    rest = nxt[link.end():] if link else nxt
-    rest = rest.split("#", 1)[0]
-    path, _, rawquery = rest.partition("?")
+# A URL's path as it is written, and the pairs of its query decoded.
+def _split(url):
+    origin = _ORIGIN.match(url)
+    rest = url[origin.end():] if origin else url
+    path, _, rawquery = rest.split("#", 1)[0].partition("?")
 
-    query = {}
+    query = []
     for pair in rawquery.split("&"):
         if "" == pair:
             continue
         key, _, val = pair.partition("=")
-        query[unquote_plus(key)] = unquote_plus(val)
+        query.append((unquote_plus(key), unquote_plus(val)))
+    return path, query
+
+
+# The request goes to the link's path and query, on the SDK's own origin.
+def _follow(spec, nxt):
+    path, pairs = _split(nxt)
+    query = dict(pairs)
     for key in (spec.authquery or []):
         query[key] = spec.query.get(key)
 
@@ -88,6 +85,105 @@ def _follow(spec, nxt):
     spec.query = query
 
 
+# Where the model says a list on this point puts the parts of a page.
+def _form(point):
+    form = vs.getpath(point, "transform.page")
+    return form if isinstance(form, dict) else {}
+
+
+# What the answer holds at a path the model writes between backticks.
+def _at(result, path):
+    if not isinstance(path, str):
+        return None
+    return vs.getpath({"headers": result.headers, "body": result.body}, path.replace("`", ""))
+
+
+# A last page often holds blank text where the others hold a cursor.
+def _none(val):
+    return val is None or (isinstance(val, str) and "" == val.strip())
+
+
+# A link, a page number or a count is text or a number.
+def _mark(val):
+    if isinstance(val, bool) or not isinstance(val, (int, float, str)) or _none(val):
+        return None
+    return val
+
+
+# What stands for a next page. A scan that is over holds 0 there.
+def _next(val):
+    mark = _mark(val)
+    return None if mark in (0, "0") else mark
+
+
+def _whole(val):
+    return re.fullmatch("[0-9]+", _text(_mark(val))) is not None
+
+
+# The link a value holds. HAL writes one as an object.
+def _link(val, mode):
+    if isinstance(val, dict):
+        return next((text for text in (val.get("href"), val.get("url"))
+                     if isinstance(text, str) and not _none(text)), None)
+    return _next(val) if _is_link(_next(val), mode) else None
+
+
+def _text(val):
+    return str(int(val)) if isinstance(val, float) and val.is_integer() else str(val)
+
+
+# Where a name travels: in the body where the route's body declares it, else
+# in the query.
+def _place(ctx, name):
+    spec = ctx.spec
+    if not _in_body(ctx.point, name):
+        return spec.query
+    if spec.body is None:
+        spec.body = {}
+    return spec.body if isinstance(spec.body, dict) else spec.query
+
+
+def _fill(ctx, name, val):
+    place = _place(ctx, name)
+    if val is not None and place.get(name) is None:
+        place[name] = val
+
+
+def _in_body(point, name):
+    fields = vs.getprop(point, "fields")
+    return isinstance(fields, list) and name in fields
+
+
+def _declares(point, name):
+    args = [arg for path in ("args.query", "graphql.vars") for arg in vs.getpath(point, path) or []]
+    return _in_body(point, name) or any(
+        name in (vs.getprop(arg, "name"), vs.getprop(arg, "orig")) for arg in args)
+
+
+# A route that takes or answers a cursor and declares no page number starts
+# without one, since its server may refuse a parameter it does not declare.
+def _by_cursor(point, cursor_param, page_param):
+    return not _declares(point, page_param) and (
+        _form(point).get("cursor") is not None or _declares(point, cursor_param))
+
+
+# What the next page can be asked for with, best first.
+_PARTS = ("cursor", "next", "nextPage")
+
+# The places of a next page in a body. A body with one of them, even an empty
+# one, says there whether a page follows, and its counts are not read.
+_PLACES = ("next", "cursor", "nextCursor", "next_cursor", "nextPage", "next_page", "hasMore", "has_more")
+
+_PAGES = ("totalPages", "total_pages", "pageCount", "page_count", "lastPage", "last_page",
+          "numPages", "num_pages", "pages")
+
+_SIZES = ("pageSize", "page_size", "perPage", "per_page", "itemsPerPage", "items_per_page", "limit")
+
+
+# Pagination for list operations. PreRequest asks for the page that the caller's
+# `ctrl.paging` names, or for the first one. PreResult reads what the answer says
+# of the next page, in its headers and its body, and records it there and on
+# `ctx.result.paging`, so that a program can list until `hasMore` is false.
 class ProjectNamePagingFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -134,22 +230,29 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             self._graphql_pre_request(ctx, paging)
             return
 
-        if paging.get("cursor") is not None:
-            spec.query[cursor_param] = paging["cursor"]
-        elif isinstance(paging.get("next"), str) and not _foreign(paging["next"], spec.base):
+        linked = isinstance(paging.get("next"), str) and not _foreign(paging["next"], spec.base)
+        part = next((part for part in self._order(ctx.point) if (
+            linked if "next" == part else paging.get(part) is not None)), None)
+
+        if "cursor" == part:
+            _place(ctx, cursor_param)[cursor_param] = paging["cursor"]
+        elif "next" == part:
             _follow(spec, paging["next"])
-        elif spec.query.get(page_param) is None:
+        else:
             # A record written back by PreResult holds the page just fetched
             # as "page" and the one to fetch as "nextPage", so nextPage wins.
             page = paging.get("nextPage")
             if page is None:
                 page = paging.get("page")
-            if page is None:
-                page = self.options.get("startPage") or 1
-            spec.query[page_param] = page
+            if page is None and not _by_cursor(ctx.point, cursor_param, page_param):
+                page = self._start_page()
+            _fill(ctx, page_param, page)
 
-        if self.options.get("limit") is not None and spec.query.get(limit_param) is None:
-            spec.query[limit_param] = self.options.get("limit")
+        _fill(ctx, limit_param, self.options.get("limit"))
+
+    def _start_page(self):
+        start = self.options.get("startPage")
+        return 1 if start is None else start
 
     # Relay pagination: the cursor is the `after` variable (or whatever the
     # model named it), and the page size is `first`.
@@ -185,6 +288,16 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             variables[first_var] = limit
 
     def PreResult(self, ctx):
+        self._read(ctx, False)
+
+    # Only now are the records of a page unwrapped, and one without any ends a
+    # scroll.
+    def PreDone(self, ctx):
+        result = ctx.result
+        if getattr(result, "paging", None) is not None and [] == result.resdata:
+            self._read(ctx, True)
+
+    def _read(self, ctx, empty):
         if not self.active:
             return
         if not self._is_list(ctx):
@@ -196,26 +309,31 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         headers = result.headers or {}
         body = result.body
 
+        # The parts of a page the model finds in the answer. Each is read at
+        # its path alone, and the others under their usual names in the body.
+        form = _form(ctx.point)
+
         paging = {
             "page": self._num(self._header(headers, "x-page")),
             "totalCount": self._num(self._header(headers, "x-total-count")),
-            "nextPage": self._num(self._header(headers, "x-next-page")),
+            "nextPage": _next(self._num(self._header(headers, "x-next-page"))),
             "next": None,
             "cursor": None,
             "foreign": None,
             "hasMore": False,
         }
+        if paging["totalCount"] is None:
+            paging["totalCount"] = self._num(_mark(_at(result, form.get("total"))))
 
         # Link: <...>; rel="next"
         link = self._header(headers, "link")
         if link is not None:
             m = re.search(r'<([^>]+)>\s*;\s*rel="?next"?', str(link), re.IGNORECASE)
             if m:
-                paging["next"] = m.group(1)
+                paging["next"] = _mark(m.group(1))
 
-        # Set when the response states hasMore outright, rather than leaving
-        # it to be inferred from the presence of a cursor.
-        explicit_more = False
+        # What states whether another page follows. The last one that does wins.
+        explicit_more = []
 
         # Relay connections carry the cursor in pageInfo, at the path the
         # model recorded for this op.
@@ -233,42 +351,47 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
 
             cursorpath = page.get("cursor")
             if isinstance(cursorpath, str) and "" != cursorpath:
-                cursor = vs.getpath(conn, cursorpath)
-                if cursor is not None:
-                    paging["cursor"] = cursor
+                paging["cursor"] = _mark(vs.getpath(conn, cursorpath))
 
             morepath = page.get("more")
             if isinstance(morepath, str) and "" != morepath:
-                more = vs.getpath(conn, morepath)
-                if isinstance(more, bool):
-                    paging["hasMore"] = more
-                    explicit_more = True
+                explicit_more.append(vs.getpath(conn, morepath))
 
-        # Body-level signals; snake_case forms are read first so camelCase wins.
+        # A `next` is a link, the number of a page, a cursor, or whether one
+        # follows.
+        mode = self.options.get("next") or "auto"
+        named = form.get("next") is not None
+        held = _at(result, form["next"]) if named else vs.getprop(body, "next")
+        nxt = self._cursor(ctx.point, held)
+        href = _link(held, mode)
+        if href is not None:
+            paging["next"] = href if named else paging["next"] or href
+        elif self._by_number(ctx.point, nxt):
+            paging["nextPage"] = paging["nextPage"] or int(nxt)
+        elif nxt is not None:
+            paging["cursor"] = nxt
+        if form.get("cursor") is not None:
+            paging["cursor"] = self._cursor(ctx.point, _at(result, form["cursor"]))
+        explicit_more.append(held if form.get("more") is None else _at(result, form["more"]))
+
+        # Body-level signals; camelCase forms win over snake_case ones.
         if isinstance(body, dict):
-            if body.get("next") is not None:
-                if not _is_link(body["next"], self.options.get("next") or "auto"):
-                    paging["cursor"] = body["next"]
-                else:
-                    paging["next"] = paging["next"] or body["next"]
-            if body.get("next_cursor") is not None:
-                paging["cursor"] = body["next_cursor"]
-            if body.get("cursor") is not None:
-                paging["cursor"] = body["cursor"]
-            if body.get("nextCursor") is not None:
-                paging["cursor"] = body["nextCursor"]
-            if paging["nextPage"] is None:
-                np = body.get("nextPage")
-                if np is None:
-                    np = body.get("next_page")
-                if isinstance(np, (int, float, str)) and not isinstance(np, bool):
-                    paging["nextPage"] = np
-            if isinstance(body.get("has_more"), bool):
-                paging["hasMore"] = body["has_more"]
-                explicit_more = True
-            if isinstance(body.get("hasMore"), bool):
-                paging["hasMore"] = body["hasMore"]
-                explicit_more = True
+            if form.get("cursor") is None:
+                # Beside a next cursor, even an empty one, `cursor` names the
+                # page at hand.
+                beside = "nextCursor" in body or "next_cursor" in body
+                for name in ("next_cursor", "nextCursor") if beside else ("cursor",):
+                    cursor = self._cursor(ctx.point, body.get(name))
+                    if cursor is not None:
+                        paging["cursor"] = cursor
+            page = _next(body.get("nextPage")) or _next(body.get("next_page"))
+            href = None if _whole(page) else _link(page, mode)
+            if href is None:
+                paging["nextPage"] = paging["nextPage"] or page
+            elif not named:
+                paging["next"] = paging["next"] or href
+            if form.get("more") is None:
+                explicit_more += [body.get("has_more"), body.get("hasMore")]
 
         # A link to another origin is recorded, never followed, and ends the walk.
         spec = ctx.spec
@@ -279,20 +402,19 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             paging["foreign"] = paging["next"]
             paging["next"] = None
 
-        # Cursor presence only INFERS another page. When the server stated
-        # the answer outright — relay's `hasNextPage: false`, or a body
-        # `hasMore` — that wins: a final page normally carries both an end
-        # cursor and hasNextPage false, and inferring from the cursor there
-        # would send the caller back for a page that does not exist, forever.
-        if not explicit_more:
-            paging["hasMore"] = (paging["hasMore"]
-                                 or paging["next"] is not None
-                                 or paging["cursor"] is not None
-                                 or paging["nextPage"] is not None)
+        # An unchanged cursor is no next one where no record came with it, or
+        # where the link that was followed held it.
+        if (empty or getattr(spec, "followed", False)) and self._same(ctx, "cursor", paging["cursor"]):
+            paging["cursor"] = None
 
-        if (paging["foreign"] is not None and paging["cursor"] is None
-                and paging["nextPage"] is None):
-            paging["hasMore"] = False
+        # What the server states wins over what a cursor implies: a last page
+        # normally carries both an end cursor and `hasNextPage: false`.
+        given = any(paging[part] is not None for part in _PARTS + ("foreign",))
+        follows = given or (not empty and self._counts(ctx, paging))
+        if ([follows] + [flag for flag in explicit_more if isinstance(flag, bool)])[-1]:
+            if not given:
+                paging["nextPage"] = self._page_after(ctx)
+            self._advance(ctx, paging)
 
         result.paging = paging
 
@@ -307,6 +429,120 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
                 ctrl.paging = paging
 
         self.client._paging = {"last": paging}
+
+    # The walk goes on with the first part that asks for something new, else
+    # with the cursor of a scroll. A part that comes before it leaves the record.
+    def _advance(self, ctx, paging):
+        point = ctx.point
+        order = self._order(point)
+        given = [part for part in order if paging[part] is not None]
+        fresh = [part for part in given if not self._same(ctx, part, paging[part])]
+        scroll = [part for part in given
+                  if "cursor" == part and _declares(point, self._name(point, part))]
+        part = next(iter(fresh + scroll), None)
+        paging["hasMore"] = part is not None
+        if part is None:
+            paging["unreachable"] = True
+            return
+        for before in order[:order.index(part)]:
+            paging[before] = None
+
+    # Text or a number, and an object or a list too where the body carries it.
+    def _cursor(self, point, val):
+        held = isinstance(val, (dict, list)) and 0 < len(val)
+        return val if held and _in_body(point, self._name(point, "cursor")) else _next(val)
+
+    # Whether a `next` is the number of a page: the route takes one, and no
+    # cursor.
+    def _by_number(self, point, nxt):
+        return (_whole(nxt) and "cursor" != self.options.get("next")
+                and _declares(point, self._name(point, "nextPage"))
+                and not _declares(point, self._name(point, "cursor")))
+
+    # The parts a route can be asked with, best first. A link holds its own
+    # request, and a server may ignore a name that its route does not declare.
+    def _order(self, point):
+        def loose(part):
+            return "next" != part and not _declares(point, self._name(point, part))
+        if "graphql" == vs.getprop(point, "kind"):
+            return [] if loose("cursor") else ["cursor"]
+        return sorted(_PARTS, key=loose)
+
+    # The name a cursor or a page number travels under.
+    def _name(self, point, part):
+        if "nextPage" == part:
+            return self.options.get("pageParam") or "page"
+        if "graphql" == vs.getprop(point, "kind"):
+            return self.options.get("afterVar") or "after"
+        return self.options.get("cursorParam") or "cursor"
+
+    # Whether a part holds what the request just answered was asked for with.
+    def _same(self, ctx, part, val):
+        if "next" == part and val is not None:
+            return self._repeats(ctx, val)
+        asked = self._asked(ctx, part)
+        return asked is not None and val is not None and _text(asked) == _text(val)
+
+    def _asked(self, ctx, part):
+        spec, point = ctx.spec, ctx.point
+        if spec is None:
+            return None
+        name = self._name(point, part)
+        body = spec.body if isinstance(spec.body, dict) else {}
+        if "graphql" == vs.getprop(point, "kind"):
+            return (body.get("variables") or {}).get(name)
+        return (body if _in_body(point, name) else spec.query or {}).get(name)
+
+    # The page after the one asked for, on a route that takes a page number.
+    def _page_after(self, ctx):
+        point = ctx.point
+        if "graphql" == vs.getprop(point, "kind") or not _declares(
+                point, self._name(point, "nextPage")):
+            return None
+        page = self._num(self._asked(ctx, "nextPage"))
+        return None if page is None else page + 1
+
+    # Whether the counts in an answer leave a page after this one: the number of
+    # pages, else a page's size and the total.
+    def _counts(self, ctx, paging):
+        result = ctx.result
+        form = _form(ctx.point)
+        held = result.body if isinstance(result.body, dict) else {}
+        after = self._page_after(ctx)
+        if (after is None or any(form.get(part) is not None for part in ("cursor", "next", "more"))
+                or any(name in held for name in _PLACES)
+                or any(self._header(result.headers or {}, name) is not None
+                       for name in ("link", "x-next-page"))):
+            return False
+
+        def count(part, names):
+            place = form.get(part)
+            vals = [held.get(name) for name in names] if place is None else [_at(result, place)]
+            return next((int(_text(val)) for val in vals if _whole(val)), None)
+
+        asked = after - self._start_page()
+        pages = count("pages", _PAGES)
+        size = count("size", _SIZES) or 0
+        return (0 < size and asked * size < (paging["totalCount"] or 0)) if pages is None else asked < pages
+
+    # Whether following a link would send the request just answered once more,
+    # with the credential and the page size a followed link is given.
+    def _repeats(self, ctx, link):
+        spec = ctx.spec
+        url = getattr(spec, "url", None)
+        if not isinstance(url, str) or "" == url:
+            return False
+        limit = self.options.get("limit")
+        limit_param = self.options.get("limitParam") or "limit"
+
+        def own(text):
+            path, query = _split(text)
+            if limit is not None and all(key != limit_param for key, _ in query):
+                query.append((limit_param, _text(limit)))
+            return path.lstrip("/"), sorted(
+                pair for pair in query if pair[0] not in (spec.authquery or []))
+
+        return own(link) == own(url)
 
     def _is_list(self, ctx):
         ops = self.options.get("ops")
@@ -323,7 +559,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         return None
 
     def _num(self, val):
-        if val is None:
+        if _none(val):
             return None
         try:
             n = float(val)

@@ -26,6 +26,16 @@ let opt_str_list opts key ~default =
   | List r -> List.filter_map (function Str s -> Some s | _ -> None) !r
   | _ -> default
 
+(* Names headers a feature wrote anew for this call: the cache leaves them out
+   of its key. *)
+let percall (ctx : ctx) : string list =
+  match scratch_get ctx "percall" with
+  | Some (List r) -> List.filter_map (function Str s -> Some s | _ -> None) !r
+  | _ -> []
+
+let add_percall (ctx : ctx) (names : string list) : unit =
+  scratch_set ctx "percall" (ja (List.map (fun s -> Str s) (percall ctx @ names)))
+
 let now_of opts =
   match getp opts "now" with
   | Func _ as f -> (match call_vfn f Noval with Num n -> n | _ -> 0.0)
@@ -70,6 +80,15 @@ let track_bucket (client : sdk_client) (name : string) (mk : unit -> value) : va
 
 let bump_num (m : value) (key : string) (by : float) =
   setp m key (Num ((match getp m key with Num n -> n | _ -> 0.) +. by))
+
+(* Appends to a list of records, which keeps the last `max` of them. *)
+let push_record (records : value) (options : value) (record : value) =
+  let mx = max 0 (opt_int options "max" ~default:1000) in
+  match records with
+  | List r ->
+    r := !r @ [record];
+    while List.length !r > mx do (match !r with _ :: tl -> r := tl | [] -> ()) done
+  | _ -> ()
 
 let string_upper = String.uppercase_ascii
 let string_lower = String.lowercase_ascii
@@ -135,8 +154,11 @@ let log_feature () : feature =
         ("ctx", ctx_to_value ctx)]) in
     match getp !options "logger" with
     | Func _ as fn -> ignore (call_vfn fn record)
-    | _ -> prerr_endline ("[INFO] hook=" ^ hook ^ " op=" ^ ctx.c_op.op_name ^ " "
-                          ^ jsonify ~flags:(jo [("indent", Num 0.)]) record) in
+    | _ ->
+      (* One write, or the lines of calls on other threads mix. *)
+      prerr_string ("[INFO] hook=" ^ hook ^ " op=" ^ ctx.c_op.op_name ^ " "
+                    ^ jsonify ~flags:(jo [("indent", Num 0.)]) record ^ "\n");
+      flush stderr in
   f.f_init <- (fun _ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       (* The level is the built-in logger's: a supplied one takes every record. *)
@@ -212,12 +234,21 @@ let retry_feature () : feature =
   let statuses () = match getp !options "statuses" with
     | List r -> List.filter_map (function Num n -> Some (int_of_float n) | _ -> None) !r
     | _ -> [408; 425; 429; 500; 502; 503; 504] in
+  (* The SDK's own refusals: another attempt would be refused the same way. *)
+  let refused = [
+    "binary_redirect_refused"; "binary_source_refused"; "binary_source_spent";
+    "fetch_getonly_block"; "fetch_invalid"; "fetch_mode_block"; "fetch_no_transport";
+    "fetch_test_block"; "hmac_body"; "hmac_credential"; "hmac_digest"; "hmac_secret";
+    "request_aborted"] in
   let retryable res_v err raised =
-    if raised <> None || err <> None then true
-    else if is_noval res_v then true
-    else (match getp res_v "status" with
-        | Num n -> List.mem (int_of_float n) (statuses ())
-        | _ -> false) in
+    match raised, err with
+    | Some (Sdk_error_exc e | Body_error e), _ | None, Some e -> not (List.mem e.err_code refused)
+    | Some _, _ -> true
+    | None, None when is_noval res_v -> true
+    | None, None ->
+      (match getp res_v "status" with
+       | Num n -> List.mem (int_of_float n) (statuses ())
+       | _ -> false) in
   let backoff res_v attempt =
     let min_delay = opt_num !options "minDelay" ~default:50. in
     let max_delay = opt_num !options "maxDelay" ~default:2000. in
@@ -228,10 +259,19 @@ let retry_feature () : feature =
       let base = min_delay *. (factor ** float_of_int attempt) in
       let jitter = if getp !options "jitter" = Bool false then 0. else Random.float 1. *. min_delay in
       Float.min max_delay (base +. jitter) in
-  let track ctx =
+  let track ctx attempt res err raised wait =
     let cl = cc ctx in
     let bucket = track_bucket cl "retry" (fun () -> jo [("attempts", Num 0.); ("retries", empty_list ())]) in
-    locked lock (fun () -> bump_num bucket "attempts" 1.) in
+    let error = match raised, err with
+      | Some e, _ -> [("error", Str (Printexc.to_string e))]
+      | None, Some e -> [("error", Str e.err_msg)]
+      | None, None -> [] in
+    let status = match getp res "status" with Num _ as s -> [("status", s)] | _ -> [] in
+    let entry = (cu ctx).u_clean ctx
+        (jo ([("attempt", vint_of attempt)] @ status @ error @ [("wait", Num wait)])) in
+    locked lock (fun () ->
+        bump_num bucket "attempts" 1.;
+        push_record (getp bucket "retries") !options entry) in
   (* A method whose request may be sent again with the same effect, or one
      the idempotency feature keyed. *)
   let idempotent ctx fetchdef =
@@ -277,7 +317,7 @@ let retry_feature () : feature =
       end
       else begin
         let wait = backoff !res !attempt in
-        track ctx;
+        track ctx (!attempt + 1) !res !err !raised wait;
         Sdk_binary.cancel_answer !res;
         if wait_of !options fetchdef wait then begin
           result := (Noval, Some (ctx_make_error ctx "request_aborted" "request aborted"));
@@ -417,11 +457,14 @@ let cache_secret () : string =
 let cache_header_text (v : value) : string option =
   match v with Noval | Null -> None | Str s -> Some s | _ -> Some (vstr_of v)
 
-let cache_digest (secret : string) (headers : value) : string =
+(* A header that a feature writes anew for each call is no part of the request. *)
+let cache_digest (secret : string) (ctx : ctx) (headers : value) : string =
+  let anew = percall ctx in
   let pairs = match headers with
     | Map _ ->
       List.filter_map (fun k ->
-          Option.map (fun t -> (string_lower k, t)) (cache_header_text (getp headers k))) (keysof headers)
+          if List.mem k anew then None
+          else Option.map (fun t -> (string_lower k, t)) (cache_header_text (getp headers k))) (keysof headers)
     | _ -> [] in
   let text = String.concat "" (List.map (fun (k, v) -> k ^ ":" ^ v ^ "\n") (List.sort compare pairs)) in
   cache_hmac secret text
@@ -476,9 +519,50 @@ let cache_under (scope : string) (prefix : string) : bool =
   let lp = String.length prefix in
   scope = prefix || (String.length scope > lp && String.sub scope 0 lp = prefix && scope.[lp] = '/')
 
-let cache_feature () : feature =
+(* What an entry keeps of an answer: its text, and a copy of the values where
+   reading the text does not give them. *)
+type cache_snapshot = {
+  cn_status : value;
+  cn_status_text : value;
+  cn_headers : value;
+  cn_text : string option;
+  cn_empty : bool;
+  cn_values : value option;
+}
+
+type cache_entry = { ce_expiry : float; ce_scope : string; ce_size : int; ce_snapshot : cache_snapshot }
+
+(* The entries, oldest first, and the total of their sizes. *)
+type cache_store = { mutable ca_entries : (string * cache_entry) list; mutable ca_size : int }
+
+(* A body of one answer's own. A blank text has no values. *)
+let cache_body (snap : cache_snapshot) : value =
+  match snap.cn_values, snap.cn_text with
+  | Some values, _ -> clone values
+  | None, Some text when String.trim text <> "" ->
+    (try Sdk_json.json_read (Sdk_media.json_text text) with _ -> Noval)
+  | None, _ -> Noval
+
+(* Whether two bodies are the same in kind, in value and in order. What the
+   reader never makes is not the same. *)
+let rec cache_same (a : value) (b : value) : bool =
+  match a, b with
+  | Noval, Noval | Null, Null -> true
+  | Bool x, Bool y -> x = y
+  | Num x, Num y -> Int64.equal (Int64.bits_of_float x) (Int64.bits_of_float y)
+  | Str x, Str y -> String.equal x y
+  | List x, List y -> List.compare_lengths !x !y = 0 && List.for_all2 cache_same !x !y
+  | Map x, Map y ->
+    List.compare_lengths x.entries y.entries = 0
+    && List.for_all2 (fun (k, v) (l, w) -> String.equal k l && cache_same v w) x.entries y.entries
+  | _ -> false
+
+let cache_size (snap : cache_snapshot) : int =
+  Option.fold ~none:0 ~some:String.length snap.cn_text
+  + Option.fold ~none:0 ~some:(fun v -> String.length (jsonify ~flags:(jo [("indent", Num 0.)]) v)) snap.cn_values
+
+let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
   let options = ref (empty_map ()) in
-  let store = ref [] in
   let secret = ref "" in
   let f = { f_name = "cache"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
@@ -487,45 +571,76 @@ let cache_feature () : feature =
     let cl = cc ctx in
     let bucket = track_bucket cl "cache" (fun () -> jo [("hit", Num 0.); ("miss", Num 0.); ("bypass", Num 0.)]) in
     locked lock (fun () -> bump_num bucket kind 1.) in
-  (* A body the transport could not read as JSON passes through, for the operation to report. *)
-  let cacheable res = match res with
-    | Map _ when getp res "unreadable" = Bool true -> false
-    | Map _ -> (match getp res "status" with Num n -> n >= 200. && n < 300. | _ -> false)
-    | _ -> false in
+  (* Any text is over the bound where the store may hold no entry. *)
+  let over size = opt_int !options "max" ~default:256 < 1
+    || opt_num (getp !options "size") "max" ~default:33554432. < float_of_int size in
   let json res =
     match header_ci (getp res "headers") "content-type" with
     | Str t -> "" = t || is_json_media t
     | _ -> true in
+  (* A body the transport could not read as JSON passes through, for the operation to report.
+     A body that declares another type than JSON, or is too long, passes by unread. *)
+  let storable res = match res with
+    | Map _ when getp res "unreadable" = Bool true -> false
+    | Map _ ->
+      (match getp res "status" with Num n -> n >= 200. && n < 300. | _ -> false)
+      && json res
+      && (match getp res "body" with Str t -> not (over (String.length t)) | _ -> true)
+    | _ -> false in
   let snapshot res =
-    let data = match getp res "json" with
-      | Func _ as fn -> (try call_json fn with _ -> Noval)
-      | _ -> Sdk_binary.cancel_answer res; Noval in
+    let full = has_body res in
+    (match getp res "json" with Func _ when full -> () | _ -> Sdk_binary.cancel_answer res);
     let headers = empty_map () in
-    (match getp res "headers" with Map _ as h -> List.iter (fun k -> setp headers (string_lower k) (getp h k)) (keysof h) | _ -> ());
-    let text = match getp res "body" with Str _ as t -> t | _ -> Noval in
-    jo [("status", getp res "status"); ("statusText", getp res "statusText"); ("data", data); ("headers", headers);
-        ("text", text)] in
+    (match getp res "headers" with
+     | Map _ as h -> List.iter (fun k -> setp headers (string_lower k) (getp h k)) (keysof h)
+     | _ -> ());
+    { cn_status = getp res "status"; cn_status_text = getp res "statusText"; cn_headers = headers;
+      cn_text = (match getp res "body" with Str t -> Some t | _ -> None);
+      cn_empty = not full; cn_values = None } in
+  (* What the answer's json gave, or what it raised. *)
+  let read res = match getp res "json" with
+    | Func _ as fn when has_body res -> (try Ok (call_json fn) with e -> Error e)
+    | _ -> Ok Noval in
+  (* The snapshot with its body, and the body of this answer. It keeps the text
+     where reading it gives what the answer's json gave, else a copy of those
+     values. *)
+  let hold snap given =
+    let data = cache_body snap in
+    if cache_same data given then (snap, data)
+    else begin
+      let snap = { snap with cn_values = Some (clone given) } in
+      (snap, cache_body snap)
+    end in
   (* The text the transport read, or chunks when it read none: a replay offers
    * no text the original did not. *)
-  let replay snap =
-    let data = getp snap "data" in
-    let body = match getp snap "text" with Str _ as t -> t | _ -> ja [Str "not-used"] in
-    jo [("status", getp snap "status"); ("statusText", getp snap "statusText");
-        ("body", body); ("json", json_thunk data);
-        ("headers", (match clone (getp snap "headers") with Map _ as m -> m | _ -> empty_map ()))] in
-  let evict () =
+  let replay snap data =
+    let body = if snap.cn_empty then Null
+      else match snap.cn_text with Some t -> Str t | None -> ja [Str "not-used"] in
+    jo [("status", snap.cn_status); ("statusText", snap.cn_status_text); ("body", body);
+        ("json", json_thunk data); ("headers", clone snap.cn_headers)] in
+  (* put and drop run under the lock. The oldest entries go first. *)
+  let drop key =
+    match List.assoc_opt key store.ca_entries with
+    | Some entry ->
+      store.ca_entries <- List.remove_assoc key store.ca_entries;
+      store.ca_size <- store.ca_size - entry.ce_size
+    | None -> () in
+  let put key entry =
+    drop key;
     let mx = opt_int !options "max" ~default:256 in
-    let rec drop () = match !store with
-      | _ :: tl when List.length !store >= mx -> store := tl; drop ()
+    let rec make_room () = match store.ca_entries with
+      | (oldest, _) :: _ when List.length store.ca_entries >= mx || over (store.ca_size + entry.ce_size) ->
+        drop oldest; make_room ()
       | _ -> () in
-    drop () in
+    make_room ();
+    store.ca_entries <- store.ca_entries @ [(key, entry)];
+    store.ca_size <- store.ca_size + entry.ce_size in
   let invalidate url =
     let path = cache_scope url in
     let collection = cache_parent path in
     locked lock (fun () ->
-        store := List.filter (fun (_, e) ->
-            let scope = vstr_of (getp e "scope") in
-            not (cache_under scope path || scope = collection)) !store) in
+        List.iter (fun (key, entry) ->
+            if cache_under entry.ce_scope path || entry.ce_scope = collection then drop key) store.ca_entries) in
   let through ctx url fetchdef inner =
     let meth = match getp fetchdef "method" with Str s -> string_upper s | _ -> "GET" in
     let methods = List.map string_upper (opt_str_list !options "methods" ~default:["GET"]) in
@@ -533,35 +648,42 @@ let cache_feature () : feature =
       if meth = "GET" || meth = "HEAD" then inner ctx url fetchdef
       else Fun.protect ~finally:(fun () -> invalidate url) (fun () -> inner ctx url fetchdef)
     end else begin
-      let key = meth ^ " " ^ url ^ " " ^ cache_digest !secret (getp fetchdef "headers") in
+      let key = meth ^ " " ^ url ^ " " ^ cache_digest !secret ctx (getp fetchdef "headers") in
       let now = now_of !options in
-      match locked lock (fun () -> List.assoc_opt key !store) with
-      | Some hit when (match getp hit "expiry" with Num e -> e > now | _ -> false) ->
-        track ctx "hit"; (replay (getp hit "snapshot"), None)
-      | _ ->
+      let hit = locked lock (fun () ->
+          match List.assoc_opt key store.ca_entries with
+          | Some entry when entry.ce_expiry > now -> Some entry.ce_snapshot
+          | Some _ -> drop key; None
+          | None -> None) in
+      match hit with
+      | Some snap -> track ctx "hit"; (replay snap (cache_body snap), None)
+      | None ->
         let (res, err) = inner ctx url fetchdef in
-        (* A body that declares another type than JSON passes by, unread. *)
-        if err = None && cacheable res && not (json res) then (track ctx "bypass"; (res, err))
-        else if err = None && cacheable res then begin
-          let snap = snapshot res in
-          let ttl = cache_lifetime (getp snap "headers") (opt_num !options "ttl" ~default:5000.) in
-          if ttl <= 0. then (track ctx "bypass"; (replay snap, None))
+        let ttl = if err = None && storable res
+          then cache_lifetime (getp res "headers") (opt_num !options "ttl" ~default:5000.) else 0. in
+        match (if ttl <= 0. then None else Some (read res)) with
+        | None -> track ctx "bypass"; (res, err)
+        (* Not stored: the operation meets the failure. *)
+        | Some (Error failed) ->
+          track ctx "bypass";
+          let fields = List.map (fun k -> (k, getprop_raw res k)) (keysof res) in
+          (jo (fields @ [("json", vfunc0 (fun () -> raise failed))]), None)
+        | Some (Ok given) ->
+          let (snap, data) = hold (snapshot res) given in
+          let entry = { ce_expiry = now +. ttl; ce_scope = cache_scope url; ce_size = cache_size snap; ce_snapshot = snap } in
+          if over entry.ce_size then track ctx "bypass"
           else begin
-            let entry = jo [("expiry", Num (now +. ttl)); ("scope", Str (cache_scope url)); ("snapshot", snap)] in
-            locked lock (fun () ->
-                store := List.remove_assoc key !store;
-                evict ();
-                store := !store @ [(key, entry)]);
-            track ctx "miss";
-            (replay snap, None)
-          end
-        end else (track ctx "bypass"; (res, err))
+            locked lock (fun () -> put key entry);
+            track ctx "miss"
+          end;
+          (replay snap data, None)
     end in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts;
       if f.f_active then begin
-        store := [];
+        store.ca_entries <- [];
+        store.ca_size <- 0;
         secret := cache_secret ();
         let u = cu ctx in
         let inner = u.u_fetcher in
@@ -757,6 +879,27 @@ let validate_feature () : feature =
 
   let entity_spec ctx = getp !spec (entname ctx) in
 
+  (* A call through a handle takes its arguments from the entity's match, which
+   * may hold one under the name it is sent by. One the spec does not name is
+   * the slot's own: it is left out, for strict to find no unknown key. *)
+  let handle_payload ctx opspec out =
+    List.iter (fun kind ->
+        List.iter (fun arg ->
+            let v = handle_arg ctx ctx.c_point kind arg in
+            if given v then begin
+              ignore (delprop out (getp arg "orig"));
+              ignore (delprop out (getp arg "name"));
+              let name = get_str_d arg "name" "" in
+              if given (getp opspec name) then setp out name v
+            end)
+          (declared_args ctx.c_point kind))
+      ["query"; "header"; "cookie"];
+    List.iter (fun arg ->
+        let name = get_str_d arg "name" "" in
+        let v = param_value ctx ctx.c_point name in
+        if given v then setp out name v)
+      (declared_args ctx.c_point "params") in
+
   (* The payload an operation is about to send.
    *
    * TWO SLOTS, AND THE OP PICKS. A body op (create/update/patch) carries the
@@ -764,7 +907,7 @@ let validate_feature () : feature =
    * (load/list/remove) carries it in c_reqmatch over c_match. So reading
    * c_reqdata for every op would check a load against the entity's STALE
    * stored match and reject it for the id the caller had just supplied. *)
-  let payload ctx opname =
+  let payload ctx opname opspec =
     let body = opname = "create" || opname = "update" || opname = "patch" in
     let base = if body then ctx.c_data else ctx.c_match in
     let req = if body then ctx.c_reqdata else ctx.c_reqmatch in
@@ -773,6 +916,7 @@ let validate_feature () : feature =
         match src with
         | Map m -> List.iter (fun (k, v) -> ignore (setp out k v)) m.entries
         | _ -> ()) [base; req];
+    if through_handle ctx then handle_payload ctx opspec out;
     (* `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record,
      * and under `strict` every custom-action call would be rejected for the
      * one key that made it reachable. *)
@@ -828,7 +972,7 @@ let validate_feature () : feature =
         let opname = ctx.c_op.op_name in
         let opspec = getp (getp (entity_spec ctx) "op") opname in
         if not (is_nullish opspec) then begin
-          let data = payload ctx opname in
+          let data = payload ctx opname opspec in
           let (opspec, contenterrs) = lifted_content ctx opspec data in
           let errs = contenterrs @ check ctx data opspec in
           if errs <> [] && !mode <> "report" then
@@ -991,7 +1135,7 @@ let telemetry_feature () : feature =
       let t = telemetry ctx in
       locked lock (fun () ->
           bump_num t "active" (-1.);
-          match getp t "spans" with List r -> r := !r @ [out] | _ -> ());
+          push_record (getp t "spans") !options out);
       (match getp !options "exporter" with Func _ as fn -> (try ignore (call_vfn fn out) with _ -> ()) | _ -> ())
     | _ -> () in
   f.f_init <- (fun ctx opts ->
@@ -1015,10 +1159,13 @@ let telemetry_feature () : feature =
            | Some (Map _ as span), Some spec ->
              let hopt = match getp !options "headers" with Map _ as h -> h | _ -> empty_map () in
              let hget k d = match getp hopt k with Str s -> s | _ -> d in
-             setp spec.sp_headers (hget "trace" "X-Trace-Id") (getp span "traceId");
-             setp spec.sp_headers (hget "span" "X-Span-Id") (getp span "spanId");
-             setp spec.sp_headers (hget "parent" "traceparent")
-               (Str ("00-" ^ vstr_of (getp span "traceId") ^ "-" ^ vstr_of (getp span "spanId") ^ "-01"))
+             let trace = hget "trace" "X-Trace-Id" and own = hget "span" "X-Span-Id" in
+             let parent = hget "parent" "traceparent" in
+             setp spec.sp_headers trace (getp span "traceId");
+             setp spec.sp_headers own (getp span "spanId");
+             setp spec.sp_headers parent
+               (Str ("00-" ^ vstr_of (getp span "traceId") ^ "-" ^ vstr_of (getp span "spanId") ^ "-01"));
+             add_percall ctx [trace; own; parent]
            | _ -> ())
         | "PreDone" ->
           let ok = (match ctx.c_result with Some r -> r.rt_ok && r.rt_err = None | None -> false) in
@@ -1084,7 +1231,7 @@ let debug_feature () : feature =
          never saw. *)
       let entry = (cu ctx).u_clean ctx entry in
       let buf = getp (debug ctx) "entries" in
-      let mx = opt_int !options "max" ~default:100 in
+      let mx = max 0 (opt_int !options "max" ~default:100) in
       locked lock (fun () ->
           match buf with
           | List r ->
@@ -1189,7 +1336,7 @@ let audit_feature () : feature =
             | Some (slot, _, None) -> [("slot", Str slot); ("streamed", Bool true)]
             | None -> []) in
       let records = getp (audit ctx) "records" in
-      let mx = opt_int !options "max" ~default:1000 in
+      let mx = max 0 (opt_int !options "max" ~default:1000) in
       (* The sequence number is taken with the append, so the records keep
          its order. *)
       let record = locked lock (fun () ->
@@ -1498,7 +1645,9 @@ let clienttrack_feature () : feature =
              let hget k d = match getp hopt k with Str s -> s | _ -> d in
              set_nc spec.sp_headers (hget "agent" "User-Agent") (name ());
              set_nc spec.sp_headers (hget "client" "X-Client-Id") sid;
-             setp spec.sp_headers (hget "request" "X-Request-Id") (Str request_id))
+             let request = hget "request" "X-Request-Id" in
+             setp spec.sp_headers request (Str request_id);
+             add_percall ctx [request])
         | _ -> ());
   f
 
@@ -1632,23 +1781,22 @@ let paging_resolve (link : string) (url : string) : string =
     end
   end
 
+(* A URL's path as it is written, and the pairs of its query decoded. *)
+let paging_split (url : string) : string * (string * string) list =
+  let skip = paging_origin_len url in
+  let link = fst (paging_cut (String.sub url skip (String.length url - skip)) '#') in
+  let (path, query) = paging_cut link '?' in
+  let decoded pair =
+    let (key, v) = paging_cut pair '=' in
+    (paging_unescape key, paging_unescape (Option.value v ~default:"")) in
+  let pairs = String.split_on_char '&' (Option.value query ~default:"") in
+  (path, List.map decoded (List.filter (fun pair -> pair <> "") pairs))
+
 (* The request goes to the link's path and query, on the SDK's own origin. *)
 let paging_follow (spec : spec) (next : string) : unit =
-  let skip = paging_origin_len next in
-  let rest = String.sub next skip (String.length next - skip) in
-  let rest = match String.index_opt rest '#' with Some i -> String.sub rest 0 i | None -> rest in
-  let path, rawquery = match String.index_opt rest '?' with
-    | Some i -> String.sub rest 0 i, String.sub rest (i + 1) (String.length rest - i - 1)
-    | None -> rest, "" in
+  let (path, pairs) = paging_split next in
   let query = empty_map () in
-  List.iter (fun pair ->
-      if pair <> "" then
-        match String.index_opt pair '=' with
-        | Some i ->
-          setp query (paging_unescape (String.sub pair 0 i))
-            (Str (paging_unescape (String.sub pair (i + 1) (String.length pair - i - 1))))
-        | None -> setp query (paging_unescape pair) (Str ""))
-    (String.split_on_char '&' rawquery);
+  List.iter (fun (k, v) -> setp query k (Str v)) pairs;
   List.iter (fun k -> setp query k (getp spec.sp_query k)) spec.sp_authquery;
   spec.sp_base <- String.sub spec.sp_base 0 (paging_origin_len spec.sp_base);
   spec.sp_prefix <- "";
@@ -1657,25 +1805,326 @@ let paging_follow (spec : spec) (next : string) : unit =
   spec.sp_followed <- true;
   spec.sp_query <- query
 
+(* Where the model says a list on this point puts the parts of a page. *)
+let paging_form (point : value) : value = getpath_s point "transform.page"
+
+(* What the answer holds at a path the model writes between backticks. *)
+let paging_at (answer : value) (path : value) : value = match path with
+  | Str p when p <> "" -> getpath_s answer (String.concat "" (String.split_on_char '`' p))
+  | _ -> Noval
+
+(* What the next page can be asked for with, best first. *)
+let paging_parts = ["cursor"; "next"; "nextPage"]
+
+(* The places of a next page in a body. A body with one of them, even an empty
+ * one, says there whether a page follows, and its counts are not read. *)
+let paging_places = ["next"; "cursor"; "nextCursor"; "next_cursor"; "nextPage"; "next_page";
+                     "hasMore"; "has_more"]
+
+let paging_pages = ["totalPages"; "total_pages"; "pageCount"; "page_count"; "lastPage"; "last_page";
+                    "numPages"; "num_pages"; "pages"]
+
+let paging_sizes = ["pageSize"; "page_size"; "perPage"; "per_page"; "itemsPerPage"; "items_per_page";
+                    "limit"]
+
+(* A link, a page number or a count is text or a number. A last page often
+ * holds blank text where the others hold a cursor. *)
+let paging_mark (v : value) : value = match v with
+  | Num _ -> v
+  | Str s when String.trim s <> "" -> v
+  | _ -> Noval
+
+(* What stands for a next page. A scan that is over holds 0 there. *)
+let paging_next (v : value) : value = match paging_mark v with
+  | Num 0. | Str "0" -> Noval
+  | mark -> mark
+
+let paging_num (v : value) : value =
+  match float_of_string_opt (String.trim (vstr_of v)) with
+  | Some n when Float.is_finite n -> Num n
+  | _ -> Noval
+
+(* A whole number, or text of digits alone. *)
+let paging_whole (v : value) : float option =
+  let text = vstr_of (paging_mark v) in
+  if Sdk_binary.digits text && String.length text <= 18 then Some (float_of_string text) else None
+
+let paging_has (v : value) (name : string) : bool = match v with
+  | Map m -> omap_has m name
+  | _ -> false
+
+let paging_graphql (point : value) : bool = getp point "kind" = Str "graphql"
+
+let paging_in_body (point : value) (name : string) : bool =
+  match getp point "fields" with
+  | List r -> List.exists (fun field -> field = Str name) !r
+  | _ -> false
+
+let paging_declares (point : value) (name : string) : bool =
+  let among path = match getpath_s point path with
+    | List r ->
+      List.exists (fun arg -> getp arg "name" = Str name || getp arg "orig" = Str name) !r
+    | _ -> false in
+  paging_in_body point name || among "args.query" || among "graphql.vars"
+
+(* The name a cursor or a page number travels under. *)
+let paging_param (options : value) (point : value) (part : string) : string =
+  if part = "nextPage" then opt_str options "pageParam" ~default:"page"
+  else if paging_graphql point then opt_str options "afterVar" ~default:"after"
+  else opt_str options "cursorParam" ~default:"cursor"
+
+(* The link a value holds. HAL writes one as an object. *)
+let paging_link_of (v : value) (mode : string) : value = match v with
+  | Map _ ->
+    let text key = match getp v key with Str _ as s -> paging_mark s | _ -> Noval in
+    (match text "href" with Noval -> text "url" | href -> href)
+  | _ ->
+    let next = paging_next v in
+    if paging_is_link next mode then next else Noval
+
+(* Text or a number, and an object or a list too where the body carries it. *)
+let paging_cursor (options : value) (point : value) (v : value) : value =
+  if isnode v && not (isempty v) && paging_in_body point (paging_param options point "cursor")
+  then v
+  else paging_next v
+
+(* Whether a number in `next` is that of a page: the route takes one, and no
+ * cursor. *)
+let paging_by_number (options : value) (point : value) : bool =
+  let declares part = paging_declares point (paging_param options point part) in
+  opt_str options "next" ~default:"auto" <> "cursor" && declares "nextPage" && not (declares "cursor")
+
+(* The parts a route can be asked with, best first. A link holds its own
+ * request, and a server may ignore a name that its route does not declare. *)
+let paging_order (options : value) (point : value) : string list =
+  let known part = part = "next" || paging_declares point (paging_param options point part) in
+  if paging_graphql point then List.filter known ["cursor"]
+  else
+    let (declared, loose) = List.partition known paging_parts in
+    declared @ loose
+
+(* A URL's path and the pairs of its query in order, without the credential and
+ * with the page size a followed link is given. *)
+let paging_own (options : value) (spec : spec) (url : string) : string * (string * string) list =
+  let (path, pairs) = paging_split url in
+  let limit = getp options "limit" in
+  let limit_param = opt_str options "limitParam" ~default:"limit" in
+  let pairs =
+    if given limit && not (List.mem_assoc limit_param pairs) then (limit_param, vstr_of limit) :: pairs
+    else pairs in
+  let rec bare s =
+    if s <> "" && s.[0] = '/' then bare (String.sub s 1 (String.length s - 1)) else s in
+  (bare path, List.sort compare (List.filter (fun (k, _) -> not (List.mem k spec.sp_authquery)) pairs))
+
+(* Whether following a link would send the request just answered once more. *)
+let paging_repeats (options : value) (ctx : ctx) (link : string) : bool = match ctx.c_spec with
+  | Some spec when spec.sp_url <> "" ->
+    paging_own options spec spec.sp_url = paging_own options spec link
+  | _ -> false
+
+let paging_asked (options : value) (ctx : ctx) (part : string) : value = match ctx.c_spec with
+  | None -> Noval
+  | Some spec ->
+    let name = paging_param options ctx.c_point part in
+    if paging_graphql ctx.c_point then getp (getp spec.sp_body "variables") name
+    else if ismap spec.sp_body && paging_in_body ctx.c_point name then getp spec.sp_body name
+    else getp spec.sp_query name
+
+(* Whether a part holds what the request just answered was asked for with. *)
+let paging_same (options : value) (ctx : ctx) (part : string) (v : value) : bool = match part, v with
+  | "next", Str link -> paging_repeats options ctx link
+  | _ ->
+    let was = paging_asked options ctx part in
+    given was && given v && stringify was = stringify v
+
+(* The walk goes on with the first part that asks for something new, else with
+ * the cursor of a scroll. A part that comes before it leaves the record. *)
+let paging_advance (options : value) (ctx : ctx) (paging : value) : unit =
+  let order = paging_order options ctx.c_point in
+  let held = List.filter (fun part -> given (getp paging part)) order in
+  let fresh part = not (paging_same options ctx part (getp paging part)) in
+  let scrolls part =
+    part = "cursor" && paging_declares ctx.c_point (paging_param options ctx.c_point part) in
+  let chosen = match List.find_opt fresh held with
+    | None -> List.find_opt scrolls held
+    | part -> part in
+  setp paging "hasMore" (Bool (chosen <> None));
+  match chosen with
+  | None -> setp paging "unreachable" (Bool true)
+  | Some part ->
+    let rec leave = function
+      | before :: rest when before <> part -> setp paging before Noval; leave rest
+      | _ -> () in
+    leave order
+
+(* The page after the one asked for, on a route that takes a page number. *)
+let paging_page_after (options : value) (ctx : ctx) : float option =
+  if paging_graphql ctx.c_point
+  || not (paging_declares ctx.c_point (paging_param options ctx.c_point "nextPage")) then None
+  else match paging_num (paging_asked options ctx "nextPage") with
+    | Num n -> Some (n +. 1.)
+    | _ -> None
+
+(* A route that takes or answers a cursor and declares no page number starts
+ * without one, since its server may refuse a parameter it does not declare. *)
+let paging_by_cursor (point : value) (cursor_param : string) (page_param : string) : bool =
+  not (paging_declares point page_param) &&
+  (given (getp (paging_form point) "cursor") || paging_declares point cursor_param)
+
+(* Where a name travels: in the body where the route's body declares it, else
+ * in the query. *)
+let paging_place (spec : spec) (point : value) (name : string) : value =
+  let declared = paging_in_body point name in
+  if declared && is_nullish spec.sp_body then spec.sp_body <- empty_map ();
+  match declared, spec.sp_body, spec.sp_query with
+  | true, (Map _ as body), _ -> body
+  | _, _, (Map _ as query) -> query
+  | _ -> let query = empty_map () in spec.sp_query <- query; query
+
+let paging_fill (spec : spec) (point : value) (name : string) (v : value) : unit =
+  let into = paging_place spec point name in
+  if given v && is_nullish (getp into name) then setp into name v
+
+(* Whether the counts in an answer leave a page after this one: the number of
+ * pages, else a page's size and the total. *)
+let paging_counts (options : value) (ctx : ctx) (answer : value) (total : value) : bool =
+  let parts = paging_form ctx.c_point in
+  let headers = getp answer "headers" and body = getp answer "body" in
+  let tally part names = match getp parts part with
+    | Noval | Null -> List.find_map (fun name -> paging_whole (getp body name)) names
+    | path -> paging_whole (paging_at answer path) in
+  let stated =
+    List.exists (fun part -> given (getp parts part)) ["cursor"; "next"; "more"]
+    || List.exists (fun name -> given (header_ci headers name)) ["link"; "x-next-page"]
+    || List.exists (paging_has body) paging_places in
+  match paging_page_after options ctx with
+  | Some after when not stated ->
+    let asked = after -. (match getp options "startPage" with Num n -> n | _ -> 1.) in
+    (match tally "pages" paging_pages, tally "size" paging_sizes, total with
+     | Some pages, _, _ -> asked < pages
+     | None, Some size, Num total -> 0. < size && asked *. size < total
+     | _ -> false)
+  | _ -> false
+
+(* The link a `Link` header gives as the next one. *)
+let rec paging_next_link (header : string) : value =
+  match String.index_opt header '<' with
+  | None -> Noval
+  | Some i ->
+    (match String.index_from_opt header i '>' with
+     | None -> Noval
+     | Some j ->
+       let rest = String.sub header (j + 1) (String.length header - j - 1) in
+       let rel = String.concat "" (String.split_on_char ' ' (string_lower rest)) in
+       let names word =
+         let n = String.length word in String.length rel >= n && String.sub rel 0 n = word in
+       if names ";rel=\"next" || names ";rel=next" then
+         paging_mark (Str (String.sub header (i + 1) (j - i - 1)))
+       else paging_next_link rest)
+
+let paging_read (options : value) (ctx : ctx) (result : result) (no_records : bool) : unit =
+  let point = ctx.c_point in
+  let headers = match result.rt_headers with Map _ as m -> m | _ -> empty_map () in
+  let body = result.rt_body in
+  let mode = opt_str options "next" ~default:"auto" in
+  (* The parts of a page the model finds in the answer. Each is read at its
+   * path alone, and the others under their usual names in the body. *)
+  let parts = paging_form point in
+  let answer = jo [("headers", headers); ("body", body)] in
+  let named part = given (getp parts part) in
+  let found part = paging_at answer (getp parts part) in
+  let total = match paging_num (header_ci headers "x-total-count") with
+    | Noval -> paging_num (found "total")
+    | n -> n in
+  let paging = jo [
+      ("page", paging_num (header_ci headers "x-page"));
+      ("totalCount", total);
+      ("nextPage", paging_next (paging_num (header_ci headers "x-next-page")));
+      ("next", paging_next_link (vstr_of (header_ci headers "link")));
+      ("cursor", Noval); ("hasMore", Bool false) ] in
+  let lacks part = is_nullish (getp paging part) in
+  (* Whether another page follows, where the answer states it. *)
+  let explicit_more = ref None in
+  let flag v = match v with Bool b -> explicit_more := Some b | _ -> () in
+  (* Relay connections carry the cursor in pageInfo, at the path the model
+   * recorded for this op. *)
+  let gqlpage = getpath_s point "graphql.page" in
+  (match gqlpage, body with
+   | Map _, Map _ ->
+     (* `connpath` locates the connection object inside the response envelope
+      * (data.<field>); the cursor/more paths are relative to it. *)
+     let conn = match paging_at body (getp gqlpage "connpath") with
+       | Noval | Null -> body
+       | sub -> sub in
+     setp paging "cursor" (paging_mark (paging_at conn (getp gqlpage "cursor")));
+     flag (paging_at conn (getp gqlpage "more"))
+   | _ -> ());
+  (* A `next` is a link, the number of a page, a cursor, or whether one
+   * follows. *)
+  let held = if named "next" then found "next" else getp body "next" in
+  let next = paging_cursor options point held in
+  (match paging_link_of held mode, paging_whole next with
+   | (Str _ as href), _ -> if named "next" || lacks "next" then setp paging "next" href
+   | _, Some page when paging_by_number options point ->
+     if lacks "nextPage" then setp paging "nextPage" (Num page)
+   | _ -> if given next then setp paging "cursor" next);
+  if named "cursor" then setp paging "cursor" (paging_cursor options point (found "cursor"));
+  flag (if named "more" then found "more" else held);
+  (* Body-level signals; camelCase forms win over snake_case ones. Beside a next
+   * cursor, even an empty one, `cursor` names the page at hand. *)
+  let first read names =
+    Option.value (List.find_opt given (List.map (fun name -> read (getp body name)) names)) ~default:Noval in
+  let beside = paging_has body "nextCursor" || paging_has body "next_cursor" in
+  let cursor = first (paging_cursor options point)
+      (if beside then ["nextCursor"; "next_cursor"] else ["cursor"]) in
+  if given cursor && not (named "cursor") then setp paging "cursor" cursor;
+  let number = first paging_next ["nextPage"; "next_page"] in
+  (match paging_whole number, paging_link_of number mode with
+   | None, (Str _ as along) -> if not (named "next") && lacks "next" then setp paging "next" along
+   | _ -> if lacks "nextPage" then setp paging "nextPage" number);
+  if not (named "more") then List.iter (fun name -> flag (getp body name)) ["has_more"; "hasMore"];
+  (* A link to another origin is recorded, never followed, and ends the walk. *)
+  let base = match ctx.c_spec with
+    | Some spec -> spec.sp_base
+    | None -> (match Sdk_option.option ctx (Sdk_option.entry "base") with
+        | Str s -> s
+        | _ -> "") in
+  (match ctx.c_spec, getp paging "next" with
+   | Some spec, Str l -> setp paging "next" (Str (paging_resolve l spec.sp_url))
+   | _ -> ());
+  (match getp paging "next" with
+   | Str l when paging_foreign l base ->
+     setp paging "foreign" (Str l); setp paging "next" Noval
+   | _ -> ());
+  (* An unchanged cursor is no next one where no record came with it, or where
+   * the link that was followed held it. *)
+  let followed = match ctx.c_spec with Some spec -> spec.sp_followed | None -> false in
+  if (no_records || followed) && paging_same options ctx "cursor" (getp paging "cursor") then
+    setp paging "cursor" Noval;
+  (* What the server states wins over what a cursor implies: a last page
+   * normally carries both an end cursor and `hasNextPage: false`. *)
+  let offered = not (List.for_all lacks ("foreign" :: paging_parts)) in
+  let more = match !explicit_more with
+    | Some said -> said
+    | None -> offered || (not no_records && paging_counts options ctx answer total) in
+  if more then begin
+    (match paging_page_after options ctx with
+     | Some page when not offered -> setp paging "nextPage" (Num page)
+     | _ -> ());
+    paging_advance options ctx paging
+  end;
+  result.rt_paging <- paging;
+  (match ctx.c_ctrl.ctrl_paging, paging with
+   (* The caller holds this map: refill it in place. *)
+   | Map held, Map record -> held.entries <- record.entries
+   | _ -> ctx.c_ctrl.ctrl_paging <- paging);
+  track_set (cc ctx) "paging" (jo [("last", paging)])
+
 let paging_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "paging"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   let is_list ctx = List.mem ctx.c_op.op_name (opt_str_list !options "ops" ~default:["list"]) in
-  let num_of v = match v with
-    | Noval | Null -> Noval
-    | _ -> (try Num (float_of_string (String.trim (vstr_of v))) with _ -> Noval) in
-  let extract_next link =
-    match String.index_opt link '<', String.index_opt link '>' with
-    | Some i, Some j when j > i ->
-      let inner = String.sub link (i + 1) (j - i - 1) in
-      let rest = string_lower (String.sub link (j + 1) (String.length link - j - 1)) in
-      let contains hay needle =
-        let hl = String.length hay and nl = String.length needle in
-        let rec go k = if k + nl > hl then false else if String.sub hay k nl = needle then true else go (k + 1) in
-        nl = 0 || go 0 in
-      if contains rest "rel" && contains rest "next" then Some inner else None
-    | _ -> None in
   f.f_init <- (fun _ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts);
@@ -1685,7 +2134,6 @@ let paging_feature () : feature =
           (match ctx.c_spec with
            | None -> ()
            | Some spec ->
-             let q = match spec.sp_query with Map _ as m -> m | _ -> (let m = empty_map () in spec.sp_query <- m; m) in
              let page_param = opt_str !options "pageParam" ~default:"page" in
              let limit_param = opt_str !options "limitParam" ~default:"limit" in
              let cursor_param = opt_str !options "cursorParam" ~default:"cursor" in
@@ -1694,143 +2142,39 @@ let paging_feature () : feature =
               * string. This hook runs after make_spec, so spec.sp_body already
               * holds the { query, variables } envelope, and before
               * make_fetch_def serialises it. *)
-             if get_str_d ctx.c_point "kind" "" = "graphql" then
+             if paging_graphql ctx.c_point then
                graphql_pre_request !options spec ctx.c_point paging
              else begin
-               (match getp paging "cursor" with
-                | Noval | Null when (match getp paging "next" with
-                    | Str l -> not (paging_foreign l spec.sp_base)
-                    | _ -> false) ->
-                  paging_follow spec (vstr_of (getp paging "next"))
-                | Noval | Null ->
-                  (match getp q page_param with
-                   | Noval ->
-                     (* A record written back by PreResult holds the page just
-                      * fetched as `page` and the one to fetch as `nextPage`,
-                      * so nextPage wins. *)
-                     let page = (match getp paging "nextPage" with
-                         | Noval | Null ->
-                           (match getp paging "page" with
-                            | Noval | Null -> (match getp !options "startPage" with Num n -> Num n | _ -> Num 1.)
-                            | p -> p)
-                         | np -> np) in
-                     setp q page_param page
-                   | _ -> ())
-                | c -> setp q cursor_param c);
-               (match getp !options "limit" with
-                | Noval | Null -> ()
-                | lim ->
-                  (match getp spec.sp_query limit_param with
-                   | Noval -> setp spec.sp_query limit_param lim
-                   | _ -> ()))
+               let asks part = match part, getp paging part with
+                 | "next", Str link -> not (paging_foreign link spec.sp_base)
+                 | "next", _ -> false
+                 | _, v -> given v in
+               (match List.find_opt asks (paging_order !options ctx.c_point) with
+                | Some "cursor" ->
+                  setp (paging_place spec ctx.c_point cursor_param) cursor_param (getp paging "cursor")
+                | Some "next" -> paging_follow spec (vstr_of (getp paging "next"))
+                | _ ->
+                  (* A record written back by PreResult holds the page just
+                   * fetched as `page` and the one to fetch as `nextPage`, so
+                   * nextPage wins. *)
+                  let page = match getp paging "nextPage" with
+                    | Noval | Null -> getp paging "page"
+                    | np -> np in
+                  let page =
+                    if given page || paging_by_cursor ctx.c_point cursor_param page_param then page
+                    else (match getp !options "startPage" with Num n -> Num n | _ -> Num 1.) in
+                  paging_fill spec ctx.c_point page_param page);
+               paging_fill spec ctx.c_point limit_param (getp !options "limit")
              end)
         | "PreResult" ->
+          Option.iter (fun result -> paging_read !options ctx result false) ctx.c_result
+        (* Only now are the records of a page unwrapped. One without any ends a
+         * scroll. *)
+        | "PreDone" ->
           (match ctx.c_result with
-           | None -> ()
-           | Some result ->
-             let headers = match result.rt_headers with Map _ as m -> m | _ -> empty_map () in
-             let body = result.rt_body in
-             let paging = jo [
-               ("page", num_of (header_ci headers "x-page"));
-               ("totalCount", num_of (header_ci headers "x-total-count"));
-               ("nextPage", num_of (header_ci headers "x-next-page"));
-               ("next", Noval); ("cursor", Noval); ("hasMore", Bool false) ] in
-             (match header_ci headers "link" with
-              | Noval | Null -> ()
-              | l -> (match extract_next (vstr_of l) with Some n -> setp paging "next" (Str n) | None -> ()));
-             (* Relay connections carry the cursor in pageInfo, at the path
-              * the model recorded for this op. `explicit_more` is set when
-              * the server states hasMore outright, rather than leaving it to
-              * be inferred from the presence of a cursor. *)
-             let explicit_more = ref false in
-             let gqlpage = getpath_s ctx.c_point "graphql.page" in
-             (match gqlpage, body with
-              | Map _, Map _ ->
-                (* `connpath` locates the connection object inside the
-                 * response envelope (data.<field>); the cursor/more paths are
-                 * relative to it. *)
-                let connpath = get_str_d gqlpage "connpath" "" in
-                let conn =
-                  if connpath = "" then body
-                  else (match getpath_s body connpath with
-                        | Noval | Null -> body
-                        | sub -> sub) in
-                let cursorpath = get_str_d gqlpage "cursor" "" in
-                if cursorpath <> "" then
-                  (match getpath_s conn cursorpath with
-                   | Noval | Null -> ()
-                   | c -> setp paging "cursor" c);
-                let morepath = get_str_d gqlpage "more" "" in
-                if morepath <> "" then
-                  (match getpath_s conn morepath with
-                   | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
-                   | _ -> ())
-              | _ -> ());
-             (match body with
-              | Map _ ->
-                (match getp body "next" with
-                 | Noval | Null -> ()
-                 | n ->
-                   if not (paging_is_link n (opt_str !options "next" ~default:"auto")) then
-                     setp paging "cursor" n
-                   else if is_nullish (getp paging "next") then setp paging "next" n);
-                (* Both spellings, camelCase last so it wins when a body
-                 * carries the two. *)
-                (match getp body "next_cursor" with Noval | Null -> () | c -> setp paging "cursor" c);
-                (match getp body "cursor" with Noval | Null -> () | c -> setp paging "cursor" c);
-                (match getp body "nextCursor" with Noval | Null -> () | c -> setp paging "cursor" c);
-                if is_nullish (getp paging "nextPage") then begin
-                  let np = (match getp body "nextPage" with
-                      | Noval | Null -> getp body "next_page"
-                      | v -> v) in
-                  (match np with Num _ | Str _ -> setp paging "nextPage" np | _ -> ())
-                end;
-                List.iter (fun k -> match getp body k with
-                    | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
-                    | _ -> ()) ["has_more"; "hasMore"]
-              | _ -> ());
-             (* A link to another origin is recorded, never followed, and
-              * ends the walk. *)
-             let base = match ctx.c_spec with
-               | Some sp -> sp.sp_base
-               | None -> (match Sdk_option.option ctx (Sdk_option.entry "base") with
-                   | Str s -> s
-                   | _ -> "") in
-             (match ctx.c_spec, getp paging "next" with
-              | Some sp, Str l -> setp paging "next" (Str (paging_resolve l sp.sp_url))
-              | _ -> ());
-             (match getp paging "next" with
-              | Str l when paging_foreign l base ->
-                setp paging "foreign" (Str l); setp paging "next" Noval
-              | _ -> ());
-             (* Cursor presence only INFERS another page. When the server
-              * stated the answer outright — relay's `hasNextPage: false`, or
-              * a body `hasMore` — that wins: a final page normally carries
-              * both an end cursor and hasNextPage false, and inferring from
-              * the cursor there would send the caller back for a page that
-              * does not exist, forever. *)
-             if not !explicit_more then begin
-               let hm = (getp paging "hasMore" = Bool true)
-                        || not (is_nullish (getp paging "next"))
-                        || not (is_nullish (getp paging "cursor"))
-                        || not (is_nullish (getp paging "nextPage")) in
-               setp paging "hasMore" (Bool hm)
-             end;
-             if not (is_nullish (getp paging "foreign")) && is_nullish (getp paging "cursor")
-                && is_nullish (getp paging "nextPage") then
-               setp paging "hasMore" (Bool false);
-             result.rt_paging <- paging;
-             (* The record reached the caller through ctrl in every other typed
-              * port and through nothing here, so a caller who asked for paging
-              * got the pages and never the signals to continue. *)
-             (match ctx.c_ctrl.ctrl_paging with
-              | Map _ as held ->
-                (* The caller holds this map: refill it in place. Every key of
-                 * the record is written, so no key of an earlier page lives on. *)
-                List.iter (fun k -> setp held k (getp paging k))
-                  ["page"; "totalCount"; "nextPage"; "next"; "cursor"; "foreign"; "hasMore"]
-              | _ -> ctx.c_ctrl.ctrl_paging <- paging);
-             track_set (cc ctx) "paging" (jo [("last", paging)]))
+           | Some ({ rt_resdata = List records; _ } as result)
+             when given result.rt_paging && !records = [] -> paging_read !options ctx result true
+           | _ -> ())
         | _ -> ());
   f
 
@@ -1986,9 +2330,9 @@ let netsim_feature () : feature =
        replaces the list, so the record can share it. *)
     locked lock (fun () ->
         bump_num bucket "calls" 1.;
-        let seen = match getp bucket "applied" with
-          | List r -> r := !r @ [applied]; List (ref !r)
-          | v -> v in
+        let records = getp bucket "applied" in
+        push_record records !options applied;
+        let seen = match records with List r -> List (ref !r) | v -> v in
         match ctx.c_ctrl.ctrl_explain with
         | Map _ as ex -> setp ex "netsim" (jo [("calls", getp bucket "calls"); ("applied", seen)])
         | _ -> ()) in
@@ -2373,6 +2717,38 @@ let test_feature () : feature =
     match getpath_s config ("entity." ^ entname ^ ".id.field") with
     | Str f when f <> "" && f <> "id" -> Some f
     | _ -> None in
+  (* The parameter the entity's own route ends in, else the one query parameter
+     it requires. A route that ends in a literal gives its last parameter, where
+     no operation has a better answer. *)
+  let route_id_field config entname =
+    let rec last = function [] -> None | [x] -> Some x | _ :: rest -> last rest in
+    let rec find fallback = function
+      | [] -> Option.value fallback ~default:"id"
+      | opname :: rest ->
+        let points = match getpath_s config ("entity." ^ entname ^ ".op." ^ opname ^ ".points") with
+          | List r -> !r | _ -> [] in
+        let canonical = List.filter (fun p -> is_nullish (getp (getp p "select") "$action")) points in
+        let best = pick_point (ja (if canonical = [] then points else canonical)) in
+        let own = last (path_params best) in
+        let reqd = match getp (getp best "args") "query" with
+          | List r -> List.filter (fun arg -> getp arg "reqd" = Bool true) !r | _ -> [] in
+        (match own, reqd with
+         | Some name, _ when point_terminal best -> name
+         | _, [arg] -> vstr_of (getp arg "name")
+         | _ -> find (if fallback = None then own else fallback) rest) in
+    find None ["load"; "remove"; "update"; "patch"] in
+  (* The keys besides `id` a record is found by: declared field, then route
+     parameter. *)
+  let own_id_fields config entname =
+    let declared = Option.to_list (declared_id_field config entname) in
+    let route = route_id_field config entname in
+    declared @ (if route = "id" || List.mem route declared then [] else [route]) in
+  (* An id is compared as text: the call or the record may hold it as a
+     number. *)
+  let id_forms v =
+    let text = vstr_of v in
+    if Sdk_binary.digits text then [jo [("`$LIKE`", Str ("^" ^ text ^ "$"))]]
+    else match v with Num _ -> [v; Str text] | _ -> [v] in
   let build_args ctx (op : operation) args =
     let opname = op.op_name in
     let entname = match ctx.c_entity with Some e -> e.e_name | None -> "_" in
@@ -2407,8 +2783,6 @@ let test_feature () : feature =
           let v = param_value ctx ctx.c_point key in
           let ka = (match op.op_alias with Map _ -> (match getp op.op_alias key with Str s -> Some s | _ -> None) | _ -> None) in
           let kf = match idfrom with Map _ -> getp idfrom key | _ -> Noval in
-          (* A record's id is its map key, so a number is also tried as its text. *)
-          let forms = match v with Num _ -> [v; Str (vstring v)] | _ -> [v] in
           let qor = List.concat_map (fun form ->
               jo [(key, form)]
               :: (match ka with Some k -> [jo [(k, form)]] | None -> [])
@@ -2417,12 +2791,34 @@ let test_feature () : feature =
               @ (match kf with
                   | Str kf when kf <> key ->
                     [List.fold_right (fun seg acc -> jo [(seg, acc)]) (String.split_on_char '.' kf) form]
-                  | _ -> [])) forms in
+                  | _ -> [])) (id_forms v) in
           qand := !qand @ [jo [("`$OR`", ja qor)]]
         end) names;
     let q = jo [("`$AND`", ja !qand)] in
     (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "test" (jo [("query", q)]) | _ -> ());
     q in
+  (* The stored records a call means. The route it took may ask for more than
+     the one build_args reads, or take it from the entity. Most seeds name no
+     parent, so that rules out only a record that holds another value. *)
+  let matching ctx (op : operation) entmap args =
+    let point = ctx.c_point in
+    match select entmap (build_args ctx op args) with
+    | List found when given point && is_nullish (getp (getp point "select") "$action") ->
+      let idfrom = getpath_s ctx.c_config ("entity." ^ op.op_entity ^ ".id.from") in
+      let want kind arg = match getp arg "reqd", getp arg "name" with
+        | Bool true, Str name when name <> "id" ->
+          let v = if kind = "query" then getp args name else param_value ctx point name in
+          if given v then Some (name, vstr_of v) else None
+        | _ -> None in
+      let wants = List.concat_map (fun kind -> match getp (getp point "args") kind with
+          | List r -> List.filter_map (want kind) !r
+          | _ -> []) ["params"; "query"] in
+      let agrees ent (name, text) =
+        let at = match getp idfrom name with Str path -> getpath_s ent path | _ -> Noval in
+        let held = List.filter (fun v -> given v && not (isnode v)) [getp ent name; at] in
+        held = [] || List.exists (fun v -> vstr_of v = text) held in
+      lst (List.filter (fun ent -> List.for_all (agrees ent) wants) !found)
+    | found -> found in
   let store : (string * string * string, stored_slot) Hashtbl.t = Hashtbl.create 8 in
   (* `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`;
    * the entity's unnamed slot is seeded as `$body`. A seeded digest is
@@ -2466,7 +2862,7 @@ let test_feature () : feature =
     | [] -> (match keysof entmap with first :: _ -> getp entmap first | [] -> Noval)
     | names ->
       let args = jo (List.map (fun n -> (n, param_value fctx fctx.c_point n)) names) in
-      let ent = getelem (select entmap (build_args fctx op args)) (Num 0.0) in
+      let ent = getelem (matching fctx op entmap args) (Num 0.0) in
       (match ent with Map _ -> ignore (delprop ent (Str "$KEY")) | _ -> ());
       ent in
   let slot_answer fctx op entmap fetchdef way data =
@@ -2557,13 +2953,11 @@ let test_feature () : feature =
         | _ -> answer () in
       (match op.op_name with
        | "load" ->
-         let args = build_args fctx op fctx.c_reqmatch in
-         let ent = getelem (select entmap args) (Num 0.0) in
+         let ent = getelem (matching fctx op entmap fctx.c_reqmatch) (Num 0.0) in
          if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else (ignore (delprop ent (Str "$KEY")); respond fctx 200 (clone ent) None)
        | "list" ->
-         let args = build_args fctx op fctx.c_reqmatch in
-         let found = select entmap args in
+         let found = matching fctx op entmap fctx.c_reqmatch in
          if is_nullish found then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else begin
            (match found with List r -> List.iter (fun item -> ignore (delprop item (Str "$KEY"))) !r | _ -> ());
@@ -2573,8 +2967,7 @@ let test_feature () : feature =
          (* `$body` travels on the wire alone; the record is the rest. *)
          let rest = (match fctx.c_reqdata with Map _ -> clone fctx.c_reqdata | _ -> empty_map ()) in
          ignore (delprop rest (Str "$body"));
-         let args = build_args fctx op rest in
-         let ent = getelem (select entmap args) (Num 0.0) in
+         let ent = getelem (matching fctx op entmap rest) (Num 0.0) in
          (* update miss: 404, never another record *)
          if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else begin
@@ -2586,8 +2979,7 @@ let test_feature () : feature =
            parts ent (fun () -> respond fctx 200 (clone ent) None)
          end
        | "remove" ->
-         let args = build_args fctx op fctx.c_reqmatch in
-         let ent = getelem (select entmap args) (Num 0.0) in
+         let ent = getelem (matching fctx op entmap fctx.c_reqmatch) (Num 0.0) in
          (match ent with Map _ -> ignore (delprop entmap (getp ent "id")) | _ -> ());
          respond fctx 200 Noval None
        | "create" ->
@@ -2599,10 +2991,9 @@ let test_feature () : feature =
           | Map _ ->
             ignore (delprop ent (Str "$body"));
             setp ent "id" eid;
-            (match declared_id_field fctx.c_config op.op_entity with
-             | Some f when is_nullish (getp ent f) -> setp ent f eid
-             | _ -> ());
-            (match eid with Str s -> setp entmap s ent | _ -> ());
+            List.iter (fun f -> if is_nullish (getp ent f) then setp ent f eid)
+              (own_id_fields fctx.c_config op.op_entity);
+            setp entmap (vstr_of eid) ent;
             ignore (delprop ent (Str "$KEY"));
             parts ent (fun () -> respond fctx 200 (clone ent) None)
           | _ -> respond fctx 200 ent None)
@@ -2651,9 +3042,11 @@ let test_feature () : feature =
              ignore (setprop v (Str "id") key);
              match getelem path (Num 0.0) with
              | Str entname ->
-               (match declared_id_field ctx.c_config entname with
-                | Some f -> ignore (setprop v (Str f) key)
-                | None -> ())
+               let declared = declared_id_field ctx.c_config entname in
+               (* A seed that says what its route's parameter holds keeps it. *)
+               List.iter (fun f ->
+                   if declared = Some f || is_nullish (getp v f) then ignore (setprop v (Str f) key))
+                 (own_id_fields ctx.c_config entname)
              | _ -> ()
            end);
           v) entity);
@@ -2794,11 +3187,12 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
            let headers = match getp fetched "headers" with Map _ as m -> m | _ -> empty_map () in
            let content_length = match getp headers "content-length" with Str s -> s | Num n -> num_to_string n | _ -> "" in
            let no_body = status = 204 || status = 304 || content_length = "0" in
-           let json_data = match if no_body then Noval else getp fetched "json" with
+           let events = is_event_stream status headers in
+           let json_data = match if no_body || not (has_body fetched) then Noval else getp fetched "json" with
              | Func _ as jf -> (try call_json jf with _ -> Noval)
              | _ -> Sdk_binary.cancel_answer fetched; Noval in
            let body_err =
-             if not no_body && getp fetched "unreadable" = Bool true then begin
+             if not no_body && not events && getp fetched "unreadable" = Bool true then begin
                let failed = if status >= 200 && status < 300 then None
                  else Some (ctx_make_error ctx "request_status"
                               ("request: " ^ string_of_int status ^ ": " ^ vstring (getp fetched "statusText"))) in
@@ -2809,13 +3203,16 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
              if is_binary_response Noval (vstring (header_ci headers "content-type")) then []
              else if no_body then [("text", Str "")]
              else match getp fetched "body" with Str _ as t -> [("text", t)] | _ -> [] in
+           let data = match json_data, text with
+             | (Noval | Null), [(_, t)] when events -> t
+             | _ -> json_data in
            (match body_err with
             | Some e ->
               jo ([("ok", Bool false); ("status", vint_of status); ("headers", headers);
                    ("data", json_data)] @ text @ [("err", u.u_clean ctx (err_to_value e))])
             | None ->
               jo ([("ok", Bool (status >= 200 && status < 300)); ("status", vint_of status);
-                   ("headers", headers); ("data", json_data)] @ text))
+                   ("headers", headers); ("data", data)] @ text))
          | _ -> jo [("ok", Bool false); ("err", err_to_value (ctx_make_error ctx "direct_invalid" "invalid response type"))]))
 
 (* Raw endpoint access is operator-controllable, like every entity op.

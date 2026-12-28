@@ -113,14 +113,18 @@ class FeatureCorpusTest < Minitest::Test
     kase.merge("options" => options, "feature" => feature)
   end
 
-  # A case's features, with the mock transport off where the case names no
-  # test feature itself, so test mode answers from the case's script.
+  # A case's features, and off where the case does not name it: the mock
+  # transport, so test mode answers from the case's script, and each feature the
+  # project starts for every client.
   def scripted(feature)
-    carried = ProjectNameConfig.shared_config["feature"]
-    return feature unless carried.is_a?(Hash) && carried.key?("test")
-    return feature unless feature.nil? || feature.is_a?(Array)
-    return feature if (feature || []).any? { |item| item.is_a?(Hash) && item["name"] == "test" }
-    (feature || []) + [{ "name" => "test", "active" => false }]
+    listed = feature.nil? || feature.is_a?(Array)
+    named = listed ? (feature || []).map { |item| item.is_a?(Hash) ? item["name"] : nil } : feature.keys
+    off = (ProjectNameConfig.shared_config["feature"] || {}).select { |name, own|
+      !named.include?(name) && ("test" == name ? listed : true == (own["options"] || {})["active"])
+    }.keys
+    return feature if off.empty?
+    return (feature || []) + off.map { |name| { "name" => name, "active" => false } } if listed
+    feature.merge(off.to_h { |name| [name, { "active" => false }] })
   end
 
   # Build a client the way a caller would.
@@ -228,8 +232,10 @@ class FeatureCorpusTest < Minitest::Test
   # not act on.
   def usable_ops(want, acts)
     picked = []
-    candidates(build_client({})).each do |cand|
+    probe = build_client({})
+    candidates(probe).each do |cand|
       next unless acts["ops"].all? { |ops| ops.include?(cand["op"]) }
+      next if acts["numbered"] && !pages_by_number?(probe, cand)
 
       method = method_sent(cand)
       next if method.nil? || !acts["methods"].all? { |methods| methods.include?(method) }
@@ -694,11 +700,31 @@ class FeatureCorpusTest < Minitest::Test
   end
 
   # What some features act on: a list for each `ops` option, which names
-  # operations, and for each `methods` option, which names request methods.
+  # operations, and for each `methods` option, which names request methods. The
+  # cases of `paging` script a list that is asked for by page number.
   def acts_on(features)
     config = ProjectNameConfig.shared_config["feature"] || {}
-    %w[ops methods].to_h do |key|
+    acts = %w[ops methods].to_h do |key|
       [key, features.map { |name| config.dig(name, "options", key) }.select { |list| list.is_a?(Array) }]
+    end
+    acts.merge("numbered" => features.include?("paging") && generated?("paging"))
+  end
+
+  # Whether every endpoint of an operation is asked for by page number and
+  # keeps the parts of a page where the cases of `paging` script them.
+  def pages_by_number?(client, op)
+    param = ProjectNameConfig.shared_config.dig("feature", "paging", "options", "param") || {}
+    page = param["page"] || "page"
+    cursor = param["cursor"] || "cursor"
+    points_of(client, op).all? do |point|
+      form = point.dig("transform", "page") || {}
+      at = ->(part) { form[part].to_s.delete("`") }
+      query = (point.dig("args", "query") || []).flat_map { |arg| [arg["name"], arg["orig"]] }
+      body = point["fields"] || []
+      point["kind"] != "graphql" && at.("cursor").empty? &&
+        ["", "body.next"].include?(at.("next")) && ["", "body.has_more"].include?(at.("more")) &&
+        !body.include?(page) && !body.include?(cursor) &&
+        (query.include?(page) || !query.include?(cursor))
     end
   end
 
@@ -1048,11 +1074,12 @@ class FeatureCorpusTest < Minitest::Test
       alt = usable_alt
       [action, alt].compact.each { |found| by_key[found[0]["key"]] = found[0] }
 
-      acted_on = acts_on([name]).values.flatten
+      acts = acts_on([name])
+      acted_on = (acts["ops"] + acts["methods"]).flatten
       usable = acting_ops(name)
       if usable.empty? && !acted_on.empty?
         puts "feature.#{name}: inert (this SDK has no usable operation " \
-             "the feature acts on: #{acted_on.join(', ')})"
+             "the feature acts on: #{acted_on.join(', ')}#{', by page number' if acts['numbered']})"
         next
       end
 

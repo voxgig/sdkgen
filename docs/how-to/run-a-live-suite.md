@@ -272,7 +272,7 @@ sent, and the start of the body, with credentials masked:
 | `response_content_type` | A body that is not JSON and is not labelled as JSON. |
 | `response_json_invalid` | A body labelled as JSON, or not labelled at all, that does not parse. |
 | `request_status` | An HTTP failure; its message also describes a body that is not JSON, and, unless the client's `secrets` or `station` feature is active, says when a `401` or `403` answered a request that carried no credential. |
-| `response_too_large` | A raw text body, which an operation that declares one returns as `$body`, longer than the `limit.buffer` client option. |
+| `response_too_large` | A raw text body, which an operation that declares one returns as `$body`, or an event stream, longer than the `limit.buffer` client option. |
 
 `direct()` returns the same error as `err`, with `ok` set to `false`. The
 Rust, C and Zig SDKs return a plain value from `direct()`, so there `err`
@@ -280,10 +280,18 @@ holds the error's message alone. The C++ SDK also returns a plain value, but
 its `err` is a map holding the message under `message`, as every other
 failure of its `direct()` returns.
 
-The C, C++, Zig and OCaml SDKs have no transport of their own. The function
-given as `system.fetch` reports a body it could not read as JSON by setting
-`unreadable: true` on the response it returns, and the SDK then raises the
-same errors.
+An event stream, a body of the type `text/event-stream`, is an error for a
+`list` alone. For any other operation, an answer below 400 with such a body is
+a success: the entity's data holds the text of the whole stream under `$body`.
+`direct()` and `graphql()` give that text as their `data`. The call returns when
+the server has ended the stream: see
+[Event streams](../reference/model.md#event-streams) for what ends a call to a
+server that goes on sending.
+
+The C++, Zig and OCaml SDKs have no transport of their own. There and in C, the
+function given as `system.fetch` reports a body it could not read as JSON by
+setting `unreadable: true` on the response it returns. The SDK then raises the
+same errors, or takes the text of an event stream from the response's `body`.
 
 Unless the client configures one, the SDKs of most targets send a
 browser-shaped `User-Agent`; the TS and JS SDKs do so under Node and leave the
@@ -342,6 +350,10 @@ A live entry has an `id`, an `input` recipe, an authentication role
 A discovery recipe can select a row with `where` and require a matching row
 with `related: { from, local, foreign, where }`. An issued credential uses
 `credential: { from: 'key', path: 'key' }`; it is never included in reports.
+An `account` or `issued` step whose request carries no credential is blocked,
+and a `public` step whose request carries one fails. The suite looks for it in
+the header, the cookie, or the query parameter that the operation's security
+scheme names, and where the client puts its key.
 Literal nested input objects and arrays are retained. Response contracts,
 field equality, nonempty outputs, and vector count/dimension checks validate
 the result. Unknown required inputs and unsupported constraints block work.

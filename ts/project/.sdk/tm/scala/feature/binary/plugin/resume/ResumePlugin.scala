@@ -4,7 +4,7 @@ import java.io.InputStream
 import java.util.{ArrayList, Collections, IdentityHashMap, LinkedHashMap, List => JList, Map => JMap, TreeMap}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature.{BinaryExpect, BinaryHasher, BinaryPartSink, BinaryResumeEnv, BinaryResumePlugin}
-import SCALAPACKAGE.utility.{OptionUtility, Transfer}
+import SCALAPACKAGE.utility.{Clean, OptionUtility, Transfer}
 
 // The binary feature's resume plugin: a save() that survives a broken body,
 // asked again from the verified offset with If-Range, appended where the
@@ -101,7 +101,10 @@ object ResumePlugin extends BinaryResumePlugin {
     val mine: Object = if (matchData.isInstanceOf[JMap[_, _]]) matchData else new LinkedHashMap[String, Object]()
     val theirs: Object = if (token.get("match").isInstanceOf[JMap[_, _]]) token.get("match")
       else new LinkedHashMap[String, Object]()
-    if (canonical(theirs) != canonical(mine)) throw invalid(ctx, "it is for another record")
+    // The token an error carries is a cleaned copy, its match too.
+    if (canonical(theirs) != canonical(mine) && canonical(theirs) != canonical(Clean.clean(ctx, mine))) {
+      throw invalid(ctx, "it is for another record")
+    }
     if (!strong(token.get("etag"))) throw invalid(ctx, "it holds no strong validator")
     val offset = token.get("offset")
     val size = token.get("size")

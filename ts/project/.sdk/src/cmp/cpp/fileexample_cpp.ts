@@ -1,18 +1,22 @@
 import {
-  canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  canonScalarKey, entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems,
+  sessionMatchItems, entityCollection, fileMethods, entitySession,
+  fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { cppEscape, cppOptionValue, cppVarName } from './utility_cpp'
+import { KIT } from '@voxgig/apidef'
 
-import { LANG } from './Language_cpp'
+import { cppEscape, cppOptionValue, quickClient, quickOptions } from './utility_cpp'
+
+import { LANG, cppAccessor, cppClassName } from './Language_cpp'
 
 
 // The names the file examples declare or call beside the entity's own variable.
-const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token', 'vlist', 'vmap']
+const LOCALS = [
+  'client', 'content', 'err', 'handle', 'head', 'info', 'key', 'secret', 'token', 'vlist', 'vmap',
+]
 
 
 type Item = { name: string, code: string }
@@ -29,20 +33,13 @@ function cppLit(type: any, placeholder: string): string {
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes. A handle sends no header and no cookie
-// from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with the literal the example writes for it.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      code: cppLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+  return items.map((it: any) => ({
+    name: it.name,
+    code: cppLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
+  }))
 }
 
 
@@ -55,26 +52,33 @@ function mapLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const acc = cppVarName(ent.name)
+  const acc = cppAccessor(ent.name)
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
-  const cls = entityClassName(ent, entityCollection(model))
+  const cls = cppClassName(ent, entityCollection(model))
   const SDK = model.const.Name + 'SDK'
   const only = 1 === slots.length && '' === slots[0].name
   const handle = (slot: string) => eVar + '->binary(' +
     (only || '' === slot ? '' : JSON.stringify(slot)) + ')'
   const digest = plugins.includes('digest')
 
-  const opened = feature ? 'auto client = std::make_shared<' + SDK + '>(' +
-    cppOptionValue(clientPairs(model, target, LANG, [['feature.binary.active', 'Value(true)']], ['binary'])) + ');\n' : ''
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'Value(true)']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
+  const opened = !feature ? '' : own.length < options.length ?
+    quickClient(model, options, showKey, showSecret) + '\n' :
+    'auto client = std::make_shared<' + SDK + '>(' + cppOptionValue(options) + ');\n'
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
-  const entity = 'auto ' + eVar + ' = client->' + acc + '();\n'
+  const matched = (slot: any, way: 'read' | 'write') =>
+    'auto ' + eVar + ' = client->' + acc + '();\n' +
+    eVar + '->match(' + mapLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ');\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const read = null == reader ? undefined : opened + entity +
-    eVar + '->match(' + mapLiteral(fileIdentity(ent, String(reader.read), 'read')) + ');\n\n' +
+  const read = null == reader ? undefined : opened + matched(reader, 'read') +
     (feature ?
       'BinaryHandle handle = ' + handle(reader.name) + ';\n' +
       'std::vector<uint8_t> head = handle.bytes(vmap({{"range", ' +
@@ -83,15 +87,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'std::vector<uint8_t> content = ' + handle(reader.name) + '.bytes();')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened + entity +
-    eVar + '->data(' + mapLiteral(fileIdentity(ent, String(writer.write), 'write')) + ');\n\n' +
+  const write = null == writer ? undefined : opened + matched(writer, 'write') +
     handle(writer.name) + '.put(binary::bytes(std::vector<uint8_t>{ 1, 2, 3, 4 }' +
     (null == writeType ? '' : ', std::nullopt, std::string(' + JSON.stringify(writeType) + ')') + ')' +
     (feature && digest ? ', vmap({{"digest", Value("sha-256")}})' : '') + ');'
 
   const file = JSON.stringify(ent.name + '.bin')
-  const resume = null == reader ? undefined : opened + entity +
-    eVar + '->match(' + mapLiteral(fileIdentity(ent, String(reader.read), 'read')) + ');\n\n' +
+  const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'BinaryHandle handle = ' + handle(reader.name) + ';\n' +
     'try {\n' +
     '  handle.save(' + file + ', vmap({{"keepPartial", Value(true)}}));\n' +
@@ -232,12 +234,14 @@ function sessionExample(ent: any, eVar: string, acc: string, cls: string,
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'call')
+  const items = exampleItems(ent, fileCallItems(ent, 'create'))
     .map((it) => 'size' === it.name ? { ...it, code: 'Value(4)' } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'BinarySource content = binary::bytes(std::vector<uint8_t>{ 1, 2, 3, 4 });\n' +
     'auto ' + eVar + ' = client->' + acc + '();\n' +
-    eVar + '->create(' + mapLiteral(items) + ', Value::undef());\n\n' +
+    eVar + '->create(' + mapLiteral(items) + ', Value::undef());\n' +
+    (0 === held.length ? '' : eVar + '->match(' + mapLiteral(held) + ');\n') + '\n' +
     'try {\n' +
     '  ' + eVar + '->send(content);\n' +
     '} catch (const SdkErrorPtr& err) {\n' +

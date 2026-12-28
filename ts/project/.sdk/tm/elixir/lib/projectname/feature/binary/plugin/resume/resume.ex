@@ -39,6 +39,9 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
   # A token the caller kept, checked against the call that would use it.
   def check(ctx, token, call) do
     t = if is_map(token), do: token, else: %{}
+    match = call.match || %{}
+    # The token an error carries is a cleaned copy, its match too.
+    matches = Enum.map([match, ProjectName.Utility.clean(ctx, match)], &Transfer.plain/1)
 
     cond do
       t["binary$"] != "resume" ->
@@ -47,7 +50,7 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
       t["entity"] != call.entity or t["slot"] != call.slot ->
         raise invalid(ctx, "it is for another entity or slot")
 
-      Transfer.plain(t["match"] || %{}) != Transfer.plain(call.match || %{}) ->
+      Transfer.plain(t["match"] || %{}) not in matches ->
         raise invalid(ctx, "it is for another record")
 
       not strong?(t["etag"]) ->

@@ -1,9 +1,11 @@
 "use strict";
 /* Copyright (c) 2024-2026 Voxgig Ltd, MIT License */
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.fillFileSteps = fillFileSteps;
 exports.guardFlowSteps = guardFlowSteps;
 const apidef_1 = require("@voxgig/apidef");
 const opShape_1 = require("./opShape");
+const sentArg_1 = require("./sentArg");
 // Ops whose generated call names the record it acts on.
 const BY_ID = ['load', 'update', 'patch', 'remove'];
 // Ops after which the entity instance holds a record for later steps to read.
@@ -108,5 +110,24 @@ function guardFlowSteps(model, log, dropped) {
         });
     }
     return out;
+}
+// A file flow's step names its point by action, so it gives all that the point
+// requires, where the definition reader wrote its path parameters alone.
+function fillFileSteps(kit) {
+    for (const flow of Object.values(kit?.flow ?? {})) {
+        const steps = 'file' === flow?.kind ? Object.values(flow.step ?? {}) : [];
+        for (const step of steps) {
+            const files = 'create' !== step?.o && Array.isArray(step?.f) ? step.f : [];
+            for (const file of files) {
+                const given = step.m ?? {};
+                const op = kit.entity?.[flow.entity]?.op?.[step.o];
+                const required = (0, sentArg_1.pointSelect)((0, opShape_1.opPointAt)(op, Object.keys(given), String(file?.action ?? '')))?.exist ?? [];
+                const lacking = required.filter((name) => null == given[name]);
+                if (0 < lacking.length) {
+                    step.m = { ...given, ...Object.fromEntries(lacking.map((name) => [name, name + '01'])) };
+                }
+            }
+        }
+    }
 }
 //# sourceMappingURL=flowGuard.js.map

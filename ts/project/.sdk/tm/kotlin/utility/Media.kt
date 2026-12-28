@@ -12,10 +12,19 @@ object Media {
   // a declared argument name.
   const val RAW_BODY = "\$body"
 
+  // A body's text as the JSON parser takes it, without a byte-order mark at
+  // its start.
+  fun jsonText(text: String): String = text.removePrefix("\uFEFF")
+
   fun isJsonMedia(media: Any?): Boolean {
     val m = (media as? String ?: "").split(";", limit = 2)[0].trim().lowercase()
     return "application/json" == m || "text/json" == m || m.endsWith("+json")
   }
+
+  // A server's event stream: text, and no record. A 204 or a 304 has no body.
+  fun isEventStream(status: Int, headers: Any?): Boolean =
+    status < 400 && 204 != status && 304 != status && "text/event-stream" ==
+      Transfer.essence(KOTLINPACKAGE.core.Response.headerValue(headers, "content-type"))
 
   // Every response type a point declares, in model order.
   fun declaredMedia(point: Any?): List<String> {

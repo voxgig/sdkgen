@@ -1,8 +1,8 @@
-// Per-request timeout. Wraps the active transport and races each attempt
-// against a deadline; if the deadline wins, the request resolves to a
-// `timeout` error instead of hanging. The inner transport is left to finish
-// on its own background queue and its own copy of the call, and the answer
-// it still delivers is let go.
+// Per-request timeout. Wraps the active transport and races each attempt, its
+// answer's body included, against a deadline; if the deadline wins, the
+// request resolves to a `timeout` error instead of hanging. The inner
+// transport is left to finish on its own background queue and its own copy
+// of the call, and the answer it still delivers is let go.
 
 import Foundation
 
@@ -166,7 +166,8 @@ public final class TimeoutFeature: BaseFeature {
     let box = Box()
     let sem = DispatchSemaphore(value: 0)
     let apart = Apart(ctx, fetchdef)
-    let attempt = Attempt { try inner(apart.ctx, url, apart.fetchdef) }
+    let lapse = Lapse()
+    let attempt = Attempt { try readAhead(apart.ctx, inner(apart.ctx, url, apart.fetchdef), lapse) }
 
     // An error in the box holds the context too, so the worker holds the box weakly.
     DispatchQueue.global().async { [weak box] in
@@ -176,10 +177,12 @@ public final class TimeoutFeature: BaseFeature {
 
     let remaining = max(Int64(0), Int64(msLimit) - (now() - start))
     if waitOrCancel(sem, remaining, fetchdef) {
+      lapse.end()
       box.abandon()
       throw ctx.makeError("request_aborted", "request aborted")
     }
     guard let landed = box.look(), landed.arrived - start <= Int64(msLimit) else {
+      lapse.end()
       box.abandon()
       throw timeout(ctx, msLimit)
     }

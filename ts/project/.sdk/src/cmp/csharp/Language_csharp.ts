@@ -48,7 +48,20 @@ function projectName(slug: string): string {
 const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RESERVED)
 
 
-const factory: LanguageCall['factory'] = (x) => `client.${entityName(x.ent)}()`
+// The client's own members, which the accessor of an entity must not meet.
+const SDK_MEMBERS = new Set<string>([
+  'CleanErr', 'Direct', 'Equals', 'Features', 'GetHashCode', 'GetRootCtx',
+  'GetType', 'GetUtility', 'Graphql', 'Mode', 'OpAllowed', 'OpDenied',
+  'Options', 'Prepare', 'RawRequest', 'Signer', 'TestSDK', 'ToString',
+])
+
+
+function csharpAccessor(Name: any): string {
+  return SDK_MEMBERS.has(Name) ? Name + '_' : Name
+}
+
+
+const factory: LanguageCall['factory'] = (x) => `client.${csharpAccessor(entityName(x.ent))}()`
 
 
 const dictionary = (pairs: [string, string][]): string => 0 === pairs.length ?
@@ -109,5 +122,6 @@ const LANG: Language = {
 
 
 export {
+  csharpAccessor,
   LANG,
 }

@@ -1,11 +1,13 @@
 import {
-  canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  fileMethods, entitySession, fileExampleVarName, clientPairs, optionPath,
+  canonScalarKey, entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems,
+  sessionMatchItems, fileMethods, entitySession, fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { cljOptions, cljString } from './utility_clojure'
+import { KIT } from '@voxgig/apidef'
+
+import { cljOptions, cljString, quickOptions } from './utility_clojure'
 
 import { LANG } from './Language_clojure'
 
@@ -28,20 +30,13 @@ function cljLit(type: any, placeholder: string): string {
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes. A handle sends no header and no cookie
-// from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with the literal the example writes for it.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      code: cljLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+  return items.map((it: any) => ({
+    name: it.name,
+    code: cljLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
+  }))
 }
 
 
@@ -66,38 +61,42 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const ns = 'e-' + ent.name
   const handle = (slot: string) =>
     '(' + ns + '/binary ' + eVar + ('' === slot ? '' : ' ' + cljString(slot)) + ')'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'true']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ? '(def client (api/make-sdk ' +
-    cljOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + '))\n' : ''
+    cljOptions(options, own.length < options.length ? '                           ' : undefined) + '))\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
   const H = '\'[sdk.codec.handle :as handle]'
+  const matched = (slot: any, way: 'read' | 'write') =>
+    '(def ' + eVar + ' (api/' + ent.name + ' client nil))\n' +
+    '((:match-set ' + eVar + ') ' + structMap(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const matched = null == reader ? '' : opened +
-    '(def ' + eVar + ' (api/' + ent.name + ' client nil))\n' +
-    '((:match-set ' + eVar + ') ' + structMap(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
+  const reading = null == reader ? '' : opened + matched(reader, 'read') +
     '(def file ' + handle(reader.name) + ')\n'
 
-  const read = null == reader ? undefined : requires(ent, [H]) + matched +
+  const read = null == reader ? undefined : requires(ent, [H]) + reading +
     (feature ?
       '(def head (handle/bytes file {:range {:start 0 :length 4}}))\n' +
       '(def info (handle/info file))' :
       '(def content (handle/bytes file))')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : requires(ent, [H]) + opened +
-    '(def ' + eVar + ' (api/' + ent.name + ' client nil))\n' +
-    '((:data-set ' + eVar + ') ' + structMap(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
+  const write = null == writer ? undefined : requires(ent, [H]) + opened + matched(writer, 'write') +
     '(handle/put ' + handle(writer.name) + '\n' +
     '            (api/binary-bytes (byte-array [1 2 3 4])' +
     (null == writeType ? '' : ' {:type ' + cljString(writeType) + '}') + ')' +
     (feature && digest ? '\n            {:digest "sha-256"}' : '') + ')'
 
   const path = cljString(ent.name + '.bin')
-  const resume = null == reader ? undefined : requires(ent, [H, '\'[sdk.core :as core]']) + matched + '\n' +
+  const resume = null == reader ? undefined : requires(ent, [H, '\'[sdk.core :as core]']) + reading + '\n' +
     '(try\n' +
     '  (handle/save file ' + path + ' {:keepPartial true})\n' +
     '  (catch clojure.lang.ExceptionInfo e\n' +
@@ -230,11 +229,13 @@ function sessionExample(ent: any, eVar: string, ns: string, opened: string): str
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'call')
+  const items = exampleItems(ent, fileCallItems(ent, 'create'))
     .map((it) => 'size' === it.name ? { ...it, code: '4' } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return requires(ent) + opened +
     '(def content (api/binary-bytes (byte-array [1 2 3 4])))\n' +
-    '(def ' + eVar + ' (' + ns + '/create (api/' + ent.name + ' client nil) ' + structMap(items) + ' nil))\n\n' +
+    '(def ' + eVar + ' (' + ns + '/create (api/' + ent.name + ' client nil) ' + structMap(items) + ' nil))\n' +
+    (0 === held.length ? '' : '((:match-set ' + eVar + ') ' + structMap(held) + ')\n') + '\n' +
     '(try\n' +
     '  (' + ns + '/send ' + eVar + ' content)\n' +
     '  (catch clojure.lang.ExceptionInfo _\n' +

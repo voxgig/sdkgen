@@ -5,6 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"regexp"
 	"strings"
@@ -532,6 +535,197 @@ func TestPipelineMakeRequest(t *testing.T) {
 	})
 }
 
+const plStream = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+// plAnswered runs one operation through the pipeline's own steps and the SDK's
+// own transport, against a server that answers it so.
+func plAnswered(t *testing.T, opname string, sdkopts map[string]any, answer http.HandlerFunc) *sdk.Context {
+	t.Helper()
+	server := httptest.NewServer(answer)
+	defer server.Close()
+	client := newClient(atPath(sdkopts))
+	utility := client.GetUtility()
+	ctx := plCtx(client, utility, nil)
+	ctx.Op = sdk.NewOperation(map[string]any{"name": opname})
+	ctx.Point = map[string]any{
+		"response":  map[string]any{"kind": "json", "media": "application/json"},
+		"transform": map[string]any{"res": "`body.item`"},
+	}
+	ctx.Spec = sdk.NewSpec(map[string]any{
+		"base": server.URL, "path": "thing", "method": "POST", "headers": map[string]any{}, "step": "s",
+	})
+	if _, err := utility.MakeRequest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := utility.MakeResponse(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := utility.MakeResult(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return ctx
+}
+
+func plReply(status int, ctype string, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", ctype)
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	}
+}
+
+// A server that answers with an event stream where the model gives JSON: its
+// text is the record.
+func TestPipelineEventStream(t *testing.T) {
+	const ctype = "text/event-stream"
+	record := func(text string) any { return map[string]any{"$body": text} }
+
+	t.Run("its-text-is-the-record-which-no-response-transform-reads", func(t *testing.T) {
+		for _, opname := range []string{"load", "create", "update", "patch", "remove"} {
+			result := plAnswered(t, opname, nil, plReply(200, ctype, plStream)).Result
+			if result.Err != nil || !result.Ok || plStream != result.Text ||
+				!reflect.DeepEqual(record(plStream), result.Resdata) {
+				t.Errorf("%s: got %#v, text %#v (%v)", opname, result.Resdata, result.Text, result.Err)
+			}
+		}
+	})
+
+	t.Run("its-type-counts-in-any-case-and-with-parameters", func(t *testing.T) {
+		for _, name := range []string{ctype + "; charset=utf-8", "TEXT/Event-Stream", ctype + ";x=y"} {
+			result := plAnswered(t, "create", nil, plReply(200, name, plStream)).Result
+			if !reflect.DeepEqual(record(plStream), result.Resdata) {
+				t.Errorf("%s: got %#v (%v)", name, result.Resdata, result.Err)
+			}
+		}
+	})
+
+	t.Run("an-empty-one-is-an-empty-text-and-a-204-has-none", func(t *testing.T) {
+		result := plAnswered(t, "load", nil, plReply(200, ctype, "")).Result
+		if !result.Ok || !reflect.DeepEqual(record(""), result.Resdata) {
+			t.Errorf("got %#v (%v)", result.Resdata, result.Err)
+		}
+		result = plAnswered(t, "load", nil, plReply(204, ctype, "")).Result
+		if !result.Ok || nil != result.Resdata {
+			t.Errorf("a 204 gave %#v (%v)", result.Resdata, result.Err)
+		}
+	})
+
+	// A server may send plain JSON under this type, which has always given its record.
+	t.Run("a-body-that-is-one-json-value-is-its-record-not-a-text", func(t *testing.T) {
+		result := plAnswered(t, "load", nil, plReply(200, ctype, `{"item": {"id": "e1"}}`)).Result
+		if !reflect.DeepEqual(map[string]any{"id": "e1"}, result.Resdata) {
+			t.Errorf("got %#v (%v)", result.Resdata, result.Err)
+		}
+	})
+
+	t.Run("a-reader-a-transport-of-the-callers-hands-over-is-read-once", func(t *testing.T) {
+		for text, want := range map[string]any{
+			plStream:                 record(plStream),
+			`{"item": {"id": "e1"}}`: map[string]any{"id": "e1"},
+		} {
+			fetch := func(string, map[string]any) (map[string]any, error) {
+				body := strings.NewReader(text)
+				return map[string]any{
+					"status": 200, "headers": map[string]any{"content-type": ctype}, "body": body,
+					"json": func() any {
+						var value any
+						json.NewDecoder(body).Decode(&value)
+						return value
+					},
+				}, nil
+			}
+			result := plAnswered(t, "load", map[string]any{"system": map[string]any{"fetch": fetch}}, nil).Result
+			if result.Err != nil || !reflect.DeepEqual(want, result.Resdata) || text != result.Text {
+				t.Errorf("got %#v, text %#v (%v)", result.Resdata, result.Text, result.Err)
+			}
+		}
+	})
+
+	t.Run("a-list-another-type-and-a-failed-status-keep-their-errors", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			opname, code string
+			answer       http.HandlerFunc
+		}{
+			"a list":     {"list", "response_content_type", plReply(200, ctype, plStream)},
+			"text/html":  {"load", "response_content_type", plReply(200, "text/html", plStream)},
+			"text/plain": {"load", "response_content_type", plReply(200, "text/plain", plStream)},
+			"a 401":      {"load", "request_status", plReply(401, ctype, plStream)},
+		} {
+			result := plAnswered(t, c.opname, nil, c.answer).Result
+			if result.Ok || c.code != fhErrCode(result.Err) {
+				t.Errorf("%s: expected %s, got %v", name, c.code, result.Err)
+			} else if !strings.Contains(result.Err.Error(), "body: event: ping") {
+				t.Errorf("%s: the message lacks the body: %v", name, result.Err)
+			}
+		}
+	})
+
+	// The long one ends far past what the sockets hold, so a client that reads it whole fails.
+	t.Run("it-is-held-to-limit-buffer-and-a-long-one-is-let-go", func(t *testing.T) {
+		bound := map[string]any{"limit": map[string]any{"buffer": 64}}
+		result := plAnswered(t, "load", bound, plReply(200, ctype, strings.Repeat("x", 64))).Result
+		if !reflect.DeepEqual(record(strings.Repeat("x", 64)), result.Resdata) {
+			t.Errorf("a text at the bound gave %#v (%v)", result.Resdata, result.Err)
+		}
+		whole := false
+		result = plAnswered(t, "load", bound, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", ctype)
+			events := strings.Repeat(plStream, 1024)
+			for i := 0; i < 1024; i++ {
+				if _, err := io.WriteString(w, events); err != nil {
+					return
+				}
+			}
+			whole = true
+		}).Result
+		if result.Ok || "response_too_large" != fhErrCode(result.Err) || whole {
+			t.Errorf("expected response_too_large, got %v, read whole: %v", result.Err, whole)
+		}
+	})
+
+	t.Run("a-cleaned-copy-masks-a-secret-in-it-and-calls-it-no-file", func(t *testing.T) {
+		secret := "PIPELINE-STREAM-a1b2c3d4e5f6"
+		sdkopts := map[string]any{"clean": map[string]any{"values": []any{secret}, "mask": "[redacted]"}}
+		ctx := plAnswered(t, "load", sdkopts, plReply(200, ctype, "data: "+secret+"\n\n"))
+		shown, err := json.Marshal(ctx.Utility.Clean(ctx, ctx.Result.Body))
+		if err != nil || `{"$body":"data: [redacted]\n\n"}` != string(shown) {
+			t.Errorf("the cleaned copy holds %s (%v)", shown, err)
+		}
+	})
+
+	t.Run("direct-answers-its-text-as-the-data", func(t *testing.T) {
+		direct := func(answer http.HandlerFunc) map[string]any {
+			server := httptest.NewServer(answer)
+			defer server.Close()
+			res, err := newClient(atPath(map[string]any{"base": server.URL})).Direct(map[string]any{
+				"method": "POST", "path": "thing", "body": map[string]any{"stream": true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		for _, text := range []string{plStream, ""} {
+			res := direct(plReply(200, ctype+"; charset=utf-8", text))
+			if true != res["ok"] || text != res["data"] || text != res["text"] || nil != res["err"] {
+				t.Errorf("got %#v", res)
+			}
+		}
+		if res := direct(plReply(200, ctype, `{"id": "e1"}`)); !reflect.DeepEqual(map[string]any{"id": "e1"}, res["data"]) {
+			t.Errorf("one JSON value gave %#v", res)
+		}
+		for code, answer := range map[string]http.HandlerFunc{
+			"response_content_type": plReply(200, "text/html", plStream),
+			"request_status":        plReply(401, ctype, plStream),
+		} {
+			res := direct(answer)
+			if err, _ := res["err"].(error); true == res["ok"] || code != fhErrCode(err) {
+				t.Errorf("expected %s, got %#v", code, res)
+			}
+		}
+	})
+}
+
 func TestPipelineDirectLetsGo(t *testing.T) {
 	body := &fhLetGo{}
 	client := newClient(atPath(map[string]any{
@@ -543,6 +737,7 @@ func TestPipelineDirectLetsGo(t *testing.T) {
 				return fhHeld(200, body), errors.New("read: connection reset by peer")
 			},
 		},
+		"feature": map[string]any{"retry": map[string]any{"active": false}},
 	}))
 	res, err := client.Direct(map[string]any{"path": "/thing"})
 	if nil != err || true == res["ok"] {
@@ -555,7 +750,7 @@ func TestPipelineDirectLetsGo(t *testing.T) {
 
 func TestPipelineDirectLetsGoUnread(t *testing.T) {
 	shapes := map[string]int{}
-	for _, shape := range []string{"no content", "no reader", "read"} {
+	for _, shape := range []string{"no content", "no reader", "a null body", "read"} {
 		body := &fhLetGo{}
 		status := 200
 		if "no content" == shape {
@@ -571,9 +766,14 @@ func TestPipelineDirectLetsGoUnread(t *testing.T) {
 					if "no reader" == shape {
 						delete(res, "json")
 					}
+					if "a null body" == shape {
+						res["stream"], res["body"] = body, nil
+					}
 					return res, nil
 				},
 			},
+			// A cache would read the answer itself.
+			"feature": map[string]any{"cache": map[string]any{"active": false}},
 		}))
 		res, err := client.Direct(map[string]any{"path": "/thing"})
 		if nil != err || true != res["ok"] {
@@ -581,7 +781,8 @@ func TestPipelineDirectLetsGoUnread(t *testing.T) {
 		}
 		shapes[shape] = body.count()
 	}
-	if want := map[string]int{"no content": 1, "no reader": 1, "read": 0}; !reflect.DeepEqual(want, shapes) {
+	want := map[string]int{"no content": 1, "no reader": 1, "a null body": 1, "read": 0}
+	if !reflect.DeepEqual(want, shapes) {
 		t.Errorf("the answers were let go %v time(s)", shapes)
 	}
 }
@@ -637,7 +838,7 @@ func TestPipelinePrepareBody(t *testing.T) {
 				"body":      map[string]any{"kind": "none"},
 			}
 			ctx.Reqdata = c.data
-			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "headers": plHeaders(c.call)})
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "method": "PUT", "headers": plHeaders(c.call)})
 			ctx.Spec.Body = utility.PrepareBody(ctx)
 			if !reflect.DeepEqual(c.body, ctx.Spec.Body) {
 				t.Errorf("body: got %v, want %v", ctx.Spec.Body, c.body)
@@ -675,9 +876,13 @@ func TestPipelineMakeFetchDefContentType(t *testing.T) {
 		call, want map[string]any
 	}{
 		"a-delete-without-a-body-states-none":                   {method: "DELETE", want: map[string]any{}},
+		"a-post-without-a-body-states-none":                     {method: "POST", want: map[string]any{}},
+		"a-put-without-a-body-states-none":                      {method: "PUT", want: map[string]any{}},
+		"a-patch-without-a-body-states-none":                    {method: "PATCH", want: map[string]any{}},
 		"a-delete-without-a-body-keeps-the-one-its-call-passes": {method: "DELETE", call: own, want: own},
 		"a-delete-with-a-body-keeps-that-of-the-client":         {method: "DELETE", body: map[string]any{"x": 1}, want: plHeaders(nil)},
 		"a-get-without-a-body-keeps-that-of-the-client":         {method: "GET", want: plHeaders(nil)},
+		"a-head-without-a-body-keeps-that-of-the-client":        {method: "HEAD", want: plHeaders(nil)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client, utility := plClient(t, nil)
@@ -1381,4 +1586,93 @@ func TestPipelinePrepareAuth(t *testing.T) {
 			t.Errorf("a blank user should place no credential, got %v", value)
 		}
 	})
+}
+
+func TestPipelineFilePointErrorPastAByteOrderMark(t *testing.T) {
+	client, utility := plClient(t, nil)
+	ctx := plCtx(client, utility, nil)
+	ctx.Point = map[string]any{"response": map[string]any{"kind": "raw", "binary": true}}
+	ctx.Response = sdk.NewResponse(map[string]any{"status": 422, "body": "\uFEFF{\"id\":\"e1\"}"})
+	ctx.Result = sdk.NewResult(map[string]any{"status": 422})
+	utility.ResultBody(ctx)
+	if want := any(map[string]any{"id": "e1"}); !reflect.DeepEqual(want, ctx.Result.Body) {
+		t.Errorf("expected %v, got %v", want, ctx.Result.Body)
+	}
+}
+
+// A transport may answer with its json alone, as the README's does.
+func TestPipelineAnswerAndItsBody(t *testing.T) {
+	record := map[string]any{"id": "mock01"}
+	none := map[string]any{"Content-Length": "0"}
+
+	read := func(t *testing.T, more map[string]any, feature map[string]any) ([]any, int) {
+		calls := 0
+		off := map[string]any{"active": false}
+		client := newClient(atPath(map[string]any{"base": "http://h", "auth": off, "feature": feature, "system": map[string]any{
+			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
+				res := map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
+					"json": (func() any)(func() any { calls++; return record })}
+				for key, val := range more {
+					res[key] = val
+				}
+				return res, nil
+			}}}))
+		utility := client.GetUtility()
+		out := []any{}
+		for i := 0; i < 2; i++ {
+			ctx := plCtx(client, utility, nil)
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "prefix": "", "suffix": "",
+				"path": "a", "method": "GET", "headers": map[string]any{}, "step": "s"})
+			if _, err := utility.MakeRequest(ctx); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if _, err := utility.MakeResponse(ctx); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			out = append(out, []any{ctx.Result.Ok, ctx.Result.Body, fhErrCode(ctx.Result.Err)})
+			res, err := client.Direct(map[string]any{"path": "b"})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			out = append(out, []any{res["ok"], res["data"], res["err"]})
+		}
+		return out, calls
+	}
+
+	// What an operation and a raw request make of an answer, and the calls of
+	// its json in two of each, without the cache and with it.
+	for _, c := range []struct {
+		name          string
+		more          map[string]any
+		ok            bool
+		body          any
+		code          string
+		calls, cached int
+	}{
+		{"names-no-body", nil, true, record, "", 4, 2},
+		{"nil-body", map[string]any{"body": nil}, true, nil, "", 0, 0},
+		{"status-204", map[string]any{"status": 204}, true, nil, "", 0, 0},
+		{"no-length", map[string]any{"headers": none}, true, nil, "", 0, 0},
+		{"http-failure", map[string]any{"status": 500}, false, record, "request_status", 4, 4},
+	} {
+		want := []any{[]any{c.ok, c.body, c.code}, []any{c.ok, c.body, nil}}
+		want = append(want, want...)
+		for _, cache := range []bool{false, true} {
+			// A project may start retry or the cache for every client.
+			name, calls, off := c.name, c.calls, map[string]any{"active": false}
+			feature := map[string]any{"retry": off, "cache": off}
+			if cache {
+				name, calls = name+"-through-the-cache", c.cached
+				feature["cache"] = map[string]any{"active": true, "ttl": 10000}
+			}
+			t.Run(name, func(t *testing.T) {
+				if cache {
+					fhSkipWithout(t, "cache")
+				}
+				if got, count := read(t, c.more, feature); !reflect.DeepEqual(want, got) || calls != count {
+					t.Errorf("expected %v with %d calls of json, got %v with %d", want, calls, got, count)
+				}
+			})
+		}
+	}
 }

@@ -72,7 +72,11 @@ class ProjectNameBinaryResumePlugin
         if (($token['entity'] ?? null) !== $call['entity'] || ($token['slot'] ?? null) !== $call['slot']) {
             throw self::invalid($ctx, 'it is for another entity or slot');
         }
-        if (json_encode(self::canonical($token['match'] ?? [])) !== json_encode(self::canonical($call['match'] ?? []))) {
+        // The token an error carries is a cleaned copy, its match too.
+        $match = $call['match'] ?? [];
+        $matches = array_map(fn ($held) => json_encode(self::canonical($held)),
+            [$match, ($ctx->utility->clean)($ctx, $match)]);
+        if (!in_array(json_encode(self::canonical($token['match'] ?? [])), $matches, true)) {
             throw self::invalid($ctx, 'it is for another record');
         }
         if (!self::strong($token['etag'] ?? null)) {

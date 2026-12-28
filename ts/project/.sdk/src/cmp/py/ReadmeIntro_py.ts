@@ -7,6 +7,8 @@ import {
   nom,
 } from '@voxgig/apidef'
 
+import { pyAccessor } from './Language_py'
+
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
   const { target, ctx$: { model } } = props
@@ -26,7 +28,7 @@ const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
     .map((o) => '`' + o + '`').join(', ')
 
   if (exampleEntity) {
-    Content(`The SDK exposes the API as capitalised, semantic **Entities** — for example \`client.${nom(exampleEntity, 'Name')}()\` —${'' === opList ? '' : ` each
+    Content(`The SDK exposes the API as capitalised, semantic **Entities** — for example \`client.${pyAccessor(nom(exampleEntity, 'Name'))}()\` —${'' === opList ? '' : ` each
 carrying a small, uniform set of operations (${opList})`} instead of raw URL
 paths and query strings. You work with named resources and verbs, which
 keeps the cognitive load low.

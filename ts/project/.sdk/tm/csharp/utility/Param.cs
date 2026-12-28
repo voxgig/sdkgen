@@ -190,30 +190,63 @@ public static partial class SdkUtility
     }
 
     // The arguments a point declares in one location, query or header, each
-    // with the name it travels under and the value this call passes in its
-    // match or else its data. Unlike a path parameter, the entity's stored
-    // match and data never supply one.
-    internal static List<(string Name, string Wire, object? Val)> CallArgs(Context ctx, string kind)
+    // with the name it travels under, the value this call passes in its match
+    // or else its data, and whether the entity's match holds that. It gives one
+    // only to a call through a binary handle, which takes none of its own; no
+    // stored data gives one.
+    internal static List<(string Name, string Wire, object? Val, bool Held)> CallArgs(Context ctx, string kind)
     {
-        var args = new List<(string Name, string Wire, object? Val)>();
-        if (ctx.Point != null &&
-            StructUtils.GetPath(ctx.Point, StructUtils.Jt("args", kind)) is List<object?> defs)
+        var args = new List<(string Name, string Wire, object? Val, bool Held)>();
+        foreach (var ad in DeclaredArgs(ctx.Point, kind))
         {
-            foreach (var ad in defs)
+            if (ArgText(ad, "name") is not { } name)
             {
-                if (StructUtils.GetProp(ad, "name") is not string name || name == "")
-                {
-                    continue;
-                }
-                var wire = StructUtils.GetProp(ad, "orig") is string orig && orig != "" ? orig : name;
-                var val = ctx.Reqmatch == null ? null : StructUtils.GetProp(ctx.Reqmatch, name);
-                if (val == null && ctx.Reqdata != null)
-                {
-                    val = StructUtils.GetProp(ctx.Reqdata, name);
-                }
-                args.Add((name, wire, val));
+                continue;
             }
+            var own = StructUtils.GetProp(ctx.Reqmatch, name) ?? StructUtils.GetProp(ctx.Reqdata, name);
+            var val = own ?? HeldArg(ctx, ctx.Point, ad);
+            args.Add((name, ArgText(ad, "orig") ?? name, val, own == null && val != null));
         }
         return args;
+    }
+
+    internal static List<object?> DeclaredArgs(Dictionary<string, object?>? point, string kind) =>
+        point != null && StructUtils.GetPath(point, StructUtils.Jt("args", kind)) is List<object?> defs
+            ? defs
+            : new List<object?>();
+
+    private static string? ArgText(object? arg, string key) =>
+        StructUtils.GetProp(arg, key) is string text && text != "" ? text : null;
+
+    // Whether a binary handle, or an upload session, makes the call.
+    internal static bool ThroughHandle(Context ctx) => ctx.Ctrl?.Transfer != null;
+
+    // What the entity's match holds for an argument of a call through a
+    // handle, by its name or the name it is sent by, unless that is another
+    // argument's name.
+    private static object? HeldArg(Context ctx, Dictionary<string, object?>? point, object? arg)
+    {
+        if (!ThroughHandle(ctx))
+        {
+            return null;
+        }
+        var orig = ArgText(arg, "orig");
+        var val = StructUtils.GetProp(ctx.Match, ArgText(arg, "name"));
+        if (val != null || orig == null ||
+            new[] { "params", "query", "header", "cookie" }.Any(kind =>
+                DeclaredArgs(point, kind).Any(one => orig == ArgText(one, "name"))))
+        {
+            return val;
+        }
+        return StructUtils.GetProp(ctx.Match, orig);
+    }
+
+    // That or, for a query argument, what the client's params option gives.
+    internal static object? HandleArg(Context ctx, Dictionary<string, object?>? point, string kind, object? arg)
+    {
+        var held = HeldArg(ctx, point, arg);
+        return held == null && "query" == kind && ThroughHandle(ctx)
+            ? ParamDefault(ctx, ArgText(arg, "name") ?? "", ArgText(arg, "orig"))
+            : held;
     }
 }

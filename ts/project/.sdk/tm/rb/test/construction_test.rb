@@ -394,9 +394,11 @@ class ConstructionTest < Minitest::Test
       [{ "status" => 200, "statusText" => "OK", "headers" => {}, "json" => -> { {} }, "body" => "{}" }, nil]
     end
     # A base of the client's own: a write into the constant would move the
-    # expected URL with it.
+    # expected URL with it. A project may start cache for every client,
+    # which would answer the repeats, or add a prefix to every path.
     client = ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE.dup, "auth" => OFF,
-      "headers" => { "x-probe-a" => "1" }, "utility" => { "fetcher" => fetcher } }))
+      "path" => { "prefix" => "", "suffix" => "" }, "headers" => { "x-probe-a" => "1" },
+      "feature" => { "cache" => OFF }, "utility" => { "fetcher" => fetcher } }))
     point = { "parts" => [], "args" => { "params" => [] }, "params" => [], "alias" => {}, "transform" => {} }
     urls = nil
     call = lambda do
@@ -809,8 +811,9 @@ class ConstructionTest < Minitest::Test
 
   # A request the server refuses as unauthorized, for a client of these options:
   # the client, what it sent, and the message. Its operation declares the
-  # scheme's name as an argument, which the match gives or not.
-  def answer401(options, scheme = nil, match = nil)
+  # scheme's name as an argument, which the call's match gives or not, or that
+  # of the entity whose binary handle makes the call.
+  def answer401(options, scheme = nil, match = nil, held = nil)
     wire = nil
     fetcher = lambda do |_ctx, fullurl, fetchdef|
       wire = { "url" => fullurl, "headers" => lowered(fetchdef) }
@@ -825,7 +828,9 @@ class ConstructionTest < Minitest::Test
       args[where] = [{ "name" => name, "orig" => name, "kind" => where }]
     end
     point = { "parts" => [], "args" => args, "params" => [], "alias" => {}, "transform" => {} }
-    ctx = utility.make_context.call({ "opname" => "list", "point" => point, "reqmatch" => match }, client.get_root_ctx)
+    through = held.nil? ? {} : { "match" => held, "ctrl" => { "transfer" => { "slot" => "", "direction" => "write" } } }
+    ctx = utility.make_context.call({ "opname" => "list", "point" => point, "reqmatch" => match }.merge(through),
+      client.get_root_ctx)
     [utility.make_spec, utility.make_request, utility.make_response].each do |step|
       _, err = step.call(ctx)
       raise err unless err.nil?
@@ -1085,6 +1090,9 @@ class ConstructionTest < Minitest::Test
         yields = "query" == where_of(scheme) && 2 == i
         assert_equal yields ? "KEYED01" : "CALL01", carried(wire, scheme), ["an argument", own, wire].inspect
         refute yields && registered(client, "CALL01"), "what gave way was registered"
+        # Through a binary handle, what the entity's match holds is the call's own.
+        _, wire, = answer401(options.merge(own), scheme, nil, { name => "HELD01" })
+        assert_equal yields ? "KEYED01" : "HELD01", carried(wire, scheme), ["a handle", own, wire].inspect
         sent += yields ? 1 : 2
       end
     end

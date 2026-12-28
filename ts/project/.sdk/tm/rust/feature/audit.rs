@@ -95,7 +95,7 @@ impl AuditFeature {
         let record = ctx.util().clean(ctx, &record);
 
         self.records.push(record.clone());
-        let max = fopt_int(&self.options, "max", 1000) as usize;
+        let max = fopt_int(&self.options, "max", 1000).max(0) as usize;
         while self.records.len() > max {
             self.records.remove(0);
         }

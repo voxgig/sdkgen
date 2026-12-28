@@ -225,7 +225,7 @@ public class DebugFeature : BaseFeature
         lock (_lock)
         {
             Entries.Add(entry);
-            while (Entries.Count > max)
+            while (Math.Max(0, max) < Entries.Count)
             {
                 Entries.RemoveAt(0);
             }

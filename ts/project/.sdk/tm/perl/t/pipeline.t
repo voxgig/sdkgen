@@ -15,7 +15,10 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
 use Data::Dumper ();
+use IO::Socket::INET ();
+use JSON::PP ();
 use MIME::Base64 ();
+use POSIX ();
 use Cwd ();
 
 use ProjectNameSDK;
@@ -229,7 +232,7 @@ sub undeclared_body_spec {
   };
   $ctx->{reqdata} = $data;
   $ctx->{ctrl}{headers} = $call;
-  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a',
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a', 'method' => 'PUT',
     'headers' => { %{ $call || { 'content-type' => 'application/json' } } });
   $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
   $ctx->{spec}{body} = $utility->{prepare_body}->($ctx);
@@ -276,11 +279,11 @@ sub sent_headers {
 {
   my $client = { 'content-type' => 'application/json' };
   my $own = { 'Content-Type' => 'text/plain' };
-  is_deeply(sent_headers('DELETE'), {}, 'a DELETE without a body states no content type');
+  is_deeply(sent_headers($_), {}, "a $_ without a body states no content type") for qw(POST PUT PATCH DELETE);
   is_deeply(sent_headers('DELETE', undef, $own), $own,
     'a DELETE without a body keeps the content type its call passes');
   is_deeply(sent_headers('DELETE', { 'x' => 1 }), $client, 'a DELETE with a body keeps that of the client');
-  is_deeply(sent_headers('GET'), $client, 'and so does a GET without one');
+  is_deeply(sent_headers($_), $client, "and so does a $_ without one") for qw(GET HEAD);
 }
 
 
@@ -632,8 +635,10 @@ sub request_spec {
 
 sub direct_via {
   my ($fetch) = @_;
+  # A cache would read the answer itself, and retry ask for another.
   my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => { 'active' => 0 },
-    'base' => 'http://direct.test/api', 'system' => { 'fetch' => $fetch } }));
+    'base' => 'http://direct.test/api', 'system' => { 'fetch' => $fetch },
+    'feature' => { 'cache' => { 'active' => 0 }, 'retry' => { 'active' => 0 } } }));
   return $sdk->direct({ 'path' => '/thing' });
 }
 
@@ -647,14 +652,15 @@ sub direct_via {
 
 {
   my %shapes;
-  for my $shape (['no content', 204, 1], ['no reader', 200, 0], ['read', 200, 1]) {
+  for my $shape (['no content', 204, 1], ['no reader', 200, 0], ['a null body', 200, 1], ['read', 200, 1]) {
     my ($name, $status, $reads) = @$shape;
     my ($answer, $let) = counted($status, $reads);
+    $answer->{body} = undef if 'a null body' eq $name;
     my $res = direct_via(sub { return ($answer, undef) });
     ok($res->{ok}, "direct: $name, the call succeeds");
     $shapes{$name} = $let->{released};
   }
-  is_deeply(\%shapes, { 'no content' => 1, 'no reader' => 1, 'read' => 0 },
+  is_deeply(\%shapes, { 'no content' => 1, 'no reader' => 1, 'a null body' => 1, 'read' => 0 },
     'direct: an answer whose body direct() does not read is let go once: the answers were let go '
       . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes) . ' time(s)');
 }
@@ -721,6 +727,27 @@ for my $case (
   is(defined $err ? $err->{code} : $got, $url, "make_url: the path $path makes $url");
   ok(!exists(($ctx->{result}{resmatch} || {})->{api_key}),
     "make_url: no credential in the match of $path");
+}
+
+# A JSON library's boolean and the SDK's own go out as the same word.
+for my $case (
+  [Voxgig::Struct::JTRUE(), 'true'], [Voxgig::Struct::JFALSE(), 'false'],
+  [JSON::PP::true(), 'true'], [JSON::PP::false(), 'false'],
+) {
+  my ($on, $word) = @$case;
+  my $ctx = make_ctx();
+  $ctx->{point} = {
+    'method' => 'GET', 'parts' => ['lamp', '{on}'],
+    'args' => { 'params' => [{ 'name' => 'on', 'orig' => 'on', 'kind' => 'param' }] },
+  };
+  $ctx->{reqmatch} = { 'on' => $on, 'archived' => $on, 'flags' => [$on, 'x'] };
+  $ctx->{result} = ProjectNameResult->new({});
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => '/lamp/{on}');
+  $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
+  $ctx->{spec}{query} = $utility->{prepare_query}->($ctx);
+  my ($got, $err) = $utility->{make_url}->($ctx);
+  is(defined $err ? $err->{code} : $got, "http://h/lamp/$word?archived=$word&flags=$word&flags=x",
+    'make_url: a boolean of ' . ref($on) . " goes out as $word");
 }
 
 
@@ -1139,7 +1166,209 @@ SKIP: {
   });
   $ctx->{result} = ProjectNameResult->new({});
   $utility->{result_body}->($ctx);
-  ok(!defined $ctx->{result}{body}, 'result_body skips parsing when the body is absent');
+  ok(!defined $ctx->{result}{body}, 'result_body skips parsing when the body is undef');
+}
+
+{
+  my $ctx = make_ctx();
+  my @chunks = ("\xEF\xBB\xBF" . '{"id":"e1"}');
+  $ctx->{point} = { 'response' => { 'kind' => 'raw', 'binary' => Voxgig::Struct::JTRUE() } };
+  $ctx->{response} = ProjectNameResponse->new({ 'status' => 422, 'stream' => sub { shift @chunks } });
+  $ctx->{result} = ProjectNameResult->new({ 'status' => 422 });
+  $utility->{result_body}->($ctx);
+  is_deeply($ctx->{result}{body}, { 'id' => 'e1' },
+    "result_body reads a file point's JSON error past a byte-order mark");
+}
+
+
+# === an answer and its body ===
+# A transport may answer with its json alone, as the README's does.
+
+{
+  my $record = { 'id' => 'mock01' };
+  my $item = sub { return { %$record } };
+  my $nojson = sub { die "no json\n" };
+
+  # An answer, its json, what an operation and a raw request make of it, and the
+  # calls of json in two of each, without the cache and with it.
+  my @answers = (
+    ['one that names no body', {}, $item, [1, $record, undef], [1, $record, undef], 4, 2],
+    ['an undef body', { 'body' => undef }, $item, [1, undef, undef], [1, undef, undef], 0, 0],
+    ['a 204', { 'status' => 204 }, $item, [1, undef, undef], [1, undef, undef], 0, 0],
+    ['no length', { 'headers' => { 'Content-Length' => '0' } }, $item,
+      [1, undef, undef], [1, undef, undef], 0, 0],
+    ['a json that fails', {}, $nojson, [0, undef, "no json\n"], [1, undef, undef], 4, 4],
+    ['an HTTP failure', { 'status' => 500 }, $nojson,
+      [0, undef, 'request_status'], [0, undef, undef], 4, 4],
+    ['an HTTP failure that names a body', { 'status' => 500, 'body' => 'x' }, $nojson,
+      [0, undef, 'request_status'], [0, undef, undef], 4, 4],
+  );
+
+  my $operate = sub {
+    my ($c) = @_;
+    my $u = $c->get_utility;
+    my $ctx = make_ctx('client' => $c, 'utility' => $u);
+    $ctx->{spec} = spec_of('base' => 'http://h', 'prefix' => '', 'suffix' => '', 'path' => 'a');
+    my $done = eval { $u->{make_request}->($ctx); $u->{make_response}->($ctx); 1 };
+    return [0, undef, "$@"] unless $done;
+    my $result = $ctx->{result};
+    return [$result->{ok} ? 1 : 0, $result->{body}, $result->{err} && $result->{err}{code}];
+  };
+
+  my $has = ProjectNameConfig::shared_config()->{feature};
+  for my $cached (0, 1) {
+    SKIP: {
+      skip('no cache in this SDK', scalar @answers) if $cached && !defined $has->{cache};
+      for my $answer (@answers) {
+        my ($name, $more, $json, $operation, $direct, @calls) = @$answer;
+        my $calls = 0;
+        my $own = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+          'base' => 'http://h', 'auth' => { 'active' => 0 },
+          # A project may start retry or the cache for every client.
+          'feature' => { 'retry' => { 'active' => 0 }, 'cache' => $cached
+            ? { 'active' => Voxgig::Struct::JTRUE(), 'ttl' => 10000 } : { 'active' => 0 } },
+          'system' => { 'fetch' => sub {
+            return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {},
+              'json' => sub { $calls++; return $json->() }, %$more }, undef);
+          } },
+        }));
+        my @operated = map { $operate->($own) } 1 .. 2;
+        my @asked = map { my $res = $own->direct({ 'path' => 'b' });
+          [$res->{ok}, $res->{data}, $res->{err}] } 1 .. 2;
+        is_deeply([\@operated, \@asked, $calls],
+          [[$operation, $operation], [$direct, $direct], $calls[$cached]],
+          "$name is read by its json unless it says it has none"
+            . ($cached ? ', the same through the cache' : ''));
+      }
+    }
+  }
+}
+
+
+# === event stream ===
+
+# A server that answers with an event stream where the model gives JSON: its
+# text is the record.
+my $EVENTS = 'text/event-stream';
+my $TEXT = "event: ping\ndata: {\"id\": \"\x{e9}1\"}\n\ndata: [DONE]\n\n";
+
+# What $run answers for the base URL of a server that answers one request so,
+# from a child: perl serves nothing while it waits.
+sub serving {
+  my ($status, $type, $text, $run) = @_;
+  my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
+    Listen => 1, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+  my $base = 'http://127.0.0.1:' . $listen->sockport;
+  my $pid = fork();
+  die "fork: $!" unless defined $pid;
+  if (0 == $pid) {
+    my $conn = $listen->accept;
+    my ($head, $length) = ('', 0);
+    while (defined(my $line = <$conn>)) {
+      last if $line eq "\r\n";
+      $length = $1 if $line =~ /\Acontent-length:\s*(\d+)/i;
+    }
+    read($conn, my $body, $length) if $length;
+    utf8::encode($text);
+    print {$conn} "HTTP/1.1 $status X\r\nContent-Type: $type\r\nConnection: close\r\n\r\n$text";
+    close $conn;
+    # Windows forks a thread, where _exit ends the whole test process.
+    $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
+  }
+  close $listen;
+  my $out = $run->($base);
+  waitpid($pid, 0);
+  return $out;
+}
+
+sub events_client {
+  my (%options) = @_;
+  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => { 'active' => 0 }, %options }));
+}
+
+sub events_ran {
+  my ($opname, $status, $type, $text, %options) = @_;
+  my $sdk = events_client(%options);
+  my $u = $sdk->get_utility;
+  my $ctx = $u->{make_context}->({ 'opname' => $opname, 'client' => $sdk, 'utility' => $u }, $sdk->get_root_ctx);
+  $ctx->{point} = { 'response' => { 'kind' => 'json', 'media' => 'application/json' },
+    'transform' => { 'res' => '`body.item`' } };
+  return serving($status, $type, $text, sub {
+    $ctx->{spec} = spec_of('base' => $_[0], 'path' => 'thing', 'method' => 'POST');
+    for my $step (qw(make_request make_response make_result)) {
+      my (undef, $err) = $u->{$step}->($ctx);
+      die $err if $err;
+    }
+    return $ctx;
+  });
+}
+
+for my $opname (qw(load create update patch remove)) {
+  my $result = events_ran($opname, 200, $EVENTS, $TEXT)->{result};
+  is_deeply([$result->{ok}, $result->{err}, $result->{text}, $result->{resdata}], [1, undef, $TEXT, { '$body' => $TEXT }],
+    "event stream: its text is the record of a $opname, which no response transform reads");
+}
+
+for my $type ("$EVENTS; charset=utf-8", 'TEXT/Event-Stream', "$EVENTS;x=y") {
+  is_deeply(events_ran('create', 200, $type, $TEXT)->{result}{resdata}, { '$body' => $TEXT },
+    "event stream: $type is one");
+}
+
+{
+  my $result = events_ran('load', 200, $EVENTS, '')->{result};
+  is_deeply([$result->{ok}, $result->{resdata}], [1, { '$body' => '' }], 'event stream: an empty one is an empty text');
+  $result = events_ran('load', 204, $EVENTS, '')->{result};
+  is_deeply([$result->{ok}, $result->{resdata}], [1, undef], 'event stream: a 204 has none');
+}
+
+# A server may send plain JSON under this type, which has always given its record.
+is_deeply(events_ran('load', 200, $EVENTS, '{"item": {"id": "e1"}}')->{result}{resdata}, { 'id' => 'e1' },
+  'event stream: a body that is one JSON value is its record, not a text');
+
+for my $case (['list', 200, $EVENTS, 'response_content_type'], ['load', 200, 'text/html', 'response_content_type'],
+  ['load', 200, 'text/plain', 'response_content_type'], ['load', 401, $EVENTS, 'request_status']) {
+  my ($opname, $status, $type, $code) = @$case;
+  my $result = events_ran($opname, $status, $type, $TEXT)->{result};
+  is_deeply([$result->{ok}, $result->{err}{code}], [0, $code], "event stream: a $opname of $status $type keeps its error");
+  like($result->{err}{msg}, qr/body: event: ping/, 'event stream: the error quotes the body');
+}
+
+{
+  my %options = ('limit' => { 'buffer' => 64 });
+  is_deeply(events_ran('load', 200, $EVENTS, 'x' x 64, %options)->{result}{resdata}, { '$body' => 'x' x 64 },
+    'event stream: one within limit.buffer is kept');
+  my $err = events_ran('load', 200, $EVENTS, 'x' x 65, %options)->{result}{err};
+  is(is_sdk_error($err) ? $err->{code} : $err, 'response_too_large', 'event stream: a longer one is refused');
+}
+
+{
+  my $secret = 'PIPELINE-STREAM-a1b2c3d4e5f6';
+  my $ctx = events_ran('load', 200, $EVENTS, "data: $secret\n\n",
+    'clean' => { 'values' => [$secret], 'mask' => '[redacted]' });
+  is_deeply($ctx->{utility}{clean}->($ctx, $ctx->{result}{body}), { '$body' => "data: [redacted]\n\n" },
+    'event stream: a cleaned copy masks a secret in it, and calls it no file');
+}
+
+{
+  my $direct = sub {
+    return serving(@_, sub {
+      return events_client('base' => $_[0])->direct(
+        { 'method' => 'POST', 'path' => 'thing', 'body' => { 'stream' => 1 } });
+    });
+  };
+  for my $text ($TEXT, '') {
+    my $res = $direct->(200, "$EVENTS; charset=utf-8", $text);
+    utf8::decode(my $read = $res->{text});
+    is_deeply([$res->{ok}, $res->{data}, $read, $res->{err}], [1, $text, $text, undef],
+      'event stream: direct answers its text as the data');
+  }
+  is_deeply($direct->(200, $EVENTS, '{"id": "e1"}')->{data}, { 'id' => 'e1' },
+    'event stream: direct answers one JSON value as before');
+  for my $case ([200, 'text/html', 'response_content_type'], [401, $EVENTS, 'request_status']) {
+    my ($status, $type, $code) = @$case;
+    my $res = $direct->($status, $type, $TEXT);
+    is_deeply([$res->{ok}, $res->{err}{code}], [0, $code], "event stream: direct keeps the error of $status $type");
+  }
 }
 
 done_testing();

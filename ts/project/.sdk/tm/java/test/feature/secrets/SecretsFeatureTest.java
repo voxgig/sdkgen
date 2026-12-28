@@ -237,6 +237,8 @@ public class SecretsFeatureTest {
     // endpoint answers 500.
     Integer expires = null;
     Integer tokenok = null;
+    // The token endpoint answers by its text alone, after a byte-order mark.
+    boolean marked = false;
 
     @Override
     public synchronized Object apply(String url, Map<String, Object> fetchdef) {
@@ -270,6 +272,9 @@ public class SecretsFeatureTest {
         payload.put(respfield, token);
         if (expires != null) {
           payload.put("expires_in", expires);
+        }
+        if (marked) {
+          return map("status", 200, "body", "\uFEFF{\"" + respfield + "\":\"" + token + "\"}");
         }
         return response(200, payload);
       }
@@ -1150,6 +1155,16 @@ public class SecretsFeatureTest {
   }
 
   @Test
+  public void exchange_anAnswerOfItsTextAloneIsReadPastAByteOrderMark() {
+    Wire wire = new Wire();
+    wire.marked = true;
+    liveClient(wire, exchangeOpts()).direct(map("path", "/thing"));
+
+    assertEquals(1, wire.api().size());
+    credentialIs(wire.api().get(0).auth, "ACCESS01");
+  }
+
+  @Test
   public void exchange_refreshBuysAnAccessTokenAndASpentOneIsReboughtOnce() {
     Wire wire = new Wire();
     // First API call is refused, the retry succeeds.
@@ -1686,7 +1701,8 @@ public class SecretsFeatureTest {
       return res;
     };
     Map<String, Object> opts = map("base", BASE, "allow", map("op", List.of("direct")),
-        "system", map("fetch", counting));
+        // The project may give every client a prefix, which the paths below leave out.
+        "path", map("prefix", ""), "system", map("fetch", counting));
     opts.putAll(secrets);
     withSecrets(opts, ProjectNameSDK::new).direct(map("path", "/thing"));
     List<String> out = new ArrayList<>();

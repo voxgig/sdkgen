@@ -9,6 +9,16 @@
 const RAW_BODY = '$body'
 
 
+// A body's text as the JSON parser takes it, without a byte-order mark at its start.
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function jsonText(text) {
+  return '\uFEFF' === text[0] ? text.slice(1) : text
+}
+
+
 /**
  * @param {unknown} type
  * @returns {boolean}
@@ -40,6 +50,18 @@ function isTextMedia(type) {
  */
 function isBinaryResponse(point, type) {
   return true === point?.response?.binary || !isTextMedia(type)
+}
+
+
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+/**
+ * @param {any} status
+ * @param {any} headers
+ * @returns {boolean}
+ */
+function isEventStream(status, headers) {
+  return status < 400 && 204 !== status && 304 !== status && 'text/event-stream' ===
+    headerValue(headers, 'content-type').split(';')[0].trim().toLowerCase()
 }
 
 
@@ -295,12 +317,14 @@ module.exports = {
   declaredMedia,
   headerValue,
   isBinaryResponse,
+  isEventStream,
   isJsonMedia,
   isJsonRequest,
   isRawRequest,
   isRawValue,
   isStream,
   isTextMedia,
+  jsonText,
   mediaHeaders,
   defineHeader,
   rawBody,

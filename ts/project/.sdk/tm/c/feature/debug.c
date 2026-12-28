@@ -103,7 +103,8 @@ static void debug_finish(DebugFeature* df, Context* ctx, bool ok) {
 
   voxgig_list_push(voxgig_as_list(df->entries), voxgig_retain(entry));
   int64_t max = fopt_int(df->options, "max", 100);
-  while (voxgig_list_len(voxgig_as_list(df->entries)) > (size_t)max) {
+  while (0 < voxgig_list_len(voxgig_as_list(df->entries)) &&
+         max < (int64_t)voxgig_list_len(voxgig_as_list(df->entries))) {
     voxgig_list_erase(voxgig_as_list(df->entries), 0);
   }
 

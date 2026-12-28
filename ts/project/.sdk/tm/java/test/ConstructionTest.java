@@ -1068,9 +1068,10 @@ public class ConstructionTest {
       res.put("json", (Supplier<Object>) LinkedHashMap::new);
       return res;
     };
+    // A project may start cache for every client, which would answer the repeats.
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", KEYLESS_BASE,
         "auth", fhMap("active", false), "headers", fhMap("x-probe-a", "1"),
-        "utility", fhMap("fetcher", fetcher))));
+        "feature", fhMap("cache", fhMap("active", false)), "utility", fhMap("fetcher", fetcher))));
     Runnable call = () -> {
       Map<String, Object> res = client.direct(fhMap("path", "/probe", "method", "GET"));
       assertTrue(Boolean.TRUE.equals(res.get("ok")), "the request failed: " + res.get("err"));
@@ -1302,6 +1303,11 @@ public class ConstructionTest {
   // argument, which the match gives or not.
   static Refusal answer401(Map<String, Object> options, Map<String, Object> scheme,
       Map<String, Object> match) {
+    return refusedCall(options, scheme, fhMap("reqmatch", match));
+  }
+
+  static Refusal refusedCall(Map<String, Object> options, Map<String, Object> scheme,
+      Map<String, Object> call) {
     Map<String, Object> wire = new LinkedHashMap<>();
     Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
       wire.putAll(fhMap("url", fullurl, "headers", lowered(fetchdef)));
@@ -1324,7 +1330,7 @@ public class ConstructionTest {
     Map<String, Object> point = fhMap("parts", new ArrayList<>(), "args", args,
         "params", new ArrayList<>(), "alias", fhMap(), "transform", fhMap());
     Context ctx = utility.makeContext.apply(
-        fhMap("opname", "list", "point", point, "reqmatch", match), client.getRootCtx());
+        merged(fhMap("opname", "list", "point", point), call), client.getRootCtx());
     utility.makeSpec.apply(ctx);
     utility.makeRequest.apply(ctx);
     utility.makeResponse.apply(ctx);
@@ -1770,6 +1776,11 @@ public class ConstructionTest {
         assertEquals(yields ? "KEYED01" : "CALL01", carried(argued.wire(), scheme),
             "an argument with " + options + ": " + argued.wire());
         assertFalse(yields && registered(argued.client(), "CALL01"), "what gave way was registered");
+        // Through a binary handle, what the entity's match holds is the call's own.
+        Refusal filed = refusedCall(options, scheme, fhMap("match", fhMap(name, "HELD01"),
+            "ctrl", fhMap("transfer", fhMap("slot", "", "direction", "write"))));
+        assertEquals(yields ? "KEYED01" : "HELD01", carried(filed.wire(), scheme),
+            "a handle with " + options + ": " + filed.wire());
         sent += yields ? 1 : 2;
       }
     }

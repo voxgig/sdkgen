@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject;
@@ -370,13 +371,17 @@ fn default_http_fetch(
     let mut hops = 0;
     let mut left = false;
 
+    // One deadline for every hop and the body: the timeout feature's, or a bound
+    // in milliseconds, for a caller beneath that feature.
+    let until = ctx.until.get().or_else(|| match getp(fetchdef, "timeout") {
+        Value::Num(ms) if 0.0 < ms => Some(Instant::now() + Duration::from_millis(ms as u64)),
+        _ => None,
+    });
+
     let resp = loop {
         let mut req = agent.request(&method, &url);
-        // A bound in milliseconds, for a caller beneath the timeout feature.
-        if let Value::Num(ms) = getp(fetchdef, "timeout") {
-            if 0.0 < ms {
-                req = req.timeout(std::time::Duration::from_millis(ms as u64));
-            }
+        if let Some(until) = until {
+            req = req.timeout(until.saturating_duration_since(Instant::now()));
         }
         for (name, value) in &headers {
             req = req.set(name, value);
@@ -520,7 +525,9 @@ fn default_http_fetch(
         ]));
     }
 
-    if crate::utility::media::is_raw_response(&ctx.point.borrow()) {
+    let events = !ctx.point.borrow().is_noval()
+        && crate::utility::result_body::is_event_answer(ctx, status, &headers);
+    if events || crate::utility::media::is_raw_response(&ctx.point.borrow()) {
         return raw_response(ctx, resp, status, status_text, headers, limits);
     }
 
@@ -536,10 +543,11 @@ fn default_http_fetch(
             .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?,
     };
 
-    let parsed = if body_txt.trim().is_empty() {
+    let text = crate::utility::media::json_text(&body_txt);
+    let parsed = if text.trim().is_empty() {
         Ok(Value::Noval)
     } else {
-        crate::utility::jsonparse::json_parse(&body_txt)
+        crate::utility::jsonparse::json_parse(text)
     };
     let unreadable = parsed.is_err();
     let json_body = parsed.unwrap_or(Value::Noval);
@@ -554,9 +562,10 @@ fn default_http_fetch(
     ]))
 }
 
-// A raw body as its bytes, read no further than one byte past limit.buffer, and
-// not at all when its declared length is already past it: the raw reader
-// refuses either. Text stays a string; other bytes are a list of byte values.
+// A raw body, or an event stream's, as its bytes, read no further than one byte
+// past limit.buffer, and not at all when its declared length is already past it:
+// the bounded reader refuses either. Text stays a string; other bytes are a list
+// of byte values.
 fn raw_response(
     ctx: &Rc<Context>,
     resp: ureq::Response,
@@ -568,9 +577,7 @@ fn raw_response(
     use std::io::Read;
     let max = crate::utility::binary::max_buffer(ctx);
     let declared = resp.header("content-length").and_then(|v| v.trim().parse::<usize>().ok());
-    let gzip = resp
-        .header("content-encoding")
-        .map_or(false, |v| matches!(v.trim().to_ascii_lowercase().as_str(), "gzip" | "x-gzip"));
+    let encoding = resp.header("content-encoding").unwrap_or("").trim().to_ascii_lowercase();
     let mut bytes: Vec<u8> = Vec::new();
     if declared.map_or(true, |n| n <= max) {
         let reader: Box<dyn Read> = match limits {
@@ -579,10 +586,10 @@ fn raw_response(
             }
             _ => resp.into_reader(),
         };
-        let reader: Box<dyn Read> = if gzip { Box::new(flate2::read::GzDecoder::new(reader)) } else { reader };
         let file = ctx.transfer().is_some()
             && getp(&getp(&ctx.point.borrow(), "response"), "binary") == Value::Bool(true);
-        if let Err(e) = reader.take(max as u64 + 1).read_to_end(&mut bytes) {
+        let read = decoded(reader, &encoding).and_then(|r| r.take(max as u64 + 1).read_to_end(&mut bytes));
+        if let Err(e) = read {
             let declared = declared.map(|n| n as u64);
             return Err(match crate::utility::binary::sdk_error(&e) {
                 Some(found) => found,
@@ -594,10 +601,11 @@ fn raw_response(
     // A failure is read as any other: as JSON, else as unreadable.
     let (body, parsed) = match String::from_utf8(bytes) {
         Ok(text) => {
-            let parsed = if text.trim().is_empty() {
+            let json = crate::utility::media::json_text(&text);
+            let parsed = if json.trim().is_empty() {
                 Ok(Value::Noval)
             } else {
-                crate::utility::jsonparse::json_parse(&text)
+                crate::utility::jsonparse::json_parse(json)
             };
             (Value::str(text), parsed)
         }
@@ -612,6 +620,38 @@ fn raw_response(
         ("body", body),
         ("unreadable", Value::Bool(unreadable)),
     ]))
+}
+
+// The body with its coding undone as it is read. An empty one is empty.
+fn decoded(
+    mut reader: Box<dyn std::io::Read>,
+    encoding: &str,
+) -> std::io::Result<Box<dyn std::io::Read>> {
+    use std::io::Read;
+    let gzip = matches!(encoding, "gzip" | "x-gzip");
+    if !gzip && "deflate" != encoding {
+        return Ok(reader);
+    }
+    let mut head: Vec<u8> = Vec::new();
+    reader.by_ref().take(2).read_to_end(&mut head)?;
+    let (empty, zlib) = (head.is_empty(), zlib_wrapped(&head));
+    let whole = std::io::Cursor::new(head).chain(reader);
+    Ok(if empty {
+        Box::new(whole)
+    } else if gzip {
+        Box::new(flate2::read::GzDecoder::new(whole))
+    } else if zlib {
+        Box::new(flate2::read::ZlibDecoder::new(whole))
+    } else {
+        Box::new(flate2::read::DeflateDecoder::new(whole))
+    })
+}
+
+// Deflate is zlib-wrapped, or raw as some servers send it.
+fn zlib_wrapped(head: &[u8]) -> bool {
+    head.len() > 1
+        && head[0] & 0x0f == 8
+        && ((u16::from(head[0]) << 8) | u16::from(head[1])) % 31 == 0
 }
 
 // A gzip body as text, bounded as ureq's into_string bounds one.
@@ -629,8 +669,7 @@ fn read_gzip(reader: impl std::io::Read) -> Result<String, ProjectNameError> {
     Ok(String::from_utf8_lossy(&out).to_string())
 }
 
-// A deflate body as text, bounded as ureq's into_string bounds one. Deflate is
-// zlib-wrapped, or raw as some servers send it.
+// A deflate body as text, bounded as ureq's into_string bounds one.
 fn read_deflate(reader: impl std::io::Read) -> Result<String, ProjectNameError> {
     use std::io::Read;
     const LIMIT: usize = 10 * 1_024 * 1_024;
@@ -639,11 +678,8 @@ fn read_deflate(reader: impl std::io::Read) -> Result<String, ProjectNameError> 
     };
     let mut raw: Vec<u8> = Vec::new();
     reader.take((LIMIT + 1) as u64).read_to_end(&mut raw).map_err(fail)?;
-    let zlib = raw.len() > 1
-        && raw[0] & 0x0f == 8
-        && ((u16::from(raw[0]) << 8) | u16::from(raw[1])) % 31 == 0;
     let mut out: Vec<u8> = Vec::new();
-    if zlib {
+    if zlib_wrapped(&raw) {
         flate2::read::ZlibDecoder::new(&raw[..])
             .take((LIMIT + 1) as u64)
             .read_to_end(&mut out)

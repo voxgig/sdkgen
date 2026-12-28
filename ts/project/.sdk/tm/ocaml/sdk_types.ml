@@ -238,6 +238,8 @@ and response = {
   mutable rs_headers : value;
   mutable rs_json : value;        (* Func thunk or Noval *)
   mutable rs_body : value;
+  (* An answer that names no body is read by its json alone. *)
+  rs_json_only : bool;
   mutable rs_err : sdk_error option;
   (* Set by a transport that could not read a non-blank body as JSON. *)
   mutable rs_unreadable : bool;
@@ -577,7 +579,7 @@ and resume_env = {
 }
 
 and resume_plugin = {
-  rp_check : resume_token -> entity:string -> mtch:(string * string) list -> slot:string -> resume_token;
+  rp_check : resume_token -> entity:string -> matches:(string * string) list list -> slot:string -> resume_token;
   rp_receive : resume_env -> ctx -> response -> value -> resume_token option -> resume_expect -> sink_ops -> partial_ops -> unit;
 }
 

@@ -2,6 +2,7 @@ package KOTLINPACKAGE.core
 
 import java.util.function.Supplier
 
+import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.directCtrl
 import KOTLINPACKAGE.utility.directParams
@@ -334,16 +335,22 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
         }
       }
       val noBody = status == 204 || status == 304 || "0" == contentLength
+      val events = Media.isEventStream(status, headers)
 
       var jsonData: Any? = null
       var bodyErr: RuntimeException? = null
       if (!noBody) {
         val jf = Struct.getprop(fm, "json")
-        if (jf is Supplier<*>) {
+        if (jf is Supplier<*> && Response.hasBody(fm)) {
           // The supplier returns null on parse error in our fetcher.
-          jsonData = (jf as Supplier<Any?>).get()
+          jsonData = try {
+            (jf as Supplier<Any?>).get()
+          } catch (e: RuntimeException) {
+            if (!events) throw e
+            null
+          }
         }
-        if (true == Struct.getprop(fm, "unreadable")) {
+        if (true == Struct.getprop(fm, "unreadable") && !events) {
           val failed = if (status in 200..299) null else ctx.makeError(
             "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText"))
           bodyErr = Response.unreadableBody(ctx, status, headers, Struct.getprop(fm, "body"),
@@ -360,6 +367,9 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
       if (text is String &&
         !Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))) {
         out["text"] = text
+        if (events && jsonData == null) {
+          out["data"] = text
+        }
       }
       if (bodyErr != null) {
         out["err"] = utility.clean(ctx, bodyErr)

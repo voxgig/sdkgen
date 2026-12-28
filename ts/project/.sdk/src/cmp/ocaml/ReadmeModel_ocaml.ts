@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlVarName } from './utility_ocaml'
+import { ocamlAccessor } from './Language_ocaml'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -72,7 +72,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`Noval\`
 `)
 
   each(entityList, (ent: any) => {
-    const fn = ocamlVarName(ent.name)
+    const fn = ocamlAccessor(ent.name)
     const article = /^[aeiou]/i.test(ent.Name) ? 'an' : 'a'
     Content(`| \`${fn}\` | \`sdk_client -> value -> entity_obj\` | ${article.charAt(0).toUpperCase() + article.slice(1)} ${ent.Name} entity accessor. |
 `)

@@ -3,7 +3,7 @@
 const { BinarySourceBase, isBlob, isBytes, toBytes } = require('../../utility/BinaryUtility')
 const { RAW_BODY, headerValue } = require('../../utility/MediaUtility')
 const { numericOption, transferHosts } = require('../../utility/TransferUtility')
-const { OPTION, option } = require('../../utility/OptionUtility')
+const { apiOrigin, serverUrl } = require('../../utility/OriginUtility')
 
 
 const PLUGIN = new Map([['tus', 'session-tus'], ['ietf', 'session-rufh']])
@@ -233,19 +233,18 @@ function asSource(entity, source) {
 }
 
 
-function baseOrigin(ctx) {
-  try {
-    return new URL(option(ctx, OPTION.base)).origin
-  }
-  catch (_e) {
-    return undefined
-  }
+// The URL is on an origin the entity's operations go to: the client's base, or
+// a server that one of them declares.
+function ownOrigin(ctx, entity, url) {
+  const ops = Object.values(ctx.config?.entity?.[entity]?.op || {})
+  const servers = ops.flatMap((op) => op.points || []).flatMap((point) => point.servers || [])
+  return apiOrigin(ctx, url.href, { origins: servers.map((server) => serverUrl(ctx, server).url) })
 }
 
 
 // The API's own origin, or a host the hosts option names.
-function reachable(ctx, origin, url) {
-  if (url.origin === origin) return true
+function reachable(ctx, own, url) {
+  if (own) return true
   const hosts = transferHosts(ctx)
   return hosts.includes(url.hostname.toLowerCase()) || hosts.includes(url.host.toLowerCase())
 }
@@ -314,11 +313,15 @@ class BinarySessions {
   token(entity, def) {
     const state = this.state(entity)
     const record = entity.data() || {}
+    // resume() takes no list and no map in a token's match.
+    const match = Object.entries({
+      ...(null == record.id ? {} : { id: record.id }), ...(entity.match() || {}),
+    }).filter(([, val]) => null == val || 'object' !== typeof val)
     const token = {
       binary$: TOKEN,
       entity: entity.name,
       dialect: def.dialect,
-      match: { ...(null == record.id ? {} : { id: record.id }), ...(entity.match() || {}) },
+      match: Object.fromEntries(match),
       offset: whole(state.offset) ? state.offset : 0,
       size: whole(state.size) ? state.size : whole(record.size) ? record.size : undefined,
     }
@@ -362,7 +365,7 @@ class BinarySessions {
       if ('' !== url.username || '' !== url.password) {
         throw invalid('holds a session URL with credentials in it')
       }
-      if (!reachable(ctx, baseOrigin(ctx), url)) {
+      if (!reachable(ctx, ownOrigin(ctx, entity.name, url), url)) {
         throw invalid('holds a session URL on an origin this client does not reach')
       }
     }
@@ -376,7 +379,7 @@ class BinarySessions {
     state.size = token.size
     state.sha256 = token.sha256
     state.location = url?.href
-    state.origin = baseOrigin(ctx)
+    state.origin = url?.origin
     state.resumed = true
     return next
   }
@@ -592,7 +595,8 @@ class BinarySessions {
   // origin refuses the session unless the hosts option names its host.
   #origins(ctx, state) {
     if (null == state.location) return
-    if (!reachable(ctx, state.origin, new URL(state.location))) {
+    const url = new URL(state.location)
+    if (!reachable(ctx, url.origin === state.origin, url)) {
       throw ctx.error('binary_redirect_refused', 'The upload session is on another origin, ' +
         'which no append reaches unless the binary feature\'s hosts option names it.')
     }

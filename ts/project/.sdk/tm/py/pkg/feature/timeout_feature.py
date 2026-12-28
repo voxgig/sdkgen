@@ -5,16 +5,15 @@ import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.result_body import read_ahead
 from projectname_sdk.utility.transfer import cancel_body, transfer_of
 
 
 # Per-request timeout. Wraps the active transport with a deadline of `ms`
-# milliseconds (default 30000; <= 0 disables). The transport is synchronous
-# in Python, so the fetch definition is annotated with a `timeout` (in
-# seconds, for transports like urllib/requests that honour it) and the
-# elapsed time of each attempt is checked against the deadline; when the
-# deadline is exceeded the request resolves to a `timeout` error instead of
-# a late response. The clock (`now`) is injectable for deterministic tests.
+# milliseconds (default 30000; <= 0 disables), the answer's body included.
+# The transport is synchronous in Python, so the fetch definition carries a
+# `timeout` in seconds, and a `deadline` that the SDK's own transports hold
+# every read to. An attempt that ends past it is a `timeout` error.
 class ProjectNameTimeoutFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -57,10 +56,16 @@ class ProjectNameTimeoutFeature(ProjectNameBaseFeature):
         fetchdef["timeout"] = ms / 1000.0
 
         start = self._now()
-        res, err = inner(ctx, url, fetchdef)
-        elapsed = self._now() - start
+        fetchdef["deadline"] = time.monotonic() + fetchdef["timeout"]
 
-        if elapsed > ms:
+        def late():
+            return self._now() - start > ms
+
+        res, err = inner(ctx, url, fetchdef)
+        if err is None:
+            res = read_ahead(ctx, res, late)
+
+        if late():
             self._track(ctx, ms)
             cancel_body(res)
             return None, ctx.make_error("timeout",
@@ -72,7 +77,7 @@ class ProjectNameTimeoutFeature(ProjectNameBaseFeature):
         now = self.options.get("now")
         if callable(now):
             return now()
-        return time.time() * 1000
+        return time.monotonic() * 1000
 
     def _track(self, ctx, ms):
         client = self.client

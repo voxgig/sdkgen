@@ -197,6 +197,16 @@ internal static class FeatureOptions
         headers[name] = value;
     }
 
+    // Fpercall names headers a feature wrote anew for this call: the cache
+    // leaves them out of its key.
+    internal static void Fpercall(Context ctx, params string[] names)
+    {
+        var all = ctx.Out.TryGetValue("percall", out var had) && had is List<string> list
+            ? list : new List<string>();
+        all.AddRange(names);
+        ctx.Out["percall"] = all;
+    }
+
     // FresStatus extracts the numeric status from a transport-shaped response
     // (map with a "status" entry). Returns has=false when absent/non-numeric.
     internal static (int status, bool has) FresStatus(object? res)

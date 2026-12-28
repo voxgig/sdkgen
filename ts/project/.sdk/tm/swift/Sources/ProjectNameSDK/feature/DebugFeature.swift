@@ -187,7 +187,7 @@ public final class DebugFeature: BaseFeature {
     // above never saw.
     entry = fclean(ctx, entry)
 
-    let max = foptInt(options, "max", 100)
+    let max = Swift.max(0, foptInt(options, "max", 100))
     lock.lock()
     entries.append(entry)
     while entries.count > max {

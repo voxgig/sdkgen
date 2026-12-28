@@ -299,6 +299,8 @@ ${liveExcludedLines(plan).map((line) => '    note(' + perlLit(line) + ');\n').jo
     Content(`sub ${entity.name}_basic_setup {
   my ($extra) = @_;
   ${N}TestRunner::load_env_local();
+  # Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+  $extra //= { feature => { rbac => { permissions => ['*'] }, validate => { active => 0 } } };
 
   my $entity_data_file = Cwd::abs_path(
     "$FindBin::Bin/../${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${entity.Name}TestData.json");
@@ -678,6 +680,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 
   Content(`  };
 `)
+  Content(parentMatch(step, `${datavar}_up`, entity, hasEntIdU ? srcdatavar : undefined))
 
   if (step.s) {
     for (const spec of step.s) {
@@ -960,7 +963,7 @@ function failureTests(N: string, entity: ModelEntity): string {
 
   if (${N}Config::shared_config()->{feature}{rbac}) {
     my $denied = ${N}SDK->test(undef,
-      ${N}TestRunner::at_path({ feature => { rbac => { active => 1, deny => 1 } } }));
+      ${N}TestRunner::at_path({ feature => { rbac => { active => 1, rules => { '${entity.name}.list' => 'nobody' } } } }));
     my $denyerr = eval {
       my $next = $denied->${Entity}(undef)->stream('list', undef, undef);
       1 while defined $next->();

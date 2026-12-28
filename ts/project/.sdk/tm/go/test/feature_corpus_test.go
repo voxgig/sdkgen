@@ -229,20 +229,44 @@ func fcServerVariables(opts map[string]any) {
 	}
 }
 
-// A case's features, with the mock transport off where the case names no
-// test feature itself, so test mode answers from the case's script.
+// A case's features, and off where the case does not name it: the mock
+// transport, so test mode answers from the case's script, and each feature the
+// project starts for every client.
 func fcScripted(feature any) any {
 	carried, _ := sdk.MakeConfig()["feature"].(map[string]any)
-	list, listed := feature.([]any)
-	if _, has := carried["test"]; !has || (nil != feature && !listed) {
-		return feature
-	}
+	list, _ := feature.([]any)
+	byName, mapped := feature.(map[string]any)
+	named := map[string]bool{}
 	for _, item := range list {
-		if entry, _ := item.(map[string]any); "test" == entry["name"] {
-			return feature
+		entry, _ := item.(map[string]any)
+		name, _ := entry["name"].(string)
+		named[name] = true
+	}
+	outList := append([]any{}, list...)
+	outMap := map[string]any{}
+	for name, own := range byName {
+		named[name] = true
+		outMap[name] = own
+	}
+	for name, own := range carried {
+		entry, _ := own.(map[string]any)
+		options, _ := entry["options"].(map[string]any)
+		on := true == options["active"]
+		if "test" == name {
+			on = !mapped
+		}
+		if on && !named[name] {
+			outList = append(outList, map[string]any{"name": name, "active": false})
+			outMap[name] = map[string]any{"active": false}
 		}
 	}
-	return append(append([]any{}, list...), map[string]any{"name": "test", "active": false})
+	if mapped {
+		return outMap
+	}
+	if 0 == len(outList) {
+		return feature
+	}
+	return outList
 }
 
 // An `extend` entry a case names becomes a feature of that name whose stages
@@ -454,8 +478,12 @@ func fcUsableOps(want int, acts fcActs) []fcOp {
 	each := func(lists [][]string, val string) bool {
 		return !slices.ContainsFunc(lists, func(list []string) bool { return !slices.Contains(list, val) })
 	}
-	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
+	probe := fcClient(map[string]any{})
+	for _, cand := range fcCandidates(probe) {
 		if !each(acts.ops, strings.ToLower(cand.method)) {
+			continue
+		}
+		if acts.numbered && !fcPagesByNumber(probe, cand) {
 			continue
 		}
 		method := fcMethodSent(cand, map[string]any{})
@@ -472,17 +500,17 @@ func fcUsableOps(want int, acts fcActs) []fcOp {
 
 // fcActs is what some features act on: a list for each `ops` option, which
 // names operations, and for each `methods` option, which names request methods.
-type fcActs struct{ ops, methods [][]string }
+// The cases of `paging` script a list that is asked for by page number.
+type fcActs struct {
+	ops, methods [][]string
+	numbered     bool
+}
 
 func fcActsOn(features []string) fcActs {
 	named := func(key string) [][]string {
 		out := [][]string{}
 		for _, feature := range features {
-			node := sdk.SharedConfig()
-			for _, at := range []string{"feature", feature, "options"} {
-				node, _ = node[at].(map[string]any)
-			}
-			if vals, ok := node[key].([]any); ok {
+			if vals, ok := fcAt(sdk.SharedConfig(), "feature", feature, "options", key).([]any); ok {
 				list := []string{}
 				for _, val := range vals {
 					list = append(list, fmt.Sprint(val))
@@ -492,14 +520,57 @@ func fcActsOn(features []string) fcActs {
 		}
 		return out
 	}
-	return fcActs{ops: named("ops"), methods: named("methods")}
+	return fcActs{ops: named("ops"), methods: named("methods"),
+		numbered: slices.Contains(features, "paging") && fhHasFeature("paging")}
+}
+
+func fcAt(node any, path ...string) any {
+	for _, key := range path {
+		m, _ := node.(map[string]any)
+		node = m[key]
+	}
+	return node
+}
+
+// fcPagesByNumber says whether every endpoint of an operation is asked for by
+// page number and keeps the parts of a page where the cases of `paging` script
+// them.
+func fcPagesByNumber(client *sdk.ProjectNameSDK, op fcOp) bool {
+	named := func(role string) string {
+		if name, _ := fcAt(sdk.SharedConfig(), "feature", "paging", "options", "param", role).(string); name != "" {
+			return name
+		}
+		return role
+	}
+	page, cursor := named("page"), named("cursor")
+	for _, point := range fcPoints(client, op) {
+		at := func(part string) string {
+			path, _ := fcAt(point, "transform", "page", part).(string)
+			return strings.ReplaceAll(path, "`", "")
+		}
+		query, _ := fcAt(point, "args", "query").([]any)
+		inQuery := func(name string) bool {
+			return slices.ContainsFunc(query, func(arg any) bool {
+				return fcAt(arg, "name") == name || fcAt(arg, "orig") == name
+			})
+		}
+		body, _ := fcAt(point, "fields").([]any)
+		if fcAt(point, "kind") == "graphql" || at("cursor") != "" ||
+			!slices.Contains([]string{"", "body.next"}, at("next")) ||
+			!slices.Contains([]string{"", "body.has_more"}, at("more")) ||
+			slices.Contains(body, any(page)) || slices.Contains(body, any(cursor)) ||
+			(inQuery(cursor) && !inQuery(page)) {
+			return false
+		}
+	}
+	return true
 }
 
 // fcActingOps finds what a case may drive as `#OP1` and `#OP2`: each of its
 // features acts on them.
 func fcActingOps(found map[string][]fcOp, features ...string) []fcOp {
 	acts := fcActsOn(features)
-	key := fmt.Sprintf("%q", acts)
+	key := fmt.Sprintf("%q %q %t", acts.ops, acts.methods, acts.numbered)
 	if _, done := found[key]; !done {
 		found[key] = fcUsableOps(2, acts)
 	}
@@ -566,12 +637,7 @@ func fcItemArgs() map[string]any {
 // fcPoints reads an operation's endpoints from the client's config.
 func fcPoints(client *sdk.ProjectNameSDK, op fcOp) []any {
 	entity, opname, _ := strings.Cut(op.key, ".")
-	node := any(client.GetRootCtx().Config)
-	for _, key := range []string{"entity", entity, "op", opname, "points"} {
-		m, _ := node.(map[string]any)
-		node = m[key]
-	}
-	points, _ := node.([]any)
+	points, _ := fcAt(client.GetRootCtx().Config, "entity", entity, "op", opname, "points").([]any)
 	return points
 }
 
@@ -2008,8 +2074,12 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				actedOn = append(actedOn, list...)
 			}
 			if len(actedOn) > 0 && len(usable) == 0 {
-				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
-					name, strings.Join(actedOn, ", "))
+				paged := ""
+				if acts.numbered {
+					paged = ", by page number"
+				}
+				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s)",
+					name, strings.Join(actedOn, ", "), paged)
 				t.Skipf("this SDK has no usable operation the %s feature acts on", name)
 			}
 

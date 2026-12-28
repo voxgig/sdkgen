@@ -9,7 +9,7 @@ import {
 import { exampleValue, goVarName } from './utility_go'
 import { fileLang } from './fileexample_go'
 
-import { LANG } from './Language_go'
+import { LANG, goAccessor } from './Language_go'
 
 
 // Operation method spelling differs between Go and other languages — Go
@@ -64,7 +64,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 `)
     }
 
-    Content(`Create an instance: \`${eVar} := client.${entity.Name}(nil)\`
+    Content(`Create an instance: \`${eVar} := client.${goAccessor(entity.Name)}(nil)\`
 
 `)
 
@@ -118,7 +118,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`#### Example: Load
 
 \`\`\`go
-${eVar}, err := client.${entity.Name}(nil).Load(${loadArg}, nil)
+${eVar}, err := client.${goAccessor(entity.Name)}(nil).Load(${loadArg}, nil)
 if err != nil {
     panic(err)
 }
@@ -132,7 +132,7 @@ fmt.Println(${eVar}.(sdk.Entity).Data()) // the loaded entity's record
       Content(`#### Example: List
 
 \`\`\`go
-${entityListVar(eVar, LANG)}, err := client.${entity.Name}(nil).List(${listMatchArg(LANG, entity)}, nil)
+${entityListVar(eVar, LANG)}, err := client.${goAccessor(entity.Name)}(nil).List(${listMatchArg(LANG, entity)}, nil)
 if err != nil {
     panic(err)
 }
@@ -156,7 +156,7 @@ for _, item := range ${entityListVar(eVar, LANG)}.([]any) {
       Content(`#### Example: Create
 
 \`\`\`go
-result, err := client.${entity.Name}(nil).Create(map[string]any{
+result, err := client.${goAccessor(entity.Name)}(nil).Create(map[string]any{
 `)
       createItems.map((it: any) => {
         Content(`    ${litString(LANG, it.name)}: ${exampleValue(entity, entity.op && entity.op.create, it.name, 'example_' + it.name)},

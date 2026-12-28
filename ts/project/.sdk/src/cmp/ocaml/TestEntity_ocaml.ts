@@ -16,7 +16,8 @@ import {
   opReachable,
 } from '@voxgig/sdkgen'
 
-import { ocamlString, ocamlVarName } from './utility_ocaml'
+import { ocamlString } from './utility_ocaml'
+import { ocamlAccessor } from './Language_ocaml'
 
 
 // Generated per-entity test: the accessor yields an entity with the right
@@ -29,7 +30,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const { model } = props.ctx$
   const fileflow = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
 
-  const fn = ocamlVarName(entity.name)
+  const fn = ocamlAccessor(entity.name)
   const hasList = opReachable(entity.op?.list, [])
   // A plain load on a route that answers bytes is refused before it is sent.
   const ownBytes = entitySlots(entity).some((slot: any) => '' === slot.name && null != slot.read)
@@ -151,7 +152,8 @@ let () =
         (List.length (List.of_seq (ent2.e_stream "list" (empty_map ()) quiet))) 0;
       if Harness.has_feature "rbac" then begin
         let denied = Sdk_client.test_with Noval
-            (at_path (jo [("feature", jo [("rbac", jo [("active", Bool true); ("deny", Bool true)])])])) in
+            (at_path (jo [("feature", jo [("rbac", jo [("active", Bool true);
+              ("rules", jo [("${ocamlString(entity.name)}.list", Str "nobody")])])])])) in
         let dent = Sdk_client.${fn} denied Noval in
         let derr = (try ignore (List.of_seq (dent.e_stream "list" (empty_map ()) Noval)); None
                     with e -> Some e) in
@@ -226,7 +228,7 @@ let () =
 // shared fixture setup and no live mode, so every step runs offline against
 // the test feature's byte store and a text body is left to a live run.
 function fileFlowTest(entity: any, flow: any): string {
-  const fn = ocamlVarName(entity.name)
+  const fn = ocamlAccessor(entity.name)
   const idField = entity.id?.field || 'id'
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
   const created = steps.some((step: any) => 'create' === step.o)
@@ -298,7 +300,10 @@ function fileFlowTest(entity: any, flow: any): string {
   return `
 let () =
   test "${ocamlString(entity.name)}.file" (fun () ->
-      let client = Sdk_client.test_with (jo [("entity", jo [(${str(entity.name)}, jo [${seeded}])])]) Noval in
+      (* Where the project starts rbac or validate: this caller holds every permission, and its new record names no id. *)
+      let client = Sdk_client.test_with (jo [("entity", jo [(${str(entity.name)}, jo [${seeded}])])])
+          (at_path (jo [("feature", jo [("rbac", jo [("permissions", ja [Str "*"])]);
+                                        ("validate", jo [("active", Bool false)])])])) in
       let record = ref (empty_map ()) in
       let moved = ref 0 and offline = ref 0 in
       (* Each step addresses its record afresh: a read of text replaces an entity's data. *)

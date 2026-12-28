@@ -20,6 +20,15 @@ package ProjectNameUtilities;
 # declared argument name.
 our $RAW_BODY = '$body';
 
+# A body's text as the JSON parser takes it, without a byte-order mark at its
+# start, be the text bytes or characters.
+# (Str $text) -> Str
+sub json_text {
+  my ($text) = @_;
+  $text =~ s/\A(?:\xEF\xBB\xBF|\x{FEFF})//;
+  return $text;
+}
+
 # (Any $media) -> Bool
 sub is_json_media {
   my ($media) = @_;
@@ -49,6 +58,16 @@ sub is_binary_response {
   return is_text_media($type) ? 0 : 1;
 }
 
+# Whether an answer has a body to read. An undef one is no content; one left out
+# is read by the answer's json, unless its status or its length says none.
+# (HashRef $res) -> Bool
+sub has_body {
+  my ($res) = @_;
+  return ProjectNameHelpers::rb_truthy($res->{body}) if exists $res->{body};
+  return 0 if ($res->{status} // '') =~ /\A(?:204|304)\z/;
+  return '0' ne header_value($res->{headers}, 'content-length') ? 1 : 0;
+}
+
 # A header's value, from a map in any spelling.
 # (HashRef|undef $headers, Str $name) -> Str
 sub header_value {
@@ -59,6 +78,14 @@ sub header_value {
     return defined $headers->{$k} ? "$headers->{$k}" : '';
   }
   return '';
+}
+
+# A server's event stream: text, and no record. A 204 or a 304 has no body.
+# (Int $status, HashRef|undef $headers) -> Bool
+sub is_event_stream {
+  my ($status, $headers) = @_;
+  return 400 > $status && 204 != $status && 304 != $status
+    && header_value($headers, 'content-type') =~ m{\A\s*text/event-stream\s*(?:;|\z)}i ? 1 : 0;
 }
 
 our $MAX_SAFE = 9007199254740991;

@@ -17,6 +17,13 @@ Feature* feature_hmac_new(void);
 void feature_hmac_sha256(const unsigned char* key, size_t keylen, const unsigned char* data,
                          size_t datalen, unsigned char out[32]);
 
+// Where the secrets feature is built too, the SDK's prefix has renamed its copy.
+#undef sek_alloc
+#undef sek_sha256
+#undef sek_hmac_sha256
+#undef sek_hex
+#undef sek_sha256hex
+
 #define SEK_SHA256_LEN 32
 #define sek_pool void
 #define sek_alloc(pool, size) ((void)(pool), malloc(size))

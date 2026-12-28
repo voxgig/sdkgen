@@ -1,6 +1,7 @@
 
 
 import { cmp, Content } from '@voxgig/sdkgen'
+import { clojureAccessor } from './Language_clojure'
 
 
 const MainEntity = cmp(async function MainEntity(props: any) {
@@ -10,8 +11,8 @@ const MainEntity = cmp(async function MainEntity(props: any) {
   // The accessor name is the (lower-case) entity name; the entity namespace is
   // aliased e-<name> in the api ns require.
   Content(`
-;; ${entity.Name} accessor: (${entity.name} client data)
-(defn ${entity.name} [client data] (e-${entity.name}/make client data))
+;; ${entity.Name} accessor: (${clojureAccessor(entity.name)} client data)
+(defn ${clojureAccessor(entity.name)} [client data] (e-${entity.name}/make client data))
 `)
 })
 

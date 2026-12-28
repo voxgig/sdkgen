@@ -145,11 +145,11 @@ function javaOptionMap(pairs: OptionPairs): string {
 }
 
 
-// The options a quick start's client is given: its credential read from the
-// environment where the start shows one, each server variable the URL has no
-// default for, and each option the model requires.
-function quickOptions(model: any, target: any, showKey: boolean,
-  showSecret: boolean): OptionPairs {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
   return clientPairs(model, target, LANG, [
@@ -159,15 +159,16 @@ function quickOptions(model: any, target: any, showKey: boolean,
       [[secretId, `System.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
 }
 
 
-function quickClient(model: any, options: OptionPairs): string {
+function quickClient(model: any, options: OptionPairs, taken: string[] = []): string {
   const SDK = model.const.Name + 'SDK'
   return 0 === options.length ? `${SDK} client = new ${SDK}();\n` :
     'Map<String, Object> options = new java.util.LinkedHashMap<>();\n' +
-    javaOptionPuts(options, 'options', ['options', 'client']) +
+    javaOptionPuts(options, 'options', ['options', 'client', ...taken]) +
     `${SDK} client = new ${SDK}(options);\n`
 }
 

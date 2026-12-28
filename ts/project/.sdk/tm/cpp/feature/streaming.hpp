@@ -44,8 +44,11 @@ public:
     if (!result || result->err) return;
 
     result->streaming = true;
-    result->stream = [this, result]() -> std::vector<Value> {
-      return iterate(result);
+    // Weak: the producer lives on the result, whose entities it would keep.
+    std::weak_ptr<Result> kept = result;
+    result->stream = [this, kept]() -> std::vector<Value> {
+      ResultPtr held = kept.lock();
+      return held ? iterate(held) : std::vector<Value>();
     };
 
     std::lock_guard<std::mutex> hold(lock);

@@ -60,8 +60,9 @@ func resultBodyUtil(_ ctx: Context) -> Result {
   let result = ctx.result
 
   if let result = result {
-    if let resp = response, result.err == nil, resp.err == nil, result.status < 400,
-      gpath(ctx.point, "response", "kind").asString == "raw",
+    let reader = response.map { answerReader(ctx, result.status, $0.headers).reader } ?? ""
+    let raw = "text" == reader || "file" == reader
+    if let resp = response, raw, result.err == nil, resp.err == nil,
       let readRaw = ctx.utility?.codec["raw"] as? ((Context) throws -> Void)
     {
       do {
@@ -74,19 +75,27 @@ func resultBodyUtil(_ ctx: Context) -> Result {
     // An answer still unread, a file point's error among them, is read to a
     // bound for its preview, and the rest let go.
     var previewed = false
-    if let resp = response, let reader = resp.stream,
-      400 <= result.status || gpath(ctx.point, "response", "kind").asString == "raw"
-    {
+    if let resp = response, let unread = resp.stream, raw || "failed" == reader {
       previewed = true
-      let preview = boundedText(reader, errorBodyMax)
+      let preview = boundedText(unread, errorBodyMax)
       resp.cancel?()
       resp.stream = nil
       resp.body = .string(preview)
-      if let parsed = try? JSON.parse(preview) {
+      if let parsed = try? readJson(preview) {
         result.body = parsed
       }
     }
-    if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) {
+    if let resp = response, result.err == nil, resp.stream != nil || !isNil(resp.body),
+      "events" == reader
+    {
+      do {
+        try readEvents(ctx, resp, result)
+      } catch {
+        result.err = error
+      }
+      return result
+    }
+    if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) || resp.jsonOnly {
       result.body = jf()
     } else if let resp = response, result.err != nil, !previewed {
       resp.cancel?()
@@ -100,6 +109,278 @@ func resultBodyUtil(_ ctx: Context) -> Result {
   }
 
   return result!
+}
+
+// Which reader takes an answer's body, and the most bytes it takes: none of a
+// text whose stated length is past the bound, and of a longer one the byte
+// that refuses it. A raw request reads every answer whole.
+func answerReader(_ ctx: Context, _ status: Int, _ headers: Value) -> (reader: String, takes: Int64) {
+  if 400 <= status {
+    return ("failed", Int64(errorBodyMax))
+  }
+  let raw = gpath(ctx.point, "response", "kind").asString == "raw"
+  if raw, gpath(ctx.point, "response", "binary") == .bool(true) {
+    return ("file", 0)
+  }
+  if !raw, ctx.out["direct"] != nil || !isEventAnswer(ctx, status, headers) {
+    return ("json", Int64.max)
+  }
+  let max = maxBuffer(ctx)
+  let fits: Bool
+  switch headerInteger(headers, "content-length") {
+  case .value(let stated): fits = stated <= max
+  case .unfit: fits = false
+  case .undeclared: fits = true
+  }
+  return (raw ? "text" : "events", fits ? max + 1 : 0)
+}
+
+// An answer whose body is read now, as far as its reader takes it, and read
+// again by whoever comes next, the failure of this read included. The body is
+// let go once: by the pipeline, or when lapse ends.
+func readAhead(_ ctx: Context, _ res: Value, _ lapse: Lapse) -> Value {
+  guard let answer = res.asMap, !lapse.ended else { return res }
+  let status = toInt(gp(answer, "status"))
+  let headers = gp(answer, "headers")
+  let (reader, takes) = answerReader(ctx, status, headers)
+  if 204 == status || 304 == status || "file" == reader { return res }
+  if case .value(0) = headerInteger(headers, "content-length") { return res }
+
+  let again = VMap(answer.entries)
+  if let source = gp(answer, "stream").asNative as? (() throws -> Data?) {
+    if 0 == takes { return res }
+    let held = HeldBody(source, gp(answer, "cancel").asNative as? (() -> Void))
+    let next: () throws -> Data? = { try held.next() }
+    let release: () -> Void = { held.release() }
+    lapse.hold(release)
+    again.entries["stream"] = .nat(next)
+    again.entries["cancel"] = .nat(release)
+    if "json" != reader {
+      held.fill(takes)
+      return .map(again)
+    }
+  }
+  if "text" != reader, Response.hasBody(answer), let read = gp(answer, "json").asNative as? NativeCall0 {
+    let value = read()
+    again.entries["json"] = .nat({ () -> Value in value } as NativeCall0)
+  }
+  return .map(again)
+}
+
+// Tells a worker that no one waits for its answer any more: the body it reads
+// is let go then, or as soon as it holds one.
+final class Lapse: @unchecked Sendable {
+  private let lock = NSLock()
+  private var gone = false
+  private var release: (() -> Void)?
+
+  var ended: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return gone
+  }
+
+  func hold(_ release: @escaping () -> Void) {
+    lock.lock()
+    let late = gone
+    self.release = late ? nil : release
+    lock.unlock()
+    if late {
+      release()
+    }
+  }
+
+  // On a queue of its own: a body's cancel may wait for the read it would end.
+  func end() {
+    lock.lock()
+    gone = true
+    let held = release
+    release = nil
+    lock.unlock()
+    if let held = held {
+      DispatchQueue.global().async { held() }
+    }
+  }
+}
+
+// What was read of a body, then the failure that came or what is still
+// unread. Its source is let go once.
+private final class HeldBody: @unchecked Sendable {
+  private let source: () throws -> Data?
+  private let cancel: (() -> Void)?
+  private let lock = NSLock()
+  private var released = false
+  private var ahead = Data()
+  private var failed: Error?
+  private var ended = false
+
+  init(_ source: @escaping () throws -> Data?, _ cancel: (() -> Void)?) {
+    self.source = source
+    self.cancel = cancel
+  }
+
+  func fill(_ max: Int64) {
+    do {
+      while !ended && Int64(ahead.count) < max {
+        if let chunk = try source() {
+          ahead.append(chunk)
+        } else {
+          ended = true
+        }
+      }
+    } catch {
+      failed = error
+    }
+  }
+
+  func next() throws -> Data? {
+    if !ahead.isEmpty {
+      defer { ahead = Data() }
+      return ahead
+    }
+    if let failed = failed {
+      throw failed
+    }
+    return ended ? nil : try source()
+  }
+
+  func release() {
+    lock.lock()
+    let first = !released
+    released = true
+    lock.unlock()
+    if first {
+      cancel?()
+    }
+  }
+}
+
+// An event stream where the model gives JSON. A list keeps its error: a
+// stream is no list of records.
+private func isEventAnswer(_ ctx: Context, _ status: Int, _ headers: Value) -> Bool {
+  return ctx.op?.name != "list" && gpath(ctx.point, "response", "kind").asString != "raw"
+    && isEventStream(status, headers)
+}
+
+// An event stream's text as the record. JSON sent under this type is read as
+// JSON. A stream is read once, so its text comes first.
+private func readEvents(_ ctx: Context, _ response: Response, _ result: Result) throws {
+  if response.stream == nil, let read = response.jsonFunc {
+    let body = read()
+    if !isNil(body) {
+      result.body = body
+      result.text = response.body.asString
+      return
+    }
+  }
+  let text = try readText(ctx, response)
+  result.text = text
+  if let body = try? readJson(text), !isNil(body) {
+    result.body = body
+  } else {
+    result.body = textRecord(text)
+  }
+}
+
+// Whether the record is an event stream's text, which no response transform reads.
+private func isEventRecord(_ ctx: Context, _ result: Result) -> Bool {
+  guard let response = ctx.response, gp(result.body, rawBodyKey).asString != nil else { return false }
+  return isEventAnswer(ctx, result.status, response.headers)
+}
+
+// The whole body as text, within the bound.
+func readText(_ ctx: Context, _ response: Response?) throws -> String {
+  let bytes = try readBounded(ctx, response, maxBuffer(ctx), "response_too_large")
+  var text = String(decoding: bytes, as: UTF8.self)
+  if text.hasPrefix("\u{FEFF}") {
+    text.removeFirst()
+  }
+  return text
+}
+
+func textRecord(_ text: String) -> Value {
+  return .map(vm((rawBodyKey, .string(text))))
+}
+
+private func bodyTooLarge(_ ctx: Context, _ code: String, _ max: Int64, _ declared: Int64?)
+  -> ProjectNameError
+{
+  let what = declared.map { "of \($0) bytes exceeds" } ?? "is longer than"
+  return ctx.makeError(code, "response: body \(what) " + optionPath("limit.buffer") + " (\(max) bytes)")
+}
+
+// The whole body, refused past the bound: by its declared length before a
+// byte is read, else by the count as it arrives. A file's is also held to the
+// length it declares, and a read that fails is a truncated transfer.
+func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: String, _ file: Bool = false)
+  throws -> Data
+{
+  var declared: Int64? = nil
+  switch headerInteger(response?.headers ?? .noval, "content-length") {
+  case .value(let n):
+    declared = n
+  case .unfit:
+    response?.cancel?()
+    throw file ? ctx.makeError("binary_too_large", "response: body declares a length that does not " +
+      "fit a safe integer") : bodyTooLarge(ctx, code, max, nil)
+  case .undeclared:
+    break
+  }
+  if let declared = declared, max < declared {
+    response?.cancel?()
+    throw bodyTooLarge(ctx, code, max, declared)
+  }
+  let length = file ? declared : nil
+
+  if let reader = response?.stream {
+    var all = Data()
+    do {
+      while true {
+        let chunk: Data?
+        do {
+          chunk = try reader()
+        } catch {
+          throw file ? bodyFailure(ctx, error, Int64(all.count), length) : error
+        }
+        guard let got = chunk else {
+          break
+        }
+        all.append(got)
+        if let failed = lengthFailure(ctx, Int64(all.count), length, false) {
+          throw failed
+        }
+        if max < Int64(all.count) {
+          throw bodyTooLarge(ctx, code, max, nil)
+        }
+      }
+    } catch {
+      response?.cancel?()
+      throw error
+    }
+    if let failed = lengthFailure(ctx, Int64(all.count), length, true) {
+      throw failed
+    }
+    return all
+  }
+
+  let body = response?.body ?? .noval
+  let bytes: Data
+  switch body {
+  case .noval, .null:
+    bytes = Data()
+  case .string(let text):
+    bytes = Data(text.utf8)
+  default:
+    bytes = bytesOf(body) ?? Data(itemText(body).utf8)
+  }
+
+  if max < Int64(bytes.count) {
+    throw bodyTooLarge(ctx, code, max, nil)
+  }
+  if let failed = lengthFailure(ctx, Int64(bytes.count), length, true) {
+    throw failed
+  }
+  return bytes
 }
 
 // The most of an error answer's body read for its preview.
@@ -263,6 +544,11 @@ func transformResponseUtil(_ ctx: Context) -> Value {
   if let sp = ctx.spec { sp.step = "resform" }
 
   guard let result = ctx.result, result.ok else { return .noval }
+
+  if isEventRecord(ctx, result) {
+    result.resdata = result.body
+    return result.body
+  }
 
   guard let tfm = gp(ctx.point, "transform").asMap else { return .noval }
   let resform = gp(tfm, "res")

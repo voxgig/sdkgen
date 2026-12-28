@@ -87,7 +87,7 @@ const Main = cmp(async function Main(props: any) {
 
       List({ item: entity }, ({ item }: any) => {
         const cls = entityClassName(item, entityCollection(model))
-        return Line(`import { ${cls} } from './entity/${cls}'`)
+        return Line(`import type { ${cls} } from './entity/${cls}'`)
       })
 
       Line(`export type * from './${model.const.Name}Types'\n`)

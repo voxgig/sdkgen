@@ -54,6 +54,7 @@ import { ReadmeEntity } from './cmp/ReadmeEntity'
 import { ReadmeHowto } from './cmp/ReadmeHowto'
 import { ReadmeExplanation, explainDirect, explainFeatureClass, explainState } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
+import { ReadmeRefEvents } from './cmp/ReadmeRefEvents'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefFieldUse } from './cmp/ReadmeRefFieldUse'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
@@ -66,7 +67,7 @@ import { FeatureHook } from './cmp/FeatureHook'
 import { registerComponent } from './cmp/Registered'
 
 import { resolvedFor, liveHint, pointFacts, boundedFacts, hasLiveScenarios } from './helpers/resolved'
-import { definitionPlan } from './helpers/definitionPlan'
+import { definitionPlan, pointCredentials } from './helpers/definitionPlan'
 import { RAW_BODY, bodyNote, fieldsComment, opRawBody, opRequestBody } from './helpers/media'
 import { CODECS, CODEC_DIR, CODEC_TIERS, atTier, codecExcludes, codecSuite, codecTier, codecsUsed } from './helpers/codec'
 import { copiedFiles } from './helpers/copied'
@@ -114,22 +115,25 @@ import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { constructorNames, entityItemsPhrase, entityOpPhrase, entityCacheField, entityNames, matchTypeNames, memberNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
 import type { MatchTypeRule } from './helpers/naming'
+import { omittedMembers } from './helpers/omitted'
+import type { OmittedMembers } from './helpers/omitted'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
 import {
-  clientPairs, credentialIds, optionMap, optionPairs, optionPath, serverVariableOption,
+  clientPairs, credentialIds, optionMap, optionPairs, optionPath, optionVariables, serverVariableOption,
 } from './helpers/optionkey'
-import type { OptionPairs } from './helpers/optionkey'
+import type { OptionPairs, OptionVariable } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
 import type { Consumed } from './helpers/consumer'
 import {
-  idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems,
+  idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems, fileCallItems,
+  slotMatchItems, sessionMatchItems,
 } from './helpers/opExample'
 import type { PrimaryCall, ArgItem, MockExample, MockItem } from './helpers/opExample'
-import type { ExampleInput, ExampleParts, Grammar } from './helpers/exampleCall'
-import { entityName, exampleValue } from './helpers/exampleCall'
+import type { ExampleInput, ExampleParts, Grammar, OwnFetchLoad } from './helpers/exampleCall'
+import { entityName, exampleValue, ownFetchLoad } from './helpers/exampleCall'
 import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
@@ -1079,6 +1083,7 @@ export type {
   ExampleInput,
   ExampleParts,
   Grammar,
+  OwnFetchLoad,
   MockExample,
   MockItem,
   PrimaryCall,
@@ -1122,7 +1127,9 @@ export type {
   ManifestRead,
   FeatureDoc,
   OptionDoc,
+  OmittedMembers,
   OptionPairs,
+  OptionVariable,
 }
 
 export * from './legacy'
@@ -1213,6 +1220,7 @@ export {
   explainFeatureClass,
   explainState,
   ReadmeRef,
+  ReadmeRefEvents,
   ReadmeRefFeatures,
   ReadmeRefFieldUse,
   ReadmeRefServers,
@@ -1228,6 +1236,7 @@ export {
   boundedFacts,
   hasLiveScenarios,
   definitionPlan,
+  pointCredentials,
   RAW_BODY,
   bodyNote,
   fieldsComment,
@@ -1362,6 +1371,7 @@ export {
   constructorNames,
   matchTypeNames,
   memberNames,
+  omittedMembers,
   safeNames,
   typeNames,
   entityCacheField,
@@ -1407,10 +1417,14 @@ export {
   mockExample,
   entityName,
   exampleValue,
+  ownFetchLoad,
   requiredItems,
   requestExampleItems,
   sendsId,
   matchExampleItems,
+  fileCallItems,
+  slotMatchItems,
+  sessionMatchItems,
   featureOf,
   availableFeatures,
   findFeatureSources,
@@ -1431,6 +1445,7 @@ export {
   optionPairs,
   clientPairs,
   optionMap,
+  optionVariables,
   credentialIds,
   serverVariableOption,
   featureTags,

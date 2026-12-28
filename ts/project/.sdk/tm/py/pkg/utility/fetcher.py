@@ -13,14 +13,17 @@ import select
 import socket
 import ssl
 import threading
+import time
 import zlib
 from contextvars import ContextVar
 from urllib.parse import SplitResult, unquote, urljoin, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment  # type: ignore[attr-defined]
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.utility.media import json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
+from projectname_sdk.utility.result_body import event_answer, max_buffer
 from projectname_sdk.utility.transfer import (
     cancel_body, transfer_of, hop_refusal, redirect_refused, register_capability, timed_transfer,
     watch_signal)
@@ -511,14 +514,52 @@ class _ConnectTimeout(TimeoutError):
     pass
 
 
-# One request and its response, read whole, on a pooled connection; under
-# `stream`, a success body is left unread. A timeout is seconds, or a pair:
-# the connect's, then each read's.
+# The reads of an answer under one deadline, an instant of time.monotonic():
+# each waits for what is left of it.
+class _TimedReads(io.RawIOBase):
+    def __init__(self, sock: Any, source: Any, until: float) -> None:
+        super().__init__()
+        self._sock = sock
+        self._source = source
+        self._until = until
+
+    def makefile(self, *_args: Any, **_kw: Any) -> io.BufferedReader:
+        return io.BufferedReader(self)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, into: Any) -> Any:
+        left = self._until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        self._sock.settimeout(left)
+        return self._source.readinto1(into)
+
+    def close(self) -> None:
+        if not self.closed:
+            self._source.close()
+        super().close()
+
+
+# One request and its response, read whole, on a pooled connection; an answer
+# `unread` names keeps its body unread. A timeout is seconds, or a pair: the
+# connect's, then each read's. Both are cut to what is left until a deadline.
 def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: str | None,
               timeout: Any, trust: tuple[bytes | None, str] | None = None,
-              stream: bool = False,
-              bound: int | None = None) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
+              unread: Callable[[http.client.HTTPResponse], bool] | None = None,
+              bound: int | None = None,
+              until: float | None = None) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
     connect_t, read_t = timeout if isinstance(timeout, tuple) else (timeout, timeout)
+
+    def within(limit: Any) -> Any:
+        return limit if until is None else max(until - time.monotonic(), 0.001)
+
+    def answered(sock: Any, *args: Any, **kw: Any) -> http.client.HTTPResponse:
+        if until is not None:
+            sock = _TimedReads(sock, sock.makefile("rb"), until)
+        return http.client.HTTPResponse(sock, *args, **kw)
+
     parts = urlsplit(url)
     key = (parts.scheme, parts.hostname, parts.port, proxy, trust)
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
@@ -534,19 +575,20 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
     while True:
         reused = conn is not None
         if conn is None:
-            conn = _connect(parts, proxy, connect_t, trust)
-        conn.timeout = connect_t
+            conn = _connect(parts, proxy, within(connect_t), trust)
+        conn.timeout = within(connect_t)
+        cast(Any, conn).response_class = answered
         try:
             if conn.sock is None:
                 try:
                     conn.connect()
                 except TimeoutError as e:
                     raise _ConnectTimeout(str(e) or "connect timed out") from e
-            conn.sock.settimeout(read_t)
+            conn.sock.settimeout(within(read_t))
             conn.request(method, target, body=data, headers=sent)
             sock = conn.sock
             resp = conn.getresponse()
-            if stream and resp.status < 400:
+            if unread is not None and unread(resp):
                 return resp, _StreamBody(resp, conn, sock)
             if bound is not None and 400 <= resp.status:
                 raw = resp.read(bound)
@@ -635,9 +677,10 @@ def _request_headers(fetchdef: dict[str, Any]) -> dict[str, Any]:
 def _response(status: int, reason: str | None, headers: dict[str, str], body: str) -> dict[str, Any]:
     json_body: Any = None
     unreadable = False
-    if body.strip():
+    text = json_text(body)
+    if text.strip():
         try:
-            json_body = json.loads(body)
+            json_body = json.loads(text)
         except Exception:
             unreadable = True
 
@@ -649,6 +692,21 @@ def _response(status: int, reason: str | None, headers: dict[str, str], body: st
         "body": body,
         "unreadable": unreadable,
     }
+
+
+# An event stream need not end: this reads one byte past the bound, and the
+# result step refuses the text by that byte.
+def _read_events(body: Any, bound: int) -> bytes:
+    data = bytearray()
+    try:
+        while len(data) <= bound:
+            chunk = body.read(bound + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        body.close()
+    return bytes(data)
 
 
 # The standard library's transport: pooled keep-alive connections, no
@@ -670,16 +728,21 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
     timeout = timeout if isinstance(timeout, (int, float)) and timeout > 0 else None
     if timeout is None and isinstance(fetchdef.get("limits"), tuple):
         timeout = fetchdef["limits"]
+    until = fetchdef.get("deadline")
 
     pin, ca, untrusted = _tls_trust(ctx)
-    if untrusted is not None:
-        return None, untrusted
+    if ctx is not None and untrusted is not None:
+        return None, ctx.make_error("fetch_tls", untrusted)
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
     # An error answer to a file point is read to _ERROR_BODY_MAX.
     point = getattr(ctx, "point", None)
     stream = ctx is not None and "raw" == vs.getpath(point, "response.kind")
     bound = _ERROR_BODY_MAX if ctx is not None and vs.getpath(point, "response.binary") is True else None
+
+    def unread(resp: http.client.HTTPResponse) -> bool:
+        return resp.status < 400 if stream else \
+            ctx is not None and point is not None and event_answer(ctx, resp.status, _headers_of(resp))
 
     url = fullurl
     raw: bytes | _StreamBody | None = None
@@ -689,7 +752,8 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         while True:
             trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
             proxy = _proxy_for(url, fetchdef, trust is None)
-            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, stream, bound)
+            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, unread, bound,
+                                  until)
             resp_headers = _headers_of(resp)
             location = resp_headers.get("location")
             if not follow or resp.status not in _REDIRECT_STATUS or not location:
@@ -721,6 +785,16 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
                 headers = signed["headers"]
             url = nxt
             hops += 1
+        if isinstance(raw, _StreamBody):
+            raw.decode(resp_headers.get("content-encoding"))
+            if ctx is not None and not stream:
+                most = max_buffer(ctx)
+                raw = _read_events(raw, most)
+                # http.client ends a body that was cut short as if it were whole.
+                if len(raw) <= most and resp.length:
+                    raise http.client.IncompleteRead(raw, resp.length)
+        else:
+            raw = _decode(raw, resp_headers.get("content-encoding"))
     except Exception as e:
         if isinstance(raw, _StreamBody):
             raw.close()
@@ -730,7 +804,6 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         return None, str(e) or e.__class__.__name__
 
     if isinstance(raw, _StreamBody):
-        raw.decode(resp_headers.get("content-encoding"))
         return {
             "status": resp.status,
             "statusText": resp.reason or "OK",
@@ -739,7 +812,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         }, None
 
     # Bytes that are not text still reach the unreadable-body error.
-    body = _decode(raw, resp_headers.get("content-encoding")).decode("utf-8", errors="replace")
+    body = raw.decode("utf-8", errors="replace")
     return _response(resp.status, resp.reason, resp_headers, body), None
 
 

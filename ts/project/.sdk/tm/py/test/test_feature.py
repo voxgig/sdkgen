@@ -5,13 +5,21 @@
 # has_feature), driving the real generated feature class through the
 # offline harness pipeline against a simulated network.
 
+import http.server
+import importlib.util
 import io
 import json
 import re
 import threading
 import time
+from decimal import Decimal
 
 import pytest
+
+from projectname_sdk import ProjectNameSDK
+from projectname_sdk.core.operation import ProjectNameOperation
+from projectname_sdk.core.spec import ProjectNameSpec
+from projectname_sdk.utility.codec import CODEC
 
 from test.runner import at_path
 from test.feature_harness import (
@@ -22,8 +30,18 @@ from test.feature_harness import (
     make_client,
     make_clock,
     make_response,
+    make_texted,
     recording_server,
 )
+
+
+# What a feature that lists its records on the client keeps of them. The
+# default keeps a thousand.
+MAX_CASES = pytest.mark.parametrize("records,kept,options", [
+    (3, 2, {"max": 2}),
+    (3, 0, {"max": 0}),
+    (1001, 1000, {}),
+])
 
 
 def test_at_least_the_test_feature_is_present():
@@ -91,6 +109,16 @@ class TestNetsimFeature:
         res = h.op(op="load")
         assert res["result"].status == 429
         assert res["result"].headers["retry-after"] == "3"
+
+    @MAX_CASES
+    def test_keeps_the_last_max_records(self, records, kept, options):
+        h = make_client([{"name": "netsim",
+                          "options": dict(options, errorTimes=1, failTimes=2)}])
+        for _ in range(records):
+            h.op(op="load")
+        track = h.client._netsim
+        assert (track["calls"], len(track["applied"])) == (records, kept)
+        assert [r.get("failStatus") for r in track["applied"][:1]] == [503] * min(kept, 1)
 
     def test_inactive_netsim_does_not_wrap(self):
         h = make_client([{"name": "netsim", "options": {"active": False}}])
@@ -253,6 +281,20 @@ class TestRetryFeature:
         ])
         assert h.op(op="load")["result"].status == 500
 
+    @MAX_CASES
+    def test_keeps_the_last_max_records(self, records, kept, options):
+        clock = make_clock()
+        server, _calls = recording_server(
+            lambda n, _fd: make_response(503 if n <= records else 200, {}))
+        h = make_client([{"name": "retry",
+                          "options": dict(options, retries=records, minDelay=1, factor=1,
+                                          jitter=False, sleep=clock.sleep)}],
+                        server=server)
+        assert h.op(op="load")["ok"] is True
+        track = h.client._retry
+        assert (track["attempts"], len(track["retries"])) == (records, kept)
+        assert [r["attempt"] for r in track["retries"][:1]] == [2] * min(kept, 1)
+
     def test_does_not_retry_a_non_retryable_status(self):
         server, calls = recording_server(lambda _n, _fd: make_response(404))
         h = make_client([{"name": "retry",
@@ -276,6 +318,39 @@ class TestRetryFeature:
         res = h.op(op="load")
         assert res["ok"] is False
         assert state["n"] == 3
+
+    @pytest.mark.parametrize("raised", [True, False])
+    @pytest.mark.parametrize("code, want", [
+        ("fetch_getonly_block", [1, 0, 0]), ("fetch_tls", [1, 0, 0]),
+        ("hmac_secret", [1, 0, 0]), ("request_aborted", [1, 0, 0]),
+        ("timeout", [3, 2, 3]), ("netsim_conn", [3, 2, 3]), (None, [3, 2, 3])])
+    def test_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(self, code, want, raised):
+        clock = make_clock()
+        calls = []
+
+        def server(ctx, _url, _fetchdef):
+            calls.append(code)
+            err = RuntimeError("no answer") if code is None else ctx.make_error(code, "no answer")
+            if raised:
+                raise err
+            return None, err
+
+        h = make_client([{"name": "retry",
+                          "options": {"retries": 2, "minDelay": 1,
+                                      "jitter": False, "sleep": clock.sleep}}],
+                        server=server)
+        assert h.op(op="load")["ok"] is False
+        records = getattr(h.client, "_retry", {"retries": []})["retries"]
+        assert [len(calls), len(records), clock.time] == want
+
+    def test_a_fingerprint_that_is_none_is_refused_once(self):
+        from projectname_sdk import ProjectNameSDK
+        clock = make_clock()
+        client = ProjectNameSDK(at_path({
+            "base": "https://127.0.0.1:1", "auth": {"active": False}, "tls": {"fingerprint": "none"},
+            "feature": {"retry": {"active": True, "sleep": clock.sleep}}}))
+        res = client.direct({"path": "/w"})
+        assert (res["err"].code, clock.time) == ("fetch_tls", 0)
 
     def test_retries_a_transport_error_result(self):
         state = {"n": 0}
@@ -427,6 +502,191 @@ class TestTimeoutFeature:
         assert 1 == body.released, "the late answer was let go %d time(s)" % body.released
 
 
+_FILL = "x" * 20
+_FILE = {"kind": "raw", "media": "image/png", "binary": True}
+
+# An answer's status, type and text, what its point declares, and the body
+# the pipeline gives.
+_BODIES = {
+    "json": (200, "application/json", '{"why": "%s"}' % _FILL, {"kind": "json"}, {"why": _FILL}),
+    "events": (200, "text/event-stream", _FILL, {"kind": "json"}, {"$body": _FILL}),
+    "error": (500, "application/json", '{"why": "%s"}' % _FILL, _FILE, {"why": _FILL}),
+}
+if "raw" in CODEC:
+    _BODIES["text"] = (200, "text/csv", _FILL, {"kind": "raw", "media": "text/csv"}, {"$body": _FILL})
+_TEXT = _BODIES.get("text", _BODIES["events"])
+
+
+# The client options of each transport: the default, and the opt-in requests
+# transport where requests is installed.
+def _transports():
+    if importlib.util.find_spec("requests") is None:
+        return [{}]
+    from projectname_sdk.utility.requests_fetch import requests_fetch
+    return [{}, {"fetch": requests_fetch}]
+
+
+# A server whose nth answer is a body in parts, one at once and one after
+# each wait.
+class _SlowServer:
+    def __init__(self, body, reply):
+        self.sent = 0
+        self._quit = threading.Event()
+        status, ctype, text = body[:3]
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.sent += 1
+                parts, wait = reply(outer.sent)
+                size = (len(text) + parts - 1) // parts
+                self.send_response(status)
+                self.send_header("content-type", ctype)
+                self.end_headers()
+                try:
+                    for at in range(0, len(text), size):
+                        if 0 < at and outer._quit.wait(wait):
+                            return
+                        self.wfile.write(text[at:at + size].encode("utf-8"))
+                        self.wfile.flush()
+                except OSError:
+                    pass
+
+            def log_message(self, *_args):
+                pass
+
+        self._http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = "http://127.0.0.1:%d" % self._http.server_port
+
+    def __enter__(self):
+        threading.Thread(target=self._http.serve_forever, args=(0.01,), daemon=True).start()
+        return self
+
+    def __exit__(self, *_exc):
+        self._quit.set()
+        self._http.shutdown()
+        self._http.server_close()
+
+
+# A caller's body in tens of characters, the second after a wait or an error.
+class _Source(LetGo):
+    def __init__(self, text, wait=0, after=None):
+        super().__init__()
+        self.text = text
+        self.wait = wait
+        self.after = after
+        self.sent = 0
+
+    def read(self, _size=-1):
+        if 0 < self.sent:
+            time.sleep(self.wait)
+            if self.after is not None:
+                raise self.after
+        part = self.text[self.sent:self.sent + 10].encode("utf-8")
+        self.sent += len(part)
+        return part
+
+
+# The headers of an answer come at once and its body later: the deadline
+# holds until the body has been read.
+@pytest.mark.skipif(not has_feature("timeout"), reason="timeout not in this SDK")
+class TestTimeoutBody:
+
+    # One request through the pipeline's own steps, under a deadline of ms.
+    def _read(self, body, ms, base="http://h", fetch=None, **options):
+        if fetch is not None:
+            options["system"] = {"fetch": fetch}
+        client = ProjectNameSDK(at_path({
+            "auth": {"active": False}, "feature": {
+                "timeout": {"active": True, "ms": ms}, "retry": {"active": False}}, **options}))
+        utility = client.get_utility()
+        ctx = utility.make_context({"opname": "load"}, client.get_root_ctx())
+        ctx.op = ProjectNameOperation({"entity": "thing", "name": "load"})
+        ctx.point = {"response": body[3]}
+        ctx.spec = ProjectNameSpec({
+            "base": base, "path": "thing", "method": "GET", "headers": {}, "step": "s"})
+        utility.make_request(ctx)
+        utility.make_response(ctx)
+        return ctx.result
+
+    # A transport of the caller's that answers so.
+    def _answers(self, kind, **more):
+        return lambda _url, _fetchdef: ({
+            "status": kind[0], "statusText": "OK", "headers": {"content-type": kind[1]}, **more}, None)
+
+    @pytest.mark.parametrize("fetch", _transports())
+    @pytest.mark.parametrize("name", _BODIES)
+    def test_a_body_that_comes_before_the_deadline_is_read_as_ever(self, name, fetch):
+        body = _BODIES[name]
+        with _SlowServer(body, lambda _n: (5, 0.005)) as server:
+            result = self._read(body, 20000, server.base, **fetch)
+        assert (400 <= body[0]) == (result.err is not None), result.err
+        assert body[4] == result.body
+
+    @pytest.mark.parametrize("fetch", _transports())
+    @pytest.mark.parametrize("name", _BODIES)
+    def test_a_body_that_stalls_or_trickles_fails_at_the_deadline(self, name, fetch):
+        for parts, wait in ((2, 3), (20, 0.15)):
+            with _SlowServer(_BODIES[name], lambda _n: (parts, wait)) as server:
+                began = time.monotonic()
+                result = self._read(_BODIES[name], 200, server.base, **fetch)
+                took = time.monotonic() - began
+            assert "timeout" == getattr(result.err, "code", None), (parts, result.err)
+            assert took < 2, (parts, took)
+
+    @pytest.mark.parametrize("fetch", _transports())
+    def test_a_raw_request_is_held_to_it_too(self, fetch):
+        with _SlowServer(_BODIES["json"], lambda _n: (20, 0.15)) as server:
+            client = ProjectNameSDK(at_path({
+                "base": server.base, "auth": {"active": False}, **({"system": fetch} if fetch else {}),
+                "feature": {"timeout": {"active": True, "ms": 200}, "retry": {"active": False}}}))
+            began = time.monotonic()
+            res = client.direct({"path": "thing"})
+            took = time.monotonic() - began
+        assert "timeout" == getattr(res.get("err"), "code", None), res
+        assert took < 2, took
+
+    # The caller's own read cannot be ended, so it is late once it returns.
+    def test_a_transport_whose_answer_reads_its_body_late_is_held_to_it(self):
+        body = _BODIES["json"]
+        fetch = self._answers(body, body="late", json=lambda: time.sleep(0.05))
+        assert "timeout" == getattr(self._read(body, 10, fetch=fetch).err, "code", None)
+
+    def test_an_answer_is_let_go_once_whether_it_is_late_or_read(self):
+        for body in (_TEXT, _BODIES["error"]):
+            for ms, wait, code in ((20, 0.05, "timeout"),
+                                   (20000, 0, "request_status" if 400 <= body[0] else None)):
+                source = _Source(body[2], wait)
+                result = self._read(body, ms, fetch=self._answers(body, body=source))
+                assert (code, 1) == (getattr(result.err, "code", None), source.released), result.err
+
+    def test_a_body_that_breaks_off_keeps_its_error(self):
+        cut = OSError("cut")
+        source = _Source(_FILL, after=cut)
+        result = self._read(_TEXT, 20000, fetch=self._answers(_TEXT, body=source))
+        assert (cut, 1) == (result.err, source.released)
+
+    # A long text stops at the bound, and a file is not the pipeline's to read.
+    def test_a_body_is_read_no_further_than_the_pipeline_reads_it(self):
+        cases = [(_TEXT, "", 70, "response_too_large"), (_TEXT, "1000", 0, "response_too_large")]
+        if "raw" in CODEC:
+            cases.append(((200, "image/png", "", _FILE), "", 0, None))
+        for body, length, most, code in cases:
+            source = _Source("x" * 1000)
+            headers = {"content-type": body[1], "content-length": length}
+            result = self._read(body, 20000, limit={"buffer": 64},
+                                fetch=self._answers(body, headers=headers, body=source))
+            assert (code, most, 1) == (getattr(result.err, "code", None), source.sent, source.released)
+
+    @pytest.mark.skipif(not has_feature("retry"), reason="retry not in this SDK")
+    def test_retry_tries_an_attempt_again_whose_body_stalls(self):
+        with _SlowServer(_TEXT, lambda n: (2 if 1 == n else 1, 3)) as server:
+            result = self._read(_TEXT, 0, server.base, feature=[
+                {"name": "timeout", "active": True, "ms": 200},
+                {"name": "retry", "active": True, "count": 1, "delay": {"min": 0}}])
+        assert (None, _FILL, 2) == (result.err, result.text, server.sent)
+
+
 # --- ratelimit ----------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("ratelimit"),
                     reason="ratelimit not in this SDK")
@@ -529,6 +789,150 @@ class TestCacheFeature:
         assert json_func() == {"v": 1}
         assert json_func() == {"v": 1}
 
+    def test_each_answer_has_a_body_of_its_own(self):
+        text = ('{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,'
+                '"none":null,"empty":[],"bare":{}}')
+        server, calls = recording_server(lambda _n, _fd: make_texted(text))
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        want = json.loads(text)
+        miss = h.op(op="load", path="/w/1")
+        hit = h.op(op="load", path="/w/1")
+        for seen in (miss["data"], hit["data"]):
+            assert repr(seen) == repr(want)
+            seen["list"][1]["deep"] = "changed"
+            seen["id"] = "changed"
+            later = h.op(op="load", path="/w/1")["data"]
+            assert later == want, "a change to one answer reached a later one"
+        assert len(calls) == 1
+        assert hit["ctx"].response["body"] == text
+        for entry in h.feature("cache").store.values():
+            assert entry["snapshot"]["data"] is None, "the entry holds a parsed body beside the text"
+            assert entry["size"] == len(text)
+
+    def test_a_byte_order_mark_stays_in_the_text_alone(self):
+        text = '\ufeff{"id":"w1"}'
+        server, calls = recording_server(lambda _n, _fd: {**make_texted('{"id":"w1"}'), "body": text})
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        for _ in range(2):
+            res = h.op(op="load", path="/w/1")
+            assert res["data"] == {"id": "w1"}
+            assert res["ctx"].response["body"] == text
+        assert len(calls) == 1
+        assert [entry["size"] for entry in h.feature("cache").store.values()] == [len(text)]
+
+    # Read from its text, the price would be a float.
+    @pytest.mark.parametrize("text", ["not-used", '{"id":"w1","price":1.5,"list":[1,{"deep":true}]}'])
+    def test_values_come_back_as_the_transport_gave_them(self, text):
+        def made():
+            return {"id": "w1", "price": Decimal("1.5"), "list": [1, {"deep": True}]}
+
+        seed = made()
+        server, calls = recording_server(
+            lambda _n, _fd: dict(make_response(200, seed), body=text))
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        for _ in range(2):
+            seen = h.op(op="load", path="/w/1")["data"]
+            assert repr(seen) == repr(made())
+            seen["list"][1]["deep"] = "changed"
+            seen["id"] = "changed"
+            assert seed == made(), "a change reached the transport's own value"
+        seed["id"] = "theirs"
+        assert repr(h.op(op="load", path="/w/1")["data"]) == repr(made())
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("how", ["in place", "its own json"])
+    def test_keeps_what_a_wrapper_beneath_it_changed(self, how):
+        def reply(_n, _fd):
+            res = make_texted('{"id":"w1","name":"theirs"}')
+            if how == "in place":
+                res["json"]()["name"] = "ours"
+            else:
+                res["json"] = lambda: {"id": "w1", "name": "ours"}
+            return res
+
+        server, calls = recording_server(reply)
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        for _ in range(2):
+            assert h.op(op="load", path="/w/1")["data"] == {"id": "w1", "name": "ours"}
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("make,reads", [
+        pytest.param(lambda: make_texted('"' + "x" * 99 + '"'), 0, id="a-text-over-the-bound"),
+        pytest.param(lambda: make_texted('"x"', {"cache-control": "no-store"}), 0, id="no-lifetime"),
+        # How long values are shows only once they are read.
+        pytest.param(lambda: make_response(200, "x" * 99), 1, id="values-over-the-bound"),
+    ])
+    def test_hands_on_unread_what_it_will_not_store(self, make, reads):
+        res, seen = make(), []
+        want = res["json"]()
+        res["json"] = lambda: seen.append(want) or want
+        h = make_client([{"name": "cache", "options": {"ttl": 10000, "size": {"max": 100}}}],
+                        server=lambda _ctx, _url, _fd: (res, None))
+        out, err = h.utility.fetcher(h.rootctx, "http://api.test/w/1", {"method": "GET"})
+        assert err is None and len(seen) == reads
+        assert out["json"]() == want
+        assert h.client._cache["bypass"] == 1
+        assert len(h.feature("cache").store) == 0
+
+    @pytest.mark.parametrize("bound", [0, -1])
+    def test_a_max_of_zero_or_below_stores_nothing(self, bound):
+        server, _calls = recording_server(lambda n, _fd: make_texted('"' + str(n) + '"'))
+        h = make_client([{"name": "cache", "options": {"max": bound}}], server=server)
+        assert [h.op(op="load")["data"] for _ in range(2)] == ["1", "2"]
+        assert h.client._cache == {"hit": 0, "miss": 0, "bypass": 2}
+        assert len(h.feature("cache").store) == 0
+
+    def test_bounds_the_text_of_the_store(self):
+        sizes = {"/a": 40, "/b": 40, "/c": 40, "/large": 90, "/over": 101}
+        calls = []
+
+        def server(_ctx, url, _fd):
+            calls.append(url)
+            return make_texted('"' + "x" * (sizes[url.replace("http://api.test", "")] - 2) + '"'), None
+
+        h = make_client([{"name": "cache", "options": {"ttl": 10000, "size": {"max": 100}}}],
+                        server=server)
+        steps = [
+            ("/a", 1, 40), ("/b", 2, 80),
+            # The oldest goes, and the two newest stay.
+            ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80),
+            # Longer than the bound by itself: handed on whole, and nothing goes.
+            ("/over", 4, 80), ("/b", 4, 80),
+            ("/large", 5, 90), ("/large", 5, 90), ("/b", 6, 40),
+        ]
+        for n, (path, wanted, total) in enumerate(steps):
+            data = h.op(op="load", path=path)["data"]
+            assert (n, len(data)) == (n, sizes[path] - 2)
+            assert (n, len(calls), h.feature("cache")._size) == (n, wanted, total)
+        assert h.client._cache["bypass"] == 1
+
+    def test_an_entry_gives_its_text_back(self):
+        clock = make_clock()
+        server, _calls = recording_server(
+            lambda n, _fd: make_response(500) if n == 9 else make_texted('"' + str(n) + '"'))
+        h = make_client([{"name": "cache",
+                          "options": {"ttl": 10000, "max": 2, "now": clock.now}}],
+                        server=server)
+        steps = [
+            ("load", "/a", 0, 3),
+            ("load", "/a", 20000, 3),  # replaces the expired one
+            ("load", "/b", 0, 6),
+            ("load", "/c", 0, 6),  # evicts /a
+            ("update", "/b", 0, 3),
+            ("update", "/c", 0, 0),
+            ("load", "/d", 0, 3),
+            ("load", "/e", 20000, 6),
+            ("load", "/d", 0, 3),  # expired, and the read then failed
+        ]
+        for op, path, wait, total in steps:
+            clock.advance(wait)
+            h.op(op=op, path=path)
+            assert (op, path, h.feature("cache")._size) == (op, path, total)
+
     def test_a_body_that_declares_another_type_than_json_passes_by_unread(self):
         sent = []
 
@@ -549,20 +953,23 @@ class TestCacheFeature:
 
     def test_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once(self):
         shapes = {}
-        for shape, reads, mtype in (("no reader", False, None), ("read by its json", True, None),
+        for shape, reads, mtype in (("no reader", False, None), ("a null body", True, None),
+                                    ("read by its json", True, None),
                                     ("another type than json", False, "audio/wav")):
             body = LetGo()
             answer = held(200, body)
             if not reads:
                 del answer["json"]
+            if "a null body" == shape:
+                answer.update(stream=body, body=None)
             if mtype is not None:
                 answer["headers"] = {"content-type": mtype}
             server, _calls = recording_server(lambda _n, _fd, answer=answer: answer)
             h = make_client([{"name": "cache"}], server=server)
             h.op(op="load", path="/w/1")
             shapes[shape] = body.released
-        assert {"no reader": 1, "read by its json": 0, "another type than json": 0} == shapes, \
-            "the answers were let go %s time(s)" % shapes
+        assert {"no reader": 1, "a null body": 1, "read by its json": 0,
+                "another type than json": 0} == shapes, "the answers were let go %s time(s)" % shapes
 
     def test_keys_on_the_request_headers(self):
         server, calls = recording_server()
@@ -575,6 +982,34 @@ class TestCacheFeature:
         assert len(calls) == 2
         cache = [f for f in h.client.features if f.name == "cache"][0]
         assert "tenant-" not in "\n".join(cache.store.keys())
+
+    # A feature, the names it gives its headers, and a header of the caller's.
+    @pytest.mark.parametrize("name,headers,own", [
+        ("clienttrack", {}, "X-Client-Id"),
+        ("clienttrack", {"request": "X-Call"}, "X-Request-Id"),
+        ("telemetry", {}, "X-Mine"),
+        ("telemetry", {"trace": "X-A", "span": "X-B", "parent": "X-C"}, "traceparent"),
+    ])
+    def test_a_header_written_anew_for_each_call_stays_out_of_the_key(self, name, headers, own):
+        if not has_feature(name):
+            pytest.skip(name + " not in this SDK")
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}},
+                         {"name": name, "options": {"headers": headers}}], server=server)
+        sent = []
+        for mine in [{}, {}, {own: "a"}, {own: "b"}, {own: "b"}]:
+            h.op(op="load", path="/w/1", headers=mine)
+            sent.append(len(calls))
+        assert sent == [1, 1, 2, 3, 3]
+
+    @pytest.mark.skipif(not has_feature("idempotency"), reason="idempotency not in this SDK")
+    def test_idempotency_keys_keep_two_equal_writes_apart(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"methods": ["GET", "POST"]}},
+                         {"name": "idempotency"}], server=server)
+        h.op(op="create", path="/w")
+        h.op(op="create", path="/w")
+        assert len(calls) == 2
 
     def test_a_write_drops_its_collection(self):
         server, calls = recording_server()
@@ -864,6 +1299,17 @@ class TestTelemetryFeature:
         assert re.fullmatch(r"[0-9a-f]{32}", span["traceId"]) and span["traceId"].strip("0")
         assert re.fullmatch(r"[0-9a-f]{16}", span["spanId"]) and span["spanId"].strip("0")
 
+    @MAX_CASES
+    def test_keeps_the_last_max_spans(self, records, kept, options):
+        exported = []
+        h = make_client([{"name": "telemetry",
+                          "options": dict(options, exporter=exported.append)}])
+        for n in range(1, records + 1):
+            h.op(op="load", entity="w" + str(n))
+        track = h.client._telemetry
+        assert (len(exported), len(track["spans"]), track["active"]) == (records, kept, 0)
+        assert [s["name"] for s in track["spans"][:1]] == ["w2.load"] * min(kept, 1)
+
     def test_inactive_telemetry_records_nothing(self):
         h = make_client([{"name": "telemetry", "options": {"active": False}}])
         h.op(op="load")
@@ -884,6 +1330,14 @@ class TestDebugFeature:
         assert len(entries) == 1  # ring buffer capped at max
         assert len(seen) == 2
         assert seen[0]["headers"]["authorization"] == "[redacted]"
+
+    @pytest.mark.parametrize("bound", [0, -1])
+    def test_a_max_of_zero_or_below_keeps_nothing(self, bound):
+        seen = []
+        h = make_client([{"name": "debug", "options": {"max": bound, "onEntry": seen.append}}])
+        h.op(op="load")
+        h.op(op="list")
+        assert (len(h.client._debug["entries"]), len(seen)) == (0, 2)
 
     # Drives netsim as the simulated network: runnable only when this
     # SDK was generated with it (the harness skips absent features).
@@ -954,6 +1408,14 @@ class TestDebugFeature:
 # --- audit ---------------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("audit"), reason="audit not in this SDK")
 class TestAuditFeature:
+
+    @pytest.mark.parametrize("bound", [0, -1])
+    def test_a_max_of_zero_or_below_keeps_nothing(self, bound):
+        sink = []
+        h = make_client([{"name": "audit", "options": {"max": bound, "sink": sink.append}}])
+        h.op(op="load")
+        h.op(op="list")
+        assert (len(h.client._audit["records"]), len(sink)) == (0, 2)
 
     # Drives netsim as the simulated network: runnable only when this
     # SDK was generated with it (the harness skips absent features).
@@ -1223,8 +1685,268 @@ class TestClienttrackFeature:
 
 
 # --- paging ---------------------------------------------------------------------
+
+# What the config says of a list's paging, the answer the list gets, the
+# requests it sends and the record it leaves. One with "answers" gets them in
+# turn, and its record is that of the last one.
+PAGING_CASES = json.loads("""[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+  {"name": "a blank cursor",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a blank header",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+  {"name": "a cursor of 0", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+    "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a next page of 0",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "0"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a next page of false",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "more pages by their number", "query": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+      {"res": {"has_more": false}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "more pages by their number in the body", "fields": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "more pages and nothing to ask with",
+    "answers": [{"res": {"has_more": true}}],
+    "urls": ["/w?page=1"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
+    "answers": [{"res": {"next": "/w?page=1"}}],
+    "urls": ["/w?limit=5&page=1"],
+    "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+  {"name": "the page number just asked for",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+  {"name": "a cursor that comes back",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+  {"name": "a scroll until a page is empty", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+      {"res": [2], "headers": {"x-cursor": "s1"}},
+      {"res": [], "headers": {"x-cursor": "s1"}}],
+    "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "an empty page with a new cursor", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": "c2"}},
+      {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+    "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+    "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+    "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+  {"name": "a cursor beside an empty next cursor",
+    "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link to another origin",
+    "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+    "urls": ["/w?page=1"],
+    "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+      "hasMore": false, "unreachable": true}},
+  {"name": "a URL for the next page",
+    "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a path for the next page",
+    "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number where a next is a link", "options": {"next": "url"},
+    "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a next that is a page number", "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link inside a next",
+    "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+      {"res": {"next": {"page": 4}}}],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+    "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a next that is a flag", "query": ["page"],
+    "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+    "answers": [{"res": {"meta": {"after": true}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": {"id": 5}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+    "body": {"about": "x"},
+    "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+      {"res": {"next_cursor": {}}}],
+    "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+    "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+  {"name": "a page count", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+    "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+    "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+      {"res": {"pages": [3], "limit": 2, "total": 4}}],
+    "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+  {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+      {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+    "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size of 0", "query": ["page"],
+    "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next link whose URL holds a comma", "query": ["page"],
+    "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+    "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a link that is not next", "query": ["page"],
+    "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside an empty header", "query": ["page"],
+    "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a next of null", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3, "next": null}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+    "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count on a route that takes no page",
+    "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+      {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+    "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+      {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+      {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+    "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+    "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+  {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+    "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+]""")
+
+
+# A point as the generated config writes it.
+def paging_point(case):
+    if "vars" in case:
+        return {"kind": "graphql", "method": "POST", "graphql": {
+            "vars": [{"name": name} for name in case["vars"]],
+            "page": {"connpath": "data.w", "cursor": "pageInfo.endCursor",
+                     "more": "pageInfo.hasNextPage"}}}
+    query = [{"name": name, "orig": name, "kind": "query"} for name in case.get("query", [])]
+    transform = {"res": "`body.items`"}
+    if "page" in case:
+        transform["page"] = {part: "`" + path + "`" for part, path in case["page"].items()}
+    point = {"kind": "http", "method": "GET", "args": {"query": query}, "transform": transform}
+    if "fields" in case:
+        point.update(method="POST", fields=case["fields"])
+    return point
+
+
 @pytest.mark.skipif(not has_feature("paging"), reason="paging not in this SDK")
 class TestPagingFeature:
+
+    @pytest.mark.parametrize("case", PAGING_CASES, ids=[case["name"] for case in PAGING_CASES])
+    def test_follows_what_the_config_says(self, case):
+        answers = case.get("answers", [case])
+
+        def reply(n, _fd):
+            answer = answers[min(n, len(answers)) - 1]
+            return make_response(200, answer["res"], answer.get("headers"))
+
+        server, calls = recording_server(reply)
+        h = make_client([{"name": "paging", "options": case.get("options")}],
+                        server=server)
+        pg = {}
+        for n, url in enumerate(case["urls"]):
+            point = paging_point(case)
+            body = dict(case["body"]) if "body" in case else None
+            h.op(op="list", method=point["method"], path="/w", point=point, body=body,
+                 ctrl={"paging": pg})
+            assert calls[n]["url"] == "http://api.test" + url
+            if "bodies" in case:
+                assert json.loads(calls[n]["fetchdef"]["body"]) == case["bodies"][n]
+            if n < len(answers) - 1:
+                assert pg["hasMore"] is True
+            if n == len(answers) - 1:
+                assert {part: pg.get(part) for part in case["paging"]} == case["paging"]
 
     def test_stamps_page_limit_and_reads_header_signals(self):
         server, calls = recording_server(lambda _n, _fd: make_response(

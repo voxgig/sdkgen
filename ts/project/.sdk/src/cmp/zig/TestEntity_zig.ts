@@ -103,7 +103,7 @@ test "${method}_stream_error" {
     if (fh.fh_has_feature("rbac")) {
         const deny = h.jo(&.{.{ "feature", h.jo(&.{.{ "rbac", h.jo(&.{
             .{ "active", h.vbool(true) },
-            .{ "deny", h.vbool(true) },
+            .{ "rules", h.jo(&.{.{ "${entity.name}.list", h.vstr("nobody") }}) },
         }) }}) }});
         switch (sdk.test_sdk(vnull(), fh.at_path(deny)).${method}(vnull()).stream("list", vnull(), vnull())) {
             .err => |er| try std.testing.expect(std.mem.eql(u8, er.code, "rbac_denied")),

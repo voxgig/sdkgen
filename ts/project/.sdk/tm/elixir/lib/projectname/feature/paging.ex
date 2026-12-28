@@ -18,11 +18,23 @@ defmodule ProjectName.Feature.Paging do
 
   @origin_re ~r/^[a-z][a-z0-9+.-]*:\/\/[^\/?#]*/i
 
+  # What the next page can be asked for with, best first.
+  @parts ["cursor", "next", "nextPage"]
+
+  # The places of a next page in a body. A body with one of them, even an empty
+  # one, says there whether a page follows, and its counts are not read.
+  @places ~w(next cursor nextCursor next_cursor nextPage next_page hasMore has_more)
+
+  @pages ~w(totalPages total_pages pageCount page_count lastPage last_page numPages num_pages pages)
+
+  @sizes ~w(pageSize page_size perPage per_page itemsPerPage items_per_page limit)
+
   def new do
     f = F.base("paging")
     F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
     F.install(f, "PreRequest", fn ctx -> pre_request(f, ctx) end)
-    F.install(f, "PreResult", fn ctx -> pre_result(f, ctx) end)
+    F.install(f, "PreResult", fn ctx -> read(f, ctx, false) end)
+    F.install(f, "PreDone", fn ctx -> pre_done(f, ctx) end)
     f
   end
 
@@ -36,16 +48,7 @@ defmodule ProjectName.Feature.Paging do
       spec = S.getprop(ctx, "spec")
 
       if spec != nil do
-        query =
-          case S.getprop(spec, "query") do
-            nil ->
-              q = S.jm([])
-              S.setprop(spec, "query", q)
-              q
-
-            q ->
-              q
-          end
+        if S.getprop(spec, "query") == nil, do: S.setprop(spec, "query", S.jm([]))
 
         opts = F.opts(f)
         page_param = por(S.getprop(opts, "pageParam"), "page")
@@ -61,35 +64,36 @@ defmodule ProjectName.Feature.Paging do
         # string. This hook runs after make_spec, so spec.body already holds
         # the { query, variables } envelope, and before make_fetch_def
         # serialises it.
-        if "graphql" == S.getprop(S.getprop(ctx, "point"), "kind") do
+        point = S.getprop(ctx, "point")
+
+        if graphql?(point) do
           graphql_pre_request(f, ctx, paging)
         else
-          cond do
-            S.getprop(paging, "cursor") != nil ->
-              S.setprop(query, cursor_param, S.getprop(paging, "cursor"))
+          next = S.getprop(paging, "next")
+          linked = is_binary(next) and not foreign?(next, S.getprop(spec, "base"))
 
-            is_binary(S.getprop(paging, "next")) and
-                not foreign?(S.getprop(paging, "next"), S.getprop(spec, "base")) ->
-              follow(spec, S.getprop(paging, "next"))
+          case Enum.find(order(f, point), &if(&1 == "next", do: linked, else: S.getprop(paging, &1) != nil)) do
+            "cursor" ->
+              S.setprop(place(ctx, cursor_param), cursor_param, S.getprop(paging, "cursor"))
 
-            S.getprop(query, page_param) == nil ->
+            "next" ->
+              follow(spec, next)
+
+            _ ->
               # A record written back by pre_result holds the page just fetched
               # as "page" and the one to fetch as "nextPage", so nextPage wins.
               page = S.getprop(paging, "nextPage")
               page = if page == nil, do: S.getprop(paging, "page"), else: page
-              page = if page == nil, do: por(S.getprop(opts, "startPage"), 1), else: page
-              S.setprop(query, page_param, page)
 
-            true ->
-              nil
+              page =
+                if page == nil and not by_cursor?(point, cursor_param, page_param),
+                  do: start_page(f),
+                  else: page
+
+              fill(ctx, page_param, page)
           end
 
-          limit = S.getprop(opts, "limit")
-          query = S.getprop(spec, "query")
-
-          if limit != nil and S.getprop(query, limit_param) == nil do
-            S.setprop(query, limit_param, limit)
-          end
+          fill(ctx, limit_param, S.getprop(opts, "limit"))
         end
       end
     end
@@ -158,7 +162,18 @@ defmodule ProjectName.Feature.Paging do
     nil
   end
 
-  defp pre_result(f, ctx) do
+  # Only now are the records of a page unwrapped. One without any ends a scroll.
+  defp pre_done(f, ctx) do
+    result = S.getprop(ctx, "result")
+    records = S.getprop(result, "resdata")
+
+    if S.getprop(result, "paging") != nil and S.islist(records) and S.isempty(records),
+      do: read(f, ctx, true)
+
+    nil
+  end
+
+  defp read(f, ctx, empty) do
     if F.active?(f) and is_list_op(f, ctx) do
       result = S.getprop(ctx, "result")
 
@@ -167,100 +182,81 @@ defmodule ProjectName.Feature.Paging do
         headers = if headers == nil, do: S.jm([]), else: headers
         body = S.getprop(result, "body")
 
+        # The parts of a page the model finds in the answer. Each is read at
+        # its path alone, and the others under their usual names in the body.
+        point = S.getprop(ctx, "point")
+        parts = form(point)
+        own_next = S.getprop(parts, "next") != nil
+        own_cursor = S.getprop(parts, "cursor") != nil
+        own_more = S.getprop(parts, "more") != nil
+
         page = num(F.header_get(headers, "x-page"))
         total_count = num(F.header_get(headers, "x-total-count"))
-        next_page = num(F.header_get(headers, "x-next-page"))
+        total_count = if total_count == nil, do: num(mark(at(result, S.getprop(parts, "total")))), else: total_count
+        next_page = onward(num(F.header_get(headers, "x-next-page")))
 
         # Link: <...>; rel="next"
         link = F.header_get(headers, "link")
 
-        next_from_link =
+        next_val =
           if link != nil do
             case Regex.run(@next_re, to_string(link)) do
-              [_, url] -> url
+              [_, url] -> mark(url)
               _ -> nil
             end
           else
             nil
           end
 
-        mode = por(S.getprop(F.opts(f), "next"), "auto")
-
-        {next_val, cursor_val, has_more} =
-          if S.ismap(body) do
-            bnext = S.getprop(body, "next")
-            n = if link?(bnext, mode), do: por(next_from_link, bnext), else: next_from_link
-
-            # snake_case forms rank below the camelCase ones.
-            c =
-              cond do
-                S.getprop(body, "nextCursor") != nil -> S.getprop(body, "nextCursor")
-                S.getprop(body, "cursor") != nil -> S.getprop(body, "cursor")
-                S.getprop(body, "next_cursor") != nil -> S.getprop(body, "next_cursor")
-                bnext != nil and not link?(bnext, mode) -> bnext
-                true -> nil
-              end
-
-            {hm, _} = body_more(body)
-
-            {n, c, hm}
-          else
-            {next_from_link, nil, false}
-          end
-
         # Relay connections carry the cursor in pageInfo, at the path the
-        # model recorded for this op. `explicit_more` is set when the server
-        # states hasMore outright, rather than leaving it to be inferred from
-        # the presence of a cursor.
-        gqlpage = S.getpath(S.getprop(ctx, "point"), "graphql.page")
+        # model recorded for this op. `explicit_more` is whether another page
+        # follows, where the answer states it.
+        gqlpage = S.getpath(point, "graphql.page")
 
-        {cursor_val, has_more, explicit_more} =
+        {cursor_val, explicit_more} =
           if S.ismap(gqlpage) and S.ismap(body) do
             # `connpath` locates the connection object inside the response
             # envelope (data.<field>); the cursor/more paths are relative
             # to it.
-            connpath = S.getprop(gqlpage, "connpath")
-
-            conn =
-              if is_binary(connpath) and connpath != "" do
-                por(S.getpath(body, connpath), body)
-              else
-                body
-              end
-
-            cursorpath = S.getprop(gqlpage, "cursor")
-
-            c =
-              if is_binary(cursorpath) and cursorpath != "" do
-                por(S.getpath(conn, cursorpath), cursor_val)
-              else
-                cursor_val
-              end
-
-            morepath = S.getprop(gqlpage, "more")
-
-            case (is_binary(morepath) and morepath != "" and S.getpath(conn, morepath)) do
-              v when is_boolean(v) ->
-                {c, v, true}
-
-              _ ->
-                # No usable relay `more` path, but a top-level body hasMore is
-                # still an outright statement — keep it explicit, or cursor
-                # inference below would flip an explicit false to true.
-                {c, has_more, elem(body_more(body), 1)}
-            end
+            conn = at(body, S.getprop(gqlpage, "connpath")) || body
+            {mark(at(conn, S.getprop(gqlpage, "cursor"))), flag(at(conn, S.getprop(gqlpage, "more")), nil)}
           else
-            {cursor_val, has_more, elem(body_more(body), 1)}
+            {nil, nil}
           end
 
-        next_page =
-          if next_page == nil and S.ismap(body) do
-            np = S.getprop(body, "nextPage")
-            np = if np == nil, do: S.getprop(body, "next_page"), else: np
-            if is_number(np) or is_binary(np), do: np, else: nil
-          else
-            next_page
+        # A `next` is a link, the number of a page, a cursor, or whether one
+        # follows.
+        mode = por(S.getprop(F.opts(f), "next"), "auto")
+        held = if own_next, do: at(result, S.getprop(parts, "next")), else: S.getprop(body, "next")
+        onto = cursor(f, point, held)
+        href = link_of(held, mode)
+
+        {next_val, next_page, cursor_val} =
+          cond do
+            href != nil -> {if(own_next, do: href, else: next_val || href), next_page, cursor_val}
+            whole(onto) != nil and by_number?(f, point) -> {next_val, next_page || whole(onto), cursor_val}
+            true -> {next_val, next_page, if(onto == nil, do: cursor_val, else: onto)}
           end
+
+        cursor_val = if own_cursor, do: cursor(f, point, at(result, S.getprop(parts, "cursor"))), else: cursor_val
+        explicit_more = flag(if(own_more, do: at(result, S.getprop(parts, "more")), else: held), explicit_more)
+
+        # Body-level signals; camelCase forms win over snake_case ones. Beside a
+        # next cursor, even an empty one, `cursor` names the page at hand.
+        beside = has?(body, "nextCursor") or has?(body, "next_cursor")
+        names = if beside, do: ["nextCursor", "next_cursor"], else: ["cursor"]
+        named = if own_cursor, do: nil, else: Enum.find_value(names, &cursor(f, point, S.getprop(body, &1)))
+        cursor_val = if named == nil, do: cursor_val, else: named
+
+        number = onward(S.getprop(body, "nextPage")) || onward(S.getprop(body, "next_page"))
+        along = if whole(number) == nil, do: link_of(number, mode), else: nil
+        next_page = if along == nil, do: next_page || number, else: next_page
+        next_val = if own_next, do: next_val, else: next_val || along
+
+        explicit_more =
+          if own_more,
+            do: explicit_more,
+            else: Enum.reduce(["has_more", "hasMore"], explicit_more, &flag(S.getprop(body, &1), &2))
 
         # A link to another origin is recorded, never followed, and ends the walk.
         spec = S.getprop(ctx, "spec")
@@ -276,19 +272,21 @@ defmodule ProjectName.Feature.Paging do
             do: {nil, next_val},
             else: {next_val, nil}
 
-        # Cursor presence only INFERS another page. When the server stated the
-        # answer outright — relay's `hasNextPage: false`, or a body `hasMore`
-        # — that wins: a final page normally carries both an end cursor and
-        # hasNextPage false, and inferring from the cursor there would send
-        # the caller back for a page that does not exist, forever.
-        has_more =
-          if explicit_more do
-            has_more
-          else
-            has_more or next_val != nil or cursor_val != nil or next_page != nil
-          end
+        # An unchanged cursor is no next one where no record came with it, or
+        # where the link that was followed held it.
+        spent = (empty or S.getprop(spec, "followed") == true) and same?(f, ctx, "cursor", cursor_val)
+        cursor_val = if spent, do: nil, else: cursor_val
 
-        has_more = if foreign_val != nil and cursor_val == nil and next_page == nil, do: false, else: has_more
+        # What the server states wins over what a cursor implies: a last page
+        # normally carries both an end cursor and `hasNextPage: false`.
+        given = Enum.any?([cursor_val, next_val, next_page, foreign_val], &(&1 != nil))
+
+        has_more =
+          if explicit_more == nil,
+            do: given or (not empty and counts?(f, ctx, total_count)),
+            else: explicit_more
+
+        next_page = if has_more and not given, do: page_after(f, ctx), else: next_page
 
         paging =
           S.jm([
@@ -301,6 +299,7 @@ defmodule ProjectName.Feature.Paging do
             "hasMore", has_more
           ])
 
+        if has_more, do: advance(f, ctx, paging)
         S.setprop(result, "paging", paging)
         write_back(S.getprop(ctx, "ctrl"), paging)
         client = S.getprop(f, "client")
@@ -311,6 +310,220 @@ defmodule ProjectName.Feature.Paging do
     end
 
     nil
+  end
+
+  # Where the model says a list on this point puts the parts of a page.
+  defp form(point), do: S.getpath(point, "transform.page")
+
+  # What the answer holds at a path the model writes between backticks.
+  defp at(result, path) when is_binary(path) and path != "", do: S.getpath(result, String.replace(path, "`", ""))
+  defp at(_, _), do: nil
+
+  # A link, a page number or a count is text or a number. A last page often holds
+  # blank text where the others hold a cursor.
+  defp mark(val) when is_number(val), do: val
+  defp mark(val) when is_binary(val), do: if(String.trim(val) == "", do: nil, else: val)
+  defp mark(_), do: nil
+
+  # What stands for a next page. A scan that is over holds 0 there.
+  defp onward(val) do
+    one = mark(val)
+    if S.stringify(one) == "0", do: nil, else: one
+  end
+
+  # A whole number, or text of digits alone, else nil.
+  defp whole(val) do
+    text = S.stringify(mark(val))
+    if Regex.match?(~r/\A[0-9]{1,18}\z/, text), do: String.to_integer(text), else: nil
+  end
+
+  # What an answer says of a page after this one, else what was said before.
+  defp flag(val, before), do: if(is_boolean(val), do: val, else: before)
+
+  defp has?(node, name), do: S.ismap(node) and name in S.keysof(node)
+
+  defp graphql?(point), do: "graphql" == S.getprop(point, "kind")
+
+  # The link a value holds. HAL writes one as an object.
+  defp link_of(val, mode) do
+    if S.ismap(val) do
+      Enum.find([S.getprop(val, "href"), S.getprop(val, "url")], &(is_binary(&1) and mark(&1) != nil))
+    else
+      next = onward(val)
+      if link?(next, mode), do: next, else: nil
+    end
+  end
+
+  # Text or a number, and an object or a list too where the body carries it.
+  defp cursor(f, point, val) do
+    node = S.isnode(val) and not S.isempty(val)
+    if node and in_body?(point, param(f, point, "cursor")), do: val, else: onward(val)
+  end
+
+  # Whether a number in `next` is that of a page: the route takes one, and no
+  # cursor.
+  defp by_number?(f, point) do
+    S.getprop(F.opts(f), "next") != "cursor" and declares?(point, param(f, point, "nextPage")) and
+      not declares?(point, param(f, point, "cursor"))
+  end
+
+  # The name a cursor or a page number travels under.
+  defp param(f, point, part) do
+    opts = F.opts(f)
+
+    cond do
+      part == "nextPage" -> por(S.getprop(opts, "pageParam"), "page")
+      graphql?(point) -> por(S.getprop(opts, "afterVar"), "after")
+      true -> por(S.getprop(opts, "cursorParam"), "cursor")
+    end
+  end
+
+  defp start_page(f) do
+    start = S.getprop(F.opts(f), "startPage")
+    if start == nil, do: 1, else: start
+  end
+
+  # The parts a route can be asked with, best first. A link holds its own
+  # request, and a server may ignore a name that its route does not declare.
+  defp order(f, point) do
+    known = &(&1 == "next" or declares?(point, param(f, point, &1)))
+
+    if graphql?(point),
+      do: Enum.filter(["cursor"], known),
+      else: Enum.filter(@parts, known) ++ Enum.reject(@parts, known)
+  end
+
+  # The walk goes on with the first part that asks for something new, else with
+  # the cursor of a scroll. A part that comes before it leaves the record.
+  defp advance(f, ctx, paging) do
+    point = S.getprop(ctx, "point")
+    order = order(f, point)
+    given = Enum.filter(order, &(S.getprop(paging, &1) != nil))
+
+    part =
+      Enum.find(given, &(not same?(f, ctx, &1, S.getprop(paging, &1)))) ||
+        Enum.find(given, &(&1 == "cursor" and declares?(point, param(f, point, &1))))
+
+    S.setprop(paging, "hasMore", part != nil)
+
+    if part == nil,
+      do: S.setprop(paging, "unreachable", true),
+      else: order |> Enum.take_while(&(&1 != part)) |> Enum.each(&S.setprop(paging, &1, nil))
+  end
+
+  # Whether a part holds what the request just answered was asked for with.
+  defp same?(f, ctx, "next", val) when is_binary(val), do: repeats?(f, ctx, val)
+
+  defp same?(f, ctx, part, val) do
+    was = asked(f, ctx, part)
+    was != nil and val != nil and S.stringify(was) == S.stringify(val)
+  end
+
+  defp asked(f, ctx, part) do
+    spec = S.getprop(ctx, "spec")
+    point = S.getprop(ctx, "point")
+    name = param(f, point, part)
+    body = S.getprop(spec, "body")
+
+    cond do
+      graphql?(point) -> S.getprop(S.getprop(body, "variables"), name)
+      S.ismap(body) and in_body?(point, name) -> S.getprop(body, name)
+      true -> S.getprop(S.getprop(spec, "query"), name)
+    end
+  end
+
+  # The page after the one asked for, on a route that takes a page number.
+  defp page_after(f, ctx) do
+    point = S.getprop(ctx, "point")
+    takes = not graphql?(point) and declares?(point, param(f, point, "nextPage"))
+    page = if takes, do: num(asked(f, ctx, "nextPage")), else: nil
+    if page == nil, do: nil, else: page + 1
+  end
+
+  # Whether the counts in an answer leave a page after this one: the number of
+  # pages, else a page's size and the total.
+  defp counts?(f, ctx, total) do
+    result = S.getprop(ctx, "result")
+    body = S.getprop(result, "body")
+    parts = form(S.getprop(ctx, "point"))
+    page = page_after(f, ctx)
+
+    said =
+      Enum.any?(["cursor", "next", "more"], &(S.getprop(parts, &1) != nil)) or
+        Enum.any?(["link", "x-next-page"], &(F.header_get(S.getprop(result, "headers"), &1) != nil)) or
+        Enum.any?(@places, &has?(body, &1))
+
+    if page == nil or said do
+      false
+    else
+      count = fn part, names ->
+        path = S.getprop(parts, part)
+        vals = if path == nil, do: Enum.map(names, &S.getprop(body, &1)), else: [at(result, path)]
+        Enum.find_value(vals, &whole/1)
+      end
+
+      asked = page - start_page(f)
+      pages = count.("pages", @pages)
+      size = count.("size", @sizes) || 0
+      if pages == nil, do: 0 < size and asked * size < (total || 0), else: asked < pages
+    end
+  end
+
+  # Whether following a link would send the request just answered once more.
+  defp repeats?(f, ctx, link) do
+    spec = S.getprop(ctx, "spec")
+    url = S.getprop(spec, "url")
+    is_binary(url) and url != "" and own(f, spec, url) == own(f, spec, link)
+  end
+
+  # A URL's path and the pairs of its query in order, without the credential and
+  # with the page size a followed link is given.
+  defp own(f, spec, text) do
+    {path, query} = split(text)
+    name = por(S.getprop(F.opts(f), "limitParam"), "limit")
+    limit = S.getprop(F.opts(f), "limit")
+    sized = limit == nil or List.keymember?(query, name, 0)
+    query = if sized, do: query, else: [{name, S.stringify(limit)} | query]
+    auth = opt_list(S.getprop(spec, "authquery"), [])
+    {String.trim_leading(path, "/"), query |> Enum.reject(fn {key, _} -> key in auth end) |> Enum.sort()}
+  end
+
+  # Where a name travels: in the body where the route's body declares it, else
+  # in the query.
+  defp place(ctx, name) do
+    spec = S.getprop(ctx, "spec")
+
+    if in_body?(S.getprop(ctx, "point"), name) do
+      if S.getprop(spec, "body") == nil, do: S.setprop(spec, "body", S.jm([]))
+      body = S.getprop(spec, "body")
+      if S.ismap(body), do: body, else: S.getprop(spec, "query")
+    else
+      S.getprop(spec, "query")
+    end
+  end
+
+  defp fill(ctx, name, val) do
+    to = place(ctx, name)
+    if val != nil and S.getprop(to, name) == nil, do: S.setprop(to, name, val)
+    nil
+  end
+
+  defp in_body?(point, name), do: name in opt_list(S.getprop(point, "fields"), [])
+
+  defp declares?(point, name) do
+    in_body?(point, name) or
+      Enum.any?(["args.query", "graphql.vars"], fn at ->
+        Enum.any?(opt_list(S.getpath(point, at), []), fn arg ->
+          name in [S.getprop(arg, "name"), S.getprop(arg, "orig")]
+        end)
+      end)
+  end
+
+  # A route that takes or answers a cursor and declares no page number starts
+  # without one, since its server may refuse a parameter it does not declare.
+  defp by_cursor?(point, cursor_param, page_param) do
+    not declares?(point, page_param) and
+      (S.getprop(form(point), "cursor") != nil or declares?(point, cursor_param))
   end
 
   # The Context shares the caller's paging map by reference, so refill it in
@@ -331,17 +544,6 @@ defmodule ProjectName.Feature.Paging do
     end
 
     nil
-  end
-
-  # Body `hasMore`, or `has_more` when the camelCase form is absent: {value,
-  # stated outright}.
-  defp body_more(body) do
-    cond do
-      not S.ismap(body) -> {false, false}
-      is_boolean(S.getprop(body, "hasMore")) -> {S.getprop(body, "hasMore"), true}
-      is_boolean(S.getprop(body, "has_more")) -> {S.getprop(body, "has_more"), true}
-      true -> {false, false}
-    end
   end
 
   # Under the `next` option's default, a URL or an absolute path is a link and
@@ -391,20 +593,25 @@ defmodule ProjectName.Feature.Paging do
 
   defp resolve(link, _), do: link
 
+  # A URL's path as it is written, and the pairs of its query decoded.
+  defp split(url) do
+    link = url |> String.slice(String.length(origin_of(url))..-1//1) |> String.split("#", parts: 2) |> hd()
+    [path | rest] = String.split(link, "?", parts: 2)
+
+    pairs =
+      for pair <- String.split(List.first(rest) || "", "&"), pair != "" do
+        [key | val] = String.split(pair, "=", parts: 2)
+        {unescape(key), unescape(List.first(val) || "")}
+      end
+
+    {path, pairs}
+  end
+
   # The request goes to the link's path and query, on the SDK's own origin.
   defp follow(spec, next) do
-    origin = origin_of(next)
-    link = next |> String.slice(String.length(origin)..-1//1) |> String.split("#", parts: 2) |> hd()
-    [path | rest] = String.split(link, "?", parts: 2)
-    rawquery = List.first(rest) || ""
-
+    {path, pairs} = split(next)
     query = S.jm([])
-
-    for pair <- String.split(rawquery, "&"), pair != "" do
-      [key | val] = String.split(pair, "=", parts: 2)
-      S.setprop(query, unescape(key), unescape(List.first(val) || ""))
-    end
-
+    for {key, val} <- pairs, do: S.setprop(query, key, val)
     old = S.getprop(spec, "query")
 
     for {_, key} <- ProjectName.Helpers.entries(S.getprop(spec, "authquery")) do

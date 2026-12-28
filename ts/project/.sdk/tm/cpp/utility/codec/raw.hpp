@@ -9,49 +9,10 @@
 #include "../binary.hpp"
 #include "../transfer.hpp"
 #include "../media.hpp"
+#include "../result_body.hpp"
 
 namespace sdk {
 namespace util {
-
-inline SdkErrorPtr rawTooLarge(CtxPtr ctx, const std::string& code, std::size_t max,
-                               const std::string& declared) {
-  return ctx->makeError(code, "response: body " + (declared.empty() ? std::string("is longer than")
-    : "of " + declared + " bytes exceeds") + " " + optionPath("limit.buffer") + " (" +
-    std::to_string(max) + " bytes)");
-}
-
-// The whole body, refused past the bound: by its declared length, then by
-// its count. A list is the body in chunks.
-inline Value rawReadBounded(CtxPtr ctx, std::size_t max, const std::string& code) {
-  ResponsePtr response = ctx->response;
-  std::string length = headerValue(response->headers, "content-length");
-  std::size_t from = length.find_first_not_of(" \t");
-  std::size_t to = length.find_last_not_of(" \t");
-  length = std::string::npos == from ? "" : length.substr(from, to - from + 1);
-  bool digits = !length.empty() && std::all_of(length.begin(), length.end(),
-    [](char c) { return ascii::digit(c); });
-  if (digits) {
-    std::string trimmed = length.substr(std::min(length.find_first_not_of('0'), length.size() - 1));
-    std::string bound = std::to_string(max);
-    if (trimmed.size() > bound.size() || (trimmed.size() == bound.size() && trimmed > bound)) {
-      throw rawTooLarge(ctx, code, max, trimmed);
-    }
-  }
-  const Value& body = response->body;
-  std::string bytes;
-  if (body.is_list()) {
-    auto chunks = body.as_list();
-    for (const Value& chunk : *chunks) {
-      bytes += chunk.is_string() ? chunk.as_string() : Struct::jsonify(chunk);
-    }
-  } else if (body.is_string()) {
-    bytes = body.as_string();
-  } else if (!is_nullish(body)) {
-    bytes = Struct::jsonify(body);
-  }
-  if (max < bytes.size()) throw rawTooLarge(ctx, code, max, "");
-  return Value(bytes);
-}
 
 // The core read of a slot's bytes holds the rules the feature holds, by the
 // same functions: only a 200 carries the file; uncoded, of a declared type;
@@ -75,7 +36,7 @@ inline Value rawReadFile(CtxPtr ctx, std::size_t max) {
     }
     if (HeaderInt::Stated != stated) length = -1;
     if (0 <= length && static_cast<int64_t>(max) < length) {
-      throw rawTooLarge(ctx, "binary_too_large", max, std::to_string(length));
+      throw bodyTooLarge(ctx, "binary_too_large", max, std::to_string(length));
     }
     std::string data;
     for (;;) {
@@ -95,7 +56,7 @@ inline Value rawReadFile(CtxPtr ctx, std::size_t max) {
       if (SdkErrorPtr err = lengthFailure(ctx, static_cast<int64_t>(data.size()), length, false)) {
         throw err;
       }
-      if (max < data.size()) throw rawTooLarge(ctx, "binary_too_large", max, "");
+      if (max < data.size()) throw bodyTooLarge(ctx, "binary_too_large", max, "");
     }
   } catch (...) {
     response->cancelBody();
@@ -112,17 +73,16 @@ inline void readRaw(CtxPtr ctx) {
   }
   ResultPtr result = ctx->result;
   Value transfer = ctx->ctrl ? ctx->ctrl->transfer : Value::undef();
-  std::size_t max = maxBuffer(ctx);
 
   if (is_true(getp(getp(ctx->point, "response"), "binary"))) {
     result->body = Value::undef();
     if (transfer.is_map() && "read" == as_str(getp(transfer, "direction"))) {
-      map_put(transfer, "bytes", rawReadFile(ctx, max));
+      map_put(transfer, "bytes", rawReadFile(ctx, maxBuffer(ctx)));
     }
     return;
   }
 
-  Value text = rawReadBounded(ctx, max, "response_too_large");
+  Value text = readText(ctx);
   result->body = vmap({ { RAW_BODY, text } });
   result->text = text;
 }

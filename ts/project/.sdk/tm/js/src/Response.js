@@ -1,6 +1,6 @@
 
 const { getprop } = require('./utility/StructUtility')
-const { isStream } = require('./utility/MediaUtility')
+const { isStream, jsonText } = require('./utility/MediaUtility')
 
 
 class Response {
@@ -11,7 +11,8 @@ class Response {
     this.text = readText(resmap)
     // Undefined where the answer offers neither text nor json.
     this.json = readJson(resmap, this.text)
-    this.body = getprop(resmap, 'body')
+    // Null where the answer names no content, undefined where it names no body.
+    this.body = resmap.body
     // A reader of the body, its headers readable before the first byte.
     this.stream = getprop(resmap, 'stream') ?? (isStream(this.body) ? this.body : undefined)
     this.err = getprop(resmap, 'err')
@@ -20,10 +21,11 @@ class Response {
 
 
 // The body as the transport read it, once; undefined where it offers no text.
+// The first caller may read it itself, to a bound of its own.
 function readText(resmap) {
   let read
   return 'function' === typeof resmap.text ?
-    () => read = read || Promise.resolve(resmap.text()) :
+    (reader) => read = read || Promise.resolve(null == reader ? resmap.text() : reader(resmap)) :
     async () => undefined
 }
 
@@ -39,7 +41,7 @@ function readJson(resmap, readtext) {
         return undefined
       }
       try {
-        return JSON.parse(text)
+        return JSON.parse(jsonText(text))
       }
       catch (err) {
         err.text = text

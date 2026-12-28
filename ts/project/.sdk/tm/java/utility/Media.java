@@ -20,10 +20,22 @@ public final class Media {
 
   private Media() {}
 
+  // A body's text as the JSON parser takes it, without a byte-order mark at
+  // its start.
+  public static String jsonText(String text) {
+    return text.startsWith("\uFEFF") ? text.substring(1) : text;
+  }
+
   public static boolean isJsonMedia(Object media) {
     String m = (media instanceof String ? (String) media : "").split(";", 2)[0]
         .trim().toLowerCase(Locale.ROOT);
     return "application/json".equals(m) || "text/json".equals(m) || m.endsWith("+json");
+  }
+
+  // A server's event stream: text, and no record. A 204 or a 304 has no body.
+  public static boolean isEventStream(int status, Object headers) {
+    return status < 400 && 204 != status && 304 != status && "text/event-stream".equals(
+        Transfer.essence(JAVAPACKAGE.core.Response.headerValue(headers, "content-type")));
   }
 
   // The declared JSON type alone, else every declared type in the model's
@@ -162,7 +174,7 @@ public final class Media {
     return out.toByteArray();
   }
 
-  static long maxBuffer(JAVAPACKAGE.core.Context ctx) {
+  public static long maxBuffer(JAVAPACKAGE.core.Context ctx) {
     long fallback = Transfer.numericOption(
         Option.walk(JAVAPACKAGE.core.Schema.optspec(), Option.path("limit.buffer")), 16777216L);
     return Transfer.numericOption(Option.option(ctx, Option.OPTION.get("limit.buffer")), fallback);

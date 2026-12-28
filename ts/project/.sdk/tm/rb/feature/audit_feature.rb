@@ -94,7 +94,7 @@ class ProjectNameAuditFeature < ProjectNameBaseFeature
       end
       recs = track["records"]
       recs << cleaned
-      recs.shift while recs.length > max
+      recs.shift while !recs.empty? && recs.length > max
       cleaned
     end
 

@@ -13,7 +13,7 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_c'
-import { cVarName } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -22,7 +22,7 @@ const Entity = cmp(function Entity(props: any) {
 
   const entityColl = entityCollection(model)
   const cls = entityClassName(entity, entityColl)
-  const evar = cVarName(entity.name)
+  const evar = cEntityName(entity.name)
 
   const entrep = {
     ...stdrep,

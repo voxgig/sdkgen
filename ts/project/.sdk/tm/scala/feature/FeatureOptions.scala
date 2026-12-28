@@ -2,6 +2,7 @@ package SCALAPACKAGE.feature
 
 import java.util.{ArrayList, List => JList, Map => JMap}
 import java.util.function.{IntConsumer, LongSupplier}
+import SCALAPACKAGE.core.Context
 
 // Shared option readers for the feature implementations.
 object FeatureOptions {
@@ -116,6 +117,15 @@ object FeatureOptions {
     if (headers == null) return
     if (fheaderHas(headers, name)) return
     headers.put(name, value)
+  }
+
+  // Names headers a feature wrote anew for this call: the cache leaves them
+  // out of its key.
+  def fpercall(ctx: Context, names: String*): Unit = {
+    val all = new ArrayList[Object]()
+    ctx.out.get("percall") match { case had: JList[_] => all.addAll(had.asInstanceOf[JList[Object]]); case _ => }
+    names.foreach(name => all.add(name))
+    ctx.out.put("percall", all)
   }
 
   def fresStatus(res: Object): Int = res match {

@@ -1,7 +1,7 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityClassName, entityCollection } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -12,7 +12,7 @@ import {
 import { swiftVarName, swiftListMatch, swiftString } from './utility_swift'
 import { fileLang } from './fileexample_swift'
 
-import { LANG } from './Language_swift'
+import { LANG, swiftAccessor } from './Language_swift'
 
 
 // Type names come from the shared canonToType 'swift' column (single source of truth).
@@ -181,6 +181,9 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and throws 
 `)
 
 
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -189,7 +192,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and throws 
       const idF = entityIdField(ent)
       // Sanitise the local variable name — swiftVarName guards Swift keywords.
       const eVar = swiftVarName(ent.name)
-      const accessor = ent.Name
+      const accessor = swiftAccessor(ent.Name)
 
       Content(`
 ---

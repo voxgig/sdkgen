@@ -1018,7 +1018,7 @@ describe('a generated client takes each feature option its documents name', () =
     const { SDK, docs } = made.moved
     for (const file of DOCS) {
       deepStrictEqual(featureOptionRows(docs[file], ['retry']).map((row) => row.name),
-        ['active', 'attempts', 'backoff.min', 'factor', 'statuses', 'sleep'], file)
+        ['active', 'attempts', 'backoff.min', 'factor', 'max', 'statuses', 'sleep'], file)
       ok(docs[file].includes(
         'Set `backoff.min` at the top of the client options, not in the `retry` entry.'), file)
     }

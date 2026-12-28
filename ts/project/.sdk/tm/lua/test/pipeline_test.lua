@@ -17,6 +17,7 @@
 
 require("utility.register")
 
+local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local optionmod = require("utility.option")
 local runner = require("test.runner")
@@ -626,8 +627,10 @@ describe("pipeline", function()
 
     local function direct(fetch)
       local sdk = require("project-name-_sdk")
+      -- A cache would read the answer itself, and retry ask for another.
       local client = sdk.new(runner.at_path({ auth = { active = false },
-        base = "http://direct.test/api", system = { fetch = fetch } }))
+        base = "http://direct.test/api", system = { fetch = fetch },
+        feature = { cache = { active = false }, retry = { active = false } } }))
       return client:direct({ path = "/thing" })
     end
 
@@ -643,14 +646,17 @@ describe("pipeline", function()
     it("an answer whose body direct() does not read is let go once", function()
       local shapes = {}
       for _, case in ipairs({ { "no content", 204, true }, { "no reader", 200, false },
-          { "read", 200, true } }) do
+          { "a null body", 200, true }, { "read", 200, true } }) do
         local shape, status, reads = case[1], case[2], case[3]
         local answer = counted(status, reads)
+        if shape == "a null body" then
+          answer.body = json.null
+        end
         local res = direct(function() return answer, nil end)
         assert.is_true(res.ok, shape)
         shapes[shape] = answer.released
       end
-      assert.are.same({ ["no content"] = 1, ["no reader"] = 1, ["read"] = 0 }, shapes,
+      assert.are.same({ ["no content"] = 1, ["no reader"] = 1, ["a null body"] = 1, ["read"] = 0 }, shapes,
         "the answers were let go " .. vs.jsonify(shapes, { indent = 0 }) .. " time(s)")
     end)
   end)
@@ -682,7 +688,7 @@ describe("pipeline", function()
       for k, v in pairs(call or { ["content-type"] = "application/json" }) do
         headers[k] = v
       end
-      ctx.spec = Spec.new({ base = "http://h", path = "a", headers = headers })
+      ctx.spec = Spec.new({ base = "http://h", path = "a", method = "PUT", headers = headers })
       ctx.spec.params = ctx.utility.prepare_params(ctx)
       ctx.spec.body = ctx.utility.prepare_body(ctx)
       local _, err = ctx.utility.make_fetch_def(ctx)
@@ -736,8 +742,10 @@ describe("pipeline", function()
       return fetchdef["headers"]
     end
 
-    it("a DELETE without a body states no content type", function()
-      assert.are.same({}, sent_headers("DELETE"))
+    it("a write or a DELETE without a body states no content type", function()
+      for _, method in ipairs({ "POST", "PUT", "PATCH", "DELETE" }) do
+        assert.are.same({}, sent_headers(method))
+      end
     end)
 
     it("a DELETE without a body keeps the content type its call passes", function()
@@ -745,10 +753,11 @@ describe("pipeline", function()
       assert.are.same(own, sent_headers("DELETE", nil, own))
     end)
 
-    it("a DELETE with a body keeps that of the client, as a GET does without one", function()
+    it("a DELETE with a body keeps that of the client, as a GET or a HEAD does without one", function()
       local client = { ["content-type"] = "application/json" }
       assert.are.same(client, sent_headers("DELETE", { x = 1 }))
       assert.are.same(client, sent_headers("GET"))
+      assert.are.same(client, sent_headers("HEAD"))
     end)
 
     it("serialises a table body to JSON and inits a missing result", function()
@@ -1182,12 +1191,245 @@ describe("pipeline", function()
       assert.are.same({}, ctx.result.headers)
     end)
 
-    it("result_body skips parsing when the body is absent", function()
+    it("result_body skips parsing when the body is null", function()
       local ctx = base_ctx({})
-      ctx.response = Response.new({ json = function() return { a = 1 } end })
+      ctx.response = Response.new({ body = json.null, json = function() return { a = 1 } end })
       ctx.result = Result.new({})
       ctx.utility.result_body(ctx)
       assert.is_nil(ctx.result.body)
+    end)
+
+    it("result_body reads a file point's JSON error past a byte-order mark", function()
+      local chunks = { '\239\187\191{"id":"e1"}' }
+      local ctx = base_ctx({})
+      ctx.point = { response = { kind = "raw", binary = true } }
+      ctx.response = Response.new({ status = 422, stream = function() return table.remove(chunks) end })
+      ctx.result = Result.new({ status = 422 })
+      ctx.utility.result_body(ctx)
+      assert.are.equal("e1", ctx.result.body.id)
+    end)
+  end)
+
+
+  -- A transport may answer with its json alone, as the README's does.
+  describe("an answer and its body", function()
+    local sdk = require("project-name-_sdk")
+    local record = { id = "mock01" }
+    local function item() return { id = "mock01" } end
+    local function no_json() error("no json", 0) end
+
+    -- An answer, its json, what an operation and a raw request make of it, and
+    -- the calls of json in two of each, without the cache and with it. A table
+    -- holds no nil, so json.null is the body that is none.
+    local ANSWERS = {
+      { "names no body", {}, item, { true, record }, { true, record }, 4, 2 },
+      { "has a null body", { body = json.null }, item, { true }, { true }, 0, 0 },
+      { "is a 204", { status = 204 }, item, { true }, { true }, 0, 0 },
+      { "has no length", { headers = { ["Content-Length"] = "0" } }, item, { true }, { true }, 0, 0 },
+      { "has a json that fails", {}, no_json, { false, nil, "no json" }, { true }, 4, 4 },
+      { "is an HTTP failure", { status = 500 }, no_json, { false, nil, "request_status" }, { false }, 4, 4 },
+      { "is an HTTP failure that names a body", { status = 500, body = "x" }, no_json,
+        { false, nil, "request_status" }, { false }, 4, 4 },
+    }
+
+    local function operate(client)
+      local utility = client:get_utility()
+      local ctx = utility.make_context({ opname = "load" }, client._rootctx)
+      ctx.spec = Spec.new({ base = "http://h", prefix = "", suffix = "", path = "a",
+        method = "GET", headers = {}, step = "s" })
+      local ok, failed = pcall(function()
+        utility.make_request(ctx)
+        utility.make_response(ctx)
+      end)
+      if not ok then
+        return { false, nil, failed }
+      end
+      return { ctx.result.ok == true, ctx.result.body, ctx.result.err and ctx.result.err.code }
+    end
+
+    local function read(more, body_json, feature)
+      local calls = 0
+      -- A project may start retry or the cache for every client.
+      feature.retry = { active = false }
+      feature.cache = feature.cache or { active = false }
+      local client = sdk.new(runner.at_path({ base = "http://h", auth = { active = false },
+        feature = feature, system = { fetch = function()
+        local res = { status = 200, statusText = "OK", headers = {}, json = function()
+          calls = calls + 1
+          return body_json()
+        end }
+        for k, v in pairs(more) do res[k] = v end
+        return res, nil
+      end } }))
+      local out = {}
+      for i = 1, 2 do
+        out[i] = operate(client)
+        local res = client:direct({ path = "b" })
+        out[2 + i] = { res.ok, res.data, res.err }
+      end
+      return out, calls
+    end
+
+    for _, case in ipairs(ANSWERS) do
+      local name, more, body_json, operation, direct, calls, cached = table.unpack(case)
+
+      it("that " .. name .. " is read by its json unless it says it has none", function()
+        local out, count = read(more, body_json, {})
+        assert.are.same({ operation, operation, direct, direct }, out)
+        assert.are.equal(calls, count)
+      end)
+
+      if CONFIG.feature.cache ~= nil then
+        it("that " .. name .. " reads the same through the cache", function()
+          local out, count = read(more, body_json, { cache = { active = true, ttl = 10000 } })
+          assert.are.same({ operation, operation, direct, direct }, out)
+          assert.are.equal(cached, count)
+        end)
+      end
+    end
+  end)
+
+
+  -- A server that answers with an event stream where the model gives JSON: its
+  -- text is the record.
+  describe("event stream", function()
+    local sdk = require("project-name-_sdk")
+    local json = require("dkjson")
+    local EVENTS = "text/event-stream"
+    local TEXT = "event: ping\ndata: {\"id\": \"é1\"}\n\ndata: [DONE]\n\n"
+
+    -- A client whose transport answers so, as the built-in one does.
+    local function client_of(status, ctype, text, options)
+      local data, _, failed = json.decode(text)
+      local opts = {
+        auth = { active = false },
+        base = "http://events.example.test",
+        system = {
+          fetch = function()
+            return {
+              status = status,
+              statusText = "X",
+              headers = { ["content-type"] = ctype },
+              json = function() return data end,
+              body = text,
+              unreadable = failed ~= nil and text ~= "",
+            }, nil
+          end,
+        },
+      }
+      for key, val in pairs(options or {}) do
+        opts[key] = val
+      end
+      return sdk.new(runner.at_path(opts))
+    end
+
+    local function ran(opname, status, ctype, text, options)
+      local client = client_of(status, ctype, text, options)
+      local utility = client:get_utility()
+      local ctx = utility.make_context({ opname = opname, client = client, utility = utility }, client:get_root_ctx())
+      ctx.point = { response = { kind = "json", media = "application/json" }, transform = { res = "`body.item`" } }
+      ctx.spec = Spec.new({
+        base = "http://events.example.test", path = "thing", method = "POST", headers = {}, step = "s",
+      })
+      for _, step in ipairs({ "make_request", "make_response", "make_result" }) do
+        local _, err = utility[step](ctx)
+        assert.is_nil(err)
+      end
+      return ctx
+    end
+
+    it("its text is the record, which no response transform reads", function()
+      for _, opname in ipairs({ "load", "create", "update", "patch", "remove" }) do
+        local result = ran(opname, 200, EVENTS, TEXT).result
+        assert.is_nil(result.err)
+        assert.is_true(result.ok)
+        assert.are.equal(TEXT, result.text)
+        assert.are.same({ ["$body"] = TEXT }, result.resdata)
+      end
+    end)
+
+    it("its type counts in any case, and with parameters", function()
+      for _, ctype in ipairs({ EVENTS .. "; charset=utf-8", "TEXT/Event-Stream", EVENTS .. " ;x=y" }) do
+        assert.are.same({ ["$body"] = TEXT }, ran("create", 200, ctype, TEXT).result.resdata)
+      end
+    end)
+
+    it("an empty one is an empty text, and a 204 has none", function()
+      assert.are.same({ ["$body"] = "" }, ran("load", 200, EVENTS, "").result.resdata)
+      local result = ran("load", 204, EVENTS, "").result
+      assert.is_true(result.ok)
+      assert.is_nil(result.resdata)
+    end)
+
+    -- A server may send plain JSON under this type, which has always given its record.
+    it("a body that is one JSON value is its record, not a text", function()
+      assert.are.same({ id = "e1" }, ran("load", 200, EVENTS, '{"item": {"id": "e1"}}').result.resdata)
+    end)
+
+    it("a list, another type and a failed status keep their errors", function()
+      for _, case in ipairs({
+        { "list", 200, EVENTS, "response_content_type" },
+        { "load", 200, "text/html", "response_content_type" },
+        { "load", 200, "text/plain", "response_content_type" },
+        { "load", 401, EVENTS, "request_status" },
+      }) do
+        local result = ran(case[1], case[2], case[3], TEXT).result
+        assert.is_false(result.ok)
+        assert.are.equal(case[4], result.err.code)
+        assert.is_truthy(string.find(result.err.msg, "body: event: ping", 1, true))
+      end
+    end)
+
+    it("it is held to limit.buffer, and read once from a reader", function()
+      local options = { limit = { buffer = 64 } }
+      local kept = string.rep("x", 64)
+      assert.are.same({ ["$body"] = kept }, ran("load", 200, EVENTS, kept, options).result.resdata)
+      assert.are.equal("response_too_large", ran("load", 200, EVENTS, kept .. "x", options).result.err.code)
+
+      local reads, cancelled = 0, 0
+      options.system = {
+        fetch = function()
+          return {
+            status = 200, statusText = "OK", headers = { ["content-type"] = EVENTS },
+            stream = function()
+              reads = reads + 1
+              return reads <= 100 and string.rep("x", 40) or nil
+            end,
+            cancel = function() cancelled = cancelled + 1 end,
+          }, nil
+        end,
+      }
+      assert.are.equal("response_too_large", ran("load", 200, EVENTS, "", options).result.err.code)
+      assert.are.same({ 2, 1 }, { reads, cancelled })
+    end)
+
+    it("a cleaned copy masks a secret in it, and calls it no file", function()
+      local secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+      local ctx = ran("load", 200, EVENTS, "data: " .. secret .. "\n\n",
+        { clean = { values = { secret }, mask = "[redacted]" } })
+      assert.are.same({ ["$body"] = "data: [redacted]\n\n" }, ctx.utility.clean(ctx, ctx.result.body))
+    end)
+
+    it("direct answers its text as the data", function()
+      local function direct(status, ctype, text)
+        return client_of(status, ctype, text):direct({ method = "POST", path = "thing", body = { stream = true } })
+      end
+      for _, text in ipairs({ TEXT, "" }) do
+        local res = direct(200, EVENTS .. "; charset=utf-8", text)
+        assert.is_true(res.ok)
+        assert.is_nil(res.err)
+        assert.are.equal(text, res.data)
+        assert.are.equal(text, res.text)
+      end
+      assert.are.same({ id = "e1" }, direct(200, EVENTS, '{"id": "e1"}').data)
+      for _, case in ipairs({
+        { 200, "text/html", "response_content_type" },
+        { 401, EVENTS, "request_status" },
+      }) do
+        local res = direct(case[1], case[2], TEXT)
+        assert.is_false(res.ok)
+        assert.are.equal(case[3], res.err.code)
+      end
     end)
   end)
 end)

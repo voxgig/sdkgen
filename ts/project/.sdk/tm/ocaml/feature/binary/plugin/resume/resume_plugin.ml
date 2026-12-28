@@ -45,12 +45,14 @@ let sha256_form (s : string) : bool =
   let b64 c = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '+' || c = '/' in
   String.length s = 44 && s.[43] = '=' && String.for_all b64 (String.sub s 0 43)
 
-(* A token the caller kept, checked against the call that would use it. *)
-let check (token : resume_token) ~(entity : string) ~(mtch : (string * string) list) ~(slot : string)
+(* A token the caller kept, checked against the call that would use it, whose
+ * match reads as one of `matches`. *)
+let check (token : resume_token) ~(entity : string) ~(matches : (string * string) list list) ~(slot : string)
   : resume_token =
   if token.tk_entity <> entity || token.tk_slot <> slot then raise (invalid "it is for another entity or slot");
   let tm = List.sort compare token.tk_match in
-  if tm <> List.sort compare mtch then raise (invalid "it is for another record");
+  if not (List.exists (fun held -> tm = List.sort compare held) matches) then
+    raise (invalid "it is for another record");
   if not (strong token.tk_etag) then raise (invalid "it holds no strong validator");
   if token.tk_offset < 1 || token.tk_size <= token.tk_offset then
     raise (invalid "its offset is not within its size");

@@ -27,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,7 @@ import JAVAPACKAGE.core.Operation;
 import JAVAPACKAGE.core.ParamDef;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.Result;
+import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
@@ -452,8 +454,9 @@ public class PrimaryUtilityTest {
     server.start();
     String base = "http://127.0.0.1:" + server.getAddress().getPort();
     try {
-      ProjectNameSDK liveClient =
-          new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", fhMap("active", false))));
+      // A project may start cache for every client, which would answer the second.
+      ProjectNameSDK liveClient = new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base,
+          "auth", fhMap("active", false), "feature", fhMap("cache", fhMap("active", false)))));
       Utility liveUtility = liveClient.getUtility();
       Context ctx = liveUtility.makeContext.apply(fhMap(
           "opname", "load", "client", liveClient, "utility", liveUtility), null);
@@ -1419,6 +1422,15 @@ public class PrimaryUtilityTest {
     assertNull(ctx.result.resdata);
   }
 
+  // What a case that gives no option expects: this SDK's own defaults, which
+  // its project may set.
+  @SuppressWarnings("unchecked")
+  static Map<String, Object> ownDefaults(Map<String, Object> out, Map<String, Object> spec) {
+    out.replaceAll((key, val) -> val instanceof Map
+        ? ownDefaults((Map<String, Object>) val, Helpers.toMapAny(spec.get(key))) : spec.get(key));
+    return out;
+  }
+
   // The options a case gives, by id or by a former path, where this SDK sets
   // them, with what makeOptions returns; an error naming an option by a former
   // name names it by today's.
@@ -1457,7 +1469,10 @@ public class PrimaryUtilityTest {
           }
           Map<String, Object> match = Helpers.toMapAny(kase.get("match"));
           if ("makeOptions".equals(named.getKey()) && null != match && match.get("out") instanceof Map) {
-            match.put("out", RunnerSupport.translated((Map<String, Object>) match.get("out")));
+            Map<String, Object> out = RunnerSupport.translated((Map<String, Object>) match.get("out"));
+            boolean given = Stream.of(in, config).map((holder) -> null == holder ? null : holder.get("options"))
+                .anyMatch((opts) -> opts instanceof Map && !((Map<?, ?>) opts).isEmpty());
+            match.put("out", given ? out : ownDefaults(out, Schema.optspec()));
           }
           if (kase.get("err") instanceof String) {
             kase.put("err", RunnerSupport.renamedText((String) kase.get("err")));

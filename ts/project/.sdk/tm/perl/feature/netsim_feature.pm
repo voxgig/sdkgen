@@ -180,7 +180,10 @@ sub _track {
     $self->{client}{_netsim} = $track;
   }
   $track->{calls} += 1;
-  push @{ $track->{applied} }, $applied;
+  my $records = $track->{applied};
+  push @$records, $applied;
+  my $max = defined $self->{options}{max} ? $self->{options}{max} : 1000;
+  shift @$records while @$records && @$records > $max;
   if ($ctx->{ctrl} && $ctx->{ctrl}{explain}) {
     $ctx->{ctrl}{explain}{netsim} = $track;
   }

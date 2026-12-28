@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 import re
 
+from projectname_sdk.utility.param import through_handle
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 if TYPE_CHECKING:
@@ -31,7 +32,8 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
     url = vs.join([spec.base, spec.prefix, route, spec.suffix], "/", True)
     if getattr(spec, "followed", False):
         url = spec.base + "/" + (route.removeprefix("/") if spec.base else route.lstrip("/"))
-    resmatch: dict[str, Any] = {}
+    handled = through_handle(ctx)
+    resmatch: dict[str, Any] = dict(ctx.match or {}) if handled else {}
 
     # Sent with the request, never recorded as the entity's match.
     authquery = getattr(spec, "authquery", None) or []
@@ -54,7 +56,7 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
             key = item[0]
             val = item[1]
             if val is not None and isinstance(key, str):
-                val_str = val if isinstance(val, str) else str(val)
+                val_str = _text(val)
                 # A whole . or .. is a dot segment, which moves the request to another route.
                 if val_str in (".", ".."):
                     return "", ctx.make_error("url_param_invalid",
@@ -85,7 +87,7 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
                 for pair in _query_pairs(ctx, key, val):
                     url += qsep + pair
                     qsep = "&"
-                if key not in authquery:
+                if not handled and key not in authquery:
                     resmatch[key] = val
 
     result.resmatch = resmatch
@@ -105,8 +107,13 @@ _QUERY_DELIMITER = {
 }
 
 
+# A value as its text in a URL, where a boolean is JSON's word and not Python's.
+def _text(val: Any) -> str:
+    return ("true" if val else "false") if isinstance(val, bool) else str(val)
+
+
 def _esc(val: Any) -> str:
-    return str(vs.escurl(val if isinstance(val, str) else str(val)))
+    return str(vs.escurl(_text(val)))
 
 
 # A query value as its parameter's style and explode send it, where OpenAPI's

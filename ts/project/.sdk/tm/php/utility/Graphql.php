@@ -142,6 +142,32 @@ class ProjectNameGraphql
         ];
     }
 
+    // The body with an object for each empty map in it: an empty array goes
+    // out as a JSON list, which a server refuses for variables and for an input.
+    /**
+     * @param mixed $point
+     * @param mixed $body
+     * @return mixed
+     */
+    public static function objects(mixed $point, mixed $body): mixed
+    {
+        if (!is_array($body) || !is_array($body['variables'] ?? null)) {
+            return $body;
+        }
+        $varlist = \Voxgig\Struct\Struct::getpath($point, 'graphql.vars');
+        foreach (is_array($varlist) ? $varlist : [] as $spec) {
+            $name = \Voxgig\Struct\Struct::getprop($spec, 'name');
+            if ('' === (string)\Voxgig\Struct\Struct::getprop($spec, 'from')
+                && [] === ($body['variables'][$name] ?? null)) {
+                $body['variables'][$name] = new \stdClass();
+            }
+        }
+        if ([] === $body['variables']) {
+            $body['variables'] = new \stdClass();
+        }
+        return $body;
+    }
+
     // Inspect a decoded GraphQL response body and record a failure when
     // the server reported one. Returns true when an error was recorded.
     //

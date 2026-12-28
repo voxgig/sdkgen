@@ -6,9 +6,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlEnv, ocamlOpField, ocamlOptions, ocamlVarName, testExample } from './utility_ocaml'
+import { ocamlEnv, ocamlOpField, ocamlOptions, testExample } from './utility_ocaml'
 
-import { LANG } from './Language_ocaml'
+import { LANG, ocamlAccessor } from './Language_ocaml'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -33,7 +33,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // `load` on an op-less entity. primaryOp is null only when NO entity exposes
   // any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
-  const fn = exampleEntity ? ocamlVarName(exampleEntity.name) : 'entity'
+  const fn = exampleEntity ? ocamlAccessor(exampleEntity.name) : 'entity'
   const field = primaryOp ? ocamlOpField(primaryOp) : ''
   const test = testExample(model, exampleEntity, primaryOp)
 

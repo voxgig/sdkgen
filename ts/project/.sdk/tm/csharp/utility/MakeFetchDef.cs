@@ -1,7 +1,5 @@
 // ProjectName SDK utility: makeFetchDef.
 
-using Voxgig.Struct;
-
 namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
@@ -66,12 +64,11 @@ public static partial class SdkUtility
         return fetchdef;
     }
 
-    // A server may refuse a content type without a body. A GET, where none does,
-    // keeps the client's, and a call that passes a type itself keeps its own.
+    // A server may refuse a content type without a body. None does for a GET or a
+    // HEAD, which keep the client's, and a call that passes a type itself keeps it.
     private static void DropUnusedType(Context ctx, Spec spec)
     {
-        var kind = StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "body"), "kind") as string;
-        var bare = spec.Body == null && ("DELETE" == spec.Method || "none" == kind);
+        var bare = spec.Body == null && spec.Method is not ("GET" or "HEAD");
         if (bare && !OwnNames(ctx).Contains(Placed("header", "content-type")))
         {
             DropHeaders(spec.Headers, new[] { "content-type" });

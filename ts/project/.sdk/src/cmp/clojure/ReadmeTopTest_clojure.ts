@@ -8,7 +8,7 @@ import {
 
 import { testExample } from './utility_clojure'
 
-import { LANG } from './Language_clojure'
+import { LANG, clojureAccessor } from './Language_clojure'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -36,11 +36,11 @@ ${seeded ? ';; Seed fixture data so offline calls resolve without a live server.
   if (exampleEntity && primaryOp) {
     const eLow = exampleEntity.name
     Content('list' === primaryOp
-      ? `(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${arg} nil))
+      ? `(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${clojureAccessor(eLow)} client nil) ${arg} nil))
 (doseq [item ${entityListVar(eLow, LANG)}]
   (println ((:data-get item))))
 `
-      : `(def ${eLow} (e-${eLow}/${primaryOp} (api/${eLow} client nil) ${arg} nil))
+      : `(def ${eLow} (e-${eLow}/${primaryOp} (api/${clojureAccessor(eLow)} client nil) ${arg} nil))
 (println ((:data-get ${eLow})))
 `)
   }

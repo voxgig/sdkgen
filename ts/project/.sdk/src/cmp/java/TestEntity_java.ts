@@ -28,7 +28,7 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { javaVarName } from './utility_java'
+import { javaAccessor } from './Language_java'
 
 
 // Convert snake_case to camelCase for Java variable names.
@@ -148,7 +148,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const entidEnvVar = ENVVAR.entid[entity.name]
 
   const SDK = model.const.Name + 'SDK'
-  const accessor = javaVarName(entity.name)
+  const accessor = javaAccessor(entity.name)
 
   const authActive = isAuthActive(model)
   const authSecret = authActive && fact(model.main[KIT], 'auth').secret
@@ -365,6 +365,11 @@ ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(li
     // Generate setup function
     Content(`  static RunnerSupport.EntityTestSetup ${accessor}BasicSetup(Map<String, Object> extra) {
     RunnerSupport.loadEnvLocal();
+    // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+    if (null == extra) {
+      extra = Struct.jm("feature", Struct.jm(
+          "rbac", Struct.jm("permissions", Struct.jt("*")), "validate", Struct.jm("active", false)));
+    }
 
     Map<String, Object> entityData;
     try {
@@ -806,6 +811,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 `)
     }
   }
+  Content(parentMatch(step, `${datavar}Up`, entity, hasEntIdU ? srcdatavar : undefined))
 
   // Handle TextFieldMark spec
   if (step.s) {
@@ -1129,7 +1135,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
 
     if (hasFeature("rbac")) {
       ${SDK} denied = ${SDK}.testSDK(null, RunnerSupport.atPath(
-          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true, "deny", true)))));
+          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true,
+              "rules", Struct.jm("${entity.name}.list", "nobody"))))));
       SdkError denyerr = assertThrows(SdkError.class, () ->
           denied.${accessor}(null).stream("list", null, null).collect(Collectors.toList()));
       assertEquals("rbac_denied", denyerr.code);

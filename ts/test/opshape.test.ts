@@ -12,9 +12,9 @@ import {
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
-  entityMatchItems, applyFacts, seededList,
+  entityMatchItems, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
 } from '../dist/sdkgen.js'
-import { carriedUses } from '../dist/helpers/opShape.js'
+import { carriedUses, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
 import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
@@ -1675,6 +1675,81 @@ describe('entitySlots: the bytes of an entity, by action', () => {
 })
 
 
+describe('the arguments of a call through a binary handle', () => {
+  const BIN = { kind: 'raw', media: 'application/zip', binary: true }
+  const arg = (k: string, n: string, r: boolean, or: string = n) => ({ k, n, or, r, t: '`$STRING`' })
+  const id = arg('param', 'id', true)
+  const exist = (...names: string[]) => ({ $action: 'content', exist: names })
+
+  // A slot whose read and whose write each take arguments in every place,
+  // beside a plain load and a slot of no argument.
+  const ledger = () => ({
+    Name: 'Ledger', name: 'ledger', id: { field: 'id', name: 'id' },
+    fields: { id: { n: 'id', t: '`$STRING`' }, label: { n: 'label', t: '`$STRING`' } },
+    op: {
+      load: { name: 'load', points: [
+        { g: { params: [id], query: [arg('query', 'fields', false)] }, q: { exist: ['id'] } },
+        { g: { params: [id], query: [arg('query', 'page_size', false, 'pageSize'), arg('query', 'path', true)],
+          header: [arg('header', 'x_region', true, 'X-Region')], cookie: [arg('cookie', 'theme', false)] },
+        q: exist('id', 'path', 'x_region'), rs: BIN },
+        { g: { params: [id] }, q: { $action: 'cover', exist: ['id'] }, rs: { ...BIN, media: 'image/png' } },
+        { a: false, g: { query: [arg('query', 'old', true)] }, q: exist('old'), rs: BIN },
+      ] },
+      update: { name: 'update', points: [
+        { g: { params: [id], query: [arg('query', 'summary', false)],
+          header: [arg('header', 'x_trace', true, 'X-Trace')] }, q: exist('id', 'x_trace'), rb: BIN },
+      ] },
+    },
+  })
+  const content = (ent: any) => entitySlots(ent).find((slot: any) => 'content' === slot.name)!
+  const names = (items: any[]) => items.map((it: any) => it.name + (it.optional ? '?' : ''))
+
+  test('a slot\'s endpoints are those of its action that move bytes its way', () => {
+    const ent = ledger()
+    deepStrictEqual(slotPoints(ent, content(ent), 'read'), [ent.op.load.points[1]])
+    deepStrictEqual(slotPoints(ent, content(ent), 'write'), [ent.op.update.points[0]])
+    deepStrictEqual(slotPoints(ent, { name: 'cover', action: 'cover', read: 'load' }, 'write'), [])
+    deepStrictEqual(slotMedia(ent, content(ent)), { read: 'application/zip', write: 'application/zip' })
+    deepStrictEqual(handlePoints(ent),
+      [ent.op.load.points[1], ent.op.update.points[0], ent.op.load.points[2]])
+  })
+
+  test('the match holds each, after the record and the path, by the model\'s name', () => {
+    deepStrictEqual(names(entityMatchItems(ledger())),
+      ['id', 'label', 'page_size', 'path', 'x_region', 'theme', 'summary', 'x_trace'])
+  })
+
+  test('an example gives the match what the slot\'s own endpoint requires', () => {
+    const ent = ledger()
+    deepStrictEqual(names(slotMatchItems(ent, content(ent), 'read')), ['id', 'path', 'x_region'])
+    deepStrictEqual(names(slotMatchItems(ent, content(ent), 'write')), ['id', 'x_trace'])
+    deepStrictEqual(names(slotMatchItems(ent, { name: 'cover', action: 'cover', read: 'load' }, 'read')), ['id'])
+    deepStrictEqual(names(fileCallItems(ent, 'load')), ['id'])
+  })
+
+  test('an upload session\'s send takes them too, and its example leaves the path to the record', () => {
+    const send = (kind: string, ...args: any[]) =>
+      ({ points: [{ g: { params: [id], [kind]: args }, q: { exist: ['id'] } }] })
+    const upload: any = {
+      Name: 'Upload', name: 'upload', id: { field: 'id', name: 'id' },
+      fields: { id: { n: 'id', t: '`$STRING`' } },
+      session: { active: true, dialect: 'tus', append: 'update', offset: 'load' },
+      op: {
+        create: { name: 'create', points: [{ g: { query: [arg('query', 'folder', true)] }, q: {} }] },
+        load: { name: 'load', ...send('query', arg('query', 'path', true), arg('query', 'trace', false)) },
+        update: { name: 'update', ...send('header', arg('header', 'x_region', true, 'X-Region')) },
+      },
+    }
+    deepStrictEqual(names(entityMatchItems(upload)), ['id', 'path', 'trace', 'x_region'])
+    deepStrictEqual(names(sessionMatchItems(upload)), ['path', 'x_region'])
+    deepStrictEqual(sessionMatchItems(ledger()), [])
+
+    upload.session.active = false
+    deepStrictEqual(names(entityMatchItems(upload)), ['id'])
+  })
+})
+
+
 describe('modelCodecs and codecExcludes: only what the points of a model use ships', () => {
   const model = (points: any[]) => ({
     main: { kit: { entity: { e: { name: 'e', active: true, op: { create: { name: 'create', points } } } } } },
@@ -1852,9 +1927,10 @@ describe('entityMatchItems: what an entity\'s match holds', () => {
     })
   })
 
-  test('a query parameter is not held: a stored match never reaches the query', () => {
+  test('a query, header or cookie argument of a plain operation is not held', () => {
     const items = entityMatchItems(ent([{ g: { params: [arg('param', 'id', 'STRING')],
-      query: [arg('query', 'ref', 'STRING'), arg('query', 'title', 'INTEGER')] } }]))
+      query: [arg('query', 'ref', 'STRING'), arg('query', 'title', 'INTEGER')],
+      header: [arg('header', 'x_region', 'STRING')], cookie: [arg('cookie', 'theme', 'STRING')] } }]))
     deepStrictEqual(types(items), { id: ['`$INTEGER`', '`$STRING`'], title: ['`$STRING`'] })
   })
 
@@ -1934,6 +2010,14 @@ describe('a header or a cookie argument', () => {
     deepStrictEqual(names(requestExampleItems(order('create', {}, { header: [key] }), 'create')), ['note?'])
   })
 
+  test('an example shows a field ahead of an argument no call need give', () => {
+    const update = (...query: any[]) =>
+      names(requestExampleItems(order('update', { params: [id], query }), 'update'))
+    deepStrictEqual(update(arg('query', 'expand'), arg('query', 'mode', { r: true })),
+      ['id', 'mode', 'note?', 'expand?'])
+    deepStrictEqual(update(arg('query', 'expand'), arg('query', 'note')), ['id', 'note?', 'expand?'])
+  })
+
   test('an example still sends the data it did beside one', () => {
     strictEqual(dataArg(TS, order('create', { header: [key] }), 'create', 'id'),
       '{ note: "example", idempotency_key: "example" }')
@@ -1947,20 +2031,21 @@ describe('a header or a cookie argument', () => {
     })
   })
 
-  test('the reference lists it once for each need, and none that a read of bytes declares', () => {
+  test('the reference lists it once for each need, a read of bytes included', () => {
     const uses = (ent: any) => carriedUses(ent).map((it: any) => [it.name, it.optional, it.uses])
     const ent = order('load', { header: [arg('header', 'Range'), key] })
     ent.op.create = order('create', { header: [key], cookie: [arg('cookie', 'tenant')] }).op.create
     ent.op.create.points.push({ ...ent.op.create.points[0], q: { $action: 'send' }, g: { header: [key] } })
     const write = [{ op: 'create' }, { op: 'create', action: 'send' }]
-    deepStrictEqual(uses(ent), [
+    const listed = [
       ['idempotency_key', false, [{ op: 'load' }, ...write]],
       ['range', true, [{ op: 'load' }]],
       ['tenant', true, [{ op: 'create' }]],
-    ])
+    ]
+    deepStrictEqual(uses(ent), listed)
 
     ent.op.load.points[0].rs = { kind: 'raw', media: 'application/pdf', binary: true }
-    deepStrictEqual(uses(ent), [['idempotency_key', false, write], ['tenant', true, [{ op: 'create' }]]])
+    deepStrictEqual(uses(ent), listed)
   })
 
   test('validate names it, and leaves it unchecked', () => {

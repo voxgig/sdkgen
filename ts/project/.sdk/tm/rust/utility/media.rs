@@ -8,6 +8,11 @@ use crate::utility::voxgigstruct::Value;
 // declared argument name.
 pub const RAW_BODY: &str = "$body";
 
+// A body's text without a byte-order mark, as the JSON parser takes it.
+pub fn json_text(text: &str) -> &str {
+    text.strip_prefix('\u{FEFF}').unwrap_or(text)
+}
+
 pub fn is_json_media(media: &str) -> bool {
     let m = media.split(';').next().unwrap_or("").trim().to_lowercase();
     m == "application/json" || m == "text/json" || m.ends_with("+json")
@@ -69,6 +74,15 @@ pub fn is_encoded_request(point: &Value) -> bool {
         text_of(&getp(&getp(point, "body"), "kind")).as_deref(),
         Some("form") | Some("multipart")
     )
+}
+
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+pub fn is_event_stream(status: i64, headers: &Value) -> bool {
+    let media = crate::core::response::header_value(headers, "content-type");
+    status < 400
+        && 204 != status
+        && 304 != status
+        && "text/event-stream" == crate::utility::transfer::essence(&media)
 }
 
 pub fn is_raw_response(point: &Value) -> bool {

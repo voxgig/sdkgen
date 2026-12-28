@@ -12,7 +12,7 @@ defmodule ProjectName.CodecSlots do
 
   def module(ename) do
     probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
-    mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
+    mod = S.getprop(ProjectName.Omni.entity(probe, ename), "_module")
     if Code.ensure_loaded?(mod), do: mod
   end
 
@@ -29,13 +29,22 @@ defmodule ProjectName.CodecSlots do
     Map.get(Map.get(table, action || "", %{}), way) == opname
   end
 
+  # Headers that state a transfer's length, range or condition. A value of a
+  # test's own there would spoil it, so a point that requires one goes without.
+  @transfer_headers ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+
   # A value for each path parameter a point names and each field its
   # selector requires.
   def args(point) do
     named = fn list -> for {_, p} <- entries(list), do: if(is_binary(p), do: p, else: S.getprop(p, "name")) end
 
+    gone =
+      for {_, arg} <- entries(S.getprop(S.getprop(point, "args"), "header")),
+          String.downcase(S.getprop(arg, "orig") || S.getprop(arg, "name")) in @transfer_headers,
+          do: S.getprop(arg, "name")
+
     (named.(S.getprop(S.getprop(point, "args"), "params")) ++ named.(S.getprop(S.getprop(point, "select"), "exist")))
-    |> Enum.filter(&is_binary/1)
+    |> Enum.filter(&(is_binary(&1) and &1 not in gone))
     |> Enum.uniq()
     |> Enum.map(&{&1, "p1"})
   end
@@ -176,10 +185,8 @@ defmodule ProjectName.CodecTest do
 
   defp entity(base, ename) do
     client = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", ProjectName.Omni.auth_off()])))
-    Code.ensure_loaded(ProjectName)
-    accessor = String.to_atom(ename)
-    assert function_exported?(ProjectName, accessor, 2), "no accessor for " <> ename
-    ent = apply(ProjectName, accessor, [client, nil])
+    ent = ProjectName.Omni.entity(client, ename)
+    assert ent != nil, "no accessor for " <> ename
     {ent, S.getprop(ent, "_module")}
   end
 
@@ -350,6 +357,7 @@ defmodule ProjectName.CodecTest do
     point = point_of(ename, opname, action)
     slot = action || ""
     {client, ent, mod} = offline(ename, point)
+    mod.match_set(ent, jmap(params(point_of(ename, "load", action)) ++ params(point)))
     bytes = content("offline " <> slot)
     media = S.getprop(S.getprop(point, "body"), "media")
     assert BinaryHandle.put(handle(mod, ent, action), Binary.bytes(bytes, type: media)) == ent
@@ -433,7 +441,7 @@ defmodule ProjectName.CodecTest do
   end
 
   defp entity_of(client, ename) do
-    ent = apply(ProjectName, String.to_atom(ename), [client, nil])
+    ent = ProjectName.Omni.entity(client, ename)
     {ent, S.getprop(ent, "_module")}
   end
 
@@ -639,7 +647,7 @@ defmodule ProjectName.CodecOriginsTest do
       slot = unquote(Macro.escape(slot))
       want = if slot.way == :read, do: slot.media, else: "application/json"
       client = client(api, [{"x-want", want}])
-      ent = apply(ProjectName, String.to_atom(slot.entity), [client, nil])
+      ent = ProjectName.Omni.entity(client, slot.entity)
       mod = S.getprop(ent, "_module")
       ids = S.jm(Enum.flat_map(slot.params, &[&1, "p1"]))
       mod.data_set(ent, ids)
@@ -783,12 +791,15 @@ defmodule ProjectName.CodecOriginsTest do
   end
 
   defp client_opts(api, extra, hosts) do
-    feature = if hosts, do: [{"feature", S.jm(["binary", S.jm(["hosts", S.jt(hosts)])])}], else: []
+    # Where this SDK carries it, retry is on: it repeats no refusal.
+    carried = nil != S.getpath(ProjectName.Config.shared_config(), "feature.retry")
+    retry = if carried, do: ["retry", S.jm(["active", true, "delay", S.jm(["min", 1])])], else: []
+    binary = if hosts, do: ["binary", S.jm(["hosts", S.jt(hosts)])], else: []
 
     opts =
-      S.jm(Enum.flat_map([{"base", api}, {"clean", S.jm(["values", S.jt([@secret])])},
-        {"headers", S.jm(Enum.flat_map([{"authorization", "Bearer " <> @secret} | extra], fn {k, v} -> [k, v] end))}
-        | feature], fn {k, v} -> [k, v] end))
+      S.jm(["base", api, "clean", S.jm(["values", S.jt([@secret])]),
+        "headers", S.jm(Enum.flat_map([{"authorization", "Bearer " <> @secret} | extra], fn {k, v} -> [k, v] end)),
+        "feature", S.jm(retry ++ binary)])
 
     ProjectName.Omni.signed(ProjectName.Omni.bound(opts, key: @secret, pass: @secret))
   end
@@ -1018,9 +1029,13 @@ defmodule ProjectName.TransferLimitsTest do
 
   # ---- helpers ----------------------------------------------------------------
 
+  # With retry off: another attempt would find an upload's stream spent.
   defp client(base, limits) do
+    binary = S.jm(Enum.flat_map(limits, fn {k, v} -> [k, v] end))
+
     ProjectName.new(ProjectName.Omni.at_path(
-      S.jm(["base", base, "auth", ProjectName.Omni.auth_off(), "feature", S.jm(["binary", S.jm(Enum.flat_map(limits, fn {k, v} -> [k, v] end))])])))
+      S.jm(["base", base, "auth", ProjectName.Omni.auth_off(),
+            "feature", S.jm(["binary", binary, "retry", S.jm(["active", false])])])))
   end
 
   defp call(base, limits, method, direction) do
@@ -1194,7 +1209,7 @@ defmodule ProjectName.CodecCoreReadTest do
     end
 
     sdk = ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", "http://api.test"}, {"auth", ProjectName.Omni.auth_off()}, {"system", jmap([{"fetch", fetch}])}])))
-    ent = apply(ProjectName, String.to_atom(@slot.entity), [sdk, nil])
+    ent = ProjectName.Omni.entity(sdk, @slot.entity)
     mod = S.getprop(ent, "_module")
     ids = jmap(Enum.map(@slot.params, &{&1, "p1"}))
     mod.data_set(ent, ids)

@@ -496,7 +496,8 @@ module ProjectNameUtilities
       end
       unreadable = false
       json_body = begin
-        body.strip.empty? ? nil : JSON.parse(body)
+        text = json_text(body)
+        text.strip.empty? ? nil : JSON.parse(text)
       rescue JSON::ParserError
         unreadable = true
         nil
@@ -645,7 +646,8 @@ module ProjectNameUtilities
       json_body = nil
       unreadable = false
       begin
-        json_body = JSON.parse(body) if body && !body.strip.empty?
+        text = ProjectNameUtilities.json_text(body.to_s)
+        json_body = JSON.parse(text) unless text.strip.empty?
       rescue JSON::ParserError
         unreadable = true
       end
@@ -685,7 +687,7 @@ module ProjectNameUtilities
 
     if sys_fetch.nil?
       trust, untrusted = ProjectNameUtilities.tls_trust(ctx)
-      return nil, untrusted if untrusted
+      return nil, ctx.make_error("fetch_tls", untrusted) if untrusted
       refused = ProjectNameUtilities.getonly_refusal(ctx, fullurl, fetchdef["method"])
       return nil, refused if refused
       own = ->(url, fdef) { ProjectNameUtilities::DefaultHttpFetch.call(url, fdef, trust, limits) }

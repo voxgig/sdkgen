@@ -166,7 +166,10 @@ function safeVarName(name, language) {
 // Backing fields the generated SDK object already holds, in every target that
 // caches its entity accessors in `_<name>`: an accessor's cache slot of the
 // same name would hand back the SDK's own field.
-const SDK_FIELDS = new Set(['rootctx', 'utility', 'client', 'entctx']);
+const SDK_FIELDS = new Set([
+    'binary', 'client', 'entctx', 'op_allowed', 'op_denied', 'options', 'raw_request', 'rootctx',
+    'secrets', 'utility',
+]);
 function entityCacheField(name) {
     return SDK_FIELDS.has(String(name).toLowerCase()) ? name + '_' : name;
 }

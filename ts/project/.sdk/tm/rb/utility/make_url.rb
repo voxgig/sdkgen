@@ -1,5 +1,6 @@
 # ProjectName SDK utility: make_url
 require_relative 'struct/voxgig_struct'
+require_relative 'param'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Array(String, nil), Array(nil, ProjectNameError)]
@@ -17,7 +18,8 @@ module ProjectNameUtilities
     url = ProjectNameStruct.join([spec.base, spec.prefix, route, spec.suffix], "/", true)
     followed = spec.respond_to?(:followed) && spec.followed
     url = "#{spec.base}/#{route.sub(spec.base.empty? ? %r{\A/+} : %r{\A/}, "")}" if followed
-    resmatch = {}
+    handled = ProjectNameUtilities.through_handle?(ctx)
+    resmatch = handled && ctx.match.is_a?(Hash) ? ctx.match.dup : {}
 
     # Sent with the request, never recorded as the entity's match.
     authquery = (spec.respond_to?(:authquery) ? spec.authquery : nil) || []
@@ -38,7 +40,7 @@ module ProjectNameUtilities
       param_items.each do |item|
         key = item[0]
         val = item[1]
-        if val && key.is_a?(String)
+        if !val.nil? && key.is_a?(String)
           placeholder = "{#{key}}"
           val_str = val.is_a?(String) ? val : val.to_s
           # A whole . or .. is a dot segment, which moves the request to another route.
@@ -70,12 +72,12 @@ module ProjectNameUtilities
       query_items.each do |item|
         key = item[0]
         val = item[1]
-        if val && key.is_a?(String)
+        if !val.nil? && key.is_a?(String)
           MakeUrlQueryPairs.call(ctx, key, val).each do |pair|
             url += qsep + pair
             qsep = "&"
           end
-          resmatch[key] = val unless authquery.include?(key)
+          resmatch[key] = val unless handled || authquery.include?(key)
         end
       end
     end

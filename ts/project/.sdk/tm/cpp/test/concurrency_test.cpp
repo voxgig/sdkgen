@@ -34,6 +34,13 @@ static const int OPS = 32;
 static const std::string BASIC_USER = "CONCURRENCY-BASIC-USER";
 static const std::string BASIC_PASS = "CONCURRENCY-BASIC-PASS";
 
+// A project may start these for every client: a cache would answer some of
+// these requests, and a rate limit would hold them.
+static Value bare() {
+  return vmap({{"cache", vmap({{"active", Value(false)}})},
+               {"ratelimit", vmap({{"active", Value(false)}})}});
+}
+
 static Value liveOptions() {
   return vmap({{"base", Value(std::string("http://concurrency.test/api"))},
                {"allow", vmap({{"op", vlist({Value(std::string("direct"))})}})}});
@@ -384,7 +391,7 @@ static void concurrent_test_mode_requests() {
       if (!match.is_map()) continue;
 
       Value seed = vmap({{"entity", vmap({{ent.first, vmap({{"c1", Struct::clone(match)}})}})}});
-      auto client = ProjectNameSDK::testSDK(seed, Value::undef());
+      auto client = ProjectNameSDK::testSDK(seed, sdktest::atPath(vmap({{"feature", bare()}})));
       auto load = [&]() { client->entityByName(ent.first)->load(Struct::clone(match), Value::undef()); };
       try {
         load();
@@ -499,11 +506,13 @@ static std::shared_ptr<ProjectNameSDK> featureClient(const std::string& name, co
   Value opts = vmap({{"auth", vmap({{"active", Value(false)}})},
                      {"base", Value(std::string("http://concurrency.test/api"))},
                      {"system", vmap({{"fetch", Value(fetch)}})}});
+  Value features = bare();
   if (!name.empty()) {
     Value feature = vmap({{"active", Value(true)}});
     for (const auto& kv : *options.as_map()) map_put(feature, kv.first, kv.second);
-    map_put(opts, "feature", vmap({{name, feature}}));
+    map_put(features, name, feature);
   }
+  map_put(opts, "feature", features);
   return std::make_shared<ProjectNameSDK>(sdktest::atPath(opts));
 }
 

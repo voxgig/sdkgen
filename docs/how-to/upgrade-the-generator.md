@@ -5276,9 +5276,11 @@ refuses the call of an action that lacks an argument its route requires, and it
 does not look for the header elsewhere.
 
 A file is read and written through a handle, such as
-`entity.binary().bytes()`, and a handle takes none of these arguments. Give
-the header in the control object, which each method of a handle takes as its
-last argument, or in the client's `headers` option, as before.
+`entity.binary().bytes()`, and in this release a handle takes none of these
+arguments. Give the header in the control object, which each method of a
+handle takes as its last argument, or in the client's `headers` option, as
+before. From 5.7.0 [the entity's match gives
+it](#expect-a-file-handle-to-send-what-the-match-holds).
 
 With `strict: true`, the `validate` feature admits these arguments, which it
 refused before.
@@ -6171,8 +6173,8 @@ Then read which `@tabnas/jsonic` the project holds:
 node -p "require('./node_modules/@tabnas/jsonic/package.json').version"
 ```
 
-From 0.7.12, which a project first installed with apidef 10.1.0 holds, an
-ordinary install moves apidef:
+A project first installed since September 28, 2026 holds 0.7.2 or later, and
+there an ordinary install moves apidef:
 
 ```bash
 npm pkg set 'devDependencies.@voxgig/apidef=~11.1.0'
@@ -6181,8 +6183,8 @@ npx voxgig-sdkgen doctor
 npm run generate
 ```
 
-An older version, which a lockfile or a `node_modules` from apidef 10.0.0 or
-before holds, needs a new install. Delete both before `npm install`:
+An older version, which an older lockfile or `node_modules` holds, needs a new
+install. Delete both before `npm install`:
 
 ```bash
 rm -rf node_modules package-lock.json
@@ -6684,17 +6686,34 @@ program in another language, for example with `-Duser.language=en` for
 
 ## Upgrade to 5.7.0
 
-5.7.0 sends a `ts` or `js` operation to the servers its definition declares
-for it, treats those servers as the API's own, and changes one `rust` call.
-Most projects need do nothing beyond [the safe path](#the-safe-path). Read
-the part that names your project:
+5.7.0 walks a paged list to its end in more APIs, bounds what `cache`, `retry`,
+`telemetry` and `netsim` keep in memory, and builds SDKs of APIs whose resources
+are called like a part of the client. Most projects need do nothing beyond
+[the safe path](#the-safe-path). Read the part that names your project:
 
 | Your project | Read |
 | --- | --- |
-| has a `ts` or `js` SDK of an API whose definition declares servers for an operation | [Expect a `ts` or `js` operation to go to the server it declares](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares) |
-| has a `ts` or `js` SDK of an API that redirects between its servers | [Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server) |
+| has the `paging` feature on, or makes tables with `py-data` | [Expect `paging` to follow what the definition says of a list](#expect-paging-to-follow-what-the-definition-says-of-a-list), and the two sections after it |
+| has the `cache` feature on | [Expect the cache to hold at most 32 MiB of text](#expect-the-cache-to-hold-at-most-32-mib-of-text) |
+| has the `cache` feature on beside `clienttrack` or `telemetry` | [Expect the cache to answer beside `clienttrack` and `telemetry`](#expect-the-cache-to-answer-beside-clienttrack-and-telemetry) |
+| has the `timeout` feature on | [Expect `timeout` to cover the body of an answer](#expect-timeout-to-cover-the-body-of-an-answer) |
+| has the `retry` feature on | [Expect `retry` to give up at once on what the SDK refuses](#expect-retry-to-give-up-at-once-on-what-the-sdk-refuses) |
+| reads the records that `retry`, `telemetry` or `netsim` keeps | [Expect a feature to keep its last 1000 records](#expect-a-feature-to-keep-its-last-1000-records) |
+| gives a client a transport of its own as `system.fetch` | [Give a transport's answer a `body` only where it has one](#give-a-transports-answer-a-body-only-where-it-has-one) |
+| tests against the mock of the `test` feature | [Expect test mode to find a record by the name its endpoint uses](#expect-test-mode-to-find-a-record-by-the-name-its-endpoint-uses), and the two sections after it |
+| sends a boolean in a query or a path from a `py`, `rb`, `php` or `perl` SDK | [Expect a boolean in a query or a path to go out as `true` or `false`](#expect-a-boolean-in-a-query-or-a-path-to-go-out-as-true-or-false) |
+| sends a write without a body to a server that asks for a type | [Expect a write without a body to state no `Content-Type`](#expect-a-write-without-a-body-to-state-no-content-type) |
+| reads or writes a file through a handle, such as `episode.binary('audio')` | [Expect a file handle to send what the match holds](#expect-a-file-handle-to-send-what-the-match-holds) |
+| handles the error of a call that an event stream answers | [Expect the text of an event stream where a call failed](#expect-the-text-of-an-event-stream-where-a-call-failed) |
+| calls an API whose JSON starts with a byte-order mark | [Expect JSON after a byte-order mark to be read](#expect-json-after-a-byte-order-mark-to-be-read) |
+| has an entity named like a part of the client, such as `direct` or `string` | [Expect another name for an entity called like a part of the client](#expect-another-name-for-an-entity-called-like-a-part-of-the-client) |
+| has a `ts` or `js` SDK of an API whose definition declares servers for an operation | [Expect a `ts` or `js` operation to go to the server it declares](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares), and the section after it |
 | prices calls by a response header with the `cost` feature of a `ts` or `js` SDK | [Expect `cost` to read a price only from the API's answer](#expect-cost-to-read-a-price-only-from-the-apis-answer) |
+| bundles a `ts` or `js` SDK, or replaces `node:fs` in a test of one | [Expect a TypeScript or JavaScript SDK to load an entity on its first use](#expect-a-typescript-or-javascript-sdk-to-load-an-entity-on-its-first-use) |
 | sends a raw body from a `rust` SDK | [Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused) |
+| compiles a `rust` or `csharp` SDK, or sets `main.kit.config.repr` | [Expect the config of a Rust or C# SDK as JSON text](#expect-the-config-of-a-rust-or-c-sdk-as-json-text) |
+| has a `py-data` package | [Expect `py-data` to pass on what the API requires](#expect-py-data-to-pass-on-what-the-api-requires) |
+| marks an option `required` and has a `go-cli` or `go-mcp` program | [Set what your project requires of a client in `go-cli` and `go-mcp`](#set-what-your-project-requires-of-a-client-in-go-cli-and-go-mcp) |
 
 ### Expect a `ts` or `js` operation to go to the server it declares
 
@@ -6764,6 +6783,461 @@ as nothing, as JSON text. From 5.7.0 it hashes the body the transport sends.
 
 A string, or bytes made with `bytes_value(&[u8])`, goes as before. So does a
 raw body in every other target, which sends a list as its JSON text.
+
+### Expect the config of a Rust or C# SDK as JSON text
+
+`core/config.rs` and `core/Config.cs` hold the part of the model that a client
+reads when it runs. Up to 256 KB of JSON, both held it as code that builds each
+value, which costs a compiler far more than a string does. `core/config.rs` now
+holds the JSON at every size, and `core/Config.cs` does from 64 KB on. The SDK
+parses the text once, where the first client needs it, and in Rust once in each
+thread.
+
+Compiling the crate of a Rust SDK in release mode took, in processor time and
+in memory at its peak:
+
+| Entities, each with an `id` and ten more fields | As code | As JSON |
+| --- | --- | --- |
+| 2 | 23 s, 448 MB | 23 s, 433 MB |
+| 10 | 42 s, 1.2 GB | 33 s, 461 MB |
+| 21 | 84 s, 2.7 GB | 37 s, 503 MB |
+| 40 | 244 s, 7.9 GB | 57 s, 575 MB |
+
+A C# SDK of 100 such entities took 23 to 24 seconds where it took 31 to 33, and
+its compiler 490 MB where it held 640 to 750 MB.
+
+`make_config`, `shared_config`, `MakeConfig` and `SharedConfig` return the same
+values as before, so no code that calls them changes. A project that sets
+`main.kit.config.repr` to `'literal'` still gets the code in C#, and in Rust now
+gets the JSON.
+
+### Expect a TypeScript or JavaScript SDK to load an entity on its first use
+
+Making a client no longer loads the module of every entity. An accessor such as
+`client.Planet()` loads its entity's module on its first call, so a program
+loads the entities it uses and no others.
+
+For a program that loads the SDK, makes a client and takes one entity, the
+processor time and the heap in use were, in a JavaScript SDK:
+
+| Entities, each with an `id` and ten more fields | All at the start | On first use |
+| --- | --- | --- |
+| 38 | 73 ms, 7.8 MB | 67 ms, 6.4 MB |
+| 276 | 157 ms, 19.9 MB | 76 ms, 9.1 MB |
+
+The accessors, their types and what they return are the same, and `esbuild`,
+`rollup` and `webpack` still put every entity in a bundle. A test that replaces
+`node:fs`, or a process that gives up its access to the SDK's folder, must call
+each accessor it needs once beforehand.
+
+### Expect a write without a body to state no `Content-Type`
+
+A `POST`, `PUT` or `PATCH` that carries no body no longer states the client's
+`Content-Type`, and neither does any other request without one but a `GET` and a
+`HEAD`. Release 5.6.0 did the same for a `DELETE`. Fastify 5 answers `400` to an
+empty body that is declared as JSON. Such a write comes from `direct()` without
+a body, and from a list or a load that the API routes to one of these methods
+when the call passes nothing to put in it.
+
+Where a server wants the type all the same, pass it in the call's own `headers`,
+which still go out, or pass an empty body.
+
+### Expect `py-data` to pass on what the API requires
+
+An accessor of `py-data` that returns one record took the record's id alone, so
+it could not fetch a record that lies beneath another. It now takes the API's
+other arguments as keywords, as an accessor that returns a table does:
+`ad.isotope("c14", element_id="C")`. Both take `params` for an argument whose
+name the accessor keeps for itself, or that no Python keyword can have:
+`params={"limit": 50}` is the API's own `limit`. An API argument that is itself
+named `params` goes in that map too, where a keyword passed it before.
+
+Where the name of an entity ends in `s`, its table and its record had one name
+for their accessors, and Python kept the record's alone. The table's is now
+`all_<name>()`, such as `all_series()`.
+
+The README and the notebook start with an entity whose list needs no argument,
+where there is one, and otherwise show the arguments the API requires.
+
+### Expect test mode to find a record by the name its endpoint uses
+
+An endpoint can name the record's own id otherwise than `id`, as
+`/nova/{nova_id}` does. In test mode, a record that you seed without a
+`nova_id`, or that a call creates without one, now holds its key there in every
+target, as it already did in `ts` and `js`. In the other targets a call such as
+`load({ nova_id: 'n1' })` ended in a `404` before, and the entity's own
+generated test failed.
+
+If a test of yours compares a whole mock record of such an entity, add the name
+to what it expects.
+
+A seed that does say what `nova_id` holds now keeps it in `ts` and `js`, as in
+the other targets. A record seeded as `n1: { nova_id: 'x' }` is found by
+`load({ nova_id: 'x' })`, and a `list` answers `x` there. The two wrote the key,
+`n1`, over it before.
+
+### Expect test mode to find a record created with a number as its id
+
+In test mode, a record that a call creates with a number as its id is now found
+by that number and by its text, and a `remove` with either removes it. Some
+targets found it by the number alone before, and the others by neither. The
+answer still holds the id as the call gave it.
+
+### Expect test mode to compare with the endpoint a call takes
+
+An operation can have several endpoints, such as `GET /books` and
+`GET /authors/{author_id}/books`. In test mode the mock compared each call with
+one of them, whichever the call took. So `Book().list({ author_id: 'a2' })`
+answered the books of every author, and `Book().remove({ author_id: 'a2' })`
+could remove a book of another one.
+
+A record that holds another `author_id` is now left out, and one that holds none
+is found as before. The same goes for a parameter that the entity holds, as
+after `page.match({ author_id: 'a2' })`.
+
+A test of yours that reads a record through a parent other than the one that
+its seed names needs its seed or its expectation corrected.
+
+### Expect `paging` to follow what the definition says of a list
+
+apidef records where the response of a list keeps its cursor, its "more" flag,
+its next link, and its total. The `paging` feature now reads each of them there,
+and only the others under the usual names. In an API that answers with
+`meta.total`, the paging record of a call now holds a `totalCount`.
+
+A cursor, a page size or a page number goes into the request body where the
+list declares a body field of that name. Each went into the query before, where
+such a list does not look for it.
+
+The first call of a list that takes a cursor and declares no page number no
+longer sends `page=1`. A test of yours that expects that parameter there needs
+the expectation removed. Every other list still sends it.
+
+Where a property has another name or another place than those apidef
+recognizes, name it in the project's guide, as
+[the `paging` reference](../reference/features.md#paging) shows.
+
+The paging cases of the shared test corpus now run on a list that is asked for
+by page number. An SDK that has none skips them, and its test output says
+`feature.paging: inert`.
+
+### Expect a page walk to end, and to ask for each page once
+
+A program that passes one control object from call to call, for as long as its
+`paging.hasMore` is true, could ask for one page without end. The `paging`
+feature now asks with something new each time, or ends the walk:
+
+- An empty cursor, next link or next page is none, and so is a next cursor or a
+  next page of `0` or `false`. `ts` and `js` read an empty `X-Next-Page` header,
+  which GitLab sends with its last page, as page 0.
+- `has_more: true` with nothing beside it asks for the page after, where the
+  endpoint declares a page number. It asked for the first page again before.
+- A link, a page number or a cursor that would repeat the request just sent is
+  passed over for another part of the answer. A scroll, which sends one cursor
+  until a page is empty, still works where the endpoint declares the cursor.
+- A page number that the endpoint declares comes before a cursor that it does
+  not declare.
+- Beside `nextCursor` or `next_cursor`, a `cursor` in the body is that of the
+  page at hand, so a last answer with `next_cursor: null` ends the walk.
+- A link in `next_page` is followed. It went out as the page number before.
+- A whole number in `next` is the number of the next page, where the endpoint
+  declares a page number and no cursor. It went out as a cursor before. Set the
+  `next` option to `'cursor'` where your API means a cursor.
+- `next: true` and `next: false` say whether another page follows, and an object
+  in `next` is read for the link in its `href` or `url`. An object or a list is
+  a cursor only for an endpoint whose body declares the cursor.
+
+Where the server says that another page exists and gives nothing new to ask for
+it with, `hasMore` is false and the record holds `unreachable: true`. A link to
+another origin sets it as well. A test of yours that compares the whole record
+of such an answer needs the key added.
+
+With `start: 0`, the first request asks for page 0. `ts`, `js`, `py` and
+`elixir` read the zero as unset before, so a walk or a `py-data` table lacked
+the first page.
+
+`ocaml` now follows the link of a `Link` header that is named `next`. Where the
+header listed a previous page first, it went back to that one before.
+
+`c`, `rust` and `zig` now follow such a link where its URL holds a comma, as in
+`?fields=id,name&page=2`. The walk ended there before.
+
+A table that `py-data` fetches now goes on where a cursor comes back unchanged,
+and past an empty page that brings a new cursor. It stopped at both before. An
+accessor also warns where the server holds more rows than it can ask for.
+
+### Expect a page walk to go on where an answer counts its pages
+
+Some APIs state how many pages or records there are and name no next page, as in
+`meta: { page: 1, totalPages: 3 }`. The `paging` record of such an answer said
+`hasMore: false`, so a program that lists for as long as `hasMore` is true took
+the first page for all of it. Where the endpoint declares a page number, the
+record now names the page after the one asked for, until the count is reached or
+a page holds no records. [The `paging` reference](../reference/features.md#paging)
+lists the names it reads.
+
+Such a program now sends one request for each page and holds every record. A
+table that `py-data` fetches holds every page as well, up to `max_pages`. A
+program that wants the first page alone makes one call.
+
+### Expect a feature to keep its last 1000 records
+
+`retry`, `telemetry` and `netsim` each list what they did on the client, as
+`client._retry.retries`, `client._telemetry.spans` and
+`client._netsim.applied`. Each list grew for as long as the client lived. It now
+keeps the last 1000 records, and the feature's new `max` option sets another
+number, as it does for `audit` and `debug`. The counts beside the lists still
+count every record, and the `exporter` of `telemetry` is still given every span.
+
+A program that reads more than 1000 records from one of these lists sets `max`
+higher, or takes its spans from `exporter`.
+
+A `max` below zero reads as zero, which keeps no record. With `audit` or
+`debug`, a client that had one failed on its first call, or never returned from
+it.
+
+### Expect the cache to hold at most 32 MiB of text
+
+The `cache` feature bounded its store by the number of entries alone, so 256
+large answers could take any amount of memory. A new option, `size.max`, also
+bounds the length of the stored bodies together, at 33554432 unless you set
+it. The oldest entry goes first. A body longer than that by itself is not
+stored, and counts as a `bypass`. A program that caches larger answers sets
+`size.max` higher. With a `max` of zero or below the cache now stores nothing;
+at zero it kept one entry.
+
+An entry now keeps the text of a body and no parsed value beside it, and each
+answer from the cache is parsed from that text. So each call gets a value of its
+own, at the cost of one parse. Until now every answer from one entry was the
+same value, and a program that changed it changed what the next call got.
+TypeScript and JavaScript parsed the text for each call already. Where a
+transport hands over values that its text does not give, as the mock of the
+`test` feature does, the entry keeps a copy of them, as
+[the `cache` reference](../reference/features.md#cache) describes.
+
+A C or Zig SDK never frees the values of a call. There, each answer from the
+cache now adds its parsed body to the memory the program holds.
+
+### Give a transport's answer a `body` only where it has one
+
+A function given as `system.fetch` answers `status`, `headers`, `json` and
+`body`. Where it left out `body`, as the example in most generated README files
+does, an operation returned an empty record and no error, while `direct()`
+returned the data. An answer that names no `body` is now read by its `json` in
+both.
+
+A program that passed a `body` of its own making to get its records needs no
+change. One that leaves `body` out to say there is nothing to read, and still
+answers a `json`, passes a null `body` instead. A status of `204` or `304`, or a
+`Content-Length` of `0`, says the same.
+
+An answer whose `body` is null has no content anywhere now: `direct()` and the
+`cache` feature called its `json` before.
+
+Where the `json` of an answer of status `400` or more fails, as it does on the
+HTML page that a proxy sends with a `502`, an operation now ends in that HTTP
+failure, with its status. In some targets, `py`, `rb`, `php`, `perl` and `lua`
+among them, it ended in whatever `json` had raised.
+
+### Expect JSON after a byte-order mark to be read
+
+Some servers begin a JSON body with a byte-order mark. In most targets such a
+body ended the call in a `response_json_invalid` error. Every target now drops
+one mark at the start of a body that it reads as JSON, the body of an error
+included. What an answer gives as text or as bytes stays as it was.
+
+### Expect `retry` to give up at once on what the SDK refuses
+
+`retry` took every error for a passing failure. A write that the GET-only guard
+blocks, an upload that is redirected to another origin, or a request under a
+`tls.fingerprint` that is no fingerprint was refused three times, with two waits
+between and two records in `client._retry`. The first refusal is now final: the
+call fails at once, with the same error, and leaves no record. The
+[`retry` reference](../reference/features.md#retry) lists the codes it goes by.
+A connection that fails, a timeout and a failure that `netsim` simulates are
+retried as before.
+
+A `tls.fingerprint` that is no fingerprint now fails with the code `fetch_tls`
+in every language whose SDK opens its own connections. In C the code was
+`fetch_transport`, and in Go, Python, Ruby, PHP, Perl and Lua the error had none:
+`direct()` gave a plain string for it in the last five. Its text is the same. A
+`tls.ca` that holds no certificate has the code `fetch_tls` in Go, Java, Kotlin
+and Scala too.
+
+### Expect the cache to answer beside `clienttrack` and `telemetry`
+
+Each of these two features writes headers whose values are new for each call,
+and the key of the `cache` feature covered them. So a client with `cache` on
+beside either of them never got an answer from its cache. The key now leaves
+those headers out, and two equal calls send one request, as they do without the
+two features.
+
+An answer from the cache sends no request, so the request id or the trace of
+that call is in no log of the server. A program that needs each call to reach
+the server leaves `cache` off.
+
+A feature of your own that writes such a header adds the header's name to the
+list in `ctx.out.percall`, as
+[the hooks reference](../reference/hooks.md#operation-pipeline-in-order)
+describes.
+
+### Expect the text of an event stream where a call failed
+
+A server can answer with an event stream, a body of the type
+`text/event-stream`, where the API declares JSON. A chat API does so when a
+request sets its `stream` field, for example. Such an answer made every call
+fail with the code `response_content_type`. Where its status is below 400, the
+call now returns, and the entity's data holds the text of the whole stream
+under `$body`:
+
+```ts
+const chat = await client.Chat().create({ model: 'm1', stream: true })
+const text = (chat.data() as any).$body
+```
+
+`direct()` and `graphql()` answer with `ok: true` and the text as their `data`.
+A program that caught the error to handle such an answer must now take the text
+from what the call returns. In `go`, read it from the entity's `Data()`, because
+the struct that a `...Typed` variant returns has no field for it.
+
+A `list` still fails with that code, because a stream is no list of records,
+and so does any call whose answer is of another type that is not JSON, such as
+an HTML page. A body that is one JSON value is still read as JSON, whatever its
+type says.
+
+An operation holds the text in memory, so a stream longer than the
+`limit.buffer` option, which is 16 MiB unless the client sets it, fails it with
+the code `response_too_large`. In `ts`, `js`, `go`, `py`, `java`, `kotlin`,
+`scala`, `rust` and `c`, that bound now holds for JSON sent under this type too.
+
+A call still returns only when the server has ended the stream. What ends a call
+to a server that goes on sending depends on the target, as
+[Event streams](../reference/model.md#event-streams) says. A program that needs
+the events one by one still reads them in a transport of its own, given as
+`system.fetch`.
+
+### Expect a file handle to send what the match holds
+
+A file is read and written through a handle, such as
+`episode.binary('audio')`, whose calls take no record. Where the file's
+endpoint declares an argument in the query, a header or a cookie, a value the
+entity's match held for it was dropped, and a slot that requires one could not
+be reached beside the operation's other endpoints. In every target, a call
+through a handle now sends each argument its endpoint declares from the match:
+
+```ts
+const episode = client.Episode()
+episode.match({ id: 'e01', rendition: 'low', x_region: 'eu' })
+const audio = await episode.binary('audio').bytes()
+```
+
+This holds for each method of a handle, whether it reads or writes, and for each
+request of an upload session's `send()`. [The
+handle](../reference/features.md#the-handle) lists where else a value may come
+from. A plain operation such as `load()` takes its arguments as before. In `ts`,
+`go` and `py`, the type `<Name>Match` has a member for each argument a handle
+takes.
+
+The targets that wrap an SDK do the same. The map of a file word in `go-cli`,
+and the `query` of a file tool in `go-mcp`, send each argument they name. The
+save method of `py-data` takes them as keywords:
+`ad.save_episode_slot("e01", "downloads", rendition="low")`.
+
+Where your code uses a handle, check these:
+
+- **A value that went nowhere now goes out.** That includes a query parameter
+  that an earlier `load` of the same entity left in its match, where the file's
+  endpoint declares it too.
+- **The match comes before the client's options.** A call that took a query
+  argument from the client's `params` option, or a header from its `headers`
+  option, takes the match's value where the match has one. A header or cookie
+  that the match holds under the name of the client's own credential stands in
+  for that credential, as the same argument of a `load` does.
+- **The match stays as it was.** It used to keep only the path parameters after
+  a call. The next call, a plain one included, now finds everything you set.
+- **A resume token names the whole match.** To resume a `save()`, set the match
+  that the first one had, or the token is refused with `binary_resume_invalid`.
+- **An upload session's token leaves out a list or a map** that the match holds,
+  which `resume()` does not accept.
+- **`match_set([])` empties the match in `php`**, as it does in every other
+  target. It used to leave the match as it was.
+
+The generated examples of a write now name the record in the match. They used to
+set the entity's data, which still gives a write its path parameters, and only
+those.
+
+The binary suite of a generated SDK has a block for these arguments, whose last
+line reads `binary: arguments ran N case(s), F failed`. The flow test of an
+entity's files gives each argument the endpoints require. Offline it makes one
+up. In a live run it reads one from `<PROJ>_TEST_<ENTITY>_ENTID`, under the
+argument's name or a key such as `rendition01`.
+
+### Set what your project requires of a client in `go-cli` and `go-mcp`
+
+Neither program had a way to set an option that the project marks
+`required: true`, and each stopped with a line such as `the region option is
+required`. Each such option now has an environment variable, `ACME_REGION` for
+`region` say, which the program's README lists with the credential's. [What an
+example gives a required
+option](../reference/model.md#what-an-example-gives-a-required-option) says how
+the variable is named and what it holds. While one is unset, the program names
+it after the SDK's error, as it does for a credential.
+
+Nothing changes for a project that requires no option of a client.
+
+### Expect `timeout` to cover the body of an answer
+
+The deadline of the `timeout` feature now runs until the body of the answer has
+been read. In some SDKs it ended with the headers, or covered a body only in
+part:
+
+| Target | Before |
+| --- | --- |
+| `ts`, `js` | A body was under no deadline, and while the feature was on, a `signal` did not end its read either. |
+| `go` | A declared text could fail although it arrived in time, and a large one mostly did. |
+| `java`, `kotlin`, `scala`, `csharp`, `swift` | A declared text was under no deadline. |
+| `py` | A body sent slowly was read to its end before the call failed. |
+| `rust` | Any body was read to its end before the call failed. |
+
+A call whose body takes longer than the `ms` of the feature therefore fails with
+the code `timeout` where it returned before. Give `ms` a larger value where an
+API takes that long, as one that answers with an event stream often does. A file
+transfer still has no deadline, but the two limits of its own.
+
+Where `retry` wraps a `timeout`, an attempt whose body is late is sent again. The
+[`timeout` reference](../reference/features.md#timeout) says what each target does.
+
+### Expect a boolean in a query or a path to go out as `true` or `false`
+
+A query argument or a path value of `false` used to be left out of the
+request in `rb`, and in `perl` when it was one of the SDK's own boolean
+values, so a filter such as `archived: false` was not applied, and nothing
+said so. It now goes out as `false`.
+
+A boolean also goes out in JSON's words in the three targets that wrote it in
+another form: `py` sent `True` and `False`, `php` sent `1` and an empty text,
+and `perl` sent `1` and `0` for a boolean of `JSON::PP`. A `perl` caller who
+passes a plain `1` or `0` still sends that number. An API that came to rely
+on one of the old forms takes it as text: pass `'1'` in place of `true`.
+
+### Expect another name for an entity called like a part of the client
+
+Each entity gives the client a method and the SDK a data type. Where the client
+already had a member of that name, or the language a type, most SDKs did not
+build or load: an entity `string` broke the build in Go, Rust and Scala, `error`
+broke it in Swift, and `place` stopped PHP. Such a method now ends in an
+underscore, as in `client.String_()`, or in `_entity` in Elixir, and such a data
+type ends in `Type`.
+
+Some of these SDKs did build, and took a wrong name without a word. A program
+that uses such an entity there needs the new name:
+
+- In `cpp`, `clojure` and `ocaml`, the entity's method stood in the place of the
+  client's own function. For an entity `direct`, `client->direct()` is the
+  client's function again, and `client->direct_()` the entity.
+- In `java`, `kotlin` and `py`, the entity's data type stood in the place of the
+  language's type in the other data types, as `String` did for an entity
+  `string` in Java. It is now `StringType`.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

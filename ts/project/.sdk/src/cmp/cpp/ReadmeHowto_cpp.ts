@@ -8,7 +8,7 @@ import {
 
 import { cppVarName, testExample } from './utility_cpp'
 
-import { LANG } from './Language_cpp'
+import { LANG, cppAccessor } from './Language_cpp'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -24,8 +24,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // `load` on an op-less entity. primaryOp is null only when NO entity
   // exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
-  const acc = exampleEntity ? cppVarName(exampleEntity.name) : 'entity'
-  const eVar = acc
+  const acc = exampleEntity ? cppAccessor(exampleEntity.name) : 'entity'
+  const eVar = exampleEntity ? cppVarName(exampleEntity.name) : 'entity'
   const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.

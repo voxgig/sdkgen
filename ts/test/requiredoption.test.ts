@@ -2,7 +2,7 @@ import { test, describe, before } from 'node:test'
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 
 import {
-  BASIC_TEMPLATED, REQUIRED_OPTIONS, bundledTargets, docsRoot, generateFiles, makeModel,
+  AUTH_REQUIRED, BASIC_TEMPLATED, REQUIRED_OPTIONS, bundledTargets, docsRoot, generateFiles, makeModel,
 } from './generateharness'
 
 import { CODEC_MODEL } from './codeccases'
@@ -45,6 +45,8 @@ const SET = ['buffer', '16777216', 'ratio', '0.5', 'region', 'eu-west-1', 'sandb
 const IDS = ['limit.buffer', 'ratio', 'region', 'sandbox', 'shard', 'span', 'tags', 'zones']
 
 const LEVEL = "main: kit: option: 'feature.log.level': required: true\n"
+// What a client sets for BASIC_TEMPLATED where the project requires its credential.
+const HELD = ['username', 'DEMO_APIKEY', 'password', 'DEMO_SECRET', 'tenant', '<tenant>']
 // Options a project adds to a bundled feature, which start with no value.
 const GRADE = "main: kit: option: 'feature.binary.grade': { type: '`$STRING`', required: true, example: 'fine' }\n"
 const MARK = "main: kit: option: 'feature.paging.mark': { type: '`$STRING`', required: true, example: 'm1' }\n"
@@ -83,6 +85,7 @@ describe('the documents of a project that requires options of its clients', () =
     files.none = await make(BASIC_TEMPLATED, ['test', 'log'])
     files.asked = await make(BASIC_TEMPLATED + REQUIRED_OPTIONS + LEVEL, ['test', 'log'])
     files.slots = await make(CODEC_MODEL + REQUIRED_OPTIONS + GRADE, ['test', 'log', 'binary'])
+    files.held = await make(CODEC_MODEL + BASIC_TEMPLATED + AUTH_REQUIRED, ['test', 'log', 'binary'])
   })
 
   test('every bundled SDK target is here', () => {
@@ -102,6 +105,11 @@ describe('the documents of a project that requires options of its clients', () =
         .filter((block) => want === (/\bbinary\b/.test(block) && /\bactive\b/.test(block))))
       sets(on, FILE_CLIENTS, [...SET, 'grade', 'fine'])
       ok(0 < off.length && !off.some((block) => block.includes('grade')), off.join('\n---\n'))
+    })
+
+    test(target + ': the client of a file example holds the credential and the server variable the project requires', () => {
+      sets(live(files.held, target).filter((block) => /\bbinary\b/.test(block) && /\bactive\b/.test(block)),
+        FILE_CLIENTS, HELD)
     })
 
     test(target + ': the options tables mark them, and the section of a feature names its own', () => {

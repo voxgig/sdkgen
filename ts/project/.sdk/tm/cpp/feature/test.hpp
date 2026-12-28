@@ -44,8 +44,11 @@ public:
                                     const std::vector<std::string>& path) -> Value {
         if (path.size() == 2 && val.is_map() && key.is_string()) {
           map_put(val, "id", key);
-          std::string idField = declaredIdField(config, path[0]);
-          if (!idField.empty()) map_put(val, idField, key);
+          std::string declared = declaredIdField(config, path[0]);
+          for (const std::string& idField : ownIdFields(config, path[0])) {
+            // A seed that says what its route's parameter holds keeps it.
+            if (idField == declared || is_nullish(getp(val, idField))) map_put(val, idField, key);
+          }
         }
         return val;
       });
@@ -393,25 +396,16 @@ private:
   // The record a slot point names by its path parameters. A point with none
   // names the entity's one record: the first by key, where more are held.
   Value slotRecord(CtxPtr ctx, const Value& entmap) {
-    Value parts = getp(ctx->point, "parts");
     Value args = vmap();
-    bool any = false;
-    if (parts.is_list()) {
-      for (const auto& part : *parts.as_list()) {
-        if (!part.is_string()) continue;
-        const std::string& p = part.as_string();
-        if (p.size() < 3 || '{' != p.front() || '}' != p.back()) continue;
-        std::string name = p.substr(1, p.size() - 2);
-        map_put(args, name, util::paramValue(ctx, ctx->point, name));
-        any = true;
-      }
+    for (const std::string& name : pathParams(ctx->point)) {
+      map_put(args, name, util::paramValue(ctx, ctx->point, name));
     }
-    if (!any) {
+    if (args.as_map()->empty()) {
       std::vector<std::string> keys = Struct::keysof(entmap);
       Value ent = keys.empty() ? Value::undef() : getp(entmap, Value(keys[0]));
       return ent.is_map() ? ent : Value::undef();
     }
-    std::vector<Value> found = Struct::select(entmap, buildArgs(ctx, ctx->op, args));
+    std::vector<Value> found = matching(ctx, entmap, args);
     if (found.empty() || !found[0].is_map()) return Value::undef();
     Struct::delprop(found[0], Value("$KEY"));
     return found[0];
@@ -546,6 +540,57 @@ private:
     return "id" == f ? "" : f;
   }
 
+  // The keys besides `id` a record is found by: declared field, then route
+  // parameter.
+  static std::vector<std::string> ownIdFields(const Value& config, const std::string& entityName) {
+    std::vector<std::string> out;
+    for (const std::string& f : {declaredIdField(config, entityName), routeIdField(config, entityName)}) {
+      if (!f.empty() && "id" != f && std::find(out.begin(), out.end(), f) == out.end()) out.push_back(f);
+    }
+    return out;
+  }
+
+  // The names of a route's path parameters, in order.
+  static std::vector<std::string> pathParams(const Value& point) {
+    std::vector<std::string> names;
+    Value parts = getp(point, "parts");
+    if (!parts.is_list()) return names;
+    for (const auto& part : *parts.as_list()) {
+      if (!part.is_string()) continue;
+      const std::string& p = part.as_string();
+      if (3 <= p.size() && '{' == p.front() && '}' == p.back()) names.push_back(p.substr(1, p.size() - 2));
+    }
+    return names;
+  }
+
+  // The parameter the entity's own route ends in, else the one query parameter
+  // it requires. A route that ends in a literal gives its last parameter, where
+  // no operation has a better answer.
+  static std::string routeIdField(const Value& config, const std::string& entityName) {
+    std::string fallback;
+    for (const char* opname : {"load", "remove", "update", "patch"}) {
+      Value points = Struct::getpath(config, {"entity", entityName, "op", opname, "points"});
+      if (!points.is_list()) continue;
+      Value canonical = vlist();
+      for (const auto& pt : *points.as_list()) {
+        if (is_nullish(getp(getp(pt, "select"), "$action"))) canonical.as_list()->push_back(pt);
+      }
+      Value best = pickPoint(canonical.as_list()->empty() ? points : canonical);
+      std::vector<std::string> names = pathParams(best);
+      if (pointTerminal(best) && !names.empty()) return names.back();
+      std::vector<std::string> reqd;
+      Value query = getp(getp(best, "args"), "query");
+      if (query.is_list()) {
+        for (const auto& arg : *query.as_list()) {
+          if (is_true(getp(arg, "reqd"))) reqd.push_back(as_str(getp(arg, "name")));
+        }
+      }
+      if (1 == reqd.size()) return reqd[0];
+      if (fallback.empty() && !names.empty()) fallback = names.back();
+    }
+    return fallback.empty() ? "id" : fallback;
+  }
+
   // The key a list's response transform
   // ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record
   // under; empty for any other transform.
@@ -646,16 +691,14 @@ private:
     }
 
     if (op->name == "load") {
-      Value args = buildArgs(ctx, op, ctx->reqmatch);
-      std::vector<Value> found = Struct::select(entmap, args);
+      std::vector<Value> found = matching(ctx, entmap, ctx->reqmatch);
       Value ent = found.empty() ? Value::undef() : found[0];
       if (is_nullish(ent)) return respond(ctx, 404, Value(nullptr), extra1("statusText", Value("Not found")));
       Struct::delprop(ent, Value("$KEY"));
       Value out = Struct::clone(ent);
       return respond(ctx, 200, out, Value::undef());
     } else if (op->name == "list") {
-      Value args = buildArgs(ctx, op, ctx->reqmatch);
-      std::vector<Value> found = Struct::select(entmap, args);
+      std::vector<Value> found = matching(ctx, entmap, ctx->reqmatch);
       Value outlist = vlist();
       for (auto& item : found) {
         Struct::delprop(item, Value("$KEY"));
@@ -667,8 +710,7 @@ private:
       // `$body` travels on the wire alone; the record is the rest.
       Value rec = ctx->reqdata.is_map() ? Struct::clone(ctx->reqdata) : vmap();
       Struct::delprop(rec, Value("$body"));
-      Value args = buildArgs(ctx, op, rec);
-      std::vector<Value> found = Struct::select(entmap, args);
+      std::vector<Value> found = matching(ctx, entmap, rec);
       Value ent = found.empty() ? Value::undef() : found[0];
       // update miss: 404, never another record
       if (is_nullish(ent)) return respond(ctx, 404, Value(nullptr), extra1("statusText", Value("Not found")));
@@ -679,8 +721,7 @@ private:
       Value out = respond(ctx, 200, Struct::clone(ent), Value::undef());
       return SlotKind::Parts == slotkind ? partsAnswer(ctx, ent, fetchdef, out) : out;
     } else if (op->name == "remove") {
-      Value args = buildArgs(ctx, op, ctx->reqmatch);
-      std::vector<Value> found = Struct::select(entmap, args);
+      std::vector<Value> found = matching(ctx, entmap, ctx->reqmatch);
       Value ent = found.empty() ? Value::undef() : found[0];
       if (ent.is_map()) {
         Value id = getp(ent, "id", Value(nullptr));
@@ -707,9 +748,10 @@ private:
       if (ent.is_map()) {
         Struct::delprop(ent, Value("$body"));
         map_put(ent, "id", id);
-        std::string idField = declaredIdField(ctx->config, op->entity);
-        if (!idField.empty() && is_nullish(getp(ent, idField))) map_put(ent, idField, id);
-        if (id.is_string()) map_put(entmap, id.as_string(), ent);
+        for (const std::string& idField : ownIdFields(ctx->config, op->entity)) {
+          if (is_nullish(getp(ent, idField))) map_put(ent, idField, id);
+        }
+        Struct::setprop(entmap, id, ent);
         Struct::delprop(ent, Value("$KEY"));
         Value out = respond(ctx, 200, Struct::clone(ent), Value::undef());
         return SlotKind::Parts == slotkind ? partsAnswer(ctx, ent, fetchdef, out) : out;
@@ -805,6 +847,58 @@ private:
     return point;
   }
 
+  // The stored records a call means. The route it took may ask for more than the
+  // one buildArgs reads, or take it from the entity. Most seeds name no parent,
+  // so that rules out only a record that holds another value.
+  std::vector<Value> matching(CtxPtr ctx, const Value& entmap, const Value& args) {
+    std::vector<Value> found = Struct::select(entmap, buildArgs(ctx, ctx->op, args));
+    if (!ctx->point.is_map() || !is_nullish(Struct::getpath(ctx->point, {"select", "$action"}))) {
+      return found;
+    }
+
+    Value idfrom = Struct::getpath(ctx->config, {"entity", ctx->op->entity, "id", "from"});
+    for (const char* kind : {"params", "query"}) {
+      Value list = Struct::getpath(ctx->point, {"args", kind});
+      if (!list.is_list()) continue;
+      for (const Value& arg : *list.as_list()) {
+        const std::string name = as_str(getp(arg, "name"));
+        if (!is_true(getp(arg, "reqd")) || name.empty() || "id" == name) continue;
+        Value want = "query" == std::string(kind) ? getp(args, name)
+                                                  : util::paramValue(ctx, ctx->point, name);
+        if (is_nullish(want)) continue;
+        std::vector<Value> kept;
+        for (const Value& ent : found) {
+          if (agrees(ent, name, as_str(getp(idfrom, name)), want)) kept.push_back(ent);
+        }
+        found = kept;
+      }
+    }
+    return found;
+  }
+
+  // Whether a record holds a value under a name, or none there at all.
+  static bool agrees(const Value& ent, const std::string& name, const std::string& from,
+                     const Value& want) {
+    std::vector<Value> found{getp(ent, name)};
+    if (!from.empty()) found.push_back(vs::getpath_v(ent, Value(from)));
+    bool none = true;
+    for (const Value& one : found) {
+      if (is_nullish(one) || Struct::isnode(one)) continue;
+      if (Struct::stringify(one) == Struct::stringify(want)) return true;
+      none = false;
+    }
+    return none;
+  }
+
+  // An id is compared as text: the call or the record may hold it as a number.
+  static std::vector<Value> idForms(const Value& val) {
+    const std::string text = Struct::stringify(val);
+    if (!text.empty() && std::all_of(text.begin(), text.end(), ascii::digit)) {
+      return {vmap({{"`$LIKE`", Value("^" + text + "$")}})};
+    }
+    return val.is_number() ? std::vector<Value>{val, Value(text)} : std::vector<Value>{val};
+  }
+
   Value buildArgs(CtxPtr ctx, OperationPtr op, const Value& args) {
     std::string opname = op->name;
 
@@ -864,12 +958,8 @@ private:
 
         Value kf = getp(idfrom, key);
 
-        // A record's id is its map key, so a number is also tried as its text.
-        std::vector<Value> forms{v};
-        if (v.is_number()) forms.push_back(Value(Struct::stringify(v)));
-
         Value qor = vlist();
-        for (const Value& form : forms) {
+        for (const Value& form : idForms(v)) {
           qor.as_list()->push_back(vmap({{key, form}}));
           if (ka.is_string()) {
             qor.as_list()->push_back(vmap({{ka.as_string(), form}}));

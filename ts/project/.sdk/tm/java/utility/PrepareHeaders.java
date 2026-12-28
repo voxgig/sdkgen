@@ -43,21 +43,16 @@ public final class PrepareHeaders {
     Map<String, Object> out = Media.headers(ctx.point, own);
 
     // A header argument replaces a default of the same name, whatever its case.
-    for (Param.CallArg arg : Param.callArgs(ctx, "header")) {
-      if (arg.val() != null) {
-        dropHeaders(out, List.of(arg.wire()));
-        out.put(arg.wire().toLowerCase(Locale.ROOT), Struct.stringify(arg.val()));
-      }
+    for (Param.CallArg arg : carriedArgs(ctx, "header")) {
+      dropHeaders(out, List.of(arg.wire()));
+      out.put(arg.wire().toLowerCase(Locale.ROOT), Struct.stringify(arg.val()));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
     // percent-encoded, replacing a same-named cookie the caller's headers send.
     List<String> names = new ArrayList<>();
     List<String> pairs = new ArrayList<>();
-    for (Param.CallArg arg : Param.callArgs(ctx, "cookie")) {
-      if (arg.val() == null) {
-        continue;
-      }
+    for (Param.CallArg arg : carriedArgs(ctx, "cookie")) {
       if (arg.val() instanceof Map<?, ?> map) {
         for (String key : Struct.keysof(map)) {
           names.add(Struct.escurl(key));
@@ -79,6 +74,16 @@ public final class PrepareHeaders {
     }
 
     return out;
+  }
+
+  // An argument that the entity's match holds gives way to the call's own headers.
+  private static List<Param.CallArg> carriedArgs(Context ctx, String kind) {
+    Map<String, Object> headers = copied(ctx.ctrl == null ? null : ctx.ctrl.headers);
+    List<String> own = new ArrayList<>();
+    headers.keySet().forEach((name) -> own.add(placed("header", name)));
+    sentCookies(headers, List.of()).forEach((cookie) -> own.add(placed("cookie", parted(cookie)[0])));
+    return Param.callArgs(ctx, kind).stream().filter((arg) -> arg.val() != null
+        && !(arg.held() && own.contains(placed(kind, arg.wire())))).toList();
   }
 
   // The form style of a cookie parameter: a list repeats the name, a map sends
@@ -213,12 +218,12 @@ public final class PrepareHeaders {
     List<String> own = namesIn(copied(ctx.ctrl == null ? null : ctx.ctrl.headers),
         copied(Struct.getprop(direct, "query", null)), path);
     for (String where : List.of("header", "cookie")) {
-      for (Param.CallArg arg : Param.callArgs(ctx, where)) {
-        if (arg.val() != null && "cookie".equals(where)) {
+      for (Param.CallArg arg : carriedArgs(ctx, where)) {
+        if ("cookie".equals(where)) {
           for (String cookie : cookieKeep(cookiePair(arg.wire(), arg.val()), List.of())) {
             own.add(placed(where, parted(cookie)[0]));
           }
-        } else if (arg.val() != null) {
+        } else {
           own.add(placed(where, arg.wire()));
         }
       }

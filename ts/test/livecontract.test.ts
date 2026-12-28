@@ -128,6 +128,12 @@ function tsTemplate(name: string, deps: Record<string, any> = {}): any {
 }
 
 const tsRunner = tsTemplate('live-runner')
+const tsScenarios = tsTemplate('live-scenarios', {
+  './live-runner': tsRunner,
+  './live-contract': tsTemplate('live-contract', { './live-runner': tsRunner }),
+  './utility': require('../project/.sdk/tm/js/test/utility'),
+  './utility/index': UTILITY,
+})
 const TWINS: [string, any, any][] = [
   ['ts', tsTemplate('live-contract', { './live-runner': tsRunner }).synthesizeInput, tsRunner.LiveBlocked],
   ['js', synthesizeInput, require('../project/.sdk/tm/js/test/live-runner').LiveBlocked],
@@ -234,6 +240,69 @@ for (const [lang, synthesize, LiveBlocked] of TWINS) {
     test(lang + ': an allOf takes the first candidate the whole schema accepts: ' + what, () => {
       assert.deepEqual(synthesize({ allOf }), value)
       assert.deepEqual(synthesize(body({ allOf })), { sender: value })
+    })
+  }
+}
+
+
+// The key as an API takes it: a header of its own, a cookie, a query parameter,
+// or the Authorization header.
+const PLACES: [string, any, (key: string) => { url: string, headers: any }][] = [
+  ['a header of its own', { in: 'header', name: 'X-Api-Key' },
+    (key) => ({ url: 'http://localhost/item', headers: { 'x-api-key': key } })],
+  ['a cookie', { in: 'cookie', name: 'sid' },
+    (key) => ({ url: 'http://localhost/item', headers: { cookie: 'theme=dark; sid=' + key } })],
+  ['a query parameter', { in: 'query', name: 'api_key' },
+    (key) => ({ url: 'http://localhost/item?api_key=' + key, headers: {} })],
+  ['the Authorization header', { in: 'header', name: 'Authorization' },
+    (key) => ({ url: 'http://localhost/item', headers: '' === key ? {} : { authorization: 'Bearer ' + key } })],
+]
+
+for (const lang of ['ts', 'js']) {
+  for (const [what, place, request] of PLACES) {
+    test(lang + ': a live scenario finds the key in ' + what, async () => {
+      const { runLiveScenarios } = 'js' === lang ? scenarios : tsScenarios
+      const saved = { fetch: globalThis.fetch, key: process.env.DEMO_APIKEY }
+      const sent: string[] = []
+      globalThis.fetch = async (url: any) => {
+        sent.push(String(url))
+        return new Response('{"id":"i1"}', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      // A client that sends what it holds, whatever it was told of its auth.
+      class Client {
+        options: any
+        constructor(options: any) { this.options = options }
+        Item() {
+          return { load: async () => {
+            const { url, headers } = request(this.options.apikey ?? this.options.held ?? '')
+            const res = await this.options.system.fetch(url, { method: 'GET', headers })
+            const data = await res.json()
+            return { data: () => data }
+          } }
+        }
+      }
+      const plan = (auth: string) => [{ entity: 'item', accessor: 'Item', op: 'load', id: 'item', path: '/item',
+        method: 'GET', kind: 'http', reachable: true, credentials: [[place]],
+        facts: { live: { id: 'item', auth, input: {} } } }]
+      const report = (auth: string, defaults: any = {}) => runLiveScenarios(Client, plan(auth), 'DEMO', defaults)
+      try {
+        process.env.DEMO_APIKEY = 'KEY01'
+        await report('account')
+        assert.equal(sent.length, 1)
+
+        delete process.env.DEMO_APIKEY
+        await assert.rejects(() => report('account'),
+          /"blocked":1.*Credential unavailable for account request/s)
+        await report('public')
+        assert.equal(sent.length, 2, 'a step without its key sent a request')
+        await assert.rejects(() => report('public', { held: 'KEY01' }), /"failed":1/)
+        assert.equal(sent.length, 2, 'a public step sent the key')
+      }
+      finally {
+        globalThis.fetch = saved.fetch
+        if (undefined === saved.key) delete process.env.DEMO_APIKEY
+        else process.env.DEMO_APIKEY = saved.key
+      }
     })
   }
 }

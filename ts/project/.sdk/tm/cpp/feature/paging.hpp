@@ -10,9 +10,12 @@
 #ifndef SDK_FEATURE_PAGING_HPP
 #define SDK_FEATURE_PAGING_HPP
 
+#include <algorithm>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../core/types.hpp"
@@ -42,7 +45,6 @@ public:
     if (!active || !isList(ctx)) return;
     SpecPtr spec = ctx->spec;
     if (!spec) return;
-    if (!spec->query.is_map()) spec->query = vmap();
 
     std::string pageParam = fopt::foptStr(options, "pageParam", "page");
     std::string limitParam = fopt::foptStr(options, "limitParam", "limit");
@@ -55,31 +57,35 @@ public:
     // GraphQL paginates through operation VARIABLES, not the query string.
     // This hook runs after makeSpec, so spec->body already holds the
     // { query, variables } envelope, and before makeFetchDef serialises it.
-    if ("graphql" == as_str(getp(ctx->point, "kind"))) {
+    if (graphql(ctx->point)) {
       graphqlPreRequest(ctx, paging);
       return;
     }
 
-    Value cursor = getp(paging, "cursor");
     Value next = getp(paging, "next");
-    if (!is_nullish(cursor)) {
-      map_put(spec->query, cursorParam, cursor);
-    } else if (next.is_string() && !foreign(next.as_string(), spec->base)) {
+    const bool linked = next.is_string() && !foreign(next.as_string(), spec->base);
+    std::string part;
+    for (const auto& one : order(ctx->point)) {
+      if (part.empty() && ("next" == one ? linked : !is_nullish(getp(paging, one)))) part = one;
+    }
+
+    if ("cursor" == part) {
+      map_put(place(ctx, cursorParam), cursorParam, getp(paging, "cursor"));
+    } else if ("next" == part) {
       follow(spec, next.as_string());
-    } else if (is_nullish(getp(spec->query, pageParam))) {
+    } else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
       Value page = getp(paging, "nextPage");
       if (is_nullish(page)) page = getp(paging, "page");
-      if (!is_nullish(page)) {
-        map_put(spec->query, pageParam, page);
-      } else {
-        map_put(spec->query, pageParam, Value(fopt::foptInt(options, "startPage", 1)));
+      if (is_nullish(page) && !byCursor(ctx->point, cursorParam, pageParam)) {
+        page = Value(fopt::foptInt(options, "startPage", 1));
       }
+      fill(ctx, pageParam, page);
     }
 
-    if (!is_nullish(getp(options, "limit")) && is_nullish(getp(spec->query, limitParam))) {
-      map_put(spec->query, limitParam, Value(fopt::foptInt(options, "limit", 0)));
+    if (!is_nullish(getp(options, "limit"))) {
+      fill(ctx, limitParam, Value(fopt::foptInt(options, "limit", 0)));
     }
   }
 
@@ -121,7 +127,47 @@ public:
     }
   }
 
-  void preResult(CtxPtr ctx) override {
+  void preResult(CtxPtr ctx) override { read(ctx, false); }
+
+  // Only now are the records of a page unwrapped, and one without any ends a
+  // scroll.
+  void preDone(CtxPtr ctx) override {
+    if (!ctx->result || !ctx->result->paging.is_map()) return;
+    Value records = ctx->result->resdata;
+    if (records.is_list() && records.as_list()->empty()) read(ctx, true);
+  }
+
+private:
+  std::mutex lock;
+
+  // What the next page can be asked for with, best first.
+  static const std::vector<std::string>& partNames() {
+    static const std::vector<std::string> names = {"cursor", "next", "nextPage"};
+    return names;
+  }
+
+  // The places of a next page in a body. A body with one of them, even an empty
+  // one, says there whether a page follows, and its counts are not read.
+  static const std::vector<std::string>& placeNames() {
+    static const std::vector<std::string> names = {
+      "next", "cursor", "nextCursor", "next_cursor", "nextPage", "next_page", "hasMore", "has_more"};
+    return names;
+  }
+
+  static const std::vector<std::string>& pagesNames() {
+    static const std::vector<std::string> names = {
+      "totalPages", "total_pages", "pageCount", "page_count", "lastPage", "last_page",
+      "numPages", "num_pages", "pages"};
+    return names;
+  }
+
+  static const std::vector<std::string>& sizeNames() {
+    static const std::vector<std::string> names = {
+      "pageSize", "page_size", "perPage", "per_page", "itemsPerPage", "items_per_page", "limit"};
+    return names;
+  }
+
+  void read(CtxPtr ctx, bool empty) {
     if (!active || !isList(ctx)) return;
     ResultPtr result = ctx->result;
     if (!result) return;
@@ -129,11 +175,21 @@ public:
     Value headers = result->headers;
     Value body = result->body;
 
+    // The parts of a page the model finds in the answer. Each is read at its
+    // path alone, and the others under their usual names in the body.
+    Value parts = form(ctx->point);
+    Value answer = vmap({{"headers", headers}, {"body", body}});
+    const bool ownCursor = !is_nullish(getp(parts, "cursor"));
+    const bool ownNext = !is_nullish(getp(parts, "next"));
+    const bool ownMore = !is_nullish(getp(parts, "more"));
+
     Value paging = vmap();
     map_put(paging, "hasMore", Value(false));
     headerNum(headers, "x-page", paging, "page");
+    num(at(answer, getp(parts, "total")), paging, "totalCount");
     headerNum(headers, "x-total-count", paging, "totalCount");
     headerNum(headers, "x-next-page", paging, "nextPage");
+    set(paging, "nextPage", nextMark(getp(paging, "nextPage")));
 
     // Link: <...>; rel="next"
     Value link = fopt::fheaderGet(headers, "link");
@@ -143,13 +199,12 @@ public:
       std::smatch mm;
       std::string ls = link.as_string();
       if (std::regex_search(ls, mm, LINK_NEXT_RE)) {
-        map_put(paging, "next", Value(mm[1].str()));
+        set(paging, "next", mark(Value(mm[1].str())));
       }
     }
 
-    // Set when the response states hasMore outright, rather than leaving it
-    // to be inferred from the presence of a cursor.
-    bool explicitMore = false;
+    // Whether another page follows, where the answer states it.
+    std::optional<bool> explicitMore;
 
     // Relay connections carry the cursor in pageInfo, at the path the model
     // recorded for this op.
@@ -157,68 +212,50 @@ public:
     if (page.is_map() && body.is_map()) {
       // `connpath` locates the connection object inside the response
       // envelope (data.<field>); the cursor/more paths are relative to it.
-      Value conn = body;
-      std::string connpath = as_str(getp(page, "connpath"));
-      if (!connpath.empty()) {
-        Value sub = Struct::getpath(body, splitDots(connpath));
-        if (!is_nullish(sub)) conn = sub;
-      }
-
-      std::string cursorpath = as_str(getp(page, "cursor"));
-      if (!cursorpath.empty()) {
-        Value c = Struct::getpath(conn, splitDots(cursorpath));
-        if (!is_nullish(c)) map_put(paging, "cursor", c);
-      }
-
-      std::string morepath = as_str(getp(page, "more"));
-      if (!morepath.empty()) {
-        Value m = Struct::getpath(conn, splitDots(morepath));
-        if (m.is_bool()) {
-          map_put(paging, "hasMore", m);
-          explicitMore = true;
-        }
-      }
+      Value conn = at(body, getp(page, "connpath"));
+      if (is_nullish(conn)) conn = body;
+      set(paging, "cursor", mark(at(conn, getp(page, "cursor"))));
+      explicitMore = flag(at(conn, getp(page, "more")), explicitMore);
     }
 
+    // A `next` is a link, the number of a page, a cursor, or whether one follows.
+    const std::string mode = fopt::foptStr(options, "next", "auto");
+    Value held = ownNext ? at(answer, getp(parts, "next")) : getp(body, "next");
+    Value next = cursorOf(ctx->point, held);
+    Value href = linkOf(held, mode);
+    if (!is_nullish(href)) {
+      if (ownNext || is_nullish(getp(paging, "next"))) map_put(paging, "next", href);
+    } else if (0 <= whole(next) && byNumber(ctx->point)) {
+      if (is_nullish(getp(paging, "nextPage"))) num(next, paging, "nextPage");
+    } else if (!is_nullish(next)) {
+      map_put(paging, "cursor", next);
+    }
+    if (ownCursor) {
+      set(paging, "cursor", cursorOf(ctx->point, at(answer, getp(parts, "cursor"))));
+    }
+    explicitMore = flag(ownMore ? at(answer, getp(parts, "more")) : held, explicitMore);
+
     // Body-level signals; snake_case forms are read first so camelCase wins.
-    if (body.is_map()) {
-      Value bnext = getp(body, "next");
-      if (!is_nullish(bnext)) {
-        if (!isLink(bnext, fopt::foptStr(options, "next", "auto"))) {
-          map_put(paging, "cursor", bnext);
-        } else if (is_nullish(getp(paging, "next"))) {
-          map_put(paging, "next", bnext);
-        }
+    if (!ownCursor) {
+      // Beside a next cursor, even an empty one, `cursor` names the page at hand.
+      const bool beside = has(body, "nextCursor") || has(body, "next_cursor");
+      const std::vector<std::string> names = beside
+        ? std::vector<std::string>{"next_cursor", "nextCursor"} : std::vector<std::string>{"cursor"};
+      for (const auto& name : names) {
+        Value cursor = cursorOf(ctx->point, getp(body, name));
+        if (!is_nullish(cursor)) map_put(paging, "cursor", cursor);
       }
-      Value bsnakeCursor = getp(body, "next_cursor");
-      if (!is_nullish(bsnakeCursor)) {
-        map_put(paging, "cursor", bsnakeCursor);
-      }
-      Value bcursor = getp(body, "cursor");
-      if (!is_nullish(bcursor)) {
-        map_put(paging, "cursor", bcursor);
-      }
-      Value bnextCursor = getp(body, "nextCursor");
-      if (!is_nullish(bnextCursor)) {
-        map_put(paging, "cursor", bnextCursor);
-      }
-      if (is_nullish(getp(paging, "nextPage"))) {
-        Value np = getp(body, "nextPage");
-        if (is_nullish(np)) np = getp(body, "next_page");
-        if (np.is_number() || np.is_string()) {
-          map_put(paging, "nextPage", np);
-        }
-      }
-      Value bsnakeMore = getp(body, "has_more");
-      if (bsnakeMore.is_bool()) {
-        map_put(paging, "hasMore", bsnakeMore);
-        explicitMore = true;
-      }
-      Value bhasMore = getp(body, "hasMore");
-      if (bhasMore.is_bool()) {
-        map_put(paging, "hasMore", bhasMore);
-        explicitMore = true;
-      }
+    }
+    Value number = nextMark(getp(body, "nextPage"));
+    if (is_nullish(number)) number = nextMark(getp(body, "next_page"));
+    Value along = whole(number) < 0 ? linkOf(number, mode) : Value::undef();
+    if (is_nullish(along)) {
+      if (is_nullish(getp(paging, "nextPage"))) set(paging, "nextPage", number);
+    } else if (!ownNext && is_nullish(getp(paging, "next"))) {
+      map_put(paging, "next", along);
+    }
+    if (!ownMore) {
+      explicitMore = flag(getp(body, "hasMore"), flag(getp(body, "has_more"), explicitMore));
     }
 
     // A link to another origin is recorded, never followed, and ends the walk.
@@ -230,23 +267,26 @@ public:
     Value nextLink = getp(paging, "next");
     if (nextLink.is_string() && foreign(nextLink.as_string(), base)) {
       map_put(paging, "foreign", nextLink);
-      map_put(paging, "next", Value::undef());
+      map_remove(paging, "next");
     }
 
-    // Cursor presence only INFERS another page. When the server stated the
-    // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
-    // that wins: a final page normally carries both an end cursor and
-    // hasNextPage false, and inferring from the cursor there would send the
-    // caller back for a page that does not exist, forever.
-    if (!explicitMore && !is_true(getp(paging, "hasMore")) &&
-        (!is_nullish(getp(paging, "next")) || !is_nullish(getp(paging, "cursor")) ||
-         !is_nullish(getp(paging, "nextPage")))) {
-      map_put(paging, "hasMore", Value(true));
+    // An unchanged cursor is no next one where no record came with it, or where
+    // the link that was followed held it.
+    if ((empty || (ctx->spec && ctx->spec->followed)) &&
+        same(ctx, "cursor", getp(paging, "cursor"))) {
+      map_remove(paging, "cursor");
     }
 
-    if (!is_nullish(getp(paging, "foreign")) && is_nullish(getp(paging, "cursor")) &&
-        is_nullish(getp(paging, "nextPage"))) {
-      map_put(paging, "hasMore", Value(false));
+    // What the server states wins over what a cursor implies: a last page
+    // normally carries both an end cursor and `hasNextPage: false`.
+    bool found = has(paging, "foreign");
+    for (const auto& part : partNames()) found = found || !is_nullish(getp(paging, part));
+    if (explicitMore.value_or(found || (!empty && counts(ctx, answer, paging)))) {
+      if (!found) {
+        const long long after = pageAfter(ctx);
+        if (0 <= after) map_put(paging, "nextPage", Value(static_cast<int64_t>(after)));
+      }
+      advance(ctx, paging);
     }
 
     result->paging = paging;
@@ -269,9 +309,6 @@ public:
     }
   }
 
-private:
-  std::mutex lock;
-
   // The model records connection/cursor/more as dot paths; Struct::getpath
   // takes pre-split segments.
   static std::vector<std::string> splitDots(const std::string& path) {
@@ -287,6 +324,246 @@ private:
       start = dot + 1;
     }
     return out;
+  }
+
+  // Where the model says a list on this point puts the parts of a page.
+  static Value form(const Value& point) {
+    return Struct::getpath(point, {"transform", "page"});
+  }
+
+  // What a value holds at a path, which the model writes between backticks.
+  static Value at(const Value& val, const Value& path) {
+    if (as_str(path).empty()) return Value::undef();
+    return Struct::getpath(val, splitDots(replace_all(path.as_string(), "`", "")));
+  }
+
+  static bool graphql(const Value& point) { return "graphql" == as_str(getp(point, "kind")); }
+
+  static bool has(const Value& val, const std::string& name) {
+    return val.is_map() && val.as_map()->contains(name);
+  }
+
+  // A part of the record that is none leaves it.
+  static void set(const Value& paging, const std::string& part, const Value& val) {
+    if (is_nullish(val)) map_remove(paging, part);
+    else map_put(paging, part, val);
+  }
+
+  // A link, a page number or a count is text or a number. A last page often
+  // holds blank text where the others hold a cursor.
+  static Value mark(const Value& val) {
+    const std::string text = as_str(val);
+    const bool blank = std::all_of(text.begin(), text.end(), [](char c) { return ascii::space(c); });
+    return val.is_number() || !blank ? val : Value::undef();
+  }
+
+  // What stands for a next page. A scan that is over holds 0 there.
+  static Value nextMark(const Value& val) {
+    return "0" == Struct::stringify(val) ? Value::undef() : mark(val);
+  }
+
+  // A whole number, or text of digits alone, else -1.
+  static long long whole(const Value& val) {
+    const std::string text = Struct::stringify(mark(val));
+    const bool digits = !text.empty() && text.size() <= 18 &&
+      std::all_of(text.begin(), text.end(), [](char c) { return '0' <= c && c <= '9'; });
+    return digits ? std::stoll(text) : -1;
+  }
+
+  static std::optional<bool> flag(const Value& val, std::optional<bool> before) {
+    return val.is_bool() ? std::optional<bool>(val.as_bool()) : before;
+  }
+
+  // The link a value holds, if any. HAL writes one as an object.
+  static Value linkOf(const Value& val, const std::string& mode) {
+    if (val.is_map()) {
+      Value href = mark(getp(val, "href"));
+      if (!href.is_string()) href = mark(getp(val, "url"));
+      return href.is_string() ? href : Value::undef();
+    }
+    Value next = nextMark(val);
+    return isLink(next, mode) ? next : Value::undef();
+  }
+
+  // Text or a number, and an object or a list too where the body carries it.
+  Value cursorOf(const Value& point, const Value& val) const {
+    const bool node = Struct::isnode(val) && !Struct::isempty(val);
+    return node && inBody(point, param(point, "cursor")) ? val : nextMark(val);
+  }
+
+  // Whether a number in `next` is that of a page: the route takes one, and no
+  // cursor.
+  bool byNumber(const Value& point) const {
+    return "cursor" != fopt::foptStr(options, "next", "auto") &&
+      declares(point, param(point, "nextPage")) && !declares(point, param(point, "cursor"));
+  }
+
+  // The name a cursor or a page number travels under.
+  std::string param(const Value& point, const std::string& part) const {
+    if ("nextPage" == part) return fopt::foptStr(options, "pageParam", "page");
+    return graphql(point) ? fopt::foptStr(options, "afterVar", "after")
+                          : fopt::foptStr(options, "cursorParam", "cursor");
+  }
+
+  // The parts a route can be asked with, best first. A link holds its own
+  // request, and a server may ignore a name that its route does not declare.
+  std::vector<std::string> order(const Value& point) const {
+    std::vector<std::string> known, loose;
+    for (const auto& part : partNames()) {
+      if (graphql(point) && "cursor" != part) continue;
+      const bool declared = "next" == part || declares(point, param(point, part));
+      (declared ? known : loose).push_back(part);
+    }
+    if (!graphql(point)) known.insert(known.end(), loose.begin(), loose.end());
+    return known;
+  }
+
+  Value asked(const CtxPtr& ctx, const std::string& part) const {
+    if (!ctx->spec) return Value::undef();
+    const std::string name = param(ctx->point, part);
+    Value body = ctx->spec->body;
+    if (graphql(ctx->point)) return getp(getp(body, "variables"), name);
+    return getp(body.is_map() && inBody(ctx->point, name) ? body : ctx->spec->query, name);
+  }
+
+  // Whether a part holds what the request just answered was asked for with.
+  bool same(const CtxPtr& ctx, const std::string& part, const Value& val) const {
+    if ("next" == part && val.is_string()) return repeats(ctx, val.as_string());
+    Value was = asked(ctx, part);
+    return !is_nullish(was) && !is_nullish(val) && Struct::stringify(was) == Struct::stringify(val);
+  }
+
+  // The walk goes on with the first part that asks for something new, else with
+  // the cursor of a scroll. A part that comes before it leaves the record.
+  void advance(const CtxPtr& ctx, const Value& paging) const {
+    std::vector<std::string> given;
+    for (const auto& part : order(ctx->point)) {
+      if (!is_nullish(getp(paging, part))) given.push_back(part);
+    }
+    auto go = std::find_if(given.begin(), given.end(),
+      [&](const std::string& part) { return !same(ctx, part, getp(paging, part)); });
+    if (given.end() == go && declares(ctx->point, param(ctx->point, "cursor"))) {
+      go = std::find(given.begin(), given.end(), "cursor");
+    }
+    map_put(paging, "hasMore", Value(given.end() != go));
+    if (given.end() == go) {
+      map_put(paging, "unreachable", Value(true));
+      return;
+    }
+    for (auto part = given.begin(); part != go; ++part) map_remove(paging, *part);
+  }
+
+  // The page after the one asked for, on a route that takes a page number, else
+  // -1.
+  long long pageAfter(const CtxPtr& ctx) const {
+    if (graphql(ctx->point) || !declares(ctx->point, param(ctx->point, "nextPage"))) return -1;
+    const long long page = numOf(asked(ctx, "nextPage"));
+    return page < 0 ? -1 : page + 1;
+  }
+
+  // Whether the counts in an answer leave a page after this one: the number of
+  // pages, else a page's size and the total.
+  bool counts(const CtxPtr& ctx, const Value& answer, const Value& paging) const {
+    Value parts = form(ctx->point);
+    Value headers = getp(answer, "headers");
+    Value body = getp(answer, "body");
+    const long long after = pageAfter(ctx);
+    if (after < 0 || !is_nullish(getp(parts, "cursor")) || !is_nullish(getp(parts, "next")) ||
+        !is_nullish(getp(parts, "more")) || fopt::fheaderHas(headers, "link") ||
+        fopt::fheaderHas(headers, "x-next-page")) {
+      return false;
+    }
+    for (const auto& name : placeNames()) {
+      if (has(body, name)) return false;
+    }
+
+    auto count = [&](const std::string& part, const std::vector<std::string>& names) {
+      Value path = getp(parts, part);
+      if (!is_nullish(path)) return whole(at(answer, path));
+      long long found = -1;
+      for (const auto& name : names) {
+        if (found < 0) found = whole(getp(body, name));
+      }
+      return found;
+    };
+    const long long asked = after - fopt::foptInt(options, "startPage", 1);
+    const long long pages = count("pages", pagesNames());
+    if (0 <= pages) return asked < pages;
+    const long long size = count("size", sizeNames());
+    const long long total = std::max(0LL, numOf(getp(paging, "totalCount")));
+    return 0 < size && static_cast<double>(asked) * static_cast<double>(size) < static_cast<double>(total);
+  }
+
+  // Whether following a link would send the request just answered once more.
+  bool repeats(const CtxPtr& ctx, const std::string& link) const {
+    if (!ctx->spec || ctx->spec->url.empty()) return false;
+    return own(ctx->spec, ctx->spec->url) == own(ctx->spec, link);
+  }
+
+  // A URL's path and its query in order, without the credential and with the
+  // page size a followed link is given.
+  std::vector<std::string> own(const SpecPtr& spec, const std::string& text) const {
+    auto [path, query] = split(text);
+    const std::string limitParam = fopt::foptStr(options, "limitParam", "limit");
+    const bool sized = std::any_of(query.begin(), query.end(),
+      [&](const std::pair<std::string, std::string>& pair) { return limitParam == pair.first; });
+    if (!sized && !is_nullish(getp(options, "limit"))) {
+      query.emplace_back(limitParam, std::to_string(fopt::foptInt(options, "limit", 0)));
+    }
+    std::vector<std::string> out;
+    for (const auto& pair : query) {
+      if (std::count(spec->authquery.begin(), spec->authquery.end(), pair.first)) continue;
+      out.push_back(pair.first + "=" + pair.second);
+    }
+    std::sort(out.begin(), out.end());
+    out.push_back(path.substr(std::min(path.size(), path.find_first_not_of('/'))));
+    return out;
+  }
+
+  // Where a name travels: in the body where the route's body declares it, else
+  // in the query.
+  static Value place(const CtxPtr& ctx, const std::string& name) {
+    SpecPtr spec = ctx->spec;
+    if (inBody(ctx->point, name)) {
+      if (is_nullish(spec->body)) spec->body = vmap();
+      if (spec->body.is_map()) return spec->body;
+    }
+    if (!spec->query.is_map()) spec->query = vmap();
+    return spec->query;
+  }
+
+  static void fill(const CtxPtr& ctx, const std::string& name, const Value& val) {
+    Value to = place(ctx, name);
+    if (!is_nullish(val) && is_nullish(getp(to, name))) map_put(to, name, val);
+  }
+
+  static bool inBody(const Value& point, const std::string& name) {
+    Value fields = getp(point, "fields");
+    if (!fields.is_list()) return false;
+    for (const auto& field : *fields.as_list()) {
+      if (name == as_str(field)) return true;
+    }
+    return false;
+  }
+
+  static bool declares(const Value& point, const std::string& name) {
+    if (inBody(point, name)) return true;
+    for (const Value& args : {Struct::getpath(point, {"args", "query"}),
+                              Struct::getpath(point, {"graphql", "vars"})}) {
+      if (!args.is_list()) continue;
+      for (const auto& arg : *args.as_list()) {
+        if (name == as_str(getp(arg, "name")) || name == as_str(getp(arg, "orig"))) return true;
+      }
+    }
+    return false;
+  }
+
+  // A route that takes or answers a cursor and declares no page number starts
+  // without one, since its server may refuse a parameter it does not declare.
+  static bool byCursor(const Value& point, const std::string& cursorParam,
+                       const std::string& pageParam) {
+    return !declares(point, pageParam) &&
+           (!is_nullish(getp(form(point), "cursor")) || declares(point, cursorParam));
   }
 
   static const std::regex& originRe() {
@@ -394,27 +671,35 @@ private:
     return joined;
   }
 
-  // The request goes to the link's path and query, on the SDK's own origin.
-  static void follow(SpecPtr spec, const std::string& next) {
-    std::string rest = next.substr(originOf(next).size());
+  // A URL's path as it is written, and its query decoded.
+  static std::pair<std::string, std::vector<std::pair<std::string, std::string>>> split(
+      const std::string& text) {
+    std::string rest = text.substr(originOf(text).size());
     rest = rest.substr(0, rest.find('#'));
     size_t mark = rest.find('?');
-    std::string path = rest.substr(0, mark);
     std::string rawquery = mark == std::string::npos ? "" : rest.substr(mark + 1);
 
-    Value query = vmap();
+    std::vector<std::pair<std::string, std::string>> query;
     size_t at = 0;
     while (at <= rawquery.size()) {
       size_t amp = rawquery.find('&', at);
       std::string pair = rawquery.substr(at, amp == std::string::npos ? std::string::npos : amp - at);
       if (!pair.empty()) {
         size_t eq = pair.find('=');
-        map_put(query, unescape(pair.substr(0, eq)),
-                Value(eq == std::string::npos ? std::string() : unescape(pair.substr(eq + 1))));
+        query.emplace_back(unescape(pair.substr(0, eq)),
+          eq == std::string::npos ? std::string() : unescape(pair.substr(eq + 1)));
       }
       if (amp == std::string::npos) break;
       at = amp + 1;
     }
+    return {rest.substr(0, mark), query};
+  }
+
+  // The request goes to the link's path and query, on the SDK's own origin.
+  static void follow(SpecPtr spec, const std::string& next) {
+    const auto [path, pairs] = split(next);
+    Value query = vmap();
+    for (const auto& pair : pairs) map_put(query, pair.first, Value(pair.second));
     for (const auto& key : spec->authquery) map_put(query, key, getp(spec->query, key));
 
     spec->base = originOf(spec->base);
@@ -440,16 +725,17 @@ private:
 
   void headerNum(const Value& headers, const std::string& name,
                  const Value& paging, const std::string& key) {
-    Value v = fopt::fheaderGet(headers, name);
-    if (is_nullish(v)) return;
-    if (v.is_string()) {
-      int n = fopt::fparseInt(v.as_string(), -1);
-      if (n >= 0) map_put(paging, key, Value(n));
-      return;
-    }
-    if (v.is_number()) {
-      map_put(paging, key, Value((int) v.as_int()));
-    }
+    num(fopt::fheaderGet(headers, name), paging, key);
+  }
+
+  static long long numOf(const Value& v) {
+    if (v.is_string()) return fopt::fparseInt(v.as_string(), -1);
+    return v.is_number() ? static_cast<long long>(v.as_int()) : -1;
+  }
+
+  static void num(const Value& v, const Value& paging, const std::string& key) {
+    const long long n = numOf(v);
+    if (0 <= n || v.is_number()) map_put(paging, key, Value(static_cast<int64_t>(n)));
   }
 };
 

@@ -92,6 +92,28 @@ end
 defmodule ProjectName.Response do
   alias Voxgig.Struct, as: S
 
+  # Whether an answer has a body to read. A nil one is no content; one left
+  # out is read by the answer's json, unless its status or its length says none.
+  def has_body?(res) do
+    if "body" in S.keysof(res) do
+      S.getprop(res, "body") != nil
+    else
+      ProjectName.Helpers.to_int(S.getprop(res, "status")) not in [204, 304] and
+        ProjectName.ResultBody.body_header(S.getprop(res, "headers"), "content-length") != "0"
+    end
+  end
+
+  # An HTTP failure stays the error where its json raises.
+  defp quiet(jf) do
+    fn ->
+      try do
+        jf.()
+      rescue
+        _ -> nil
+      end
+    end
+  end
+
   def new(resmap \\ nil) do
     m = if S.ismap(resmap), do: resmap, else: S.jm([])
 
@@ -103,14 +125,20 @@ defmodule ProjectName.Response do
       end
 
     st = S.getprop(m, "statusText")
-    jf = S.getprop(m, "json")
+    given = S.getprop(m, "json")
+    # A transport may answer in Elixir's own maps and lists.
+    jf = if S.isfunc(given), do: fn -> ProjectName.Helpers.deep(given.()) end
+    json_only = S.getprop(m, "body") == nil and has_body?(m)
+    jf = if status >= 400 and jf != nil, do: quiet(jf), else: jf
 
     S.jm([
       "status", status,
       "status_text", if(is_binary(st), do: st, else: ""),
       "headers", S.getprop(m, "headers"),
-      "json_func", if(S.isfunc(jf), do: jf, else: nil),
+      "json_func", jf,
       "body", S.getprop(m, "body"),
+      # An answer that names no body is read by its json alone.
+      "json_only", json_only,
       # A reader of the body, its headers readable before the first byte.
       "stream", S.getprop(m, "stream"),
       "cancel", if(S.isfunc(S.getprop(m, "cancel")), do: S.getprop(m, "cancel"), else: nil),

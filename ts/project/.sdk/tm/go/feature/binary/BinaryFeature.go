@@ -48,7 +48,7 @@ type fsPlugin interface {
 
 // The loop lives in the plugin; it is handed each save as a resumeJob.
 type resumePlugin interface {
-	Check(token any, entity string, match map[string]any, slot string) (map[string]any, error)
+	Check(token any, entity string, matches []any, slot string) (map[string]any, error)
 	Receive(job any) error
 }
 
@@ -607,7 +607,10 @@ func (f *BinaryFeature) resumeFrom(call *core.BinaryCall, opts map[string]any) (
 	if !ok {
 		return nil, f.inactive(call, "Save() with a resume token", "resume")
 	}
-	token, err := plugin.Check(given, call.Entity.GetName(), matchOf(call.Entity), call.Slot)
+	// The token an error carries is a cleaned copy, its match too.
+	match := matchOf(call.Entity)
+	matches := []any{match, call.Ctx.Utility.Clean(call.Ctx, match)}
+	token, err := plugin.Check(given, call.Entity.GetName(), matches, call.Slot)
 	if nil != err {
 		return nil, core.BinaryError(call.Ctx, err)
 	}

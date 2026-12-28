@@ -2,7 +2,8 @@
 
 import { cmp, Content } from '@voxgig/sdkgen'
 
-import { entityModule, ocamlString, ocamlVarName } from './utility_ocaml'
+import { entityModule, ocamlString } from './utility_ocaml'
+import { ocamlAccessor } from './Language_ocaml'
 
 
 // Entity accessor on the SDK client, injected into sdk_client.ml. Idiomatic
@@ -10,7 +11,7 @@ import { entityModule, ocamlString, ocamlVarName } from './utility_ocaml'
 const MainEntity = cmp(async function MainEntity(props: any) {
   const { entity } = props
 
-  const fn = ocamlVarName(entity.name)
+  const fn = ocamlAccessor(entity.name)
   const mod = entityModule(entity.name)
   const Mod = mod.charAt(0).toUpperCase() + mod.slice(1)
 

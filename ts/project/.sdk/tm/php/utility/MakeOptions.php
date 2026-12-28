@@ -83,7 +83,7 @@ class ProjectNameMakeOptions
         return $base;
     }
 
-    // An empty array is a list here: an empty map has already become an object.
+    // An empty array is taken for a list, and lays nothing over a map.
     private static function is_map(mixed $val): bool
     {
         return $val instanceof \stdClass || (is_array($val) && [] !== $val && !array_is_list($val));
@@ -539,19 +539,18 @@ class ProjectNameMakeOptions
             self::place($cfgopts, ProjectNameOption::path('headers'), $defaults);
         }
 
-        // An empty [] reads as a list and would clobber a map under merge.
-        $merged = self::overlay(ProjectNameHelpers::empty_maps($cfgopts, $optspec),
-            ProjectNameHelpers::empty_maps($opts, $optspec));
-        $merged = self::is_map($merged) ? $merged : [];
+        $merged = self::overlay($cfgopts, $opts);
+        $merged = is_array($merged) ? $merged : [];
         foreach (self::typed() as $entry) {
             if (!self::present($merged, $entry['path'])) {
                 self::place($merged, $entry['path'], $entry['default']);
             }
         }
         self::add_secrets($cleanctx, $merged);
+        // The config, the defaults and the caller write an empty map as [].
+        $merged = ProjectNameHelpers::empty_maps($merged, $optspec);
         try {
-            $validated = \Voxgig\Struct\Struct::validate([] === $merged ? new \stdClass() : $merged,
-                self::given_optspec($optspec, $merged));
+            $validated = \Voxgig\Struct\Struct::validate($merged, self::given_optspec($optspec, $merged));
         } catch (\Throwable $err) {
             // The message quotes the offending value.
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('options_invalid', $err->getMessage()));

@@ -9,6 +9,7 @@
 # fully deterministic.
 
 require "minitest/autorun"
+require "date"
 require "json"
 require "digest"
 require "stringio"
@@ -40,6 +41,12 @@ module ProjectNameFeatureHarness
       "json" => -> { data },
       "headers" => h,
     }
+  end
+
+  # make_response as the SDK's own transport answers: the text it read, and
+  # the values it parsed from it.
+  def self.make_texted(text, headers = nil)
+    make_response(200, JSON.parse(text), headers).merge("body" => text, "unreadable" => false)
   end
 
   # A body that counts the times it is let go.
@@ -198,7 +205,7 @@ module ProjectNameFeatureHarness
 
     # Run one operation through the mini pipeline (mirrors the generated
     # entity op fragment: hook, short-circuit, make*, hook, ...).
-    def op(opname: "load", entity: "widget", method: nil, path: nil, query: nil,
+    def op(opname: "load", entity: "widget", method: nil, path: nil, point: nil, query: nil,
            headers: nil, body: nil, ctrl: nil, reqmatch: nil, reqdata: nil)
       method ||= ProjectNameFeatureHarness.default_method(opname)
 
@@ -209,6 +216,7 @@ module ProjectNameFeatureHarness
         "reqmatch" => reqmatch || {},
         "reqdata" => reqdata || {},
       }, @rootctx)
+      ctx.point = point unless point.nil?
 
       fire(ctx, "PostConstructEntity")
 
@@ -314,6 +322,10 @@ end
 class FeatureTest < Minitest::Test
   H = ProjectNameFeatureHarness
 
+  # What a feature that lists its records on the client keeps of them. The
+  # default keeps a thousand.
+  MAX_CASES = [[3, 2, { "max" => 2 }], [3, 0, { "max" => 0 }], [1001, 1000, {}]].freeze
+
   def harness(features, server: nil, base: "http://api.test", headers: {})
     H::Harness.new(features, server: server, base: base, headers: headers)
   end
@@ -402,6 +414,17 @@ class FeatureTest < Minitest::Test
     res = h.op
     assert_equal 429, res["result"].status
     assert_equal "3", res["result"].headers["retry-after"]
+  end
+
+  def test_netsim_keeps_the_last_max_records
+    skip_unless_feature("netsim")
+    MAX_CASES.each do |records, kept, options|
+      h = harness([fspec("netsim", { "errorTimes" => 1, "failTimes" => 2 }.merge(options))])
+      records.times { h.op }
+      track = h.track(:@_netsim)
+      assert_equal [records, kept], [track["calls"], track["applied"].length]
+      assert_equal [503] * [kept, 1].min, track["applied"].first(1).map { |r| r["failStatus"] }
+    end
   end
 
   def test_netsim_inactive_does_not_wrap
@@ -512,6 +535,20 @@ class FeatureTest < Minitest::Test
     assert_equal 500, h.op["result"].status
   end
 
+  def test_retry_keeps_the_last_max_records
+    skip_unless_feature("retry")
+    MAX_CASES.each do |records, kept, options|
+      clock = H::Clock.new
+      server, = H.recording_server { |n, _fd| [H.make_response(n <= records ? 503 : 200, {}), nil] }
+      h = harness([fspec("retry", { "retries" => records, "minDelay" => 1, "factor" => 1,
+        "jitter" => false, "sleep" => clock.sleeper }.merge(options))], server: server)
+      assert_equal true, h.op["ok"]
+      track = h.track(:@_retry)
+      assert_equal [records, kept], [track["attempts"], track["retries"].length]
+      assert_equal [2] * [kept, 1].min, track["retries"].first(1).map { |r| r["attempt"] }
+    end
+  end
+
   def test_retry_does_not_retry_a_non_retryable_status
     skip_unless_feature("retry")
     server, calls = H.recording_server { |_n, _fd| [H.make_response(404), nil] }
@@ -545,6 +582,36 @@ class FeatureTest < Minitest::Test
     res = h.op
     assert_equal false, res["ok"]
     assert_equal 3, calls.length
+  end
+
+  def test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is
+    skip_unless_feature("retry")
+    once = [1, 0, 0]
+    thrice = [3, 2, 3]
+    { "fetch_getonly_block" => once, "fetch_tls" => once, "hmac_secret" => once, "request_aborted" => once,
+      "timeout" => thrice, "netsim_conn" => thrice, nil => thrice }.each do |code, want|
+      clock = H::Clock.new
+      server, calls = H.recording_server { |_n, _fd|
+        [nil, code.nil? ? RuntimeError.new("no answer") : ProjectNameError.new("no answer", code: code)]
+      }
+      h = harness([fspec("retry",
+        "retries" => 2, "minDelay" => 1, "jitter" => false, "sleep" => clock.sleeper)],
+        server: server)
+      _, err = h.utility.fetcher.call(h.rootctx, "http://api.test/w", { "method" => "GET", "headers" => {} })
+      refute_nil err, code.inspect
+      records = (h.track(:@_retry) || { "retries" => [] })["retries"]
+      assert_equal want, [calls.length, records.length, clock.time], code.inspect
+    end
+  end
+
+  def test_retry_a_fingerprint_that_is_none_is_refused_once
+    skip_unless_feature("retry")
+    clock = H::Clock.new
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
+      "base" => "https://127.0.0.1:1", "auth" => { "active" => false }, "tls" => { "fingerprint" => "none" },
+      "feature" => { "retry" => { "active" => true, "sleep" => clock.sleeper } } }))
+    res = client.direct({ "path" => "/w" })
+    assert_equal ["fetch_tls", 0], [res["err"].code, clock.time]
   end
 
   def test_retry_honours_a_server_retry_after
@@ -769,6 +836,162 @@ class FeatureTest < Minitest::Test
     assert_equal 2, h.track(:@_cache)["bypass"]
   end
 
+  def test_cache_each_answer_has_a_body_of_its_own
+    skip_unless_feature("cache")
+    text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}'
+    server, calls = H.recording_server { |_n, _fd| [H.make_texted(text.dup), nil] }
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    want = JSON.parse(text)
+    miss = h.op(path: "/w/1")
+    hit = h.op(path: "/w/1")
+    [miss, hit].each do |answer|
+      seen = answer["data"]
+      assert_equal want.inspect, seen.inspect
+      seen["list"][1]["deep"] = "changed"
+      seen["id"] << " changed"
+      answer["ctx"].response.body << " changed"
+      assert_equal want, h.op(path: "/w/1")["data"], "a change to one answer reached a later one"
+    end
+    assert_equal 1, calls.length
+    assert_equal text, h.op(path: "/w/1")["ctx"].response.body
+    h.feature("cache").instance_variable_get(:@store).each_value do |entry|
+      assert_nil entry["snapshot"]["data"], "the entry holds a parsed body beside the text"
+      assert_equal text.bytesize, entry["size"]
+    end
+  end
+
+  def test_cache_a_byte_order_mark_stays_in_the_text_alone
+    skip_unless_feature("cache")
+    text = "\uFEFF{\"id\":\"w1\"}"
+    server, calls = H.recording_server { |_n, _fd| [H.make_texted('{"id":"w1"}').merge("body" => text.dup), nil] }
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    2.times do
+      res = h.op(path: "/w/1")
+      assert_equal({ "id" => "w1" }, res["data"])
+      assert_equal text, res["ctx"].response.body
+    end
+    assert_equal 1, calls.length
+    entries = h.feature("cache").instance_variable_get(:@store).values
+    assert_equal [text.bytesize], entries.map { |entry| entry["size"] }
+  end
+
+  # Read from its text, the date would be a string.
+  def test_cache_values_come_back_as_the_transport_gave_them
+    skip_unless_feature("cache")
+    made = -> { { "id" => +"w1", "seen" => Date.new(2020, 1, 2), "list" => [1, { "deep" => true }] } }
+    ["not-used", '{"id":"w1","seen":"2020-01-02","list":[1,{"deep":true}]}'].each do |text|
+      seed = made.call
+      server, calls = H.recording_server { |_n, _fd| [H.make_response(200, seed).merge("body" => text), nil] }
+      h = harness([fspec("cache", "ttl" => 10000)], server: server)
+      2.times do
+        seen = h.op(path: "/w/1")["data"]
+        assert_equal made.call.inspect, seen.inspect
+        seen["list"][1]["deep"] = "changed"
+        seen["id"] << " changed"
+        assert_equal made.call, seed, "a change reached the transport's own value"
+      end
+      seed["id"] << " theirs"
+      assert_equal made.call.inspect, h.op(path: "/w/1")["data"].inspect
+      assert_equal 1, calls.length
+    end
+  end
+
+  def test_cache_keeps_what_a_wrapper_beneath_it_changed
+    skip_unless_feature("cache")
+    changes = {
+      "in place" => ->(res) { res["json"].call["name"] = "ours" },
+      "its own json" => ->(res) { res["json"] = -> { { "id" => "w1", "name" => "ours" } } },
+    }
+    changes.each do |how, change|
+      server, calls = H.recording_server do |_n, _fd|
+        res = H.make_texted('{"id":"w1","name":"theirs"}')
+        change.call(res)
+        [res, nil]
+      end
+      h = harness([fspec("cache", "ttl" => 10000)], server: server)
+      2.times { assert_equal({ "id" => "w1", "name" => "ours" }, h.op(path: "/w/1")["data"], how) }
+      assert_equal 1, calls.length, how
+    end
+  end
+
+  def test_cache_hands_on_unread_what_it_will_not_store
+    skip_unless_feature("cache")
+    long = "x" * 99
+    {
+      "a text over the bound" => [H.make_texted("\"#{long}\""), 0],
+      "no lifetime" => [H.make_texted('"x"', { "cache-control" => "no-store" }), 0],
+      # How long values are shows only once they are read.
+      "values over the bound" => [H.make_response(200, long), 1],
+    }.each do |what, (res, reads)|
+      want = res["json"].call
+      seen = 0
+      res["json"] = -> { seen += 1; want }
+      h = harness([fspec("cache", "ttl" => 10000, "size" => { "max" => 100 })], server: ->(*_args) { [res, nil] })
+      out, err = h.utility.fetcher.call(h.rootctx, "http://api.test/w/1", { "method" => "GET" })
+      assert_nil err, what
+      assert_equal reads, seen, what
+      assert_equal want, out["json"].call, what
+      assert_equal 1, h.track(:@_cache)["bypass"], what
+      assert_empty h.feature("cache").instance_variable_get(:@store), what
+    end
+  end
+
+  def test_cache_a_max_of_zero_or_below_stores_nothing
+    skip_unless_feature("cache")
+    [0, -1].each do |max|
+      server, = H.recording_server { |n, _fd| [H.make_texted("\"#{n}\""), nil] }
+      h = harness([fspec("cache", "max" => max)], server: server)
+      assert_equal %w[1 2], [h.op["data"], h.op["data"]], "max #{max}"
+      assert_equal({ "hit" => 0, "miss" => 0, "bypass" => 2 }, h.track(:@_cache), "max #{max}")
+      assert_equal 0, h.feature("cache").instance_variable_get(:@store).size
+    end
+  end
+
+  def test_cache_bounds_the_text_of_the_store
+    skip_unless_feature("cache")
+    sizes = { "/a" => 40, "/b" => 40, "/c" => 40, "/large" => 90, "/over" => 101 }
+    calls = 0
+    server = ->(_fctx, url, _fd) {
+      calls += 1
+      [H.make_texted("\"#{"x" * (sizes[url.sub("http://api.test", "")] - 2)}\""), nil]
+    }
+    h = harness([fspec("cache", "ttl" => 10000, "size" => { "max" => 100 })], server: server)
+    [
+      ["/a", 1, 40], ["/b", 2, 80],
+      # The oldest goes, and the two newest stay.
+      ["/c", 3, 80], ["/b", 3, 80], ["/c", 3, 80],
+      # Longer than the bound by itself: handed on whole, and nothing goes.
+      ["/over", 4, 80], ["/b", 4, 80],
+      ["/large", 5, 90], ["/large", 5, 90], ["/b", 6, 40],
+    ].each_with_index do |(path, wanted, total), n|
+      assert_equal sizes[path] - 2, h.op(path: path)["data"].length, "read #{n}"
+      assert_equal [wanted, total], [calls, h.feature("cache").instance_variable_get(:@size)], "read #{n}"
+    end
+    assert_equal 1, h.track(:@_cache)["bypass"]
+  end
+
+  def test_cache_an_entry_gives_its_text_back
+    skip_unless_feature("cache")
+    clock = H::Clock.new
+    server, = H.recording_server { |n, _fd| [n == 9 ? H.make_response(500) : H.make_texted("\"#{n}\""), nil] }
+    h = harness([fspec("cache", "ttl" => 10000, "max" => 2, "now" => clock.now)], server: server)
+    [
+      ["load", "/a", 0, 3],
+      ["load", "/a", 20000, 3], # replaces the expired one
+      ["load", "/b", 0, 6],
+      ["load", "/c", 0, 6], # evicts /a
+      ["update", "/b", 0, 3],
+      ["update", "/c", 0, 0],
+      ["load", "/d", 0, 3],
+      ["load", "/e", 20000, 6],
+      ["load", "/d", 0, 3], # expired, and the read then failed
+    ].each do |opname, path, wait, total|
+      clock.advance(wait)
+      h.op(opname: opname, path: path)
+      assert_equal total, h.feature("cache").instance_variable_get(:@size), "#{opname} #{path}"
+    end
+  end
+
   def test_cache_a_body_that_declares_another_type_than_json_passes_by_unread
     skip_unless_feature("cache")
     sent = []
@@ -792,18 +1015,19 @@ class FeatureTest < Minitest::Test
   def test_cache_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once
     skip_unless_feature("cache")
     shapes = {}
-    [["no reader", false, nil], ["read by its json", true, nil],
+    [["no reader", false, nil], ["a null body", true, nil], ["read by its json", true, nil],
      ["another type than json", false, "audio/wav"]].each do |shape, reads, mtype|
       body = H::LetGo.new
       answer = H.held(200, body)
       answer.delete("json") unless reads
+      answer.merge!("stream" => body, "body" => nil) if shape == "a null body"
       answer["headers"] = { "content-type" => mtype } unless mtype.nil?
       server, _calls = H.recording_server { |_n, _fd| [answer, nil] }
       harness([fspec("cache")], server: server).op(path: "/w/1")
       shapes[shape] = body.released
     end
-    assert_equal({ "no reader" => 1, "read by its json" => 0, "another type than json" => 0 }, shapes,
-      "the answers were let go #{shapes} time(s)")
+    assert_equal({ "no reader" => 1, "a null body" => 1, "read by its json" => 0,
+      "another type than json" => 0 }, shapes, "the answers were let go #{shapes} time(s)")
   end
 
   def test_cache_refetches_after_the_ttl
@@ -835,6 +1059,34 @@ class FeatureTest < Minitest::Test
     h.op(path: "/w/1", headers: { "X-Tenant" => "tenant-b" })
     assert_equal 2, calls.length
     h.op(path: "/w/1", headers: { "x-tenant" => "tenant-b" })
+    assert_equal 2, calls.length
+  end
+
+  def test_cache_a_header_written_anew_for_each_call_stays_out_of_the_key
+    ["cache", "clienttrack", "telemetry"].each { |name| skip_unless_feature(name) }
+    # A feature, the names it gives its headers, and a header of the caller's.
+    [
+      ["clienttrack", {}, "X-Client-Id"],
+      ["clienttrack", { "request" => "X-Call" }, "X-Request-Id"],
+      ["telemetry", {}, "X-Mine"],
+      ["telemetry", { "trace" => "X-A", "span" => "X-B", "parent" => "X-C" }, "traceparent"],
+    ].each do |name, headers, own|
+      server, calls = H.recording_server
+      h = harness([fspec("cache", "ttl" => 10000), fspec(name, "headers" => headers)], server: server)
+      sent = [{}, {}, { own => "a" }, { own => "b" }, { own => "b" }].map do |mine|
+        h.op(path: "/w/1", headers: mine)
+        calls.length
+      end
+      assert_equal [1, 1, 2, 3, 3], sent, "#{name} beside #{own}"
+    end
+  end
+
+  def test_cache_idempotency_keys_keep_two_equal_writes_apart
+    ["cache", "idempotency"].each { |name| skip_unless_feature(name) }
+    server, calls = H.recording_server
+    h = harness([fspec("cache", "methods" => ["GET", "POST"]), fspec("idempotency")], server: server)
+    h.op(opname: "create", path: "/w")
+    h.op(opname: "create", path: "/w")
     assert_equal 2, calls.length
   end
 
@@ -1071,6 +1323,18 @@ class FeatureTest < Minitest::Test
     assert_equal 0, t["active"]
   end
 
+  def test_telemetry_keeps_the_last_max_spans
+    skip_unless_feature("telemetry")
+    MAX_CASES.each do |records, kept, options|
+      exported = 0
+      h = harness([fspec("telemetry", { "exporter" => ->(_span) { exported += 1 } }.merge(options))])
+      records.times { |n| h.op(entity: "w#{n + 1}") }
+      track = h.track(:@_telemetry)
+      assert_equal [records, kept, 0], [exported, track["spans"].length, track["active"]]
+      assert_equal ["w2.load"] * [kept, 1].min, track["spans"].first(1).map { |s| s["name"] }
+    end
+  end
+
   def test_telemetry_injected_idgen_and_clock
     skip_unless_feature("telemetry")
     h = harness([fspec("telemetry",
@@ -1083,6 +1347,17 @@ class FeatureTest < Minitest::Test
 
 
   # === debug ===
+
+  def test_debug_a_max_of_zero_or_below_keeps_nothing
+    skip_unless_feature("debug")
+    [0, -1].each do |max|
+      seen = []
+      h = harness([fspec("debug", "max" => max, "onEntry" => ->(e) { seen << e })])
+      h.op
+      h.op(opname: "list")
+      assert_equal [0, 2], [h.track(:@_debug)["entries"].length, seen.length], "max #{max}"
+    end
+  end
 
   def test_debug_captures_a_redacted_trace_and_honours_on_entry_and_max
     skip_unless_feature("debug")
@@ -1190,6 +1465,17 @@ class FeatureTest < Minitest::Test
     rec = h.track(:@_audit)["records"][0]
     assert_equal "anonymous", rec["actor"]
     assert_equal 42, rec["ts"]
+  end
+
+  def test_audit_a_max_of_zero_or_below_keeps_nothing
+    skip_unless_feature("audit")
+    [0, -1].each do |max|
+      sink = []
+      h = harness([fspec("audit", "max" => max, "sink" => ->(r) { sink << r })])
+      h.op
+      h.op(opname: "list")
+      assert_equal [0, 2], [h.track(:@_audit)["records"].length, sink.length], "max #{max}"
+    end
   end
 
   def test_audit_bounds_the_record_list
@@ -1449,6 +1735,264 @@ class FeatureTest < Minitest::Test
 
 
   # === paging ===
+
+  # What the config says of a list's paging, the answer the list gets, the
+  # requests it sends and the record it leaves. One with `answers` gets them in
+  # turn, and its record is that of the last one.
+  PAGING_CASES = JSON.parse(<<~'JSON')
+    [
+      {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": "c2"}},
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+      {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": ""}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+        "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+        "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+        "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+      {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+        "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a more flag that wins over a cursor",
+        "page": {"cursor": "body.page.end", "more": "body.page.more"},
+        "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+        "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+      {"name": "a total", "page": {"total": "body.meta.count"},
+        "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      {"name": "a total the header states", "page": {"total": "body.meta.count"},
+        "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+        "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      {"name": "a route that takes a cursor", "query": ["cursor"],
+        "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+      {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+        "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+      {"name": "a blank cursor",
+        "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+        "urls": ["/w?page=1", "/w?cursor=c2"],
+        "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+      {"name": "a blank header",
+        "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+          {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+        "urls": ["/w?page=1", "/w?page=2"],
+        "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+      {"name": "a cursor of 0", "query": ["cursor"],
+        "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+        "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a next page of 0",
+        "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+          {"res": {}, "headers": {"x-next-page": "0"}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      {"name": "a next page of false",
+        "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      {"name": "more pages by their number", "query": ["page"],
+        "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+          {"res": {"has_more": false}}],
+        "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "more pages by their number in the body", "fields": ["page"],
+        "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+        "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "more pages and nothing to ask with",
+        "answers": [{"res": {"has_more": true}}],
+        "urls": ["/w?page=1"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+      {"name": "a link to the page just asked for", "options": {"limit": 5},
+        "answers": [{"res": {"next": "/w?page=1"}}],
+        "urls": ["/w?limit=5&page=1"],
+        "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+      {"name": "the page number just asked for",
+        "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+        "urls": ["/w?page=1", "/w?page=2"],
+        "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+      {"name": "a cursor that comes back",
+        "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+        "urls": ["/w?page=1", "/w?cursor=c2"],
+        "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+      {"name": "a scroll until a page is empty", "query": ["cursor"],
+        "page": {"cursor": "headers.x-cursor"},
+        "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+          {"res": [2], "headers": {"x-cursor": "s1"}},
+          {"res": [], "headers": {"x-cursor": "s1"}}],
+        "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+        "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+      {"name": "an empty page with a new cursor", "query": ["cursor"],
+        "page": {"cursor": "headers.x-cursor"},
+        "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+        "answers": [{"res": {"next_cursor": "c2"}},
+          {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+        "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+        "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+        "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+      {"name": "a cursor beside an empty next cursor",
+        "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+        "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a link to another origin",
+        "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+        "urls": ["/w?page=1"],
+        "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+          "hasMore": false, "unreachable": true}},
+      {"name": "a URL for the next page",
+        "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+      {"name": "a path for the next page",
+        "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+      {"name": "a page number where a next is a link", "options": {"next": "url"},
+        "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+      {"name": "a next that is a page number", "query": ["page"],
+        "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+        "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+        "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+      {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+        "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+        "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+        "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+        "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+        "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a link inside a next",
+        "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+          {"res": {"next": {"page": 4}}}],
+        "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+        "paging": {"next": null, "cursor": null, "hasMore": false}},
+      {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+        "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+      {"name": "a next that is a flag", "query": ["page"],
+        "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+      {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+        "answers": [{"res": {"meta": {"after": true}}}],
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+        "answers": [{"res": {"next_cursor": {"id": 5}}}],
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+        "body": {"about": "x"},
+        "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+          {"res": {"next_cursor": {}}}],
+        "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+        "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+      {"name": "a page count", "query": ["page"],
+        "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+        "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+        "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+        "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+        "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+          {"res": {"pages": [3], "limit": 2, "total": 4}}],
+        "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+      {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+        "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+          {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+      {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+        "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+        "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+      {"name": "a page size of 0", "query": ["page"],
+        "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+        "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+      {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+        "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+        "urls": ["/w?page=1", "/w?page=2"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a next link whose URL holds a comma", "query": ["page"],
+        "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+        "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count beside a link that is not next", "query": ["page"],
+        "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count beside an empty header", "query": ["page"],
+        "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count beside a next of null", "query": ["page"],
+        "answers": [{"res": {"totalPages": 3, "next": null}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+        "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count on a route that takes no page",
+        "answers": [{"res": {"totalPages": 3}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+        "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+          {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+        "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+        "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+          {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+        "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+        "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+          {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+        "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+        "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+      {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+        "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+      {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+        "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+        "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+    ]
+  JSON
+
+  # A point as the generated config writes it.
+  def paging_point(c)
+    if c["vars"]
+      return { "kind" => "graphql", "method" => "POST", "graphql" => {
+        "vars" => c["vars"].map { |name| { "name" => name } },
+        "page" => { "connpath" => "data.w", "cursor" => "pageInfo.endCursor",
+                    "more" => "pageInfo.hasNextPage" }
+      } }
+    end
+    query = (c["query"] || []).map { |name| { "name" => name, "orig" => name, "kind" => "query" } }
+    transform = { "res" => "`body.items`" }
+    transform["page"] = c["page"].transform_values { |path| "`#{path}`" } if c["page"]
+    point = { "kind" => "http", "method" => "GET", "args" => { "query" => query }, "transform" => transform }
+    c["fields"] ? point.merge("method" => "POST", "fields" => c["fields"]) : point
+  end
+
+  PAGING_CASES.each do |c|
+    define_method("test_paging_#{c["name"].tr(" ", "_")}") do
+      skip_unless_feature("paging")
+      answers = c["answers"] || [c]
+      server, calls = H.recording_server { |n, _fd|
+        answer = answers[[n, answers.length].min - 1]
+        [H.make_response(200, answer["res"], answer["headers"] || {}), nil]
+      }
+      h = harness([fspec("paging", c["options"] || {})], server: server)
+      pg = {}
+      c["urls"].each_with_index do |url, n|
+        point = paging_point(c)
+        h.op(opname: "list", method: point["method"], path: "/w", point: point,
+          body: c["body"]&.dup, ctrl: { "paging" => pg })
+        assert_equal "http://api.test" + url, calls[n]["url"]
+        assert_equal c["bodies"][n], JSON.parse(calls[n]["fetchdef"]["body"]) if c["bodies"]
+        assert_equal true, pg["hasMore"] if n + 1 < answers.length
+        if n + 1 == answers.length
+          c["paging"].each { |part, want| want.nil? ? assert_nil(pg[part], part) : assert_equal(want, pg[part], part) }
+        end
+      end
+    end
+  end
 
   def test_paging_stamps_page_limit_and_reads_header_signals
     skip_unless_feature("paging")

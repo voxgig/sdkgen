@@ -351,6 +351,12 @@ local function capability(ctx, token)
 end
 
 
+local function scalar(value)
+  local t = type(value)
+  return t == "string" or t == "number" or t == "boolean"
+end
+
+
 function Sessions:token(entity, def)
   local state = self:state(entity)
   local record = entity:data_get() or {}
@@ -358,8 +364,11 @@ function Sessions:token(entity, def)
   if record.id ~= nil then
     match.id = record.id
   end
+  -- resume() takes no list and no map in a token's match.
   for k, v in pairs(entity:match_get() or {}) do
-    match[k] = v
+    if scalar(v) then
+      match[k] = v
+    end
   end
   local token = {
     ["binary$"] = TOKEN,
@@ -375,12 +384,6 @@ function Sessions:token(entity, def)
   end
   capability(entity._entctx, token)
   return token
-end
-
-
-local function scalar(value)
-  local t = type(value)
-  return t == "string" or t == "number" or t == "boolean"
 end
 
 

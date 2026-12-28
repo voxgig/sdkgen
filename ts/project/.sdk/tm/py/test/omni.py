@@ -92,8 +92,8 @@ class ObjView(dict):
     clone() materialises maps via items(): cloning a view yields a plain
     deep snapshot of the object's public attributes at that moment -
     match runs after the subject, so the snapshot carries the mutations
-    the corpus asserts on. Attribute access (and assignment) falls
-    through to the live object, so test subjects use the view exactly as
+    the corpus asserts on. Attribute access (assignment and deletion too)
+    falls through to the live object, so test subjects use the view exactly as
     they would the object itself.
 
     None-valued attributes are OMITTED from the map face: python's "not
@@ -118,6 +118,9 @@ class ObjView(dict):
 
     def __setattr__(self, name, val):
         setattr(object.__getattribute__(self, '_target'), name, val)
+
+    def __delattr__(self, name):
+        delattr(object.__getattribute__(self, '_target'), name)
 
     # --- map face: what omni walks ---
 

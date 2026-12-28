@@ -32,17 +32,6 @@ function ownIdField(config, getpath, entityName) {
 }
 
 
-// Whether a route takes this parameter beside `{id}`. The key then stands for
-// `id` alone, and the seed says what the parameter holds.
-function besideId(config, getpath, entityName, field) {
-  return field !== declaredIdField(config, getpath, entityName) &&
-    ['load', 'remove', 'update', 'patch'].some((opname) =>
-      (getpath(config, ['entity', entityName, 'op', opname, 'points']) || [])
-        .map(pathParams)
-        .some((names) => names.includes('id') && names.includes(field)))
-}
-
-
 // The keys besides `id` a record is found by: declared field, then route param.
 function ownIdFields(config, getpath, entityName) {
   const fields = [ownIdField(config, getpath, entityName), routeIdField(config, getpath, entityName)]
@@ -95,6 +84,16 @@ function routeIdField(config, getpath, entityName) {
   }
 
   return 'id'
+}
+
+
+// An id is compared as text: the call or the record may hold it as a number.
+function idForms(struct, val) {
+  const text = struct.stringify(val)
+  if (/^[0-9]+$/.test(text)) {
+    return [{ '`$LIKE`': '^' + text + '$' }]
+  }
+  return 'number' === typeof val ? [val, text] : [val]
 }
 
 
@@ -382,8 +381,10 @@ class TestFeature extends BaseFeature {
       if (2 === size(path)) {
         setprop(v, 'id', k)
         const name = String(path[0])
+        const declared = declaredIdField(ctx.config, struct.getpath, name)
         for (const idField of ownIdFields(ctx.config, struct.getpath, name)) {
-          if (null == struct.getprop(v, idField) || !besideId(ctx.config, struct.getpath, name, idField)) {
+          // A seed that says what its route's parameter holds keeps it.
+          if (declared === idField || null == struct.getprop(v, idField)) {
             setprop(v, idField, k)
           }
         }
@@ -400,7 +401,6 @@ class TestFeature extends BaseFeature {
       const clone = struct.clone
       const merge = struct.merge
       const getelem = struct.getelem
-      const select = struct.select
       const delprop = struct.delprop
       const getdef = struct.getdef
 
@@ -475,8 +475,7 @@ class TestFeature extends BaseFeature {
       }
 
       if ('load' === op.name) {
-        const args = self.buildArgs(ctx, op, ctx.reqmatch)
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         const ent = getelem(found, 0)
         if (null == ent) {
           return respond(404, undefined, { statusText: S_NOT_FOUND })
@@ -488,8 +487,7 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('list' === op.name) {
-        const args = self.buildArgs(ctx, op, ctx.reqmatch)
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         if (null == found) {
           return respond(404, undefined, { statusText: S_NOT_FOUND })
         }
@@ -500,8 +498,7 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('update' === op.name || 'patch' === op.name) {
-        const args = self.buildArgs(ctx, op, recordOf(ctx.reqdata))
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, recordOf(ctx.reqdata))
         const ent = getelem(found, 0)
         if (null == ent) {
           // update miss: 404, never another record
@@ -517,8 +514,7 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('remove' === op.name) {
-        const args = self.buildArgs(ctx, op, ctx.reqmatch)
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         const ent = getelem(found, 0)
         // Remove only the first matched entity. If nothing matches,
         // succeed as a no-op rather than erroring.
@@ -688,7 +684,7 @@ class TestFeature extends BaseFeature {
       for (const name of names) {
         args[name] = paramValue(ctx, ctx.point, name)
       }
-      ent = struct.getelem(struct.select(entmap, this.buildArgs(ctx, op, args)), 0)
+      ent = struct.getelem(this.matching(ctx, op, entmap, args), 0)
     }
     if (null != ent) {
       struct.delprop(ent, '$KEY')
@@ -807,6 +803,40 @@ class TestFeature extends BaseFeature {
   }
 
 
+  // The stored records a call means. The route it took may ask for more than
+  // the one buildArgs reads, or take it from the entity. Most seeds name no
+  // parent, so that rules out only a record that holds another value.
+  matching(ctx, op, entmap, args) {
+    const struct = ctx.utility.struct
+    const getprop = struct.getprop
+    const getpath = struct.getpath
+    const point = ctx.point
+
+    const found = struct.select(entmap, this.buildArgs(ctx, op, args))
+    if (null == point || null != getpath(point, ['select', '$action'])) {
+      return found
+    }
+
+    const needs = []
+    for (const kind of ['params', 'query']) {
+      for (const arg of getpath(point, ['args', kind]) || []) {
+        const val = 'query' === kind ? getprop(args, arg.name) : paramValue(ctx, point, arg.name)
+        if (true === arg.reqd && 'id' !== arg.name && null != val) {
+          needs.push([arg.name, struct.stringify(val)])
+        }
+      }
+    }
+
+    const idfrom = getpath(ctx.config, ['entity', op.entity, 'id', 'from'])
+    return found.filter((ent) => needs.every(([name, val]) => {
+      const held = [getprop(ent, name), getpath(ent, getprop(idfrom, name))]
+        .filter((one) => null != one && !struct.isnode(one))
+        .map((one) => struct.stringify(one))
+      return 0 === held.length || held.includes(val)
+    }))
+  }
+
+
   buildArgs(ctx, op, args) {
     const struct = ctx.utility.struct
 
@@ -896,8 +926,7 @@ class TestFeature extends BaseFeature {
         const kf = getprop(idfrom, k)
 
         let qor = []
-        // A record's id is its map key, so a number is also tried as its text.
-        for (const form of 'number' === typeof v ? [v, String(v)] : [v]) {
+        for (const form of idForms(struct, v)) {
           qor.push({ [k]: form })
           if (null != ka) {
             qor.push({ [ka]: form })

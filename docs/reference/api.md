@@ -167,8 +167,8 @@ write example. A per-language `ReadmeEntity` calls
 slot: the slots and one example. `lang` holds the target's own spelling: its
 code fence, the handle expression, a row per handle method, and the two
 examples. Both write nothing for an entity with no slot, except that `ReadmeRefFiles`
-first lists the header and cookie arguments of the entity's operations, other
-than a read of bytes.
+first lists the header and cookie arguments of the entity's operations, and
+says which of them a handle takes from the entity's match.
 `fileMethods(model, target)` answers which handle methods the target's SDK
 carries, as `{ feature, plugins, methods }`: the two of core, then what the
 `binary` feature and its active plugins add.
@@ -192,6 +192,19 @@ The servers section of a target's `REFERENCE.md`, which each per-language
 `ReadmeRef` writes after the constructor's options. It lists each server the
 API declares, by the name the `server.name` option takes and with its URL, from the
 `servers` fact. Where the model declares one server or none, it writes nothing.
+
+#### `ReadmeRefEvents`
+
+```ts
+ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+```
+
+The section of a target's `REFERENCE.md` that says what a call gives when the
+server answers it with an event stream, a body of the type `text/event-stream`,
+where the API declares JSON. Each bundled `ReadmeRef` writes it before the
+entities' sections, and the component of a target whose SDK does not read such
+an answer as text leaves it out. `data` says how the target reads an entity's
+data and `direct` names its `direct()` call, both as the Markdown to print.
 
 #### `TargetLicense` and `TargetVersion`
 
@@ -298,6 +311,16 @@ value [an example gives it](./model.md#what-an-example-gives-a-required-option).
 An option of a feature is among them where the model starts the feature or `on`
 names it. One with no value to write is left out; the `required` fact lists
 those too.
+
+### `optionVariables(model, target, on?) → OptionVariable[]`
+
+For a program that wraps an SDK, as `go-cli` does: the environment variable it
+takes each option of [`requiredOptions`](#requiredoptionsmodel-target-on--id-value)
+from. Each entry holds the option's `id` and `path`, the variable's `name`, and
+the `example` that `requiredOptions` gives. Its `text` is true where the
+variable's text is the value, and false where the program reads it as JSON. An
+option that the program reads from another variable already, such as the base
+URL, is among them.
 
 ### `credentialIds(model) → string[]`
 
@@ -581,6 +604,12 @@ What a target's language and wording modules build an example from:
 - **`exampleValue(grammar, type, placeholder?) → string`** — the literal the
   `grammar` of a `call` part writes for a value of the canonical `type`; a
   string holds `placeholder`, which defaults to `example`.
+- **`ownFetchLoad(model) → { at, ent, idF } | null`** — what a README's test
+  calls on a client that a block gives a transport of its own: `ent`, the
+  first active entity whose `load` keeps the JSON of its answer whole as its
+  record, with its id field, and `at`, the path of the `system.fetch` option,
+  in keys. `null` where the SDK has no such `load`, or the project retired the
+  option.
 - **`introCall(lang, x) → PrimaryCall | null`** — the call the root README's
   first example makes on the entity `x.entity`, as `{ expr, resultVar,
   isVoid }`, or `null` where `x.op` is not `list`, `load`, `create`,
@@ -746,6 +775,15 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
 - **`slotMedia(entity, slot)`** — what a slot's points declare, as
   `{ read?, write?, max? }`: the media type it answers, the one it takes,
   and the smallest declared size bound.
+- **`slotMatchItems(ent, slot, way)`** — the members an example gives the
+  entity's match before it calls the slot's handle, where `way` is `read` or
+  `write`: the id, then each argument the slot's endpoint requires, in the
+  path, the query, a header or a cookie.
+  **`sessionMatchItems(ent)`** — the same for the `send` of an upload
+  session, without the path parameters, which the record that its `create`
+  answered gives.
+  **`fileCallItems(ent, op)`** — the members a file example passes to an
+  operation itself: the id, then what else the call requires.
 - **`CODECS`** — the codec names: `form`, `multipart`, `raw` and `handle`.
 - **`CODEC_DIR`** — `codec`, the directory a target keeps one source per
   codec in.
@@ -811,7 +849,10 @@ The typed-model subsystem (full picture:
   never reads `q.exist`.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
-  active points, with every type the name is given.
+  active points, then each query, header and cookie argument of the points
+  that a slot's handle or an upload session calls, with every type the name is
+  given. A header or cookie the client sends its own credential in is left
+  out.
   **`matchTypeNames(entityColl, key, rule?) → Record<string, string>`** —
   the name of the type for it, by entity: `<Name>Match`, numbered from 2
   (`<Name>Match2`) where a generated type or class already has the name. A
@@ -848,6 +889,10 @@ The typed-model subsystem (full picture:
   each of `names`, in their order, as `form` writes a name in the language: a
   name that is its own form keeps it, and any other takes its form, or the
   form with the lowest number from 2 that no other member has.
+  **`omittedMembers(log, target, why) → { skip(typeName, name), report() }`**
+  — counts the members a target's type module leaves out for their names:
+  `skip` logs one at debug level, and `report` logs their count in one line,
+  with `why`, or nothing where there are none.
 - **`entityTypeCollisions(entityColl) → string[]`** /
   **`warnEntityTypeCollisions(entityColl, log, lang)`** — detect (and
   warn about) duplicate generated type names across entities.
@@ -891,6 +936,9 @@ The typed-model subsystem (full picture:
   session's dialect sends itself. **`liveArgs(point) → object`** — the ones a
   live call of the point passes: it leaves the client's own credential to the
   client, unless that is what chooses the route.
+  **`pointCredentials(ctx$, point) → { in, name, scheme? }[][]`** — where such
+  a call may carry that credential: the alternatives the operation's own
+  security names, and last the place the client puts its key in.
   **`entitySession(entity)`** — the upload session an entity is, by its model
   fact (`dialect`, the `append` operation and the `offset` one), or
   `undefined` when it is none the bundled plugins speak.

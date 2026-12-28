@@ -116,7 +116,7 @@ class ProjectNameAuditFeature extends ProjectNameBaseFeature
 
         $client = $this->client;
         $client->_audit['records'][] = $record;
-        $max = is_numeric($this->options['max'] ?? null) ? (int)$this->options['max'] : 1000;
+        $max = is_numeric($this->options['max'] ?? null) ? max(0, (int)$this->options['max']) : 1000;
         while (count($client->_audit['records']) > $max) {
             array_shift($client->_audit['records']);
         }

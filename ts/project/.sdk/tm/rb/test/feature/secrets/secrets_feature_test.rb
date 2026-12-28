@@ -113,8 +113,9 @@ class SecretsFeatureTest < Minitest::Test
 
   class Wire
     # `expires` is the expires_in on each token, when set; past `tokenok`
-    # purchases the token endpoint answers 500.
-    attr_accessor :apistatus, :tokens, :tokenpath, :respfield, :expires, :tokenok
+    # purchases the token endpoint answers 500. With `marked` it answers by its
+    # text alone, after a byte-order mark.
+    attr_accessor :apistatus, :tokens, :tokenpath, :respfield, :expires, :tokenok, :marked
 
     def initialize
       @calls = []
@@ -126,6 +127,7 @@ class SecretsFeatureTest < Minitest::Test
       @apicalls = 0
       @expires = nil
       @tokenok = nil
+      @marked = false
       @lock = Mutex.new
     end
 
@@ -160,6 +162,7 @@ class SecretsFeatureTest < Minitest::Test
           @issued += 1
           payload = { @respfield => token }
           payload["expires_in"] = @expires unless @expires.nil?
+          return [{ "status" => 200, "headers" => {}, "body" => "\uFEFF" + JSON.generate(payload) }, nil] if @marked
           return [{ "status" => 200, "statusText" => "OK", "headers" => {},
                     "json" => -> { payload } }, nil]
         end
@@ -872,6 +875,20 @@ class SecretsFeatureTest < Minitest::Test
   # -------------------------------------------------------------------
   # The access-token exchange.
 
+  def test_an_exchange_answered_by_its_text_alone_is_read_past_a_byte_order_mark
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    wire = Wire.new
+    wire.marked = true
+    client = secrets_client(wire, {
+      "feature" => secrets_opts({ "name" => "refresh_token", "exchange" => { "active" => true } }),
+    })
+
+    client.direct({ "path" => "/thing" })
+
+    assert_equal 1, wire.api.length
+    assert_credential wire.api[0]["auth"], "ACCESS01"
+  end
+
   def test_the_refresh_token_buys_an_access_token_and_a_spent_one_is_rebought_once
     setenv("REFRESH_TOKEN", "REFRESH01")
     wire = Wire.new
@@ -1199,6 +1216,8 @@ class SecretsFeatureTest < Minitest::Test
       client = with_secrets do |extend_it|
         o = {
           "base" => "http://exchange.test/api",
+          # The project may give every client a prefix, which the paths below leave out.
+          "path" => { "prefix" => "" },
           "system" => { "fetch" => counting },
           "feature" => secrets_opts({ "name" => "refresh_token", "exchange" => exchange }),
         }
@@ -1936,12 +1955,13 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # An uncached chain that no longer has the value: what gave way to it goes
-  # out again.
+  # out again. A project may start cache for every client, which would answer
+  # the repeat.
   def test_what_the_client_sets_goes_out_again_where_an_uncached_chain_stops_answering
     SecretsFeatureTest.ways(OWNED, "OWN01").each do |way|
       value = "REVOCABLE01"
       wire = Wire.new
-      client = secrets_client(wire, way.merge("feature" => { "secrets" => {
+      client = secrets_client(wire, way.merge("feature" => { "cache" => OFF, "secrets" => {
         "active" => true, "cache" => false, "providers" => [CustomProvider.new { |id| CREDID == id ? value : nil }],
       } }))
       operate(client, OWNED)

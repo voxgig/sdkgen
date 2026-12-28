@@ -70,12 +70,11 @@ class ProjectNameMakeFetchDef
         return [$fetchdef, null];
     }
 
-    // A server may refuse a content type without a body. A GET, where none does,
-    // keeps the client's, and a call that passes a type itself keeps its own.
+    // A server may refuse a content type without a body. None does for a GET or a
+    // HEAD, which keep the client's, and a call that passes a type itself keeps it.
     private static function dropUnusedType(ProjectNameContext $ctx, ProjectNameSpec $spec): void
     {
-        $bare = null === $spec->body && ('DELETE' === $spec->method ||
-            'none' === \Voxgig\Struct\Struct::getpath($ctx->point, 'body.kind'));
+        $bare = null === $spec->body && !in_array($spec->method, ['GET', 'HEAD'], true);
         $type = ProjectNamePrepareHeaders::placed('header', 'content-type');
         if ($bare && !in_array($type, ProjectNamePrepareHeaders::ownNames($ctx), true)) {
             ProjectNamePrepareHeaders::dropHeaders($spec->headers, ['content-type']);

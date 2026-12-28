@@ -10,6 +10,12 @@ import type { Point } from '../types'
 const RAW_BODY = '$body'
 
 
+// A body's text as the JSON parser takes it, without a byte-order mark at its start.
+function jsonText(text: string): string {
+  return '\uFEFF' === text[0] ? text.slice(1) : text
+}
+
+
 function isJsonMedia(type: unknown): boolean {
   const media = String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
   return 'application/json' === media || 'text/json' === media || media.endsWith('+json')
@@ -29,6 +35,13 @@ function isTextMedia(type: unknown): boolean {
 // A response whose body is bytes: by the model, or by the type it declares.
 function isBinaryResponse(point: Point | undefined, type: unknown): boolean {
   return true === point?.response?.binary || !isTextMedia(type)
+}
+
+
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+function isEventStream(status: any, headers: any): boolean {
+  return status < 400 && 204 !== status && 304 !== status && 'text/event-stream' ===
+    headerValue(headers, 'content-type').split(';')[0].trim().toLowerCase()
 }
 
 
@@ -210,12 +223,14 @@ export {
   declaredMedia,
   headerValue,
   isBinaryResponse,
+  isEventStream,
   isJsonMedia,
   isJsonRequest,
   isRawRequest,
   isRawValue,
   isStream,
   isTextMedia,
+  jsonText,
   mediaHeaders,
   defineHeader,
   rawBody,

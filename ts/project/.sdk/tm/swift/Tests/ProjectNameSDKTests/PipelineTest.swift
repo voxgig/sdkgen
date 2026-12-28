@@ -3,6 +3,7 @@
 // featureAdd ordering, auth placement) a normal success-path op never
 // reaches. API-agnostic. Swift twin of the go pipeline_test.go.
 
+import Foundation
 import XCTest
 
 @testable import ProjectNameSdk
@@ -413,6 +414,91 @@ final class PipelineTest: XCTestCase {
     XCTAssertNotNil(ctx.ctrl.explain?.entries["fetchdef"])
   }
 
+  func testAFilePointsJsonErrorIsReadPastAByteOrderMark() {
+    let (client, utility) = plClient(nil)
+    let ctx = plCtx(client, utility, nil)
+    var chunks = [Data("\u{FEFF}{\"id\":\"e1\"}".utf8)]
+    let read: () throws -> Data? = { chunks.isEmpty ? nil : chunks.removeFirst() }
+    ctx.point = vm(("response", .map(vm(("kind", .string("raw")), ("binary", .bool(true))))))
+    ctx.response = Response(vm(("status", .int(422)), ("stream", .nat(read))))
+    ctx.result = Result(vm(("status", .int(422))))
+    _ = utility.resultBody(ctx)
+    XCTAssertEqual(ctx.result?.body.asMap?.entries["id"]?.asString, "e1")
+  }
+
+  // --- an answer and its body ---------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  private func plOutcome(_ ok: Bool, _ body: Value, _ code: String) -> Value {
+    return .list([.bool(ok), isNil(body) ? .null : body, .string(code)])
+  }
+
+  // What an operation and a raw request make of an answer, twice each, and the
+  // calls of its json.
+  private func readAnswer(_ more: VMap, _ feature: VMap) throws -> ([Value], Int) {
+    var calls = 0
+    let fetch: SystemFetch = { _, _ in
+      let res = vm(("status", .int(200)), ("statusText", .string("OK")), ("headers", .map(VMap())))
+      res.entries["json"] = .nat({ () -> Value in
+        calls += 1
+        return .map(vm(("id", .string("mock01"))))
+      } as NativeCall0)
+      for (k, v) in more.entries { res.entries[k] = v }
+      return .map(res)
+    }
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("base", .string("http://h")), ("auth", .map(vm(("active", .bool(false))))),
+      ("feature", .map(feature)), ("system", .map(vm(("fetch", .nat(fetch))))))))
+    let utility = client.getUtility()
+    var out: [Value] = []
+    for _ in 0..<2 {
+      let ctx = plCtx(client, utility, nil)
+      ctx.spec = reqSpec()
+      _ = try utility.makeRequest(ctx)
+      _ = try utility.makeResponse(ctx)
+      let result = try XCTUnwrap(ctx.result)
+      out.append(plOutcome(result.ok, result.body, SdkRunner.errCode(result.err)))
+      let res = client.direct(vm(("path", .string("b"))))
+      out.append(plOutcome(gp(res, "ok") == .bool(true), gp(res, "data"), ""))
+      XCTAssertTrue(isNil(gp(res, "err")), "direct: \(gp(res, "err"))")
+    }
+    return (out, calls)
+  }
+
+  private func readAnswers(_ cached: Bool) throws {
+    let record: Value = .map(vm(("id", .string("mock01"))))
+    // A project may start retry or the cache for every client.
+    let feature = vm(
+      ("retry", .map(vm(("active", .bool(false))))),
+      ("cache", .map(vm(("active", .bool(cached)), ("ttl", .int(10000))))))
+    // An answer, what is made of it, and the calls of its json without the
+    // cache and with it.
+    let answers: [(name: String, more: VMap, ok: Bool, body: Value, code: String, calls: Int, cached: Int)] = [
+      ("one that names no body", VMap(), true, record, "", 4, 2),
+      ("a null body", vm(("body", .null)), true, .null, "", 0, 0),
+      ("a 204", vm(("status", .int(204))), true, .null, "", 0, 0),
+      ("no length", vm(("headers", .map(vm(("Content-Length", .string("0")))))), true, .null, "", 0, 0),
+      ("an HTTP failure", vm(("status", .int(500))), false, record, "request_status", 4, 4),
+    ]
+    for answer in answers {
+      let once = [plOutcome(answer.ok, answer.body, answer.code), plOutcome(answer.ok, answer.body, "")]
+      let (read, calls) = try readAnswer(answer.more, feature)
+      XCTAssertEqual(read, once + once, answer.name)
+      XCTAssertEqual(calls, cached ? answer.cached : answer.calls, answer.name)
+    }
+  }
+
+  func testAnAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() throws {
+    try readAnswers(false)
+  }
+
+  func testAnAnswerReadsTheSameThroughTheCache() throws {
+    if isNil(gp(gp(SdkConfig.makeConfig(), "feature"), "cache")) {
+      throw XCTSkip("no cache in this SDK")
+    }
+    try readAnswers(true)
+  }
+
   // An answer direct() does not read is let go once: one of no content, one of
   // bytes.
   func testDirectLetsGoAnAnswerItDoesNotReadOnce() throws {
@@ -434,6 +520,8 @@ final class PipelineTest: XCTestCase {
         ("auth", .map(vm(("active", .bool(false))))),
         ("base", .string("http://direct.test/api")),
         ("allow", .map(vm(("op", .list([.string("direct")]))))),
+        // A cache would read the answer itself.
+        ("feature", .map(vm(("cache", .map(vm(("active", .bool(false)))))))),
         ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
       let res = client.direct(vm(("path", .string("/thing"))))
       XCTAssertEqual(res.entries["ok"], .bool(true), shape)
@@ -468,6 +556,7 @@ final class PipelineTest: XCTestCase {
     ctx.reqdata = data
     ctx.ctrl.headers = call
     let spec = reqSpec()
+    spec.method = "PUT"
     spec.headers = ownHeaders(call)
     ctx.spec = spec
     spec.params = utility.prepareParams(ctx)
@@ -522,9 +611,11 @@ final class PipelineTest: XCTestCase {
     return try utility.makeFetchDef(ctx).entries["headers"] ?? .noval
   }
 
-  func testMakeFetchDefDeleteWithoutABodyStatesNoContentType() throws {
-    let sent = try sentHeaders("DELETE")
-    XCTAssertTrue(SdkRunner.deepEqual(sent, .map(VMap())))
+  func testMakeFetchDefWriteOrDeleteWithoutABodyStatesNoContentType() throws {
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+      let sent = try sentHeaders(method)
+      XCTAssertTrue(SdkRunner.deepEqual(sent, .map(VMap())), method)
+    }
   }
 
   func testMakeFetchDefDeleteWithoutABodyKeepsTheContentTypeItsCallPasses() throws {
@@ -533,11 +624,13 @@ final class PipelineTest: XCTestCase {
     XCTAssertTrue(SdkRunner.deepEqual(sent, .map(own)))
   }
 
-  func testMakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() throws {
+  func testMakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne() throws {
     let removed = try sentHeaders("DELETE", .map(vm(("x", .string("1")))))
     let read = try sentHeaders("GET")
+    let asked = try sentHeaders("HEAD")
     XCTAssertTrue(SdkRunner.deepEqual(removed, .map(ownHeaders())))
     XCTAssertTrue(SdkRunner.deepEqual(read, .map(ownHeaders())))
+    XCTAssertTrue(SdkRunner.deepEqual(asked, .map(ownHeaders())))
   }
 
   // With no origin in the base, a path that starts with // names a host.
@@ -908,5 +1001,164 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(placed("K", nil, nil), .string("Basic " + sent(probe, "K")))
     XCTAssertEqual(placed("K", "", nil), .string("Basic " + sent(probe, "K")))
     XCTAssertEqual(placed("", "S", "stale"), authLeft())
+  }
+
+  // --- event stream ---------------------------------------------------------
+
+  private static let eventType = "text/event-stream"
+  private static let eventText = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+  // What the SDK's own transport makes of this answer.
+  private func answers(_ status: Int, _ type: String, _ text: String, _ json: Value = .noval) -> FetcherFunc {
+    let reader: NativeCall0 = { json }
+    let res = vm(
+      ("status", .int(Int64(status))),
+      ("statusText", .string(400 <= status ? "ERR" : "OK")),
+      ("headers", .map(vm(("content-type", .string(type))))),
+      ("json", .nat(reader)),
+      ("body", .string(text)),
+      ("unreadable", .bool(isNil(json) && !text.isEmpty)))
+    return { _, _, _ in .map(res) }
+  }
+
+  // One operation through the pipeline's own steps, whose request is answered so.
+  private func answered(_ opname: String, _ fetcher: @escaping FetcherFunc, _ sdkopts: VMap? = nil) throws
+    -> Context
+  {
+    let (client, _) = plClient(sdkopts)
+    let utility = utilWith(client, fetcher)
+    let ctx = plCtx(client, utility, nil)
+    ctx.op = Operation(vm(("name", .string(opname))))
+    ctx.point = vm(
+      ("response", .map(vm(("kind", .string("json")), ("media", .string("application/json"))))),
+      ("transform", .map(vm(("res", .string("`body.item`"))))))
+    ctx.spec = reqSpec()
+    _ = try utility.makeRequest(ctx)
+    _ = try utility.makeResponse(ctx)
+    _ = try utility.makeResult(ctx)
+    return ctx
+  }
+
+  private func isText(_ ctx: Context, _ text: String, _ said: String = "", line: UInt = #line) {
+    XCTAssertEqual(true, ctx.result?.ok, said, line: line)
+    XCTAssertEqual(text, ctx.result?.text, said, line: line)
+    XCTAssertEqual(Value.map(vm(("$body", .string(text)))), ctx.result?.resdata, said, line: line)
+  }
+
+  func testEventStreamItsTextIsTheRecordWhichNoResponseTransformReads() throws {
+    for opname in ["load", "create", "update", "patch", "remove"] {
+      isText(try answered(opname, answers(200, Self.eventType, Self.eventText)), Self.eventText, opname)
+    }
+  }
+
+  func testEventStreamItsTypeCountsInAnyCaseAndWithParameters() throws {
+    for type in [Self.eventType + "; charset=utf-8", "TEXT/Event-Stream", Self.eventType + ";x=y"] {
+      isText(try answered("create", answers(200, type, Self.eventText)), Self.eventText, type)
+    }
+  }
+
+  func testEventStreamAnEmptyOneIsAnEmptyTextAndA204HasNone() throws {
+    isText(try answered("load", answers(200, Self.eventType, "")), "")
+    let none = try answered("load", answers(204, Self.eventType, ""))
+    XCTAssertEqual(true, none.result?.ok)
+    XCTAssertTrue(isNil(none.result?.resdata ?? .noval))
+  }
+
+  // A server may send plain JSON under this type, which has always given its record.
+  func testEventStreamABodyThatIsOneJsonValueIsItsRecordNotAText() throws {
+    let item: Value = .map(vm(("item", .map(vm(("id", .string("e1")))))))
+    let ctx = try answered("load", answers(200, Self.eventType, "{\"item\": {\"id\": \"e1\"}}", item))
+    XCTAssertEqual(Value.map(vm(("id", .string("e1")))), ctx.result?.resdata)
+  }
+
+  func testEventStreamAStreamATransportHandsOverIsReadOnceAndLetGoPastTheBound() throws {
+    var reads = 0
+    var released = false
+    func streams(_ chunks: [String]) -> FetcherFunc {
+      reads = 0
+      let reader: () throws -> Data? = {
+        reads += 1
+        return reads <= chunks.count ? Data(chunks[reads - 1].utf8) : nil
+      }
+      let release: () -> Void = { released = true }
+      let res = vm(
+        ("status", .int(200)), ("statusText", .string("OK")),
+        ("headers", .map(vm(("content-type", .string(Self.eventType))))),
+        ("stream", .nat(reader)), ("cancel", .nat(release)))
+      return { _, _, _ in .map(res) }
+    }
+
+    isText(try answered("load", streams(["data: one\n\n", "data: two\n\n"])), "data: one\n\ndata: two\n\n")
+    let one = try answered("load", streams(["{\"item\": {\"id\":", " \"e1\"}}"]))
+    XCTAssertEqual(Value.map(vm(("id", .string("e1")))), one.result?.resdata)
+    XCTAssertFalse(released)
+
+    let chunk = String(repeating: "x", count: 40)
+    let bound = vm(("limit", .map(vm(("buffer", .int(64))))))
+    let long = try answered("load", streams([chunk, chunk, chunk]), bound)
+    XCTAssertEqual("response_too_large", SdkRunner.errCode(long.result?.err))
+    XCTAssertEqual(2, reads)
+    XCTAssertTrue(released)
+  }
+
+  func testEventStreamAListAnotherTypeAndAFailedStatusKeepTheirErrors() throws {
+    for (opname, status, type, code) in [
+      ("list", 200, Self.eventType, "response_content_type"),
+      ("load", 200, "text/html", "response_content_type"),
+      ("load", 200, "text/plain", "response_content_type"),
+      ("load", 401, Self.eventType, "request_status"),
+    ] {
+      let ctx = try answered(opname, answers(status, type, Self.eventText))
+      XCTAssertEqual(false, ctx.result?.ok, type)
+      let err = try XCTUnwrap(ctx.result?.err as? ProjectNameError, type)
+      XCTAssertEqual(code, err.code)
+      XCTAssertTrue(err.message.contains("body: event: ping"), err.message)
+    }
+  }
+
+  func testEventStreamIsHeldToLimitBuffer() throws {
+    let bound = vm(("limit", .map(vm(("buffer", .int(64))))))
+    let text = String(repeating: "x", count: 64)
+    isText(try answered("load", answers(200, Self.eventType, text), bound), text)
+    let long = try answered("load", answers(200, Self.eventType, text + "x"), bound)
+    XCTAssertEqual("response_too_large", SdkRunner.errCode(long.result?.err))
+  }
+
+  func testEventStreamACleanedCopyMasksASecretInItAndCallsItNoFile() throws {
+    let secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    let ctx = try answered("load", answers(200, Self.eventType, "data: \(secret)\n\n"), vm(
+      ("clean", .map(vm(("values", .list([.string(secret)])), ("mask", .string("[redacted]")))))))
+    XCTAssertEqual(Value.map(vm(("$body", .string("data: [redacted]\n\n")))),
+      ctx.utility!.clean(ctx, ctx.result!.body))
+  }
+
+  func testEventStreamDirectAnswersItsTextAsTheData() throws {
+    func direct(_ fetcher: @escaping FetcherFunc) throws -> VMap {
+      let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("base", .string("http://h")),
+        ("auth", .map(vm(("active", .bool(false))))),
+        ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
+      return client.direct(vm(
+        ("method", .string("POST")), ("path", .string("/thing")),
+        ("body", .map(vm(("stream", .bool(true)))))))
+    }
+
+    for text in [Self.eventText, ""] {
+      let res = try direct(answers(200, Self.eventType + "; charset=utf-8", text))
+      XCTAssertEqual(Value.bool(true), res.entries["ok"])
+      XCTAssertEqual(Value.string(text), res.entries["data"])
+      XCTAssertEqual(Value.string(text), res.entries["text"])
+      XCTAssertNil(res.entries["err"])
+    }
+    let record: Value = .map(vm(("id", .string("e1"))))
+    let one = try direct(answers(200, Self.eventType, "{\"id\": \"e1\"}", record))
+    XCTAssertEqual(record, one.entries["data"])
+    for (status, type, code) in [
+      (200, "text/html", "response_content_type"), (401, Self.eventType, "request_status"),
+    ] {
+      let res = try direct(answers(status, type, Self.eventText))
+      XCTAssertEqual(Value.bool(false), res.entries["ok"], type)
+      XCTAssertEqual(code, SdkRunner.errCode(res.entries["err"]?.asNative as? Error))
+    }
   }
 }

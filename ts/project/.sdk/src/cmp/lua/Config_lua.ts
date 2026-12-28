@@ -91,12 +91,12 @@ const Config = cmp(async function Config(props: any) {
     configPlaced(model, target.name)
 
   const auth = configDef.options.auth
-  const server = configDef.options.server
+  const variables = configDef.options.server?.variable
   const baseUrl = configDef.options.base
 
-  const serverBlock = null == server ? '' :
+  const serverBlock = null == variables ? '' :
     '      server = {\n        variable = {\n' +
-    Object.entries(server.variable).map(([name, dflt]: [string, any]) => `          [${JSON.stringify(name)}] = ${JSON.stringify(dflt)},\n`).join('') +
+    Object.entries(variables).map(([name, dflt]: [string, any]) => `          [${JSON.stringify(name)}] = ${JSON.stringify(dflt)},\n`).join('') +
     '        },\n      },\n'
 
   const authBlock = null != auth

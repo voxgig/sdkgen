@@ -1,7 +1,7 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -12,7 +12,7 @@ import {
 import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString } from './utility_kotlin'
 import { fileLang } from './fileexample_kotlin'
 
-import { LANG } from './Language_kotlin'
+import { LANG, kotlinAccessor } from './Language_kotlin'
 
 
 // Type names come from the shared canonToType 'kotlin' column (single source of truth).
@@ -136,7 +136,7 @@ val client = ${SDK}.testSDK(null, null)
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${kotlinVarName(ent.name)}(entopts)\`
+      Content(`#### \`${kotlinAccessor(ent.name)}(entopts)\`
 
 Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
 \`null\` for none. Its \`active\` member is an entity option; any other member starts the
@@ -181,6 +181,9 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 `)
 
 
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -189,7 +192,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       const idF = entityIdField(ent)
       // Sanitise the local variable name — kotlinVarName guards Kotlin keywords.
       const eVar = kotlinVarName(ent.name)
-      const accessor = kotlinVarName(ent.name)
+      const accessor = kotlinAccessor(ent.name)
 
       Content(`
 ---

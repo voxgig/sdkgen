@@ -3,7 +3,7 @@
 defmodule ProjectName.Media do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Utility}
+  alias ProjectName.{Context, Transfer, Utility}
 
   # The media types a point declares: `response` (the model's `rs`) for the
   # Accept header, and `body` (the model's `rb`) for the request body.
@@ -11,6 +11,12 @@ defmodule ProjectName.Media do
   # The data key holding a raw request body. Like `$action`, it can never be
   # a declared argument name.
   @raw_body "$body"
+
+  # A body's text as the JSON parser takes it, without a byte-order mark at its
+  # start.
+  @spec json_text(binary()) :: binary()
+  def json_text(<<0xFEFF::utf8, text::binary>>), do: text
+  def json_text(text), do: text
 
   @spec json_media?(term()) :: boolean()
   def json_media?(media) do
@@ -44,6 +50,13 @@ defmodule ProjectName.Media do
   @spec binary_response?(Utility.vmap() | nil, term()) :: boolean()
   def binary_response?(point, type) do
     S.getprop(S.getprop(point, "response"), "binary") == true or not text_media?(type)
+  end
+
+  # A server's event stream: text, and no record. A 204 or a 304 has no body.
+  @spec event_stream?(term(), term()) :: boolean()
+  def event_stream?(status, headers) do
+    is_integer(status) and status < 400 and status not in [204, 304] and
+      Transfer.essence(Transfer.header(headers, "content-type")) == "text/event-stream"
   end
 
   # Every response type a point declares, in model order.

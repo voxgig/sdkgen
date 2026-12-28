@@ -8,6 +8,14 @@ module ProjectNameUtilities
   # a declared argument name.
   RAW_BODY = "$body"
 
+  # A body's text as the JSON parser takes it, without a byte-order mark at
+  # its start.
+  # @param text [String]
+  # @return [String]
+  def self.json_text(text)
+    "\xEF\xBB\xBF".b == text.byteslice(0, 3).b ? text.byteslice(3..) : text
+  end
+
   # @param media [String, nil]
   # @return [Boolean]
   def self.json_media?(media)
@@ -34,6 +42,15 @@ module ProjectNameUtilities
     (response.is_a?(Hash) && true == response["binary"]) || !text_media?(type)
   end
 
+  # Whether an answer has a body to read. A nil one is no content; one left out
+  # is read by the answer's json, unless its status or its length says none.
+  # @param res [Hash]
+  # @return [Boolean]
+  def self.body?(res)
+    return !res["body"].nil? if res.key?("body")
+    ![204, 304].include?(res["status"]) && header_value(res["headers"], "content-length") != "0"
+  end
+
   # A header's value, from a map in any spelling.
   # @param headers [Hash, nil]
   # @param name [String]
@@ -42,6 +59,15 @@ module ProjectNameUtilities
     return "" unless headers.is_a?(Hash)
     pair = headers.find { |key, _| key.to_s.downcase == name }
     pair ? pair[1].to_s : ""
+  end
+
+  # A server's event stream: text, and no record. A 204 or a 304 has no body.
+  # @param status [Integer]
+  # @param headers [Hash, nil]
+  # @return [Boolean]
+  def self.event_stream?(status, headers)
+    status < 400 && ![204, 304].include?(status) &&
+      "text/event-stream" == header_value(headers, "content-type").split(";").first.to_s.strip.downcase
   end
 
   # The declared JSON type alone, else every declared type in the model's

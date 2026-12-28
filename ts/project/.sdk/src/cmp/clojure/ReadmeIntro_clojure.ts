@@ -5,6 +5,7 @@ import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+import { clojureAccessor } from './Language_clojure'
 
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
@@ -27,7 +28,7 @@ the vendored \`voxgig.struct\` value model).
     .map((o) => '`' + o + '`').join(', ')
 
   if (exampleEntity) {
-    Content(`The SDK exposes the API as semantic **Entities** — for example \`(api/${exampleEntity.name} client nil)\` —${'' === opList ? '' : ` each
+    Content(`The SDK exposes the API as semantic **Entities** — for example \`(api/${clojureAccessor(exampleEntity.name)} client nil)\` —${'' === opList ? '' : ` each
 carrying a small, uniform set of operations (${opList})`} instead of raw URL
 paths and query strings. You work with named resources and verbs, which
 keeps the cognitive load low.

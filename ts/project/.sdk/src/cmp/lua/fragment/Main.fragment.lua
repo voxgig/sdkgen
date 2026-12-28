@@ -426,19 +426,21 @@ function ProjectNameSDK:_raw_request(fetchargs)
       content_length = headers["content-length"]
     end
     local no_body = status == 204 or status == 304 or tostring(content_length) == "0"
+    local events = media.is_event_stream(status, headers)
 
     local json_data = nil
     local body_err = nil
     local jf = vs.getprop(fetched, "json")
+    local reads = not no_body and type(jf) == "function" and media.has_body(fetched)
     if not no_body then
-      if type(jf) == "function" then
+      if reads then
         local ok, result = pcall(jf)
         if ok then
           json_data = result
         end
         -- Non-JSON body: json_data stays nil, status/headers preserved.
       end
-      if vs.getprop(fetched, "unreadable") == true then
+      if vs.getprop(fetched, "unreadable") == true and not events then
         local failed = nil
         if status < 200 or status >= 300 then
           failed = ctx:make_error("request_status",
@@ -449,7 +451,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
       end
     end
     -- An answer whose body direct() does not read is let go.
-    if no_body or type(jf) ~= "function" then
+    if not reads then
       transfer.cancel_body(fetched)
     end
 
@@ -464,6 +466,9 @@ function ProjectNameSDK:_raw_request(fetchargs)
     if type(text) == "string" and
         not media.is_binary_response(nil, media.header_value(headers, "content-type")) then
       out.text = text
+      if events and json_data == nil then
+        out.data = text
+      end
     end
     if body_err ~= nil then
       out.err = utility.clean(ctx, body_err)

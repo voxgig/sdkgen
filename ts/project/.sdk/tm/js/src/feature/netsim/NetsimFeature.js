@@ -148,7 +148,12 @@ class NetsimFeature extends BaseFeature {
       client._netsim = { calls: 0, applied: [] }
     }
     client._netsim.calls++
-    client._netsim.applied.push(applied)
+    const records = client._netsim.applied
+    records.push(applied)
+    const max = null == this._options.max ? 1000 : this._options.max
+    while (0 < records.length && max < records.length) {
+      records.shift()
+    }
     if (ctx.ctrl && ctx.ctrl.explain) {
       ctx.ctrl.explain.netsim = getprop(client, '_netsim')
     }

@@ -11,6 +11,7 @@ const { strictEqual, ok, deepStrictEqual } = require('node:assert')
 
 const { ProjectNameSDK, config, stdutil } = require('..')
 const { DERIVED, featureOption, option } = require('../src/utility/OptionUtility')
+const { hasFeature } = require('./feature/harness')
 const { atHome, atPath, credential, pathOf, place, walk } = require('./utility/index')
 
 
@@ -148,10 +149,14 @@ describe('pipeline:direct', () => {
 
   test('an answer whose body direct() does not read is let go once', async () => {
     const shapes = {}
-    for (const shape of ['no content', 'no reader', 'read']) {
+    for (const shape of ['no content', 'no reader', 'a null body', 'read']) {
       const answer = held('no content' === shape ? 204 : 200)
-      if ('no content' === shape) {
+      const reader = answer.body
+      if ('no content' === shape || 'a null body' === shape) {
         answer.json = async () => ({})
+      }
+      if ('a null body' === shape) {
+        Object.assign(answer, { stream: reader, body: null })
       }
       if ('read' === shape) {
         answer.text = async () => '{}'
@@ -159,12 +164,14 @@ describe('pipeline:direct', () => {
       const fetch = async () => answer
       const sdk = new ProjectNameSDK(atPath({
         auth: { active: false }, base: 'http://direct.test/api', system: { fetch },
+        // A cache would read the answer itself.
+        feature: { cache: { active: false } },
       }))
       const res = await sdk.direct({ path: '/thing' })
       strictEqual(res.ok, true, shape + ': ' + res.err?.message)
-      shapes[shape] = answer.body.released
+      shapes[shape] = reader.released
     }
-    deepStrictEqual(shapes, { 'no content': 1, 'no reader': 1, read: 0 },
+    deepStrictEqual(shapes, { 'no content': 1, 'no reader': 1, 'a null body': 1, read: 0 },
       'the answers were let go ' + JSON.stringify(shapes) + ' time(s)')
   })
 })
@@ -468,17 +475,20 @@ describe('pipeline:makeFetchDef', () => {
     return stdutil.makeFetchDef(ctx).headers
   }
 
-  test('a DELETE without a body states no content type', () => {
-    deepStrictEqual(sent('DELETE'), {})
+  test('a write or a DELETE without a body states no content type', () => {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      deepStrictEqual(sent(method), {}, method)
+    }
   })
 
   test('a DELETE without a body keeps the content type its call passes', () => {
     deepStrictEqual(sent('DELETE', undefined, { 'Content-Type': 'text/plain' }), { 'Content-Type': 'text/plain' })
   })
 
-  test('a DELETE with a body keeps the content type of the client, as a GET does without one', () => {
+  test('a DELETE with a body keeps the content type of the client, as a GET or a HEAD does without one', () => {
     deepStrictEqual(sent('DELETE', { x: 1 }), { 'content-type': 'application/json' })
     deepStrictEqual(sent('GET'), { 'content-type': 'application/json' })
+    deepStrictEqual(sent('HEAD'), { 'content-type': 'application/json' })
   })
 })
 
@@ -860,7 +870,7 @@ describe('pipeline:prepareBody', () => {
     const ctx = base({
       op: { name: 'update', entity: 'x', input: 'data' }, point: POINT, reqdata: data,
       ctrl: { headers: call },
-      spec: { base: 'http://h', path: 'a', headers: { ...(call || { 'content-type': 'application/json' }) } },
+      spec: { base: 'http://h', path: 'a', method: 'PUT', headers: { ...(call || { 'content-type': 'application/json' }) } },
     })
     const params = stdutil.prepareParams(ctx)
     const body = ctx.spec.body = stdutil.prepareBody(ctx)
@@ -892,10 +902,20 @@ describe('pipeline:result helpers', () => {
     deepStrictEqual(ctx.result.headers, {})
   })
 
-  test('resultBody skips parsing when the body is absent', async () => {
+  test('resultBody skips parsing when the body is null', async () => {
     const ctx = base({ response: { json: async () => ({ a: 1 }), body: null }, result: {} })
     await stdutil.resultBody(ctx)
     strictEqual(ctx.result.body, undefined)
+  })
+
+  test("resultBody reads a file point's JSON error past a byte-order mark", async () => {
+    const ctx = base({
+      point: { response: { kind: 'raw', binary: true } },
+      response: { body: '\uFEFF{"id":"e1"}' },
+      result: { status: 422 },
+    })
+    await stdutil.resultBody(ctx)
+    deepStrictEqual(ctx.result.body, { id: 'e1' })
   })
 
   // The agent and the body preview may carry a registered value; the body is
@@ -916,5 +936,164 @@ describe('pipeline:result helpers', () => {
     ok(message.includes('user-agent Probe [redacted]'), message)
     ok(message.includes('body: ' + 'x'.repeat(150) + '[redacted]'), message)
     ok(!message.includes(secret.slice(0, 8)), message)
+  })
+})
+
+
+// A transport may answer with its `json` alone, as the README's does.
+describe('pipeline:an answer and its body', () => {
+
+  const ITEM = { id: 'mock01' }
+  const NONE = [true, undefined, undefined]
+  const EMPTY = { headers: { get: () => '0', forEach: (each) => each('0', 'content-length') } }
+  const bad = () => { throw new SyntaxError('no json') }
+
+  // What operations and then raw requests make of an answer, and how often its
+  // json was called.
+  const read = async (more, json, feature) => {
+    let calls = 0
+    const fetch = async () => ({
+      status: 200, statusText: 'OK', headers: {}, json: async () => { calls++; return json() }, ...more,
+    })
+    // A project may start retry or the cache for every client.
+    const client = new ProjectNameSDK(atPath({
+      base: 'http://h', auth: { active: false }, system: { fetch },
+      feature: { retry: { active: false }, cache: { active: false }, ...feature },
+    }))
+    const utility = client._utility
+    const seen = []
+    for (let n = 0; n < 2; n++) {
+      const ctx = utility.makeContext({ opname: 'load' }, client._rootctx)
+      ctx.spec = { step: 's', method: 'GET', headers: {}, base: 'http://h', prefix: '', suffix: '', parts: ['a'] }
+      await utility.makeRequest(ctx)
+      await utility.makeResponse(ctx)
+      seen.push([ctx.result.ok, ctx.result.body, ctx.result.err?.code])
+    }
+    for (let n = 0; n < 2; n++) {
+      const res = await client.direct({ path: 'b' })
+      seen.push([res.ok, res.data, res.err?.code])
+    }
+    return [seen, calls]
+  }
+
+  // Each answer, its json, what a request makes of it, and the calls of json
+  // without the cache and with it.
+  const cases = [
+    ['one that names no body is read by its json', {}, () => ITEM, [true, ITEM, undefined], 4, 2],
+    ['a text of its own is read past a byte-order mark', { text: async () => '\uFEFF{"id":"mock01"}' }, bad,
+      [true, ITEM, undefined], 0, 0],
+    ['a null body is no content', { body: null }, () => ITEM, NONE, 0, 0],
+    ['a 204 that names no body has no content', { status: 204 }, () => ITEM, NONE, 0, 0],
+    ['nor has an answer of no length', EMPTY, () => ITEM, NONE, 0, 0],
+    ['a json that fails is an error', {}, bad, [false, undefined, 'response_json_invalid'], 4, 4],
+    ['an HTTP failure stays the error', { status: 500 }, bad, [false, undefined, 'request_status'], 4, 4],
+    ['an HTTP failure that names a body', { status: 500, body: 'x' }, bad, [false, undefined, 'request_status'], 4, 4],
+  ]
+
+  for (const [name, more, json, want, calls, cached] of cases) {
+    test(name, async () => {
+      deepStrictEqual(await read(more, json), [[want, want, want, want], calls])
+    })
+    test(name + ', with the cache', { skip: !hasFeature('cache') }, async () => {
+      deepStrictEqual(await read(more, json, { cache: { active: true, ttl: 10000 } }),
+        [[want, want, want, want], cached])
+    })
+  }
+})
+
+
+// A server that answers with an event stream where the model gives JSON: its text is the record.
+describe('pipeline:event stream', () => {
+
+  const TYPE = 'text/event-stream'
+  const TEXT = 'event: ping\ndata: {"id": "e1"}\n\ndata: [DONE]\n\n'
+  const reply = (body, type = TYPE, status = 200) =>
+    new globalThis.Response(body, { status, headers: { 'content-type': type } })
+
+  // One operation through the pipeline's own steps, over a web Response.
+  const ran = async (opname, res, over) => {
+    const ctx = base({
+      op: { name: opname, entity: 'x' },
+      utility: utilWith(async () => res),
+      spec: { method: 'POST', headers: {}, base: 'http://h', path: 'thing' },
+      point: { response: { kind: 'json', media: 'application/json' }, transform: { res: '`body.item`' } },
+      ...over,
+    })
+    await stdutil.makeRequest(ctx)
+    await stdutil.makeResponse(ctx)
+    stdutil.makeResult(ctx)
+    return ctx
+  }
+
+  test('its text is the record, which no response transform reads', async () => {
+    for (const opname of ['load', 'create', 'update', 'patch', 'remove']) {
+      const { result } = await ran(opname, reply(TEXT))
+      deepStrictEqual([result.err, result.ok, result.resdata, result.text],
+        [undefined, true, { $body: TEXT }, TEXT], opname)
+    }
+  })
+
+  test('its type counts in any case, and with parameters', async () => {
+    for (const type of ['text/event-stream; charset=utf-8', 'TEXT/Event-Stream', 'text/event-stream;x=y']) {
+      deepStrictEqual((await ran('create', reply(TEXT, type))).result.resdata, { $body: TEXT }, type)
+    }
+  })
+
+  test('an empty one is an empty text, and a 204 has none', async () => {
+    deepStrictEqual((await ran('load', reply(''))).result.resdata, { $body: '' })
+    const none = (await ran('load', reply(null, TYPE, 204))).result
+    deepStrictEqual([none.err, none.ok, none.resdata], [undefined, true, undefined])
+  })
+
+  // A server may send plain JSON under this type, which has always given its record.
+  test('a body that is one JSON value is its record, not a text', async () => {
+    deepStrictEqual((await ran('load', reply('{"item": {"id": "e1"}}'))).result.resdata, { id: 'e1' })
+  })
+
+  test('a list, another type and a failed status keep their errors', async () => {
+    const code = async (opname, res) => (await ran(opname, res)).result.err?.code
+    strictEqual(await code('list', reply(TEXT)), 'response_content_type')
+    strictEqual(await code('load', reply(TEXT, 'text/html')), 'response_content_type')
+    strictEqual(await code('load', reply(TEXT, 'text/plain')), 'response_content_type')
+    const { err: refused } = (await ran('load', reply(TEXT, TYPE, 401))).result
+    strictEqual(refused.code, 'request_status')
+    ok(refused.message.includes('body: event: ping'), refused.message)
+  })
+
+  test('it is held to limit.buffer, and a long one is let go', async () => {
+    const options = { limit: { buffer: 64 } }
+    strictEqual((await ran('load', reply('x'.repeat(64)), { options })).result.resdata.$body.length, 64)
+    let sent = 0
+    let released = false
+    const long = new ReadableStream({
+      pull: (c) => 1000 < ++sent ? c.close() : c.enqueue(new TextEncoder().encode(TEXT)),
+      cancel: () => { released = true },
+    })
+    const { result } = await ran('load', reply(long), { options })
+    strictEqual(result.err?.code, 'response_too_large')
+    ok(released && sent < 10, 'the stream was read on to chunk ' + sent)
+  })
+
+  test('a cleaned copy masks a secret in it, and calls it no file', async () => {
+    const secret = 'PIPELINE-STREAM-a1b2c3d4e5f6'
+    const ctx = await ran('load', reply('data: ' + secret + '\n\n'), {
+      cleancfg: { active: true, keys: [], values: [], mask: '[redacted]', hint: 0, min: 4 },
+    })
+    stdutil.cleanAdd(ctx, secret)
+    strictEqual(stdutil.clean(ctx, ctx.result).body.$body, 'data: [redacted]\n\n')
+  })
+
+  test('direct answers its text as the data', async () => {
+    const direct = async (res) => new ProjectNameSDK(atPath({
+      base: 'http://h', auth: { active: false }, system: { fetch: async () => res },
+    })).direct({ method: 'POST', path: 'thing', body: { stream: true } })
+    for (const text of [TEXT, '']) {
+      const { ok: fine, data, text: whole, err: failed } = await direct(reply(text, TYPE + '; charset=utf-8'))
+      deepStrictEqual([failed, fine, data, whole], [undefined, true, text, text])
+    }
+    deepStrictEqual((await direct(reply('{"id": "e1"}'))).data, { id: 'e1' })
+    strictEqual((await direct(reply(TEXT, 'text/html'))).err.code, 'response_content_type')
+    const refused = await direct(reply(TEXT, TYPE, 401))
+    deepStrictEqual([refused.ok, refused.err.code], [false, 'request_status'])
   })
 })

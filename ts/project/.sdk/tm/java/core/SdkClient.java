@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -396,16 +397,24 @@ public abstract class SdkClient {
         }
       }
       boolean noBody = status == 204 || status == 304 || "0".equals(contentLength);
+      boolean events = Media.isEventStream(status, headers);
 
       Object jsonData = null;
       RuntimeException bodyErr = null;
       if (!noBody) {
         Object jf = Struct.getprop(fm, "json");
-        if (jf instanceof Supplier) {
+        if (jf instanceof Supplier && Response.hasBody(fm)) {
           // The supplier returns null on parse error in our fetcher.
-          jsonData = ((Supplier<Object>) jf).get();
+          try {
+            jsonData = ((Supplier<Object>) jf).get();
+          }
+          catch (RuntimeException e) {
+            if (!events) {
+              throw e;
+            }
+          }
         }
-        if (Boolean.TRUE.equals(Struct.getprop(fm, "unreadable"))) {
+        if (Boolean.TRUE.equals(Struct.getprop(fm, "unreadable")) && !events) {
           RuntimeException failed = status >= 200 && status < 300 ? null
               : ctx.makeError("request_status",
                   "request: " + status + ": " + Struct.getprop(fm, "statusText"));
@@ -423,6 +432,9 @@ public abstract class SdkClient {
       if (text instanceof String
           && !Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))) {
         out.put("text", text);
+        if (events && jsonData == null) {
+          out.put("data", text);
+        }
       }
       if (bodyErr != null) {
         out.put("err", utility.clean.apply(ctx, bodyErr));

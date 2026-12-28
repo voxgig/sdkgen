@@ -749,7 +749,8 @@ function loadScaffold(file: string): any {
 // The config representation is chosen by size (design rung L1, threshold from
 // design Q7). Both branches must exist and the choice must be by the MODEL,
 // not by the emitted source - which varies per language while the model does
-// not.
+// not. A target whose compiler pays more for a literal passes a threshold of
+// its own, in bytes of the same JSON.
 describe('config representation is chosen by size', () => {
 
   test('the threshold is the decided 256 KB', () => {
@@ -761,6 +762,13 @@ describe('config representation is chosen by size', () => {
     strictEqual(isConfigData('x'.repeat(CONFIG_DATA_THRESHOLD + 1)), true)
     strictEqual(configRepr('x'), 'literal')
     strictEqual(configRepr('x'.repeat(CONFIG_DATA_THRESHOLD + 1)), 'data')
+  })
+
+  test('a target may pass a threshold of its own, which a set repr overrides', () => {
+    const { isConfigData, configRepr } = require('../dist/sdkgen.js')
+    deepStrictEqual(['auto', 'data', 'literal'].map((repr) =>
+      [isConfigData('xx', repr, 2), isConfigData('xxx', repr, 2), configRepr('xxx', repr, 2)]),
+    [[false, true, 'data'], [true, true, 'data'], [false, false, 'literal']])
   })
 
   test('the threshold counts UTF-8 bytes, not UTF-16 code units', () => {
@@ -813,7 +821,6 @@ describe('config representation is chosen by size', () => {
     ['php', 'Config_php.ts', 'json_decode\\(self::CONFIG_DATA\\)', 'formatPhpArray'],
     ['lua', 'Config_lua.ts', 'json\\.decode\\(CONFIG_DATA\\)', 'formatLuaTable'],
     ['c', 'Config_c.ts', 'cStringLiteral\\(configJson\\)', 'formatCValue'],
-    ['rust', 'Config_rust.ts', 'rustRawString\\(configJson\\)', 'formatRustValue'],
     ['zig', 'Config_zig.ts', 'CONFIG_DATA: \\[\\]const u8', 'formatZigValue'],
     ['elixir', 'Config_elixir.ts', '@config_data', 'Helpers\\.deep'],
     ['clojure', 'Config_clojure.ts', 'core/json-parse', 'formatCljValue'],
@@ -1010,6 +1017,7 @@ describe('config representation is chosen by size', () => {
     ['java', 'Config_java.ts', 'Json\\.parse'],
     ['kotlin', 'Config_kotlin.ts', 'Json\\.parse'],
     ['perl', 'Config_perl.ts', 'parse_json'],
+    ['rust', 'Config_rust.ts', 'rustRawString\\(configJson\\)'],
     ['scala', 'Config_scala.ts', 'Json\\.parse'],
     ['swift', 'Config_swift.ts', 'configJson'],
   ]

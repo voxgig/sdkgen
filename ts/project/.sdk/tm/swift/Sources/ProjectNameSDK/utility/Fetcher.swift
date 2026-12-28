@@ -514,9 +514,7 @@ private func sendOnce(
 
   var jsonBody: Value = .noval
   var unreadable = false
-  if !bodyText.allSatisfy({ $0.isWhitespace }) {
-    if let parsed = try? JSON.parse(bodyText) { jsonBody = parsed } else { unreadable = true }
-  }
+  if let parsed = try? readJson(bodyText) { jsonBody = parsed } else { unreadable = true }
   let captured = jsonBody
 
   let m = VMap()
@@ -527,6 +525,17 @@ private func sendOnce(
   m.entries["body"] = .string(bodyText)
   m.entries["unreadable"] = .bool(unreadable)
   return .map(m)
+}
+
+// readJson reads the text of a body, past a byte-order mark at its start: a
+// blank one gives none.
+func readJson(_ text: String) throws -> Value {
+  let marked = text.unicodeScalars.first == "\u{FEFF}"
+  let json = marked ? String(text.unicodeScalars.dropFirst()) : text
+  if json.allSatisfy({ $0.isWhitespace }) {
+    return .noval
+  }
+  return try JSON.parse(json)
 }
 
 func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> Value {

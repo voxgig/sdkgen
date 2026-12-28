@@ -66,9 +66,18 @@ function elixirTypeName(ent: any, entityColl: any): string {
 const _elixirAccessors = new WeakMap<object, Record<string, string>>()
 
 
+// The main module's own functions, and Kernel's that it calls.
+const SDK_FUNCTIONS = new Set<string>([
+  'def', 'defmodule', 'defp', 'direct', 'get_root_ctx', 'get_utility',
+  'graphql', 'if', 'is_binary', 'is_boolean', 'mode', 'new', 'op_denied',
+  'options', 'prepare', 'raise', 'raw_request', 'test', 'to_string', 'unless',
+])
+
+
 // The function the main module gives an entity (`Demo.widget(client)`). A
-// reserved word does not parse as one, so it takes `_entity`, numbered when
-// another entity already has that name.
+// reserved word does not parse as one, and one of the module's own functions
+// would meet it, so either takes `_entity`, numbered when another entity
+// already has that name.
 function elixirAccessorNames(entityColl: any): Record<string, string> {
   const cached = _elixirAccessors.get(entityColl)
   if (null != cached) {
@@ -76,7 +85,7 @@ function elixirAccessorNames(entityColl: any): Record<string, string> {
   }
 
   const all = entityNames(entityColl)
-  const reserved = (name: string) => RESERVED.has(name)
+  const reserved = (name: string) => RESERVED.has(name) || SDK_FUNCTIONS.has(name)
   const out = safeNames(all, all.filter((n) => !reserved(n)), reserved, '_entity')
 
   if (null != entityColl && 'object' === typeof entityColl) {

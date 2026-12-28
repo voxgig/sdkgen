@@ -121,6 +121,22 @@ public partial class BinaryTest
 
     private static string SessionPlugin(SessionRef ref_) => "tus" == ref_.Dialect ? "session-tus" : "session-rufh";
 
+    private const string HeldArguments = "Send() takes the arguments its entity's match holds";
+
+    // The arguments outside their path that both endpoints Send() calls declare.
+    private static List<Arg> SessionArgs(SessionRef ref_)
+    {
+        var read = EntityPoints(ref_.Entity, "load").FirstOrDefault();
+        var append = new[] { "update", "patch", "create" }.SelectMany(op => EntityPoints(ref_.Entity, op))
+            .FirstOrDefault(p => RawBinary(p, "body"));
+        if (null == read || null == append)
+        {
+            return new List<Arg>();
+        }
+        var others = SlotArgs(append);
+        return SlotArgs(read).Where(arg => others.Exists(arg.Same)).ToList();
+    }
+
     // One listener for every dialect, served one connection at a time: a
     // request's fault is taken whole when it arrives, and the next request is
     // not accepted before this one is answered and closed.
@@ -679,6 +695,29 @@ public partial class BinaryTest
                 Check("?0" == net.Patches[0].Headers.GetValueOrDefault("upload-complete"), Text(net.Patches[0].Headers));
             }
             Check(Equals((long)SessionSize, seen[^1]["count"]), Text(seen[^1]));
+        });
+
+        Add(HeldArguments, ref_ =>
+        {
+            var args = SessionArgs(ref_);
+            var sent = new List<List<string>>();
+            var s = new Scripted(ref_);
+            Dictionary<string, object?> Fetch(string url, Dictionary<string, object?> def)
+            {
+                if ("POST" != def.GetValueOrDefault("method") as string)
+                {
+                    sent.Add(CarriedArgs(url, def, args));
+                }
+                return s.Fetch(url, def);
+            }
+            var ent = Opened(SessionClient("http://api.test", Chunked(2000), Map(("system", Map(("fetch",
+                (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)Fetch))))), ref_);
+            ent.Match(Merge((Dictionary<string, object?>)ent.Match()!, NamedArgs(args)));
+            Sess(ent).Send(SessionContent(16));
+            Check(Same(s.Bytes, SessionContent(16)), "the stored bytes differ");
+            Check(0 < s.Patches && 0 < s.Reads && s.Patches + s.Reads == sent.Count,
+                s.Patches + " append(s), " + s.Reads + " read(s), " + sent.Count + " request(s)");
+            Check(sent.TrueForAll(one => one.SequenceEqual(ExpectedArgs(args))), Text(sent));
         });
 
         Add("a dropped append resumes from the offset the server holds", ref_ =>
@@ -1328,7 +1367,8 @@ public partial class BinaryTest
                 foreach (var (name, run) in cases)
                 {
                     var named = name.StartsWith("Send() names", StringComparison.Ordinal);
-                    if (named == Has(SessionPlugin(ref_)))
+                    if (named == Has(SessionPlugin(ref_)) ||
+                        (HeldArguments == name && 0 == SessionArgs(ref_).Count))
                     {
                         continue;
                     }

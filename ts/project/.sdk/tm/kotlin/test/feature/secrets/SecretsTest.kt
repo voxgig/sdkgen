@@ -1546,7 +1546,7 @@ class SecretsTest {
     w.expires = 3600
     var client = grant(w)
     client.direct(probe)
-    client.direct(probe)
+    client.direct(map("path" to "/next"))
     assertEquals(1, w.token().size, "a token still in its life is not rebought")
     granted(w, GRANTFORM, CLIENTPAIR, "without a scope")
     credentialIs(w.api()[1].auth, "ACCESS01")
@@ -1923,6 +1923,8 @@ class SecretsTest {
     val opts = keyed(map(
       "base" to BASE,
       "allow" to map("op" to listOf("direct", "graphql")),
+      // The project may give every client a prefix, which the paths a test names leave out.
+      "path" to map("prefix" to ""),
       "system" to map("fetch" to fetch),
       "feature" to map("secrets" to map(
         "active" to true,

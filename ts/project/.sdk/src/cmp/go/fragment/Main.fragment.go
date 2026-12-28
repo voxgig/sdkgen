@@ -324,15 +324,17 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 			}
 		}
 		noBody := status == 204 || status == 304 || contentLength == "0"
+		events := IsEventStream(status, headers)
 
 		var jsonData any
 		var bodyErr error
 		jsonFunc, reads := vs.GetProp(fm, "json").(func() any)
+		reads = reads && !noBody && HasBody(fm)
 		if !noBody {
 			if reads {
 				jsonData = jsonFunc()
 			}
-			if unreadable, _ := vs.GetProp(fm, "unreadable").(bool); unreadable {
+			if unreadable, _ := vs.GetProp(fm, "unreadable").(bool); unreadable && !events {
 				var failed error
 				if status < 200 || status >= 300 {
 					failed = ctx.MakeError("request_status",
@@ -343,7 +345,7 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 			}
 		}
 		// An answer whose body Direct does not read is let go.
-		if noBody || !reads {
+		if !reads {
 			LetGo(fm["stream"], fm["body"])
 		}
 
@@ -360,6 +362,9 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 		}
 		if isText && !IsBinaryResponse(nil, HeaderValue(headers, "content-type")) {
 			out["text"] = text
+		}
+		if isText && events && jsonData == nil {
+			out["data"] = text
 		}
 		if bodyErr != nil {
 			out["err"] = sdk.cleanErr(ctx, bodyErr)

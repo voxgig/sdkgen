@@ -62,6 +62,16 @@ func fhResponse(status int, data any, headers map[string]any) map[string]any {
 	}
 }
 
+// fhTexted is fhResponse as the SDK's own transport answers: the text it read,
+// and the values it parsed from it.
+func fhTexted(text string) map[string]any {
+	var data any
+	_ = json.Unmarshal([]byte(text), &data)
+	res := fhResponse(200, data, nil)
+	res["body"], res["unreadable"] = text, false
+	return res
+}
+
 // fhLetGo is a body that counts the times it is let go.
 type fhLetGo struct {
 	mu       sync.Mutex
@@ -188,6 +198,7 @@ type fhOpSpec struct {
 	op      string
 	method  string
 	path    string
+	point   map[string]any
 	query   map[string]any
 	headers map[string]any
 	body     any
@@ -280,6 +291,7 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 	}, h.rootctx)
 	ctx.Op = sdk.NewOperation(map[string]any{
 		"entity": entity, "name": opname, "input": fhOpInput(opname)})
+	ctx.Point = o.point
 	ctx.Sources = o.sources
 
 	h.utility.FeatureHook(ctx, "PostConstructEntity")

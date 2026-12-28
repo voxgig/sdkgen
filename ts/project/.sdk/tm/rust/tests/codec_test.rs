@@ -135,6 +135,11 @@ fn keys(val: &Value) -> Vec<String> {
     }
 }
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+const TRANSFER_HEADERS: [&str; 6] =
+    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"];
+
 // What a call on the point must carry: its path parameters, and the fields
 // its selector requires to exist.
 fn params(point: &Value) -> Value {
@@ -151,9 +156,14 @@ fn params(point: &Value) -> Value {
             setp(&out, &name, Value::str("p1"));
         }
     }
+    let left: Vec<String> = strs(&getp(&getp(point, "args"), "header")).iter()
+        .filter(|arg| get_str(arg, "orig").or_else(|| get_str(arg, "name"))
+            .is_some_and(|wire| TRANSFER_HEADERS.contains(&wire.to_lowercase().as_str())))
+        .filter_map(|arg| get_str(arg, "name"))
+        .collect();
     for name in strs(&getp(&getp(point, "select"), "exist")) {
         if let Value::Str(name) = name {
-            if getp(&out, &name).is_noval() {
+            if getp(&out, &name).is_noval() && !left.contains(&name) {
                 setp(&out, &name, Value::str("p1"));
             }
         }
@@ -736,14 +746,19 @@ fn store_cases(ename: &str, ops: &Value) -> Vec<Case> {
             let rb = getp(&point, "body");
             let slot = action(&point).unwrap_or_default();
             let raw = Some("raw".to_string()) == get_str(&rb, "kind") && getp(&rb, "binary") == Value::Bool(true);
-            if raw && reads.iter().any(|(s, _)| *s == slot) {
+            let read = reads.iter().find(|(s, _)| *s == slot).map(|(_, p)| p.clone());
+            if let (true, Some(read)) = (raw, read) {
                 let (ename, opname, point, rb) = (ename.to_string(), opname.to_string(), point.clone(), rb.clone());
                 out.push(Case {
                     name: format!("{}.{}: slot \"{}\" round-trips offline, outside the record", ename, opname, slot),
                     run: Box::new(move |_base, _net| {
                         let client = seeded(&ename, &point, Value::Noval);
                         let e = entity(&client, &ename).expect("the entity");
-                        (e.set)(params(&point));
+                        let both = params(&read);
+                        for name in keys(&params(&point)) {
+                            setp(&both, &name, Value::str("p1"));
+                        }
+                        (e.set)(both);
                         let bytes = content(&format!("offline {}", slot));
                         let media = get_str(&rb, "media");
                         let src = BinarySource::bytes(bytes.clone(), None, media.as_deref());
@@ -1121,19 +1136,25 @@ fn binary_origins_at_the_transport() {
     assert!(cleaned.contains(CAPABILITY), "O2: a capability was registered without a transfer");
     o.take();
 
-    // O3: an upload never follows to another origin.
-    let ctx = transfer_ctx(&client, Some("write"), None);
-    let err = fetch(&client, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().expect("O3 bytes");
+    // O3: an upload never follows to another origin, nor with retry on.
+    let retrying = opts(vec![]);
+    if common::fh_has_feature("retry") {
+        let on = jo(vec![("active", Value::Bool(true)), ("delay", jo(vec![("min", Value::Num(1.0))]))]);
+        common::place(&retrying, "feature.retry", on, false);
+    }
+    let retrying = new_client(retrying);
+    let ctx = transfer_ctx(&retrying, Some("write"), None);
+    let err = fetch(&retrying, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().expect("O3 bytes");
     assert_eq!(err.code, "binary_redirect_refused");
     assert!(err.msg.contains("an upload never follows"), "{}", err.msg);
     let (plan, _) = abc(false);
-    let ctx = transfer_ctx(&client, Some("write"), Some(plan));
-    assert_eq!(fetch(&client, &ctx, &format!("{}/up-out", o.api), "PUT", None).err().map(|e| e.code),
+    let ctx = transfer_ctx(&retrying, Some("write"), Some(plan));
+    assert_eq!(fetch(&retrying, &ctx, &format!("{}/up-out", o.api), "PUT", None).err().map(|e| e.code),
         Some("binary_redirect_refused".to_string()), "O3 stream");
-    let ctx = transfer_ctx(&client, Some("read"), None);
-    assert_eq!(fetch(&client, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().map(|e| e.code),
+    let ctx = transfer_ctx(&retrying, Some("read"), None);
+    assert_eq!(fetch(&retrying, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().map(|e| e.code),
         Some("binary_redirect_refused".to_string()), "O3 a body on a read");
-    assert!(o.take().iter().all(|h| "api" == h.where_));
+    assert_eq!(o.take().iter().map(|h| h.where_.as_str()).collect::<Vec<_>>(), vec!["api", "api", "api"], "O3");
 
     // O4: a listed host takes the upload, bare.
     let listed = new_client(opts(vec!["localhost"]));
@@ -1308,7 +1329,8 @@ fn binary_limits_at_the_transport() {
         assert_eq!(kind(&err), ("timeout".to_string(), "idle".to_string(), Value::Num(1000.0)), "{}", path);
     }
 
-    // L4: an endless upload to a server that never reads it.
+    // L4: an endless upload to a server that never reads it. With retry off:
+    // another attempt would find the stream spent.
     struct Endless;
     impl Read for Endless {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -1332,7 +1354,12 @@ fn binary_limits_at_the_transport() {
         }
     }
     use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
-    let client = limited(&base, 10000.0, 100.0, vec![]);
+    let client = limited(&base, 10000.0, 100.0, vec![
+        ("feature", jo(vec![
+            ("binary", jo(vec![("connect", Value::Num(10000.0)), ("idle", Value::Num(100.0))])),
+            ("retry", jo(vec![("active", Value::Bool(false))])),
+        ])),
+    ]);
     let src = BinarySource::from_content(Rc::new(Forever), None, None);
     let ctx = transfer_ctx(&client, Some("write"), Some(Rc::new(BodyPlan::new(vec![PlanPart::Source(src)], None))));
     let err = fetch(&client, &ctx, &format!("{}/stall-upload", base), "PUT", None).err().expect("L4");

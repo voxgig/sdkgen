@@ -109,11 +109,17 @@ defmodule ProjectName.BinarySession do
     origin(uri) == from or host in hosts or (host <> port) in hosts
   end
 
+  defp nested?(value), do: is_map(value) or is_list(value)
+
   def token(ent, def) do
     st = state(ent)
     record = Transfer.plain(EntityBase.data_get(ent)) || %{}
-    match = Map.merge(if(record["id"] == nil, do: %{}, else: %{"id" => record["id"]}),
-      Transfer.plain(EntityBase.match_get(ent)) || %{})
+
+    # resume() takes no list and no map in a token's match.
+    match =
+      if(record["id"] == nil, do: %{}, else: %{"id" => record["id"]})
+      |> Map.merge(Transfer.plain(EntityBase.match_get(ent)) || %{})
+      |> Map.reject(fn {_name, value} -> nested?(value) end)
 
     size =
       cond do
@@ -150,7 +156,7 @@ defmodule ProjectName.BinarySession do
       t["entity"] != to_string(S.getprop(ent, "_name")) or t["dialect"] != def["dialect"] ->
         raise invalid.("is for another entity or dialect")
 
-      not is_map(match) or Enum.any?(Map.values(match), &(is_map(&1) or is_list(&1))) ->
+      not is_map(match) or Enum.any?(Map.values(match), &nested?/1) ->
         raise invalid.("names no record")
 
       not whole?(t["offset"]) or (t["size"] != nil and not whole?(t["size"])) ->

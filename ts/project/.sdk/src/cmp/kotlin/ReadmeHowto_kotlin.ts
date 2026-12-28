@@ -8,7 +8,7 @@ import {
 
 import { kotlinVarName, kotlinOptions, testExample } from './utility_kotlin'
 
-import { LANG } from './Language_kotlin'
+import { LANG, kotlinAccessor } from './Language_kotlin'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -36,7 +36,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eVar = exampleEntity ? kotlinVarName(exampleEntity.name) : 'entity'
-  const accessor = exampleEntity ? kotlinVarName(exampleEntity.name) : 'entity'
+  const accessor = exampleEntity ? kotlinAccessor(exampleEntity.name) : 'entity'
   const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.

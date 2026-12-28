@@ -24,6 +24,7 @@ import {
 } from './index'
 
 import { config } from '../..'
+import { OPTSPEC } from '../../dist/Schema'
 
 
 describe('PrimaryUtility', async () => {
@@ -64,6 +65,14 @@ describe('PrimaryUtility', async () => {
   }
 
 
+  // What a case that gives no option expects: this SDK's own defaults, which
+  // its project may set.
+  function defaults(out: any, spec: any): any {
+    return Object.fromEntries(Object.entries(out).map(([key, value]) =>
+      [key, null != value && 'object' === typeof value ? defaults(value, spec[key]) : spec[key]]))
+  }
+
+
   // The options a case gives, by id or by a former path, where this SDK sets
   // them, with what makeOptions returns; an error naming an option by a former
   // name names it by today's.
@@ -82,7 +91,9 @@ describe('PrimaryUtility', async () => {
             }
           }
           if ('makeOptions' === name && null != kase.match?.out) {
-            kase.match.out = translated(kase.match.out)
+            const out = translated(kase.match.out)
+            const given = { ...kase.in?.config?.options, ...kase.in?.options }
+            kase.match.out = 0 === Object.keys(given).length ? defaults(out, OPTSPEC) : out
           }
           if ('string' === typeof kase.err) {
             kase.err = renamedText(kase.err)
@@ -737,7 +748,8 @@ describe('PrimaryUtility', async () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
     const base = 'http://127.0.0.1:' + (server.address() as any).port
     try {
-      const liveClient = new (SDK as any)(atPath({ base, auth: { active: false } }))
+      // A project may start cache for every client, which would answer the second.
+      const liveClient = new (SDK as any)(atPath({ base, auth: { active: false }, feature: { cache: { active: false } } }))
       const liveUtility = liveClient.utility()
       const ctx = liveUtility.makeContext({ opname: 'load' }, liveClient._rootctx)
       ctx.client = liveClient

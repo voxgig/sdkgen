@@ -468,6 +468,8 @@ const Drive = struct {
 /// driver), and the first entity whose model op map declares `load` or
 /// `list` is driven. `ran == false` means this SDK has no such entity.
 fn drive_entity(client: *sdk.SDK) Drive {
+    // Enough for the loop below where the API has thousands of entities.
+    @setEvalBranchQuota(100_000);
     const cfg = sdk.make_config();
     const info = @typeInfo(sdk.SDK).@"struct";
 
@@ -509,8 +511,12 @@ fn drive_entity(client: *sdk.SDK) Drive {
     return .{ .ran = false, .ok = false, .msg = "" };
 }
 
+fn direct_at(client: *sdk.SDK, path: []const u8) Value {
+    return client.direct(h.jo(&.{.{ "path", h.vstr(path) }}));
+}
+
 fn direct_probe(client: *sdk.SDK) Value {
-    return client.direct(h.jo(&.{.{ "path", h.vstr("/probe") }}));
+    return direct_at(client, "/probe");
 }
 
 // ---- inactive --------------------------------------------------------------
@@ -797,7 +803,7 @@ test "secrets active: cache true asks the chain once, cache false every request"
     const cw = Wire.new();
     const cclient = secrets_client(cw, h.omap(), secrets_opts(h.ja(&.{cached.fn_val()}), vnull()));
     _ = direct_probe(cclient);
-    _ = direct_probe(cclient);
+    _ = direct_at(cclient, "/next");
     try testing.expect(cw.api().len == 2);
     try testing.expect(cached.asked == 1);
 
@@ -805,7 +811,7 @@ test "secrets active: cache true asks the chain once, cache false every request"
     const fw = Wire.new();
     const fclient = secrets_client(fw, h.omap(), secrets_opts(h.ja(&.{fresh.fn_val()}), h.jo(&.{.{ "cache", h.vbool(false) }})));
     _ = direct_probe(fclient);
-    _ = direct_probe(fclient);
+    _ = direct_at(fclient, "/next");
     try testing.expect(fw.api().len == 2);
     try testing.expect(fresh.asked == 2);
 }
@@ -952,8 +958,8 @@ test "secrets exchange: one purchase serves many requests" {
     const w = Wire.new();
     const client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
     _ = direct_probe(client);
-    _ = direct_probe(client);
-    _ = direct_probe(client);
+    _ = direct_at(client, "/next");
+    _ = direct_at(client, "/last");
     try testing.expect(w.token_calls() == 1);
     try testing.expect(w.api().len == 3);
     try credential_is(w.api()[2].auth, "ACCESS01");
@@ -1025,7 +1031,7 @@ test "secrets exchange: a token past its expires_in is renewed before it is sent
     w.expires = 3600;
     var client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
     _ = direct_probe(client);
-    _ = direct_probe(client);
+    _ = direct_at(client, "/next");
     try testing.expect(w.token_calls() == 1);
 
     w = Wire.new();
@@ -1103,7 +1109,7 @@ test "secrets exchange: the retry happens once, not in a loop" {
 test "secrets exchange: a status outside exchange.statuses is not an expiry" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const w = Wire.new();
-    w.apistatus = &.{500};
+    w.apistatus = &.{403};
     const client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
     _ = direct_probe(client);
     try testing.expect(w.api().len == 1);
@@ -1395,7 +1401,7 @@ const Mover = struct {
         const url: []const u8 = if (arg.array.data.items[0] == .string) arg.array.data.items[0].string else "";
         const fetchdef = arg.array.data.items[1];
         if (!std.mem.startsWith(u8, url, "http://api.test/")) self.elsewhere += 1;
-        if (std.mem.endsWith(u8, sans_query(url), "/api/thing")) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
+        if (std.mem.endsWith(u8, sans_query(url), "/thing")) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
         try self.calls.append(h.A(), try std.fmt.allocPrint(h.A(), "{s} {s} {s} {s}", .{
             url,
             h.get_str(fetchdef, "method") orelse "",
@@ -1446,6 +1452,8 @@ const LetGo = struct {
     fn direct(self: *LetGo, feature_opts: Value, sdkopts: Value) []const u8 {
         const opts: Value = if (sdkopts == .object) sdkopts else h.omap();
         h.setp(opts, "base", h.vstr(BASE));
+        // The project may give every client a prefix, which the paths a test names leave out.
+        h.setp(opts, "path", h.jo(&.{.{ "prefix", h.vstr("") }}));
         h.setp(opts, "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(self), call) }}));
         h.setp(opts, "feature", h.jo(&.{.{ "secrets", feature_opts }}));
         _ = direct_probe(sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok);
@@ -1706,7 +1714,7 @@ test "secrets client credentials: the grant buys a token with the client's own c
     w.expires = 3600;
     var client = secrets_client(w, h.omap(), grant_opts(vnull(), vnull()));
     _ = direct_probe(client);
-    _ = direct_probe(client);
+    _ = direct_at(client, "/next");
     try testing.expect(w.token_calls() == 1);
     bought += try granted(w, GRANTFORM, CLIENTPAIR);
     try credential_is(w.api()[1].auth, "ACCESS01");

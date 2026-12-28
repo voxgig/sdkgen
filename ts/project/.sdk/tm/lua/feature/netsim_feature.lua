@@ -195,7 +195,12 @@ function NetsimFeature:_track(ctx, applied)
     client._netsim = { calls = 0, applied = {} }
   end
   client._netsim.calls = client._netsim.calls + 1
-  table.insert(client._netsim.applied, applied)
+  local records = client._netsim.applied
+  table.insert(records, applied)
+  local max = self.options["max"] == nil and 1000 or self.options["max"]
+  while #records > 0 and #records > max do
+    table.remove(records, 1)
+  end
   if ctx.ctrl ~= nil and ctx.ctrl.explain ~= nil then
     ctx.ctrl.explain["netsim"] = client._netsim
   end

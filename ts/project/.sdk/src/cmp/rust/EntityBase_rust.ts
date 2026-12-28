@@ -15,7 +15,7 @@ import {
 } from '@voxgig/apidef'
 
 
-import { rustVarName } from './utility_rust'
+import { rustModuleName } from './Language_rust'
 
 
 // entity/mod.rs — the entity module index: declares one module per
@@ -35,7 +35,7 @@ const EntityBase = cmp(async function EntityBase(props: any) {
 
 `)
       each(entity, (ent: any) => {
-        Content(`pub mod ${rustVarName(ent.name)};
+        Content(`pub mod ${rustModuleName(ent.name)};
 `)
       })
 
@@ -50,7 +50,7 @@ const EntityBase = cmp(async function EntityBase(props: any) {
 
       each(entity, (ent: any) => {
         const cls = entityClassName(ent, entityColl)
-        Content(`pub use ${rustVarName(ent.name)}::${cls};
+        Content(`pub use ${rustModuleName(ent.name)}::${cls};
 `)
       })
     })

@@ -31,7 +31,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { LANG } from './Language_go'
+import { LANG, goAccessor } from './Language_go'
 
 
 function projectPath(suffix?: string): string {
@@ -65,12 +65,17 @@ function paramCanonType(entity: any, op: any, paramName: string): unknown {
 // the empty `map[string]any{}`, everything else (STRING, unknown, missing)
 // as the quoted `placeholder`.
 function exampleValue(entity: any, op: any, paramName: string, placeholder: string): string {
+  return exampleLiteral(paramCanonType(entity, op, paramName), placeholder)
+}
+
+
+function exampleLiteral(type: any, placeholder: string): string {
   // canonScalarKey, not canonKey: a nullable field's sentinel is the union
   // ['`$ONE`', ['`$NUMBER`','`$NULL`']], which canonKey stringifies into
   // nothing recognizable — so a `number | null` id fell through to the
   // quoted placeholder and the example failed to compile against the type
   // generated from that very sentinel.
-  const key = canonScalarKey(paramCanonType(entity, op, paramName))
+  const key = canonScalarKey(type)
   if ('INTEGER' === key || 'NUMBER' === key) {
     return '1'
   }
@@ -219,20 +224,27 @@ function goOptionRef(path: string): string {
 }
 
 
-// The client a quick start creates: its credential read from the environment
-// where the start shows one, each server variable the URL has no default for,
-// and each option the model requires, every option at its path.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean, indent: string): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ?
       [[credId, `os.Getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
     ...(showSecret && null != secretId ?
       [[secretId, `os.Getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean, indent: string): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return 0 === pairs.length ? 'sdk.New()' :
     `sdk.New${model.const.Name}SDK(${goObject(pairs, indent)})`
 }
@@ -257,7 +269,7 @@ function testCall(ent: any, op: string, arg: string): string {
   const one = goVarName(ent.name)
   const isList = 'list' === op
   const name = isList ? entityListVar(one, LANG) : one
-  return `${name}, err := client.${nom(ent, 'Name')}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(
+  return `${name}, err := client.${goAccessor(nom(ent, 'Name'))}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(
     ${arg}, nil,
 )
 if err != nil {
@@ -273,6 +285,7 @@ for _, item := range ${name}.([]any) {
 export {
   goFeatureName,
   clean,
+  exampleLiteral,
   exampleValue,
   formatGoMap,
   formatGoString,
@@ -282,6 +295,7 @@ export {
   goVarName,
   projectPath,
   quickClient,
+  quickOptions,
   testCall,
   testExample,
 }

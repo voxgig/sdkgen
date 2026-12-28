@@ -84,7 +84,10 @@ static void telemetry_close(TelemetryFeature* tf, Context* ctx, bool ok) {
   span = clean_util(ctx, span);
 
   tf->active_spans -= 1;
-  voxgig_list_push(voxgig_as_list(tf->spans), voxgig_retain(span));
+  voxgig_list* spans = voxgig_as_list(tf->spans);
+  voxgig_list_push(spans, voxgig_retain(span));
+  int64_t max = fopt_int(tf->options, "max", 1000);
+  while (0 < spans->len && max < (int64_t)spans->len) voxgig_list_erase(spans, 0);
 
   voxgig_value* exporter = getp(tf->options, "exporter");
   if (voxgig_is_func(exporter)) {
@@ -149,14 +152,20 @@ static void telemetry_pre_request(TelemetryFeature* tf, Context* ctx) {
   const char* span_id = get_str(span, "spanId");
   if (!span_id) span_id = "";
 
-  setp(headers, fopt_str(h, "trace", "X-Trace-Id"), v_str(trace_id));
-  setp(headers, fopt_str(h, "span", "X-Span-Id"), v_str(span_id));
+  const char* trace = fopt_str(h, "trace", "X-Trace-Id");
+  const char* own = fopt_str(h, "span", "X-Span-Id");
+  const char* parent = fopt_str(h, "parent", "traceparent");
+  setp(headers, trace, v_str(trace_id));
+  setp(headers, own, v_str(span_id));
 
   size_t tl = strlen(trace_id) + strlen(span_id) + 8; // "00-" "-" "-01" + '\0'
   char* tp = (char*)malloc(tl);
   snprintf(tp, tl, "00-%s-%s-01", trace_id, span_id);
-  setp(headers, fopt_str(h, "parent", "traceparent"), v_str(tp));
+  setp(headers, parent, v_str(tp));
   free(tp);
+  fpercall(ctx, trace);
+  fpercall(ctx, own);
+  fpercall(ctx, parent);
 }
 
 static void telemetry_pre_done(TelemetryFeature* tf, Context* ctx) {
@@ -187,8 +196,9 @@ static void telemetry_hook(Feature* f, const char* name, Context* ctx) {
 static voxgig_value* telemetry_track(Feature* f) {
   TelemetryFeature* tf = (TelemetryFeature*)f;
   int64_t nspans = (int64_t)voxgig_list_len(voxgig_as_list(tf->spans));
-  return cmap(2, "spans", v_num((double)nspans),
-              "active", v_num((double)tf->active_spans));
+  return cmap(3, "spans", v_num((double)nspans),
+              "active", v_num((double)tf->active_spans),
+              "oldest", voxgig_getelem(tf->spans, v_int(0), v_undef()));
 }
 
 static const FeatureVT TELEMETRY_VT = {

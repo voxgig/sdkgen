@@ -10,6 +10,7 @@ use common::*;
 use omni_resolver::{entrycount, jpath, toomni, tostruct, Json, Run};
 
 use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, setp, to_map, vfn};
+use RUSTCRATE::core::schema::optspec;
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
     bytes_value, new as new_sdk, test_sdk, BaseFeature, BinarySource, Context, CtxSpec, Feature,
@@ -32,6 +33,19 @@ fn primary_run() -> Run {
     translated_corpus(&spec);
     run.spec = toomni(&spec);
     run
+}
+
+// What a case that gives no option expects: this SDK's own defaults, which
+// its project may set.
+fn own_defaults(out: &Value, spec: &Value) -> Value {
+    let own = Value::empty_map();
+    if let Value::Map(map) = out {
+        for (key, value) in map.borrow().iter() {
+            let given = getp(spec, key);
+            setp(&own, key, if value.as_map().is_some() { own_defaults(value, &given) } else { given });
+        }
+    }
+    own
 }
 
 // The options a case gives, by id or by a former path, where this SDK sets
@@ -64,7 +78,12 @@ fn translated_corpus(spec: &Value) {
                 }
                 let matched = getp(&kase, "match");
                 if let ("makeOptions", out @ Value::Map(_)) = (name.as_str(), getp(&matched, "out")) {
-                    setp(&matched, "out", translated(&out));
+                    let vin = getp(&kase, "in");
+                    let given = [getp(&vin, "options"), getp(&getp(&vin, "config"), "options")]
+                        .iter()
+                        .any(|opts| opts.as_map().map_or(false, |m| !m.borrow().is_empty()));
+                    let out = translated(&out);
+                    setp(&matched, "out", if given { out } else { own_defaults(&out, &optspec()) });
                 }
                 if let Value::Str(err) = getp(&kase, "err") {
                     setp(&kase, "err", Value::str(renamed_text(&err)));
@@ -479,7 +498,14 @@ fn primary_fetcher_redirect() {
         }
     });
 
-    let live_client = ProjectNameSDK::new(at_path(&jo(vec![("base", Value::str(&base)), ("auth", jo(vec![("active", Value::Bool(false))]))]))).unwrap();
+    // A project may start cache for every client, which would answer the second.
+    let off = || jo(vec![("active", Value::Bool(false))]);
+    let live_client = ProjectNameSDK::new(at_path(&jo(vec![
+        ("base", Value::str(&base)),
+        ("auth", off()),
+        ("feature", jo(vec![("cache", off())])),
+    ])))
+    .unwrap();
     let live_utility = live_client.get_utility();
     let ctx = live_utility.make_context(
         CtxSpec {

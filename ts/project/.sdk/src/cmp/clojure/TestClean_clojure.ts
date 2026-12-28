@@ -9,6 +9,7 @@ import {
 import {
   KIT,
 } from '@voxgig/apidef'
+import { clojureAccessor } from './Language_clojure'
 
 
 // The canary sweep, the clojure port of TestClean_ts.ts: see that component.
@@ -59,7 +60,7 @@ function candidates(entity: any[]): string {
       rows.push({
         rank: OP_ORDER[op] ?? 2,
         text: `   {:name "${e.name}.${op}"
-    :accessor (fn [sdk] (api/${e.name} sdk nil))
+    :accessor (fn [sdk] (api/${clojureAccessor(e.name)} sdk nil))
     :params [${pointParams(e.op[op]).map(cljstr).join(' ')}]
     :op (fn [ent match ctrl] (e-${e.name}/${op} ent (args match) ctrl))
     :stream (fn [ent match callopts] (e-${e.name}/stream ent ${cljstr(op)} (vs/jm "reqmatch" (args match)) callopts))}`,
@@ -438,7 +439,7 @@ ${candidates(entity)}
            :let [entns (find-ns (symbol (str "sdk.entity." ename)))
                  binary (some-> entns (ns-resolve 'binary))
                  table (some-> entns (ns-resolve 'BINARY-SLOTS) deref)
-                 accessor (ns-resolve 'sdk.api (symbol ename))]
+                 accessor (t/accessor ename)]
            :when (and binary accessor)
            [slot ops] (sort-by key table)
            [way op side] [["read" (get ops "read") "response"] ["write" (get ops "write") "body"]]

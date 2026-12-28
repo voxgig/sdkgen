@@ -438,6 +438,7 @@ let () =
     ctx.c_reqdata <- data;
     ctx.c_ctrl.ctrl_headers <- call;
     let sp = full_spec () in
+    sp.sp_method <- "PUT";
     sp.sp_headers <- own_headers call;
     ctx.c_spec <- Some sp;
     sp.sp_params <- cl.cl_utility.u_prepare_params ctx;
@@ -477,18 +478,20 @@ let () =
      | (fetchdef, None) -> getp fetchdef "headers"
      | _ -> failwith "unexpected") in
 
-  test "make_fetch_def.a_delete_without_a_body_states_no_content_type" (fun () ->
-      check "none" (veq (sent_headers "DELETE") (empty_map ())));
+  test "make_fetch_def.a_write_or_a_delete_without_a_body_states_no_content_type" (fun () ->
+      List.iter (fun verb -> check verb (veq (sent_headers verb) (empty_map ())))
+        ["POST"; "PUT"; "PATCH"; "DELETE"]);
 
   test "make_fetch_def.a_delete_without_a_body_keeps_the_content_type_its_call_passes" (fun () ->
       let own = jo [("Content-Type", Str "text/plain")] in
       check "own" (veq (sent_headers ~call:own "DELETE") own));
 
-  test "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one" (fun () ->
+  test "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does" (fun () ->
       let plan = { bp_parts = [PBytes "x"]; bp_type = None; bp_failure = None } in
       check "body" (veq (sent_headers ~body:(jo [("x", Num 1.)]) "DELETE") (own_headers Noval));
       check "stream" (veq (getp (sent_headers ~plan "DELETE") "content-type") (Str "application/json"));
-      check "get" (veq (sent_headers "GET") (own_headers Noval)));
+      check "get" (veq (sent_headers "GET") (own_headers Noval));
+      check "head" (veq (sent_headers "HEAD") (own_headers Noval)));
 
   (* With no origin in the base, a path that starts with // names a host. *)
   test "make_url.followed_link_is_sent_as_written_and_names_no_host" (fun () ->
@@ -792,21 +795,87 @@ let () =
       cl.cl_utility.u_result_headers ctx;
       check "empty" (size (match ctx.c_result with Some r -> r.rt_headers | None -> Noval) = 0));
 
-  test "result_body.skips_absent_body" (fun () ->
+  test "result_body.skips_null_body" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "load" in
-      ctx.c_response <- Some (new_response (jo [("status", Num 200.); ("json", json_thunk (jo [("a", Num 1.)]))]));
+      ctx.c_response <- Some (new_response (jo [("status", Num 200.); ("body", Null);
+                                                ("json", json_thunk (jo [("a", Num 1.)]))]));
       ctx.c_result <- Some (new_result (empty_map ()));
       cl.cl_utility.u_result_body ctx;
       check "body none" (is_noval (match ctx.c_result with Some r -> r.rt_body | None -> Noval)));
+  test "result_body.reads_a_file_points_json_error_past_a_byte_order_mark" (fun () ->
+      let cl = client () in
+      let ctx = mk_ctx cl "load" in
+      ctx.c_point <- jo [("response", jo [("kind", Str "raw"); ("binary", Bool true)])];
+      ctx.c_response <- Some (new_response (jo [("status", Num 422.);
+                                                ("body", Str "\xEF\xBB\xBF{\"id\":\"e1\"}")]));
+      ctx.c_result <- Some (new_result (jo [("status", Num 422.)]));
+      cl.cl_utility.u_result_body ctx;
+      check "the record of the error"
+        (getp (match ctx.c_result with Some r -> r.rt_body | None -> Noval) "id" = Str "e1"));
+
+  (* A transport may answer with its json alone, as the README's does. What an
+   * operation and a raw request make of an answer, twice each, and the calls of
+   * its json, without the cache and with it. *)
+  let read = (true, "mock01", "") and none = (true, "", "") in
+  let answers = [
+    ("one that names no body", [], false, read, read, 4, 2);
+    ("a null body", [("body", Null)], false, none, none, 0, 0);
+    ("a 204", [("status", Num 204.)], false, none, none, 0, 0);
+    ("no length", [("headers", jo [("Content-Length", Str "0")])], false, none, none, 0, 0);
+    ("a json that raises", [], true, (false, "", "response_body"), none, 4, 4);
+    ("an HTTP failure", [("status", Num 500.)], true, (false, "", "request_status"), (false, "", ""), 4, 4);
+    ("an HTTP failure that names a body", [("status", Num 500.); ("body", Str "x")], true,
+     (false, "", "request_status"), (false, "", ""), 4, 4);
+  ] in
+  let read_answers (through : bool) =
+    (* A project may start retry or the cache for every client. *)
+    let feature = jo [("retry", jo [("active", Bool false)]);
+                      ("cache", jo [("active", Bool through); ("ttl", Num 10000.)])] in
+    List.iter (fun (name, more, raises, operation, direct, calls, cached) ->
+        let count = ref 0 in
+        let json = vfunc0 (fun () ->
+            incr count;
+            if raises then failwith "no json" else jo [("id", Str "mock01")]) in
+        let fetch = vfunc0 (fun () ->
+            jo ([("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ()); ("json", json)] @ more)) in
+        let cl = Sdk_client.make (at_path (jo [("base", Str "http://h"); ("auth", auth_off ()); ("feature", feature);
+          ("system", jo [("fetch", fetch)])])) in
+        let same label (ok, id, code) (wok, wid, wcode) =
+          if (ok, id, code) <> (wok, wid, wcode) then
+            failwith (Printf.sprintf "%s: %s gave %b %S %S" name label ok id code) in
+        for _ = 1 to 2 do
+          let ctx = mk_ctx cl "load" in
+          ctx.c_spec <- Some (full_spec ());
+          ignore (cl.cl_utility.u_make_request ctx);
+          ignore (cl.cl_utility.u_make_response ctx);
+          (match ctx.c_result with
+           | Some result ->
+             let code = match result.rt_err with Some e -> e.err_code | None -> "" in
+             same "an operation" (result.rt_ok, vstring (getp result.rt_body "id"), code) operation
+           | None -> failwith "no result");
+          let res = Sdk_client.direct cl (jo [("path", Str "b")]) in
+          same "direct" (is_true (getp res "ok"), vstring (getp (getp res "data") "id"),
+                         vstring (getp (getp res "err") "code")) direct
+        done;
+        check_int (name ^ ": calls of json") !count (if through then cached else calls)) answers in
+
+  test "answer.read_by_its_json_unless_it_says_it_has_no_body" (fun () ->
+      read_answers false);
+
+  test "answer.reads_the_same_through_the_cache" (fun () ->
+      if Harness.fh_present "cache" then
+        read_answers true);
 
   test "test_mode.mock_offers_no_text" (fun () ->
       List.iter (fun cl ->
           let res = Sdk_client.direct cl (jo [("path", Str "/ping")]) in
           check "no text" (is_noval (getp res "text")))
         [Sdk_client.test ();
+         (* A project may start retry for every client, whose next attempt would succeed. *)
          Sdk_client.test_with
-           (jo [("net", jo [("fail", jo [("times", Num 1.); ("status", Num 503.)])])]) Noval]);
+           (jo [("net", jo [("fail", jo [("times", Num 1.); ("status", Num 503.)])])])
+           (at_path (jo [("feature", jo [("retry", jo [("active", Bool false)])])]))]);
 
   test "direct.lets_go_of_a_body_it_does_not_read" (fun () ->
       let cl = client () in
@@ -823,7 +892,159 @@ let () =
       let beside = let_go (fun c -> (answer 500, Some (ctx_make_error c "boom" "boom"))) in
       let no_content = let_go (fun _ -> (answer 204, None)) in
       let no_json = let_go (fun _ -> (answer ~json:false 200, None)) in
+      let null_body = let_go (fun _ -> let a = answer 200 in setp a "body" Null; (a, None)) in
       let read = let_go (fun _ -> (answer 200, None)) in
       check_str "let go"
-        (Printf.sprintf "beside an error %d, 204 %d, no json %d, read %d" beside no_content no_json read)
-        "beside an error 1, 204 1, no json 1, read 0")
+        (Printf.sprintf "beside an error %d, 204 %d, no json %d, a null body %d, read %d"
+           beside no_content no_json null_body read)
+        "beside an error 1, 204 1, no json 1, a null body 1, read 0")
+
+(* ---- event stream ---- *)
+
+let event_type = "text/event-stream"
+let event_text = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+(* What a supplied fetch makes of this answer. *)
+let event_answer ?(status = 200) ?(media = event_type) ?(json = Noval) (text : string) : value =
+  jo [("status", vint_of status); ("statusText", Str (if status < 400 then "OK" else "ERR"));
+      ("headers", jo [("content-type", Str media)]); ("json", json_thunk json); ("body", Str text);
+      ("unreadable", Bool (is_noval json && text <> ""))]
+
+(* The same body as a stream: how many chunks were read, and whether it was
+ * let go. *)
+let event_chunks (chunks : string list) : value * int ref * int ref =
+  let left = ref chunks and read = ref 0 and released = ref 0 in
+  let next () = match !left with
+    | [] -> Noval
+    | chunk :: rest -> left := rest; incr read; Str chunk in
+  (jo [("status", Num 200.); ("statusText", Str "OK");
+       ("headers", jo [("content-type", Str event_type)]); ("stream", vfunc0 next);
+       ("cancel", vfunc0 (fun () -> incr released; Noval))],
+   read, released)
+
+let event_client (opts : value) (answer : value) : sdk_client =
+  let given = match opts with Map _ -> clone opts | _ -> empty_map () in
+  place given (id_home "base") (Str "http://events.test");
+  place given "auth" (auth_off ());
+  place given "system" (jo [("fetch", vfunc0 (fun () -> answer))]);
+  Sdk_client.make (at_path given)
+
+(* One operation through the pipeline's own steps, whose request is answered
+ * so. *)
+let event_call ?(opts = Noval) (opname : string) (answer : value) : ctx * result =
+  let cl = event_client opts answer in
+  let ctx = mk_ctx cl opname in
+  ctx.c_op <- new_operation (jo [("name", Str opname)]);
+  ctx.c_point <- jo [("response", jo [("kind", Str "json"); ("media", Str "application/json")]);
+                     ("transform", jo [("res", Str "`body.item`")])];
+  ctx.c_spec <- Some (full_spec ());
+  let u = cl.cl_utility in
+  ignore (u.u_make_request ctx);
+  ignore (u.u_make_response ctx);
+  match u.u_make_result ctx with
+  | (Some result, None) -> (ctx, result)
+  | _ -> failwith (opname ^ ": no result")
+
+let event_record (text : string) : value = jo [("$body", Str text)]
+
+let event_code (result : result) : string =
+  match result.rt_err with Some e -> e.err_code | None -> "none"
+
+let event_bound () : value = jo [("limit", jo [("buffer", Num 64.)])]
+
+let check_event (label : string) (got : value) (want : value) : unit =
+  check (label ^ ": got " ^ stringify got) (veq got want)
+
+let () =
+  test "event_stream.its_text_is_the_record_which_no_response_transform_reads" (fun () ->
+      List.iter (fun opname ->
+          let (_, result) = event_call opname (event_answer event_text) in
+          check (opname ^ " ok") result.rt_ok;
+          check_event (opname ^ " text") result.rt_text (Str event_text);
+          check_event (opname ^ " record") result.rt_resdata (event_record event_text))
+        ["load"; "create"; "update"; "patch"; "remove"]);
+
+  test "event_stream.its_type_counts_in_any_case_and_with_parameters" (fun () ->
+      List.iter (fun media ->
+          let (_, result) = event_call "create" (event_answer ~media event_text) in
+          check_event media result.rt_resdata (event_record event_text))
+        [event_type ^ "; charset=utf-8"; "TEXT/Event-Stream"; event_type ^ ";x=y"]);
+
+  test "event_stream.an_empty_one_is_an_empty_text_and_a_204_has_none" (fun () ->
+      let (_, empty) = event_call "load" (event_answer "") in
+      check "empty ok" empty.rt_ok;
+      check_event "empty" empty.rt_resdata (event_record "");
+      let (_, none) = event_call "load" (event_answer ~status:204 "") in
+      check "204 ok" none.rt_ok;
+      check "204 has no record" (is_nullish none.rt_resdata));
+
+  (* A server may send plain JSON under this type, which has always given its
+   * record. *)
+  test "event_stream.a_body_that_is_one_json_value_is_its_record_not_a_text" (fun () ->
+      let record = jo [("id", Str "e1")] in
+      let (_, result) =
+        event_call "load" (event_answer ~json:(jo [("item", record)]) "{\"item\": {\"id\": \"e1\"}}") in
+      check_event "record" result.rt_resdata record);
+
+  test "event_stream.a_stream_a_transport_hands_over_is_read_once_and_let_go_past_the_bound" (fun () ->
+      let (two, _, released) = event_chunks ["data: one\n\n"; "data: two\n\n"] in
+      let (_, result) = event_call "load" two in
+      check_event "its chunks" result.rt_resdata (event_record "data: one\n\ndata: two\n\n");
+      check_int "read to its end" !released 0;
+      let (one, _, _) = event_chunks ["{\"item\": {\"id\":"; " \"e1\"}}"] in
+      let (_, result) = event_call "load" one in
+      check_event "one JSON value" result.rt_resdata (jo [("id", Str "e1")]);
+      let (word, _, _) = event_chunks ["true: one\n\n"] in
+      let (_, result) = event_call "load" word in
+      check_event "a word JSON has" result.rt_resdata (event_record "true: one\n\n");
+      let chunk = String.make 40 'x' in
+      let (long, read, released) = event_chunks [chunk; chunk; chunk] in
+      let (_, result) = event_call ~opts:(event_bound ()) "load" long in
+      check_str "past the bound" (event_code result) "response_too_large";
+      check_int "read no further" !read 2;
+      check_int "let go" !released 1);
+
+  test "event_stream.a_list_another_type_and_a_failed_status_keep_their_errors" (fun () ->
+      List.iter (fun (opname, status, media, code) ->
+          let (_, result) = event_call opname (event_answer ~status ~media event_text) in
+          check (media ^ " failed") (not result.rt_ok);
+          check_str media (event_code result) code;
+          let said = match result.rt_err with Some e -> e.err_msg | None -> "" in
+          check said (substr_contains said "body: event: ping"))
+        [("list", 200, event_type, "response_content_type");
+         ("load", 200, "text/html", "response_content_type");
+         ("load", 200, "text/plain", "response_content_type");
+         ("load", 401, event_type, "request_status")]);
+
+  test "event_stream.it_is_held_to_limit_buffer" (fun () ->
+      let text = String.make 64 'x' in
+      let (_, kept) = event_call ~opts:(event_bound ()) "load" (event_answer text) in
+      check_event "at the bound" kept.rt_resdata (event_record text);
+      let (_, refused) = event_call ~opts:(event_bound ()) "load" (event_answer (text ^ "x")) in
+      check_str "past it" (event_code refused) "response_too_large");
+
+  test "event_stream.a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file" (fun () ->
+      let secret = "PIPELINE-STREAM-a1b2c3d4e5f6" in
+      let opts = jo [("clean", jo [("values", lst [Str secret]); ("mask", Str "[redacted]")])] in
+      let (ctx, result) = event_call ~opts "load" (event_answer ("data: " ^ secret ^ "\n\n")) in
+      check_event "the copy" ((cu ctx).u_clean ctx result.rt_body) (event_record "data: [redacted]\n\n"));
+
+  test "event_stream.direct_answers_its_text_as_the_data" (fun () ->
+      let answered answer =
+        Sdk_client.direct (event_client Noval answer)
+          (jo [("method", Str "POST"); ("path", Str "/thing"); ("body", jo [("stream", Bool true)])]) in
+      List.iter (fun text ->
+          let res = answered (event_answer ~media:(event_type ^ "; charset=utf-8") text) in
+          check_event "ok" (getp res "ok") (Bool true);
+          check_event "data" (getp res "data") (Str text);
+          check_event "text" (getp res "text") (Str text);
+          check "no error" (is_noval (getp res "err")))
+        [event_text; ""];
+      let record = jo [("id", Str "e1")] in
+      check_event "one JSON value"
+        (getp (answered (event_answer ~json:record "{\"id\": \"e1\"}")) "data") record;
+      List.iter (fun (status, media, said) ->
+          let res = answered (event_answer ~status ~media event_text) in
+          check_event media (getp res "ok") (Bool false);
+          check said (substr_contains (stringify (getp res "err")) said))
+        [(200, "text/html", "expected JSON, got text/html"); (401, event_type, "request: 401: ERR")])

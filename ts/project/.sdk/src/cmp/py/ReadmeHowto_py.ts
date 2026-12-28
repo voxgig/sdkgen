@@ -9,7 +9,7 @@ import {
 
 import { pyObject, testExample } from './utility_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -43,7 +43,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = primaryOp
     ? `# Entity ops return the entity${'list' === primaryOp ? ', and list one per record' : ''}; they raise on error.
-${eVar} = client.${eName}().${primaryOp}(${test.arg})
+${eVar} = client.${pyAccessor(eName)}().${primaryOp}(${test.arg})
 # data_get() on an entity reads its mock response record`
     : `result = client.direct({"path": "/api/resource", "method": "GET"})
 print(result)`

@@ -1485,7 +1485,8 @@ object SecretsTestMain {
   private def exchangeClient(fetch: BiFunction[String, JMap[String, Object], Object],
       exchange: (String, Object)*): ProjectNameSDK =
     withSecrets { extend =>
-      val opts = keyed(jmap("base" -> BASE, "system" -> jmap("fetch" -> fetch),
+      // The project may give every client a prefix, which the paths a test names leave out.
+      val opts = keyed(jmap("base" -> BASE, "path" -> jmap("prefix" -> ""), "system" -> jmap("fetch" -> fetch),
         "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts(exchange*)))
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
       SdkTestSupport.extendedClient(opts)
@@ -1665,7 +1666,7 @@ object SecretsTestMain {
     w.expires = Some(3600)
     var client = grant(w, clientStore())
     client.direct(probe)
-    client.direct(probe)
+    client.direct(jmap("path" -> "/next"))
     eqi("grant.kept", 1, w.token().length)
     granted(w, GRANTFORM, CLIENTPAIR, "without a scope")
     if (2 <= w.api().length) credentialIs("grant.next", w.authof(w.api()(1)), "ACCESS01")

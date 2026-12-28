@@ -874,8 +874,10 @@ func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
 		return map[string]any{"status": 200, "ok": true,
 			"json": func() (any, error) { return map[string]any{}, nil }}, nil
 	})
+	// A project may start cache for every client, which would answer the repeats.
 	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": keylessBase, "auth": map[string]any{"active": false},
-		"headers": map[string]any{"x-probe-a": "1"}, "utility": map[string]any{"fetcher": fetcher}}))
+		"headers": map[string]any{"x-probe-a": "1"}, "utility": map[string]any{"fetcher": fetcher},
+		"feature": map[string]any{"cache": map[string]any{"active": false}}}))
 	if nil != err {
 		t.Fatal(err)
 	}
@@ -1412,6 +1414,11 @@ type refusal struct {
 // argument, which the match gives or not.
 func answer401(t *testing.T, options map[string]any, scheme map[string]any, match map[string]any) refusal {
 	t.Helper()
+	return refusedCall(t, options, scheme, map[string]any{"reqmatch": match})
+}
+
+func refusedCall(t *testing.T, options map[string]any, scheme map[string]any, call map[string]any) refusal {
+	t.Helper()
 	var wire keylessRequest
 	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
 		wire = keylessRequest{url: fullurl, headers: lowered(fetchdef)}
@@ -1432,7 +1439,7 @@ func answer401(t *testing.T, options map[string]any, scheme map[string]any, matc
 	}
 	point := map[string]any{"parts": []any{}, "args": args,
 		"params": []any{}, "alias": map[string]any{}, "transform": map[string]any{}}
-	ctx := utility.MakeContext(map[string]any{"opname": "list", "point": point, "reqmatch": match},
+	ctx := utility.MakeContext(merged(map[string]any{"opname": "list", "point": point}, call),
 		client.GetRootCtx())
 	if _, err := utility.MakeSpec(ctx); nil != err {
 		t.Fatal(err)
@@ -1919,6 +1926,13 @@ func TestConstructionWhatACallPassesReplacesTheClientsWhateverAHeadersCase(t *te
 			}
 			if want != carried(argued.wire, one.scheme) {
 				t.Errorf("an argument with %v: %+v", given, argued.wire)
+			}
+			// Through a binary handle, what the entity's match holds is the call's own.
+			handled := refusedCall(t, given, one.scheme, map[string]any{
+				"match": map[string]any{name: "HELD01"},
+				"ctrl":  map[string]any{"transfer": map[string]any{"slot": "", "direction": "write"}}})
+			if strings.Replace(want, "CALL01", "HELD01", 1) != carried(handled.wire, one.scheme) {
+				t.Errorf("a handle with %v: %+v", given, handled.wire)
 			}
 			sent++
 		}

@@ -3,6 +3,7 @@
 // harness (mirrors java test/FeatureTest.java). Each block runs only when
 // its feature is present in this SDK.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -72,6 +73,26 @@ static Value collectFn(Value sink) { // Consumer<record>
 
 template <typename T>
 static FhFeature FF(std::shared_ptr<T> f, const Value& opts) { return fhF(f, opts); }
+
+// A mock transport that answers each request by its number.
+static FetcherFn serverOf(std::shared_ptr<FhRecorder> rec) {
+  return [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+}
+
+// What a feature that lists its records on the client keeps of them. The
+// default, where max is -1, keeps a thousand.
+struct MaxCase { int records; int kept; int max; };
+static const MaxCase MAX_CASES[] = {{3, 2, 2}, {3, 0, 0}, {1001, 1000, -1}};
+
+static Value withMax(const MaxCase& c, const Value& options) {
+  if (0 <= c.max) map_put(options, "max", Value(c.max));
+  return options;
+}
+
+// What the oldest record the feature still has says under a key.
+static Value oldest(const Value& records, const std::string& key) {
+  return records.as_list()->empty() ? Value::undef() : getp(records.as_list()->front(), key);
+}
 
 // ============================ netsim ===================================
 
@@ -152,6 +173,18 @@ static void netsim_rateLimitTimes429RetryAfter() {
   FhOpResult res = h->op(fhOp("load"));
   ASSERT_EQ(res.result->status, 429, "expected 429");
   ASSERT_EQ_VAL(getp(res.result->headers, "retry-after"), Value("3"), "expected retry-after 3");
+}
+
+static void netsim_keepsTheLastMaxRecords() {
+  if (!have({"netsim"})) return;
+  for (const auto& c : MAX_CASES) {
+    auto f = std::make_shared<NetsimFeature>();
+    auto h = fhMake(nullptr, {FF(f, withMax(c, fhMap({{"errorTimes", Value(1)}, {"failTimes", Value(2)}})))});
+    for (int n = 0; n < c.records; n++) h->op(fhOp("load"));
+    ASSERT_EQ(f->calls, c.records, "every call is counted");
+    ASSERT_EQ((int)f->applied.as_list()->size(), c.kept, "the records kept");
+    if (0 < c.kept) ASSERT_EQ_VAL(oldest(f->applied, "failStatus"), Value(503), "the oldest record went first");
+  }
 }
 
 static void netsim_inactiveDoesNotWrap() {
@@ -287,6 +320,23 @@ static void retry_givesUpAfterBudget() {
   ASSERT_EQ(h->op(fhOp("load")).result->status, 500, "expected final 500");
 }
 
+static void retry_keepsTheLastMaxRecords() {
+  if (!have({"retry"})) return;
+  for (const auto& c : MAX_CASES) {
+    FhClock clock;
+    auto rec = std::make_shared<FhRecorder>();
+    int records = c.records;
+    rec->reply = [records](int n, const Value&) { return fhResponse(n <= records ? 503 : 200, vmap(), Value::undef()); };
+    auto f = std::make_shared<RetryFeature>();
+    auto h = fhMake(serverOf(rec), {FF(f, withMax(c, fhMap({{"retries", Value(records)}, {"minDelay", Value(1)},
+        {"factor", Value(1)}, {"jitter", Value(false)}, {"sleep", clock.sleepFn()}})))});
+    ASSERT_TRUE(h->op(fhOp("load")).ok, "expected success after the retries");
+    ASSERT_EQ(f->attempts, records, "every retry is counted");
+    ASSERT_EQ((int)f->retries.as_list()->size(), c.kept, "the records kept");
+    if (0 < c.kept) ASSERT_EQ_VAL(oldest(f->retries, "attempt"), Value(2), "the oldest record went first");
+  }
+}
+
 static void retry_doesNotRetryNonRetryableStatus() {
   if (!have({"retry"})) return;
   auto rec = std::make_shared<FhRecorder>();
@@ -374,6 +424,46 @@ static void retry_retriesTransportErrorThenReturnsIt() {
   FhOpResult res = h->op(fhOp("load"));
   ASSERT_FALSE(res.ok, "expected failure");
   ASSERT_EQ(*n, 3, "expected 3 attempts");
+}
+
+static void retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+  if (!have({"retry"})) return;
+  struct Case { std::string code; int sent; int records; long long ms; };
+  const std::vector<Case> cases = {
+    {"fetch_getonly_block", 1, 0, 0}, {"fetch_invalid", 1, 0, 0}, {"hmac_secret", 1, 0, 0}, {"request_aborted", 1, 0, 0},
+    {"timeout", 3, 2, 3}, {"netsim_conn", 3, 2, 3}, {"custom", 3, 2, 3}};
+  for (const auto& c : cases) {
+    FhClock clock;
+    auto n = std::make_shared<int>(0);
+    const std::string code = c.code;
+    FetcherFn server = [n, code](CtxPtr ctx, const std::string&, const Value&) -> Value {
+      (*n)++;
+      throw ctx->makeError(code, "no answer");
+    };
+    auto rf = std::make_shared<RetryFeature>();
+    auto h = fhMake(server, {FF(rf, fhMap({{"retries", Value(2)}, {"minDelay", Value(1)}, {"jitter", Value(false)}, {"sleep", clock.sleepFn()}}))});
+    ASSERT_FALSE(h->op(fhOp("load")).ok, code + ": expected failure");
+    ASSERT_EQ(*n, c.sent, code + ": requests sent");
+    ASSERT_EQ((int)rf->retries.as_list()->size(), c.records, code + ": records");
+    ASSERT_EQ(clock.t, c.ms, code + ": ms waited");
+  }
+}
+
+static void retry_aClientWithNoTransportIsRefusedOnce() {
+  if (!have({"retry"})) return;
+  FhClock clock;
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(fhMap({{"base", Value("http://127.0.0.1:9")},
+    {"auth", fhMap({{"active", Value(false)}})},
+    {"feature", fhMap({{"retry", fhMap({{"active", Value(true)}, {"sleep", clock.sleepFn()}})}})}})));
+  std::string code = "answered";
+  try {
+    client->getUtility()->fetcher(client->getRootCtx(), "http://127.0.0.1:9/w",
+      fhMap({{"method", Value("GET")}, {"headers", vmap()}}));
+  } catch (const SdkErrorPtr& e) {
+    code = e->code;
+  }
+  ASSERT_TRUE(code == "fetch_no_transport", "expected fetch_no_transport, got " + code);
+  ASSERT_TRUE(0 == clock.t, "a refusal waits for nothing");
 }
 
 static void retry_theRecordMasksASecretItsErrorQuotes() {
@@ -605,6 +695,213 @@ static void cache_doesNotCacheNon2xx() {
   ASSERT_EQ(f->bypass, 2, "expected 2 bypasses");
 }
 
+// Changes an answer where a later one would show it: at its top and below it.
+static void change(const Value& data) {
+  setp(vs::getelem(getp(data, "list"), Value(1)), "deep", Value("changed"));
+  setp(data, "id", Value("changed"));
+}
+
+static Value readJson(const Value& res) {
+  vs::Injection inj(Value::undef(), Value::undef());
+  return mapget(res, "json").as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+}
+
+static void cache_eachAnswerHasABodyOfItsOwn() {
+  if (!have({"cache"})) return;
+  const std::string text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5,"
+                           "\"none\":null,\"empty\":[],\"bare\":{}}";
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [text](int, const Value&) { return fhTexted(text, Value::undef()); };
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake(serverOf(rec), {FF(f, fhMap({{"ttl", Value(10000)}}))});
+  FhOpResult miss = h->op(fhOp("load").setPath("/w/1"));
+  FhOpResult hit = h->op(fhOp("load").setPath("/w/1"));
+  for (const auto& answer : {miss, hit}) {
+    ASSERT_EQ(vs::jsonify(answer.data, 0), text, "the answer");
+    change(answer.data);
+    ASSERT_EQ(vs::jsonify(h->op(fhOp("load").setPath("/w/1")).data, 0), text,
+              "a change to one answer reached a later one");
+  }
+  ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  ASSERT_EQ_VAL(hit.ctx->response->body, Value(text), "the text of a hit");
+  // An entry counts the values it holds beside its text.
+  ASSERT_EQ(f->size, text.size(), "the entry is the text alone");
+}
+
+static void cache_aByteOrderMarkStaysInTheTextAlone() {
+  if (!have({"cache"})) return;
+  const std::string text = "\xEF\xBB\xBF{\"id\":\"w1\"}";
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [text](int, const Value&) {
+    Value res = fhTexted("{\"id\":\"w1\"}", Value::undef());
+    map_put(res, "body", Value(text));
+    return res;
+  };
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake(serverOf(rec), {FF(f, fhMap({{"ttl", Value(10000)}}))});
+  for (int n = 0; n < 2; n++) {
+    FhOpResult answer = h->op(fhOp("load").setPath("/w/1"));
+    ASSERT_EQ(vs::jsonify(answer.data, 0), std::string("{\"id\":\"w1\"}"), "the answer");
+    ASSERT_EQ_VAL(answer.ctx->response->body, Value(text), "the text");
+  }
+  ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  ASSERT_EQ(f->size, text.size(), "the entry is the marked text alone");
+}
+
+// Read from its text, each number would be an integer.
+static void cache_valuesComeBackAsTheTransportGaveThem() {
+  if (!have({"cache"})) return;
+  auto made = [] {
+    return fhMap({{"id", Value("w1")}, {"moons", Value(3.0)},
+                  {"list", vlist({Value(1.0), fhMap({{"deep", Value(true)}})})}});
+  };
+  for (const std::string text : {"not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}"}) {
+    Value seed = made();
+    auto rec = std::make_shared<FhRecorder>();
+    rec->reply = [seed, text](int, const Value&) {
+      Value res = fhResponse(200, seed, Value::undef());
+      map_put(res, "body", Value(text));
+      return res;
+    };
+    auto h = fhMake(serverOf(rec), {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}}))});
+    for (int n = 0; n < 2; n++) {
+      Value seen = h->op(fhOp("load").setPath("/w/1")).data;
+      ASSERT_EQ_VAL(seen, made(), "answer " + std::to_string(n));
+      ASSERT_TRUE(getp(seen, "moons").is_double(), "the number keeps its type");
+      change(seen);
+      ASSERT_EQ_VAL(seed, made(), "a change reached the transport's own value");
+    }
+    map_put(seed, "id", Value("theirs"));
+    ASSERT_EQ_VAL(h->op(fhOp("load").setPath("/w/1")).data, made(), "the entry holds the transport's own value");
+    ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  }
+}
+
+static void cache_keepsWhatAWrapperBeneathItChanged() {
+  if (!have({"cache"})) return;
+  auto ours = [] { return fhMap({{"id", Value("w1")}, {"name", Value("ours")}}); };
+  for (bool inPlace : {true, false}) {
+    auto rec = std::make_shared<FhRecorder>();
+    rec->reply = [ours, inPlace](int, const Value&) {
+      Value res = fhTexted("{\"id\":\"w1\",\"name\":\"theirs\"}", Value::undef());
+      if (inPlace) map_put(readJson(res), "name", Value("ours"));
+      else map_put(res, "json", json_thunk(ours()));
+      return res;
+    };
+    auto h = fhMake(serverOf(rec), {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}}))});
+    for (int n = 0; n < 2; n++) {
+      ASSERT_EQ_VAL(h->op(fhOp("load").setPath("/w/1")).data, ours(),
+                    (inPlace ? "in place: answer " : "its own json: answer ") + std::to_string(n));
+    }
+    ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  }
+}
+
+static void cache_handsOnUnreadWhatItWillNotStore() {
+  if (!have({"cache"})) return;
+  const std::string over(99, 'x');
+  struct Case { std::string what; Value res; int reads; };
+  const std::vector<Case> cases = {
+    {"a text over the bound", fhTexted("\"" + over + "\"", Value::undef()), 0},
+    {"no lifetime", fhTexted("\"x\"", fhMap({{"cache-control", Value("no-store")}})), 0},
+    // How long values are shows only once they are read.
+    {"values over the bound", fhResponse(200, Value(over), Value::undef()), 1},
+  };
+  for (const auto& c : cases) {
+    Value want = readJson(c.res);
+    auto seen = std::make_shared<int>(0);
+    vs::Injector counted = [want, seen](vs::Injection&, const Value&, const std::string&, const Value&) {
+      ++*seen;
+      return want;
+    };
+    map_put(c.res, "json", Value(counted));
+    Value res = c.res;
+    auto f = std::make_shared<CacheFeature>();
+    auto h = fhMake([res](CtxPtr, const std::string&, const Value&) { return res; },
+                    {FF(f, fhMap({{"ttl", Value(10000)}, {"size", fhMap({{"max", Value(100)}})}}))});
+    Value out = h->utility->fetcher(h->rootctx, "http://api.test/w/1", fhMap({{"method", Value("GET")}}));
+    ASSERT_EQ(*seen, c.reads, "times the json was read: " + c.what);
+    ASSERT_EQ_VAL(readJson(out), want, c.what);
+    ASSERT_EQ(f->bypass, 1, c.what);
+    ASSERT_EQ(f->size, (size_t)0, c.what);
+  }
+}
+
+static void cache_aMaxOfZeroOrBelowStoresNothing() {
+  if (!have({"cache"})) return;
+  for (int max : {0, -1}) {
+    int calls = 0;
+    auto f = std::make_shared<CacheFeature>();
+    auto h = fhMake([&](CtxPtr, const std::string&, const Value&) {
+      return fhTexted("\"" + std::to_string(++calls) + "\"", Value::undef());
+    }, {FF(f, fhMap({{"max", Value(max)}}))});
+    const std::string at = " at a max of " + std::to_string(max);
+    ASSERT_EQ_VAL(h->op(fhOp("load")).data, Value("1"), "the first read" + at);
+    ASSERT_EQ_VAL(h->op(fhOp("load")).data, Value("2"), "the second read" + at);
+    ASSERT_EQ(f->hit, 0, "hits" + at);
+    ASSERT_EQ(f->miss, 0, "misses" + at);
+    ASSERT_EQ(f->bypass, 2, "passed by" + at);
+    ASSERT_EQ((int)f->size, 0, "total" + at);
+  }
+}
+
+static void cache_boundsTheTextOfTheStore() {
+  if (!have({"cache"})) return;
+  auto sized = [](const std::string& path) { return "/large" == path ? 90 : "/over" == path ? 101 : 40; };
+  int calls = 0;
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake([&](CtxPtr, const std::string& url, const Value&) {
+    calls++;
+    return fhTexted("\"" + std::string(sized(url.substr(std::string("http://api.test").size())) - 2, 'x') + "\"",
+                    Value::undef());
+  }, {FF(f, fhMap({{"ttl", Value(10000)}, {"size", fhMap({{"max", Value(100)}})}}))});
+  struct Step { std::string path; int calls; size_t total; };
+  const std::vector<Step> steps = {
+    {"/a", 1, 40}, {"/b", 2, 80},
+    // The oldest goes, and the two newest stay.
+    {"/c", 3, 80}, {"/b", 3, 80}, {"/c", 3, 80},
+    // Longer than the bound by itself: handed on whole, and nothing goes.
+    {"/over", 4, 80}, {"/b", 4, 80},
+    {"/large", 5, 90}, {"/large", 5, 90}, {"/b", 6, 40},
+  };
+  for (const auto& step : steps) {
+    Value data = h->op(fhOp("load").setPath(step.path)).data;
+    ASSERT_EQ((int)as_str(data).size(), sized(step.path) - 2, "read of " + step.path);
+    ASSERT_EQ(calls, step.calls, "calls after " + step.path);
+    ASSERT_EQ(f->size, step.total, "total after " + step.path);
+  }
+  ASSERT_EQ(f->bypass, 1, "expected 1 bypass");
+}
+
+static void cache_anEntryGivesItsTextBack() {
+  if (!have({"cache"})) return;
+  FhClock clock;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int n, const Value&) {
+    return 9 == n ? fhResponse(500, Value::undef(), Value::undef())
+                  : fhTexted("\"" + std::to_string(n) + "\"", Value::undef());
+  };
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake(serverOf(rec), {FF(f, fhMap({{"ttl", Value(10000)}, {"max", Value(2)}, {"now", clock.nowFn()}}))});
+  struct Step { std::string op; std::string path; int wait; size_t total; };
+  const std::vector<Step> steps = {
+    {"load", "/a", 0, 3},
+    {"load", "/a", 20000, 3}, // replaces the expired one
+    {"load", "/b", 0, 6},
+    {"load", "/c", 0, 6}, // evicts /a
+    {"update", "/b", 0, 3},
+    {"update", "/c", 0, 0},
+    {"load", "/d", 0, 3},
+    {"load", "/e", 20000, 6},
+    {"load", "/d", 0, 3}, // expired, and the read then failed
+  };
+  for (const auto& step : steps) {
+    clock.advance(step.wait);
+    h->op(fhOp(step.op).setPath(step.path));
+    ASSERT_EQ(f->size, step.total, step.op + " " + step.path);
+  }
+}
+
 static void cache_passesOtherThanJsonByUnread() {
   if (!have({"cache"})) return;
   auto rec = std::make_shared<FhRecorder>();
@@ -688,6 +985,45 @@ static void cache_keysOnRequestHeaders() {
   ASSERT_EQ((int)rec->calls.size(), 2, "a second tenant was served the first tenant's entry");
   h->op(fhOp("load").setPath("/w/1").setHeaders(fhMap({{"x-tenant", Value("tenant-b")}})));
   ASSERT_EQ((int)rec->calls.size(), 2, "the same headers did not share an entry");
+}
+
+static void cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+  if (!have({"cache", "clienttrack", "telemetry"})) return;
+  // Each writer, under names of its own as well, and a header of the caller's.
+  std::vector<std::pair<FhFeature, std::string>> cases = {
+      {FF(std::make_shared<ClienttrackFeature>(), fhMap({})), "X-Client-Id"},
+      {FF(std::make_shared<ClienttrackFeature>(),
+          fhMap({{"headers", fhMap({{"request", Value("X-Call")}})}})), "X-Request-Id"},
+      {FF(std::make_shared<TelemetryFeature>(), fhMap({})), "X-Mine"},
+      {FF(std::make_shared<TelemetryFeature>(),
+          fhMap({{"headers", fhMap({{"trace", Value("X-A")}, {"span", Value("X-B")},
+                                    {"parent", Value("X-C")}})}})), "traceparent"},
+  };
+  for (const auto& c : cases) {
+    auto rec = std::make_shared<FhRecorder>();
+    FetcherFn server = [rec](CtxPtr x, const std::string& u, const Value& fd) { return rec->fetch(x, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}})), c.first});
+    std::vector<int> sent;
+    for (const char* mine : {"", "", "a", "b", "b"}) {
+      Value headers = fhMap({});
+      if (*mine) map_put(headers, c.second, Value(mine));
+      h->op(fhOp("load").setPath("/w/1").setHeaders(headers));
+      sent.push_back((int) rec->calls.size());
+    }
+    ASSERT_TRUE((std::vector<int>{1, 1, 2, 3, 3}) == sent, "requests sent beside " + c.second);
+  }
+}
+
+static void cache_idempotencyKeysKeepTwoEqualWritesApart() {
+  if (!have({"cache", "idempotency"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(),
+                              fhMap({{"methods", vlist({Value("GET"), Value("POST")})}})),
+                           FF(std::make_shared<IdempotencyFeature>(), Value::undef())});
+  h->op(fhOp("create").setPath("/w"));
+  h->op(fhOp("create").setPath("/w"));
+  ASSERT_EQ((int)rec->calls.size(), 2, "the second write was served from the cache");
 }
 
 static void cache_aWriteDropsItsCollection() {
@@ -946,6 +1282,20 @@ static void telemetry_injectedIdgenAndClock() {
   ASSERT_EQ(as_long(getp((*f->spans.as_list())[0], "durationMs")), (long long)0, "expected 0ms span");
 }
 
+static void telemetry_keepsTheLastMaxSpans() {
+  if (!have({"telemetry"})) return;
+  for (const auto& c : MAX_CASES) {
+    Value exported = vlist();
+    auto f = std::make_shared<TelemetryFeature>();
+    auto h = fhMake(nullptr, {FF(f, withMax(c, fhMap({{"exporter", collectFn(exported)}})))});
+    for (int n = 1; n <= c.records; n++) h->op(fhOp("load").setEntity("w" + std::to_string(n)));
+    ASSERT_EQ((int)exported.as_list()->size(), c.records, "every span is exported");
+    ASSERT_EQ((int)f->spans.as_list()->size(), c.kept, "the spans kept");
+    ASSERT_EQ(f->activeSpans, 0, "no span is open");
+    if (0 < c.kept) ASSERT_EQ_VAL(oldest(f->spans, "name"), Value("w2.load"), "the oldest span went first");
+  }
+}
+
 static void telemetry_inactiveRecordsNothing() {
   if (!have({"telemetry"})) return;
   auto f = std::make_shared<TelemetryFeature>();
@@ -955,6 +1305,19 @@ static void telemetry_inactiveRecordsNothing() {
 }
 
 // ============================ debug ====================================
+
+static void debug_aMaxOfZeroOrBelowKeepsNothing() {
+  if (!have({"debug"})) return;
+  for (int max : {0, -1}) {
+    Value seen = vlist();
+    auto f = std::make_shared<DebugFeature>();
+    auto h = fhMake(nullptr, {FF(f, fhMap({{"max", Value(max)}, {"onEntry", collectFn(seen)}}))});
+    h->op(fhOp("load"));
+    h->op(fhOp("list"));
+    ASSERT_EQ((int)f->entries.as_list()->size(), 0, "entries kept at a max of " + std::to_string(max));
+    ASSERT_EQ((int)seen.as_list()->size(), 2, "entries handed on at a max of " + std::to_string(max));
+  }
+}
 
 static void debug_redactsAndHonoursOnEntryMax() {
   if (!have({"debug"})) return;
@@ -1246,6 +1609,19 @@ static void actionKeys_costActionFallsBackToOperationRate() {
 
 // ============================ audit ====================================
 
+static void audit_aMaxOfZeroOrBelowKeepsNothing() {
+  if (!have({"audit"})) return;
+  for (int max : {0, -1}) {
+    Value sunk = vlist();
+    auto f = std::make_shared<AuditFeature>();
+    auto h = fhMake(nullptr, {FF(f, fhMap({{"max", Value(max)}, {"sink", collectFn(sunk)}}))});
+    h->op(fhOp("load"));
+    h->op(fhOp("list"));
+    ASSERT_EQ((int)f->records.as_list()->size(), 0, "records kept at a max of " + std::to_string(max));
+    ASSERT_EQ((int)sunk.as_list()->size(), 2, "records handed on at a max of " + std::to_string(max));
+  }
+}
+
 static void audit_oneRecordPerOpSinkActor() {
   if (!have({"audit", "netsim"})) return;
   Value sunk = vlist();
@@ -1381,6 +1757,299 @@ static void clienttrack_inactiveStampsNothing() {
 }
 
 // ============================ paging ===================================
+
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves. One with `answers` gets them in
+// turn, and its record is that of the last one.
+static const char* PAGING_CASES = R"json(
+[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+  {"name": "a blank cursor",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a blank header",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+  {"name": "a cursor of 0", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+    "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a next page of 0",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "0"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a next page of false",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "more pages by their number", "query": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+      {"res": {"has_more": false}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "more pages by their number in the body", "fields": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "more pages and nothing to ask with",
+    "answers": [{"res": {"has_more": true}}],
+    "urls": ["/w?page=1"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
+    "answers": [{"res": {"next": "/w?page=1"}}],
+    "urls": ["/w?limit=5&page=1"],
+    "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+  {"name": "the page number just asked for",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+  {"name": "a cursor that comes back",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+  {"name": "a scroll until a page is empty", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+      {"res": [2], "headers": {"x-cursor": "s1"}},
+      {"res": [], "headers": {"x-cursor": "s1"}}],
+    "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "an empty page with a new cursor", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": "c2"}},
+      {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+    "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+    "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+    "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+  {"name": "a cursor beside an empty next cursor",
+    "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link to another origin",
+    "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+    "urls": ["/w?page=1"],
+    "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+      "hasMore": false, "unreachable": true}},
+  {"name": "a URL for the next page",
+    "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a path for the next page",
+    "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number where a next is a link", "options": {"next": "url"},
+    "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a next that is a page number", "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link inside a next",
+    "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+      {"res": {"next": {"page": 4}}}],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+    "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a next that is a flag", "query": ["page"],
+    "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+    "answers": [{"res": {"meta": {"after": true}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": {"id": 5}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+    "body": {"about": "x"},
+    "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+      {"res": {"next_cursor": {}}}],
+    "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+    "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+  {"name": "a page count", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+    "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+    "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+      {"res": {"pages": [3], "limit": 2, "total": 4}}],
+    "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+  {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+      {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+    "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size of 0", "query": ["page"],
+    "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next link whose URL holds a comma", "query": ["page"],
+    "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+    "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a link that is not next", "query": ["page"],
+    "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside an empty header", "query": ["page"],
+    "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a next of null", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3, "next": null}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+    "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count on a route that takes no page",
+    "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+      {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+    "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+      {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+      {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+    "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+    "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+  {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+    "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+]
+)json";
+
+// A point as the generated config writes it.
+static Value pagingPoint(const Value& c) {
+  Value names = getp(c, "vars");
+  if (names.is_list()) {
+    Value vars = vlist();
+    for (const auto& name : *names.as_list()) vars.as_list()->push_back(fhMap({{"name", name}}));
+    Value places = fhMap({{"connpath", Value("data.w")}, {"cursor", Value("pageInfo.endCursor")},
+      {"more", Value("pageInfo.hasNextPage")}});
+    return fhMap({{"kind", Value("graphql")}, {"method", Value("POST")},
+      {"graphql", fhMap({{"vars", vars}, {"page", places}})}});
+  }
+  Value transform = fhMap({{"res", Value("`body.items`")}});
+  Value page = getp(c, "page");
+  if (page.is_map()) {
+    Value parts = vmap();
+    for (const auto& kv : *page.as_map()) {
+      map_put(parts, kv.first, Value("`" + kv.second.as_string() + "`"));
+    }
+    map_put(transform, "page", parts);
+  }
+  Value query = vlist();
+  for (const auto& kv : Struct::items(getp(c, "query"))) {
+    query.as_list()->push_back(fhMap({
+      {"name", pair_val(kv)}, {"orig", pair_val(kv)}, {"kind", Value("query")}}));
+  }
+  Value point = fhMap({{"kind", Value("http")}, {"method", Value("GET")},
+    {"args", fhMap({{"query", query}})}, {"transform", transform}});
+  Value fields = getp(c, "fields");
+  if (fields.is_list()) {
+    map_put(point, "method", Value("POST"));
+    map_put(point, "fields", fields);
+  }
+  return point;
+}
+
+static void paging_followsWhatTheConfigSays() {
+  if (!have({"paging"})) return;
+  Value cases = vs::parse_json(PAGING_CASES);
+  for (const auto& c : *cases.as_list()) {
+    std::string name = as_str(getp(c, "name"));
+    auto rec = std::make_shared<FhRecorder>();
+    Value answers = getp(c, "answers").is_list() ? getp(c, "answers") : vlist({c});
+    const int pages = static_cast<int>(answers.as_list()->size());
+    rec->reply = [answers, pages](int n, const Value&) {
+      Value answer = (*answers.as_list())[static_cast<size_t>(std::min(n, pages) - 1)];
+      return fhResponse(200, getp(answer, "res"), getp(answer, "headers"));
+    };
+    FetcherFn server = [rec](CtxPtr x, const std::string& u, const Value& fd) { return rec->fetch(x, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), getp(c, "options"))});
+    Value paging = vmap();
+    int n = 0;
+    for (const auto& url : *getp(c, "urls").as_list()) {
+      Value point = pagingPoint(c);
+      h->op(fhOp("list").setMethod(as_str(getp(point, "method"))).setPath("/w").setPoint(point)
+        .setBody(Struct::clone(getp(c, "body"))).setCtrl(fhMap({{"paging", paging}})));
+      ASSERT_EQ_VAL(Value(rec->url(n)), Value("http://api.test" + url.as_string()), name);
+      Value bodies = getp(c, "bodies");
+      if (bodies.is_list()) {
+        Value sent = vs::parse_json(as_str(getp(rec->fetchdef(n), "body")));
+        ASSERT_EQ_VAL(sent, Struct::getelem(bodies, n), name);
+      }
+      if (n + 1 < pages) ASSERT_EQ_VAL(getp(paging, "hasMore"), Value(true), name);
+      if (n + 1 == pages) {
+        for (const auto& kv : *getp(c, "paging").as_map()) {
+          Value got = getp(paging, kv.first);
+          if (kv.second.is_null()) ASSERT_TRUE(is_nullish(got), name + ": " + kv.first);
+          else ASSERT_EQ_VAL(got, kv.second, name + ": " + kv.first);
+        }
+      }
+      n++;
+    }
+  }
+  std::printf("ran %s\n", __func__);
+}
 
 static void paging_stampsPageLimitAndReadsHeaders() {
   if (!have({"paging"})) return;
@@ -1604,6 +2273,21 @@ static void streaming_inactiveIsNoop() {
   FhOpResult res = h->op(fhOp("list").setPath("/w"));
   ASSERT_FALSE(res.result->streaming, "inactive streaming must not attach");
   ASSERT_EQ(f->opened, 0, "expected no opened streams");
+}
+
+static void streaming_aResultLetGoIsFreed() {
+  if (!have({"streaming"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) { return fhResponse(200, vlist({Value(1), Value(2)}), Value::undef()); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<StreamingFeature>(), Value::undef())});
+  std::weak_ptr<Result> kept;
+  {
+    FhOpResult res = h->op(fhOp("list").setPath("/w"));
+    ASSERT_TRUE(res.result->streaming, "expected a streamed result");
+    kept = res.result;
+  }
+  ASSERT_TRUE(kept.expired(), "a result the caller lets go must be freed");
 }
 
 // ============================ proxy ====================================
@@ -2051,8 +2735,11 @@ static int cachedReleased(const std::string& shape) {
   FetcherFn server = [count, shape](CtxPtr, const std::string&, const Value&) -> Value {
     Value headers = "another type than JSON" == shape
       ? vmap({{"content-type", Value(std::string("audio/wav"))}}) : vmap();
-    Value res = "read by its json" == shape ? fhResponse(200, vmap({{"id", Value("w1")}}), headers)
+    bool nullBody = "a null body" == shape;
+    Value res = nullBody || "read by its json" == shape
+      ? fhResponse(200, vmap({{"id", Value("w1")}}), headers)
       : vmap({{"status", Value(200)}, {"statusText", Value("OK")}, {"headers", headers}});
+    if (nullBody) map_put(res, "body", Value(nullptr));
     map_put(res, "stream", Value(vs::Injector([count](vs::Injection&, const Value& arg,
                                                       const std::string&, const Value&) -> Value {
       if (arg.is_string() && "cancel" == arg.as_string()) (*count)++;
@@ -2068,9 +2755,10 @@ static int cachedReleased(const std::string& shape) {
 static void letGo_cache() {
   if (!have({"cache"})) return;
   std::string got = "no reader " + std::to_string(cachedReleased("no reader")) +
+    ", a null body " + std::to_string(cachedReleased("a null body")) +
     ", read by its json " + std::to_string(cachedReleased("read by its json")) +
     ", another type than JSON " + std::to_string(cachedReleased("another type than JSON"));
-  ASSERT_EQ(got, std::string("no reader 1, read by its json 0, another type than JSON 0"),
+  ASSERT_EQ(got, std::string("no reader 1, a null body 1, read by its json 0, another type than JSON 0"),
             "let go: the answer a replay stands in for, its body unread, once");
 }
 
@@ -2097,6 +2785,7 @@ int main() {
   T_RUN(netsim_errorTimesConnectionError);
   T_RUN(netsim_offlineFailsEveryCall);
   T_RUN(netsim_rateLimitTimes429RetryAfter);
+  T_RUN(netsim_keepsTheLastMaxRecords);
   T_RUN(netsim_inactiveDoesNotWrap);
   T_RUN(netsim_bodyCutAfterBytes);
   T_RUN(netsim_bodyCorruptAt);
@@ -2107,9 +2796,12 @@ int main() {
   T_RUN(retry_givesUpAfterBudget);
   T_RUN(retry_doesNotRetryNonRetryableStatus);
   T_RUN(retry_retriesTransportErrorThenReturnsIt);
+  T_RUN(retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs);
+  T_RUN(retry_aClientWithNoTransportIsRefusedOnce);
   T_RUN(retry_theRecordMasksASecretItsErrorQuotes);
   T_RUN(retry_retriesNilTransportResult);
   T_RUN(retry_honoursServerRetryAfter);
+  T_RUN(retry_keepsTheLastMaxRecords);
   T_RUN(retry_inactiveDoesNotWrap);
 
   T_RUN(cancel_endsTheRetryBackoff);
@@ -2133,11 +2825,21 @@ int main() {
   T_RUN(cache_servesRepeatedReadFromCache);
   T_RUN(cache_doesNotCacheNonGet);
   T_RUN(cache_doesNotCacheNon2xx);
+  T_RUN(cache_eachAnswerHasABodyOfItsOwn);
+  T_RUN(cache_aByteOrderMarkStaysInTheTextAlone);
+  T_RUN(cache_valuesComeBackAsTheTransportGaveThem);
+  T_RUN(cache_keepsWhatAWrapperBeneathItChanged);
+  T_RUN(cache_handsOnUnreadWhatItWillNotStore);
+  T_RUN(cache_aMaxOfZeroOrBelowStoresNothing);
+  T_RUN(cache_boundsTheTextOfTheStore);
+  T_RUN(cache_anEntryGivesItsTextBack);
   T_RUN(cache_passesOtherThanJsonByUnread);
   T_RUN(cache_refetchesAfterTtl);
   T_RUN(cache_evictsOldestPastMax);
   T_RUN(cache_inactiveDoesNotWrap);
   T_RUN(cache_keysOnRequestHeaders);
+  T_RUN(cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey);
+  T_RUN(cache_idempotencyKeysKeepTwoEqualWritesApart);
   T_RUN(cache_aWriteDropsItsCollection);
   T_RUN(cache_cacheControlPreventsStoring);
   T_RUN(cache_maxAgeCapsTheTtl);
@@ -2165,8 +2867,10 @@ int main() {
   T_RUN(telemetry_opensSpansAndPropagatesHeaders);
   T_RUN(telemetry_recordsFailedSpan);
   T_RUN(telemetry_injectedIdgenAndClock);
+  T_RUN(telemetry_keepsTheLastMaxSpans);
   T_RUN(telemetry_inactiveRecordsNothing);
 
+  T_RUN(debug_aMaxOfZeroOrBelowKeepsNothing);
   T_RUN(debug_redactsAndHonoursOnEntryMax);
   T_RUN(debug_capturesFailures);
   T_RUN(debug_injectedClockAndCustomRedact);
@@ -2186,6 +2890,7 @@ int main() {
   T_RUN(actionKeys_metricsBucketCleansTheAction);
   T_RUN(actionKeys_costBucketCleansTheAction);
   T_RUN(actionKeys_sensitiveKeyMasksTheAction);
+  T_RUN(audit_aMaxOfZeroOrBelowKeepsNothing);
   T_RUN(audit_oneRecordPerOpSinkActor);
   T_RUN(audit_defaultActorAnonymous);
   T_RUN(audit_injectedClock);
@@ -2199,6 +2904,7 @@ int main() {
   T_RUN(clienttrack_injectedIdgenFixedSession);
   T_RUN(clienttrack_inactiveStampsNothing);
 
+  T_RUN(paging_followsWhatTheConfigSays);
   T_RUN(paging_stampsPageLimitAndReadsHeaders);
   T_RUN(paging_bodyCursorAndExplicitCursor);
   T_RUN(paging_nonListNotPaged);
@@ -2217,6 +2923,7 @@ int main() {
   T_RUN(streaming_failedResultIsNotStreamed);
   T_RUN(streaming_emptyListStreamsNothing);
   T_RUN(streaming_inactiveIsNoop);
+  T_RUN(streaming_aResultLetGoIsFreed);
 
   T_RUN(proxy_routesThroughProxy);
   T_RUN(proxy_bypassesNoProxyHosts);

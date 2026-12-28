@@ -1,10 +1,10 @@
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import {
-  activeArgs, entityDataIdField, entityIdField, exampleReach, exampleRequired, opParams, opRequestShape,
-  ownPoint, selectablePoints, withMore,
+  activeArgs, bodyFieldNames, entityDataIdField, entityIdField, entitySession, exampleReach, exampleRequired, opParams,
+  opRequestShape, ownPoint, selectablePoints, slotPoints, withMore,
 } from './opShape'
-import type { OpShapeItem } from './opShape'
+import type { BinarySlot, OpShapeItem } from './opShape'
 import { isCredentialArg } from './sentArg'
 import { pointSegments, pointTerminalParam } from './pointPath'
 import { entityListVar, exampleVarName } from './naming'
@@ -52,14 +52,21 @@ function requiredItems(ent: any, op: string): any[] {
 }
 
 
-// Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
+// Shape-ordered request members, required as requiredItems decides, so an example reaches a route,
+// with the optional query arguments last: an example that shows only some shows fields.
 // A member the model only assumes, and the client's own credential, are never shown.
 function requestExampleItems(ent: any, op: string): OpShapeItem[] {
   const needed = requiredItems(ent, op)
   const required = new Set(needed.map((it: any) => it.name))
-  return withMore(opRequestShape(ent, op).items
+  const items = withMore(opRequestShape(ent, op).items
     .filter((it: OpShapeItem) => !it.assumed && !it.credential)
     .map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried))
+  const points = selectablePoints(ent?.op?.[op])
+  const asked = new Set(points.flatMap((pt: any) => activeArgs(pt?.g).query || []).map((q: any) => q.n))
+  const fields = ent?.fields ? each(ent.fields) : []
+  const sent = new Set(points.flatMap((pt: any) => bodyFieldNames(pt, fields)))
+  const last = (it: OpShapeItem) => it.optional && asked.has(it.name) && !sent.has(it.name)
+  return [...items.filter((it) => !last(it)), ...items.filter(last)]
 }
 
 
@@ -82,6 +89,35 @@ function matchExampleItems(ent: any, op: string, idF: string | null): any[] {
   return withMore(opRequestShape(ent, op).items
     .filter((it: any) => null != required[it.name] || it.name === idF)
     .map((it: any) => required[it.name] || it), needed.filter(carried))
+}
+
+
+// What a file example passes to an operation: the id first, then what else the call requires.
+function fileCallItems(ent: any, op: string, idF: string | null = entityIdField(ent)): OpShapeItem[] {
+  return requestExampleItems(ent, op)
+    .filter((it) => !it.optional || idF === it.name)
+    .sort((a, b) => Number(idF === b.name) - Number(idF === a.name))
+}
+
+
+// What a slot's example gives its entity's match, which holds every argument that the slot's
+// own endpoint requires, wherever it is sent.
+function slotMatchItems(ent: any, slot: BinarySlot, way: 'read' | 'write'): OpShapeItem[] {
+  const op = String(slot[way])
+  return fileCallItems({
+    ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: slotPoints(ent, slot, way) } },
+  }, op, entityIdField(ent))
+}
+
+
+// What an upload session's example gives its entity's match: each argument its send requires,
+// but for the path, which the record its create answered fills.
+function sessionMatchItems(ent: any): OpShapeItem[] {
+  const session = entitySession(ent)
+  return null == session ? [] : [session.offset, session.append].map((op) => {
+    const { params = [] } = activeArgs(exampleReach(ent, op).pt?.g)
+    return requiredItems(ent, op).filter((it: any) => !params.some((p: any) => p.n === it.name))
+  }).reduce(withMore)
 }
 
 
@@ -355,6 +391,9 @@ export {
   requestExampleItems,
   sendsId,
   matchExampleItems,
+  fileCallItems,
+  slotMatchItems,
+  sessionMatchItems,
   matchArg,
   heldMatch,
   listMatchArg,

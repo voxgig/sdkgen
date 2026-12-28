@@ -70,6 +70,13 @@ let () = test "concurrent resolutions share one cached operation" (fun () ->
 let clean_str (cl : sdk_client) (text : string) : string =
   match cl.cl_utility.u_clean (root_of cl) (Str text) with Str s -> s | v -> stringify v
 
+(* A project may start these for every client: a cache would answer some of
+ * these requests, and a rate limit would hold them. The features a client
+ * names itself come after, and win. *)
+let bare (features : (string * value) list) : string * value =
+  let off = Sdk_helpers.jo [("active", Bool false)] in
+  ("feature", Sdk_helpers.jo (("cache", off) :: ("ratelimit", off) :: features))
+
 (* A live client whose transport answers at once. *)
 let live_client () : sdk_client =
   let fetch = Func (fun _ _ _ _ ->
@@ -80,6 +87,7 @@ let live_client () : sdk_client =
       ("auth", Testutil.auth_off ());
       ("base", Str "http://concurrency.test/api");
       ("allow", Sdk_helpers.jo [("op", lst [Str "direct"])]);
+      bare [];
       ("system", Sdk_helpers.jo [("fetch", fetch)])]))
 
 (* Registers thread n's secrets, then counts the thread out of registering. *)
@@ -182,7 +190,9 @@ let feature_run (name : string) : feature_run =
     { run with fr_options = [("count", Num 1.); ("delay", Sdk_helpers.jo [("min", Num 0.); ("max", Num 0.)])];
                fr_answer = "fail"; fr_count = "retry.attempts" }
   | "streaming" -> { run with fr_count = "streaming.opened" }
-  | "telemetry" -> { run with fr_count = "telemetry.spans" }
+  | "telemetry" ->
+    { run with fr_options = [("max", Num (float_of_int (counted_rounds * width)))];
+               fr_count = "telemetry.spans" }
   | "timeout" -> { run with fr_options = [("ms", Num 1.)]; fr_answer = "slow"; fr_count = "timeout.count" }
   | _ -> run
 
@@ -201,10 +211,8 @@ let feature_client (feature : (string * value) option) (answer : string) : sdk_c
   Sdk_client.make (Testutil.at_path (Sdk_helpers.jo ([
       ("auth", Testutil.auth_off ());
       ("base", Str "http://concurrency.test/api");
-      ("system", Sdk_helpers.jo [("fetch", feature_fetch answer)])]
-      @ (match feature with
-          | Some (name, options) -> [("feature", Sdk_helpers.jo [(name, options)])]
-          | None -> []))))
+      ("system", Sdk_helpers.jo [("fetch", feature_fetch answer)]);
+      bare (Option.to_list feature)])))
 
 let entity_names () : string list =
   keysof (Sdk_helpers.getp (Sdk_config.shared_config ()) "entity")
@@ -329,8 +337,7 @@ let generates (name : string) : bool =
   | Map _ -> true
   | _ -> false
 
-(* A cache that keeps nothing passes each request by, and its eviction ends
- * at an empty store, which it does holding the cache's lock. *)
+(* A cache that keeps nothing passes each request by. *)
 let () = test "requests pass a cache that keeps nothing" (fun () ->
     match first_lister () with
     | _ when not (generates "cache") -> print_endline "cache: skipped, this SDK lacks the cache feature"
@@ -410,9 +417,9 @@ let signing_client (scheme : string) (fetch : value) : sdk_client =
       ("auth", Sdk_helpers.jo [("scheme", Str scheme)]);
       ("base", Str "http://concurrency.test/api");
       ("system", Sdk_helpers.jo [("fetch", fetch)]);
-      ("feature", Sdk_helpers.jo [
+      bare [
           ("hmac", Sdk_helpers.jo [("active", Bool true)]);
-          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])] in
+          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])]] in
   Sdk_client.make (Testutil.at_path
                      (Testutil.bound ~key:"concurrency-signing-id" ~pass:"concurrency-signing-key" given))
 
@@ -425,8 +432,7 @@ let buying_client (set : string) (fetch : value) : sdk_client =
       ("refresh", Str "CONCURRENCY-REFRESH");
       ("base", Str "http://concurrency.test/api");
       ("system", Sdk_helpers.jo [("fetch", fetch)]);
-      ("feature", Sdk_helpers.jo [
-          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])])))
+      bare [("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])]])))
 
 (* Rounds of first requests at once, each round on two new clients: the
  * requests of one are each resolved and signed once and buy nothing, and those

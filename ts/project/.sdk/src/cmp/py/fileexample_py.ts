@@ -1,16 +1,16 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
+  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { pyObject } from './utility_py'
+import { pyObject, quickOptions } from './utility_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 
 type Item = { name: string, code: string, value: any }
@@ -32,20 +32,13 @@ function pyValue(type: any, placeholder: string): { code: string, value: any } {
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes. A handle sends no header and no cookie
-// from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with its value.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      ...pyValue(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+  return items.map((it: any) => ({
+    name: it.name,
+    ...pyValue(it.type, it.name === idF ? ent.name + '_id' : it.name),
+  }))
 }
 
 
@@ -64,18 +57,24 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
-  const opened = feature ? 'client = ' + model.const.Name + 'SDK(' +
-    pyObject(clientPairs(model, target, LANG, [['feature.binary.active', 'True']], ['binary'])) + ')\n' : ''
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'True']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
+  const opened = feature ? (showKey ? 'import os\n\n' : '') + 'client = ' + model.const.Name + 'SDK(' +
+    pyObject(options, own.length < options.length ? '' : undefined) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
+  const matched = (slot: any, way: 'read' | 'write') =>
+    eVar + ' = client.' + pyAccessor(ent.Name) + '()\n' +
+    eVar + '.match_set(' + dictLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const read = null == reader ? undefined : opened +
-    eVar + ' = client.' + ent.Name + '()\n' +
-    eVar + '.match_set(' + dictLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
+  const read = null == reader ? undefined : opened + matched(reader, 'read') +
     (feature ?
       'handle = ' + handle(reader.name) + '\n' +
       'head = handle.bytes({"range": {"start": 0, "length": 4}})\n' +
@@ -83,16 +82,12 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'content = ' + handle(reader.name) + '.bytes()')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened +
-    eVar + ' = client.' + ent.Name + '()\n' +
-    eVar + '.data_set(' + dictLiteral(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
+  const write = null == writer ? undefined : opened + matched(writer, 'write') +
     handle(writer.name) + '.put(client.binary.bytes(' + FOUR_BYTES +
     (null == writeType ? '' : ', {"type": ' + litString(LANG, writeType) + '}') + ')' +
     (feature && digest ? ', {"digest": "sha-256"}' : '') + ')'
 
-  const resume = null == reader ? undefined : opened +
-    eVar + ' = client.' + ent.Name + '()\n' +
-    eVar + '.match_set(' + dictLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
+  const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'handle = ' + handle(reader.name) + '\n' +
     'try:\n' +
     '    handle.save(' + litString(LANG, ent.name + '.bin') + ', {"keepPartial": True})\n' +
@@ -222,16 +217,18 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'call')
+  const items = exampleItems(ent, fileCallItems(ent, 'create'))
     .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'content = client.binary.bytes(' + FOUR_BYTES + ')\n' +
-    eVar + ' = client.' + ent.Name + '().create(' + dictLiteral(items) + ')\n\n' +
+    eVar + ' = client.' + pyAccessor(ent.Name) + '().create(' + dictLiteral(items) + ')\n' +
+    (0 === held.length ? '' : eVar + '.match_set(' + dictLiteral(held) + ')\n') + '\n' +
     'try:\n' +
     '    ' + eVar + '.send(content)\n' +
     'except Exception:\n' +
     '    token = ' + eVar + '.token()\n' +
-    '    client.' + ent.Name + '().resume(token).send(content)'
+    '    client.' + pyAccessor(ent.Name) + '().resume(token).send(content)'
 }
 
 
@@ -265,10 +262,10 @@ function fileSeed(model: any, entities: any[], target: any): {
     const held: Record<string, any> = {}
     for (const s of slots) {
       if (null != s.write) {
-        fileIdentity(ent, s.write, 'write').forEach((it) => { record[it.name] = it.value })
+        exampleItems(ent, slotMatchItems(ent, s, 'write')).forEach((it) => { record[it.name] = it.value })
       }
       if (null != s.read) {
-        fileIdentity(ent, s.read, 'read').forEach((it) => { record[it.name] = it.value })
+        exampleItems(ent, slotMatchItems(ent, s, 'read')).forEach((it) => { record[it.name] = it.value })
         held['' === s.name ? '$body' : s.name] = {
           data: content,
           type: slotMedia(ent, s).read || 'application/octet-stream',

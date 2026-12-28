@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 from typing import Any
+import io
 import threading
+import time
 from http.cookiejar import DefaultCookiePolicy
 from urllib.parse import urljoin
 
@@ -17,8 +19,9 @@ import requests
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.fetcher import (
-    _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of, _request_data,
-    _request_headers, _response)
+    _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of, _read_events,
+    _request_data, _request_headers, _response, _TimedReads)
+from projectname_sdk.utility.result_body import event_answer, max_buffer
 
 
 _SESSION: _Session | None = None
@@ -101,6 +104,16 @@ class _StreamBody:
         self._resp.close()
 
 
+# Holds a body still to be read to one deadline. requests has no such limit,
+# so the file it reads the socket through is replaced, where it can be found.
+def _hold(resp: requests.Response, until: float) -> None:
+    answer = getattr(resp.raw, "_fp", None)
+    source = getattr(answer, "fp", None)
+    sock = getattr(getattr(source, "raw", None), "_sock", None)
+    if answer is not None and sock is not None:
+        answer.fp = io.BufferedReader(_TimedReads(sock, source, until))
+
+
 # Pooled connections, retaining no response cookie between calls.
 def _session() -> _Session:
     global _SESSION
@@ -129,29 +142,37 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
     if isinstance(proxy, str) and proxy:
         kwargs["proxies"] = {"http": proxy, "https": proxy}
 
-    timeout = fetchdef.get("timeout")
-    if isinstance(timeout, (int, float)) and timeout > 0:
+    timeout, until = fetchdef.get("timeout"), fetchdef.get("deadline")
+    if until is not None:
+        kwargs["timeout"] = max(until - time.monotonic(), 0.001)
+    elif isinstance(timeout, (int, float)) and timeout > 0:
         kwargs["timeout"] = timeout
     elif isinstance(fetchdef.get("limits"), tuple):
         kwargs["timeout"] = fetchdef["limits"]
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
     ctx = _SENDING.get()
-    raw = ctx is not None and "raw" == vs.getpath(getattr(ctx, "point", None), "response.kind")
-    if raw:
+    point = getattr(ctx, "point", None)
+    raw = "raw" == vs.getpath(point, "response.kind")
+    if point is not None or until is not None:
         kwargs["stream"] = True
 
     try:
         resp = _session().request(method, fullurl, data=data, headers=headers, **kwargs)
+        if until is not None:
+            _hold(resp, until)
+        resp_headers = {k.lower(): v for k, v in resp.headers.items()}
         if raw and resp.status_code < 400:
             return {
                 "status": resp.status_code,
                 "statusText": resp.reason or "OK",
-                "headers": {k.lower(): v for k, v in resp.headers.items()},
+                "headers": resp_headers,
                 "body": _StreamBody(resp),
             }, None
+        events = point is not None and event_answer(ctx, resp.status_code, resp_headers)
+        content = _read_events(_StreamBody(resp), max_buffer(ctx)) if events else resp.content
         # Bytes that are not text still reach the unreadable-body error.
-        body = resp.content.decode("utf-8", errors="replace")
+        body = content.decode("utf-8", errors="replace")
     except _Refused as e:
         return None, e.err
     except Exception as e:
@@ -160,5 +181,4 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
             return None, e
         return None, str(e)
 
-    resp_headers = {k.lower(): v for k, v in resp.headers.items()}
     return _response(resp.status_code, resp.reason, resp_headers, body), None

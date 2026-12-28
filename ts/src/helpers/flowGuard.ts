@@ -3,7 +3,8 @@
 
 import { KIT } from '@voxgig/apidef'
 
-import { opReachable, opReachableAt } from './opShape'
+import { opPointAt, opReachable, opReachableAt } from './opShape'
+import { pointSelect } from './sentArg'
 
 
 type Unreachable = { flow: string, step: number, op: string }
@@ -132,10 +133,33 @@ function guardFlowSteps(model: any, log?: any, dropped?: Set<string>): Unreachab
 }
 
 
+// A file flow's step names its point by action, so it gives all that the point
+// requires, where the definition reader wrote its path parameters alone.
+function fillFileSteps(kit: any): void {
+  for (const flow of Object.values(kit?.flow ?? {}) as any[]) {
+    const steps: any[] = 'file' === flow?.kind ? Object.values(flow.step ?? {}) : []
+    for (const step of steps) {
+      const files: any[] = 'create' !== step?.o && Array.isArray(step?.f) ? step.f : []
+      for (const file of files) {
+        const given = step.m ?? {}
+        const op = kit.entity?.[flow.entity]?.op?.[step.o]
+        const required: string[] =
+          pointSelect(opPointAt(op, Object.keys(given), String(file?.action ?? '')))?.exist ?? []
+        const lacking = required.filter((name) => null == given[name])
+        if (0 < lacking.length) {
+          step.m = { ...given, ...Object.fromEntries(lacking.map((name) => [name, name + '01'])) }
+        }
+      }
+    }
+  }
+}
+
+
 export type {
   Unreachable,
 }
 
 export {
+  fillFileSteps,
   guardFlowSteps,
 }

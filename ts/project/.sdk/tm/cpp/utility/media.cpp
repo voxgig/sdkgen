@@ -1,5 +1,6 @@
 #include "media.hpp"
 
+#include "transfer.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -15,6 +16,10 @@ bool hasHeader(const Value& headers, const std::string& name) {
 }
 
 }  // namespace
+
+Value parseJson(const std::string& text) {
+  return 0 == text.compare(0, 3, "\xEF\xBB\xBF") ? vs::parse_json(text.substr(3)) : vs::parse_json(text);
+}
 
 bool isJsonMedia(const Value& v) {
   if (!v.is_string()) return false;
@@ -48,6 +53,11 @@ bool isBinaryResponse(const Value& point, const std::string& declared) {
 
 bool isRawResponse(const Value& point) {
   return "raw" == as_str(getp(getp(point, "response"), "kind"));
+}
+
+bool isEventStream(int status, const Value& headers) {
+  return status < 400 && 204 != status && 304 != status &&
+    "text/event-stream" == essence(headerValue(headers, "content-type"));
 }
 
 // A header's value under its name in any case; empty when it has none.

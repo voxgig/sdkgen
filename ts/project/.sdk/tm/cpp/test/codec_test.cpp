@@ -194,6 +194,11 @@ void report(bool ok, const std::string& label, const std::string& why = "") {
   }
 }
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+const std::vector<std::string> TRANSFER_HEADERS = { "accept-encoding", "content-length", "if-match",
+  "if-none-match", "if-range", "range" };
+
 // What a call on the point must carry: its path parameters, and the fields
 // its selector requires.
 Value params(const Value& point) {
@@ -212,6 +217,15 @@ Value params(const Value& point) {
   if (exist.is_list()) {
     for (const auto& f : *exist.as_list()) {
       if (f.is_string() && getp(out, f.as_string()).is_undef()) map_put(out, f.as_string(), Value("p1"));
+    }
+  }
+  Value headers = getp(getp(point, "args"), "header");
+  for (const auto& arg : headers.is_list() ? *headers.as_list() : std::vector<Value>{}) {
+    std::string name = as_str(getp(arg, "name"));
+    std::string wire = lowerOf(as_str(getp(arg, "orig")));
+    if (wire.empty()) wire = lowerOf(name);
+    if (TRANSFER_HEADERS.end() != std::find(TRANSFER_HEADERS.begin(), TRANSFER_HEADERS.end(), wire)) {
+      map_remove(out, name);
     }
   }
   return out;
@@ -517,7 +531,8 @@ std::shared_ptr<ProjectNameSDK> limitClient(const Value& binary, const Value& ti
                                     const Value&) -> Value { return Value(CLOCK); }));
   Value b = vmap({ { "now", now } });
   for (const auto& kv : *binary.as_map()) map_put(b, kv.first, kv.second);
-  Value feature = vmap({ { "binary", b } });
+  // With retry off: another attempt would find an upload's stream spent.
+  Value feature = vmap({ { "binary", b }, { "retry", vmap({ { "active", Value(false) } }) } });
   if (timeout.is_map()) {
     Value t = vmap({ { "now", now } });
     for (const auto& kv : *timeout.as_map()) map_put(t, kv.first, kv.second);
@@ -642,7 +657,9 @@ void coreCase(const std::string& ename, const Value& point, const std::string& l
               const std::string& code, const std::string& says) {
 #if CODEC_HAS_HANDLE
   CORE_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value("http://api.test") },
-    { "auth", vmap({ { "active", Value(false) } }) }, { "system", vmap({ { "fetch", coreFetch() } }) } }))));
+    { "auth", vmap({ { "active", Value(false) } }) },
+    { "feature", vmap({ { "binary", vmap({ { "active", Value(false) } }) } }) },
+    { "system", vmap({ { "fetch", coreFetch() } }) } }))));
   SdkEntityPtr e = CORE_CLIENTS.back()->entityByName(ename);
   e->data(params(point));
   e->match(params(point));
@@ -777,10 +794,16 @@ Value originFetch(bool self) {
 
 std::vector<std::shared_ptr<ProjectNameSDK>> ORIGIN_CLIENTS;
 
+// Retry, where this SDK carries it: it repeats no refusal.
+Value retryOn() {
+  return fh::fhHasFeature("retry")
+    ? vmap({ { "retry", vmap({ { "active", Value(true) }, { "delay", vmap({ { "min", Value(1) } }) } }) } }) : vmap();
+}
+
 SdkEntityPtr originEntity(const std::string& ename, const Value& point, const std::string& want,
                           bool self = false) {
   ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(fh::fhSigned(sdktest::withCredential(
-    vmap({ { "base", Value(API) },
+    vmap({ { "base", Value(API) }, { "feature", retryOn() },
     { "system", vmap({ { "fetch", originFetch(self) } }) },
     { "clean", vmap({ { "values", vlist({ Value(ORIGIN_SECRET) }) } }) },
     { "headers", vmap({ { "authorization", Value("Bearer " + ORIGIN_SECRET) },

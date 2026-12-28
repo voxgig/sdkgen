@@ -141,6 +141,15 @@ bool v_str_eq(voxgig_value* v, const char* s) {
   return voxgig_is_string(v) && strcmp(voxgig_as_string(v), s ? s : "") == 0;
 }
 
+bool v_text_eq(voxgig_value* a, voxgig_value* b) {
+  char* left = voxgig_stringify(a, -1);
+  char* right = voxgig_stringify(b, -1);
+  bool eq = 0 == strcmp(left, right);
+  free(left);
+  free(right);
+  return eq;
+}
+
 voxgig_value* v_clone(voxgig_value* v) { return voxgig_clone(v); }
 voxgig_value* v_share(voxgig_value* v) { return v ? voxgig_retain(v) : voxgig_new_undef(); }
 

@@ -6,7 +6,11 @@ import {
   File, Content, Folder,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection } from '@voxgig/sdkgen'
+import {
+  canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions, deriveEntityNames, entityCollection,
+  omittedMembers,
+} from '@voxgig/sdkgen'
+import type { OmittedMembers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -23,8 +27,10 @@ function validName(name: string): boolean {
 
 
 // The names left out below, which the wire still carries as they are written.
-function otherNames(items: any[]): string {
-  const names = items.filter((it: any) => null != it?.name && !validName(it.name))
+function otherNames(typeName: string, items: any[], omitted: OmittedMembers): string {
+  const other = items.filter((it: any) => null != it?.name && !validName(it.name))
+  other.forEach((it: any) => omitted.skip(typeName, it.name))
+  const names = other
     .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
   return 0 === names.length ? '' :
     `// Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`
@@ -58,6 +64,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   // `Name = undefined` below. Parity with the go emitter's fix.
 
   warnEntityTypeCollisions(entity, log, LANG)
+  const omitted = omittedMembers(log, LANG.name, 'their names are no PHP property names')
 
   Folder({ name: 'types' }, () => {
 
@@ -89,7 +96,7 @@ namespace ${phpNamespace(model)};
 
         const TypeName = phpTypeName(ent, entityCollection(model))
 
-        Content(otherNames(fields) + `/** ${Name} entity data model. */
+        Content(otherNames(TypeName, fields, omitted) + `/** ${Name} entity data model. */
 class ${TypeName}
 {
 `)
@@ -109,7 +116,7 @@ class ${TypeName}
           const typeName = opTypeName(Name, opname)
           const { items } = opTypeShape(ent, opname)
 
-          Content(otherNames(items) + `/** Request payload for ${Name}#${opname}. */
+          Content(otherNames(typeName, items, omitted) + `/** Request payload for ${Name}#${opname}. */
 class ${typeName}
 {
 `)
@@ -125,6 +132,8 @@ class ${typeName}
       })
     })
   })
+
+  omitted.report()
 })
 
 

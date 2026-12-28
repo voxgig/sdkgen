@@ -499,9 +499,9 @@ let token (ent : entity_obj) : session_token =
   let record = ent.e_data_get () in
   let mtch = empty_map () in
   (match getp record "id" with Noval | Null -> () | id -> setp mtch "id" id);
-  (match ent.e_match_get () with
-   | Map _ as m -> List.iter (fun k -> setp mtch k (getp m k)) (keysof m)
-   | _ -> ());
+  (* session_token_of_value takes no list and no map in a token's match. *)
+  List.iter (fun (k, v) -> match v with List _ | Map _ -> () | v -> setp mtch k v)
+    (items_pairs (ent.e_match_get ()));
   let t = { sk_entity = ent.e_name; sk_dialect = def.sd_dialect; sk_match = Sdk_binary.match_pairs mtch;
             sk_offset = Option.value st.ss_offset ~default:0;
             sk_size = (match st.ss_size with Some n -> Some n | None -> whole_of (getp record "size"));

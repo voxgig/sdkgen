@@ -287,7 +287,7 @@ TraceListMatch traces() { TraceListMatch m; m.cursor = {}; m.match = {}; m.proje
 ThingCreateData thing() { ThingCreateData d; d.name = "n"; d.tenant = "t1"; return d; }
 `,
     },
-    run: [['g++|c++|clang++', '-std=c++17', '-fsyntax-only', '-I', '.', 'use.cpp']],
+    run: [['g++|c++|clang++', '-std=c++17', '-fsyntax-only', '-iquote', '.', 'use.cpp']],
   }),
 
   csharp: () => ({

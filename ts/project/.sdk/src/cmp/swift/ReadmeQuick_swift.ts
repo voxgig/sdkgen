@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { swiftVarName, swiftListMatch, swiftString, quickClient, quickOptions } from './utility_swift'
+import { swiftAccessor } from './Language_swift'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -65,7 +66,7 @@ ${ctor}
     const eName = nom(exampleEntity, 'Name')
     const article = /^[aeiou]/i.test(eName) ? 'an' : 'a'
     const eVar = swiftVarName(exampleEntity.name)
-    const accessor = exampleEntity.Name
+    const accessor = swiftAccessor(exampleEntity.Name)
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: `idF` is the entity's id-like MATCH field name, or
     // null when it has none.
@@ -99,7 +100,7 @@ catch {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
       const neVar = swiftVarName(nestedEntity.name)
-      const neAccessor = nestedEntity.Name
+      const neAccessor = swiftAccessor(nestedEntity.Name)
 
       // Model-driven match: every REQUIRED load-match key. Parent keys (e.g.
       // page_id) first, the entity's own id last.

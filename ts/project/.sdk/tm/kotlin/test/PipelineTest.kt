@@ -6,8 +6,16 @@ package KOTLINPACKAGE.sdktest
 
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Modifier
+import java.net.InetSocketAddress
 import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.LockSupport
 import java.util.function.BiFunction
+import java.util.function.Supplier
+
+import com.sun.net.httpserver.HttpHandler
+import com.sun.net.httpserver.HttpServer
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -27,10 +35,12 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.feature.BaseFeature
+import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
+import KOTLINPACKAGE.sdktest.FeatureHarness.fhHasFeature
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhHeld
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhResponse
@@ -42,7 +52,7 @@ class PipelineTest {
     return ProjectNameSDK.testSDK(null, sdkopts?.let { RunnerSupport.atPath(it) })
   }
 
-  private fun plCtx(client: ProjectNameSDK, utility: Utility, ctrl: MutableMap<String, Any?>?): Context {
+  internal fun plCtx(client: ProjectNameSDK, utility: Utility, ctrl: MutableMap<String, Any?>?): Context {
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "load"
     ctxmap["client"] = client
@@ -543,8 +553,10 @@ class PipelineTest {
         }
         res
       }
+      // A cache would read the answer itself.
       val res = ProjectNameSDK(RunnerSupport.atPath(fhMap("auth", fhMap("active", false),
         "base", "http://direct.test/api", "allow", fhMap("op", listOf("direct")),
+        "feature", fhMap("cache", fhMap("active", false)),
         "system", fhMap("fetch", fetch))))
         .direct(fhMap("path", "/thing"))
       assertEquals(true, res["ok"], "$shape: $res")
@@ -574,7 +586,7 @@ class PipelineTest {
     )
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    val spec = Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)))
+    val spec = Spec(fhMap("base", "http://h", "path", "a", "method", "PUT", "headers", ownHeaders(call)))
     ctx.spec = spec
     spec.params = utility.prepareParams(ctx)
     spec.body = utility.prepareBody(ctx)
@@ -600,8 +612,8 @@ class PipelineTest {
   }
 
   @Test
-  fun makeFetchDef_deleteWithoutABodyStatesNoContentType() {
-    assertEquals(fhMap(), sentHeaders("DELETE"))
+  fun makeFetchDef_writeOrDeleteWithoutABodyStatesNoContentType() {
+    for (method in listOf("POST", "PUT", "PATCH", "DELETE")) assertEquals(fhMap(), sentHeaders(method), method)
   }
 
   @Test
@@ -611,9 +623,10 @@ class PipelineTest {
   }
 
   @Test
-  fun makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+  fun makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne() {
     assertEquals(ownHeaders(), sentHeaders("DELETE", fhMap("x", 1)))
     assertEquals(ownHeaders(), sentHeaders("GET"))
+    assertEquals(ownHeaders(), sentHeaders("HEAD"))
   }
 
   @Test
@@ -1036,5 +1049,281 @@ class PipelineTest {
     assertTrue(audio === plPoint("load", action, points))
     assertTrue(plain === plPoint("load", record, points))
     assertEquals("point_op_allow", plPoint("list", record, points))
+  }
+
+  @Test
+  fun resultBody_readsAFilePointsJsonErrorPastAByteOrderMark() {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.point = fhMap("response", fhMap("kind", "raw", "binary", true))
+    ctx.response = Response(fhMap("status", 422, "stream", "\uFEFF{\"id\":\"e1\"}".byteInputStream()))
+    ctx.result = Result(fhMap("status", 422))
+    utility.resultBody(ctx)
+    assertEquals(fhMap("id", "e1"), ctx.result?.body)
+  }
+
+  // --- an answer and its body --------------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  // An answer, its json, what an operation and a raw request make of it, and
+  // the calls of json in two of each, without the cache and with it.
+  private class Answer(val name: String, val more: Map<String, Any?>, val json: () -> Any?,
+    val operation: List<Any?>, val direct: List<Any?>, val calls: Int, val cached: Int)
+
+  private fun answers(): List<Answer> {
+    val item = { fhMap("id", "mock01") }
+    val noJson = { throw IllegalStateException("no json") }
+    val read = listOf(true, item(), null)
+    val none = listOf(true, null, null)
+    val failed = listOf(false, null, "no json")
+    return listOf(
+      Answer("one that names no body", fhMap(), item, read, read, 4, 2),
+      Answer("a null body", fhMap("body", null), item, none, none, 0, 0),
+      Answer("a 204", fhMap("status", 204), item, none, none, 0, 0),
+      Answer("no length", fhMap("headers", fhMap("Content-Length", "0")), item, none, none, 0, 0),
+      Answer("a json that fails", fhMap(), noJson, failed, failed, 4, 4),
+      Answer("an HTTP failure", fhMap("status", 500), noJson,
+        listOf(false, null, "request_status"), failed, 4, 4),
+      Answer("an HTTP failure that names a body", fhMap("status", 500, "body", "x"), noJson,
+        listOf(false, null, "request_status"), failed, 4, 4),
+    )
+  }
+
+  private fun readAnswer(answer: Answer, feature: MutableMap<String, Any?>): List<Any?> {
+    var calls = 0
+    val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+      val res = fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
+        "json", Supplier<Any?> {
+          calls++
+          answer.json()
+        })
+      res.putAll(answer.more)
+      res
+    }
+    // A project may start retry or the cache for every client.
+    feature["retry"] = fhMap("active", false)
+    feature.putIfAbsent("cache", fhMap("active", false))
+    val client = ProjectNameSDK(RunnerSupport.atPath(
+      fhMap("base", "http://h", "auth", fhMap("active", false), "feature", feature, "system", fhMap("fetch", fetch))))
+    val out = mutableListOf<Any?>()
+    repeat(2) {
+      out.add(operate(client))
+      out.add(ask(client))
+    }
+    out.add(calls)
+    return out
+  }
+
+  private fun operate(client: ProjectNameSDK): List<Any?> {
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.spec = Spec(fhMap("base", "http://h", "prefix", "", "suffix", "", "path", "a",
+      "method", "GET", "headers", fhMap(), "step", "s"))
+    try {
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+    } catch (e: IllegalStateException) {
+      return listOf(false, null, e.message)
+    }
+    val result = ctx.result!!
+    return listOf(result.ok, result.body, result.err?.let { fhErrCode(it) })
+  }
+
+  private fun ask(client: ProjectNameSDK): List<Any?> {
+    try {
+      val res = client.direct(fhMap("path", "b"))
+      return listOf(res["ok"], res["data"], res["err"])
+    } catch (e: IllegalStateException) {
+      return listOf(false, null, e.message)
+    }
+  }
+
+  @Test
+  fun anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() {
+    for (answer in answers()) {
+      assertEquals(listOf(answer.operation, answer.direct, answer.operation, answer.direct, answer.calls),
+        readAnswer(answer, fhMap()), answer.name)
+    }
+  }
+
+  @Test
+  fun anAnswerReadsTheSameThroughTheCache() {
+    Assumptions.assumeTrue(fhHasFeature("cache"), "no cache in this SDK")
+    for (answer in answers()) {
+      assertEquals(listOf(answer.operation, answer.direct, answer.operation, answer.direct, answer.cached),
+        readAnswer(answer, fhMap("cache", fhMap("active", true, "ttl", 10000))), answer.name)
+    }
+  }
+
+  // --- event stream ---------------------------------------------------------
+
+  private val stream = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+  private val events = "text/event-stream"
+
+  private fun reply(status: Int, type: String, text: String) = HttpHandler { exchange ->
+    val body = text.toByteArray()
+    exchange.requestBody.readAllBytes()
+    exchange.responseHeaders["content-type"] = type
+    exchange.sendResponseHeaders(status, if (body.isEmpty()) -1 else body.size.toLong())
+    exchange.responseBody.write(body)
+    exchange.close()
+  }
+
+  // What the call gives, handed the base URL of a server that answers so.
+  internal fun <T> served(answer: HttpHandler, call: (String) -> T): T {
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val handlers = Executors.newCachedThreadPool()
+    server.executor = handlers
+    server.createContext("/", answer)
+    server.start()
+    try {
+      return call("http://127.0.0.1:" + server.address.port)
+    } finally {
+      server.stop(0)
+      handlers.shutdownNow()
+    }
+  }
+
+  internal fun live(sdkopts: Map<String, Any?>): ProjectNameSDK =
+    ProjectNameSDK(RunnerSupport.atPath((fhMap("auth", fhMap("active", false)) + sdkopts).toMutableMap()))
+
+  // One operation through the pipeline's own steps and the SDK's own transport.
+  private fun answered(opname: String, sdkopts: Map<String, Any?>, answer: HttpHandler): Context {
+    val client = live(sdkopts)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.op = Operation(fhMap("name", opname))
+    ctx.point = fhMap("response", fhMap("kind", "json", "media", "application/json"),
+      "transform", fhMap("res", "`body.item`"))
+    served(answer) { base ->
+      ctx.spec = Spec(fhMap("base", base, "path", "thing", "method", "POST",
+        "headers", fhMap(), "step", "s"))
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+      utility.makeResult(ctx)
+    }
+    return ctx
+  }
+
+  @Test
+  fun eventStream_itsTextIsTheRecordWhichNoResponseTransformReads() {
+    for (opname in listOf("load", "create", "update", "patch", "remove")) {
+      val result = answered(opname, fhMap(), reply(200, events, stream)).result!!
+      assertTrue(result.ok, "$opname: ${result.err}")
+      assertEquals(stream, result.text, opname)
+      assertEquals(fhMap("\$body", stream), result.resdata, opname)
+    }
+  }
+
+  @Test
+  fun eventStream_itsTypeCountsInAnyCaseAndWithParameters() {
+    for (type in listOf("$events; charset=utf-8", "TEXT/Event-Stream", "$events;x=y")) {
+      assertEquals(fhMap("\$body", stream),
+        answered("create", fhMap(), reply(200, type, stream)).result!!.resdata, type)
+    }
+  }
+
+  @Test
+  fun eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone() {
+    var result = answered("load", fhMap(), reply(200, events, "")).result!!
+    assertTrue(result.ok)
+    assertEquals(fhMap("\$body", ""), result.resdata)
+    result = answered("load", fhMap(), reply(204, events, "")).result!!
+    assertTrue(result.ok)
+    assertEquals(null, result.resdata)
+  }
+
+  // A server may send plain JSON under this type, which has always given its record.
+  @Test
+  fun eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText() {
+    assertEquals(fhMap("id", "e1"), answered("load", fhMap(),
+      reply(200, events, "{\"item\": {\"id\": \"e1\"}}")).result!!.resdata)
+  }
+
+  @Test
+  fun eventStream_aStreamATransportOfTheCallersHandsOverIsReadOnce() {
+    for ((text, record) in listOf(stream to fhMap("\$body", stream),
+      "{\"item\": {\"id\": \"e1\"}}" to fhMap("id", "e1"))) {
+      val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+        val body = text.byteInputStream()
+        fhMap("status", 200, "headers", fhMap("content-type", events), "body", body,
+          "json", Supplier<Any?> { Json.parse(String(body.readAllBytes())) })
+      }
+      val result = answered("load", fhMap("system", fhMap("fetch", fetch)),
+        reply(500, "text/html", "")).result!!
+      assertTrue(result.ok, result.err.toString())
+      assertEquals(text, result.text)
+      assertEquals(record, result.resdata)
+    }
+  }
+
+  @Test
+  fun eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors() {
+    val kept = { opname: String, status: Int, type: String, code: String ->
+      val result = answered(opname, fhMap(), reply(status, type, stream)).result!!
+      assertFalse(result.ok, type)
+      assertEquals(code, fhErrCode(result.err))
+      assertTrue(result.err!!.toString().contains("body: event: ping"), result.err.toString())
+    }
+    kept("list", 200, events, "response_content_type")
+    kept("load", 200, "text/html", "response_content_type")
+    kept("load", 200, "text/plain", "response_content_type")
+    kept("load", 401, events, "request_status")
+  }
+
+  // The second goes on for seconds, so a client that reads it whole waits for its end.
+  @Test
+  fun eventStream_itIsHeldToLimitBufferAndOnePastItIsLetGo() {
+    val bound = fhMap("limit", fhMap("buffer", 64))
+    assertEquals(fhMap("\$body", "x".repeat(64)),
+      answered("load", bound, reply(200, events, "x".repeat(64))).result!!.resdata)
+
+    val whole = AtomicBoolean()
+    val result = answered("load", bound) { exchange ->
+      exchange.responseHeaders["content-type"] = events
+      exchange.sendResponseHeaders(200, 0)
+      repeat(500) {
+        exchange.responseBody.write(stream.toByteArray())
+        exchange.responseBody.flush()
+        LockSupport.parkNanos(20_000_000)
+      }
+      whole.set(true)
+      exchange.close()
+    }.result!!
+    assertEquals("response_too_large", fhErrCode(result.err))
+    assertFalse(whole.get(), "the stream was read whole")
+  }
+
+  @Test
+  fun eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile() {
+    val secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    val ctx = answered("load", fhMap("clean", fhMap("values", listOf(secret), "mask", "[redacted]")),
+      reply(200, events, "data: $secret\n\n"))
+    assertEquals(fhMap("\$body", "data: [redacted]\n\n"), ctx.utility!!.clean(ctx, ctx.result!!.body))
+  }
+
+  @Test
+  fun eventStream_directAnswersItsTextAsTheData() {
+    val direct = { answer: HttpHandler ->
+      served(answer) { base ->
+        live(fhMap("base", base)).direct(
+          fhMap("method", "POST", "path", "thing", "body", fhMap("stream", true)))
+      }
+    }
+    for (text in listOf(stream, "")) {
+      val res = direct(reply(200, "$events; charset=utf-8", text))
+      assertEquals(true, res["ok"])
+      assertEquals(text, res["data"])
+      assertEquals(text, res["text"])
+      assertFalse("err" in res)
+    }
+    assertEquals(fhMap("id", "e1"), direct(reply(200, events, "{\"id\": \"e1\"}"))["data"])
+    for ((status, type, code) in listOf(Triple(200, "text/html", "response_content_type"),
+      Triple(401, events, "request_status"))) {
+      val res = direct(reply(status, type, stream))
+      assertEquals(false, res["ok"])
+      assertEquals(code, fhErrCode(res["err"] as RuntimeException))
+    }
   }
 }

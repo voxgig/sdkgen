@@ -79,10 +79,12 @@ func (f *TelemetryFeature) PreRequest(ctx *core.Context) {
 	h := foptMap(f.options, "headers")
 	traceId, _ := span["traceId"].(string)
 	spanId, _ := span["spanId"].(string)
-	spec.Headers[foptStr(h, "trace", "X-Trace-Id")] = traceId
-	spec.Headers[foptStr(h, "span", "X-Span-Id")] = spanId
-	spec.Headers[foptStr(h, "parent", "traceparent")] =
-		"00-" + traceId + "-" + spanId + "-01"
+	trace, parent := foptStr(h, "trace", "X-Trace-Id"), foptStr(h, "parent", "traceparent")
+	own := foptStr(h, "span", "X-Span-Id")
+	spec.Headers[trace] = traceId
+	spec.Headers[own] = spanId
+	spec.Headers[parent] = "00-" + traceId + "-" + spanId + "-01"
+	fpercall(ctx, trace, own, parent)
 }
 
 func (f *TelemetryFeature) PreDone(ctx *core.Context) {
@@ -117,6 +119,10 @@ func (f *TelemetryFeature) close(ctx *core.Context, ok bool) {
 	f.mu.Lock()
 	f.ActiveSpans--
 	f.Spans = append(f.Spans, out)
+	max := foptInt(f.options, "max", 1000)
+	for 0 < len(f.Spans) && max < len(f.Spans) {
+		f.Spans = f.Spans[1:]
+	}
 	f.mu.Unlock()
 
 	fsink(f.options["exporter"], out)

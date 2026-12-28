@@ -50,10 +50,14 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       entity,
       Struct.WalkApply { key, value, _, path ->
         if (path.size == 2 && value is MutableMap<*, *> && key != null) {
-          (value as MutableMap<String, Any?>)["id"] = key
-          val idField = declaredIdField(ctx.config, path[0])
-          if (idField != null) {
-            (value as MutableMap<String, Any?>)[idField] = key
+          val rec = value as MutableMap<String, Any?>
+          rec["id"] = key
+          val declared = declaredIdField(ctx.config, path[0])
+          for (idField in ownIdFields(ctx.config, path[0])) {
+            // A seed that says what its route's parameter holds keeps it.
+            if (idField == declared || rec[idField] == null) {
+              rec[idField] = key
+            }
           }
         }
         value
@@ -85,6 +89,51 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   private fun declaredIdField(config: Any?, entityName: String): String? {
     val field = Struct.getpath(config, listOf("entity", entityName, "id", "field"))
     return if (field is String && field != "" && field != "id") field else null
+  }
+
+  // The keys besides `id` a record is found by: declared field, then route
+  // parameter.
+  private fun ownIdFields(config: Any?, entityName: String): List<String> =
+    listOf(declaredIdField(config, entityName), routeIdField(config, entityName))
+      .filterNotNull().filter { "id" != it }.distinct()
+
+  private fun pointParts(point: Any?): List<Any?> =
+    Struct.getprop(point, "parts", null) as? List<Any?> ?: listOf()
+
+  private fun terminalParam(point: Any?): Boolean =
+    (pointParts(point).lastOrNull() as? String)?.startsWith("{") ?: false
+
+  // The names of a route's path parameters, in order.
+  private fun pathParams(point: Any?): List<String> =
+    pointParts(point).mapNotNull {
+      Regex("^\\{([^{}/]+)\\}$").matchEntire(it.toString())?.groupValues?.get(1)
+    }
+
+  // The parameter the entity's own route ends in, else the one query parameter
+  // it requires. A route that ends in a literal gives its last parameter, where
+  // no operation has a better answer.
+  private fun routeIdField(config: Any?, entityName: String): String {
+    var fallback: String? = null
+    for (opname in listOf("load", "remove", "update", "patch")) {
+      val points = Struct.getpath(config, listOf("entity", entityName, "op", opname, "points"))
+        as? List<Any?> ?: continue
+      val canonical = points.filter {
+        null == Struct.getprop(Struct.getprop(it, "select", null), "\$action", null)
+      }
+      val best = canonical.ifEmpty { points }
+        .minWithOrNull(compareBy({ !terminalParam(it) }, { pointParts(it).size })) ?: continue
+      val names = pathParams(best)
+      if (terminalParam(best) && names.isNotEmpty()) {
+        return names.last()
+      }
+      val query = Struct.getprop(Struct.getprop(best, "args", null), "query", null) as? List<Any?>
+      val reqd = (query ?: listOf()).filter { true == Struct.getprop(it, "reqd", null) }
+      if (1 == reqd.size) {
+        return Struct.getprop(reqd[0], "name", null).toString()
+      }
+      fallback = fallback ?: names.lastOrNull()
+    }
+    return fallback ?: "id"
   }
 
   // THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
@@ -170,8 +219,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
     when (op.name) {
       "load" -> {
-        val args = buildArgs(ctx, op, ctx.reqmatch)
-        val found = Struct.select(entmap, args)
+        val found = matching(ctx, op, entmap, ctx.reqmatch)
         val ent = Struct.getelem(found, 0, null)
         if (ent == null) {
           return respond(ctx, 404, null, extra("statusText", "Not found"))
@@ -181,8 +229,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         return respond(ctx, 200, out, null)
       }
       "list" -> {
-        val args = buildArgs(ctx, op, ctx.reqmatch)
-        val found = Struct.select(entmap, args)
+        val found = matching(ctx, op, entmap, ctx.reqmatch)
         for (item in found) {
           Struct.delprop(item, "\$KEY")
         }
@@ -191,8 +238,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       }
       "update", "patch" -> {
         val reqdata = ctx.reqdata
-        val args = buildArgs(ctx, op, record(reqdata))
-        val found = Struct.select(entmap, args)
+        val found = matching(ctx, op, entmap, record(reqdata))
         val ent = Struct.getelem(found, 0, null)
         if (ent == null) {
           // update miss: 404, never another record
@@ -210,8 +256,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         return respond(ctx, 200, out, null)
       }
       "remove" -> {
-        val args = buildArgs(ctx, op, ctx.reqmatch)
-        val found = Struct.select(entmap, args)
+        val found = matching(ctx, op, entmap, ctx.reqmatch)
         val ent = Struct.getelem(found, 0, null)
         // Remove only the first matched entity. If nothing matches, no-op.
         if (ent is MutableMap<*, *>) {
@@ -236,13 +281,12 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         if (ent is MutableMap<*, *>) {
           val entm = ent as MutableMap<String, Any?>
           entm["id"] = id
-          val idField = declaredIdField(ctx.config, op.entity)
-          if (idField != null && entm[idField] == null) {
-            entm[idField] = id
+          for (idField in ownIdFields(ctx.config, op.entity)) {
+            if (entm[idField] == null) {
+              entm[idField] = id
+            }
           }
-          if (id is String) {
-            entmap[id] = entm
-          }
+          Struct.setprop(entmap, id, entm)
           Struct.delprop(entm, "\$KEY")
           val out = Struct.clone(entm)
           if ("parts" == slotkind) {
@@ -438,17 +482,13 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   // names the entity's one record: the first by key, where more are held.
   private fun slotRecord(ctx: Context, op: Operation, entmap: MutableMap<String, Any?>): Any? {
     val args = linkedMapOf<String, Any?>()
-    val parts = Struct.getprop(ctx.point, "parts", null) as? List<*> ?: listOf<Any?>()
-    for (part in parts) {
-      val m = Regex("^\\{([^{}/]+)\\}$").matchEntire(part.toString())
-      if (m != null) {
-        args[m.groupValues[1]] = paramValue(ctx, ctx.point, m.groupValues[1])
-      }
+    for (name in pathParams(ctx.point)) {
+      args[name] = paramValue(ctx, ctx.point, name)
     }
     val ent = if (args.isEmpty()) {
       Struct.keysof(entmap).firstOrNull()?.let { entmap[it] }
     } else {
-      Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), 0, null)
+      Struct.getelem(matching(ctx, op, entmap, args), 0, null)
     }
     if (ent != null) {
       Struct.delprop(ent, "\$KEY")
@@ -627,6 +667,49 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     }
   }
 
+  // The stored records a call means. The route it took may ask for more than
+  // the one buildArgs reads, or take it from the entity. Most seeds name no
+  // parent, so that rules out only a record that holds another value.
+  private fun matching(ctx: Context, op: Operation, entmap: MutableMap<String, Any?>,
+    args: MutableMap<String, Any?>?): List<Any?> {
+    val found = Struct.select(entmap, buildArgs(ctx, op, args))
+    if (ctx.point == null ||
+      null != Struct.getprop(Struct.getprop(ctx.point, "select", null), "\$action", null)) {
+      return found
+    }
+
+    val needs = linkedMapOf<String, String>()
+    for (kind in listOf("params", "query")) {
+      for (arg in Struct.getpath(ctx.point, listOf("args", kind)) as? List<Any?> ?: listOf()) {
+        val name = Struct.getprop(arg, "name", null).toString()
+        val value = if ("query" == kind) args?.get(name) else paramValue(ctx, ctx.point, name)
+        if (true == Struct.getprop(arg, "reqd", null) && "id" != name && value != null) {
+          needs[name] = Struct.stringify(value)
+        }
+      }
+    }
+
+    val idfrom = Struct.getpath(ctx.config, listOf("entity", op.entity, "id", "from"))
+    return found.filter { ent ->
+      needs.all { (name, value) ->
+        val nested = (Struct.getprop(idfrom, name, null) as? String)?.let { Struct.getpath(ent, it) }
+        val held = listOf(Struct.getprop(ent, name, null), nested)
+          .filter { it != null && it !== Struct.UNDEF && !Struct.isnode(it) }
+          .map { Struct.stringify(it) }
+        held.isEmpty() || held.contains(value)
+      }
+    }
+  }
+
+  // An id is compared as text: the call or the record may hold it as a number.
+  private fun idForms(value: Any?): List<Any?> {
+    val text = Struct.stringify(value)
+    if (text.isNotEmpty() && text.all { it in '0'..'9' }) {
+      return listOf(Struct.jm("`\$LIKE`", "^$text$"))
+    }
+    return if (value is Number) listOf(value, text) else listOf(value)
+  }
+
   private fun buildArgs(ctx: Context, op: Operation, args: MutableMap<String, Any?>?): Any? {
     val opname = op.name
 
@@ -708,8 +791,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val kf = Struct.getprop(idfrom, key)
 
         val qor = Struct.jt()
-        // A record's id is its map key, so a number is also tried as its text.
-        for (form in if (v is Number) listOf(v, Struct.stringify(v)) else listOf(v)) {
+        for (form in idForms(v)) {
           qor.add(Struct.jm(key, form))
           if (ka is String) {
             qor.add(Struct.jm(ka, form))

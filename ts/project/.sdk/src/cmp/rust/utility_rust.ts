@@ -9,11 +9,10 @@ import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { LANG } from './Language_rust'
+import { LANG, rustMethodName } from './Language_rust'
 
 
-// Rust keywords (strict + reserved) that are illegal as an identifier.
-// sdkgen's shared safeVarName has no rust entry, so the guard lives here.
+// Rust keywords, strict and reserved, none of them legal as an identifier.
 const RUST_RESERVED = new Set<string>([
   'as', 'async', 'await', 'break', 'const', 'continue', 'crate', 'dyn',
   'else', 'enum', 'extern', 'false', 'fn', 'for', 'if', 'impl', 'in',
@@ -23,22 +22,6 @@ const RUST_RESERVED = new Set<string>([
   'abstract', 'become', 'box', 'do', 'final', 'macro', 'override', 'priv',
   'try', 'typeof', 'unsized', 'virtual', 'yield',
 ])
-
-
-const RUST_METHOD_RESERVED = new Set<string>([
-  'clone', 'new', 'default', 'drop', 'from', 'into', 'to_string',
-  'as_ref', 'as_mut', 'borrow', 'borrow_mut', 'deref', 'deref_mut',
-  'eq', 'ne', 'cmp', 'partial_cmp', 'hash', 'fmt', 'next', 'iter',
-  'binary',
-])
-
-
-// A snake_case rust METHOD name for a model name — rustVarName, plus a guard
-// against shadowing a method the generated code calls on the same struct.
-function rustMethodName(name: string): string {
-  const ident = rustVarName(name)
-  return RUST_METHOD_RESERVED.has(ident) ? ident + '_' : ident
-}
 
 
 function rustVarName(name: string): string {
@@ -54,50 +37,6 @@ function rustVarName(name: string): string {
 // e.g. solar_sdk. This is the RUSTCRATE placeholder value.
 function crateIdent(model: any): string {
   return `${model.name}_sdk`.toLowerCase().replace(/[^a-z0-9_]/g, '_')
-}
-
-
-// Render a JSON-shaped JS value as rust source constructing the equivalent
-// voxgig struct Value (the rust twin of go's formatGoMap).
-function formatRustValue(val: any, indent: number = 0): string {
-  const pad = '    '.repeat(indent)
-  const padInner = '    '.repeat(indent + 1)
-
-  if (val === null || val === undefined) {
-    return 'Value::Null'
-  }
-  if (typeof val === 'string') {
-    return `Value::str(${JSON.stringify(val)})`
-  }
-  if (typeof val === 'number') {
-    return `Value::Num(${Number.isInteger(val) ? val + 'f64' : String(val)})`
-  }
-  if (typeof val === 'boolean') {
-    return `Value::Bool(${val})`
-  }
-  if (Array.isArray(val)) {
-    if (val.length === 0) {
-      return 'Value::empty_list()'
-    }
-    const items = val
-      .map((v) => padInner + formatRustValue(v, indent + 1))
-      .join(',\n')
-    return `Value::list(vec![\n${items},\n${pad}])`
-  }
-  if (typeof val === 'object') {
-    const entries = Object.entries(val)
-    if (entries.length === 0) {
-      return 'Value::empty_map()'
-    }
-    const items = entries
-      .map(
-        ([k, v]) =>
-          `${padInner}(${JSON.stringify(k)}.to_string(), ${formatRustValue(v, indent + 1)})`
-      )
-      .join(',\n')
-    return `Value::map_of([\n${items},\n${pad}])`
-  }
-  return `Value::str(${JSON.stringify(String(val))})`
 }
 
 
@@ -173,18 +112,26 @@ function rustOptions(pairs: OptionPairs, indent?: string): string {
 }
 
 
-// The constructor refuses a templated URL it has no value for, and a client
-// without an option the model requires.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const env = (name: string) => `Value::str(std::env::var("${envName(model)}_${name}").unwrap_or_default())`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `Value::str(${JSON.stringify('<' + v.name + '>')})`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return `${model.const.Name}SDK::new(` + (0 === pairs.length ? 'Value::Noval' : rustOptions(pairs, '')) +
     ').expect("valid client options")'
 }
@@ -206,8 +153,7 @@ than on every thread.
 `
 
 
-// A test-mode example: the mock client, seeded with the record its call reads, and what the
-// call sends.
+// A test-mode example: the mock client, seeded with what its call reads, and the call's argument.
 function testExample(model: any, ent: any, op: string | null):
   { client: string, arg: string, seeded: boolean } {
   const { key, record, call } = mockExample(ent, op,
@@ -229,8 +175,8 @@ export {
   rustRawString,
   clean,
   crateIdent,
-  formatRustValue,
   quickClient,
+  quickOptions,
   rustOptions,
   rustVarName,
   testExample,

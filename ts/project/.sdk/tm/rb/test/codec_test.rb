@@ -77,6 +77,10 @@ class ProjectNameCodecTest < Minitest::Test
     out
   end
 
+  # Headers that state a transfer's length, range or condition. A value of a
+  # test's own there would spoil it, so a point that requires one goes without.
+  TRANSFER_HEADERS = %w[accept-encoding content-length if-match if-none-match if-range range].freeze
+
   # A value for each path parameter a point names, and each field its
   # selector requires.
   def self.params(point)
@@ -88,7 +92,10 @@ class ProjectNameCodecTest < Minitest::Test
     ((point["args"] || {})["params"] || []).each do |param|
       out[param["name"]] = "p1" if param.is_a?(Hash) && param["name"].is_a?(String)
     end
-    ((point["select"] || {})["exist"] || []).each { |key| out[key] = "p1" }
+    left = ((point["args"] || {})["header"] || [])
+      .select { |arg| TRANSFER_HEADERS.include?((arg["orig"] || arg["name"]).to_s.downcase) }
+      .map { |arg| arg["name"] }
+    (((point["select"] || {})["exist"] || []) - left).each { |key| out[key] = "p1" }
     out
   end
 
@@ -386,6 +393,7 @@ class ProjectNameCodecTest < Minitest::Test
           if reads.key?(slot) && slot?(writes, point)
             out << ["#{ename}.#{opname}: slot \"#{slot}\" round-trips offline, outside the record", lambda do |t, _client|
               client, ent = offline.call(point)
+              ent.match_set(params(reads[slot]).merge(params(point)))
               bytes = content("offline #{slot}")
               got = handle(ent, slot.empty? ? nil : slot).put(client.binary.bytes(bytes, { "type" => rb["media"] }))
               t.assert_same ent, got

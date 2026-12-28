@@ -7,7 +7,6 @@ import java.util.Map;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
-import JAVAPACKAGE.utility.struct.Struct;
 
 final class MakeFetchDef {
 
@@ -73,11 +72,10 @@ final class MakeFetchDef {
     return fetchdef;
   }
 
-  // A server may refuse a content type without a body. A GET, where none does,
-  // keeps the client's, and a call that passes a type itself keeps its own.
+  // A server may refuse a content type without a body. None does for a GET or a
+  // HEAD, which keep the client's, and a call that passes a type itself keeps it.
   private static void dropUnusedType(Context ctx, Spec spec) {
-    boolean bare = spec.body == null && ("DELETE".equals(spec.method)
-        || "none".equals(Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")));
+    boolean bare = spec.body == null && !"GET".equals(spec.method) && !"HEAD".equals(spec.method);
     if (bare && spec.headers != null
         && !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
       PrepareHeaders.dropHeaders(spec.headers, List.of("content-type"));

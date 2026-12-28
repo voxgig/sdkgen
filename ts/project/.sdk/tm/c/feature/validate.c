@@ -96,6 +96,31 @@ static voxgig_value* validate_close(voxgig_value* node) {
   return voxgig_retain(node);
 }
 
+// A call through a handle takes its arguments from the entity's match, which
+// may hold one under the name it is sent by. One the spec does not name is
+// the slot's own: it is left out, for strict to find no unknown key.
+static void handle_payload(Context* ctx, voxgig_value* opspec, voxgig_value* out) {
+  static const char* const kinds[] = { "query", "header", "cookie", "params" };
+  for (size_t k = 0; k < 4; k++) {
+    voxgig_value* defs = getpath2(ctx->point, "args", kinds[k]);
+    voxgig_list* dl = voxgig_is_list(defs) ? voxgig_as_list(defs) : NULL;
+    for (size_t i = 0; NULL != dl && i < dl->len; i++) {
+      bool path = 0 == strcmp(kinds[k], "params");
+      const char* name = get_str(dl->items[i], "name");
+      const char* orig = get_str(dl->items[i], "orig");
+      if (NULL == name) continue;
+      voxgig_value* val = path ? param_value(ctx, ctx->point, name) :
+        handle_arg(ctx, ctx->point, kinds[k], dl->items[i]);
+      if (v_is_noval(val) || v_is_null(val)) continue;
+      if (!path) {
+        if (NULL != orig) voxgig_map_erase(voxgig_as_map(out), orig);
+        voxgig_map_erase(voxgig_as_map(out), name);
+      }
+      if (path || !v_is_noval(getp(opspec, name))) setp(out, name, val);
+    }
+  }
+}
+
 // The payload an operation is about to send.
 //
 // TWO SLOTS, AND THE OP PICKS. A body op (create/update/patch) carries the
@@ -105,7 +130,7 @@ static voxgig_value* validate_close(voxgig_value* node) {
 // reading `reqdata` for every op would check a `load({id})` against the
 // entity's STALE stored match and reject it for the id the caller had just
 // supplied.
-static voxgig_value* validate_payload(Context* ctx, const char* opname) {
+static voxgig_value* validate_payload(Context* ctx, const char* opname, voxgig_value* opspec) {
   bool body = 0 == strcmp(opname, "create") || 0 == strcmp(opname, "update") ||
               0 == strcmp(opname, "patch");
 
@@ -121,6 +146,7 @@ static voxgig_value* validate_payload(Context* ctx, const char* opname) {
       setp(out, voxgig_map_key_at(m, i), voxgig_retain(voxgig_map_val_at(m, i)));
     }
   }
+  if (through_handle(ctx)) handle_payload(ctx, opspec, out);
 
   // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
   // make_point reads it off this same argument and the request transformer
@@ -281,7 +307,7 @@ static void validate_pre_spec(ValidateFeature* vf, Context* ctx) {
   if (v_is_noval(opspec) || v_is_null(opspec)) return;
 
   voxgig_value* errs = v_list();
-  voxgig_value* payload = validate_payload(ctx, opname);
+  voxgig_value* payload = validate_payload(ctx, opname, opspec);
   voxgig_value* checked = lifted_content(ctx, opspec, payload, errs);
   validate_check(vf, ctx, payload, checked, "request", errs, 0);
 

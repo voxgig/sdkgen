@@ -39,7 +39,7 @@ private fun sha256Of(bytes: ByteArray): String =
   Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
 
 @Suppress("UNCHECKED_CAST")
-internal class BinarySessionCases(private val t: BinaryTest) {
+internal class BinarySessionCases(private val t: BinaryTest, private val arguer: BinaryArguments) {
 
   // Cases run and failed.
   val tally = IntArray(2)
@@ -101,6 +101,16 @@ internal class BinarySessionCases(private val t: BinaryTest) {
   }
 
   private fun plugin(ref: Ref): String = if ("tus" == ref.dialect) "session-tus" else "session-rufh"
+
+  // The arguments outside their path that both endpoints send() calls declare.
+  private fun arguments(ref: Ref): List<SlotArg> {
+    val read = t.points(ref.entity, "load").firstOrNull()
+    val append = listOf("update", "patch", "create").flatMap { t.points(ref.entity, it) }
+      .firstOrNull { t.rawBinary(t.sub(it, "body")) }
+    if (read == null || append == null) return listOf()
+    val others = arguer.slotArgs(append)
+    return arguer.slotArgs(read).filter { arg -> others.any { arg.same(it) } }
+  }
 
   private fun planned(change: Plan.() -> Unit) = synchronized(plan) { plan.change() }
 
@@ -497,6 +507,24 @@ internal class BinarySessionCases(private val t: BinaryTest) {
         assertEquals("?0", sent[0].headers["upload-complete"])
       }
       assertEquals(SESSION_SIZE.toLong(), (seen.last()["count"] as Number).toLong())
+    }
+
+    val args = arguments(ref)
+    if (args.isNotEmpty()) {
+      add("send() takes the arguments its entity's match holds") {
+        val sent = java.util.Collections.synchronizedList(mutableListOf<List<String>>())
+        val s = Scripted(ref)
+        val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { url, def ->
+          if ("POST" != def["method"]) sent.add(arguer.carried(url, def, args))
+          s.fetch.apply(url, def)
+        }
+        val ent = opened(at("http://api.test", chunk(2000), mapOf("system" to mapOf("fetch" to fetch))), ref)
+        ent.match(LinkedHashMap(ent.match() as Map<String, Any?> + arguer.named(args)))
+        ent.send(sessionContent(16))
+        assertArrayEquals(sessionContent(16), s.bytes)
+        assertTrue(0 < s.patches && 0 < s.reads, "${s.patches} append(s), ${s.reads} read(s)")
+        assertEquals(List(s.patches + s.reads) { arguer.expected(args) }, sent.toList())
+      }
     }
 
     add("a dropped append resumes from the offset the server holds") {

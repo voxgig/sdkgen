@@ -318,12 +318,14 @@ class ProjectNameSDK implements \JsonSerializable
             // must skip JSON parsing — calling json() on an empty body errors.
             $content_length = is_array($headers) ? ($headers["content-length"] ?? null) : null;
             $no_body = $status === 204 || $status === 304 || (string)$content_length === "0";
+            $events = ProjectNameMedia::isEventStream($status, $headers);
 
             $json_data = null;
             $body_err = null;
             $jf = Struct::getprop($fetched, "json");
+            $reads = !$no_body && is_callable($jf) && ProjectNameMedia::hasBody($fetched);
             if (!$no_body) {
-                if (is_callable($jf)) {
+                if ($reads) {
                     try {
                         $json_data = $jf();
                     } catch (\Throwable $e) {
@@ -331,7 +333,7 @@ class ProjectNameSDK implements \JsonSerializable
                         $json_data = null;
                     }
                 }
-                if (true === Struct::getprop($fetched, "unreadable")) {
+                if (true === Struct::getprop($fetched, "unreadable") && !$events) {
                     $failed = ($status >= 200 && $status < 300) ? null : $ctx->make_error(
                         "request_status",
                         "request: {$status}: " . (string)Struct::getprop($fetched, "statusText"));
@@ -344,7 +346,7 @@ class ProjectNameSDK implements \JsonSerializable
                 }
             }
             // An answer whose body direct() does not read is let go.
-            if ($no_body || !is_callable($jf)) {
+            if (!$reads) {
                 ProjectNameTransfer::cancelBody($fetched);
             }
 
@@ -359,6 +361,9 @@ class ProjectNameSDK implements \JsonSerializable
             if (is_string($text) && !ProjectNameMedia::isBinaryResponse(null,
                 ProjectNameMedia::headerValue($headers, "content-type"))) {
                 $out["text"] = $text;
+                if ($events && null === $json_data) {
+                    $out["data"] = ProjectNameResultBody::bodyText($text);
+                }
             }
             if (null !== $body_err) {
                 $out["err"] = ($utility->clean)($ctx, $body_err);
@@ -393,7 +398,7 @@ class ProjectNameSDK implements \JsonSerializable
         $res = $this->raw_request([
             "method" => "POST",
             "headers" => ["content-type" => "application/json"],
-            "body" => ["query" => $query, "variables" => $variables ?? []],
+            "body" => ProjectNameGraphql::objects(null, ["query" => $query, "variables" => $variables ?? []]),
             "ctrl" => $ctrl ?? [],
         ]);
 
@@ -428,16 +433,16 @@ class ProjectNameSDK implements \JsonSerializable
 
     public static function test(?array $testopts = null, ?array $sdkopts = null): self
     {
-        $sdkopts = self::copy($sdkopts ?? []);
+        $sdkopts = self::_copy($sdkopts ?? []);
         $sdkopts = is_array($sdkopts) ? $sdkopts : [];
 
-        $testopts = self::copy($testopts ?? []);
+        $testopts = self::_copy($testopts ?? []);
         $testopts = is_array($testopts) ? $testopts : [];
         $testopts["active"] = true;
 
-        self::place($sdkopts, ProjectNameOption::path("feature") . ".test", []);
+        self::_place($sdkopts, ProjectNameOption::path("feature") . ".test", []);
         foreach ($testopts as $key => $val) {
-            self::place($sdkopts, ProjectNameOption::featurePath("test", (string)$key), $val);
+            self::_place($sdkopts, ProjectNameOption::featurePath("test", (string)$key), $val);
         }
 
         $sdk = new ProjectNameSDK($sdkopts);
@@ -448,19 +453,19 @@ class ProjectNameSDK implements \JsonSerializable
     // Copies maps and lists and keeps any other object, as ts's struct clone
     // does: php's Struct::clone makes a map of an object, so a feature given
     // in extend would be lost.
-    private static function copy(mixed $val): mixed
+    private static function _copy(mixed $val): mixed
     {
         if (is_array($val)) {
-            return array_map([self::class, 'copy'], $val);
+            return array_map([self::class, '_copy'], $val);
         }
         if ($val instanceof \stdClass) {
-            return (object)array_map([self::class, 'copy'], get_object_vars($val));
+            return (object)array_map([self::class, '_copy'], get_object_vars($val));
         }
         return $val;
     }
 
     // Sets a value at a path, making the maps on the way.
-    private static function place(array &$node, string $path, mixed $value): void
+    private static function _place(array &$node, string $path, mixed $value): void
     {
         $keys = explode(".", $path);
         $last = array_pop($keys);

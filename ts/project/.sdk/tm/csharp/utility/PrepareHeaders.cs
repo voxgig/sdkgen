@@ -32,18 +32,15 @@ public static partial class SdkUtility
 
         // A header argument replaces a default of the same name, whatever its
         // case.
-        foreach (var arg in CallArgs(ctx, "header"))
+        foreach (var arg in CarriedArgs(ctx, "header"))
         {
-            if (arg.Val != null)
-            {
-                DropHeaders(result, new[] { arg.Wire });
-                result[arg.Wire.ToLowerInvariant()] = StructUtils.Stringify(arg.Val);
-            }
+            DropHeaders(result, new[] { arg.Wire });
+            result[arg.Wire.ToLowerInvariant()] = StructUtils.Stringify(arg.Val);
         }
 
         // A cookie argument travels in the cookie header, form serialized and
         // percent-encoded, replacing a same-named cookie the caller's headers send.
-        var args = CallArgs(ctx, "cookie").Where(arg => arg.Val != null).ToList();
+        var args = CarriedArgs(ctx, "cookie");
         var names = args.SelectMany(arg => arg.Val is IDictionary map
             ? CookieKeys(map).Select(key => StructUtils.EscUrl(key))
             : new List<string> { arg.Wire }).ToList();
@@ -55,6 +52,18 @@ public static partial class SdkUtility
         }
 
         return result;
+    }
+
+    // The arguments a call gives in its headers or cookies. One that the
+    // entity's match holds gives way to the call's own headers.
+    private static List<(string Name, string Wire, object? Val, bool Held)> CarriedArgs(Context ctx, string kind)
+    {
+        var headers = ctx.Ctrl?.Headers ?? new Dictionary<string, object?>();
+        var own = headers.Keys.Select(name => Placed("header", name))
+            .Concat(SentCookies(headers, new List<string>()).Select(cookie => Placed("cookie", Parted(cookie).Name)))
+            .ToList();
+        return CallArgs(ctx, kind)
+            .Where(arg => arg.Val != null && !(arg.Held && own.Contains(Placed(kind, arg.Wire)))).ToList();
     }
 
     // The caller's cookie pieces with the named cookies removed: a cookie is
@@ -158,12 +167,8 @@ public static partial class SdkUtility
             StructUtils.GetProp(direct, "path") ?? StructUtils.GetProp(ctx.Point, "orig"));
         foreach (var place in new[] { "header", "cookie" })
         {
-            foreach (var arg in CallArgs(ctx, place))
+            foreach (var arg in CarriedArgs(ctx, place))
             {
-                if (null == arg.Val)
-                {
-                    continue;
-                }
                 var names = "cookie" != place ? new List<string> { arg.Wire }
                     : CookieKeep(CookiePair(arg.Wire, arg.Val), new List<string>())
                         .Select(cookie => Parted(cookie).Name).ToList();

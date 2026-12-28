@@ -1,7 +1,7 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
 
-import { camelify, canonScalarKey } from '@voxgig/sdkgen'
+import { camelify, canonScalarKey, typeNames } from '@voxgig/sdkgen'
 
 
 // Java's Map.of has an overload per pair count up to ten, and Map.ofEntries takes any.
@@ -73,7 +73,19 @@ function mavenGroup(origin: string): string {
 const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RESERVED)
 
 
-const factory: LanguageCall['factory'] = (x) => `client.${varName(x.ent.name)}(null)`
+// The client's own members, which the accessor of an entity must not meet.
+const SDK_MEMBERS = new Set<string>([
+  'direct', 'prepare',
+])
+
+
+function javaAccessor(name: string): string {
+  const accessor = varName(name)
+  return SDK_MEMBERS.has(accessor) ? accessor + '_' : accessor
+}
+
+
+const factory: LanguageCall['factory'] = (x) => `client.${javaAccessor(x.ent.name)}(null)`
 
 
 const mapOf = (pairs: [string, string][]): string =>
@@ -85,6 +97,24 @@ const grammar: Grammar = {
   map: mapOf,
   none: () => 'null',
   dropNull: true,
+}
+
+
+// What the types file writes a member's type with; an entity's type spelled as
+// one would take its place there.
+const JAVA_MEMBER_TYPES = new Set<string>([
+  'Boolean', 'Double', 'List', 'Long', 'Map', 'Object', 'String',
+])
+
+
+function isJavaMemberType(Name: string): boolean {
+  return JAVA_MEMBER_TYPES.has(Name)
+}
+
+
+function javaTypeName(ent: any, entityColl: any): string {
+  return typeNames(entityColl, 'java', isJavaMemberType)[ent?.Name] ??
+    (isJavaMemberType(ent?.Name) ? ent.Name + 'Type' : ent?.Name)
 }
 
 
@@ -162,6 +192,9 @@ function jvmStringChunks(text: string, maxBytes: number = JVM_CHUNK_BYTES): stri
 
 
 export {
+  javaTypeName,
+  isJavaMemberType,
+  javaAccessor,
   JVM_CHUNK_BYTES,
   LANG,
   javaComponent,

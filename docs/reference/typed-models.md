@@ -46,8 +46,10 @@ the result.
    - **The match type** — ts, go and py also declare `<Name>Match`, the
      type the match takes and returns: `match()` in ts, `MatchTyped` in
      go, and `match_get` and `match_set` in py (`entityMatchItems`). It
-     holds every field of the record and every path parameter of a point
-     of the entity's operations, each optional. A parameter that shares a
+     holds every field of the record, every path parameter of a point
+     of the entity's operations, and every query, header and cookie
+     argument of a point that a slot's handle or an upload session calls,
+     each optional. A parameter that shares a
      field's name takes either type: GitLab's project record has a number
      `id`, and its routes take a string, so the member is
      `number | string` in ts, `any` in go and `Any` in py. go writes
@@ -152,9 +154,9 @@ the result.
      (rename/alias an entity).
    - **Names a language reserves** — the bare entity data type takes a
      suffix where the language already owns its name: `Type` in ts
-     (`Record`, `Context`), rb, php and swift, and `_type` in elixir, where
-     a built-in type such as `mfa`, `node` or `port` cannot be redefined
-     (`@type mfa_type`). The suffixed name is assigned over the whole
+     (`Record`, `Context`), c, java, kotlin, php, py, rb, rust, scala and
+     swift, and `_type` in elixir, where a built-in type such as `mfa`,
+     `node` or `port` cannot be redefined (`@type mfa_type`). The suffixed name is assigned over the whole
      entity collection, active or not, so it never lands on a name another
      entity derives: when `map_type` already holds `MapType`, `map` takes
      the lowest free number (`MapType2`), as `mfa` takes `mfa_type2` beside
@@ -163,10 +165,13 @@ the result.
      entity's class apart from another entity's data type: `FooEntity`
      beside `Fooentity` becomes `FooEntityClient`. The op types keep the
      plain stem, since their suffix already sets them apart.
-   - **An elixir accessor named after a reserved word** — `def end(client)`
-     does not parse, so the main module's function for such an entity takes
-     `_entity` (`end_entity`), numbered the same way when another entity
-     already has that name.
+   - **An accessor named like a part of the client** — the method or function
+     that stands for an entity takes an underscore in a language whose client
+     has a member of that name, or that keeps the word for itself:
+     `client.Direct_()` in go for an entity `direct`, `client.None_()` in py
+     for `none`. In elixir it takes `_entity` (`end_entity`), numbered the
+     same way when another entity already has that name. In every other
+     language the entity keeps its plain accessor.
 
 4. **`EntityTypes_<lang>.ts`** (scaffold, `ts/project/.sdk/src/cmp/<lang>/`)
    renders the typed model file per target. Emitters fetch the entity
@@ -205,9 +210,10 @@ language:
 | php | left out, and named in the type's comment | kept |
 
 The type's comment also says which of the names it leaves out are required.
-Each of those targets but `php` logs a warning for each name too
-(`point: entity-types-skip-field`), as `go` does for a name that a `json` tag
-cannot hold, such as one with a comma.
+Generation logs one line for each such target with their count
+(`point: entity-types-skipped`), and each name at debug level
+(`point: entity-types-skip-field`). `go` does the same for a name that a `json`
+tag cannot hold, such as one with a comma.
 
 Names that meet in one form are told apart by a number. In `c`, `pageSize`,
 `page[size]` and `page_size` give `page_size2`, `page_size3` and `page_size`,
@@ -287,9 +293,11 @@ a global, such as `Blob`, and a checked file reads either one. A list is
 - Optionality fidelity varies by tier: type-level (`?`/`Option<T>`) in
   ts/py/csharp/swift/rust; inherent nullability on the JVM; comment-only in
   c/cpp; dart renders all fields nullable and notes requiredness in docs.
-- An entity's match fills path parameters alone. A query parameter reaches
-  the request only through the operation's own argument, typed by
-  `<Name>*Match`, so `<Name>Match` does not carry one.
+- In a plain call of an operation, an entity's match fills path parameters
+  alone. A query parameter reaches that request only through the operation's
+  own argument, typed by `<Name>*Match`. `<Name>Match` carries a query,
+  header or cookie argument only where [a slot's
+  handle](./features.md#the-handle) or an upload session sends it.
 - The documentary-tier targets deliberately do NOT wire types into op
   signatures. Promoting one to go's additive `*Typed`-wrapper tier is a
   per-language feature (conversion helpers + wrappers), and needs

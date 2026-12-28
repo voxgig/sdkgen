@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { crateIdent, rustVarName, rustMethodName } from './utility_rust'
+import { crateIdent, rustMethodName } from './utility_rust'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {

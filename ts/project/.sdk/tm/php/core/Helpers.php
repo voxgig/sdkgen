@@ -36,6 +36,9 @@ class ProjectNameHelpers
             return 0 < count($maps) ? (object)[] : $val;
         }
         if (array_is_list($val)) {
+            foreach (self::spec_items($spec) as $item) {
+                $val = array_map(static fn (mixed $v): mixed => self::empty_maps($v, $item), $val);
+            }
             return $val;
         }
         foreach ($maps as $map) {
@@ -68,6 +71,22 @@ class ProjectNameHelpers
         $out = [];
         foreach (array_slice($spec, 2) as $alt) {
             $out = array_merge($out, self::spec_maps($alt));
+        }
+        return $out;
+    }
+
+    // What a spec asks of each item of a list, by the alternatives of a `$NOF`.
+    private static function spec_items(mixed $spec): array
+    {
+        if (!is_array($spec) || !array_is_list($spec)) {
+            return [];
+        }
+        if ('`$CHILD`' === ($spec[0] ?? null)) {
+            return [$spec[1] ?? null];
+        }
+        $out = [];
+        foreach ('`$NOF`' === ($spec[0] ?? null) ? array_slice($spec, 2) : [] as $alt) {
+            $out = array_merge($out, self::spec_items($alt));
         }
         return $out;
     }

@@ -16,12 +16,13 @@ import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.ResultBody;
 
-// Per-request timeout. Wraps the active transport and races each attempt
-// against a deadline; if the deadline wins, the request resolves to a
-// `timeout` error instead of hanging. The inner transport is left to finish
-// on its own thread and its own copy of the call, and its answer is let go,
-// as the ts feature lets go of the losing racer's.
+// Per-request timeout. Wraps the active transport and races each attempt, its
+// answer's body included, against a deadline; if the deadline wins, the
+// request resolves to a `timeout` error instead of hanging. The inner
+// transport finishes on its own thread and its own copy of the call, and its
+// answer is let go, as the ts feature lets go of the losing racer's.
 public class TimeoutFeature extends BaseFeature {
 
   private SdkClient client;
@@ -78,9 +79,10 @@ public class TimeoutFeature extends BaseFeature {
     final long start = now.getAsLong();
     final AtomicLong arrived = new AtomicLong(Long.MAX_VALUE);
     final Apart apart = new Apart(ctx, fetchdef);
+    final CompletableFuture<Void> lapse = new CompletableFuture<>();
     CompletableFuture<Object> fut = CompletableFuture.supplyAsync(() -> {
       try {
-        return inner.fetch(apart.ctx, url, apart.fetchdef);
+        return ResultBody.readAhead(apart.ctx, inner.fetch(apart.ctx, url, apart.fetchdef), lapse);
       }
       finally {
         arrived.set(now.getAsLong());
@@ -91,7 +93,7 @@ public class TimeoutFeature extends BaseFeature {
       long remaining = Math.max(0L, deadline - (now.getAsLong() - start));
       Object out;
       try {
-        out = await(ctx, fut, remaining, FeatureOptions.fsignal(fetchdef));
+        out = await(ctx, fut, lapse, remaining, FeatureOptions.fsignal(fetchdef));
       }
       catch (java.util.concurrent.ExecutionException e) {
         if (deadline < arrived.get() - start) {
@@ -101,25 +103,27 @@ public class TimeoutFeature extends BaseFeature {
         throw unwrap(e);
       }
       if (deadline < arrived.get() - start) {
-        abandon(fut);
+        abandon(fut, lapse);
         throw timeout(ctx, deadline);
       }
       apart.keep();
       return out;
     }
     catch (TimeoutException e) {
-      abandon(fut);
+      abandon(fut, lapse);
       throw timeout(ctx, deadline);
     }
     catch (InterruptedException e) {
-      abandon(fut);
+      abandon(fut, lapse);
       Thread.currentThread().interrupt();
       throw new RuntimeException(e);
     }
   }
 
-  // An answer no one waits for any more is let go, now or when it lands.
-  private static void abandon(CompletableFuture<Object> fut) {
+  // An answer no one waits for any more is let go: now, while its body is
+  // read, or when it lands.
+  private static void abandon(CompletableFuture<Object> fut, CompletableFuture<Void> lapse) {
+    lapse.complete(null);
     fut.thenAccept(Fetcher::release);
   }
 
@@ -180,8 +184,8 @@ public class TimeoutFeature extends BaseFeature {
   }
 
   // The response, or the caller's cancel, whichever comes first.
-  private static Object await(Context ctx, CompletableFuture<Object> fut, long ms,
-      java.util.concurrent.Future<?> signal)
+  private static Object await(Context ctx, CompletableFuture<Object> fut,
+      CompletableFuture<Void> lapse, long ms, java.util.concurrent.Future<?> signal)
       throws InterruptedException, java.util.concurrent.ExecutionException, TimeoutException {
     if (signal == null) {
       return fut.get(ms, TimeUnit.MILLISECONDS);
@@ -189,7 +193,7 @@ public class TimeoutFeature extends BaseFeature {
     long end = System.nanoTime() + ms * 1_000_000L;
     while (true) {
       if (signal.isDone()) {
-        abandon(fut);
+        abandon(fut, lapse);
         throw ctx.makeError("request_aborted", "request aborted");
       }
       long left = (end - System.nanoTime()) / 1_000_000L;

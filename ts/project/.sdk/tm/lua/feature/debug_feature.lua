@@ -218,7 +218,7 @@ function DebugFeature:_finish(ctx, ok)
   local buf = client._debug.entries
   table.insert(buf, entry)
   local max = self.options["max"] == nil and 100 or self.options["max"]
-  while #buf > max do
+  while #buf > 0 and #buf > max do
     table.remove(buf, 1)
   end
 

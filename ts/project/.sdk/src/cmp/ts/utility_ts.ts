@@ -16,6 +16,7 @@ import {
   serverVariableOption,
   templateSafe,
 } from '@voxgig/sdkgen'
+import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
@@ -172,13 +173,14 @@ function parsedJson(value: any): string {
 }
 
 
-// The client a quick start creates: its credential read from the environment
-// where the start shows one, each server variable the URL has no default for,
-// and each option the model requires, every option at its path.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ?
       [[credId, `process.env.${envName(model)}_APIKEY`] as [string, any]] : []),
     ...(showSecret && null != secretId ?
@@ -186,7 +188,13 @@ function quickClient(model: any, target: any, showKey: boolean, showSecret: bool
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `'<${v.name}>'`]),
       'Required: this API\'s server URL is templated on these.'] as [string, any, string]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return `new ${model.const.Name}SDK(${0 === pairs.length ? '' : jsObject(pairs, '')})`
 }
 
@@ -197,7 +205,9 @@ export {
   formatJson,
   parsedJson,
   projectPath,
+  exampleLiteral,
   exampleValue,
   quickClient,
+  quickOptions,
   testExample,
 }

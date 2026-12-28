@@ -66,21 +66,21 @@ static int64_t pick_latency(NetsimTrack* track, voxgig_value* options) {
 
 static void track_applied(NetsimState* st, Context* ctx, voxgig_value* applied) {
   NetsimTrack* t = st->track;
-  voxgig_list_push(voxgig_as_list(t->applied), applied);
-  int64_t calls = t->calls;
+  voxgig_list* al = voxgig_as_list(t->applied);
+  voxgig_list_push(al, applied);
+  int64_t max = fopt_int(st->options, "max", 1000);
+  while (0 < al->len && max < (int64_t)al->len) voxgig_list_erase(al, 0);
+
+  Control* c = ctx->ctrl;
+  if (!control_has_explain(c)) return;
 
   // Snapshot the applied list (mirrors Value::list(t.applied.clone())).
   voxgig_value* applied_list = v_list();
-  voxgig_list* al = voxgig_as_list(t->applied);
   for (size_t i = 0; i < al->len; i++) {
     voxgig_list_push(voxgig_as_list(applied_list), voxgig_retain(al->items[i]));
   }
-
-  Control* c = ctx->ctrl;
-  if (control_has_explain(c)) {
-    setp(c->explain, "netsim",
-         cmap(2, "calls", v_num((double)calls), "applied", applied_list));
-  }
+  setp(c->explain, "netsim",
+       cmap(2, "calls", v_num((double)t->calls), "applied", applied_list));
 }
 
 // respond builds a transport-shaped response (matching the test feature's
@@ -206,7 +206,9 @@ static void netsim_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* netsim_track(Feature* f) {
   NetsimTrack* t = ((NetsimFeature*)f)->track;
-  return cmap(1, "calls", v_num((double)t->calls));
+  return cmap(3, "calls", v_num((double)t->calls),
+              "applied", v_num((double)voxgig_list_len(voxgig_as_list(t->applied))),
+              "oldest", voxgig_getelem(t->applied, v_int(0), v_undef()));
 }
 
 static const FeatureVT NETSIM_VT = {
