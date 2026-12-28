@@ -139,8 +139,8 @@ class PipelineTest {
     val o = resolveOpts(feature)
     assertEquals("metrics,test", featureOrder(o))
     // The list is normalized to a map for merge/init; opts are preserved.
-    assertEquals(true, Struct.getpath(o.opts, listOf("feature", "metrics", "active")))
-    assertEquals(true, Struct.getpath(o.opts, listOf("feature", "test", "active")))
+    assertEquals(true, Struct.getpath(RunnerSupport.atHome(o.opts), listOf("feature", "metrics", "active")))
+    assertEquals(true, Struct.getpath(RunnerSupport.atHome(o.opts), listOf("feature", "test", "active")))
   }
 
   @Test

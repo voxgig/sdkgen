@@ -181,9 +181,9 @@ public class PipelineTest {
     assertEquals("metrics,test", featureOrder(o));
     // The list is normalized to a map for merge/init; opts are preserved.
     assertEquals(Boolean.TRUE,
-        Struct.getpath(o.opts(), List.of("feature", "metrics", "active")));
+        Struct.getpath(RunnerSupport.atHome(o.opts()), List.of("feature", "metrics", "active")));
     assertEquals(Boolean.TRUE,
-        Struct.getpath(o.opts(), List.of("feature", "test", "active")));
+        Struct.getpath(RunnerSupport.atHome(o.opts()), List.of("feature", "test", "active")));
   }
 
   @Test
