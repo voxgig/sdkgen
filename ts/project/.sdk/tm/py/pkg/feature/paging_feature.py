@@ -123,7 +123,7 @@ def _whole(val):
 # The link a value holds. HAL writes one as an object.
 def _link(val, mode):
     if isinstance(val, dict):
-        return next((text for text in (val.get("href"), val.get("url"))
+        return next((text for text in (val.get("href"), val.get("url"), val.get("uri"))
                      if isinstance(text, str) and not _none(text)), None)
     return _next(val) if _is_link(_next(val), mode) else None
 
@@ -385,7 +385,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
                     if cursor is not None:
                         paging["cursor"] = cursor
             page = _next(body.get("nextPage")) or _next(body.get("next_page"))
-            href = None if _whole(page) else _link(page, mode)
+            href = None if _whole(page) else _link(body.get("nextPage"), mode) or _link(body.get("next_page"), mode)
             if href is None:
                 paging["nextPage"] = paging["nextPage"] or page
             elif not named:

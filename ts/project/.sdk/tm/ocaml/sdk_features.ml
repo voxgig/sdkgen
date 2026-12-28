@@ -1877,7 +1877,9 @@ let paging_param (options : value) (point : value) (part : string) : string =
 let paging_link_of (v : value) (mode : string) : value = match v with
   | Map _ ->
     let text key = match getp v key with Str _ as s -> paging_mark s | _ -> Noval in
-    (match text "href" with Noval -> text "url" | href -> href)
+    (match text "href" with
+     | Noval -> (match text "url" with Noval -> text "uri" | url -> url)
+     | href -> href)
   | _ ->
     let next = paging_next v in
     if paging_is_link next mode then next else Noval
@@ -2079,7 +2081,7 @@ let paging_read (options : value) (ctx : ctx) (result : result) (no_records : bo
       (if beside then ["nextCursor"; "next_cursor"] else ["cursor"]) in
   if given cursor && not (named "cursor") then setp paging "cursor" cursor;
   let number = first paging_next ["nextPage"; "next_page"] in
-  (match paging_whole number, paging_link_of number mode with
+  (match paging_whole number, first (fun v -> paging_link_of v mode) ["nextPage"; "next_page"] with
    | None, (Str _ as along) -> if not (named "next") && lacks "next" then setp paging "next" along
    | _ -> if lacks "nextPage" then setp paging "nextPage" number);
   if not (named "more") then List.iter (fun name -> flag (getp body name)) ["has_more"; "hasMore"];
@@ -3188,21 +3190,28 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
            let content_length = match getp headers "content-length" with Str s -> s | Num n -> num_to_string n | _ -> "" in
            let no_body = status = 204 || status = 304 || content_length = "0" in
            let events = is_event_stream status headers in
-           let json_data = match if no_body || not (has_body fetched) then Noval else getp fetched "json" with
-             | Func _ as jf -> (try call_json jf with _ -> Noval)
-             | _ -> Sdk_binary.cancel_answer fetched; Noval in
+           let (json_data, raised) =
+             match if no_body || not (has_body fetched) then Noval else getp fetched "json" with
+             | Func _ as jf -> (match call_json jf with v -> (v, None) | exception raised -> (Noval, Some raised))
+             | _ -> Sdk_binary.cancel_answer fetched; (Noval, None) in
+           let body = getp fetched "body" in
+           let is_text = match body with Str _ -> true | _ -> false in
            let body_err =
-             if not no_body && not events && getp fetched "unreadable" = Bool true then begin
+             if not no_body && not (events && is_text)
+                && (Option.is_some raised || getp fetched "unreadable" = Bool true) then begin
                let failed = if status >= 200 && status < 300 then None
                  else Some (ctx_make_error ctx "request_status"
                               ("request: " ^ string_of_int status ^ ": " ^ vstring (getp fetched "statusText"))) in
-               Some (unreadable_body ctx status headers (getp fetched "body") (getp fetchdef "headers") failed)
+               let sent = getp fetchdef "headers" in
+               Some (match raised with
+                   | None -> unreadable_body ctx status headers body sent failed
+                   | Some raised -> body_error ctx status headers sent failed raised)
              end else None in
            (* Bytes are not text: decoding them would invent characters. *)
            let text =
              if is_binary_response Noval (vstring (header_ci headers "content-type")) then []
              else if no_body then [("text", Str "")]
-             else match getp fetched "body" with Str _ as t -> [("text", t)] | _ -> [] in
+             else match body with Str _ as t -> [("text", t)] | _ -> [] in
            let data = match json_data, text with
              | (Noval | Null), [(_, t)] when events -> t
              | _ -> json_data in

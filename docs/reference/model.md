@@ -226,17 +226,15 @@ server that goes on sending depends on the target:
 
 | Target | What ends the call |
 | --- | --- |
-| `ts`, `js`, `go`, `java`, `kotlin`, `scala` | `limit.buffer`, the `timeout` feature, or a `signal`. |
-| `py`, `rust`, `c` | `limit.buffer`, or the `timeout` feature. |
-| `csharp`, `swift` | The `timeout` feature, or a `signal`. |
-| `rb`, `php`, `perl`, `elixir`, `clojure` | The `timeout` feature. |
-| `lua` | Nothing. |
+| `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `csharp`, `swift` | `limit.buffer`, the `timeout` feature, or a `signal`. |
+| `py`, `rb`, `php`, `perl`, `rust`, `c`, `elixir`, `clojure` | `limit.buffer`, or the `timeout` feature. |
+| `lua` | `limit.buffer`. |
 | `cpp`, `zig`, `ocaml` | The function given as `system.fetch`, the only transport of these SDKs. In `cpp`, the `timeout` feature as well. |
 
 `limit.buffer` ends an operation as soon as its text passes the bound. It ends
-no `direct()` and no `graphql()`, which read a body of any length. A target
-without it in the table reads the whole answer first, then refuses a text
-longer than the bound.
+no `direct()` and no `graphql()`, which read a body of any length. In `cpp`,
+`zig` and `ocaml`, an operation refuses a text longer than the bound once
+`system.fetch` has returned it.
 
 A program that needs the events one by one reads them in a transport of its
 own, given as `system.fetch`.
@@ -1110,7 +1108,9 @@ main: kit: option: {
 ```
 
 A project's move of an option's `path` takes effect in every target, since
-each reads its options through the table, described below.
+each reads its options through the table, described below. A record that holds
+others, such as `auth` or `feature`, moves alone: an option under it keeps its
+own path until its own record moves it.
 `ts/test/option.test.ts` pins an option moved, retired, given a new default,
 and added.
 

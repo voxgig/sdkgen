@@ -39,19 +39,29 @@ class ProjectNameResultBody
         }
         if ($result && $response && null === $result->err && null !== ($response->stream ?? $response->body) &&
             self::isEventAnswer($ctx, $result->status, $response->headers)) {
-            $result->err = self::readEvents($ctx, $response, $result);
+            try {
+                $result->err = self::readEvents($ctx, $response, $result);
+            } catch (\Exception $e) {
+                $result->err = self::readError($ctx, $result->status, $result->headers, $e);
+            }
             return $result;
         }
+        $sent = null !== $ctx->spec ? $ctx->spec->headers : null;
+        $raised = null;
         if ($result && $response && $response->json_func && (null !== $response->body || $response->json_only)) {
-            $result->body = ($response->json_func)();
+            try {
+                $result->body = ($response->json_func)();
+            } catch (\Exception $e) {
+                $raised = $e;
+                $result->err = self::bodyError($ctx, $result->status, $result->headers, $sent, $result->err, $e);
+            }
         } elseif ($result && $response && null !== $result->err) {
             ProjectNameTransfer::cancelBody($response);
         }
         if ($result && $response && is_string($response->body)) {
             $result->text = $response->body;
         }
-        if ($result && $response && $response->unreadable) {
-            $sent = null !== $ctx->spec ? $ctx->spec->headers : null;
+        if ($result && $response && $response->unreadable && null === $raised) {
             $result->err = self::unreadable($ctx, $result->status, $result->headers,
                 $response->body, $sent, $result->err);
         }
@@ -114,7 +124,11 @@ class ProjectNameResultBody
      */
     public static function readText(ProjectNameContext $ctx, ?ProjectNameResponse $response): string|ProjectNameError
     {
-        $bytes = self::readBounded($ctx, $response, self::maxBuffer($ctx), 'response_too_large');
+        try {
+            $bytes = self::readBounded($ctx, $response, self::maxBuffer($ctx), 'response_too_large');
+        } catch (\Exception $err) {
+            $bytes = self::readError($ctx, $response->status, $response->headers, $err);
+        }
         return $bytes instanceof ProjectNameError ? $bytes : self::bodyText($bytes);
     }
 
@@ -137,6 +151,28 @@ class ProjectNameResultBody
         return ProjectNameTransfer::numericOption(
             ProjectNameOption::option($ctx, ProjectNameOption::entry('limit.buffer')),
             ProjectNameTransfer::numericOption($spec, self::DEFAULT_MAX));
+    }
+
+    // The most bytes a transport reads of an answer that is text: one past the
+    // bound, by which it is refused, and none where it states a length past
+    // it. Null for an answer that is read whole, as each to a raw request is.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param int $status
+     * @param array<string, string> $headers
+     * @return ?int
+     */
+    public static function textBound(ProjectNameContext $ctx, int $status, array $headers): ?int
+    {
+        $text = 'raw' === \Voxgig\Struct\Struct::getpath($ctx->point, 'response.kind') ?
+            $status < 400 && true !== \Voxgig\Struct\Struct::getpath($ctx->point, 'response.binary') :
+            !isset($ctx->out['direct']) && self::isEventAnswer($ctx, $status, $headers);
+        if (!$text) {
+            return null;
+        }
+        $stated = ProjectNameTransfer::headerInteger($headers, 'content-length');
+        $max = self::maxBuffer($ctx);
+        return ProjectNameTransfer::UNFIT === $stated || (null !== $stated && $max < $stated) ? 0 : $max + 1;
     }
 
     /**
@@ -313,6 +349,42 @@ class ProjectNameResultBody
         }
         return $ctx->make_error('response_content_type',
             "response: expected JSON, got {$type} ({$detail})");
+    }
+
+    // What a transport's json raised, as a call reports it.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param int $status
+     * @param mixed $headers
+     * @param mixed $sent
+     * @param mixed $failed
+     * @param \Exception $err
+     * @return mixed the error to raise
+     */
+    public static function bodyError(ProjectNameContext $ctx, int $status, mixed $headers,
+        mixed $sent, mixed $failed, \Exception $err): mixed
+    {
+        return $err instanceof \JsonException
+            ? self::unreadable($ctx, $status, $headers, null, $sent, $failed)
+            : $failed ?? self::readError($ctx, $status, $headers, $err);
+    }
+
+    // A body that stopped before its end, named by the failure's kind alone:
+    // its message can carry a value.
+    private static function readError(ProjectNameContext $ctx, int $status, mixed $headers,
+        \Exception $err): ProjectNameError
+    {
+        if ($err instanceof ProjectNameError) {
+            return $err;
+        }
+        if (ProjectNameControl::cancelled($ctx->ctrl?->signal)) {
+            return $ctx->make_error('request_aborted', "request: aborted by the caller's signal");
+        }
+        $type = ProjectNameMedia::headerValue($headers, 'content-type');
+        $out = $ctx->make_error('response_body_read', 'response: body could not be read (' .
+            get_class($err) . ") (HTTP {$status}, content-type " . ('' === $type ? 'none' : $type) . ')');
+        $out->cause = $err;
+        return $out;
     }
 
     // Cleaned whole: a secret the bound would split could leave its prefix.

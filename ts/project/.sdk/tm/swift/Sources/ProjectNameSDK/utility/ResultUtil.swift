@@ -290,12 +290,33 @@ private func isEventRecord(_ ctx: Context, _ result: Result) -> Bool {
 
 // The whole body as text, within the bound.
 func readText(_ ctx: Context, _ response: Response?) throws -> String {
-  let bytes = try readBounded(ctx, response, maxBuffer(ctx), "response_too_large")
+  let bytes: Data
+  do {
+    bytes = try readBounded(ctx, response, maxBuffer(ctx), "response_too_large")
+  } catch {
+    throw readError(ctx, response, error)
+  }
   var text = String(decoding: bytes, as: UTF8.self)
   if text.hasPrefix("\u{FEFF}") {
     text.removeFirst()
   }
   return text
+}
+
+// A body that stopped before its end, named by the failure's kind alone: its
+// message can carry a value.
+private func readError(_ ctx: Context, _ response: Response?, _ raised: Error) -> Error {
+  if raised is ProjectNameError {
+    return raised
+  }
+  if ctx.ctrl.cancelled {
+    return ctx.makeError("request_aborted", "request aborted")
+  }
+  let type = Response.headerValue(response?.headers ?? .noval, "content-type")
+  let failed = ctx.makeError("response_body_read", "response: body could not be read (\(Swift.type(of: raised))) "
+    + "(HTTP \(response?.status ?? -1), content-type \(type.isEmpty ? "none" : type))")
+  failed.cause = raised
+  return failed
 }
 
 func textRecord(_ text: String) -> Value {

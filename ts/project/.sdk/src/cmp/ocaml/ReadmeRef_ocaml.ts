@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlListMatch, ocamlString } from './utility_ocaml'
+import { ocamlListMatch, ocamlString, ocamlOptions, quickOptions } from './utility_ocaml'
 import { fileLang } from './fileexample_ocaml'
 import { ocamlAccessor } from './Language_ocaml'
 
@@ -388,22 +388,16 @@ The entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'Bool true']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`ocaml
-let client = Sdk_client.make (jo [
-    ("feature", jo [
-`)
-        off.map((f: any) => {
-          Content(`        ("${f.name}", jo [("active", Bool true)]);
-`)
-        })
-        Content(`    ]);
-])
+\`\`\`ocaml
+let client = Sdk_client.make (${ocamlOptions(options, '', 2)})
 \`\`\`
 
 `)

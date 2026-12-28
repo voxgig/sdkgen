@@ -2,9 +2,14 @@ package sdktest
 
 
 import (
+	"bytes"
+	"compress/gzip"
+	"compress/zlib"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -724,6 +729,167 @@ func TestPipelineEventStream(t *testing.T) {
 			}
 		}
 	})
+}
+
+func plPacked(data string, packer func(io.Writer) io.WriteCloser) string {
+	var out bytes.Buffer
+	w := packer(&out)
+	io.WriteString(w, data)
+	w.Close()
+	return out.String()
+}
+
+// A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+func TestPipelineMethodOfADirectRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "11")
+		w.Header().Set("X-Asked", r.Method)
+		if "HEAD" != r.Method {
+			io.WriteString(w, `{"id":"e1"}`)
+		}
+	}))
+	defer server.Close()
+	methods := []any{"HEAD", "OPTIONS", "PURGE"}
+	client := newClient(atPath(map[string]any{
+		"base": server.URL, "auth": map[string]any{"active": false}, "allow": map[string]any{"method": methods},
+		"feature": map[string]any{
+			"retry": map[string]any{"active": false}, "cache": map[string]any{"active": false},
+		},
+	}))
+	for _, method := range methods {
+		want := []any{true, 200, method, map[string]any{"id": "e1"}}
+		if "HEAD" == method {
+			want[3] = nil
+		}
+		res, err := client.Direct(map[string]any{"path": "a", "method": method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers, _ := res["headers"].(map[string]any)
+		if got := []any{res["ok"], res["status"], headers["x-asked"], res["data"]}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%v: got %v, want %v (%v)", method, got, want, res["err"])
+		}
+	}
+	res, err := client.Direct(map[string]any{"path": "a", "method": "TRACE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused, _ := res["err"].(*sdk.ProjectNameError)
+	if refused == nil || "spec_method_allow" != refused.Code || !strings.Contains(refused.Error(), `"HEAD,OPTIONS,PURGE"`) {
+		t.Errorf("TRACE: got %v", res)
+	}
+}
+
+// A connection that ends in the middle of an answer.
+func TestPipelineAnswerThatBreaksOff(t *testing.T) {
+	lines, title := strings.Repeat("data: one\n\n", 40), strings.Repeat("one ", 100)
+	kinds := map[string]struct {
+		ctype, text string
+		response    map[string]any
+		body        any
+	}{
+		"a-JSON-answer": {"application/json", `{"id": "mock01", "title": "` + title + `"}`,
+			map[string]any{"kind": "json"}, map[string]any{"id": "mock01", "title": title}},
+		"an-event-stream": {"text/event-stream", lines,
+			map[string]any{"kind": "json"}, map[string]any{"$body": lines}},
+		"a-declared-text": {"text/csv", lines,
+			map[string]any{"kind": "raw", "media": "text/csv"}, map[string]any{"$body": lines}},
+	}
+	half := func(data string) string { return data[:len(data)/2] }
+	chunk := func(data string) string { return fmt.Sprintf("%x\r\n%s\r\n", len(data), data) }
+	gzipped := func(data string) string {
+		return plPacked(data, func(w io.Writer) io.WriteCloser { return gzip.NewWriter(w) })
+	}
+	deflated := func(data string) string {
+		return plPacked(data, func(w io.Writer) io.WriteCloser { return zlib.NewWriter(w) })
+	}
+	length := func(data string) string { return fmt.Sprintf("Content-Length: %d", len(data)) }
+
+	// Each form of its end: the headers that say where the body ends, what is
+	// sent of it, and whether that is all.
+	const chunked = "Transfer-Encoding: chunked"
+	ends := map[string]func(string) (string, string, bool){
+		"at-its-length":           func(s string) (string, string, bool) { return length(s), s, true },
+		"at-its-last-chunk":       func(s string) (string, string, bool) { return chunked, chunk(s) + "0\r\n\r\n", true },
+		"with-its-gzip-data":      func(s string) (string, string, bool) { return "Content-Encoding: gzip", gzipped(s), true },
+		"with-its-deflate-data":   func(s string) (string, string, bool) { return "Content-Encoding: deflate", deflated(s), true },
+		"short-of-its-length":     func(s string) (string, string, bool) { return length(s), half(s), false },
+		"between-two-chunks":      func(s string) (string, string, bool) { return chunked, chunk(s), false },
+		"inside-a-chunk":          func(s string) (string, string, bool) { return chunked, half(chunk(s)), false },
+		"inside-its-gzip-data":    func(s string) (string, string, bool) { return "Content-Encoding: gzip", half(gzipped(s)), false },
+		"inside-its-deflate-data": func(s string) (string, string, bool) { return "Content-Encoding: deflate", half(deflated(s)), false },
+	}
+
+	for name, kind := range kinds {
+		for form, ending := range ends {
+			t.Run(name+"-that-ends-"+form, func(t *testing.T) {
+				more, sent, whole := ending(kind.text)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						return
+					}
+					defer conn.Close()
+					io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: "+kind.ctype+"\r\n"+more+
+						"\r\nConnection: close\r\n\r\n"+sent)
+				}))
+				defer server.Close()
+				client := newClient(atPath(map[string]any{
+					"base": server.URL,
+					"auth": map[string]any{"active": false},
+					"feature": map[string]any{
+						"retry": map[string]any{"active": false}, "cache": map[string]any{"active": false},
+					},
+				}))
+				utility := client.GetUtility()
+				// Only an SDK with an operation that answers a text carries its reader.
+				if "raw" == kind.response["kind"] && nil == utility.Codec.Raw {
+					t.Skip("no declared text in this SDK")
+				}
+				ctx := plCtx(client, utility, nil)
+				ctx.Point = map[string]any{"response": kind.response}
+				ctx.Spec = sdk.NewSpec(map[string]any{
+					"base": server.URL, "path": "a", "method": "GET", "headers": map[string]any{}, "step": "s",
+				})
+				utility.MakeRequest(ctx)
+				utility.MakeResponse(ctx)
+				if whole != ctx.Result.Ok || whole != (nil == ctx.Result.Err) {
+					t.Fatalf("got ok %v (%v)", ctx.Result.Ok, ctx.Result.Err)
+				}
+				if whole {
+					if !reflect.DeepEqual(kind.body, ctx.Result.Body) {
+						t.Errorf("got %#v", ctx.Result.Body)
+					}
+					return
+				}
+				if res, _ := client.Direct(map[string]any{"path": "a"}); true == res["ok"] || nil == res["err"] {
+					t.Errorf("direct gave %#v", res)
+				}
+			})
+		}
+	}
+}
+
+// As a supplied transport's body may.
+func TestPipelineTextWhoseReadFails(t *testing.T) {
+	cut := errors.New("the connection is gone")
+	for code, cancel := range map[string]bool{"response_body_read": false, "request_aborted": true} {
+		signal, stop := context.WithCancel(context.Background())
+		defer stop()
+		client, utility := plClient(t, nil)
+		ctx := plCtx(client, utility, nil)
+		ctx.Ctrl.Signal = signal
+		if cancel {
+			stop()
+		}
+		_, err := core.ReadText(ctx, sdk.NewResponse(map[string]any{
+			"status": 200, "body": &fhSource{text: "data: ", after: cut},
+		}))
+		if code != fhErrCode(err) || cancel == errors.Is(err, cut) {
+			t.Errorf("expected %s, got %v", code, err)
+		}
+	}
 }
 
 func TestPipelineDirectLetsGo(t *testing.T) {

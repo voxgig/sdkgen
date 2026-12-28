@@ -327,27 +327,31 @@ public class ProjectNameSDK
             var events = global::ProjectNameSdk.Util.SdkUtility.IsEventStream(status, headers);
 
             object? jsonData = null;
+            Exception? thrown = null;
             if (!noBody && global::ProjectNameSdk.Response.HasBody(fm) &&
                 global::Voxgig.Struct.StructUtils.GetProp(fm, "json") is Func<object?> jf)
             {
-                // jf() returns null on parse error in our fetcher.
                 try
                 {
                     jsonData = jf();
                 }
-                catch (Exception) when (events)
+                catch (Exception err)
                 {
+                    thrown = err;
                 }
             }
 
             Exception? bodyErr = null;
-            if (!noBody && !events && global::Voxgig.Struct.StructUtils.GetProp(fm, "unreadable") is true)
+            var body = global::Voxgig.Struct.StructUtils.GetProp(fm, "body");
+            if (!noBody && !(events && body is string) &&
+                (thrown != null || global::Voxgig.Struct.StructUtils.GetProp(fm, "unreadable") is true))
             {
                 var failed = status >= 200 && status < 300 ? null : ctx.MakeError("request_status",
                     "request: " + status + ": " + global::Voxgig.Struct.StructUtils.GetProp(fm, "statusText"));
-                bodyErr = global::ProjectNameSdk.Response.UnreadableBody(ctx, status, headers,
-                    global::Voxgig.Struct.StructUtils.GetProp(fm, "body"),
-                    fetchdef.TryGetValue("headers", out var sent) ? sent : null, failed);
+                var sent = fetchdef.TryGetValue("headers", out var given) ? given : null;
+                bodyErr = thrown == null
+                    ? global::ProjectNameSdk.Response.UnreadableBody(ctx, status, headers, body, sent, failed)
+                    : global::ProjectNameSdk.Response.BodyError(ctx, status, headers, sent, failed, thrown);
             }
 
             var direct = new Dictionary<string, object?>
@@ -358,7 +362,7 @@ public class ProjectNameSDK
                 ["data"] = jsonData,
             };
             // Bytes are not text: decoding them would invent characters.
-            var text = noBody ? "" : global::Voxgig.Struct.StructUtils.GetProp(fm, "body");
+            var text = noBody ? "" : body;
             if (text is string && !global::ProjectNameSdk.Response.IsBinary(null,
                 global::ProjectNameSdk.Response.HeaderValue(headers, "content-type")))
             {

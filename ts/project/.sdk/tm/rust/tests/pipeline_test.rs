@@ -1368,7 +1368,8 @@ fn served_each(answers: Vec<(String, Rest)>) -> String {
             let (mut socket, _) = listener.accept().expect("a request");
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(socket.try_clone().expect("its reader"));
-                let (mut line, mut size) = (String::from("-"), 0);
+                let (mut asked, mut line, mut size) = (String::new(), String::from("-"), 0);
+                reader.read_line(&mut asked).expect("a request line");
                 while !line.trim().is_empty() {
                     line.clear();
                     reader.read_line(&mut line).expect("a header");
@@ -1377,7 +1378,8 @@ fn served_each(answers: Vec<(String, Rest)>) -> String {
                     }
                 }
                 reader.read_exact(&mut vec![0u8; size]).expect("the body");
-                let _ = socket.write_all(head.as_bytes());
+                let asked = format!("\r\nx-asked: {}\r\n", asked.split(' ').next().unwrap_or(""));
+                let _ = socket.write_all(head.replacen("\r\n", &asked, 1).as_bytes());
                 write(&mut socket);
             });
         }
@@ -1550,6 +1552,142 @@ fn pipeline_event_stream_direct_answers_its_text_as_the_data() {
         let res = direct(reply(status, media, STREAM));
         assert_eq!(getp(&res, "ok"), Value::Bool(false));
         assert!(vs::stringify(&getp(&res, "err"), None, false).contains(said), "{:?}", getp(&res, "err"));
+    }
+}
+
+// --- an answer that breaks off ---
+
+fn chunk_of(data: &[u8]) -> Vec<u8> {
+    [format!("{:x}\r\n", data.len()).as_bytes(), data, b"\r\n"].concat()
+}
+
+fn half_of(data: Vec<u8>) -> Vec<u8> {
+    data[..data.len() / 2].to_vec()
+}
+
+fn packed(text: &str, gzip: bool) -> Vec<u8> {
+    use flate2::{write::GzEncoder, write::ZlibEncoder, Compression};
+    if gzip {
+        let mut out = GzEncoder::new(Vec::new(), Compression::default());
+        out.write_all(text.as_bytes()).expect("gzip data");
+        out.finish().expect("its end")
+    } else {
+        let mut out = ZlibEncoder::new(Vec::new(), Compression::default());
+        out.write_all(text.as_bytes()).expect("deflate data");
+        out.finish().expect("its end")
+    }
+}
+
+// How a connection ends: the headers that say where the body ends, what is
+// sent of it, and whether that is all. The HTTP client reports no body that
+// ends inside a chunk, and takes what came for the whole.
+fn endings(text: &str) -> Vec<(&'static str, String, Vec<u8>, bool)> {
+    let data = text.as_bytes().to_vec();
+    let chunked = "transfer-encoding: chunked".to_string();
+    let length = format!("content-length: {}", data.len());
+    let coded = |coding: &str| format!("content-encoding: {}", coding);
+    vec![
+        ("at its length", length.clone(), data.clone(), true),
+        ("at its last chunk", chunked.clone(), [&chunk_of(&data)[..], b"0\r\n\r\n"].concat(), true),
+        ("with its gzip data", coded("gzip"), packed(text, true), true),
+        ("with its deflate data", coded("deflate"), packed(text, false), true),
+        ("short of its length", length, half_of(data.clone()), false),
+        ("between two chunks", chunked, chunk_of(&data), false),
+        ("inside its gzip data", coded("gzip"), half_of(packed(text, true)), false),
+        ("inside its deflate data", coded("deflate"), half_of(packed(text, false)), false),
+    ]
+}
+
+#[test]
+fn pipeline_an_answer_that_breaks_off_is_an_error() {
+    let lines = "data: one\n\n".repeat(40);
+    let title = "one ".repeat(100);
+    let json = format!("{{\"id\": \"mock01\", \"title\": \"{}\"}}", title);
+    let mut kinds = vec![
+        ("application/json", json, "json", jo(vec![("id", Value::str("mock01")), ("title", Value::str(title))])),
+        (EVENTS, lines.clone(), "json", text_record(&lines)),
+    ];
+    // Only an SDK with an operation that answers a text carries its reader.
+    if RUSTCRATE::utility::codec::reader().is_some() {
+        kinds.push(("text/csv", lines.clone(), "raw", text_record(&lines)));
+    }
+    for (media, text, kind, body) in kinds {
+        for (form, more, sent, whole) in endings(&text) {
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {}\r\n{}\r\nconnection: close\r\n\r\n", media, more);
+            let server = || {
+                let sent = sent.clone();
+                served(head.clone(), move |socket| {
+                    let _ = socket.write_all(&sent);
+                })
+            };
+            let off = || jo(vec![("active", Value::Bool(false))]);
+            let options = || vec![("feature", jo(vec![("retry", off()), ("cache", off())]))];
+            let ctx = answered_as(kind, "load", options(), server());
+            let result = result_of(&ctx);
+            let result = result.borrow();
+            assert_eq!((result.ok, result.err.is_none()), (whole, whole), "{} that ends {}: {:?}", media, form, result.err);
+            if whole {
+                assert_eq!(result.body, body, "{} that ends {}", media, form);
+                continue;
+            }
+            let mut options = options();
+            options.push(("base", Value::str(server())));
+            let res = live(options).direct(jo(vec![("path", Value::str("a"))])).expect("an envelope");
+            assert_eq!((getp(&res, "ok"), getp(&res, "err").is_noval()), (Value::Bool(false), false), "{} that ends {}", media, form);
+        }
+    }
+}
+
+// A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+#[test]
+fn pipeline_a_direct_request_goes_out_under_its_own_method() {
+    let methods = ["HEAD", "OPTIONS", "PURGE"];
+    let ask = |base: String, method: &str| {
+        let off = || jo(vec![("active", Value::Bool(false))]);
+        live(vec![
+            ("base", Value::str(base)),
+            ("allow", jo(vec![("method", Value::list(methods.iter().map(|m| Value::str(*m)).collect()))])),
+            ("feature", jo(vec![("retry", off()), ("cache", off())])),
+        ])
+        .direct(jo(vec![("path", Value::str("a")), ("method", Value::str(method))]))
+        .expect("an envelope")
+    };
+    for method in methods {
+        let (text, data) = match method {
+            "HEAD" => ("", Value::Noval),
+            _ => ("{\"id\":\"e1\"}", jo(vec![("id", Value::str("e1"))])),
+        };
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n";
+        let res = ask(served(format!("{}{}", head, text), |_| {}), method);
+        assert_eq!(getp(&res, "ok"), Value::Bool(true), "{}: {:?}", method, getp(&res, "err"));
+        assert_eq!(getp(&getp(&res, "headers"), "x-asked"), Value::str(method));
+        assert_eq!(getp(&res, "data"), data, "{}", method);
+    }
+    let res = ask("http://127.0.0.1".to_string(), "TRACE");
+    let told = format!("{:?}", getp(&res, "err"));
+    assert!(told.contains("HEAD,OPTIONS,PURGE"), "{}", told);
+}
+
+// As a supplied transport's body may.
+#[test]
+fn pipeline_a_text_whose_read_fails_is_a_failed_read_or_a_cancelled_call() {
+    struct Cut(Rc<std::cell::Cell<bool>>, bool);
+    impl std::io::Read for Cut {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            self.0.set(self.1);
+            Err(std::io::Error::new(std::io::ErrorKind::Other, "the connection is gone"))
+        }
+    }
+    for (code, cancel) in [("response_body_read", false), ("request_aborted", true)] {
+        let client = live(vec![]);
+        let ctx = pl_ctx(&client, &client.get_utility(), None);
+        let cancelled = Rc::new(std::cell::Cell::new(false));
+        let signal = cancelled.clone();
+        ctx.ctrl.borrow().borrow_mut().signal = vfn(move |_| Value::Bool(signal.get()));
+        let mut response = Response::new(&jo(vec![("status", Value::Num(200.0))]));
+        response.stream = Some(Box::new(Cut(cancelled, cancel)));
+        let err = RUSTCRATE::utility::result_body::read_text(&ctx, &mut response).expect_err("the cut");
+        assert_eq!((err.code.as_str(), err.cause.is_none()), (code, cancel), "{:?}", err);
     }
 }
 

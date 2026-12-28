@@ -3,7 +3,7 @@
 defmodule ProjectName.Fetcher do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, Transfer, Utility}
+  alias ProjectName.{Context, Media, ResultBody, Transfer, Utility}
   alias ProjectName.Option, as: O
 
   @default_user_agent "PROJECTUSERAGENT"
@@ -40,7 +40,9 @@ defmodule ProjectName.Fetcher do
 
               trust ->
                 send = fn u, d -> default_http_fetch(ctx, u, d, trust) end
-                getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows, false)
+
+                getonly_refusal(ctx, fullurl, fetchdef) || method_refusal(ctx, fetchdef) ||
+                  follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows, false)
             end
 
           S.isfunc(sys_fetch) ->
@@ -63,6 +65,19 @@ defmodule ProjectName.Fetcher do
     Enum.each(H.entries(fetchdef), fn {key, value} -> S.setprop(asked, key, value) end)
     S.setprop(asked, "redirect", "manual")
     asked
+  end
+
+  # The methods :httpc sends. It fails on any other without naming it.
+  @methods ~w(GET HEAD POST PUT PATCH DELETE OPTIONS TRACE)
+
+  defp method_refusal(ctx, fetchdef) do
+    method = String.upcase(to_string(S.getprop(fetchdef, "method") || "GET"))
+
+    if method not in @methods do
+      {nil,
+       Context.make_error(ctx, "fetch_invalid",
+         "Erlang's HTTP client cannot send " <> method <> ": set " <> O.path("system.fetch") <> " to one that can")}
+    end
   end
 
   # The guard's refusal of a request the secrets feature's providers send, or nil.
@@ -550,64 +565,84 @@ defmodule ProjectName.Fetcher do
     transfer = S.getprop(fetchdef, "transfer")
     reading = S.ismap(transfer) and S.getprop(transfer, "direction") == "read" and method == :get
 
+    # A bound in milliseconds, for a caller beneath the timeout feature.
+    bound = S.getprop(fetchdef, "timeout")
+
     # A 3xx rides back as a normal response: follow_redirects decides the
     # next request, and a `redirect: "manual"` annotation (set by the station
     # feature when a hosts egress policy is active) makes the 3xx the answer.
-    tlsopts = if ssl == nil, do: [], else: [ssl: ssl]
+    httpopts =
+      [autoredirect: false] ++
+        if(is_number(bound) and bound > 0, do: [timeout: trunc(bound)], else: []) ++
+        if(ssl == nil, do: [], else: [ssl: ssl])
 
-    if streamed or reading or transferring do
-      try do
-        exchange(ctx, method, request, fetchdef, failure, reading, tlsopts, profile, clock)
-      after
-        release_feed(feeder)
-      end
-    else
-      # A bound in milliseconds, for a caller beneath the timeout feature.
-      bound = S.getprop(fetchdef, "timeout")
-      httpopts =
-        [autoredirect: false] ++
-          if(is_number(bound) and bound > 0, do: [timeout: trunc(bound)], else: []) ++ tlsopts
+    # A caller's signal ends a file's exchange in flight, and no other.
+    signalled = if streamed or reading or transferring, do: fetchdef, else: S.jm([])
 
-      case :httpc.request(method, request, httpopts, [body_format: :binary], profile) do
-        {:ok, {{_v, status, _reason}, resp_headers, resp_body}} -> answered(status, resp_headers, resp_body)
-        {:error, reason} -> {nil, inspect(reason)}
-      end
+    try do
+      exchange(ctx, method, request, signalled, failure, reading, httpopts, profile, clock)
+    after
+      release_feed(feeder)
     end
   end
 
+  # An answer that :httpc gave whole, as it does any but a 200 or a 206.
   defp answered(status, resp_headers, resp_body) do
     rh = header_node(resp_headers)
     raw_body = if is_binary(resp_body), do: resp_body, else: to_string(resp_body)
 
     case decode_body(raw_body, S.getprop(rh, "content-encoding")) do
-      {:ok, body_str} ->
-        text = Media.json_text(body_str)
-
-        {json_body, unreadable} =
-          if String.trim(text) != "" do
-            case safe_json(text) do
-              {:ok, v} -> {v, false}
-              _ -> {nil, true}
-            end
-          else
-            {nil, false}
-          end
-
-        status_text = if status < 400, do: "OK", else: "Error"
-
-        {S.jm([
-           "status", status,
-           "statusText", status_text,
-           "headers", rh,
-           "json", fn -> json_body end,
-           "body", lossy_text(body_str),
-           "bytes", fn -> body_str end,
-           "unreadable", unreadable
-         ]), nil}
-
-      {:error, message} ->
-        {nil, message}
+      {:ok, body} -> {answer(status, rh, body, false), nil}
+      {:error, message} -> {nil, message}
     end
+  end
+
+  # A 200 or a 206 that hands no body over: read whole, or, where it is text,
+  # no further than its bound.
+  defp read_answer(ctx, status, rh, body, cancel) do
+    encoding = S.getprop(rh, "content-encoding")
+    most = ResultBody.text_bound(ctx, status, rh)
+    if most == 0, do: cancel.()
+
+    read =
+      case most do
+        0 -> {:ok, ""}
+        nil -> body |> Enum.to_list() |> IO.iodata_to_binary() |> decode_body(encoding)
+        _ -> body_start(body, encoding, most)
+      end
+
+    case read do
+      {:ok, bytes} -> {answer(status, rh, bytes, most != nil and byte_size(bytes) >= most), nil}
+      {:error, message} -> {nil, message}
+    end
+  rescue
+    # As one that failed before its headers came: the reason alone.
+    e in ProjectName.Error -> {nil, if(e.code == "fetch_transport", do: e.msg, else: e)}
+  end
+
+  # A text cut short is refused by its length, and never JSON.
+  defp answer(status, rh, body, cut) do
+    text = Media.json_text(body)
+
+    {json_body, unreadable} =
+      if not cut and String.trim(text) != "" do
+        case safe_json(text) do
+          {:ok, v} -> {v, false}
+          _ -> {nil, true}
+        end
+      else
+        {nil, false}
+      end
+
+    S.jm([
+      "status", status,
+      "statusText", if(status < 400, do: "OK", else: "Error"),
+      "headers", rh,
+      "json", fn -> json_body end,
+      "body", lossy_text(body),
+      "bytes", fn -> body end,
+      "unreadable", unreadable
+    ])
   end
 
   defp header_node(resp_headers) do
@@ -697,17 +732,39 @@ defmodule ProjectName.Fetcher do
     :ok
   end
 
-  # An exchange that streams a request body or a file's response body:
-  # asynchronous, so a failed source or a caller's signal can end it, and a
-  # 200 or 206 body is read a chunk at a time as the caller takes it.
-  defp exchange(ctx, method, request, fetchdef, failure, reading, tlsopts, profile, clock) do
-    opts = [sync: false, body_format: :binary] ++ if(reading, do: [stream: {:self, :once}], else: [])
+  # Asynchronous, so a failed source or a caller's signal can end it, and the
+  # body of a 200 or a 206 is taken a chunk at a time.
+  defp exchange(ctx, method, request, fetchdef, failure, reading, httpopts, profile, clock) do
+    opts = [sync: false, body_format: :binary, stream: {:self, :once}]
 
-    case :httpc.request(method, request, [autoredirect: false] ++ tlsopts, opts, profile) do
-      {:ok, ref} -> await(ctx, ref, fetchdef, failure, profile, clock)
-      {:error, reason} -> {nil, inspect(reason)}
+    case :httpc.request(method, request, httpopts, opts, profile) do
+      {:ok, ref} ->
+        asked = {ref, profile, watch(ref, profile)}
+        {res, _err} = out = await(ctx, asked, fetchdef, failure, reading, clock)
+        if S.getprop(res, "stream") == nil, do: settled(asked)
+        out
+
+      {:error, reason} ->
+        {nil, inspect(reason)}
     end
   end
+
+  # Ends the request of a caller that dies on it: its handler would wait, the
+  # connection open, for a next chunk that nobody asks for.
+  defp watch(ref, profile) do
+    caller = self()
+
+    spawn(fn ->
+      down = Process.monitor(caller)
+
+      receive do
+        {:DOWN, ^down, :process, _pid, _reason} -> :httpc.cancel_request(ref, profile)
+        :settled -> :ok
+      end
+    end)
+  end
+
+  defp settled({_ref, _profile, watcher}), do: send(watcher, :settled)
 
   # A file transfer's connect and idle limits: :httpc shows no connection, so
   # "connect" ends at the first request-body chunk pulled or the response
@@ -751,8 +808,8 @@ defmodule ProjectName.Fetcher do
 
   # A source that failed while :httpc read it ends its body early, which a
   # server may still answer: the source's own error wins over that answer.
-  defp await(ctx, ref, fetchdef, failure, profile, clock) do
-    case await_answer(ctx, ref, fetchdef, failure, profile, clock) do
+  defp await(ctx, {ref, profile, _watcher} = asked, fetchdef, failure, reading, clock) do
+    case await_answer(ctx, asked, fetchdef, failure, reading, clock) do
       {_res, _err} = out ->
         case S.getprop(failure, "err") do
           nil -> out
@@ -763,7 +820,7 @@ defmodule ProjectName.Fetcher do
     end
   end
 
-  defp await_answer(ctx, ref, fetchdef, failure, profile, clock) do
+  defp await_answer(ctx, {ref, profile, _watcher} = asked, fetchdef, failure, reading, clock) do
     receive do
       {:http, {^ref, :stream_start, headers, pid}} ->
         moved(clock)
@@ -771,15 +828,21 @@ defmodule ProjectName.Fetcher do
         # :httpc streams a 200 or a 206 and says not which: a 206 alone
         # carries a content-range.
         status = if S.getprop(rh, "content-range") != nil, do: 206, else: 200
+        body = answer_stream(ctx, asked, pid, fetchdef, clock)
+        cancel = fn -> drop_request(asked, pid) end
 
-        {S.jm([
-           "status", status,
-           "statusText", "OK",
-           "headers", rh,
-           "json", fn -> nil end,
-           "stream", answer_stream(ctx, ref, pid, fetchdef, profile, clock),
-           "cancel", fn -> :httpc.cancel_request(ref, profile) end
-         ]), nil}
+        if reading do
+          {S.jm([
+             "status", status,
+             "statusText", "OK",
+             "headers", rh,
+             "json", fn -> nil end,
+             "stream", body,
+             "cancel", cancel
+           ]), nil}
+        else
+          read_answer(ctx, status, rh, body, cancel)
+        end
 
       {:http, {^ref, {:error, reason}}} ->
         {nil, S.getprop(failure, "err") || inspect(reason)}
@@ -804,7 +867,7 @@ defmodule ProjectName.Fetcher do
             {nil, late}
 
           true ->
-            await_answer(ctx, ref, fetchdef, failure, profile, clock)
+            await_answer(ctx, asked, fetchdef, failure, reading, clock)
         end
     end
   end
@@ -819,7 +882,7 @@ defmodule ProjectName.Fetcher do
 
   # The body's chunks as the caller takes them; halting early cancels the
   # request and releases the connection.
-  defp answer_stream(ctx, ref, pid, fetchdef, profile, clock) do
+  defp answer_stream(ctx, asked, pid, fetchdef, clock) do
     Stream.resource(
       fn -> :open end,
       fn
@@ -830,16 +893,42 @@ defmodule ProjectName.Fetcher do
           # Idle runs while a read is pending, not while the caller holds off.
           moved(clock)
           :httpc.stream_next(pid)
-          next_chunk(ctx, ref, fetchdef, profile, clock)
+          next_chunk(ctx, asked, fetchdef, clock)
       end,
       fn
-        :done -> :ok
-        :open -> :httpc.cancel_request(ref, profile)
+        :done -> settled(asked)
+        :open -> drop_request(asked, pid)
       end
     )
   end
 
-  defp next_chunk(ctx, ref, fetchdef, profile, clock) do
+  # Ends a request that is not read on, and takes what its handler had sent
+  # out of the caller's mailbox, where a server process would meet it.
+  defp drop_request({ref, profile, _watcher} = asked, pid) do
+    settled(asked)
+    down = Process.monitor(pid)
+    :httpc.cancel_request(ref, profile)
+
+    receive do
+      {:DOWN, ^down, :process, _pid, _reason} -> :ok
+      {:http, {^ref, :stream_end, _headers}} -> :ok
+    after
+      1000 -> :ok
+    end
+
+    Process.demonitor(down, [:flush])
+    drop_messages(ref)
+  end
+
+  defp drop_messages(ref) do
+    receive do
+      {:http, message} when elem(message, 0) == ref -> drop_messages(ref)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp next_chunk(ctx, {ref, profile, _watcher} = asked, fetchdef, clock) do
     receive do
       {:http, {^ref, :stream, chunk}} ->
         moved(clock)
@@ -861,7 +950,7 @@ defmodule ProjectName.Fetcher do
             raise late
 
           true ->
-            next_chunk(ctx, ref, fetchdef, profile, clock)
+            next_chunk(ctx, asked, fetchdef, clock)
         end
     end
   end
@@ -872,7 +961,7 @@ defmodule ProjectName.Fetcher do
   defp decode_body("", _encoding), do: {:ok, ""}
 
   defp decode_body(body, encoding) do
-    enc = encoding |> to_string() |> String.trim() |> String.downcase()
+    enc = coding(encoding)
 
     try do
       case enc do
@@ -891,9 +980,72 @@ defmodule ProjectName.Fetcher do
           {:ok, body}
       end
     rescue
-      e -> {:error, "response body is not valid " <> enc <> " data: " <> Exception.message(e)}
+      e -> not_valid(enc, e)
     end
   end
+
+  defp coding(encoding), do: encoding |> to_string() |> String.trim() |> String.downcase()
+
+  defp not_valid(enc, e), do: {:error, "response body is not valid " <> enc <> " data: " <> Exception.message(e)}
+
+  # The start of a body, decoded as it arrives, to `most` bytes or just past.
+  defp body_start(body, encoding, most) do
+    enc = coding(encoding)
+
+    if enc in ["gzip", "x-gzip", "deflate"] do
+      inflated_start(body, enc, most)
+    else
+      {start, _size} =
+        Enum.reduce_while(body, {[], 0}, fn chunk, {start, size} ->
+          size = size + byte_size(chunk)
+          {if(size < most, do: :cont, else: :halt), {[start, chunk], size}}
+        end)
+
+      {:ok, IO.iodata_to_binary(start)}
+    end
+  end
+
+  # Two bytes tell the forms of deflate apart: what comes before is held.
+  defp inflated_start(body, enc, most) do
+    z = :zlib.open()
+
+    try do
+      {held, {start, size}} =
+        Enum.reduce_while(body, {"", {[], 0}}, fn chunk, {held, got} ->
+          data = if held == nil, do: chunk, else: held <> chunk
+
+          if held != nil and byte_size(data) < 2 do
+            {:cont, {data, got}}
+          else
+            if held != nil, do: inflate_init(z, enc, data)
+            {_start, size} = got = inflate_on(z, data, got, most)
+            {if(size < most, do: :cont, else: :halt), {nil, got}}
+          end
+        end)
+
+      if held not in [nil, ""], do: :erlang.error(:data_error)
+      if held == nil and size < most, do: :zlib.inflateEnd(z)
+      {:ok, IO.iodata_to_binary(start)}
+    rescue
+      e in [ErlangError, MatchError] -> not_valid(enc, e)
+    after
+      :zlib.close(z)
+    end
+  end
+
+  # :zlib gives out a little at a time, however much a piece holds.
+  defp inflate_on(z, data, {start, size}, most) do
+    {state, out} = :zlib.safeInflate(z, data)
+    got = {[start, out], size + IO.iodata_length(out)}
+    if state == :continue and elem(got, 1) < most, do: inflate_on(z, [], got, most), else: got
+  end
+
+  defp inflate_init(z, "deflate", <<cmf, flg, _::binary>>) do
+    wrapped = rem(cmf, 16) == 8 and rem(cmf * 256 + flg, 31) == 0
+    :zlib.inflateInit(z, if(wrapped, do: 15, else: -15), :cut)
+  end
+
+  defp inflate_init(z, _gzip, _data), do: :zlib.inflateInit(z, 31, :reset)
 
   # A body that is not valid UTF-8 is kept as text, with a replacement
   # character for each byte that does not decode: whatever reads the response

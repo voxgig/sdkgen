@@ -28,7 +28,7 @@ from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import OPTION
-from test.runner import filled, path_of, place, translated as translate_options, walk
+from test.runner import filled, path_of, place, translated as translate_options, turned_on, walk
 
 _TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -141,21 +141,27 @@ def _translated(kase):
     return dict(kase, options=options, feature=feature)
 
 
-def _scripted(feature):
+def _scripted(opts, feature):
     """A case's features, and off where the case does not name it: the mock
     transport, so test mode answers from the case's script, and each feature the
     project starts for every client."""
     listed = feature is None or isinstance(feature, list)
     named = [item.get("name") for item in feature or [] if isinstance(item, dict)] if listed \
         else list(feature)
-    off = [name for name, own in (shared_config().get("feature") or {}).items()
-           if name not in named and
-           (listed if "test" == name else True is (own.get("options") or {}).get("active"))]
-    if not off:
-        return feature
-    if listed:
-        return list(feature or []) + [{"name": name, "active": False} for name in off]
-    return {**feature, **{name: {"active": False} for name in off}}
+    off = {}
+    for name in shared_config().get("feature") or {}:
+        if name in named or not (listed if "test" == name else turned_on({}, name)):
+            continue
+        path = path_of("feature." + name + ".active")
+        own = path_of("feature") + "." + name + "."
+        if path.startswith(own):
+            place(off, name + "." + path[len(own):], False)
+        else:
+            place(opts, path, False)
+    if off:
+        feature = {**feature, **off} if not listed else \
+            list(feature or []) + [{"name": name, **own} for name, own in off.items()]
+    place(opts, path_of("feature"), feature, True)
 
 
 def _client(kase, sent=None, at=None, got=None):
@@ -172,7 +178,7 @@ def _client(kase, sent=None, at=None, got=None):
     _extended(given)
     opts.update(given)
     _server_variables(opts)
-    place(opts, path_of("feature"), _scripted(kase.get("feature")), True)
+    _scripted(opts, kase.get("feature"))
     place(opts, path_of("utility"),
           {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}, True)
     # Outside test mode each required option is set, but the one a refusal names.
@@ -473,11 +479,9 @@ def _required_lacking(client, kase):
     none."""
     if not isinstance(kase.get("required"), bool):
         return None
-    config = client._rootctx.config
     sets = _sets(client)
     listed = any(0 < len(s.get("credential") or []) for s in sets)
-    supplied = any(True is (((config.get("feature") or {}).get(f) or {}).get("options") or {}).get("active")
-                   for f in ("secrets", "station"))
+    supplied = any(turned_on({}, name) for name in ("secrets", "station"))
     if kase["required"]:
         return None if listed and not supplied else "a credential the project requires"
     return None if 0 < len(sets) and not listed else "a credential the project does not require"
@@ -969,7 +973,7 @@ def _run_binary_case(kase, ref):
     for key, val in (kase.get("options") or {}).items():
         place(opts, key, val)
     place(opts, path_of("test.active"), True)
-    place(opts, path_of("feature"), _scripted(kase.get("feature")), True)
+    _scripted(opts, kase.get("feature"))
     place(opts, path_of("utility"),
           {"fetcher": _bytes_fetcher(kase.get("res") or [{"status": 200, "body": ""}], sent)}, True)
     client = ProjectNameSDK(opts)

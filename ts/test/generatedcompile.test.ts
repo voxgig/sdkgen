@@ -7716,6 +7716,7 @@ main: kit: option: {
   'clean.min': { path: 'redact.min', was: ['clean.min'] }
   'clean.values': { path: 'redact.values', was: ['clean.values'] }
   extend: { active: false, reason: 'not in this SDK' }
+  'feature.retry.active': { path: 'repeat', was: ['feature.retry.active'] }
   'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
 }
@@ -18756,9 +18757,10 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
     if ('basic-open' === shape) {
       ok(!/APIKEY|SECRET/.test(code) && /"tenant"/.test(code),
         lane.target + ': the examples build the client with a key no call they make needs')
-      const unset = ['0.5', 'buffer', 'count', 'eu-west-1', 'ratio', 'sandbox', 'shard', 'span', 'tags', 'weight']
+      const unset = ['0.5', 'buffer', 'count', 'eu-west-1', 'ratio', 'sandbox', 'shard', 'span', 'tags', 'turn',
+        'weight']
         .filter((word) => !code.includes(word))
-      deepStrictEqual(unset, [], lane.target + ': no example sets these of the options the project requires')
+      deepStrictEqual(unset, [], lane.target + ': no example sets these of the options the project requires, or moves')
     }
 
     check?.(blocks)
@@ -18780,10 +18782,10 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
 
   // The last two: a load parameter and a create field named a"b\c, and Basic
   // with every call open, whose quick starts make the client without the key, in
-  // a project that requires an option of each kind.
+  // a project that requires an option of each kind and moves a feature's switch.
   const docModels: [string, string | undefined][] = [...DOC_MODELS, ['client-name', CLIENT_NAME_ENTITY],
     ['quoted-name', namedFieldEntity('a"b\\c')],
-    ['basic-open', BASIC_OPEN + REQUIRED_OPTIONS]]
+    ['basic-open', BASIC_OPEN + REQUIRED_OPTIONS + "main: kit: option: 'feature.log.active': path: 'turn.log'\n"]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {
       await docLane(t, lane, shape, extra)

@@ -10,6 +10,9 @@ open Testutil
 
 let client () = Sdk_client.test ()
 
+(* As a JSON library's own, whose name says JSON. *)
+exception Parse_json_error of string
+
 let mk_ctx ?(ctrl = Noval) (cl : sdk_client) (opname : string) : ctx =
   let u = cl.cl_utility in
   u.u_make_context
@@ -818,25 +821,30 @@ let () =
    * operation and a raw request make of an answer, twice each, and the calls of
    * its json, without the cache and with it. *)
   let read = (true, "mock01", "") and none = (true, "", "") in
+  let refused code = (false, "", code) in
+  let unreadable = refused "response_json_invalid" and unread = refused "response_body_read"
+  and failed = refused "request_status" in
+  let parsing = Some (Parse_json_error "no json") and cut = Some End_of_file in
   let answers = [
-    ("one that names no body", [], false, read, read, 4, 2);
-    ("a null body", [("body", Null)], false, none, none, 0, 0);
-    ("a 204", [("status", Num 204.)], false, none, none, 0, 0);
-    ("no length", [("headers", jo [("Content-Length", Str "0")])], false, none, none, 0, 0);
-    ("a json that raises", [], true, (false, "", "response_body"), none, 4, 4);
-    ("an HTTP failure", [("status", Num 500.)], true, (false, "", "request_status"), (false, "", ""), 4, 4);
-    ("an HTTP failure that names a body", [("status", Num 500.); ("body", Str "x")], true,
-     (false, "", "request_status"), (false, "", ""), 4, 4);
+    ("one that names no body", [], None, read, read, 4, 2);
+    ("a null body", [("body", Null)], None, none, none, 0, 0);
+    ("a 204", [("status", Num 204.)], None, none, none, 0, 0);
+    ("no length", [("headers", jo [("Content-Length", Str "0")])], None, none, none, 0, 0);
+    ("a json that raises", [], parsing, unreadable, unreadable, 4, 4);
+    ("a body that is cut off", [], cut, unread, unread, 4, 4);
+    ("an HTTP failure", [("status", Num 500.)], parsing, failed, failed, 4, 4);
+    ("an HTTP failure that is cut off", [("status", Num 500.)], cut, failed, failed, 4, 4);
+    ("an HTTP failure that names a body", [("status", Num 500.); ("body", Str "x")], parsing, failed, failed, 4, 4);
   ] in
   let read_answers (through : bool) =
     (* A project may start retry or the cache for every client. *)
     let feature = jo [("retry", jo [("active", Bool false)]);
                       ("cache", jo [("active", Bool through); ("ttl", Num 10000.)])] in
-    List.iter (fun (name, more, raises, operation, direct, calls, cached) ->
+    List.iter (fun (name, more, raised, operation, direct, calls, cached) ->
         let count = ref 0 in
         let json = vfunc0 (fun () ->
             incr count;
-            if raises then failwith "no json" else jo [("id", Str "mock01")]) in
+            match raised with Some e -> raise e | None -> jo [("id", Str "mock01")]) in
         let fetch = vfunc0 (fun () ->
             jo ([("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ()); ("json", json)] @ more)) in
         let cl = Sdk_client.make (at_path (jo [("base", Str "http://h"); ("auth", auth_off ()); ("feature", feature);
@@ -856,7 +864,9 @@ let () =
            | None -> failwith "no result");
           let res = Sdk_client.direct cl (jo [("path", Str "b")]) in
           same "direct" (is_true (getp res "ok"), vstring (getp (getp res "data") "id"),
-                         vstring (getp (getp res "err") "code")) direct
+                         vstring (getp (getp res "err") "code")) direct;
+          let status = match List.assoc_opt "status" more with Some s -> to_int s | None -> 200 in
+          check_int (name ^ ": the status direct gives") (to_int (getp res "status")) status
         done;
         check_int (name ^ ": calls of json") !count (if through then cached else calls)) answers in
 
@@ -931,9 +941,9 @@ let event_client (opts : value) (answer : value) : sdk_client =
 
 (* One operation through the pipeline's own steps, whose request is answered
  * so. *)
-let event_call ?(opts = Noval) (opname : string) (answer : value) : ctx * result =
+let event_call ?(opts = Noval) ?(ctrl = Noval) (opname : string) (answer : value) : ctx * result =
   let cl = event_client opts answer in
-  let ctx = mk_ctx cl opname in
+  let ctx = mk_ctx ~ctrl cl opname in
   ctx.c_op <- new_operation (jo [("name", Str opname)]);
   ctx.c_point <- jo [("response", jo [("kind", Str "json"); ("media", Str "application/json")]);
                      ("transform", jo [("res", Str "`body.item`")])];
@@ -1003,6 +1013,18 @@ let () =
       check_str "past the bound" (event_code result) "response_too_large";
       check_int "read no further" !read 2;
       check_int "let go" !released 1);
+
+  test "event_stream.one_whose_read_fails_is_a_failed_read_or_a_cancelled_call" (fun () ->
+      List.iter (fun (cancel, code) ->
+          let cancelled = ref false in
+          let answer =
+            jo [("status", Num 200.); ("headers", jo [("content-type", Str event_type)]);
+                ("stream", vfunc0 (fun () -> cancelled := cancel; raise End_of_file))] in
+          let ctrl = jo [("signal", vfunc0 (fun () -> Bool !cancelled))] in
+          let (_, result) = event_call ~ctrl "load" answer in
+          check (code ^ " failed") (not result.rt_ok);
+          check_str code (event_code result) code)
+        [(false, "response_body_read"); (true, "request_aborted")]);
 
   test "event_stream.a_list_another_type_and_a_failed_status_keep_their_errors" (fun () ->
       List.iter (fun (opname, status, media, code) ->

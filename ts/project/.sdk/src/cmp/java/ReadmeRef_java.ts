@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { javaVarName, javaPackage, javaListMatch, javaLit } from './utility_java'
+import { javaVarName, javaPackage, javaListMatch, javaLit, javaOptionMap, quickClient, quickOptions } from './utility_java'
 import { fileLang } from './fileexample_java'
 
 import { LANG, javaMap, javaMapItems, javaMapOf, javaAccessor } from './Language_java'
@@ -367,22 +367,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), javaOptionMap)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`java
-Map<String, Object> feature = new java.util.LinkedHashMap<>();
-`)
-        off.map((f: any) => {
-          Content(`feature.put("${f.name}", Map.of("active", true));
-`)
-        })
-        Content(`Map<String, Object> options = new java.util.LinkedHashMap<>();
-options.put("feature", feature);
-${SDK} client = new ${SDK}(options);
+\`\`\`java
+${quickClient(model, options).trimEnd()}
 \`\`\`
 
 `)

@@ -331,7 +331,28 @@ read by its `json`, unless its status (`204` or `304`) or a `Content-Length` of
 `json` is not called. In Lua, where a table holds no nil, that null is the
 `null` of `dkjson`. In Elixir, `json` may give the language's own maps and
 lists. An answer of status `400` or more is that HTTP failure even where its
-`json` fails.
+`json` fails. Where the `json` of any other answer fails, an operation and
+`direct()` report the error that
+[Responses that are not JSON](../how-to/run-a-live-suite.md#responses-that-are-not-json)
+lists.
+
+### Answers that break off
+
+A connection can drop before the whole answer has come. The call then fails.
+Where the transport reads the body before it hands the answer over, the error is
+that of a request that got no answer. Where the SDK reads the body itself, the
+error has the code `response_body_read` and names the status and the type.
+
+In some targets, the HTTP library takes a body that breaks off for a whole one,
+and reports nothing to the SDK:
+
+| Body | Targets |
+| --- | --- |
+| Data in `gzip` or `deflate` that states no length and ends with the connection | `ts`, `js`, `csharp`, `swift`, `php` with cURL, and the `requests` transport of `py` |
+| One that ends inside a chunk | `rust` |
+
+JSON that ends so is not JSON, and fails with the code `response_json_invalid`.
+A text ends early, without an error.
 
 ### Redirects are followed
 
@@ -615,7 +636,7 @@ and `client._retry` records nothing. `retry` knows such an error by its code:
 | --- | --- |
 | `fetch_getonly_block`, `fetch_mode_block`, `fetch_test_block` | The run the client is part of allows no such request. |
 | `fetch_tls` | The `tls` options cannot be honoured. |
-| `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing to send the request with. |
+| `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing that can send the request. |
 | `binary_redirect_refused` | The file may not go where the server redirects it. |
 | `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
 | `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |
@@ -1418,15 +1439,16 @@ The `Link` header always holds a link. A body `next` is read by what it holds:
 | What `next` holds | Is read as |
 | --- | --- |
 | A URL or a path starting with `/` | A link to the next page. The record holds it as `next`. |
-| An object with a text under `href` or `url` | That text, as a link. |
+| An object with a text under `href`, `url` or `uri` | That text, as a link. |
 | `true` or `false` | Whether another page follows, as `has_more` is. |
 | A whole number, or text of digits alone, where the endpoint declares a page number and no cursor | The number of the next page. The record holds it as `nextPage`. |
 | Any other text or number | A cursor. The record holds it as `cursor`. |
 
 The `next` option changes how a text or a number is read: `'cursor'` reads each
 as a cursor, for an API whose cursors can start with `/`, and `'url'` reads each
-text as a link. A link in `nextPage` or `next_page` is followed as one in `next`
-is, and digits there are a page number under each value of the option.
+text as a link. A link in `nextPage` or `next_page`, or an object that holds
+one, is followed as in `next`, and digits there are a page number under each
+value of the option.
 
 A relative link is resolved against the URL of the request that returned
 it, by the rules of RFC 3986: `?page=2` keeps that request's path,

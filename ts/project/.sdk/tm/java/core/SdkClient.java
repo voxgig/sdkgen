@@ -403,23 +403,25 @@ public abstract class SdkClient {
       RuntimeException bodyErr = null;
       if (!noBody) {
         Object jf = Struct.getprop(fm, "json");
+        RuntimeException thrown = null;
         if (jf instanceof Supplier && Response.hasBody(fm)) {
-          // The supplier returns null on parse error in our fetcher.
           try {
             jsonData = ((Supplier<Object>) jf).get();
           }
           catch (RuntimeException e) {
-            if (!events) {
-              throw e;
-            }
+            thrown = e;
           }
         }
-        if (Boolean.TRUE.equals(Struct.getprop(fm, "unreadable")) && !events) {
+        Object body = Struct.getprop(fm, "body");
+        if ((thrown != null || Boolean.TRUE.equals(Struct.getprop(fm, "unreadable")))
+            && !(events && body instanceof String)) {
           RuntimeException failed = status >= 200 && status < 300 ? null
               : ctx.makeError("request_status",
                   "request: " + status + ": " + Struct.getprop(fm, "statusText"));
-          bodyErr = Response.unreadableBody(ctx, status, headers, Struct.getprop(fm, "body"),
-              fetchdef.get("headers"), failed);
+          Object sent = fetchdef.get("headers");
+          bodyErr = thrown == null
+              ? Response.unreadableBody(ctx, status, headers, body, sent, failed)
+              : Response.bodyError(ctx, status, headers, sent, failed, thrown);
         }
       }
 

@@ -239,7 +239,9 @@ public final class PagingFeature: BaseFeature {
     }
     var number = PagingFeature.nextMark(gp(bm, "nextPage"))
     if isNil(number) { number = PagingFeature.nextMark(gp(bm, "next_page")) }
-    if nil == PagingFeature.whole(number), let along = PagingFeature.linkOf(number, mode) {
+    if nil == PagingFeature.whole(number), let along = PagingFeature.linkOf(gp(bm, "nextPage"), mode)
+      ?? PagingFeature.linkOf(gp(bm, "next_page"), mode)
+    {
       if !ownNext && isNil(gp(paging, "next")) { paging.entries["next"] = .string(along) }
     } else if isNil(gp(paging, "nextPage")) {
       PagingFeature.set(paging, "nextPage", number)
@@ -334,7 +336,7 @@ public final class PagingFeature: BaseFeature {
   // The link a value holds, if any. HAL writes one as an object.
   static func linkOf(_ val: Value, _ mode: String) -> String? {
     if let map = val.asMap {
-      return mark(gp(map, "href")).asString ?? mark(gp(map, "url")).asString
+      return mark(gp(map, "href")).asString ?? mark(gp(map, "url")).asString ?? mark(gp(map, "uri")).asString
     }
     let next = nextMark(val).asString
     return isLink(next, mode) ? next : nil

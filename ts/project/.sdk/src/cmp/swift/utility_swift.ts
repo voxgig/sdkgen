@@ -252,6 +252,7 @@ function testExample(model: any, ent: any, op: string | null):
 export {
   quickClient,
   quickOptions,
+  swiftOptionMap,
   swiftClient,
   swiftEnv,
   swiftOptionLines,

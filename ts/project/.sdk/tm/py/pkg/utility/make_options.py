@@ -181,7 +181,7 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
         config, cfgopts = _set_exchange(config, cfgopts, authset)
         cfgfeature = config.get("feature")
 
-    fdefaults = _feature_defaults(cfgfeature, _walk(opts, fpath))
+    fdefaults = _feature_defaults(cfgfeature, _walk(opts, fpath), [opts, cfgopts])
     if fdefaults is not None:
         _place(opts, fpath, fdefaults)
 
@@ -629,15 +629,22 @@ def _option_path(id: str) -> str:
     return entry["path"] if entry is not None else id
 
 
+# Whether a feature starts: its switch may sit outside the feature map.
+def _starts(name: str, dflt: dict[str, Any], layers: list[Any]) -> bool:
+    path = feature_path(name, "active")
+    given = [val for val in (_walk(layer, path) for layer in layers) if val is not None]
+    return (given[0] if given else dflt.get("active")) is True
+
+
 # The model's options for a feature sit beneath the caller's.
-def _feature_defaults(cfgfeature: Any, feature: Any) -> dict[str, Any] | None:
+def _feature_defaults(cfgfeature: Any, feature: Any, layers: list[Any]) -> dict[str, Any] | None:
     if feature is not None and not isinstance(feature, dict):
         return None
     out = dict(feature or {})
     for name, fdef in (cfgfeature if isinstance(cfgfeature, dict) else {}).items():
         dflt = fdef.get("options") if isinstance(fdef, dict) else None
         given = out.get(name)
-        if not isinstance(dflt, dict) or (given is None and dflt.get("active") is not True) \
+        if not isinstance(dflt, dict) or (given is None and not _starts(name, dflt, layers)) \
                 or (given is not None and not isinstance(given, dict)):
             continue
         out[name] = _overlay(vs.clone(dflt), given) if name in out else vs.clone(dflt)

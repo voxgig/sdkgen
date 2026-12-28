@@ -249,7 +249,7 @@ func pagingWhole(val any) (int, bool) {
 // The link a value holds. HAL writes one as an object.
 func pagingLink(val any, mode string) any {
 	if held, ok := val.(map[string]any); ok {
-		for _, name := range []string{"href", "url"} {
+		for _, name := range []string{"href", "url", "uri"} {
 			if text, ok := held[name].(string); ok && !pagingNone(text) {
 				return text
 			}
@@ -496,7 +496,11 @@ func (f *PagingFeature) read(ctx *core.Context, empty bool) {
 			page = int(n)
 		}
 		_, whole := pagingWhole(page)
-		if href := pagingLink(page, mode); href != nil && !whole {
+		href := pagingLink(bm["nextPage"], mode)
+		if href == nil {
+			href = pagingLink(bm["next_page"], mode)
+		}
+		if href != nil && !whole {
 			if form["next"] == nil && paging["next"] == nil {
 				paging["next"] = href
 			}

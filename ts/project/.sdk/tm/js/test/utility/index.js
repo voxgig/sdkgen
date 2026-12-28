@@ -471,6 +471,7 @@ module.exports = {
   signed,
   slotIds,
   translated,
+  turnedOn,
   UNKEYED,
   UNRAW,
   walk,

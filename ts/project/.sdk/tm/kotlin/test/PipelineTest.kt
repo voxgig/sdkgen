@@ -4,15 +4,25 @@ package KOTLINPACKAGE.sdktest
 // error and edge branches (missing spec/response/result, 4xx handling,
 // transport failures, feature add semantics, auth placement).
 
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Modifier
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.LockSupport
 import java.util.function.BiFunction
 import java.util.function.Supplier
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.GZIPOutputStream
+import kotlin.concurrent.thread
 
 import com.sun.net.httpserver.HttpHandler
 import com.sun.net.httpserver.HttpServer
@@ -20,6 +30,7 @@ import com.sun.net.httpserver.HttpServer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
@@ -1073,20 +1084,23 @@ class PipelineTest {
 
   private fun answers(): List<Answer> {
     val item = { fhMap("id", "mock01") }
-    val noJson = { throw IllegalStateException("no json") }
+    val noJson = { Json.parse("no json") }
+    val cut = { throw java.io.UncheckedIOException(java.io.IOException("cut off")) }
     val read = listOf(true, item(), null)
     val none = listOf(true, null, null)
-    val failed = listOf(false, null, "no json")
+    val unreadable = listOf(false, null, "response_json_invalid")
+    val unread = listOf(false, null, "response_body_read")
+    val refused = listOf(false, null, "request_status")
     return listOf(
       Answer("one that names no body", fhMap(), item, read, read, 4, 2),
       Answer("a null body", fhMap("body", null), item, none, none, 0, 0),
       Answer("a 204", fhMap("status", 204), item, none, none, 0, 0),
       Answer("no length", fhMap("headers", fhMap("Content-Length", "0")), item, none, none, 0, 0),
-      Answer("a json that fails", fhMap(), noJson, failed, failed, 4, 4),
-      Answer("an HTTP failure", fhMap("status", 500), noJson,
-        listOf(false, null, "request_status"), failed, 4, 4),
-      Answer("an HTTP failure that names a body", fhMap("status", 500, "body", "x"), noJson,
-        listOf(false, null, "request_status"), failed, 4, 4),
+      Answer("a json that fails", fhMap(), noJson, unreadable, unreadable, 4, 4),
+      Answer("a body that is cut off", fhMap(), cut, unread, unread, 4, 4),
+      Answer("an HTTP failure", fhMap("status", 500), noJson, refused, refused, 4, 4),
+      Answer("an HTTP failure that is cut off", fhMap("status", 500), cut, refused, refused, 4, 4),
+      Answer("an HTTP failure that names a body", fhMap("status", 500, "body", "x"), noJson, refused, refused, 4, 4),
     )
   }
 
@@ -1109,7 +1123,7 @@ class PipelineTest {
     val out = mutableListOf<Any?>()
     repeat(2) {
       out.add(operate(client))
-      out.add(ask(client))
+      out.add(ask(client, answer.more["status"] ?: 200))
     }
     out.add(calls)
     return out
@@ -1120,23 +1134,16 @@ class PipelineTest {
     val ctx = plCtx(client, utility, null)
     ctx.spec = Spec(fhMap("base", "http://h", "prefix", "", "suffix", "", "path", "a",
       "method", "GET", "headers", fhMap(), "step", "s"))
-    try {
-      utility.makeRequest(ctx)
-      utility.makeResponse(ctx)
-    } catch (e: IllegalStateException) {
-      return listOf(false, null, e.message)
-    }
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
     val result = ctx.result!!
     return listOf(result.ok, result.body, result.err?.let { fhErrCode(it) })
   }
 
-  private fun ask(client: ProjectNameSDK): List<Any?> {
-    try {
-      val res = client.direct(fhMap("path", "b"))
-      return listOf(res["ok"], res["data"], res["err"])
-    } catch (e: IllegalStateException) {
-      return listOf(false, null, e.message)
-    }
+  private fun ask(client: ProjectNameSDK, status: Any?): List<Any?> {
+    val res = client.direct(fhMap("path", "b"))
+    assertEquals(status, res["status"])
+    return listOf(res["ok"], res["data"], res["err"]?.let { fhErrCode(it as RuntimeException) })
   }
 
   @Test
@@ -1324,6 +1331,147 @@ class PipelineTest {
       val res = direct(reply(status, type, stream))
       assertEquals(false, res["ok"])
       assertEquals(code, fhErrCode(res["err"] as RuntimeException))
+    }
+  }
+
+  // --- an answer that breaks off --------------------------------------------
+
+  // How a connection ends: the headers that say where the body ends, what is
+  // sent of it, and whether that is all.
+  private class Ending(val more: String, val sent: ByteArray, val whole: Boolean)
+
+  private fun endings(text: String): Map<String, Ending> {
+    val data = text.toByteArray()
+    fun half(it: ByteArray) = it.copyOf(it.size / 2)
+    val chunk = (data.size.toString(16) + "\r\n").toByteArray() + data + "\r\n".toByteArray()
+    fun packed(pack: (ByteArrayOutputStream) -> OutputStream): ByteArray =
+      ByteArrayOutputStream().also { out -> pack(out).use { it.write(data) } }.toByteArray()
+    val gzip = packed(::GZIPOutputStream)
+    val deflate = packed(::DeflaterOutputStream)
+    val length = "Content-Length: ${data.size}"
+    val chunked = "Transfer-Encoding: chunked"
+    return linkedMapOf(
+      "at its length" to Ending(length, data, true),
+      "at its last chunk" to Ending(chunked, chunk + "0\r\n\r\n".toByteArray(), true),
+      "with its gzip data" to Ending("Content-Encoding: gzip", gzip, true),
+      "with its deflate data" to Ending("Content-Encoding: deflate", deflate, true),
+      "short of its length" to Ending(length, half(data), false),
+      "between two chunks" to Ending(chunked, chunk, false),
+      "inside a chunk" to Ending(chunked, half(chunk), false),
+      "inside its gzip data" to Ending("Content-Encoding: gzip", half(gzip), false),
+      "inside its deflate data" to Ending("Content-Encoding: deflate", half(deflate), false),
+    )
+  }
+
+  // What the call gives, handed the base URL of a server that answers so and
+  // closes.
+  private fun <T> cutOff(type: String, ending: Ending, call: (String) -> T): T =
+    ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { server ->
+      thread(isDaemon = true) {
+        try {
+          while (true) {
+            server.accept().use { socket ->
+              val head = StringBuilder()
+              while (!head.endsWith("\r\n\r\n")) head.append(socket.getInputStream().read().toChar())
+              val asked = head.substring(0, head.indexOf(" "))
+              socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nX-Asked: $asked\r\n${ending.more}" +
+                "\r\nConnection: close\r\n\r\n").toByteArray() + ending.sent)
+            }
+          }
+        } catch (e: IOException) {
+          // The server is closed.
+        }
+      }
+      call("http://127.0.0.1:" + server.localPort)
+    }
+
+  @Test
+  fun anAnswerThatBreaksOffIsAnError() {
+    val lines = "data: one\n\n".repeat(40)
+    val title = "one ".repeat(100)
+    val json = fhMap("kind", "json")
+    val kinds = listOf(
+      listOf("application/json", """{"id": "mock01", "title": "$title"}""", json, fhMap("id", "mock01", "title", title)),
+      listOf(events, lines, json, fhMap("\$body", lines)),
+      listOf("text/csv", lines, fhMap("kind", "raw", "media", "text/csv"), fhMap("\$body", lines)),
+    )
+    for ((type, text, response, body) in kinds) {
+      for ((form, ending) in endings(text as String)) {
+        val at = "$type that ends $form"
+        val client = { base: String ->
+          live(fhMap("base", base, "feature",
+            fhMap("retry", fhMap("active", false), "cache", fhMap("active", false))))
+        }
+        val result = cutOff(type as String, ending) { base ->
+          val sdk = client(base)
+          val utility = sdk.getUtility()
+          // Only an SDK with an operation that answers a text carries its reader.
+          if ("text/csv" == type && utility.codec["raw"] == null) return@cutOff null
+          val ctx = plCtx(sdk, utility, null)
+          ctx.point = fhMap("response", response)
+          ctx.spec = Spec(fhMap("base", base, "path", "a", "method", "GET", "headers", fhMap(), "step", "s"))
+          utility.makeRequest(ctx)
+          try {
+            utility.makeResponse(ctx)
+          } catch (e: SdkError) {
+            ctx.result!!.err = e
+          }
+          ctx.result
+        } ?: continue
+        assertEquals(ending.whole, result.ok, "$at: ${result.err}")
+        assertEquals(ending.whole, result.err == null, at)
+        if (ending.whole) {
+          assertEquals(body, result.body, at)
+          continue
+        }
+        val res = cutOff(type, ending) { base -> client(base).direct(fhMap("path", "a")) }
+        assertEquals(false, res["ok"], at)
+        assertNotNull(res["err"], at)
+      }
+    }
+  }
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  @Test
+  fun aDirectRequestGoesOutUnderItsOwnMethod() {
+    val methods = listOf("HEAD", "OPTIONS", "PURGE")
+    val ask = { base: String, method: String ->
+      live(fhMap("base", base, "allow", fhMap("method", methods), "feature",
+        fhMap("retry", fhMap("active", false), "cache", fhMap("active", false))))
+        .direct(fhMap("path", "a", "method", method))
+    }
+    for (method in methods) {
+      val body = if ("HEAD" == method) "" else """{"id":"e1"}"""
+      val res = cutOff("application/json", Ending("Content-Length: 11", body.toByteArray(), true)) { base -> ask(base, method) }
+      assertEquals(listOf(true, 200, method, if ("" == body) null else fhMap("id", "e1")),
+        listOf(res["ok"], res["status"], Struct.getprop(res["headers"], "x-asked"), res["data"]), "$method: ${res["err"]}")
+    }
+    val res = ask("http://127.0.0.1", "TRACE")
+    val err = res["err"] as SdkError
+    assertEquals(listOf(false, "spec_method_allow"), listOf(res["ok"], err.code))
+    assertTrue(err.message!!.contains("\"HEAD,OPTIONS,PURGE\""), err.message)
+  }
+
+  // As a supplied transport's body may.
+  @Test
+  fun aTextWhoseReadFailsIsAFailedReadOrACancelledCall() {
+    val cut = IOException("the connection is gone")
+    for (cancel in listOf(false, true)) {
+      val client = live(fhMap())
+      val signal = CompletableFuture<Any?>()
+      val ctx = plCtx(client, client.getUtility(), fhMap("signal", signal))
+      val body = object : InputStream() {
+        override fun read(): Int {
+          if (cancel) signal.cancel(true)
+          throw cut
+        }
+      }
+      val err = assertThrows(SdkError::class.java) {
+        KOTLINPACKAGE.utility.ResultBody.readText(ctx,
+          Response(fhMap("status", 200, "headers", fhMap(), "body", body)))
+      }
+      assertEquals(if (cancel) "request_aborted" else "response_body_read", fhErrCode(err))
+      assertEquals(if (cancel) null else cut, err.cause)
     }
   }
 }

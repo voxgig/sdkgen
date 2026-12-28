@@ -215,16 +215,19 @@
                 content-length (when (vs/ismap headers) (vs/getprop headers "content-length"))
                 no-body (or (= status 204) (= status 304) (= (str content-length) "0"))
                 events (core/event-stream? status headers)
-                json-data (when (and (not no-body) (core/has-body? fetched))
-                            (let [jf (vs/getprop fetched "json")]
-                              (when (fn? jf) (try (jf) (catch Throwable _ nil)))))
-                body-err (when (and (not no-body) (not events) (true? (vs/getprop fetched "unreadable")))
-                           (core/unreadable-body
-                             ctx status headers (vs/getprop fetched "body") (vs/getprop fetchdef "headers")
-                             (when-not (and (>= status 200) (< status 300))
-                               (core/ctx-error ctx "request_status"
-                                               (str "request: " status ": " (or (vs/getprop fetched "statusText") ""))))))
                 body (if no-body "" (vs/getprop fetched "body"))
+                jf (when (and (not no-body) (core/has-body? fetched)) (vs/getprop fetched "json"))
+                [json-data thrown] (when (fn? jf) (try [(jf) nil] (catch Exception e [nil e])))
+                body-err (when (and (not no-body) (not (and events (string? body)))
+                                    (or thrown (true? (vs/getprop fetched "unreadable"))))
+                           (let [sent (vs/getprop fetchdef "headers")
+                                 failed (when-not (and (>= status 200) (< status 300))
+                                          (core/ctx-error ctx "request_status"
+                                                          (str "request: " status ": "
+                                                               (or (vs/getprop fetched "statusText") ""))))]
+                             (if thrown
+                               (core/body-error ctx status headers sent failed thrown)
+                               (core/unreadable-body ctx status headers body sent failed))))
                 ;; Bytes are not text: decoding them would invent characters.
                 text (when (and (string? body)
                                 (not (core/binary-response? nil (core/header-value headers "content-type"))))

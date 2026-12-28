@@ -119,6 +119,46 @@ public class Response
                 "response: expected JSON, got " + type + " (" + detail + ")");
     }
 
+    // What a transport's json threw, as a call reports it.
+    public static Exception BodyError(Context ctx, int status, object? headers, object? sent,
+        Exception? failed, Exception err)
+    {
+        return IsJsonFailure(err) ? UnreadableBody(ctx, status, headers, null, sent, failed)
+            : failed ?? ReadError(ctx, status, headers, err);
+    }
+
+    // Each JSON library's failure is of a type named for JSON.
+    private static bool IsJsonFailure(Exception err)
+    {
+        for (var e = err; e != null && e is not ProjectNameError; e = e.InnerException)
+        {
+            if ((e.GetType().FullName ?? "").Contains("json", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A body that stopped before its end, named by the failure's kind alone:
+    // its message can carry a value.
+    internal static Exception ReadError(Context ctx, int status, object? headers, Exception err)
+    {
+        if (err is ProjectNameError)
+        {
+            return err;
+        }
+        if (ctx.Ctrl.Cancelled)
+        {
+            return ctx.MakeError("request_aborted", "request aborted");
+        }
+        var type = HeaderValue(headers, "content-type");
+        var failed = ctx.MakeError("response_body_read", "response: body could not be read (" +
+            err.GetType().Name + ") (HTTP " + status + ", content-type " + (type == "" ? "none" : type) + ")");
+        failed.Cause = err;
+        return failed;
+    }
+
     internal static string HeaderValue(object? headers, string name)
     {
         if (headers is IDictionary<string, object?> map)

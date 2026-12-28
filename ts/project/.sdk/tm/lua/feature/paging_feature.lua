@@ -264,7 +264,7 @@ end
 -- The link a value holds, if any. HAL writes one as an object.
 local function link_of(val, mode)
   if type(val) == "table" then
-    for _, name in ipairs({ "href", "url" }) do
+    for _, name in ipairs({ "href", "url", "uri" }) do
       local href = mark(val[name])
       if type(href) == "string" then
         return href
@@ -565,7 +565,8 @@ function PagingFeature:_read(ctx, empty)
     end
   end
   local number = next_mark(fields["nextPage"]) or next_mark(fields["next_page"])
-  local along = whole(number) == nil and link_of(number, mode) or nil
+  local along = whole(number) == nil and
+    (link_of(fields["nextPage"], mode) or link_of(fields["next_page"], mode)) or nil
   if along == nil then
     paging.nextPage = paging.nextPage or number
   elseif parts.next == nil then

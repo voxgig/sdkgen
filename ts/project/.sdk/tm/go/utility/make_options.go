@@ -192,7 +192,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		config, cfgopts = setExchange(config, cfgopts, set)
 	}
 
-	if fdefaults := featureDefaults(core.ToMapAny(config["feature"]), opts["feature"]); nil != fdefaults {
+	if fdefaults := featureDefaults(core.ToMapAny(config["feature"]), opts, cfgopts); nil != fdefaults {
 		opts["feature"] = fdefaults
 	}
 
@@ -910,8 +910,20 @@ func optionalEntry(spec any) bool {
 		"`$NIL`" == vs.GetElem(spec, -1) && 1 == len(count) && (1.0 == least || 1 == least)
 }
 
+// Whether a feature starts: its switch may sit outside the feature map.
+func starts(name string, dflt map[string]any, layers ...map[string]any) bool {
+	path := core.FeaturePath(name, "active")
+	for _, layer := range layers {
+		if given := core.OptionWalk(layer, path); nil != given {
+			return true == given
+		}
+	}
+	return true == dflt["active"]
+}
+
 // The model's options for a feature sit beneath the caller's.
-func featureDefaults(cfgfeature map[string]any, feature any) any {
+func featureDefaults(cfgfeature map[string]any, opts map[string]any, cfgopts map[string]any) any {
+	feature := opts["feature"]
 	given, ok := feature.(map[string]any)
 	if nil != feature && !ok {
 		return feature
@@ -923,7 +935,7 @@ func featureDefaults(cfgfeature map[string]any, feature any) any {
 	for name, fdef := range cfgfeature {
 		dflt, ok := core.ToMapAny(fdef)["options"].(map[string]any)
 		fopts, named := out[name]
-		if !ok || (nil == fopts && true != dflt["active"]) {
+		if !ok || (nil == fopts && !starts(name, dflt, opts, cfgopts)) {
 			continue
 		}
 		if _, ismap := fopts.(map[string]any); nil != fopts && !ismap {

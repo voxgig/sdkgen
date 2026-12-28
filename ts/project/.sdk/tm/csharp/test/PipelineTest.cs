@@ -660,10 +660,13 @@ public class PipelineTest
     private static List<Shape> Shapes()
     {
         Func<object?> item = () => new Dictionary<string, object?> { ["id"] = "mock01" };
-        Func<object?> fails = () => throw new InvalidOperationException("no json");
+        Func<object?> fails = () => System.Text.Json.JsonDocument.Parse("no json");
+        Func<object?> cut = () => throw new System.IO.IOException("cut off");
         var read = Outcome(true, item(), null);
         var none = Outcome(true, null, null);
-        var failed = Outcome(false, null, "no json");
+        var unreadable = Outcome(false, null, "response_json_invalid");
+        var unread = Outcome(false, null, "response_body_read");
+        var refused = Outcome(false, null, "request_status");
         return new List<Shape>
         {
             new("one that names no body", new Dictionary<string, object?>(), item, read, read, 4, 2),
@@ -673,12 +676,15 @@ public class PipelineTest
             {
                 ["headers"] = new Dictionary<string, object?> { ["Content-Length"] = "0" },
             }, item, none, none, 0, 0),
-            new("a json that fails", new Dictionary<string, object?>(), fails, failed, failed, 4, 4),
+            new("a json that fails", new Dictionary<string, object?>(), fails, unreadable, unreadable, 4, 4),
+            new("a body that is cut off", new Dictionary<string, object?>(), cut, unread, unread, 4, 4),
             new("an HTTP failure", new Dictionary<string, object?> { ["status"] = 500 }, fails,
-                Outcome(false, null, "request_status"), failed, 4, 4),
+                refused, refused, 4, 4),
+            new("an HTTP failure that is cut off", new Dictionary<string, object?> { ["status"] = 500 }, cut,
+                refused, refused, 4, 4),
             new("an HTTP failure that names a body",
                 new Dictionary<string, object?> { ["status"] = 500, ["body"] = "x" }, fails,
-                Outcome(false, null, "request_status"), failed, 4, 4),
+                refused, refused, 4, 4),
         };
     }
 
@@ -689,22 +695,15 @@ public class PipelineTest
         ctx.Spec = ReqSpec();
         utility.MakeRequest(ctx);
         utility.MakeResponse(ctx);
-        var err = ctx.Result!.Err;
-        return Outcome(ctx.Result.Ok, ctx.Result.Body, err is ProjectNameError e ? e.Code : err?.Message);
+        return Outcome(ctx.Result!.Ok, ctx.Result.Body, (ctx.Result.Err as ProjectNameError)?.Code);
     }
 
-    private static string Ask(ProjectNameSDK client)
+    private static string Ask(ProjectNameSDK client, object? status)
     {
-        try
-        {
-            var res = client.Direct(new Dictionary<string, object?> { ["path"] = "b" });
-            return Outcome(res.GetValueOrDefault("ok"), res.GetValueOrDefault("data"),
-                (res.GetValueOrDefault("err") as Exception)?.Message);
-        }
-        catch (InvalidOperationException err)
-        {
-            return Outcome(false, null, err.Message);
-        }
+        var res = client.Direct(new Dictionary<string, object?> { ["path"] = "b" });
+        Assert.Equal(status, res.GetValueOrDefault("status"));
+        return Outcome(res.GetValueOrDefault("ok"), res.GetValueOrDefault("data"),
+            (res.GetValueOrDefault("err") as ProjectNameError)?.Code);
     }
 
     private static void ReadAnswers(bool cached)
@@ -748,7 +747,8 @@ public class PipelineTest
             for (var i = 0; i < 2; i++)
             {
                 Assert.Equal(answer.Name + ": " + answer.Operation, answer.Name + ": " + Operate(client));
-                Assert.Equal(answer.Name + ": " + answer.Direct, answer.Name + ": " + Ask(client));
+                Assert.Equal(answer.Name + ": " + answer.Direct,
+                    answer.Name + ": " + Ask(client, answer.More.GetValueOrDefault("status", 200)));
             }
             Assert.Equal(answer.Name + ": " + (cached ? answer.Cached : answer.Calls), answer.Name + ": " + calls);
         }
@@ -1521,6 +1521,286 @@ public class PipelineTest
         HasTextRecord(kept, Answered("load", Answer(200, EventType, kept), bound).Result!.Resdata);
         var refused = Answered("load", Answer(200, EventType, kept + "x"), bound).Result!;
         Assert.Equal("response_too_large", Fh.ErrCode(refused.Err));
+    }
+
+    // A server that sends one answer and, unless it closes at once, waits for
+    // its client to go: its base URL, and whether the client went.
+    private static (string Base, Task<bool> Left) HeldOpen(string head, byte[] sent, bool closes = false)
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var left = Task.Run(() =>
+        {
+            using var conn = listener.AcceptTcpClient();
+            listener.Stop();
+            using var stream = conn.GetStream();
+            stream.ReadTimeout = 5000;
+            var asked = "";
+            while (!asked.EndsWith("\r\n\r\n", StringComparison.Ordinal) && stream.ReadByte() is var b && 0 <= b)
+            {
+                asked += (char)b;
+            }
+            stream.Write(System.Text.Encoding.UTF8.GetBytes(
+                "HTTP/1.1 200 X\r\nX-Asked: " + asked.Split(' ')[0] + "\r\n" + head + "\r\n"));
+            stream.Write(sent);
+            if (closes)
+            {
+                return false;
+            }
+            try
+            {
+                return stream.ReadByte() < 0;
+            }
+            catch (System.IO.IOException err)
+            {
+                return err.InnerException is not System.Net.Sockets.SocketException
+                {
+                    SocketErrorCode: System.Net.Sockets.SocketError.TimedOut,
+                };
+            }
+        });
+        return ("http://127.0.0.1:" + ((System.Net.IPEndPoint)listener.LocalEndpoint).Port, left);
+    }
+
+    // A live client that asks once and keeps no answer.
+    private static ProjectNameSDK Plain(string bse, params (string Key, object? Value)[] more)
+    {
+        static Dictionary<string, object?> Off() => new() { ["active"] = false };
+        var opts = new Dictionary<string, object?>
+        {
+            ["base"] = bse,
+            ["auth"] = Off(),
+            ["feature"] = new Dictionary<string, object?> { ["cache"] = Off(), ["retry"] = Off() },
+        };
+        foreach (var (key, value) in more)
+        {
+            opts[key] = value;
+        }
+        return new ProjectNameSDK(TestRunner.AtPath(opts));
+    }
+
+    // The media types a call answers as text, and what its point declares: a
+    // text of its own only in an SDK that has such an operation's reader.
+    private static (string Type, string Kind)[] Texts() =>
+        Plain("http://h").GetUtility().Codec.GetValueOrDefault("raw") == null
+            ? new[] { (EventType, "json") }
+            : new[] { (EventType, "json"), ("text/vtt", "raw") };
+
+    // What the SDK's own transport and body step make of one answer, text
+    // held to 64 bytes.
+    private static Result TextRead(string bse, string kind)
+    {
+        var client = Plain(bse, ("limit", new Dictionary<string, object?> { ["buffer"] = 64 }));
+        var utility = client.GetUtility();
+        var ctx = PlCtx(client, utility, null);
+        ctx.Op = new Operation(new Dictionary<string, object?> { ["name"] = "load" });
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["response"] = new Dictionary<string, object?> { ["kind"] = kind },
+        };
+        ctx.Response = new Response((Dictionary<string, object?>)utility.Fetcher(ctx, bse,
+            new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = new Dictionary<string, object?>() })!);
+        ctx.Result = new Result(new Dictionary<string, object?> { ["status"] = 200 });
+        try
+        {
+            utility.ResultBody(ctx);
+        }
+        catch (ProjectNameError err)
+        {
+            ctx.Result.Err = err;
+        }
+        return ctx.Result;
+    }
+
+    private static byte[] Encoded(string form, string text)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        using var packed = new System.IO.MemoryStream();
+        using (System.IO.Stream to = form switch
+        {
+            "gzip" => new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionMode.Compress),
+            "deflate" => new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionMode.Compress),
+            _ => new System.IO.BufferedStream(packed),
+        })
+        {
+            to.Write(bytes);
+        }
+        return packed.ToArray();
+    }
+
+    // The server sends one byte past the bound, or a longer length alone.
+    [Fact]
+    public async Task ATextPastLimitBufferIsLetGoBeforeItsServerEndsIt()
+    {
+        var text = new string('x', 65);
+        var packed = Encoded("gzip", text);
+        var answers = new (string Head, byte[] Sent)[]
+        {
+            ("", Encoded("", text)),
+            ("Transfer-Encoding: chunked\r\n", Encoded("", "41\r\n" + text + "\r\n")),
+            ("Content-Length: 65\r\n", Array.Empty<byte>()),
+            ("Content-Encoding: gzip\r\nContent-Length: " + (packed.Length + 1) + "\r\n", packed),
+        };
+        await Task.WhenAll(from media in Texts()
+            from answer in answers
+            select Task.Run(async () =>
+            {
+                var (bse, left) = HeldOpen("Content-Type: " + media.Type + "\r\n" + answer.Head, answer.Sent);
+                Assert.Equal("response_too_large", Fh.ErrCode(TextRead(bse, media.Kind).Err));
+                Assert.True(await left, media.Type + " " + answer.Head);
+            }));
+    }
+
+    [Theory]
+    [InlineData("", "identity")]
+    [InlineData("gzip", "gzip")]
+    [InlineData("deflate", "deflate")]
+    public async Task ATextThatFitsLimitBufferArrivesWholePlainOrEncoded(string form, string encoding)
+    {
+        var fits = new string('y', 64);
+        var sent = Encoded(form, fits);
+        foreach (var (type, kind) in Texts())
+        {
+            var (bse, left) = HeldOpen("Content-Type: " + type + "\r\nContent-Encoding: " + encoding +
+                "\r\nContent-Length: " + sent.Length + "\r\nConnection: close\r\n", sent);
+            var result = TextRead(bse, kind);
+            Assert.Null(result.Err);
+            HasTextRecord(fits, result.Body);
+            await left;
+        }
+    }
+
+    // How a connection ends: the header that says where the body ends, what is
+    // sent of it, and whether that is all.
+    private sealed record Ending(string Form, string Head, byte[] Sent, bool Whole = false);
+
+    private static Ending[] Endings(string text)
+    {
+        static byte[] Half(byte[] all) => all[..(all.Length / 2)];
+        byte[] data = Encoded("", text), gzip = Encoded("gzip", text), deflate = Encoded("deflate", text);
+        var size = data.Length.ToString("x", System.Globalization.CultureInfo.InvariantCulture);
+        var chunk = Encoded("", size + "\r\n" + text + "\r\n");
+        string length = "Content-Length: " + data.Length, chunked = "Transfer-Encoding: chunked";
+        return new Ending[]
+        {
+            new("at its length", length, data, true),
+            new("at its last chunk", chunked, chunk.Concat(Encoded("", "0\r\n\r\n")).ToArray(), true),
+            new("with its gzip data", "Content-Encoding: gzip", gzip, true),
+            new("with its deflate data", "Content-Encoding: deflate", deflate, true),
+            new("short of its length", length, Half(data)),
+            new("between two chunks", chunked, chunk),
+            new("inside a chunk", chunked, Half(chunk)),
+            new("inside its gzip data", "Content-Encoding: gzip", Half(gzip)),
+            new("inside its deflate data", "Content-Encoding: deflate", Half(deflate)),
+        };
+    }
+
+    [Fact]
+    public void AnAnswerThatBreaksOffIsAnError()
+    {
+        var title = string.Concat(Enumerable.Repeat("one ", 100));
+        var json = "{\"id\": \"mock01\", \"title\": \"" + title + "\"}";
+        var lines = string.Concat(Enumerable.Repeat("data: one\n\n", 40));
+        var kinds = from media in Texts() select (media.Type, media.Kind, Text: lines);
+        foreach (var (type, kind, text) in kinds.Prepend(("application/json", "json", json)))
+        {
+            foreach (var ending in Endings(text))
+            {
+                // A compressed body that states no length and breaks off: HttpClient gives what came, without an error.
+                if ("application/json" != type && ending.Form.StartsWith("inside its", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                var at = type + " that ends " + ending.Form;
+                string Server() =>
+                    HeldOpen("Content-Type: " + type + "\r\n" + ending.Head + "\r\nConnection: close\r\n",
+                        ending.Sent, true).Base;
+                var bse = Server();
+                var client = Plain(bse);
+                var utility = client.GetUtility();
+                var ctx = PlCtx(client, utility, null);
+                ctx.Point = new Dictionary<string, object?>
+                {
+                    ["response"] = new Dictionary<string, object?> { ["kind"] = kind },
+                };
+                ctx.Spec = ReqSpec();
+                ctx.Spec.Base = bse;
+                utility.MakeRequest(ctx);
+                try
+                {
+                    utility.MakeResponse(ctx);
+                }
+                catch (ProjectNameError err)
+                {
+                    ctx.Result!.Err = err;
+                }
+                var (result, whole) = (ctx.Result!, ending.Whole);
+                Assert.True(whole == (result.Err == null), at + ": " + result.Err);
+                if (whole)
+                {
+                    Assert.True(result.Ok, at);
+                    var record = Assert.IsType<Dictionary<string, object?>>(result.Body);
+                    Assert.Equal("application/json" == type ? title : lines,
+                        record["application/json" == type ? "title" : "$body"]);
+                    continue;
+                }
+                var res = Plain(Server()).Direct(new Dictionary<string, object?> { ["path"] = "a" });
+                Assert.True(res["ok"] is false && res["err"] is Exception, at + ": direct");
+            }
+        }
+    }
+
+    // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+    [Theory]
+    [InlineData("HEAD", "")]
+    [InlineData("OPTIONS", "{\"id\":\"e1\"}")]
+    [InlineData("PURGE", "{\"id\":\"e1\"}")]
+    public void ADirectRequestGoesOutUnderItsOwnMethod(string method, string body)
+    {
+        var (bse, _) = HeldOpen("Content-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n",
+            Encoded("", body), true);
+        var client = Plain(bse, ("allow", new Dictionary<string, object?>
+        {
+            ["method"] = new List<object?> { "HEAD", "OPTIONS", "PURGE" },
+        }));
+        var res = client.Direct(new Dictionary<string, object?> { ["path"] = "a", ["method"] = method });
+        Assert.True(res["ok"] is true, method + ": " + res.GetValueOrDefault("err"));
+        Assert.Equal(method, StructUtils.GetProp(res["headers"], "x-asked"));
+        Assert.Equal("" == body ? null : "e1", StructUtils.GetProp(res["data"], "id"));
+
+        var refused = client.Direct(new Dictionary<string, object?> { ["path"] = "a", ["method"] = "TRACE" });
+        var err = Assert.IsType<ProjectNameError>(refused["err"]);
+        Assert.Equal("spec_method_allow", err.Code);
+        Assert.Contains("\"HEAD,OPTIONS,PURGE\"", err.Message);
+    }
+
+    // As a supplied transport's body may.
+    private sealed class Cut(Exception raised, Action read) : MemoryStream
+    {
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            read();
+            throw raised;
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "response_body_read")]
+    [InlineData(true, "request_aborted")]
+    public void ATextWhoseReadFailsIsAFailedReadOrACancelledCall(bool cancel, string code)
+    {
+        using var signal = new CancellationTokenSource();
+        var cut = new IOException("the connection is gone");
+        var client = Plain("http://h");
+        var ctx = PlCtx(client, client.GetUtility(), new() { ["signal"] = signal.Token });
+        var err = Assert.Throws<ProjectNameError>(() => SdkUtility.ReadText(ctx, new Response(new()
+        {
+            ["status"] = 200,
+            ["headers"] = new Dictionary<string, object?>(),
+            ["body"] = new Cut(cut, cancel ? signal.Cancel : () => { }),
+        })));
+        Assert.Equal(code, err.Code);
+        Assert.Same(cancel ? null : cut, err.Cause);
     }
 
     [Fact]

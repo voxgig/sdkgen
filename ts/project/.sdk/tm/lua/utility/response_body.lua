@@ -2,10 +2,12 @@
 
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
+local Control = require("core.control")
 local media = require("utility.media")
 local schema = require("schema")
 local xfer = require("utility.transfer")
 local optionmod = require("utility.option")
+local unreadable_body = require("utility.unreadable_body")
 
 local BUFFER = optionmod.OPTION["limit.buffer"]
 
@@ -104,7 +106,11 @@ end
 ---@return string?
 ---@return ProjectNameError?
 function M.read_text(ctx, response)
-  return M.read_bounded(ctx, response, M.max_buffer(ctx), "response_too_large")
+  local text, err = M.read_bounded(ctx, response, M.max_buffer(ctx), "response_too_large")
+  if err ~= nil then
+    return nil, M.read_error(ctx, response.status, response.headers, err)
+  end
+  return text, nil
 end
 
 
@@ -118,6 +124,29 @@ function M.is_event_answer(ctx, status, headers)
   return not (ctx.op ~= nil and ctx.op.name == "list")
     and vs.getpath(ctx.point, "response.kind") ~= "raw"
     and media.is_event_stream(status or 0, headers)
+end
+
+
+-- The most bytes a transport reads of an answer that is text: one past the
+-- bound, by which it is refused, and none where it states a length past it.
+-- nil for an answer that is read whole, as each one to a raw request is.
+---@param ctx ProjectNameContext
+---@param status integer
+---@param headers table
+---@return integer?
+function M.text_bound(ctx, status, headers)
+  local text
+  if vs.getpath(ctx.point, "response.kind") == "raw" then
+    text = status < 400 and vs.getpath(ctx.point, "response.binary") ~= true
+  else
+    text = not (type(ctx.out) == "table" and ctx.out.direct ~= nil) and M.is_event_answer(ctx, status, headers)
+  end
+  if not text then
+    return nil
+  end
+  local length, unfit = media.header_integer(headers, "content-length")
+  local max = M.max_buffer(ctx)
+  return (unfit or (length ~= nil and max < length)) and 0 or max + 1
 end
 
 
@@ -149,6 +178,46 @@ function M.read_events(ctx, response, result)
     result.body = { [media.RAW_BODY] = text }
   end
   return nil
+end
+
+
+-- A body that stopped before its end. Its message can carry a value, so it is
+-- kept as the cause alone.
+---@param ctx ProjectNameContext
+---@param status integer
+---@param headers table?
+---@param err any
+---@return ProjectNameError
+function M.read_error(ctx, status, headers, err)
+  if type(err) == "table" and err.is_sdk_error then
+    return err
+  end
+  if Control.cancelled(type(ctx.ctrl) == "table" and ctx.ctrl.signal or nil) then
+    return ctx:make_error("request_aborted", "request: aborted by the caller's signal")
+  end
+  local ctype = media.header_value(headers, "content-type")
+  local out = ctx:make_error("response_body_read", "response: body could not be read (HTTP " ..
+    tostring(status) .. ", content-type " .. (ctype == "" and "none" or ctype) .. ")")
+  out:cause(err)
+  return out
+end
+
+
+-- What a transport's json raised, as a call reports it. A JSON parser raises
+-- text, which names JSON or the place it stopped at.
+---@param ctx ProjectNameContext
+---@param status integer
+---@param headers table?
+---@param sent any
+---@param failed any
+---@param err any
+---@return any
+function M.body_error(ctx, status, headers, sent, failed, err)
+  if type(err) == "string" and (string.find(err, "JSON", 1, true) or
+      string.find(err, "at character %d") or string.find(err, "at line %d+,? col")) then
+    return unreadable_body(ctx, status, headers, nil, sent, failed)
+  end
+  return failed or M.read_error(ctx, status, headers, err)
 end
 
 

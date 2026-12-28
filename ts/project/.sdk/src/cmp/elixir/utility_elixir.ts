@@ -155,12 +155,14 @@ function clean(o: any, dropDefaults?: boolean): any {
 
 
 // Option pairs as an elixir map literal: inline, or with an indent one key
-// per line, a nested map inline.
-function elixirOptions(pairs: OptionPairs, indent?: string): string {
-  const inline = (items: OptionPairs): string => '%{' + items.map(([k, v]) =>
-    elixirString(k) + ' => ' + (Array.isArray(v) ? inline(v) : v)).join(', ') + '}'
-  return null == indent ? inline(pairs) : '%{' + pairs.map(([k, v]) => '\n' + indent + '  ' +
-    elixirString(k) + ' => ' + (Array.isArray(v) ? inline(v) : v)).join(',') + '\n' + indent + '}'
+// per line as deep as `depth` nests, a map below inline.
+function elixirOptions(pairs: OptionPairs, indent?: string, depth: number = 1): string {
+  if (null == indent || depth < 1) {
+    return '%{' + pairs.map(([k, v]) =>
+      elixirString(k) + ' => ' + (Array.isArray(v) ? elixirOptions(v) : v)).join(', ') + '}'
+  }
+  return '%{' + pairs.map(([k, v]) => '\n' + indent + '  ' + elixirString(k) + ' => ' +
+    (Array.isArray(v) ? elixirOptions(v, indent + '  ', depth - 1) : v)).join(',') + '\n' + indent + '}'
 }
 
 

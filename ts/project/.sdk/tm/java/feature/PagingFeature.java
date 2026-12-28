@@ -273,7 +273,8 @@ public class PagingFeature extends BaseFeature {
     }
     Object number = next(bm.get("nextPage"));
     number = number == null ? next(bm.get("next_page")) : number;
-    String along = whole(number) == null ? link(number, mode) : null;
+    String along = whole(number) != null ? null : link(bm.get("nextPage"), mode);
+    along = along == null && whole(number) == null ? link(bm.get("next_page"), mode) : along;
     if (along == null) {
       number = number instanceof Number && whole(number) != null ? whole(number) : number;
       set(paging, "nextPage", paging.get("nextPage") == null ? number : paging.get("nextPage"));
@@ -553,7 +554,8 @@ public class PagingFeature extends BaseFeature {
   static String link(Object val, String mode) {
     if (val instanceof Map<?, ?> held) {
       return held.get("href") instanceof String href && !none(href) ? href
-          : held.get("url") instanceof String url && !none(url) ? url : null;
+          : held.get("url") instanceof String url && !none(url) ? url
+          : held.get("uri") instanceof String uri && !none(uri) ? uri : null;
     }
     return next(val) instanceof String text && isLink(text, mode) ? text : null;
   }

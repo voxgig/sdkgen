@@ -1194,7 +1194,8 @@ class PipelineTest < Minitest::Test
   # A transport may answer with its json alone, as the README's does.
 
   ITEM = { "id" => "mock01" }.freeze
-  NO_JSON = -> { raise ArgumentError, "no json" }
+  NO_JSON = -> { JSON.parse("no json") }
+  CUT = -> { raise IOError, "cut off" }
 
   # An answer, its json, what an operation and a raw request make of it, and the
   # calls of json in two of each, without the cache and with it.
@@ -1204,11 +1205,16 @@ class PipelineTest < Minitest::Test
     "status_204" => [{ "status" => 204 }, -> { ITEM.dup }, [true, nil, nil], [true, nil, nil], 0, 0],
     "no_length" => [{ "headers" => { "Content-Length" => "0" } }, -> { ITEM.dup },
                     [true, nil, nil], [true, nil, nil], 0, 0],
-    "json_fails" => [{}, NO_JSON, [false, nil, "no json"], [true, nil, nil], 4, 4],
-    "http_failure" => [{ "status" => 500 }, NO_JSON,
-                       [false, nil, "request_status"], [false, nil, nil], 4, 4],
+    "json_fails" => [{}, NO_JSON, [false, nil, "response_json_invalid"],
+                     [false, nil, "response_json_invalid"], 4, 4],
+    "body_cut_off" => [{}, CUT, [false, nil, "response_body_read"],
+                       [false, nil, "response_body_read"], 4, 4],
+    "http_failure" => [{ "status" => 500 }, NO_JSON, [false, nil, "request_status"],
+                       [false, nil, "request_status"], 4, 4],
+    "http_failure_cut_off" => [{ "status" => 500 }, CUT, [false, nil, "request_status"],
+                               [false, nil, "request_status"], 4, 4],
     "http_failure_body" => [{ "status" => 500, "body" => "x" }, NO_JSON,
-                            [false, nil, "request_status"], [false, nil, nil], 4, 4],
+                            [false, nil, "request_status"], [false, nil, "request_status"], 4, 4],
   }.freeze
 
   def read_answer(more, json, feature)
@@ -1226,7 +1232,8 @@ class PipelineTest < Minitest::Test
     operated = Array.new(2) { operate(client, utility) }
     asked = Array.new(2) do
       res = client.direct({ "path" => "b" })
-      [res["ok"], res["data"], res["err"]]
+      assert_equal more["status"] || 200, res["status"]
+      [res["ok"], res["data"], res["err"]&.code]
     end
     [operated, asked, calls]
   end
@@ -1238,8 +1245,6 @@ class PipelineTest < Minitest::Test
     utility.make_response.call(ctx)
     err = ctx.result.err
     [ctx.result.ok, ctx.result.body, err && err.code]
-  rescue ArgumentError => e
-    [false, nil, e.message]
   end
 
   ANSWERS.each do |name, (more, json, operation, direct, calls, cached)|
@@ -1251,6 +1256,86 @@ class PipelineTest < Minitest::Test
       skip "no cache in this SDK" if ProjectNameConfig.shared_config["feature"]["cache"].nil?
       assert_equal [[operation] * 2, [direct] * 2, cached],
                    read_answer(more, json, { "cache" => { "active" => true, "ttl" => 10000 } })
+    end
+  end
+end
+
+
+# A connection that ends in the middle of an answer.
+class ProjectNameCutAnswerTest < Minitest::Test
+  LINES = "data: one\n\n" * 40
+  RECORD = { "id" => "mock01", "title" => (1..200).to_a.join(" ") }
+  KINDS = {
+    "a JSON answer" => ["application/json", JSON.generate(RECORD), { "kind" => "json" }, RECORD],
+    "an event stream" => ["text/event-stream", LINES, { "kind" => "json" }, { "$body" => LINES }],
+    "a declared text" => ["text/csv", LINES, { "kind" => "raw", "media" => "text/csv" }, { "$body" => LINES }],
+  }.freeze
+
+  HALF = ->(data) { data.byteslice(0, data.bytesize / 2) }
+  CHUNK = ->(data) { "#{data.bytesize.to_s(16)}\r\n#{data}\r\n" }
+
+  # The headers that say where a body ends, what is sent of it, and whether
+  # that is all.
+  ENDS = {
+    "at its length" => ->(data) { ["Content-Length: #{data.bytesize}", data, true] },
+    "at its last chunk" => ->(data) { ["Transfer-Encoding: chunked", "#{CHUNK.call(data)}0\r\n\r\n", true] },
+    "with its gzip data" => ->(data) { ["Content-Encoding: gzip", Zlib.gzip(data), true] },
+    "with its deflate data" => ->(data) { ["Content-Encoding: deflate", Zlib.deflate(data), true] },
+    "short of its length" => ->(data) { ["Content-Length: #{data.bytesize}", HALF.call(data), false] },
+    "between two chunks" => ->(data) { ["Transfer-Encoding: chunked", CHUNK.call(data), false] },
+    "inside a chunk" => ->(data) { ["Transfer-Encoding: chunked", HALF.call(CHUNK.call(data)), false] },
+    "inside its gzip data" => ->(data) { ["Content-Encoding: gzip", HALF.call(Zlib.gzip(data)), false] },
+    "inside its deflate data" => ->(data) { ["Content-Encoding: deflate", HALF.call(Zlib.deflate(data)), false] },
+  }.freeze
+
+  KINDS.each do |kind, (ctype, text, response, body)|
+    ENDS.each do |form, ending|
+      define_method("test_#{kind} that ends #{form}".tr(" ", "_")) do
+        more, sent, whole = ending.call(text)
+        port = ProjectNameTransferTest.listen("127.0.0.1") do |sock|
+          ProjectNameTransferTest.request(sock)
+          sock.write("HTTP/1.1 200 OK\r\nContent-Type: #{ctype}\r\n#{more}\r\nConnection: close\r\n\r\n", sent)
+          sock.close
+        end
+        base = "http://127.0.0.1:#{port}"
+        client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
+          "base" => base, "auth" => { "active" => false },
+          "feature" => { "retry" => { "active" => false }, "cache" => { "active" => false } } }))
+        utility = client.get_utility
+        # Only an SDK with an operation that answers a text carries its reader.
+        skip "no declared text in this SDK" if response["kind"] == "raw" && (utility.codec || {})["raw"].nil?
+        ctx = utility.make_context.call({ "opname" => "load", "client" => client, "utility" => utility },
+          client.get_root_ctx)
+        ctx.point = { "response" => response }
+        ctx.spec = ProjectNameSpec.new({ "base" => base, "path" => "a", "method" => "GET", "headers" => {}, "step" => "s" })
+        utility.make_request.call(ctx)
+        utility.make_response.call(ctx)
+        assert_equal [whole, whole], [ctx.result.ok, ctx.result.err.nil?], ctx.result.err.to_s
+        if whole
+          assert_equal body, ctx.result.body
+        else
+          res = client.direct({ "path" => "a" })
+          assert_equal [false, false], [res["ok"], res["err"].nil?]
+        end
+      end
+    end
+  end
+
+  # A text whose body raises in the middle, as a supplied transport's may.
+  def test_a_text_whose_read_fails_is_a_failed_read_or_a_cancelled_call
+    [["response_body_read", false], ["request_aborted", true]].each do |code, cancel|
+      cancelled = false
+      cut = IOError.new("the connection is gone")
+      body = Enumerator.new do |out|
+        out << "data: "
+        cancelled = cancel
+        raise cut
+      end
+      client = ProjectNameSDK.test(nil, nil)
+      ctx = client.get_utility.make_context.call({ "opname" => "load", "client" => client,
+        "utility" => client.get_utility, "ctrl" => { "signal" => -> { cancelled } } }, client.get_root_ctx)
+      err = ProjectNameUtilities.read_text(ctx, ProjectNameResponse.new({ "status" => 200, "headers" => {}, "body" => body }))
+      assert_equal [code, cancel ? nil : cut], [err.code, err.cause]
     end
   end
 end
@@ -1341,6 +1426,44 @@ class ProjectNameEventStreamTest < Minitest::Test
     options = { "limit" => { "buffer" => 64 } }
     assert_equal({ "$body" => "x" * 64 }, ran("load", 200, EVENTS, "x" * 64, options).result.resdata)
     assert_equal "response_too_large", ran("load", 200, EVENTS, "x" * 65, options).result.err&.code
+  end
+
+  # A server that sends one byte past the bound, or a longer length alone, then
+  # waits for the client to go; it answers whether the client went.
+  def left?(more, sent)
+    server = TCPServer.new("127.0.0.1", 0)
+    waiting = Thread.new do
+      sock = server.accept
+      _, _, headers = ProjectNameTransferTest.request(sock)
+      ProjectNameTransferTest.body(sock, headers)
+      sock.write("HTTP/1.1 200 X\r\ncontent-type: #{EVENTS}\r\n#{more}\r\n#{sent}")
+      gone = !IO.select([sock], nil, nil, 5).nil?
+      sock.close
+      gone
+    end
+    yield "http://127.0.0.1:#{server.addr[1]}"
+    waiting.value
+  ensure
+    server&.close
+  end
+
+  def test_one_past_limit_buffer_is_refused_before_it_ends
+    packed = Zlib.gzip("x" * 65)
+    { "x" * 65 => "", "41\r\n#{"x" * 65}\r\n" => "transfer-encoding: chunked\r\n",
+      "" => "content-length: 65\r\n",
+      packed => "content-encoding: gzip\r\ncontent-length: #{packed.bytesize + 1}\r\n" }.each do |sent, more|
+      err = nil
+      went = left?(more, sent) do |base|
+        sdk = client({ "limit" => { "buffer" => 64 } })
+        utility = sdk.get_utility
+        ctx = utility.make_context.call({ "opname" => "load", "client" => sdk, "utility" => utility }, sdk.get_root_ctx)
+        ctx.point = { "response" => { "kind" => "json" } }
+        ctx.spec = ProjectNameSpec.new({ "base" => base, "path" => "thing", "method" => "GET", "headers" => {}, "step" => "s" })
+        [utility.make_request, utility.make_response].each { |step| step.call(ctx) }
+        err = ctx.result.err
+      end
+      assert_equal ["response_too_large", true], [err&.code, went], more
+    end
   end
 
   def test_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file
@@ -1581,6 +1704,28 @@ class ProjectNameTransferTest < Minitest::Test
     assert_equal 1, reopened
     assert_equal ["UP", "UP"], @@arrivals.map { |a| a["body"] }
     assert_includes @@arrivals[1]["headers"]["authorization"].to_s, SECRET
+  end
+
+  # A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  def test_a_direct_request_goes_out_under_its_own_method
+    methods = %w[HEAD OPTIONS PURGE]
+    port = self.class.listen("127.0.0.1") do |sock|
+      asked, = self.class.request(sock)
+      self.class.http_answer(sock, 200, { "Content-Type" => "application/json", "Content-Length" => 11, "X-Asked" => asked },
+        asked == "HEAD" ? "" : '{"id":"e1"}')
+      sock.close
+    end
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
+      "base" => "http://127.0.0.1:#{port}", "auth" => { "active" => false }, "allow" => { "method" => methods },
+      "feature" => { "retry" => { "active" => false }, "cache" => { "active" => false } } }))
+    methods.each do |method|
+      res = client.direct({ "path" => "a", "method" => method })
+      assert_equal [true, 200, method], [res["ok"], res["status"], res["headers"]["x-asked"]]
+      method == "HEAD" ? assert_nil(res["data"]) : assert_equal({ "id" => "e1" }, res["data"])
+    end
+    res = client.direct({ "path" => "a", "method" => "TRACE" })
+    assert_equal [false, "spec_method_allow"], [res["ok"], res["err"].code]
+    assert_includes res["err"].message, '"HEAD,OPTIONS,PURGE"'
   end
 
   def test_o7_a_hosts_list_narrows_a_download

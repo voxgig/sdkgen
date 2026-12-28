@@ -204,15 +204,11 @@ defmodule ProjectName.Feature.Test do
       "list" ->
         found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
 
-        if found == nil do
-          respond(fctx, 404, nil, S.jm(["statusText", "Not found"]))
-        else
-          if S.islist(found) and S.size(found) > 0 do
-            Enum.each(0..(S.size(found) - 1), fn i -> S.delprop(S.getelem(found, i), "$KEY") end)
-          end
-
-          respond(fctx, 200, S.clone(found))
+        if S.size(found) > 0 do
+          Enum.each(0..(S.size(found) - 1), fn i -> S.delprop(S.getelem(found, i), "$KEY") end)
         end
+
+        respond(fctx, 200, S.clone(found))
 
       opn when opn in ["update", "patch"] ->
         reqdata = S.getprop(fctx, "reqdata")

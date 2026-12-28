@@ -233,6 +233,13 @@ const PAGING_CASES: any[] = [
   { name: 'a next link whose URL holds a comma', query: ['page'],
     answers: [{ res: { id: 3 }, headers: { link: '</w,x?page=2>; rel=next' } }, { res: { id: 3 } }],
     urls: ['/w?page=1', '/w,x?page=2'], paging: { nextPage: null, hasMore: false, unreachable: null } },
+  { name: 'a next page given as an object', query: ['page'],
+    answers: [{ res: { next_page: { offset: 'b', path: '/w?offset=b', uri: 'http://api.test/w?offset=b' } } },
+      { res: { nextPage: { href: '/w?offset=c' } } }, { res: { next_page: null } }],
+    urls: ['/w?page=1', '/w?offset=b', '/w?offset=c'], paging: { nextPage: null, hasMore: false, unreachable: null } },
+  { name: 'a next object that holds a uri, and one without a link', query: ['page'],
+    answers: [{ res: { next: { uri: '/w?after=2' } } }, { res: { next_page: { offset: 'c' } } }],
+    urls: ['/w?page=1', '/w?after=2'], paging: { nextPage: null, hasMore: false, unreachable: null } },
   { name: 'a page count beside a link that is not next', query: ['page'],
     answers: [{ res: { last_page: 3 }, headers: { link: '</w?page=1>; rel=prev' } }],
     urls: ['/w?page=1'], paging: { nextPage: null, hasMore: false, unreachable: null } },
@@ -1637,7 +1644,7 @@ describe('feature', () => {
         utility, client: {}, ctrl: {}, out: {}, op: { name: 'load', entity: 'x' },
         point: { response: kind.declared ?? { kind: 'json' }, transform: { res: '`body`' } },
         spec: { method: 'GET', headers: {}, base: 'http://h', path: 'a' },
-        error: (code: string, msg: string) => Object.assign(new Error(msg), { code }), ...over,
+        error: (code: string, msg: string) => Object.assign(new Error(msg), { code, sdk: 'ProjectName' }), ...over,
       }
       await utility.makeRequest(ctx)
       await utility.makeResponse(ctx)
@@ -1729,12 +1736,13 @@ describe('feature', () => {
     })
 
     test('a body that breaks off keeps its error', async () => {
-      const kind = KINDS['a JSON body']
-      const cut = new ReadableStream({
-        pull: (controller) => controller.error(new Error('cut')),
-      })
-      strictEqual((await ran(kind, wrapped(() => platform(kind, cut), { ms: 20000 }))).err?.code,
-        'response_body_read')
+      for (const kind of Object.values(KINDS).filter((one: any) => null == one.status)) {
+        const cut = new ReadableStream({
+          pull: (controller) => controller.error(new Error('cut')),
+        })
+        strictEqual((await ran(kind, wrapped(() => platform(kind, cut), { ms: 20000 }))).err?.code,
+          'response_body_read', kind.type)
+      }
     })
 
     test('an answer read ahead looks as it came, and reads twice', async () => {

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { zigVarName, zigListMatch } from './utility_zig'
+import { zigVarName, zigListMatch, zigOptions, quickOptions } from './utility_zig'
 import { zigAccessor } from './Language_zig'
 import { fileLang } from './fileexample_zig'
 
@@ -401,22 +401,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'h.vbool(true)']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`zig
-const client = switch (sdk.${model.const.Name}SDK.new(h.jo(&.{
-    .{ "feature", h.jo(&.{
-`)
-        off.map((f: any) => {
-          Content(`        .{ "${f.name}", h.jo(&.{.{ "active", h.vbool(true) }}) },
-`)
-        })
-        Content(`    }) },
-}))) {
+\`\`\`zig
+const client = switch (sdk.${model.const.Name}SDK.new(${zigOptions(options, '', true, 2)})) {
     .ok => |c| c,
     .err => |e| std.debug.panic("{s}", .{e.msg}),
 };

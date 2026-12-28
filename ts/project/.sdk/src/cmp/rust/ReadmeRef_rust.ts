@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { THREADS_TEXT, crateIdent, rustVarName, rustMethodName, rustListMatch } from './utility_rust'
+import { THREADS_TEXT, crateIdent, rustVarName, rustMethodName, rustListMatch, rustOptions, quickOptions } from './utility_rust'
 import { fileLang } from './fileexample_rust'
 
 import { LANG } from './Language_rust'
@@ -376,22 +376,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'Value::Bool(true)']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`rust
-let client = ${model.const.Name}SDK::new(jo(vec![
-    ("feature", jo(vec![
-`)
-        off.map((f: any) => {
-          Content(`        ("${f.name}", jo(vec![("active", Value::Bool(true))])),
-`)
-        })
-        Content(`    ])),
-]))
+\`\`\`rust
+let client = ${model.const.Name}SDK::new(${rustOptions(options, '', 2)})
 .expect("valid client options");
 \`\`\`
 

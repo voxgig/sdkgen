@@ -9,6 +9,7 @@ import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from projectname_sdk.core.binary_source import is_bytes, to_bytes
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse, let_go
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.media import (
@@ -48,18 +49,25 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
             return result
         if response is not None and response.body is not None and result.err is None and \
                 "events" == reader:
-            _read_events(ctx, response, result)
+            try:
+                _read_events(ctx, response, result)
+            except Exception as err:
+                result.err = _read_error(ctx, result.status, result.headers, err)
             return result
+        sent = ctx.spec.headers if ctx.spec is not None else None
+        raised = False
         if response is not None and response.json_func is not None and \
                 (response.body is not None or getattr(response, "json_only", False)):
-            json_data = response.json_func()
-            result.body = json_data
+            try:
+                result.body = response.json_func()
+            except Exception as err:
+                raised = True
+                result.err = body_error(ctx, result.status, result.headers, sent, result.err, err)
         elif response is not None and result.err is not None:
             let_go(response.stream, response.body)
         if response is not None and isinstance(response.body, str):
             result.text = response.body
-        if response is not None and getattr(response, "unreadable", False):
-            sent = ctx.spec.headers if ctx.spec is not None else None
+        if response is not None and not raised and getattr(response, "unreadable", False):
             result.err = unreadable_body(ctx, result.status, result.headers, response.body,
                                          sent, result.err)
 
@@ -204,7 +212,10 @@ def event_record(ctx: ProjectNameContext) -> bool:
 
 # The whole body as text, within the bound.
 def read_text(ctx: ProjectNameContext, response: ProjectNameResponse) -> str:
-    data = read_bounded(ctx, response, max_buffer(ctx), "response_too_large")
+    try:
+        data = read_bounded(ctx, response, max_buffer(ctx), "response_too_large")
+    except Exception as err:
+        raise _read_error(ctx, response.status, response.headers, err)
     return data.decode("utf-8", errors="replace")
 
 
@@ -316,6 +327,30 @@ def unreadable_body(ctx: ProjectNameContext, status: int, headers: Any, text: An
                               "response: body is not valid JSON (" + detail + ")")
     return ctx.make_error("response_content_type",
                           "response: expected JSON, got " + ctype + " (" + detail + ")")
+
+
+# What a transport's json raised, as a call reports it. Each JSON library has a
+# JSONDecodeError of its own.
+def body_error(ctx: ProjectNameContext, status: int, headers: Any, sent: Any, failed: Any,
+               err: Exception) -> Any:
+    if isinstance(err, UnicodeDecodeError) or \
+            "JSONDecodeError" in [cls.__name__ for cls in type(err).__mro__]:
+        return unreadable_body(ctx, status, headers, None, sent, failed)
+    return _read_error(ctx, status, headers, err) if failed is None else failed
+
+
+# A body that stopped before its end, named by the failure's kind alone: its
+# message can carry a value.
+def _read_error(ctx: ProjectNameContext, status: int, headers: Any, err: Exception) -> Any:
+    if getattr(err, "is_sdk_error", False):
+        return err
+    if signal_set(getattr(getattr(ctx, "ctrl", None), "signal", None)):
+        return ctx.make_error("request_aborted", "request: aborted by the caller's signal")
+    out = ctx.make_error("response_body_read", "response: body could not be read (" +
+                         type(err).__name__ + ") (HTTP " + str(status) + ", content-type " +
+                         (header_value(headers, "content-type") or "none") + ")")
+    out.__cause__ = err
+    return out
 
 
 # Cleaned whole: a secret the bound would split could leave its prefix.

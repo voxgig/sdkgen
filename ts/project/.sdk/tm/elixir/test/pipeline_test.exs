@@ -21,6 +21,10 @@ defmodule ProjectName.PipelineFakeEntity do
   end
 end
 
+defmodule ProjectName.PipelineJSONError do
+  defexception message: "no json"
+end
+
 defmodule ProjectName.PipelineTest do
   use ExUnit.Case
 
@@ -644,32 +648,39 @@ defmodule ProjectName.PipelineTest do
   defp answers do
     read = {true, "mock01", nil}
     none = {true, nil, nil}
+    parsing = %ProjectName.PipelineJSONError{}
+    cut = %RuntimeError{message: "cut off"}
+    unreadable = {false, nil, "response_json_invalid"}
+    unread = {false, nil, "response_body_read"}
+    refused = {false, nil, "request_status"}
 
     [
-      {"one that names no body", %{}, false, read, read, 4, 2},
-      {"a nil body", %{"body" => nil}, false, none, none, 0, 0},
-      {"a 204", %{"status" => 204}, false, none, none, 0, 0},
-      {"no length", %{"headers" => %{"Content-Length" => "0"}}, false, none, none, 0, 0},
-      {"a json that raises", %{}, true, {false, nil, "no json"}, none, 4, 4},
-      {"an HTTP failure", %{"status" => 500}, true, {false, nil, "request_status"}, {false, nil, nil}, 4, 4},
-      {"an HTTP failure that names a body", %{"status" => 500, "body" => "x"}, true,
-       {false, nil, "request_status"}, {false, nil, nil}, 4, 4}
+      {"one that names no body", %{}, nil, read, read, 4, 2},
+      {"a nil body", %{"body" => nil}, nil, none, none, 0, 0},
+      {"a 204", %{"status" => 204}, nil, none, none, 0, 0},
+      {"no length", %{"headers" => %{"Content-Length" => "0"}}, nil, none, none, 0, 0},
+      {"a json that raises", %{}, parsing, unreadable, unreadable, 4, 4},
+      {"a json of Erlang's own", %{}, %ErlangError{original: {:invalid_byte, ?n}}, unreadable, unreadable, 4, 4},
+      {"a body that is cut off", %{}, cut, unread, unread, 4, 4},
+      {"an HTTP failure", %{"status" => 500}, parsing, refused, refused, 4, 4},
+      {"an HTTP failure that is cut off", %{"status" => 500}, cut, refused, refused, 4, 4},
+      {"an HTTP failure that names a body", %{"status" => 500, "body" => "x"}, parsing, refused, refused, 4, 4}
     ]
   end
 
   defp said(%ProjectName.Error{code: code}), do: code
-  defp said(err), do: err && Exception.message(err)
+  defp said(err), do: err
 
   defp read_answers(through) do
     # A project may start retry or the cache for every client.
     feature = %{"retry" => %{"active" => false}, "cache" => %{"active" => through, "ttl" => 10_000}}
 
-    for {name, more, raises, operation, direct, calls, cached} <- answers() do
+    for {name, more, raised, operation, direct, calls, cached} <- answers() do
       count = :counters.new(1, [])
 
       json = fn ->
         :counters.add(count, 1, 1)
-        if raises, do: raise("no json"), else: S.jm(["id", "mock01"])
+        if raised, do: raise(raised), else: S.jm(["id", "mock01"])
       end
 
       fetch = fn _url, _fetchdef ->
@@ -694,6 +705,7 @@ defmodule ProjectName.PipelineTest do
         res = ProjectName.direct(live, S.jm(["path", "b"]))
         got = {S.getprop(res, "ok"), S.getprop(S.getprop(res, "data"), "id"), said(S.getprop(res, "err"))}
         assert got == direct, "#{name}: direct gave #{inspect(got)}"
+        assert S.getprop(res, "status") == Map.get(more, "status", 200), name
       end
 
       want = if through, do: cached, else: calls
@@ -1543,6 +1555,207 @@ defmodule ProjectName.PipelineTest do
 
     {_ctx, refused} = event_call("load", event_answer(text <> "x"), event_bound())
     assert S.getprop(refused, "err").code == "response_too_large"
+  end
+
+  # A server that sends one answer and, unless it closes at once, waits for its
+  # client to go: its base URL, and whether the client went. The body follows
+  # its head, since :httpc keeps what comes with a head until more does.
+  defp held_open(head, sent, closes \\ false) do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listen)
+    {parent, tag} = {self(), make_ref()}
+
+    spawn(fn ->
+      {:ok, sock} = :gen_tcp.accept(listen)
+      [asked | _] = String.split(origin_read(sock, ""), " ")
+      :gen_tcp.send(sock, "HTTP/1.1 200 X\r\nX-Asked: " <> asked <> "\r\n" <> head <> "\r\n")
+      Process.sleep(50)
+      :gen_tcp.send(sock, sent)
+      send(parent, {tag, :sent})
+      if closes, do: :gen_tcp.close(sock), else: send(parent, {tag, :gen_tcp.recv(sock, 0, 5000)})
+    end)
+
+    left = fn ->
+      receive do
+        {^tag, {_, said}} -> said == :closed
+      after
+        7000 -> false
+      end
+    end
+
+    {"http://127.0.0.1:#{port}", tag, left}
+  end
+
+  # A live client that asks once and keeps no answer.
+  defp plain(base, extra \\ []) do
+    off = S.jm(["cache", S.jm(["active", false]), "retry", S.jm(["active", false])])
+    ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off(), "feature", off] ++ extra)))
+  end
+
+  # One request over the SDK's own transport, whose text is held to 64 bytes.
+  defp text_call(base, kind) do
+    ctx = make_ctx(plain(base, event_bound()))
+    S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => kind}}))
+    {ctx, Utility.fetcher(ctx, base, S.jm(["method", "GET", "headers", S.jm([])]))}
+  end
+
+  # The server sends one byte past the bound, or a longer length alone.
+  test "a text past limit.buffer is let go before its server ends it" do
+    long = String.duplicate("x", 65)
+    packed = :zlib.gzip(long)
+
+    forms = [
+      {"no length", "", long},
+      {"chunks", "Transfer-Encoding: chunked\r\n", "41\r\n" <> long <> "\r\n"},
+      {"a longer length", "Content-Length: 65\r\n", ""},
+      {"gzip", "Content-Encoding: gzip\r\nContent-Length: #{byte_size(packed) + 1}\r\n", packed}
+    ]
+
+    for {type, kind} <- [{@event_type, "json"}, {"text/vtt", "raw"}], {form, head, sent} <- forms do
+      {base, _tag, left} = held_open("Content-Type: " <> type <> "\r\n" <> head, sent)
+      {ctx, {res, nil}} = text_call(base, kind)
+      {:error, err} = ProjectName.ResultBody.read_text(ctx, Response.new(res))
+      assert {kind, form, err.code, left.()} == {kind, form, "response_too_large", true}
+    end
+
+    refute_received {:http, _}
+  end
+
+  test "a text that fits limit.buffer arrives whole, plain or encoded" do
+    fits = String.duplicate("y", 64)
+    z = :zlib.open()
+    :ok = :zlib.deflateInit(z, :default, :deflated, -15, 8, :default)
+    unwrapped = IO.iodata_to_binary(:zlib.deflate(z, fits, :finish))
+    :zlib.close(z)
+
+    for {encoding, sent} <- [
+          {"identity", fits},
+          {"gzip", :zlib.gzip(fits)},
+          {"deflate", :zlib.compress(fits)},
+          {"deflate", unwrapped}
+        ] do
+      head = "Content-Type: text/vtt\r\nContent-Encoding: #{encoding}\r\nContent-Length: #{byte_size(sent)}\r\n"
+      {base, _tag, _left} = held_open(head, sent)
+      {ctx, {res, nil}} = text_call(base, "raw")
+      assert ProjectName.ResultBody.read_text(ctx, Response.new(res)) == {:ok, fits}
+    end
+  end
+
+  # How a connection ends: the header that says where the body ends, what is
+  # sent of it, and whether that is all.
+  defp endings(text) do
+    half = fn all -> binary_part(all, 0, div(byte_size(all), 2)) end
+    {gzip, deflate} = {:zlib.gzip(text), :zlib.compress(text)}
+    chunk = Integer.to_string(byte_size(text), 16) <> "\r\n" <> text <> "\r\n"
+    {length, chunked} = {"Content-Length: #{byte_size(text)}", "Transfer-Encoding: chunked"}
+
+    [
+      {"at its length", length, text, true},
+      {"at its last chunk", chunked, chunk <> "0\r\n\r\n", true},
+      {"with its gzip data", "Content-Encoding: gzip", gzip, true},
+      {"with its deflate data", "Content-Encoding: deflate", deflate, true},
+      {"short of its length", length, half.(text), false},
+      {"between two chunks", chunked, chunk, false},
+      {"inside a chunk", chunked, half.(chunk), false},
+      {"inside its gzip data", "Content-Encoding: gzip", half.(gzip), false},
+      {"inside its deflate data", "Content-Encoding: deflate", half.(deflate), false}
+    ]
+  end
+
+  test "an answer that breaks off is an error" do
+    title = String.duplicate("one ", 100)
+    lines = String.duplicate("data: one\n\n", 40)
+    json = ~s({"id": "mock01", "title": "#{title}"})
+
+    kinds = [
+      {"application/json", "json", json, "title", title},
+      {@event_type, "json", lines, "$body", lines},
+      {"text/csv", "raw", lines, "$body", lines}
+    ]
+
+    codec = S.getprop(ProjectName.get_utility(plain("http://h")), "codec")
+
+    # Only an SDK with an operation that answers a text carries its reader.
+    for {type, kind, text, key, value} <- kinds, kind == "json" or S.getprop(codec, kind) != nil,
+        {form, head, sent, whole} <- endings(text) do
+      serve = fn ->
+        {base, _tag, _left} =
+          held_open("Content-Type: #{type}\r\n#{head}\r\nConnection: close\r\n", sent, true)
+
+        base
+      end
+
+      base = serve.()
+      ctx = make_ctx(plain(base))
+      S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => kind}}))
+      S.setprop(ctx, "spec", spec_of(%{"base" => base, "path" => "a", "method" => "GET"}))
+      {_response, nil} = Utility.make_request(ctx)
+      raised = elem(Utility.make_response(ctx), 1)
+      result = S.getprop(ctx, "result")
+      err = S.getprop(result, "err") || raised
+      assert {type, form, err == nil} == {type, form, whole}, inspect(err)
+
+      if whole do
+        assert S.getprop(S.getprop(result, "body"), key) == value
+      else
+        res = ProjectName.direct(plain(serve.()), S.jm(["path", "a"]))
+        assert {type, form, S.getprop(res, "ok"), S.getprop(res, "err") == nil} == {type, form, false, false}
+      end
+    end
+  end
+
+  # A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  test "a direct request goes out under its own method" do
+    ask = fn base, method ->
+      allow = S.jm(["method", S.jt(["HEAD", "OPTIONS", "PURGE"])])
+      ProjectName.direct(plain(base, ["allow", allow]), S.jm(["path", "a", "method", method]))
+    end
+
+    head = "Content-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n"
+
+    for {method, body, id} <- [{"HEAD", "", nil}, {"OPTIONS", ~s({"id":"e1"}), "e1"}] do
+      {base, _tag, _left} = held_open(head, body, true)
+      res = ask.(base, method)
+      assert {method, S.getprop(res, "ok"), S.getprop(res, "err")} == {method, true, nil}
+      assert S.getprop(S.getprop(res, "headers"), "x-asked") == method
+      assert S.getprop(S.getprop(res, "data"), "id") == id
+    end
+
+    # Erlang's client knows no PURGE, and the SDK allows no TRACE here.
+    for {method, code, named} <- [{"PURGE", "fetch_invalid", "PURGE"}, {"TRACE", "spec_method_allow", "HEAD,OPTIONS,PURGE"}] do
+      err = S.getprop(ask.("http://127.0.0.1", method), "err")
+      assert {err.code, String.contains?(err.msg, named)} == {code, true}, inspect(err.msg)
+    end
+  end
+
+  # As a supplied transport's body may.
+  test "a text whose read fails is a failed read, or a cancelled call" do
+    for {code, cancel} <- [{"response_body_read", false}, {"request_aborted", true}] do
+      cancelled = :counters.new(1, [])
+
+      body =
+        Stream.resource(fn -> nil end, fn _ ->
+          if cancel, do: :counters.add(cancelled, 1, 1)
+          raise File.Error, reason: :epipe, action: "read", path: "the connection"
+        end, fn _ -> nil end)
+
+      ctx = make_ctx(plain("http://h"))
+      S.setprop(S.getprop(ctx, "ctrl"), "signal", fn -> :counters.get(cancelled, 1) == 1 end)
+      response = Response.new(S.jm(["status", 200, "headers", S.jm([]), "stream", body]))
+      {:error, err} = ProjectName.ResultBody.read_text(ctx, response)
+      assert {err.code, match?(%File.Error{}, err.cause)} == {code, not cancel}
+    end
+  end
+
+  test "a caller that dies on a call ends its request" do
+    {base, tag, left} = held_open("Content-Type: application/json\r\nContent-Length: 99\r\n", ~s({"id":))
+    caller = spawn(fn -> text_call(base, "json") end)
+    assert_receive {^tag, :sent}, 5000
+    Process.sleep(200)
+    Process.exit(caller, :kill)
+    assert left.()
   end
 
   test "event stream: a cleaned copy masks a secret in it, and calls it no file" do

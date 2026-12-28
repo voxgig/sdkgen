@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.clientPairs = clientPairs;
 exports.credentialIds = credentialIds;
+exports.optionLines = optionLines;
 exports.optionPairs = optionPairs;
 exports.optionMap = optionMap;
 exports.optionPath = optionPath;
@@ -71,6 +72,11 @@ function clientPairs(model, target, language, values, on = [], write = (code) =>
     return optionPairs(model, [...values, ...(0, optspec_1.requiredOptions)(model, target, on)
             .filter(([id]) => !given.includes(id))
             .map(([id, val]) => [id, nested(val)])]);
+}
+// Each map of the second level becomes the code that `line` writes of it.
+function optionLines(pairs, line) {
+    return pairs.map(([key, value, note]) => [key, !Array.isArray(value) ? value :
+            value.map(([name, entry]) => [name, Array.isArray(entry) ? line(entry) : entry]), note]);
 }
 // The environment variable a program takes each option of `requiredOptions` from.
 function optionVariables(model, target, on = []) {

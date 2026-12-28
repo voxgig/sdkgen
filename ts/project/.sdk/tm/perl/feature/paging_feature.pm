@@ -254,7 +254,7 @@ sub _read {
     }
   }
   my $onward = _next($keyed->{nextPage}) // _next($keyed->{next_page});
-  $href = defined _whole($onward) ? undef : $self->_link($onward);
+  $href = defined _whole($onward) ? undef : $self->_link($keyed->{nextPage}) // $self->_link($keyed->{next_page});
   if (!defined $href) {
     $paging->{nextPage} //= $onward;
   }
@@ -364,7 +364,7 @@ sub _by_number {
 sub _link {
   my ($self, $val) = @_;
   if (Voxgig::Struct::ismap($val)) {
-    my ($link) = grep { _is_text($_) } @{$val}{qw(href url)};
+    my ($link) = grep { _is_text($_) } @{$val}{qw(href url uri)};
     return $link;
   }
   my $next = _next($val);

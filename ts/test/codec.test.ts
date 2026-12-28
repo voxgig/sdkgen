@@ -82,7 +82,7 @@ const RT: Record<string, any> = Object.fromEntries(LANGS.map((lang) => [lang, ru
 
 
 function codedError(code: string, msg: string): Error {
-  return Object.assign(new Error(msg), { code })
+  return Object.assign(new Error(msg), { code, sdk: 'Test' })
 }
 
 

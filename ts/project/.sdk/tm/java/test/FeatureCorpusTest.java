@@ -197,10 +197,7 @@ public class FeatureCorpusTest {
     extended(given);
     opts.putAll(given);
     serverVariables(opts);
-    Object feature = scripted(kase.get("feature"));
-    if (feature != null) {
-      place(opts, pathOf("feature"), feature, true);
-    }
+    scripted(opts, kase.get("feature"));
     Map<String, Object> utility = new LinkedHashMap<>();
     utility.put("fetcher", scriptedFetcher(kase.get("res"), sent, sentAt, got));
     place(opts, pathOf("utility"), utility, true);
@@ -301,7 +298,7 @@ public class FeatureCorpusTest {
   // A case's features, and off where the case does not name it: the mock
   // transport, so test mode answers from the case's script, and each feature the
   // project starts for every client.
-  private static Object scripted(Object feature) {
+  private static void scripted(Map<String, Object> opts, Object feature) {
     boolean mapped = feature instanceof Map;
     List<Object> list = feature instanceof List ? new ArrayList<>((List<Object>) feature) : new ArrayList<>();
     Map<String, Object> byName = mapped ? new LinkedHashMap<>((Map<String, Object>) feature) : new LinkedHashMap<>();
@@ -309,21 +306,32 @@ public class FeatureCorpusTest {
     for (Object item : list) {
       named.add(item instanceof Map ? ((Map<String, Object>) item).get("name") : null);
     }
+    Map<String, Object> off = new LinkedHashMap<>();
     Object carried = Config.sharedConfig().get("feature");
-    for (Map.Entry<String, Object> own : (carried instanceof Map
-        ? (Map<String, Object>) carried : new LinkedHashMap<String, Object>()).entrySet()) {
-      String name = own.getKey();
-      boolean on = "test".equals(name) ? !mapped : Boolean.TRUE.equals(valueAt(own.getValue(), "options.active"));
-      if (on && !named.contains(name)) {
-        Map<String, Object> off = new LinkedHashMap<>();
-        off.put("active", false);
-        byName.put(name, off);
-        Map<String, Object> entry = new LinkedHashMap<>(off);
-        entry.put("name", name);
-        list.add(entry);
+    for (String name : (carried instanceof Map
+        ? (Map<String, Object>) carried : new LinkedHashMap<String, Object>()).keySet()) {
+      boolean on = "test".equals(name) ? !mapped : RunnerSupport.turnedOn(new LinkedHashMap<>(), name);
+      if (!on || named.contains(name)) {
+        continue;
+      }
+      String path = pathOf("feature." + name + ".active");
+      String own = pathOf("feature") + "." + name + ".";
+      if (path.startsWith(own)) {
+        place(off, name + "." + path.substring(own.length()), false, false);
+      } else {
+        place(opts, path, false, false);
       }
     }
-    return mapped ? byName : list.isEmpty() ? feature : list;
+    for (Map.Entry<String, Object> own : off.entrySet()) {
+      byName.put(own.getKey(), own.getValue());
+      Map<String, Object> entry = new LinkedHashMap<>((Map<String, Object>) own.getValue());
+      entry.put("name", own.getKey());
+      list.add(entry);
+    }
+    Object out = mapped ? byName : list.isEmpty() ? feature : list;
+    if (null != out) {
+      place(opts, pathOf("feature"), out, true);
+    }
   }
 
   // A case names an option by its id, or a path it was set at, and may give it
@@ -885,11 +893,8 @@ public class FeatureCorpusTest {
       listed = listed || (each.get("credential") instanceof List && !((List<Object>) each.get("credential")).isEmpty());
     }
     boolean supplied = false;
-    Map<String, Object> features = mapOrNull(config.get("feature"));
     for (String name : List.of("secrets", "station")) {
-      Map<String, Object> feature = null == features ? null : mapOrNull(features.get(name));
-      Map<String, Object> options = null == feature ? null : mapOrNull(feature.get("options"));
-      supplied = supplied || (null != options && Boolean.TRUE.equals(options.get("active")));
+      supplied = supplied || RunnerSupport.turnedOn(new LinkedHashMap<>(), name);
     }
     if ((Boolean) required) {
       return listed && !supplied ? null : "a credential the project requires";
@@ -1574,10 +1579,7 @@ public class FeatureCorpusTest {
       }
     }
     place(opts, pathOf("test.active"), true, false);
-    Object feature = scripted(kase.get("feature"));
-    if (feature != null) {
-      place(opts, pathOf("feature"), feature, true);
-    }
+    scripted(opts, kase.get("feature"));
     Map<String, Object> utility = new LinkedHashMap<>();
     utility.put("fetcher", bytesFetcher(res, sent));
     place(opts, pathOf("utility"), utility, true);

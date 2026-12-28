@@ -217,7 +217,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     end
     page = _next(keyed["nextPage"])
     page = _next(keyed["next_page"]) if page.nil?
-    href = _whole(page).nil? ? _link(page) : nil
+    href = _whole(page).nil? ? _link(keyed["nextPage"]) || _link(keyed["next_page"]) : nil
     if href.nil?
       paging["nextPage"] = page if paging["nextPage"].nil?
     elsif form["next"].nil? && paging["next"].nil?
@@ -306,7 +306,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
 
   # The link a value holds. HAL writes one as an object.
   def _link(val)
-    return [val["href"], val["url"]].find { |text| text.is_a?(String) && !_none?(text) } if val.is_a?(Hash)
+    return [val["href"], val["url"], val["uri"]].find { |text| text.is_a?(String) && !_none?(text) } if val.is_a?(Hash)
     nxt = _next(val)
     _link?(nxt) ? nxt : nil
   end

@@ -178,11 +178,12 @@ function cListMatch(entity: any): string {
 }
 
 
-// Option pairs as a cmap: one pair a line at the top, a nested map inline.
-function cOptions(pairs: OptionPairs, nested: boolean = false): string {
-  const items = pairs.map(([k, v]) => cString(k) + ', ' + (Array.isArray(v) ? cOptions(v, true) : v))
+// Option pairs as a cmap: one pair a line as deep as `depth` nests, the rest inline.
+function cOptions(pairs: OptionPairs, depth: number = 1, indent: string = '    '): string {
+  const items = pairs.map(([k, v]) =>
+    cString(k) + ', ' + (Array.isArray(v) ? cOptions(v, depth - 1, indent + '    ') : v))
   return 'cmap(' + pairs.length + ',' +
-    (nested ? ' ' + items.join(', ') : items.map((i) => '\n    ' + i).join(',')) + ')'
+    (depth < 1 ? ' ' + items.join(', ') : items.map((i) => '\n' + indent + i).join(',')) + ')'
 }
 
 
@@ -219,7 +220,7 @@ function testExample(model: any, ent: any, op: string | null):
   const seed = null == record ? 'NULL' : cOptions([['entity', [[ent.name, [[key, record]]]]]])
   return {
     client: `test_sdk(${seed}, NULL)`,
-    arg: null == call || 0 === call.length ? 'NULL' : cOptions(call, true),
+    arg: null == call || 0 === call.length ? 'NULL' : cOptions(call, 0),
     seeded: null != record,
   }
 }

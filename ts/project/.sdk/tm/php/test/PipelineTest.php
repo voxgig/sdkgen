@@ -1653,22 +1653,28 @@ class PipelineTest extends TestCase
     {
         $record = ['id' => 'mock01'];
         $item = fn () => $record;
-        $nojson = fn () => throw new \RuntimeException('no json');
+        $nojson = fn () => json_decode('no json', true, 512, JSON_THROW_ON_ERROR);
+        $cut = fn () => throw new \RuntimeException('cut off');
         return [
             'one that names no body' => [[], $item, [true, $record, null], [true, $record, null], 4, 2],
             'a null body' => [['body' => null], $item, [true, null, null], [true, null, null], 0, 0],
             'a 204' => [['status' => 204], $item, [true, null, null], [true, null, null], 0, 0],
             'no length' => [['headers' => ['Content-Length' => ['0']]], $item,
                 [true, null, null], [true, null, null], 0, 0],
-            'a json that fails' => [[], $nojson, [false, null, 'no json'], [true, null, null], 4, 4],
-            'an HTTP failure' => [['status' => 500], $nojson,
-                [false, null, 'request_status'], [false, null, null], 4, 4],
+            'a json that fails' => [[], $nojson, [false, null, 'response_json_invalid'],
+                [false, null, 'response_json_invalid'], 4, 4],
+            'a body that is cut off' => [[], $cut, [false, null, 'response_body_read'],
+                [false, null, 'response_body_read'], 4, 4],
+            'an HTTP failure' => [['status' => 500], $nojson, [false, null, 'request_status'],
+                [false, null, 'request_status'], 4, 4],
+            'an HTTP failure that is cut off' => [['status' => 500], $cut, [false, null, 'request_status'],
+                [false, null, 'request_status'], 4, 4],
             'an HTTP failure that names a body' => [['status' => 500, 'body' => 'x'], $nojson,
-                [false, null, 'request_status'], [false, null, null], 4, 4],
+                [false, null, 'request_status'], [false, null, 'request_status'], 4, 4],
         ];
     }
 
-    private static function readAnswer(array $more, callable $json, array $feature): array
+    private function readAnswer(array $more, callable $json, array $feature): array
     {
         $calls = 0;
         $read = function () use (&$calls, $json) {
@@ -1688,16 +1694,13 @@ class PipelineTest extends TestCase
                 'base' => 'http://h', 'prefix' => '', 'suffix' => '', 'path' => 'a',
                 'method' => 'GET', 'headers' => [], 'step' => 's',
             ])]);
-            try {
-                ($utility->make_request)($ctx);
-                ($utility->make_response)($ctx);
-                $err = $ctx->result->err;
-                $operated[] = [$ctx->result->ok, $ctx->result->body, null === $err ? null : self::code($err)];
-            } catch (\RuntimeException $failed) {
-                $operated[] = [false, null, $failed->getMessage()];
-            }
+            ($utility->make_request)($ctx);
+            ($utility->make_response)($ctx);
+            $code = fn ($err) => null === $err ? null : self::code($err);
+            $operated[] = [$ctx->result->ok, $ctx->result->body, $code($ctx->result->err)];
             $res = $client->direct(['path' => 'b']);
-            $asked[] = [$res['ok'], $res['data'], $res['err'] ?? null];
+            $this->assertSame($more['status'] ?? 200, $res['status']);
+            $asked[] = [$res['ok'], $res['data'], $code($res['err'] ?? null)];
         }
         return [$operated, $asked, $calls];
     }
@@ -1733,7 +1736,7 @@ class PipelineTest extends TestCase
     {
         foreach (self::answers() as $name => [$more, $json, $operation, $direct, $calls]) {
             $this->assertSame([[$operation, $operation], [$direct, $direct], $calls],
-                self::readAnswer($more, $json, []), $name);
+                $this->readAnswer($more, $json, []), $name);
         }
     }
 
@@ -1744,7 +1747,7 @@ class PipelineTest extends TestCase
         }
         foreach (self::answers() as $name => [$more, $json, $operation, $direct, , $calls]) {
             $this->assertSame([[$operation, $operation], [$direct, $direct], $calls],
-                self::readAnswer($more, $json, ['cache' => ['active' => true, 'ttl' => 10000]]), $name);
+                $this->readAnswer($more, $json, ['cache' => ['active' => true, 'ttl' => 10000]]), $name);
         }
     }
 
@@ -1761,7 +1764,7 @@ class PipelineTest extends TestCase
         fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
         fflush(STDOUT);
         while ($sock = @stream_socket_accept($srv, 60)) {
-            $path = explode(' ', (string)fgets($sock))[1] ?? '';
+            [$method, $path] = explode(' ', (string)fgets($sock)) + ['', ''];
             $length = 0;
             while (!in_array($line = fgets($sock), ["\r\n", "\n", false], true)) {
                 if (1 === preg_match('/^content-length:\s*(\d+)/i', $line, $m)) {
@@ -1771,8 +1774,14 @@ class PipelineTest extends TestCase
             if (0 < $length) {
                 stream_get_contents($sock, $length);
             }
-            [$status, $type, $text] = json_decode((string)hex2bin(basename($path)), true);
-            fwrite($sock, "HTTP/1.1 {$status} X\r\nContent-Type: {$type}\r\nConnection: close\r\n\r\n{$text}");
+            [$status, $type, $text, $more] = json_decode((string)hex2bin(basename($path)), true);
+            fwrite($sock, "HTTP/1.1 {$status} X\r\nX-Asked: {$method}\r\nContent-Type: {$type}\r\n" .
+                ($more ?? "Connection: close\r\n") . "\r\n" . (null === $more ? $text : base64_decode($text)));
+            // One with more to come waits for the client to go.
+            if (null !== $more && !str_starts_with($more, 'Connection: close')) {
+                stream_set_timeout($sock, 5);
+                fgetc($sock);
+            }
             fclose($sock);
         }
         SERVER;
@@ -1790,7 +1799,8 @@ class PipelineTest extends TestCase
     }
 
     // A client of the server, and the path that asks for an answer.
-    private function events_client(array $options, int $status, string $type, string $text): array
+    private function events_client(array $options, int $status, string $type, string $text,
+        ?string $more = null): array
     {
         if (!function_exists('proc_open')) {
             $this->markTestSkipped('the server runs in a child process');
@@ -1801,13 +1811,13 @@ class PipelineTest extends TestCase
             self::$events_base = 'http://127.0.0.1:' . trim((string)fgets(self::$events_pipes[1]));
         }
         return [new ProjectNameSDK(Runner::atPath($options + ['base' => self::$events_base,
-            'auth' => ['active' => false]])), bin2hex((string)json_encode([$status, $type, $text]))];
+            'auth' => ['active' => false]])), bin2hex((string)json_encode([$status, $type, $text, $more]))];
     }
 
     private function events_ran(string $opname, int $status, string $type, string $text,
-        array $options = []): ProjectNameContext
+        array $options = [], ?string $more = null): ProjectNameContext
     {
-        [$client, $path] = $this->events_client($options, $status, $type, $text);
+        [$client, $path] = $this->events_client($options, $status, $type, $text, $more);
         $utility = $client->get_utility();
         $ctx = ($utility->make_context)(['opname' => $opname, 'client' => $client, 'utility' => $utility],
             $client->get_root_ctx());
@@ -1872,6 +1882,154 @@ class PipelineTest extends TestCase
         $this->assertSame(['$body' => str_repeat('x', 64)], $kept->resdata);
         $refused = $this->events_ran('load', 200, self::EVENTS, str_repeat('x', 65), $options)->result;
         $this->assertSame('response_too_large', self::code($refused->err));
+    }
+
+    // The server sends one byte past the bound, or a longer length alone, and
+    // holds the connection for seconds.
+    public function test_an_event_stream_past_limit_buffer_is_refused_before_it_ends(): void
+    {
+        $long = str_repeat('x', 65);
+        $packed = (string)gzencode($long);
+        foreach ([
+            [$long, ''],
+            ["41\r\n{$long}\r\n", "Transfer-Encoding: chunked\r\n"],
+            ['', "Content-Length: 65\r\n"],
+            [$packed, "Content-Encoding: gzip\r\nContent-Length: " . (1 + strlen($packed)) . "\r\n"],
+        ] as [$sent, $more]) {
+            $began = hrtime(true);
+            $result = $this->events_ran('load', 200, self::EVENTS, base64_encode($sent),
+                ['limit' => ['buffer' => 64]], $more)->result;
+            $this->assertSame('response_too_large', self::code($result->err), $more);
+            $this->assertLessThan(3e9, hrtime(true) - $began, 'it was read to its end: ' . $more);
+        }
+    }
+
+    // Each form of an answer's end: its headers, what is sent of its body, and
+    // whether that is all of it.
+    private static function ends(string $data): array
+    {
+        $length = strlen($data);
+        $packed = (string)gzencode($data);
+        $half = substr($data, 0, intdiv($length, 2));
+        $chunk = dechex($length) . "\r\n{$data}\r\n";
+        $chunked = "Transfer-Encoding: chunked\r\n";
+        $gzip = "Content-Encoding: gzip\r\n";
+        return [
+            'at its length' => ["Content-Length: {$length}\r\n", $data, true],
+            'at its last chunk' => [$chunked, "{$chunk}0\r\n\r\n", true],
+            'with its gzip data' => [$gzip, $packed, true],
+            'short of its length' => ["Content-Length: {$length}\r\n", $half, false],
+            'between two chunks' => [$chunked, $chunk, false],
+            'inside a chunk' => [$chunked, substr($chunk, 0, intdiv($length, 2)), false],
+            'inside gzip data of a stated length' => [$gzip . 'Content-Length: ' . strlen($packed) . "\r\n",
+                substr($packed, 0, 30), false],
+        ];
+    }
+
+    // A connection that ends in the middle of an answer.
+    public function test_an_answer_that_breaks_off_is_an_error(): void
+    {
+        $lines = str_repeat("data: one\n\n", 40);
+        $record = ['id' => 'mock01', 'title' => implode(' ', range(1, 200))];
+        $kinds = [
+            'a JSON answer' => ['application/json', (string)json_encode($record), ['kind' => 'json'], $record],
+            'an event stream' => [self::EVENTS, $lines, ['kind' => 'json'], ['$body' => $lines]],
+            'a declared text' => ['text/csv', $lines, ['kind' => 'raw', 'media' => 'text/csv'], ['$body' => $lines]],
+        ];
+        $still = ['feature' => ['retry' => ['active' => false], 'cache' => ['active' => false]]];
+        foreach ($kinds as $kind => [$type, $text, $response, $body]) {
+            foreach (self::ends($text) as $form => [$more, $sent, $whole]) {
+                [$client, $path] = $this->events_client($still, 200, $type, base64_encode($sent),
+                    "Connection: close\r\n{$more}");
+                $utility = $client->get_utility();
+                // Only an SDK with an operation that answers a text carries its reader.
+                if ('raw' === $response['kind'] && !isset($utility->codec['raw'])) {
+                    continue;
+                }
+                $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client, 'utility' => $utility],
+                    $client->get_root_ctx());
+                $ctx->point = ['response' => $response];
+                $ctx->spec = new ProjectNameSpec(['base' => self::$events_base, 'path' => $path, 'method' => 'GET',
+                    'headers' => [], 'step' => 's']);
+                ($utility->make_request)($ctx);
+                ($utility->make_response)($ctx);
+                $result = $ctx->result;
+                $said = "{$kind} that ends {$form}";
+                $this->assertSame([$whole, $whole], [$result->ok, null === $result->err], $said);
+                if ($whole) {
+                    $this->assertSame($body, $result->body, $said);
+                    continue;
+                }
+                $res = $client->direct(['path' => $path]);
+                $this->assertSame([false, false], [$res['ok'], null === $res['err']], $said);
+            }
+        }
+    }
+
+    // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+    public function test_a_direct_request_goes_out_under_its_own_method(): void
+    {
+        $methods = ['HEAD', 'OPTIONS', 'PURGE'];
+        $options = ['allow' => ['method' => $methods],
+            'feature' => ['retry' => ['active' => false], 'cache' => ['active' => false]]];
+        foreach ($methods as $method) {
+            [$client, $path] = $this->events_client($options, 200, 'application/json',
+                base64_encode('HEAD' === $method ? '' : '{"id":"e1"}'), "Connection: close\r\nContent-Length: 11\r\n");
+            $res = $client->direct(['path' => $path, 'method' => $method]);
+            $this->assertSame([true, 200, $method, 'HEAD' === $method ? null : ['id' => 'e1']],
+                [$res['ok'], $res['status'] ?? null, $res['headers']['x-asked'] ?? null, $res['data'] ?? null]);
+        }
+        $res = $client->direct(['path' => 'a', 'method' => 'TRACE']);
+        $this->assertSame([false, 'spec_method_allow'], [$res['ok'], $res['err']->sdk_code]);
+        $this->assertStringContainsString('"HEAD,OPTIONS,PURGE"', $res['err']->getMessage());
+    }
+
+    // A text whose body throws in the middle, as a supplied transport's may.
+    public function test_a_text_whose_read_fails_is_a_failed_read_or_a_cancelled_call(): void
+    {
+        foreach (['response_body_read' => false, 'request_aborted' => true] as $code => $cancel) {
+            $cancelled = false;
+            $cut = new \RuntimeException('the connection is gone');
+            $body = (function () use ($cut, $cancel, &$cancelled) {
+                yield 'data: ';
+                $cancelled = $cancel;
+                throw $cut;
+            })();
+            $ctx = self::ctx(['ctrl' => new ProjectNameControl(['signal' => function () use (&$cancelled) {
+                return $cancelled;
+            }])]);
+            $err = ProjectNameResultBody::readText($ctx,
+                new ProjectNameResponse(['status' => 200, 'headers' => [], 'body' => $body]));
+            $this->assertSame([$code, $cancel ? null : $cut], [self::code($err), $err->cause]);
+        }
+    }
+
+    // The stream wrapper, which sends a request where PHP has no cURL, does not
+    // say that a body was cut short: the transport finds out by itself.
+    public function test_an_answer_that_breaks_off_is_an_error_without_curl(): void
+    {
+        $asked = $wanted = [];
+        $text = (string)json_encode(['id' => implode(' ', range(1, 200))]);
+        $ends = self::ends($text) +
+            ['inside gzip data' => ["Content-Encoding: gzip\r\n", substr((string)gzencode($text), 0, 90), false]];
+        foreach ($ends as $form => [$more, $sent, $whole]) {
+            [, $asked[$form]] = $this->events_client([], 200, 'application/json', base64_encode($sent),
+                "Connection: close\r\n{$more}");
+            $wanted[$form] = $whole ? true : ('inside gzip data' === $form ? 'response body is not valid gzip data' :
+                'response body ended before it was complete');
+        }
+        $code = 'require ' . var_export(realpath(__DIR__ . '/../projectname_sdk.php'), true) . ';'
+            . ' $client = new ProjectNameSDK(' . var_export(Runner::atPath(['base' => self::$events_base,
+                'auth' => ['active' => false], 'feature' => ['retry' => ['active' => false]]]), true) . ');'
+            . ' foreach (' . var_export($asked, true) . ' as $form => $path) {'
+            . ' $res = $client->direct(["path" => $path]);'
+            . ' $ran[$form] = $res["ok"] ? isset($res["data"]["id"]) : (string)$res["err"]; }'
+            . ' echo json_encode(["curl" => function_exists("curl_init"), "ran" => $ran]);';
+        $proc = proc_open([PHP_BINARY, '-d', 'disable_functions=curl_init', '-r', $code], [1 => ['pipe', 'w']], $pipes);
+        $told = json_decode((string)stream_get_contents($pipes[1]), true);
+        proc_close($proc);
+        $this->assertFalse($told['curl'] ?? null);
+        $this->assertSame($wanted, $told['ran'] ?? null);
     }
 
     public function test_a_cleaned_copy_masks_a_secret_in_an_event_stream_and_calls_it_no_file(): void

@@ -57,12 +57,17 @@ $REGISTRY{result_body} = sub {
   }
   if ($result && $response && !$result->{err} && defined($response->{stream} // $response->{body})
     && _is_event_answer($ctx, $result->{status}, $response->{headers})) {
-    $result->{err} = _read_events($ctx, $response, $result);
+    my $read = eval { $result->{err} = _read_events($ctx, $response, $result); 1 };
+    $result->{err} = _read_error($ctx, $result->{status}, $result->{headers}, $@) unless $read;
     return $result;
   }
+  my $sent = $ctx->{spec} ? $ctx->{spec}{headers} : undef;
+  my $read = 1;
   if ($result && $response && $response->{json_func}
     && ($response->{json_only} || ProjectNameHelpers::rb_truthy($response->{body}))) {
-    $result->{body} = $response->{json_func}->();
+    $read = eval { $result->{body} = $response->{json_func}->(); 1 };
+    $result->{err} = body_error($ctx, $result->{status}, $result->{headers}, $sent, $result->{err}, $@)
+      unless $read;
   }
   elsif ($result && $response && $result->{err}) {
     cancel_body($response);
@@ -70,8 +75,7 @@ $REGISTRY{result_body} = sub {
   if ($result && $response && defined $response->{body} && !ref $response->{body}) {
     $result->{text} = $response->{body};
   }
-  if ($result && $response && $response->{unreadable}) {
-    my $sent = $ctx->{spec} ? $ctx->{spec}{headers} : undef;
+  if ($result && $response && $response->{unreadable} && $read) {
     $result->{err} = unreadable_body($ctx, $result->{status}, $result->{headers},
       $response->{body}, $sent, $result->{err});
   }
@@ -129,7 +133,7 @@ sub is_event_record {
 sub read_text {
   my ($ctx, $response) = @_;
   my ($bytes, $err) = read_bounded($ctx, $response, max_buffer($ctx), 'response_too_large');
-  return $err ? (undef, $err) : (body_text($bytes), undef);
+  return $err ? (undef, _read_error($ctx, @{$response}{qw(status headers)}, $err)) : (body_text($bytes), undef);
 }
 
 # (Str $bytes) -> Str
@@ -147,6 +151,22 @@ sub max_buffer {
   my $entry = $ProjectNameOption::OPTION{'limit.buffer'};
   return numeric_option(ProjectNameOption::option($ctx, $entry),
     numeric_option(ProjectNameOption::walk(ProjectNameSchema::optspec(), $entry->{path}), 16777216));
+}
+
+# The most bytes a transport reads of an answer that is text: one past the
+# bound, by which it is refused, and none where it states a length past it.
+# Undef for an answer that is read whole, as each one to a raw request is.
+# (ProjectNameContext $ctx, Int $status, HashRef $headers) -> Int|undef
+sub text_bound {
+  my ($ctx, $status, $headers) = @_;
+  my $raw = 'raw' eq (ProjectNameHelpers::gpath($ctx->{point}, 'response.kind') // '');
+  my $text = $raw
+    ? $status < 400 && !ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($ctx->{point}, 'response.binary'))
+    : !$ctx->{out}{direct} && _is_event_answer($ctx, $status, $headers);
+  return undef unless $text;
+  my ($length, $unfit) = header_integer($headers, 'content-length');
+  my $max = max_buffer($ctx);
+  return $unfit || (defined $length && $max < $length) ? 0 : $max + 1;
 }
 
 sub _too_large {
@@ -248,6 +268,32 @@ sub unreadable_body {
   }
   return $ctx->make_error('response_content_type',
     "response: expected JSON, got $type ($detail)");
+}
+
+# What a transport's json died with, as a call reports it. A JSON parser dies
+# with text, which names JSON or the place it stopped at.
+# (ProjectNameContext $ctx, Int $status, HashRef|undef $headers, Any $sent, Any $failed, Any $err) -> Any
+sub body_error {
+  my ($ctx, $status, $headers, $sent, $failed, $err) = @_;
+  return unreadable_body($ctx, $status, $headers, undef, $sent, $failed)
+    if !ref $err && $err =~ /\bJSON\b|\bat character offset \d/;
+  return $failed // _read_error($ctx, $status, $headers, $err);
+}
+
+# A body that stopped before its end, named by the failure's kind alone: its
+# message can carry a value.
+sub _read_error {
+  my ($ctx, $status, $headers, $err) = @_;
+  my $kind = Scalar::Util::blessed($err);
+  return $err if defined $kind && $err->isa('ProjectNameError');
+  return $ctx->make_error('request_aborted', "request: aborted by the caller's signal")
+    if ProjectNameHelpers::cancelled($ctx->{ctrl} && $ctx->{ctrl}{signal});
+  my $type = header_value($headers, 'content-type');
+  my $out = $ctx->make_error('response_body_read', 'response: body could not be read'
+    . (defined $kind ? " ($kind)" : '') . ' (HTTP ' . (defined $status ? $status : -1)
+    . ', content-type ' . (length $type ? $type : 'none') . ')');
+  $out->cause($err);
+  return $out;
 }
 
 # Cleaned whole: a secret the bound would split could leave its prefix.

@@ -334,18 +334,22 @@ abstract class SdkClient(options0: JMap[String, Object]) {
         var jsonData: Object = null
         var bodyErr: RuntimeException = null
         if (!noBody) {
+          var thrown: RuntimeException = null
           Struct.getprop(fm, "json") match {
             case jf: Supplier[_] if Response.hasBody(fm) =>
-              jsonData =
-                try jf.asInstanceOf[Supplier[Object]].get()
-                catch { case _: RuntimeException if events => null }
+              try jsonData = jf.asInstanceOf[Supplier[Object]].get()
+              catch { case e: RuntimeException => thrown = e }
             case _ =>
           }
-          if (java.lang.Boolean.TRUE == Struct.getprop(fm, "unreadable") && !events) {
+          val body = Struct.getprop(fm, "body")
+          if ((thrown != null || java.lang.Boolean.TRUE == Struct.getprop(fm, "unreadable")) &&
+              !(events && body.isInstanceOf[String])) {
             val failed = if (status >= 200 && status < 300) null else ctx.makeError(
               "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText"))
-            bodyErr = Response.unreadableBody(ctx, status, headers, Struct.getprop(fm, "body"),
-              fetchdef.get("headers"), failed)
+            val sent = fetchdef.get("headers")
+            bodyErr =
+              if (thrown == null) Response.unreadableBody(ctx, status, headers, body, sent, failed)
+              else Response.bodyError(ctx, status, headers, sent, failed, thrown)
           }
         }
 

@@ -45,6 +45,25 @@ defmodule ProjectName.ResultBody do
       Media.event_stream?(status, headers)
   end
 
+  # The most bytes a transport reads of an answer that is text: one past the
+  # bound, by which it is refused, and none where it states a length past it.
+  # nil for an answer that is read whole, as each one to a raw request is.
+  @spec text_bound(Utility.vmap(), integer(), term()) :: non_neg_integer() | nil
+  def text_bound(ctx, status, headers) do
+    declared = S.getprop(S.getprop(ctx, "point"), "response")
+
+    text =
+      if S.getprop(declared, "kind") == "raw",
+        do: status < 400 and S.getprop(declared, "binary") != true,
+        else: S.getprop(S.getprop(ctx, "out"), "direct") == nil and event_answer?(ctx, status, headers)
+
+    if text do
+      stated = Transfer.header_integer(headers, "content-length")
+      max = Transfer.max_buffer(ctx)
+      if stated == :unfit or (stated != nil and stated > max), do: 0, else: max + 1
+    end
+  end
+
   # An event stream's text as the record. JSON sent under this type is read as
   # JSON. A stream is read once, so its text comes first.
   defp read_events(ctx, response, result) do
@@ -140,7 +159,13 @@ defmodule ProjectName.ResultBody do
         body = body_of(response)
         chunks = if is_binary(body) or body == nil, do: [body || ""], else: body
         counted = :counters.new(1, [])
-        failed = fn e -> raise Transfer.body_failure(ctx, e, :counters.get(counted, 1), length) end
+
+        failed = fn e ->
+          raise if(strict,
+                  do: Transfer.body_failure(ctx, e, :counters.get(counted, 1), length),
+                  else: read_error(ctx, S.getprop(response, "status"), S.getprop(response, "headers"), e)
+                )
+        end
 
         try do
           Enum.reduce_while(Transfer.guarded(chunks, failed), {:ok, [], 0}, fn chunk, {:ok, acc, count} ->
@@ -208,21 +233,36 @@ defmodule ProjectName.ResultBody do
       body = S.getprop(response, "body")
       read = body != nil or S.getprop(response, "json_only") == true
 
-      cond do
-        read and S.isfunc(jf) -> S.setprop(result, "body", jf.())
-        not previewed and S.getprop(result, "err") != nil -> ProjectName.Transfer.cancel_body(response)
-        true -> :ok
-      end
+      raised =
+        cond do
+          read and S.isfunc(jf) ->
+            try do
+              S.setprop(result, "body", jf.())
+              nil
+            rescue
+              err -> err
+            end
+
+          not previewed and S.getprop(result, "err") != nil ->
+            ProjectName.Transfer.cancel_body(response)
+            nil
+
+          true ->
+            nil
+        end
 
       if is_binary(body), do: S.setprop(result, "text", body)
 
-      if S.getprop(response, "unreadable") == true do
+      if raised != nil or S.getprop(response, "unreadable") == true do
         spec = S.getprop(ctx, "spec")
         sent = if spec != nil, do: S.getprop(spec, "headers")
+        {status, headers, failed} = {S.getprop(result, "status"), S.getprop(result, "headers"), S.getprop(result, "err")}
 
         S.setprop(result, "err",
-          unreadable_body(ctx, S.getprop(result, "status"), S.getprop(result, "headers"), body, sent,
-            S.getprop(result, "err")))
+          if(raised == nil,
+            do: unreadable_body(ctx, status, headers, body, sent, failed),
+            else: body_error(ctx, status, headers, sent, failed, raised)
+          ))
       end
     end
 
@@ -260,6 +300,43 @@ defmodule ProjectName.ResultBody do
       true ->
         Context.make_error(ctx, "response_content_type",
           "response: expected JSON, got " <> type <> " (" <> detail <> ")")
+    end
+  end
+
+  # What a transport's json raised, as a call reports it.
+  @spec body_error(Utility.vmap(), integer(), term(), term(), term(), Exception.t()) :: term()
+  def body_error(ctx, status, headers, sent, failed, err) do
+    cond do
+      json_failure?(err) -> unreadable_body(ctx, status, headers, nil, sent, failed)
+      failed != nil -> failed
+      true -> read_error(ctx, status, headers, err)
+    end
+  end
+
+  # Erlang's own parser gives these reasons; a library's failure is named for it.
+  defp json_failure?(%ErlangError{original: reason}) do
+    reason == :unexpected_end or match?({kind, _} when kind in [:invalid_byte, :unexpected_sequence], reason)
+  end
+
+  defp json_failure?(%ProjectName.Error{}), do: false
+  defp json_failure?(%name{}), do: inspect(name) =~ ~r/json|jason|poison/i
+
+  # A body that stopped before its end, named by the failure's kind alone: its
+  # message can carry a value.
+  defp read_error(_ctx, _status, _headers, %ProjectName.Error{} = err), do: err
+
+  defp read_error(ctx, status, headers, %name{} = err) do
+    if ProjectName.Feature.cancelled?(S.getprop(S.getprop(ctx, "ctrl"), "signal")) do
+      Context.make_error(ctx, "request_aborted", "request aborted")
+    else
+      type = body_header(headers, "content-type")
+
+      e =
+        Context.make_error(ctx, "response_body_read",
+          "response: body could not be read (" <> inspect(name) <> ") (HTTP " <> to_string(status) <>
+            ", content-type " <> if(type == "", do: "none", else: type) <> ")")
+
+      %{e | cause: err}
     end
   end
 

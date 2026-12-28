@@ -37,9 +37,19 @@ public static partial class SdkUtility
                 ReadEvents(ctx, response, result);
                 return result;
             }
+            var read = true;
             if (response?.JsonFunc != null && (response.Body != null || response.JsonOnly))
             {
-                result.Body = response.JsonFunc();
+                try
+                {
+                    result.Body = response.JsonFunc();
+                }
+                catch (Exception err)
+                {
+                    read = false;
+                    result.Err = Response.BodyError(ctx, result.Status, result.Headers,
+                        ctx.Spec?.Headers, result.Err, err);
+                }
             }
             else if (response != null && result.Err != null)
             {
@@ -49,7 +59,7 @@ public static partial class SdkUtility
             {
                 result.Text = text;
             }
-            if (response is { Unreadable: true })
+            if (response is { Unreadable: true } && read)
             {
                 result.Err = Response.UnreadableBody(ctx, result.Status, result.Headers,
                     response.Body, ctx.Spec?.Headers, result.Err);
@@ -257,9 +267,9 @@ public static partial class SdkUtility
         {
             text = ReadText(ctx, response);
         }
-        catch (ProjectNameError refused)
+        catch (ProjectNameError err)
         {
-            result.Err = refused;
+            result.Err = err;
             return;
         }
         result.Text = text;
@@ -277,8 +287,15 @@ public static partial class SdkUtility
     // The whole body as text, within the bound.
     internal static string ReadText(Context ctx, Response? response)
     {
-        var text = Encoding.UTF8.GetString(ReadBounded(ctx, response, MaxBuffer(ctx), "response_too_large"));
-        return text.StartsWith('\uFEFF') ? text.Substring(1) : text;
+        try
+        {
+            var text = Encoding.UTF8.GetString(ReadBounded(ctx, response, MaxBuffer(ctx), "response_too_large"));
+            return text.StartsWith('\uFEFF') ? text.Substring(1) : text;
+        }
+        catch (Exception err)
+        {
+            throw Response.ReadError(ctx, response?.Status ?? -1, response?.Headers, err);
+        }
     }
 
     private static void CancelBody(object? body)

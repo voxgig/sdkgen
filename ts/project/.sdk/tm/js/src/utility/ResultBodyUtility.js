@@ -51,19 +51,15 @@ async function resultBody(ctx) {
         result.text = events ?? await bodyText(response)
       }
       catch (/** @type {any} */ err) {
-        if ('SyntaxError' !== err?.name) {
-          if (true === ctx.ctrl?.signal?.aborted) {
-            throw err
-          }
-          result.err = result.err ??
-            ('response_too_large' === err?.code ? err : bodyReadError(ctx, result, err))
-          return result
+        if (true === ctx.ctrl?.signal?.aborted && 'SyntaxError' !== err?.name) {
+          throw err
         }
-        result.text = await bodyText(response)
-        result.err = unreadableBody(ctx, {
-          status: result.status, headers: result.headers, text: err.text,
-          sent: ctx.spec?.headers, failed: result.err,
-        })
+        if ('SyntaxError' === err?.name) {
+          result.text = await bodyText(response)
+        }
+        result.err = bodyError(ctx, {
+          status: result.status, headers: result.headers, sent: ctx.spec?.headers, failed: result.err,
+        }, err)
       }
     }
     else if (null != response && null != result.err) {
@@ -226,8 +222,13 @@ function eventRecord(ctx) {
  * @returns {Promise<string>}
  */
 async function readText(ctx, response) {
-  const bytes = await readBounded(ctx, response, maxBuffer(ctx), 'response_too_large')
-  return new TextDecoder().decode(bytes)
+  try {
+    const bytes = await readBounded(ctx, response, maxBuffer(ctx), 'response_too_large')
+    return new TextDecoder().decode(bytes)
+  }
+  catch (err) {
+    throw null != /** @type {any} */ (err)?.sdk ? err : bodyReadError(ctx, response, err)
+  }
 }
 
 
@@ -491,16 +492,16 @@ async function bodyText(response) {
 // named by the failure's kind alone: its message can carry a value.
 /**
  * @param {Context} ctx
- * @param {Result} result
+ * @param {Unreadable} res
  * @param {any} err
  * @returns {Error}
  */
-function bodyReadError(ctx, result, err) {
+function bodyReadError(ctx, res, err) {
   const kind = [err?.name, err?.code ?? err?.cause?.code]
     .filter((part) => 'string' === typeof part && '' !== part).join(' ')
-  const type = headerValue(result.headers, 'content-type')
+  const type = headerValue(res.headers, 'content-type')
   const failed = ctx.error('response_body_read', 'response: body could not be read' +
-    ('' === kind ? '' : ' (' + kind + ')') + ' (HTTP ' + result.status + ', content-type ' +
+    ('' === kind ? '' : ' (' + kind + ')') + ' (HTTP ' + res.status + ', content-type ' +
     (type || 'none') + ')')
   Object.defineProperty(failed, 'cause', { value: err, writable: true, configurable: true })
   return failed
@@ -535,6 +536,21 @@ function unreadableBody(ctx, res) {
 }
 
 
+// What reading a body raised, as a call reports it.
+/**
+ * @param {Context} ctx
+ * @param {Unreadable} res
+ * @param {any} err
+ * @returns {Error}
+ */
+function bodyError(ctx, res, err) {
+  if ('SyntaxError' === err?.name) {
+    return unreadableBody(ctx, { ...res, text: res.text ?? err.text })
+  }
+  return res.failed ?? (null != err?.sdk ? err : bodyReadError(ctx, res, err))
+}
+
+
 // Cleaned whole: a secret the bound would split could leave its prefix.
 /**
  * @param {Context} ctx
@@ -548,6 +564,7 @@ function preview(ctx, text) {
 
 
 module.exports = {
+  bodyError,
   cancel,
   eventRecord,
   hasBody,
@@ -557,5 +574,4 @@ module.exports = {
   readBounded,
   readText,
   resultBody,
-  unreadableBody,
 }

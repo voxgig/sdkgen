@@ -522,7 +522,7 @@ object SdkTestMain {
     for (code <- List("timeout", "netsim_conn", null)) {
       eq("retry.failed." + code, "3 sent, 2 records, 3 ms", retried(code))
     }
-    { val clk = new FhClock()
+    if (SdkTestSupport.takesOption("feature.retry.count")) { val clk = new FhClock()
       val client = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "https://127.0.0.1:1",
         "auth" -> om("active" -> B(false)), "tls" -> om("fingerprint" -> "none"),
         "feature" -> om("retry" -> om("active" -> B(true), "sleep" -> f0(clk.sleepFn))))))
@@ -1449,6 +1449,14 @@ object SdkTestMain {
       {"name": "a next link whose URL holds a comma", "query": ["page"],
         "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
         "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a next page given as an object", "query": ["page"],
+        "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+          {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+        "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+        "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
       {"name": "a page count beside a link that is not next", "query": ["page"],
         "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
         "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
@@ -1758,20 +1766,24 @@ object SdkTestMain {
 
   private def answers(): Seq[Answer] = {
     val item: () => Object = () => om("id" -> "mock01")
-    val fails: () => Object = () => throw new IllegalStateException("no json")
+    val fails: () => Object = () => Json.parse("no json")
+    val cut: () => Object = () => throw new java.io.UncheckedIOException(new java.io.IOException("cut off"))
     val read = Seq[Object](B(true), item(), null)
     val none = Seq[Object](B(true), null, null)
-    val failed = Seq[Object](B(false), null, "no json")
+    val unreadable = Seq[Object](B(false), null, "response_json_invalid")
+    val unread = Seq[Object](B(false), null, "response_body_read")
+    val refused = Seq[Object](B(false), null, "request_status")
     Seq(
       Answer("one that names no body", om(), item, read, read, 4, 2),
       Answer("a null body", om("body" -> null), item, none, none, 0, 0),
       Answer("a 204", om("status" -> I(204)), item, none, none, 0, 0),
       Answer("no length", om("headers" -> om("Content-Length" -> "0")), item, none, none, 0, 0),
-      Answer("a json that fails", om(), fails, failed, failed, 4, 4),
-      Answer("an HTTP failure", om("status" -> I(500)), fails,
-        Seq[Object](B(false), null, "request_status"), failed, 4, 4),
+      Answer("a json that fails", om(), fails, unreadable, unreadable, 4, 4),
+      Answer("a body that is cut off", om(), cut, unread, unread, 4, 4),
+      Answer("an HTTP failure", om("status" -> I(500)), fails, refused, refused, 4, 4),
+      Answer("an HTTP failure that is cut off", om("status" -> I(500)), cut, refused, refused, 4, 4),
       Answer("an HTTP failure that names a body", om("status" -> I(500), "body" -> "x"), fails,
-        Seq[Object](B(false), null, "request_status"), failed, 4, 4))
+        refused, refused, 4, 4))
   }
 
   private def readAnswer(answer: Answer, feature: JMap[String, Object]): (Seq[Seq[Object]], Int) = {
@@ -1787,7 +1799,8 @@ object SdkTestMain {
     feature.putIfAbsent("cache", om("active" -> B(false)))
     val client = new ProjectNameSDK(SdkTestSupport.atPath(
       om("base" -> "http://h", "auth" -> om("active" -> B(false)), "feature" -> feature, "system" -> om("fetch" -> fetch))))
-    val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client)))
+    val status = answer.more.getOrDefault("status", I(200))
+    val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client, status)))
     (out, calls)
   }
 
@@ -1797,19 +1810,18 @@ object SdkTestMain {
       client.getRootCtx())
     ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "GET",
       "headers" -> om(), "step" -> "s"))
-    try {
-      utility.makeRequest(ctx)
-      utility.makeResponse(ctx)
-      val code = if (ctx.result.err == null) null else fhErrCode(ctx.result.err)
-      Seq[Object](B(ctx.result.ok), ctx.result.body, code)
-    } catch { case e: IllegalStateException => Seq[Object](B(false), null, e.getMessage) }
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
+    Seq[Object](B(ctx.result.ok), ctx.result.body, errCode(ctx.result.err))
   }
 
-  private def ask(client: ProjectNameSDK): Seq[Object] =
-    try {
-      val res = client.direct(om("path" -> "b"))
-      Seq[Object](res.get("ok"), res.get("data"), res.get("err"))
-    } catch { case e: IllegalStateException => Seq[Object](B(false), null, e.getMessage) }
+  private def ask(client: ProjectNameSDK, status: Object): Seq[Object] = {
+    val res = client.direct(om("path" -> "b"))
+    check("answer.status", status == res.get("status"), "expected " + status + ", got " + res.get("status"))
+    Seq[Object](res.get("ok"), res.get("data"), errCode(res.get("err").asInstanceOf[RuntimeException]))
+  }
+
+  private def errCode(err: RuntimeException): String = if (err == null) null else fhErrCode(err)
 
   private def testAnswerBody(): Unit =
     for (answer <- answers()) {
@@ -2759,6 +2771,131 @@ object SdkTestMain {
     }
   }
 
+  // ---- an answer that breaks off -------------------------------------------
+
+  // How a connection ends: the header that says where the body ends, what is
+  // sent of it, and whether that is all.
+  private final case class Ending(form: String, head: String, sent: Array[Byte], whole: Boolean)
+
+  private def endings(text: String): Seq[Ending] = {
+    val data = text.getBytes("UTF-8")
+    def half(all: Array[Byte]): Array[Byte] = all.take(all.length / 2)
+    def packed(pack: java.io.OutputStream => java.io.OutputStream): Array[Byte] = {
+      val out = new java.io.ByteArrayOutputStream()
+      val to = pack(out)
+      to.write(data)
+      to.close()
+      out.toByteArray
+    }
+    val gzip = packed(out => new java.util.zip.GZIPOutputStream(out))
+    val deflate = packed(out => new java.util.zip.DeflaterOutputStream(out))
+    val chunk = (data.length.toHexString + "\r\n" + text + "\r\n").getBytes("UTF-8")
+    val length = "Content-Length: " + data.length
+    val chunked = "Transfer-Encoding: chunked"
+    Seq(
+      Ending("at its length", length, data, true),
+      Ending("at its last chunk", chunked, chunk ++ "0\r\n\r\n".getBytes("UTF-8"), true),
+      Ending("with its gzip data", "Content-Encoding: gzip", gzip, true),
+      Ending("with its deflate data", "Content-Encoding: deflate", deflate, true),
+      Ending("short of its length", length, half(data), false),
+      Ending("between two chunks", chunked, chunk, false),
+      Ending("inside a chunk", chunked, half(chunk), false),
+      Ending("inside its gzip data", "Content-Encoding: gzip", half(gzip), false),
+      Ending("inside its deflate data", "Content-Encoding: deflate", half(deflate), false))
+  }
+
+  // What the call gives, handed the base URL of a server that answers so and
+  // closes.
+  private def cutOff[T](ctype: String, ending: Ending)(call: String => T): T = {
+    val server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+    val answering = new Thread(() =>
+      try while (true) {
+        val socket = server.accept()
+        var head = ""
+        while (!head.endsWith("\r\n\r\n")) head += socket.getInputStream.read().toChar
+        socket.getOutputStream.write(("HTTP/1.1 200 OK\r\nContent-Type: " + ctype + "\r\nX-Asked: " +
+          head.takeWhile(_ != ' ') + "\r\n" + ending.head +
+          "\r\nConnection: close\r\n\r\n").getBytes("UTF-8") ++ ending.sent)
+        socket.close()
+      }
+      catch { case _: java.io.IOException => })
+    answering.setDaemon(true)
+    answering.start()
+    try call("http://127.0.0.1:" + server.getLocalPort) finally server.close()
+  }
+
+  private def testAnAnswerThatBreaksOff(): Unit = {
+    val title = "one " * 100
+    val lines = "data: one\n\n" * 40
+    val json = om("kind" -> "json")
+    val kinds = Seq(
+      ("application/json", "{\"id\": \"mock01\", \"title\": \"" + title + "\"}", json,
+        om("id" -> "mock01", "title" -> title)),
+      (EVENTS, lines, json, om("$body" -> lines))) ++
+      (if (readsText) Seq(("text/csv", lines, om("kind" -> "raw", "media" -> "text/csv"), om("$body" -> lines)))
+        else Nil)
+    for ((ctype, text, response, body) <- kinds; ending <- endings(text)) {
+      val name = "breaksOff." + ctype + " " + ending.form
+      def client(base: String): ProjectNameSDK = esLive(om("base" -> base, "feature" ->
+        om("cache" -> om("active" -> B(false)), "retry" -> om("active" -> B(false)))))
+      val result = cutOff(ctype, ending) { base =>
+        val sdk = client(base)
+        val utility = sdk.getUtility()
+        val ctx = utility.makeContext(om("opname" -> "load"), sdk.getRootCtx())
+        ctx.point = om("response" -> response)
+        ctx.spec = new Spec(om("base" -> base, "path" -> "a", "method" -> "GET", "headers" -> om(), "step" -> "s"))
+        utility.makeRequest(ctx)
+        try utility.makeResponse(ctx) catch { case e: SdkError => ctx.result.err = e }
+        ctx.result
+      }
+      check(name, ending.whole == (null == result.err), "err=" + result.err)
+      if (ending.whole) eq(name + ".body", body, result.body)
+      else {
+        val res = cutOff(ctype, ending)(base => client(base).direct(om("path" -> "a")))
+        check(name + ".direct", B(false) == res.get("ok") && null != res.get("err"), "got " + res)
+      }
+    }
+  }
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  private def testDirectMethod(): Unit = {
+    def ask(method: String)(base: String): JMap[String, Object] = esLive(om("base" -> base,
+      "allow" -> om("method" -> jl("HEAD", "OPTIONS", "PURGE")), "feature" ->
+        om("cache" -> om("active" -> B(false)), "retry" -> om("active" -> B(false)))))
+      .direct(om("path" -> "a", "method" -> method))
+    for (method <- Seq("HEAD", "OPTIONS", "PURGE")) {
+      val body = if ("HEAD" == method) "" else "{\"id\":\"e1\"}"
+      val res = cutOff("application/json", Ending(method, "Content-Length: 11", body.getBytes("UTF-8"), true))(ask(method))
+      eq("directMethod." + method + ".ok", B(true), res.get("ok"))
+      eq("directMethod." + method, method, Struct.getprop(res.get("headers"), "x-asked"))
+      eq("directMethod." + method + ".data", if (body.isEmpty) null else om("id" -> "e1"), res.get("data"))
+    }
+    ask("TRACE")("http://127.0.0.1").get("err") match {
+      case err: SdkError =>
+        eq("directMethod.refused", "spec_method_allow", err.code)
+        check("directMethod.names", err.getMessage.contains("\"HEAD,OPTIONS,PURGE\""), err.getMessage)
+      case other => check("directMethod.refused", false, "got " + other)
+    }
+  }
+
+  // As a supplied transport's body may.
+  private def testATextWhoseReadFails(): Unit =
+    for ((code, cancel) <- Seq(("response_body_read", false), ("request_aborted", true))) {
+      val cut = new java.io.IOException("the connection is gone")
+      val signal = new java.util.concurrent.CompletableFuture[Object]()
+      val client = esLive(om())
+      val ctx = client.getUtility().makeContext(om("opname" -> "load", "ctrl" -> om("signal" -> signal)),
+        client.getRootCtx())
+      val body = new java.io.InputStream {
+        override def read(): Int = { if (cancel) signal.cancel(true); throw cut }
+      }
+      val answer = new Response(om("status" -> I(200), "headers" -> om(), "body" -> body))
+      val err: Throwable = try { SCALAPACKAGE.utility.ResultBody.readText(ctx, answer); null }
+        catch { case e: Throwable => e }
+      eq("readFails." + code, code, err match { case e: SdkError => e.code; case other => other })
+      check("readFails." + code + ".cause", null != err && (if (cancel) null else cut) == err.getCause, "err=" + err)
+    }
+
   // ---- bodies under a deadline ---------------------------------------------
 
   // An answer, what its point declares, and the body the pipeline gives.
@@ -2816,11 +2953,6 @@ object SdkTestMain {
   private val A_FAILURE = Kind("a file point's error", 500, "application/json", "{\"why\":\"" + FILL + "\"}",
     om("kind" -> "raw", "media" -> "image/png", "binary" -> B(true)), om("why" -> FILL))
 
-  private def takesOption(id: String): Boolean = {
-    val entry = OptionUtility.OPTION.get(id)
-    entry != null && entry.retired == null
-  }
-
   // An SDK none of whose operations answers a text reads none.
   private def readsText: Boolean = {
     val codec = esLive(om()).getUtility().codec
@@ -2867,7 +2999,7 @@ object SdkTestMain {
   // The headers of an answer come at once and its body later: the deadline and
   // the caller's cancel hold until the body has been read. The request made
   // first loads the client, which outlasts a deadline.
-  private def testTimeoutBody(): Unit = if (takesOption("feature.timeout.ms")) {
+  private def testTimeoutBody(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
     val kinds = (if (readsText) Seq(A_TEXT) else Nil) ++ Seq(A_JSON, A_STREAM, A_FAILURE)
     esServed(A_JSON.slow(1, 0L))(base => A_JSON.read(20000, base, null))
 
@@ -2892,7 +3024,7 @@ object SdkTestMain {
     }
   }
 
-  private def testTimeoutBodyLetGo(): Unit = if (takesOption("feature.timeout.ms")) {
+  private def testTimeoutBodyLetGo(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
     for (kind <- Seq(A_JSON, A_FAILURE)) {
       // Let go after the call: a worker that waits holds a thread of the common
       // pool, and the attempt of the next check would find none.
@@ -2917,11 +3049,12 @@ object SdkTestMain {
   }
 
   // A long text stops at the bound, and a file is not the pipeline's to read.
-  private def testTimeoutText(): Unit = if (takesOption("feature.timeout.ms")) {
+  private def testTimeoutText(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
     val text = aText
     val cut = new IllegalStateException("cut")
     val broken = text.read(20000, "http://h", null, text.answers("body" -> new Source("x", cut, false)))
-    check("timeout.text.cut", cut eq broken.err, "err=" + broken.err)
+    check("timeout.text.cut", "response_body_read" == codeOf(broken) && (cut eq broken.err.getCause),
+      "err=" + broken.err)
 
     val file = A_FAILURE.copy(name = "a file", status = 200, ctype = "image/png")
     for ((kind, length, most, code) <- Seq((text, "", 8192, "response_too_large"),
@@ -2936,7 +3069,7 @@ object SdkTestMain {
       eqI(name + ".letGo", 1, body.released.get())
     }
 
-    if (takesOption("feature.retry.count")) {
+    if (SdkTestSupport.takesOption("feature.retry.count")) {
       val sent = new java.util.concurrent.atomic.AtomicInteger()
       val answer: com.sun.net.httpserver.HttpHandler = (exchange: com.sun.net.httpserver.HttpExchange) =>
         text.slow(if (1 == sent.incrementAndGet()) 2 else 1, 3000L).handle(exchange)
@@ -2982,7 +3115,9 @@ object SdkTestMain {
       "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer,
       "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
-      "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect)
+      "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
+      "anAnswerThatBreaksOff" -> testAnAnswerThatBreaksOff, "aTextWhoseReadFails" -> testATextWhoseReadFails,
+      "directMethod" -> testDirectMethod)
 
     suites.foreach { case (name, fn) =>
       try fn()

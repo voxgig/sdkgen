@@ -208,10 +208,12 @@ function cljListMatch(entity: any): string {
 }
 
 
-// Option pairs as a struct map; given an indent, one top-level pair a line.
-function cljOptions(pairs: OptionPairs, indent?: string): string {
-  const pair = ([k, v]: [string, any, string?]) =>
-    JSON.stringify(k) + ' ' + (Array.isArray(v) ? cljOptions(v) : v)
+// Option pairs as a struct map; given the column of its keys, one pair a line as
+// deep as `depth` nests, and a map below inline.
+function cljOptions(pairs: OptionPairs, indent?: string, depth: number = 1): string {
+  const pair = ([k, v]: [string, any, string?]): string => JSON.stringify(k) +
+    (!Array.isArray(v) ? ' ' + v : null == indent || depth < 2 ? ' ' + cljOptions(v) :
+      '\n' + indent + cljOptions(v, indent + '       ', depth - 1))
   return '(vs/jm ' + pairs.map(pair).join(null == indent ? ' ' : '\n' + indent) + ')'
 }
 

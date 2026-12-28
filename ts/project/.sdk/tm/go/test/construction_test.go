@@ -683,6 +683,46 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 	})
 }
 
+// A feature that starts has the settings the model gives it, whether its
+// switch alone is given or the model starts it, and wherever this SDK sets the
+// switch.
+func TestConstructionAFeatureThatStartsHasTheModelsSettings(t *testing.T) {
+	features := core.ToMapAny(sdk.MakeConfig()["feature"])
+	at := func(name string) string { return pathOf("feature." + name + ".active") }
+	switches := []string{""}
+	for name := range features {
+		switches = append(switches, name)
+	}
+	held := 0
+	for _, on := range switches {
+		given := asGiven(merged(map[string]any{"base": "https://required.example.test"}, authOff()))
+		if "" != on {
+			place(given, at(on), true)
+		}
+		options := filled(given)
+		out, err := constructAt(options, sdk.MakeConfig())
+		if nil != err {
+			t.Fatalf("%s: %v", on, err)
+		}
+		for name, own := range features {
+			if true != walk(out, at(name)) {
+				continue
+			}
+			for key, value := range core.ToMapAny(core.ToMapAny(own)["options"]) {
+				path := pathOf("feature") + "." + name + "." + key
+				if "active" == key || nil != walk(options, path) {
+					continue
+				}
+				if want, got := vs.Jsonify(value), vs.Jsonify(walk(out, path)); want != got {
+					t.Errorf("%s: %s, want %s", path, got, want)
+				}
+				held++
+			}
+		}
+	}
+	fmt.Printf("features: a client held %d setting(s) of the model\n", held)
+}
+
 // A list option replaces the default whole: a merge by index would keep the
 // default's tail.
 func TestConstructionAListReplacesItsDefault(t *testing.T) {

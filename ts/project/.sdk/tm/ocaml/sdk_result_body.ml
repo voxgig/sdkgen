@@ -31,6 +31,11 @@ let body_preview (ctx : ctx) (text : value) : string =
     else cut (i + 1) (points + 1) in
   cut 0 0
 
+let has_json (s : string) : bool =
+  let lower = String.lowercase_ascii s in
+  let rec from i = i + 4 <= String.length lower && (String.sub lower i 4 = "json" || from (i + 1)) in
+  from 0
+
 (* A body that is not JSON. An HTTP failure keeps its own error, with the
  * response described; otherwise the code tells a wrong content type from
  * malformed JSON. *)
@@ -48,14 +53,20 @@ let unreadable_body (ctx : ctx) (status : int) (headers : value) (text : value) 
   match failed with
   | Some e -> e.err_msg <- e.err_msg ^ " (" ^ detail ^ ")"; e
   | None ->
-    let lower = String.lowercase_ascii ctype in
-    let rec has_json i =
-      i + 4 <= String.length lower && (String.sub lower i 4 = "json" || has_json (i + 1)) in
-    if ctype = "" || has_json 0 then
+    if ctype = "" || has_json ctype then
       ctx_make_error ctx "response_json_invalid" ("response: body is not valid JSON (" ^ detail ^ ")")
     else
       ctx_make_error ctx "response_content_type"
         ("response: expected JSON, got " ^ ctype ^ " (" ^ detail ^ ")")
+
+(* What a transport's json raised, as a call reports it. The exception of each
+ * JSON library is of a module named for JSON. *)
+let body_error (ctx : ctx) (status : int) (headers : value) (sent : value)
+    (failed : sdk_error option) (raised : exn) : sdk_error =
+  if has_json (Printexc.exn_slot_name raised) then unreadable_body ctx status headers Noval sent failed
+  else match failed with
+    | Some e -> e
+    | None -> Sdk_binary.read_error ctx status headers raised
 
 (* What an error answer to a file point is read to; the rest is let go. *)
 let error_body_max = 65536
@@ -92,14 +103,16 @@ let read_events (ctx : ctx) (response : response) (result : result) : unit =
   let streamed = is_callable response.rs_stream in
   match (if streamed then Noval else try call_json response.rs_json with _ -> Noval) with
   | Noval | Null ->
-    let text = Sdk_binary.read_text ctx response in
-    result.rt_text <- text;
-    (* The reader takes a word for the literal it starts like: only a map or
-     * a list is JSON here. *)
-    result.rt_body <- (match (if streamed then Sdk_json.json_read (json_text (vstring text)) else Noval) with
-        | (Map _ | List _) as v -> v
-        | _ -> Sdk_binary.text_record text
-        | exception _ -> Sdk_binary.text_record text)
+    (match Sdk_binary.read_text ctx response with
+     | exception Body_error e -> result.rt_err <- Some e
+     | text ->
+       result.rt_text <- text;
+       (* The reader takes a word for the literal it starts like: only a map or
+        * a list is JSON here. *)
+       result.rt_body <- (match (if streamed then Sdk_json.json_read (json_text (vstring text)) else Noval) with
+           | (Map _ | List _) as v -> v
+           | _ -> Sdk_binary.text_record text
+           | exception _ -> Sdk_binary.text_record text))
   | json ->
     result.rt_body <- json;
     (match response.rs_body with Str _ -> result.rt_text <- response.rs_body | _ -> ())
@@ -132,14 +145,20 @@ let result_body_util (ctx : ctx) : unit =
       && is_event_answer ctx result.rt_status response.rs_headers ->
     read_events ctx response result
   | Some response, Some result ->
-    if is_callable response.rs_json && (response.rs_json_only || not (is_noval response.rs_body)) then
-      result.rt_body <- call_json response.rs_json
-    else if result.rt_err <> None then
-      Sdk_binary.cancel_response response;
+    let sent = match ctx.c_spec with Some sp -> sp.sp_headers | None -> Noval in
+    let read =
+      if is_callable response.rs_json && (response.rs_json_only || not (is_noval response.rs_body)) then
+        match call_json response.rs_json with
+        | body -> result.rt_body <- body; true
+        | exception raised ->
+          result.rt_err <- Some (body_error ctx result.rt_status result.rt_headers sent result.rt_err raised);
+          false
+      else begin
+        if result.rt_err <> None then Sdk_binary.cancel_response response;
+        true
+      end in
     (match response.rs_body with Str _ -> result.rt_text <- response.rs_body | _ -> ());
-    if response.rs_unreadable then begin
-      let sent = match ctx.c_spec with Some sp -> sp.sp_headers | None -> Noval in
+    if response.rs_unreadable && read then
       result.rt_err <- Some (unreadable_body ctx result.rt_status result.rt_headers
                                response.rs_body sent result.rt_err)
-    end
   | _ -> ()

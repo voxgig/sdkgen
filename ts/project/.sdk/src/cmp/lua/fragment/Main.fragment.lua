@@ -20,6 +20,7 @@ local Utility = require("core.utility_type")
 local Spec = require("core.spec")
 local helpers = require("core.helpers")
 local unreadable_body = require("utility.unreadable_body")
+local response_body = require("utility.response_body")
 local media = require("utility.media")
 local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
@@ -299,7 +300,7 @@ function ProjectNameSDK:prepare(fetchargs)
   if not optionmod.allows(option(ctx, DERIVED.allowmethod), method) then
     return nil, ctx:make_error("spec_method_allow",
       'Method "' .. method .. '" not allowed by SDK option ' .. OPTION["allow.method"].path ..
-      ' value: "' .. tostring(option(ctx, OPTION["allow.method"]) or "") .. '"')
+      ' value: "' .. optionmod.listed(option(ctx, OPTION["allow.method"])) .. '"')
   end
 
   local params = helpers.direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
@@ -433,21 +434,27 @@ function ProjectNameSDK:_raw_request(fetchargs)
     local jf = vs.getprop(fetched, "json")
     local reads = not no_body and type(jf) == "function" and media.has_body(fetched)
     if not no_body then
+      local read, given = true, nil
       if reads then
-        local ok, result = pcall(jf)
-        if ok then
-          json_data = result
+        read, given = pcall(jf)
+        if read then
+          json_data = given
         end
-        -- Non-JSON body: json_data stays nil, status/headers preserved.
       end
-      if vs.getprop(fetched, "unreadable") == true and not events then
+      local body = vs.getprop(fetched, "body")
+      if (not read or vs.getprop(fetched, "unreadable") == true) and
+          not (events and type(body) == "string") then
         local failed = nil
         if status < 200 or status >= 300 then
           failed = ctx:make_error("request_status",
             "request: " .. tostring(status) .. ": " .. tostring(vs.getprop(fetched, "statusText")))
         end
-        body_err = unreadable_body(ctx, status, headers, vs.getprop(fetched, "body"),
-          fetchdef["headers"], failed)
+        local sent = fetchdef["headers"]
+        if read then
+          body_err = unreadable_body(ctx, status, headers, body, sent, failed)
+        else
+          body_err = response_body.body_error(ctx, status, headers, sent, failed, given)
+        end
       end
     end
     -- An answer whose body direct() does not read is let go.

@@ -161,8 +161,17 @@ static voxgig_value* mo_overlay(voxgig_value* base, voxgig_value* over) {
   return base;
 }
 
+// Whether a feature starts: its switch may sit outside the feature map.
+static bool mo_starts(const char* name, voxgig_value* dflt, voxgig_value* opts, voxgig_value* cfgopts) {
+  char* path = feature_path(name, "active");
+  voxgig_value* on = NULL;
+  if (!option_lookup(opts, path, &on) || voxgig_is_null(on)) option_lookup(cfgopts, path, &on);
+  free(path);
+  return mo_true(NULL == on || voxgig_is_null(on) ? getp(dflt, "active") : on);
+}
+
 // The model's options for a feature sit beneath the caller's.
-static void mo_feature_defaults(voxgig_value* opts, voxgig_value* cfgfeature) {
+static void mo_feature_defaults(voxgig_value* opts, voxgig_value* cfgopts, voxgig_value* cfgfeature) {
   const char* fpath = option_path("feature");
   voxgig_value* feature = NULL;
   bool given = option_lookup(opts, fpath, &feature);
@@ -176,7 +185,7 @@ static void mo_feature_defaults(voxgig_value* opts, voxgig_value* cfgfeature) {
     voxgig_value* dflt = getp(cm->entries[i].value, "options");
     voxgig_value* fgiven = NULL == out ? NULL : voxgig_map_get(voxgig_as_map(out), name);
     if (NULL != fgiven && voxgig_is_null(fgiven)) fgiven = NULL;
-    if (!voxgig_is_map(dflt) || (NULL == fgiven && !mo_true(getp(dflt, "active"))) ||
+    if (!voxgig_is_map(dflt) || (NULL == fgiven && !mo_starts(name, dflt, opts, cfgopts)) ||
         (NULL != fgiven && !voxgig_is_map(fgiven))) {
       continue;
     }
@@ -1059,7 +1068,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
     config = mo_set_exchange(config, &cfgopts, set);
   }
 
-  mo_feature_defaults(opts, getp(config, "feature"));
+  mo_feature_defaults(opts, cfgopts, getp(config, "feature"));
 
   // C's utility is a struct of functions with no member a value can
   // replace, so each entry is kept in `custom`, as before.

@@ -7239,6 +7239,117 @@ that uses such an entity there needs the new name:
   language's type in the other data types, as `String` did for an entity
   `string` in Java. It is now `StringType`.
 
+## Upgrade to 5.8.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect `paging` to follow a next page given as an object
+
+Some APIs give the next page as an object, such as a `next_page` that holds an
+`offset`, a `path` and a `uri`. The walk took the first page for all of it
+before. The `href`, `url` or `uri` of the object is now followed as a link, in
+`next`, `nextPage` and `next_page` alike, in every target.
+
+### Expect one error where the `json` of an answer fails
+
+The `json` of an answer that a `system.fetch` gives can fail: the body is not
+JSON, or it stops before its end. An operation then failed with whatever `json`
+had raised. `direct()` raised it too, or answered `ok: true` without any data,
+depending on the language. Both now report the same error, `direct()` as its
+`err`, with `ok: false`, the status and the headers:
+
+| What the answer is | `err.code` |
+| --- | --- |
+| Its status is no success | `request_status`, whatever its `json` does |
+| Its body is not JSON | `response_json_invalid`, or `response_content_type` where the body is labelled as another type |
+| Its body could not be read to its end | `response_body_read` |
+
+A program that catches the failure of its own `json`, a `SyntaxError` for
+example, reads `err.code` instead. The failure itself is the `cause` of a
+`response_body_read` error, except in C++ and OCaml, whose errors hold none of
+that kind. An error of the SDK's own that `json` raises stays as it is. In Go,
+Rust, C, Zig and Swift a `json` gives a value and cannot fail, so nothing
+changes there.
+
+### Expect a text answer to end at `limit.buffer`
+
+An answer that the API declares as text is read into memory up to the client's
+`limit.buffer` option, which is 16 MiB unless the client sets it. So is an event
+stream that answers a call for JSON. A longer one fails with the code
+`response_too_large`. In `rb`, `php`, `perl`, `lua`, `elixir` and `clojure`, the
+SDK read all of the answer before it refused one, so a long answer took its
+whole size in memory, and a stream without an end never failed. In `csharp` and
+`swift` that was so for an event stream. The SDK now stops reading at the bound
+and closes the connection.
+
+Such a call fails in one more case. JSON that a server sends as an event stream,
+under the type `text/event-stream`, was read whole in these languages, and fails
+where it is longer than the bound, as it does in the others since 5.7.0. To read
+a longer one, raise `limit.buffer`:
+
+```rb
+client = AcmeSDK.new({ "limit" => { "buffer" => 64 * 1024 * 1024 } })
+```
+
+### Expect an error where a text breaks off
+
+A connection can drop before the whole answer has come. Where that answer was a
+text, `py` and `rb` gave the part that had come, as if it were all, and so did
+`php` without cURL. A text here is an answer that the API declares as text, or
+an event stream that answers a call for JSON. Such a call now fails there too.
+
+Where the SDK reads a text itself, such as one from a `system.fetch` that gives
+a body to read, the error of a failed read now has the code
+`response_body_read`, with the status and the content type, or `request_aborted`
+where the caller cancelled the call. It was the exception of the HTTP library in
+most targets, had the code `binary_truncated` in `elixir` and `clojure`, and
+`response_body` in `ocaml`. A program that looks for one of those looks for the
+new code instead. Where the transport reads the text first, as it does in `rb`,
+`php`, `perl`, and `lua`, the error stays that of a request that got no answer.
+
+Two kinds of break stay without an error in some targets, because their HTTP
+library does not report it:
+[Answers that break off](../reference/features.md#answers-that-break-off) lists
+them.
+
+### Expect `direct()` to send the method you name
+
+In `rb`, `direct()` sent a method other than `GET`, `POST`, `PUT`, `PATCH`, or
+`DELETE` as a `GET`. That includes `OPTIONS`, which a client may send unless its
+`allow.method` option leaves it out. Each method now goes out under its own
+name.
+
+In `php` with cURL, a `HEAD` waited for a body until the server closed the
+connection or the time ran out. It now ends with the headers.
+
+In `elixir`, a method that `:httpc` does not know, such as `PURGE`, failed with
+the text `:invalid_method` and no code. The error now has the code
+`fetch_invalid` and names the method. A `system.fetch` of your own can send it.
+
+### Expect the `timeout` feature of an Elixir SDK to count in milliseconds
+
+An Elixir SDK with `timeout` on ended each call after a thousandth of its `ms`,
+in every release from 4.61.0 to 5.7.0: with the default of 30 seconds, a call
+had 30 milliseconds. It now has the whole of its `ms`. Where a client sets a
+value a thousand times as long to get past this, set the real one again.
+
+A `system.fetch` of your own finds the deadline in milliseconds under
+`"timeout"` in the fetch definition, where it was in seconds.
+
+### Expect a feature to have your model's settings wherever its switch is
+
+A project can move the switch of a feature, such as `feature.retry.active` to
+`repeat`. A client that set only the moved switch ran the feature with the
+generator's defaults, and left out the settings that your model gives it. Those
+settings now hold, in every target. With `retries: 5` in the model, for example,
+a client made with `{ repeat: true }` sent a failing request 3 times, and now
+sends it 6 times.
+
+The README and the `REFERENCE.md` of such a project name each switch where it is
+set, and its generated tests look for it there. If your project moves no switch,
+nothing changes.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

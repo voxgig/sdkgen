@@ -159,11 +159,11 @@ function ocamlListMatch(entity: any): string {
 }
 
 
-// Option pairs as a `jo` map; with an indent, one pair to a line and a nested
-// map on its key's line.
-function ocamlOptions(pairs: OptionPairs, indent?: string): string {
-  const pair = ([k, v]: [string, any, string?]): string =>
-    '("' + ocamlString(k) + '", ' + (Array.isArray(v) ? ocamlOptions(v) : v) + ')'
+// Option pairs as a `jo` map; with an indent, one pair to a line as deep as
+// `depth` nests, and a map below on its key's line.
+function ocamlOptions(pairs: OptionPairs, indent?: string, depth: number = 1): string {
+  const pair = ([k, v]: [string, any, string?]): string => '("' + ocamlString(k) + '", ' +
+    (Array.isArray(v) ? ocamlOptions(v, depth < 2 ? undefined : indent + '    ', depth - 1) : v) + ')'
   if (null == indent) {
     return 'jo [' + pairs.map(pair).join('; ') + ']'
   }

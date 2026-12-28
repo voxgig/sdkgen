@@ -208,8 +208,8 @@ sub prepare {
   $method_val = uc $method_val;
   unless (ProjectNameOption::allows(
     ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowmethod}), $method_val)) {
-    my $allow_method = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'});
-    $allow_method = '' unless defined $allow_method && !ref $allow_method;
+    my $allow_method = ProjectNameOption::listed(
+      ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'}));
     die $ctx->make_error('spec_method_allow', "Method \"$method_val\" not allowed by SDK option "
       . $ProjectNameOption::OPTION{'allow.method'}{path} . " value: \"$allow_method\"");
   }
@@ -341,17 +341,19 @@ sub _raw_request {
     my $jf = ProjectNameHelpers::gp($fetched, 'json');
     my $reads = !$no_body && ref $jf eq 'CODE' && ProjectNameUtilities::has_body($fetched);
     unless ($no_body) {
-      if ($reads) {
-        # Non-JSON body - leave data undef, keep status/headers.
-        $json_data = eval { $jf->() };
-      }
-      if (ProjectNameHelpers::gp($fetched, 'unreadable') && !$events) {
+      my $read = !$reads || eval { $json_data = $jf->(); 1 };
+      my $raised = $read ? undef : $@;
+      my $body = ProjectNameHelpers::gp($fetched, 'body');
+      if ((!$read || ProjectNameHelpers::gp($fetched, 'unreadable'))
+        && !($events && defined $body && !ref $body)) {
         my $reason = ProjectNameHelpers::gp($fetched, 'statusText');
         my $failed = ($status >= 200 && $status < 300) ? undef
           : $ctx->make_error('request_status',
             "request: $status: " . (defined $reason ? $reason : ''));
-        $body_err = ProjectNameUtilities::unreadable_body($ctx, $status, $headers,
-          ProjectNameHelpers::gp($fetched, 'body'), $fetchdef->{headers}, $failed);
+        my $sent = $fetchdef->{headers};
+        $body_err = $read
+          ? ProjectNameUtilities::unreadable_body($ctx, $status, $headers, $body, $sent, $failed)
+          : ProjectNameUtilities::body_error($ctx, $status, $headers, $sent, $failed, $raised);
       }
     }
     # An answer whose body direct() does not read is let go.

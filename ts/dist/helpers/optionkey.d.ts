@@ -12,6 +12,7 @@ declare function optionPath(model: any, id: string): string | null;
 declare function serverVariableOption(model: any): string;
 declare function optionPairs(model: any, values: [string, any, string?][]): OptionPairs;
 declare function clientPairs(model: any, target: any, language: Language, values: [string, any, string?][], on?: string[], write?: (code: string) => any): OptionPairs;
+declare function optionLines(pairs: OptionPairs, line: (entry: OptionPairs) => string): OptionPairs;
 declare function optionVariables(model: any, target: any, on?: string[]): OptionVariable[];
 declare function optionMap(pairs: OptionPairs, spell: {
     open: string;
@@ -21,4 +22,4 @@ declare function optionMap(pairs: OptionPairs, spell: {
     str: (value: string) => string;
 }): string;
 export type { OptionPairs, OptionVariable, };
-export { clientPairs, credentialIds, optionPairs, optionMap, optionPath, optionVariables, serverVariableOption, };
+export { clientPairs, credentialIds, optionLines, optionPairs, optionMap, optionPath, optionVariables, serverVariableOption, };

@@ -1374,7 +1374,7 @@
 ;; The link a value holds. HAL writes one as an object.
 (defn- paging-link-of [v mode]
   (if (vs/ismap v)
-    (some #(when (string? %) (paging-mark %)) [(mget v "href") (mget v "url")])
+    (some #(when (string? %) (paging-mark %)) [(mget v "href") (mget v "url") (mget v "uri")])
     (let [nxt (paging-next v)] (when (paging-link? nxt mode) nxt))))
 
 ;; Text or a number, and an object or a list too where the body carries it.
@@ -1551,7 +1551,8 @@
           cursor (some #(paging-cursor fa point (mget body %))
                        (if beside? ["nextCursor" "next_cursor"] ["cursor"]))
           number (or (paging-next (mget body "nextPage")) (paging-next (mget body "next_page")))
-          along (when (nil? (paging-whole number)) (paging-link-of number mode))]
+          along (when (nil? (paging-whole number))
+                  (some #(paging-link-of (mget body %) mode) ["nextPage" "next_page"]))]
       (when (and (some? cursor) (not (own? "cursor"))) (put! "cursor" cursor))
       (cond
         (nil? along) (when (nil? (mget paging "nextPage")) (put! "nextPage" number))

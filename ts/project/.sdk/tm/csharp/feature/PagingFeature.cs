@@ -289,7 +289,7 @@ public class PagingFeature : BaseFeature
             }
         }
         var number = Next(Opt(bm, "nextPage")) ?? Next(Opt(bm, "next_page"));
-        var along = Whole(number) == null ? Link(number, mode) : null;
+        var along = Whole(number) != null ? null : Link(Opt(bm, "nextPage"), mode) ?? Link(Opt(bm, "next_page"), mode);
         if (along == null)
         {
             var given = number is not string && Whole(number) != null ? Fit(Whole(number)) : number;
@@ -547,7 +547,7 @@ public class PagingFeature : BaseFeature
     {
         if (val is Dictionary<string, object?> holder)
         {
-            return new[] { Opt(holder, "href"), Opt(holder, "url") }
+            return new[] { Opt(holder, "href"), Opt(holder, "url"), Opt(holder, "uri") }
                 .FirstOrDefault(one => one is string && !None(one)) as string;
         }
         return Next(val) is string text && IsLink(text, mode) ? text : null;

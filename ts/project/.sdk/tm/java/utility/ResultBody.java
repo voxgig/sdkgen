@@ -77,9 +77,17 @@ public final class ResultBody {
         readEvents(ctx, response, result);
         return result;
       }
+      Object sent = ctx.spec == null ? null : ctx.spec.headers;
+      boolean read = true;
       if (response != null && response.jsonFunc != null
           && (response.body != null || response.jsonOnly)) {
-        result.body = response.jsonFunc.get();
+        try {
+          result.body = response.jsonFunc.get();
+        }
+        catch (RuntimeException e) {
+          read = false;
+          result.err = Response.bodyError(ctx, result.status, result.headers, sent, result.err, e);
+        }
       }
       else if (response != null && result.err != null) {
         Fetcher.release(response);
@@ -87,8 +95,7 @@ public final class ResultBody {
       if (response != null && response.body instanceof String) {
         result.text = (String) response.body;
       }
-      if (response != null && response.unreadable) {
-        Object sent = ctx.spec == null ? null : ctx.spec.headers;
+      if (response != null && response.unreadable && read) {
         result.err = Response.unreadableBody(ctx, result.status, result.headers, response.body,
             sent, result.err);
       }
@@ -265,8 +272,8 @@ public final class ResultBody {
     try {
       result.text = readText(ctx, response);
     }
-    catch (SdkError refused) {
-      result.err = refused;
+    catch (SdkError e) {
+      result.err = e;
       return;
     }
     Object json = Json.parseOrNull(Media.jsonText(result.text));
@@ -283,8 +290,13 @@ public final class ResultBody {
 
   /** The whole body as text, within the bound. */
   public static String readText(Context ctx, Response response) {
-    return new String(readBounded(ctx, response, Media.maxBuffer(ctx), "response_too_large", false),
-        StandardCharsets.UTF_8);
+    try {
+      return new String(readBounded(ctx, response, Media.maxBuffer(ctx), "response_too_large", false),
+          StandardCharsets.UTF_8);
+    }
+    catch (RuntimeException e) {
+      throw Response.readError(ctx, response.status, response.headers, e);
+    }
   }
 
   public static void cancel(Object body) {

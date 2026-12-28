@@ -278,6 +278,149 @@
 
 (defn- event-bound [] (vs/jm "limit" (vs/jm "buffer" 64)))
 
+;; A server that sends one answer and, unless it closes at once, waits for its
+;; client to go: what `run` gives for its base URL, and whether the client went.
+(defn- held-open [head ^bytes sent run & [closes]]
+  (with-open [ss (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))]
+    (let [left (future
+                 (with-open [sock (.accept ss)]
+                   (.setSoTimeout sock 5000)
+                   (let [in (.getInputStream sock) out (.getOutputStream sock)]
+                     (let [asked (loop [asked ""]
+                                   (let [b (if (clojure.string/ends-with? asked "\r\n\r\n") -1 (.read in))]
+                                     (if (neg? b) asked (recur (str asked (char b))))))]
+                       (.write out (.getBytes (str "HTTP/1.1 200 X\r\nX-Asked: "
+                                                   (first (clojure.string/split asked #" ")) "\r\n" head "\r\n")
+                                              "UTF-8")))
+                     (.write out sent)
+                     (.flush out)
+                     (when-not closes
+                       (try (neg? (.read in))
+                            (catch java.net.SocketTimeoutException _ false)
+                            (catch java.io.IOException _ true))))))
+          got (run (str "http://127.0.0.1:" (.getLocalPort ss)))]
+      [got (deref left 7000 false)])))
+
+;; A live client that asks once and keeps no answer.
+(defn- plain [base & more]
+  (let [off (fn [] (vs/jm "active" false))]
+    (client/make-sdk (t/at-path (apply vs/jm "base" base "auth" (off)
+                                       "feature" (vs/jm "cache" (off) "retry" (off)) more)))))
+
+;; What the SDK's own transport reads of one answer, text held to 64 bytes:
+;; read-text's [text err].
+(defn- text-read [base kind]
+  (let [ctx (make-ctx (plain base "limit" (vs/jm "buffer" 64)) "load")
+        _ (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" kind)))
+        [res err] ((core/uget ctx :fetcher) ctx base (vs/jm "method" "GET" "headers" (vs/jm)))]
+    (if err [nil err] (core/read-text ctx (core/make-response res)))))
+
+(defn- encoded ^bytes [encoding ^String text]
+  (let [out (java.io.ByteArrayOutputStream.)]
+    (with-open [to (case encoding
+                     "gzip" (java.util.zip.GZIPOutputStream. out)
+                     "deflate" (java.util.zip.DeflaterOutputStream. out)
+                     "raw" (java.util.zip.DeflaterOutputStream. out (java.util.zip.Deflater. 6 true))
+                     out)]
+      (.write ^java.io.OutputStream to (.getBytes text "UTF-8")))
+    (.toByteArray out)))
+
+;; How a connection ends: the header that says where the body ends, what is
+;; sent of it, and whether that is all.
+(defn- endings [^String text]
+  (let [data (encoded "" text) gzip (encoded "gzip" text) deflate (encoded "deflate" text)
+        half (fn [^bytes all] (java.util.Arrays/copyOf all (int (quot (alength all) 2))))
+        chunk (str (Integer/toHexString (alength data)) "\r\n" text "\r\n")
+        length (str "Content-Length: " (alength data))
+        chunked "Transfer-Encoding: chunked"]
+    [["at its length" length data true]
+     ["at its last chunk" chunked (encoded "" (str chunk "0\r\n\r\n")) true]
+     ["with its gzip data" "Content-Encoding: gzip" gzip true]
+     ["with its deflate data" "Content-Encoding: deflate" deflate true]
+     ["short of its length" length (half data) false]
+     ["between two chunks" chunked (encoded "" chunk) false]
+     ["inside a chunk" chunked (half (encoded "" chunk)) false]
+     ["inside its gzip data" "Content-Encoding: gzip" (half gzip) false]
+     ["inside its deflate data" "Content-Encoding: deflate" (half deflate) false]]))
+
+(defn- text-checks [chk]
+  (chk "an-answer-that-breaks-off-is-an-error"
+       (fn [] (let [title (apply str (repeat 100 "one "))
+                    lines (apply str (repeat 40 "data: one\n\n"))
+                    json (str "{\"id\": \"mock01\", \"title\": \"" title "\"}")
+                    codec (core/uget (make-ctx (plain "http://h") "load") :codec)]
+                ;; Only an SDK with an operation that answers a text carries its reader.
+                (doseq [[media kind text k value] [["application/json" "json" json "title" title]
+                                                   [event-type "json" lines "$body" lines]
+                                                   ["text/csv" "raw" lines "$body" lines]]
+                        :when (or (= "json" kind) (get codec kind))
+                        [form head sent whole] (endings text)]
+                  (let [at (str media " that ends " form)
+                        served (fn [run]
+                                 (first (held-open (str "Content-Type: " media "\r\n" head "\r\nConnection: close\r\n")
+                                                   sent run true)))
+                        [result raised] (served
+                                         (fn [base]
+                                           (let [ctx (make-ctx (plain base) "load")]
+                                             (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" kind)))
+                                             (core/oset! ctx :spec (spec-of "base" base "path" "a"))
+                                             (t/is-nil (second ((core/uget ctx :make-request) ctx)) at)
+                                             (let [[_ err] ((core/uget ctx :make-response) ctx)]
+                                               [(core/oget ctx :result) err]))))
+                        err (or (core/oget result :err) raised)]
+                    (t/is-eq (nil? err) whole (str at ": " err))
+                    (if whole
+                      (t/is-eq (mget (core/oget result :body) k) value at)
+                      (let [res (served (fn [base] (client/direct (plain base) (vs/jm "path" "a"))))]
+                        (t/is-eq [(mget res "ok") (nil? (mget res "err"))] [false false] (str at ": direct")))))))))
+  ;; A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  (chk "a-direct-request-goes-out-under-its-own-method"
+       (fn [] (let [head "Content-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n"
+                    ask (fn [method base]
+                          (client/direct (plain base "allow" (vs/jm "method" (vs/jt "HEAD" "OPTIONS" "PURGE")))
+                                         (vs/jm "path" "a" "method" method)))]
+                (doseq [[method ^String body id] [["HEAD" "" nil] ["OPTIONS" "{\"id\":\"e1\"}" "e1"]
+                                                  ["PURGE" "{\"id\":\"e1\"}" "e1"]]]
+                  (let [[res _] (held-open head (.getBytes body "UTF-8") (partial ask method) true)]
+                    (t/is-eq [(mget res "ok") (mget (mget res "headers") "x-asked") (mget (mget res "data") "id")]
+                             [true method id] (str method ": " (mget res "err")))))
+                (let [err (mget (ask "TRACE" "http://127.0.0.1") "err")]
+                  (t/is-eq [(:code err) (clojure.string/includes? (str (:msg err)) "\"HEAD,OPTIONS,PURGE\"")]
+                           ["spec_method_allow" true] (str err))))))
+  ;; As a supplied transport's body may.
+  (chk "a-text-whose-read-fails-is-a-failed-read-or-a-cancelled-call"
+       (fn [] (doseq [[code cancel] [["response_body_read" false] ["request_aborted" true]]]
+                (let [cancelled (atom false)
+                      ctx (make-ctx (plain "http://h") "load")
+                      in (proxy [java.io.InputStream] []
+                           (read
+                             ([] (reset! cancelled cancel) (throw (java.io.IOException. "the connection is gone")))
+                             ([_] (reset! cancelled cancel) (throw (java.io.IOException. "the connection is gone")))
+                             ([_ _ _] (reset! cancelled cancel) (throw (java.io.IOException. "the connection is gone")))))
+                      _ (core/oset! (core/oget ctx :ctrl) :signal (fn [] @cancelled))
+                      [_ err] (core/read-text ctx (core/make-response (vs/jm "status" 200 "headers" (vs/jm) "body" in)))]
+                  (t/is-eq (:code err) code code)
+                  (t/is-eq (instance? java.io.IOException (:cause (meta err))) (not cancel) (str code " cause"))))))
+  ;; The server sends one byte past the bound, or a longer length alone.
+  (chk "a-text-past-limit-buffer-is-let-go-before-its-server-ends-it"
+       (fn [] (let [long-text (apply str (repeat 65 "x"))
+                    packed (encoded "gzip" long-text)]
+                (doseq [[media kind] [[event-type "json"] ["text/vtt" "raw"]]
+                        [head sent] [["" (encoded "" long-text)]
+                                     ["Transfer-Encoding: chunked\r\n" (encoded "" (str "41\r\n" long-text "\r\n"))]
+                                     ["Content-Length: 65\r\n" (encoded "" "")]
+                                     [(str "Content-Encoding: gzip\r\nContent-Length: " (inc (alength packed)) "\r\n") packed]]]
+                  (let [[[_ err] left] (held-open (str "Content-Type: " media "\r\n" head) sent #(text-read % kind))]
+                    (t/is-eq [(:code err) left] ["response_too_large" true] (str media " " head)))))))
+  (chk "a-text-that-fits-limit-buffer-arrives-whole-plain-or-encoded"
+       (fn [] (let [fits (apply str (repeat 64 "y"))]
+                (doseq [[form encoding] [["" "identity"] ["gzip" "gzip"] ["deflate" "deflate"] ["raw" "deflate"]]]
+                  (let [sent (encoded form fits)
+                        head (str "Content-Type: text/vtt\r\nContent-Encoding: " encoding "\r\nContent-Length: "
+                                  (alength sent) "\r\nConnection: close\r\n")
+                        [got _] (held-open head sent #(text-read % "raw"))]
+                    (t/is-eq got [fits nil] form)))))))
+
 (defn- event-checks [chk]
   (chk "event-stream-its-text-is-the-record-which-no-response-transform-reads"
        (fn [] (doseq [opname ["load" "create" "update" "patch" "remove"]]
@@ -586,7 +729,8 @@
       ;; ---- an answer and its body ----
       ;; A transport may answer with its json alone, as the README's does.
       (let [item (fn [] (vs/jm "id" "mock01"))
-            fails (fn [] (throw (IllegalStateException. "no json")))
+            fails (fn [] (core/json-parse "no json"))
+            cut (fn [] (throw (java.io.IOException. "cut off")))
             outcome (fn [ok body err] (vs/jt ok body (when err (or (:code err) (ex-message err)))))
             ;; What an operation and a raw request make of an answer, twice each,
             ;; and the calls of its json.
@@ -608,10 +752,15 @@
                                            (outcome (core/oget result :ok) (core/oget result :body) (core/oget result :err)))))
                              ask (fn []
                                    (let [res (client/direct live (vs/jm "path" "b"))]
+                                     (t/is-eq (mget res "status") (or (mget more "status") 200) "the status direct gives")
                                      (outcome (mget res "ok") (mget res "data") (mget res "err"))))]
                          [(vs/jt (operate) (ask) (operate) (ask)) @calls]))
             read (vs/jt true (item) nil)
             none (vs/jt true nil nil)
+            refused (fn [code] (vs/jt false nil code))
+            unreadable (refused "response_json_invalid")
+            unread (refused "response_body_read")
+            failed (refused "request_status")
             carried (some? (vs/getprop (vs/getprop (config/shared-config) "feature") "cache"))]
         ;; The calls are those without the cache and with it.
         (doseq [[name more json operation direct calls cached]
@@ -619,10 +768,11 @@
                  ["nil-body" (vs/jm "body" nil) item none none 0 0]
                  ["status-204" (vs/jm "status" 204) item none none 0 0]
                  ["no-length" (vs/jm "headers" (vs/jm "Content-Length" "0")) item none none 0 0]
-                 ["json-fails" (vs/jm) fails (vs/jt false nil "no json") none 4 4]
-                 ["http-failure" (vs/jm "status" 500) fails (vs/jt false nil "request_status") (vs/jt false nil nil) 4 4]
-                 ["http-failure-body" (vs/jm "status" 500 "body" "x") fails
-                  (vs/jt false nil "request_status") (vs/jt false nil nil) 4 4]]
+                 ["json-fails" (vs/jm) fails unreadable unreadable 4 4]
+                 ["body-cut-off" (vs/jm) cut unread unread 4 4]
+                 ["http-failure" (vs/jm "status" 500) fails failed failed 4 4]
+                 ["http-failure-cut-off" (vs/jm "status" 500) cut failed failed 4 4]
+                 ["http-failure-body" (vs/jm "status" 500 "body" "x") fails failed failed 4 4]]
                 through [false true]
                 :when (or carried (not through))]
           (chk (str "answer-" name (when through "-through-the-cache"))
@@ -1028,4 +1178,5 @@
                     (t/is-eq (vs/getprop (core/oget (core/oget ctx :result) :body) "id") "e1"
                              "the record of the error"))))
       (event-checks chk)
+      (text-checks chk)
       nil)))

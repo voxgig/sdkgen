@@ -2,6 +2,7 @@
 
 import { test, describe } from 'node:test'
 import { strictEqual, ok, deepStrictEqual } from 'node:assert'
+import { createServer } from 'node:net'
 
 import { ProjectNameSDK, config, stdutil } from '..'
 import { DERIVED, featureOption, option } from '../dist/utility/OptionUtility'
@@ -14,6 +15,7 @@ const struct: any = (stdutil as any).struct
 
 function err(code: string, msg: string): any {
   const e: any = new Error(msg)
+  e.sdk = 'ProjectName'
   e.code = code
   return e
 }
@@ -933,6 +935,7 @@ describe('pipeline:an answer and its body', () => {
   const NONE = [true, undefined, undefined]
   const EMPTY = { headers: { get: () => '0', forEach: (each: any) => each('0', 'content-length') } }
   const bad = () => { throw new SyntaxError('no json') }
+  const cut = () => { throw new TypeError('terminated') }
 
   // What operations and then raw requests make of an answer, and how often its
   // json was called.
@@ -957,6 +960,7 @@ describe('pipeline:an answer and its body', () => {
     }
     for (let n = 0; n < 2; n++) {
       const res = await client.direct({ path: 'b' })
+      strictEqual(res.status, more.status ?? 200)
       seen.push([res.ok, res.data, res.err?.code])
     }
     return [seen, calls]
@@ -972,7 +976,9 @@ describe('pipeline:an answer and its body', () => {
     ['a 204 that names no body has no content', { status: 204 }, () => ITEM, NONE, 0, 0],
     ['nor has an answer of no length', EMPTY, () => ITEM, NONE, 0, 0],
     ['a json that fails is an error', {}, bad, [false, undefined, 'response_json_invalid'], 4, 4],
+    ['a json that fails to read its body', {}, cut, [false, undefined, 'response_body_read'], 4, 4],
     ['an HTTP failure stays the error', { status: 500 }, bad, [false, undefined, 'request_status'], 4, 4],
+    ['an HTTP failure whose body is cut off', { status: 500 }, cut, [false, undefined, 'request_status'], 4, 4],
     ['an HTTP failure that names a body', { status: 500, body: 'x' }, bad, [false, undefined, 'request_status'], 4, 4],
   ]
 
@@ -985,6 +991,115 @@ describe('pipeline:an answer and its body', () => {
         [[want, want, want, want], cached])
     })
   }
+})
+
+
+// A connection that ends in the middle of an answer.
+describe('pipeline:an answer that breaks off', () => {
+
+  const LINES = 'data: one\n\n'.repeat(40)
+  const RECORD = { id: 'mock01', title: 'x'.repeat(300) }
+  const KINDS: Record<string, [string, string, any, any]> = {
+    'a JSON answer': ['application/json', JSON.stringify(RECORD), undefined, RECORD],
+    'an event stream': ['text/event-stream', LINES, undefined, { $body: LINES }],
+    // Only an SDK with an operation that answers a text carries its reader.
+    ...('function' !== typeof (stdutil as any).codec?.raw ? {} :
+      { 'a declared text': ['text/csv', LINES, { kind: 'raw', media: 'text/csv' }, { $body: LINES }] }),
+  }
+
+  const half = (data: Buffer) => data.subarray(0, data.length >> 1)
+  const chunk = (data: Buffer) =>
+    Buffer.concat([Buffer.from(data.length.toString(16) + '\r\n'), data, Buffer.from('\r\n')])
+
+  // The header that says where a body ends, and what is sent of it.
+  const FORMS: Record<string, (data: Buffer) => [string, Buffer]> = {
+    'at its end': (data) => ['Content-Length: ' + data.length, data],
+    'short of its length': (data) => ['Content-Length: ' + data.length, half(data)],
+    'between two chunks': (data) => ['Transfer-Encoding: chunked', chunk(half(data))],
+    'inside a chunk': (data) => ['Transfer-Encoding: chunked', half(chunk(data))],
+  }
+
+  for (const [kind, [type, text, response, body]] of Object.entries(KINDS)) {
+    for (const [form, sent] of Object.entries(FORMS)) {
+      test(kind + ' that ends ' + form, async () => {
+        const [end, data] = sent(Buffer.from(text))
+        const server = createServer((socket) => {
+          socket.on('error', () => { })
+          socket.once('data', () => {
+            socket.write('HTTP/1.1 200 OK\r\nContent-Type: ' + type + '\r\n' + end + '\r\n\r\n')
+            socket.end(data)
+          })
+        })
+        await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+        try {
+          const at = 'http://127.0.0.1:' + (server.address() as any).port
+          // A project may start retry or the cache for every client.
+          const client: any = new ProjectNameSDK(atPath({
+            base: at, auth: { active: false }, feature: { retry: { active: false }, cache: { active: false } },
+          }))
+          const utility = client._utility
+          const ctx = utility.makeContext({ opname: 'load' }, client._rootctx)
+          ctx.point = { response: response ?? { kind: 'json' } }
+          ctx.spec = { step: 's', method: 'GET', headers: {}, base: at, prefix: '', suffix: '', parts: ['a'] }
+          await utility.makeRequest(ctx)
+          await utility.makeResponse(ctx)
+          const whole = 'at its end' === form
+          deepStrictEqual([ctx.result.ok, ctx.result.err?.code, whole ? ctx.result.body : undefined],
+            [whole, whole ? undefined : 'response_body_read', whole ? body : undefined])
+          if (!whole) {
+            const res = await client.direct({ path: 'a' })
+            deepStrictEqual([res.ok, res.err?.code], [false, 'response_body_read'])
+          }
+        }
+        finally {
+          server.close()
+        }
+      })
+    }
+  }
+})
+
+
+// A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+describe('pipeline:the method of a direct request', () => {
+
+  const METHODS = ['HEAD', 'OPTIONS', 'PURGE']
+
+  const asked = async (method: string): Promise<any> => {
+    const server = createServer((socket) => {
+      socket.on('error', () => { })
+      socket.once('data', (data) => {
+        const heard = String(data).split(' ')[0]
+        socket.end('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nX-Asked: ' +
+          heard + '\r\n\r\n' + ('HEAD' === heard ? '' : '{"id":"e1"}'))
+      })
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+    try {
+      const client: any = new ProjectNameSDK(atPath({
+        base: 'http://127.0.0.1:' + (server.address() as any).port, auth: { active: false }, allow: { method: METHODS },
+        feature: { retry: { active: false }, cache: { active: false } },
+      }))
+      return await client.direct({ path: 'a', method })
+    }
+    finally {
+      server.close()
+    }
+  }
+
+  for (const method of METHODS) {
+    test(method + ' goes out as it is', async () => {
+      const res = await asked(method)
+      deepStrictEqual([res.ok, res.status, res.headers.get('x-asked'), res.data],
+        [true, 200, method, 'HEAD' === method ? undefined : { id: 'e1' }])
+    })
+  }
+
+  test('one the client does not allow is refused, by the names it does', async () => {
+    const res = await asked('TRACE')
+    deepStrictEqual([res.ok, res.err.code, res.err.message.includes('"HEAD,OPTIONS,PURGE"')],
+      [false, 'spec_method_allow', true])
+  })
 })
 
 

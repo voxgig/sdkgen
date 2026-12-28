@@ -89,6 +89,13 @@ function clientPairs(model: any, target: any, language: Language, values: [strin
 }
 
 
+// Each map of the second level becomes the code that `line` writes of it.
+function optionLines(pairs: OptionPairs, line: (entry: OptionPairs) => string): OptionPairs {
+  return pairs.map(([key, value, note]) => [key, !Array.isArray(value) ? value :
+    value.map(([name, entry]: [string, any]) => [name, Array.isArray(entry) ? line(entry) : entry]), note])
+}
+
+
 // The environment variable a program takes each option of `requiredOptions` from.
 function optionVariables(model: any, target: any, on: string[] = []): OptionVariable[] {
   const kit = model.main[KIT]
@@ -124,6 +131,7 @@ export type {
 export {
   clientPairs,
   credentialIds,
+  optionLines,
   optionPairs,
   optionMap,
   optionPath,

@@ -158,18 +158,25 @@ sub translated {
 # transport, so test mode answers from the case's script, and each feature the
 # project starts for every client.
 sub scripted {
-  my ($feature) = @_;
-  my $carried = ProjectNameConfig::make_config()->{feature} || {};
+  my ($opts, $feature) = @_;
   my $listed = !defined $feature || Voxgig::Struct::islist($feature);
   my %named = map { $_ => 1 } $listed
     ? map { Voxgig::Struct::ismap($_) ? ($_->{name} // '') : () } @{ $feature || [] } : keys %$feature;
-  my @off = grep {
-    !$named{$_} && ('test' eq $_ ? $listed : ($carried->{$_}{options} || {})->{active})
-  } sort keys %$carried;
-  return $feature unless @off;
   my $no = Voxgig::Struct::JFALSE();
-  return $listed ? [ @{ $feature || [] }, map { +{ 'name' => $_, 'active' => $no } } @off ]
-    : { %$feature, map { $_ => { 'active' => $no } } @off };
+  my %off;
+  for my $name (sort keys %{ ProjectNameConfig::make_config()->{feature} || {} }) {
+    next if $named{$name} || !('test' eq $name ? $listed : ProjectNameTestRunner::turned_on({}, $name));
+    my $path = path_of("feature.$name.active");
+    my $own = path_of('feature') . ".$name.";
+    if (0 == index $path, $own) { place(\%off, "$name." . substr($path, length $own), $no) }
+    else { place($opts, $path, $no) }
+  }
+  if (%off) {
+    $feature = $listed ? [ @{ $feature || [] }, map { +{ 'name' => $_, %{ $off{$_} } } } sort keys %off ]
+      : { %$feature, %off };
+  }
+  place($opts, path_of('feature'), $feature, 1) if defined $feature;
+  return;
 }
 
 
@@ -186,8 +193,7 @@ sub build_client {
   extended($given);
   $opts = { %$opts, %$given };
   server_variables($opts);
-  my $features = scripted($kase->{feature});
-  place($opts, path_of('feature'), $features, 1) if defined $features;
+  scripted($opts, $kase->{feature});
   place($opts, path_of('utility'),
     { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at, $got) }, 1);
   # Outside test mode each required option is set, but the one a refusal names.
@@ -548,14 +554,9 @@ sub credential_options {
 sub required_lacking {
   my ($client, $kase) = @_;
   return undef unless Voxgig::Struct::is_jbool($kase->{required});
-  my $features = $client->{_rootctx}{config}{feature};
   my @sets = sets_of($client);
   my $listed = grep { 'ARRAY' eq ref $_->{credential} && @{ $_->{credential} } } @sets;
-  my $supplied = grep {
-    my $f = Voxgig::Struct::ismap($features) ? $features->{$_} : undef;
-    Voxgig::Struct::ismap($f) && Voxgig::Struct::ismap($f->{options})
-      && ProjectNameHelpers::is_true($f->{options}{active})
-  } qw(secrets station);
+  my $supplied = grep { ProjectNameTestRunner::turned_on({}, $_) } qw(secrets station);
   if (${ $kase->{required} }) {
     return $listed && !$supplied ? undef : 'a credential the project requires';
   }
@@ -1200,8 +1201,7 @@ sub run_binary_case {
   my $opts = {};
   place($opts, $_, $kase->{options}{$_}) for sort keys %{ $kase->{options} || {} };
   place($opts, path_of('test.active'), Voxgig::Struct::JTRUE());
-  my $features = scripted($kase->{feature});
-  place($opts, path_of('feature'), $features, 1) if defined $features;
+  scripted($opts, $kase->{feature});
   place($opts, path_of('utility'), { 'fetcher' => bytes_fetcher($kase->{res}
     || [ { status => 200, body => '' } ], \@sent) }, 1);
   my $client = ProjectNameSDK->new($opts);

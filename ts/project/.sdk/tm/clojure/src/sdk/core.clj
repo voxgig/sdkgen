@@ -19,7 +19,8 @@
             [clojure.string :as str])
   (:import [java.net URI]
            [java.net.http HttpClient HttpClient$Redirect HttpClient$Version
-            HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]))
+            HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandler HttpResponse$BodyHandlers
+            HttpResponse$BodySubscribers]))
 
 (def SDK-NAME "ProjectName")
 
@@ -2543,6 +2544,33 @@
       :else
       (ctx-error ctx "response_content_type" (str "response: expected JSON, got " ctype " (" detail ")")))))
 
+;; A JSON library's failure is of a class named for it, or says JSON first.
+(defn- json-failure? [err]
+  (boolean (some (fn [^Throwable e]
+                   (let [kind (lower (.getName (class e)))]
+                     (or (str/includes? kind "json") (str/includes? kind "jackson")
+                         (str/starts-with? (lower (.getMessage e)) "json"))))
+                 (take-while some? (iterate (fn [^Throwable e] (when e (.getCause e))) err)))))
+
+;; A body that stopped before its end, named by the failure's kind alone: its
+;; message can carry a value.
+(defn- read-error [ctx status headers err]
+  (or (ex->sdk err)
+      (when (cancelled? (some-> (oget ctx :ctrl) (oget :signal)))
+        (ctx-error ctx "request_aborted" "request aborted"))
+      (let [ctype (header-value headers "content-type")]
+        (vary-meta (ctx-error ctx "response_body_read"
+                              (str "response: body could not be read (" (.getSimpleName (class err))
+                                   ") (HTTP " status ", content-type " (if (= "" ctype) "none" ctype) ")"))
+                   assoc :cause err))))
+
+;; What a transport's json threw, as a call reports it.
+(defn body-error [ctx status headers sent failed err]
+  (cond
+    (and (nil? (ex->sdk err)) (json-failure? err)) (unreadable-body ctx status headers nil sent failed)
+    (some? failed) failed
+    :else (read-error ctx status headers err)))
+
 (declare json-body)
 
 (declare cancel-body error-preview read-text text-record)
@@ -2635,15 +2663,18 @@
       (when-let [v (try (read-json text) (catch Exception _ nil))] (oset! response :json (fn [] v))))))
 
 (defn- json-body [ctx response result]
-  (when (and result response (oget response :json) (or (oget response :body) (oget response :json-only)))
-    (oset! result :body ((oget response :json))))
-  (when (and result response (string? (oget response :body)))
-    (oset! result :text (oget response :body)))
-  (when (and result response (oget response :unreadable))
-    (let [spec (oget ctx :spec)]
-      (oset! result :err (unreadable-body ctx (oget result :status) (oget result :headers)
-                                          (oget response :body) (when spec (oget spec :headers))
-                                          (oget result :err)))))
+  (when (and result response)
+    (let [json (when (or (oget response :body) (oget response :json-only)) (oget response :json))
+          thrown (when json (try (oset! result :body (json)) nil (catch Exception e e)))
+          spec (oget ctx :spec)
+          sent (when spec (oget spec :headers))
+          status (oget result :status) headers (oget result :headers) failed (oget result :err)]
+      (when (string? (oget response :body))
+        (oset! result :text (oget response :body)))
+      (cond
+        thrown (oset! result :err (body-error ctx status headers sent failed thrown))
+        (oget response :unreadable)
+        (oset! result :err (unreadable-body ctx status headers (oget response :body) sent failed)))))
   result)
 
 (defn u-transform-response
@@ -2973,8 +3004,12 @@
 
        :else
        (let [out (java.io.ByteArrayOutputStream.)
-             pull (fn [cs n] (try [(seq cs) nil]
-                                  (catch Throwable e [nil (body-failure ctx e n length)])))]
+             pull (fn [cs n]
+                    (try [(seq cs) nil]
+                         (catch Throwable e
+                           [nil (if strict
+                                  (body-failure ctx e n length)
+                                  (read-error ctx (oget response :status) (oget response :headers) e))])))]
          (loop [cs (body-chunks response) n 0]
            (let [[s err] (pull cs n)]
              (cond
@@ -2988,6 +3023,19 @@
                :else (if-let [e (length-failure ctx n length true)]
                        [nil e]
                        [(.toByteArray out) nil])))))))))
+
+;; The most bytes a transport reads of an answer that is text: one past the
+;; bound, by which it is refused, and none where it states a length past it.
+;; nil for an answer that is read whole, as each one to a raw request is.
+(defn text-bound [ctx status headers]
+  (let [declared (vs/getprop (oget ctx :point) "response")
+        text (if (= "raw" (vs/getprop declared "kind"))
+               (and (< status 400) (not= true (vs/getprop declared "binary")))
+               (and (nil? (mget (some-> (ctx-out ctx) deref) "direct")) (event-answer? ctx status headers)))]
+    (when text
+      (let [stated (header-integer headers "content-length")
+            max (buffer-max ctx)]
+        (if (or (= :unfit stated) (and stated (< max stated))) 0 (inc max))))))
 
 ;; The whole body as text, within the bound: [text nil] or [nil err].
 (defn read-text [ctx response]
@@ -3359,24 +3407,64 @@
 
 ;; java.net.http decodes no Content-Encoding, and a server may compress its
 ;; answer whatever the request asked for. Deflate is zlib-wrapped, or raw as
-;; some servers send it.
-(defn- decode-body ^bytes [^bytes body encoding]
+;; some servers send it. An empty body is empty.
+(defn- decoded-stream ^java.io.InputStream [^java.io.InputStream in encoding]
   (let [enc (lower (str/trim (str encoding)))
-        n (if (nil? body) 0 (alength body))]
-    (cond
-      (zero? n) body
-      (#{"gzip" "x-gzip"} enc)
-      (with-open [in (java.util.zip.GZIPInputStream. (java.io.ByteArrayInputStream. body))]
-        (.readAllBytes ^java.io.InputStream in))
-      (= "deflate" enc)
-      (let [b0 (bit-and (aget body 0) 0xff)
-            b1 (if (< 1 n) (bit-and (aget body 1) 0xff) 0)
-            zlib (and (< 1 n) (= 8 (bit-and b0 0x0f))
-                      (zero? (mod (bit-or (bit-shift-left b0 8) b1) 31)))]
-        (with-open [in (java.util.zip.InflaterInputStream.
-                        (java.io.ByteArrayInputStream. body) (java.util.zip.Inflater. (not zlib)))]
-          (.readAllBytes ^java.io.InputStream in)))
-      :else body)))
+        gzip (contains? #{"gzip" "x-gzip"} enc)]
+    (if-not (or gzip (= "deflate" enc))
+      in
+      (let [held (java.io.BufferedInputStream. in)
+            _ (.mark held 2)
+            [b0 b1] (mapv #(bit-and (long %) 0xff) (.readNBytes held 2))
+            zlib (and b1 (= 8 (bit-and b0 0x0f)) (zero? (mod (bit-or (bit-shift-left b0 8) b1) 31)))]
+        (.reset held)
+        (cond
+          (nil? b0) held
+          gzip (java.util.zip.GZIPInputStream. held)
+          :else (java.util.zip.InflaterInputStream. held (java.util.zip.Inflater. (not zlib))))))))
+
+(defn- decode-body ^bytes [^bytes body encoding]
+  (with-open [in (decoded-stream (java.io.ByteArrayInputStream. (or body (byte-array 0))) encoding)]
+    (.readAllBytes ^java.io.InputStream in)))
+
+;; The start of a text's body, decoded as it arrives and no further than
+;; `most` bytes, and whether it was cut there.
+(defn- body-start [in encoding most]
+  (let [out (java.io.ByteArrayOutputStream.)]
+    (when (pos? most)
+      (let [from (decoded-stream in encoding)
+            buf (byte-array 8192)]
+        (loop []
+          (let [n (.read from buf 0 (int (min 8192 (- most (.size out)))))]
+            (when (pos? n)
+              (.write out buf 0 n)
+              (when (< (.size out) most) (recur)))))))
+    {:start (.toByteArray out) :cut (<= most (.size out))}))
+
+(defn- answer-headers [^java.net.http.HttpHeaders given]
+  (let [headers (vs/jm)]
+    (doseq [[k vlist] (.map given)]
+      (.put ^java.util.Map headers (lower k) (str/join "," vlist)))
+    headers))
+
+(defn- first-header [^java.net.http.HttpHeaders given nm] (.orElse (.firstValue given nm) ""))
+
+;; An answer's body as its bytes, or, where it is text, its start. The stream
+;; that is read from goes in `opened`, to be closed once the answer is whole:
+;; the client fails one whose body closes before.
+(defn- answer-handler [ctx opened]
+  (reify HttpResponse$BodyHandler
+    (apply [_ info]
+      (let [given (.headers info)
+            most (when ctx (text-bound ctx (.statusCode info) (answer-headers given)))]
+        (if (nil? most)
+          (HttpResponse$BodySubscribers/ofByteArray)
+          (HttpResponse$BodySubscribers/mapping
+           (HttpResponse$BodySubscribers/ofInputStream)
+           (reify java.util.function.Function
+             (apply [_ in]
+               (reset! opened in)
+               (body-start in (first-header given "content-encoding") most)))))))))
 
 ;; A stream is read once: the definition keeps its bytes, for a redirect that
 ;; sends them again.
@@ -3448,10 +3536,14 @@
                            (= "GET" (upper method-str)))
               ;; A streamed body is never sent twice by the client itself.
               client (client-for (or streamed (= "manual" (vs/getprop fetchdef "redirect"))) trust)
-              handler (if reading (HttpResponse$BodyHandlers/ofInputStream) (HttpResponse$BodyHandlers/ofByteArray))
-              resp (if clock
-                     (timed-send ctx client (.build builder) handler clock (vs/getprop fetchdef "signal"))
-                     (.send ^HttpClient client (.build builder) handler))]
+              opened (atom nil)
+              handler (if reading (HttpResponse$BodyHandlers/ofInputStream) (answer-handler ctx opened))
+              resp (try
+                     (if clock
+                       (timed-send ctx client (.build builder) handler clock (vs/getprop fetchdef "signal"))
+                       (.send ^HttpClient client (.build builder) handler))
+                     (finally (when-let [in @opened]
+                                (try (.close ^java.io.InputStream in) (catch Throwable _ nil)))))]
           (cond
             (sdk-error? resp) [nil resp]
             (and reading (<= 200 (.statusCode ^java.net.http.HttpResponse resp) 299))
@@ -3488,25 +3580,22 @@
 
 (def ^:private RESTRICTED-HEADERS #{"content-length" "host" "connection" "expect" "upgrade"})
 
-(defn- answer-headers [resp]
-  (let [resp-headers (vs/jm)]
-    (doseq [[k vlist] (.map (.headers ^java.net.http.HttpResponse resp))]
-      (.put ^java.util.Map resp-headers (lower k) (str/join "," vlist)))
-    resp-headers))
-
 ;; A file's 2xx body as the caller takes it: the response's InputStream,
 ;; closed to release the connection unread.
 (defn- streamed-answer [^java.io.InputStream in resp]
   (do
-    [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" "" "headers" (answer-headers resp)
+    [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" ""
+            "headers" (answer-headers (.headers ^java.net.http.HttpResponse resp))
             "json" (fn [] nil) "stream" in "cancel" (fn [] (try (.close in) (catch Throwable _ nil)))) nil]))
 
-(defn- whole-answer [resp body-bytes]
-  (let [raw (decode-body body-bytes (.orElse (.firstValue (.headers ^java.net.http.HttpResponse resp) "content-encoding") ""))
-        body (String. ^bytes raw "UTF-8")
-        [json-body unreadable] (try [(read-json body) false] (catch Exception _ [nil true]))]
-    [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" "" "headers" (answer-headers resp)
-            "json" (fn [] json-body) "body" body "bytes" (fn [] raw) "unreadable" unreadable) nil]))
+;; A text cut short is refused by its length, and never JSON.
+(defn- whole-answer [^java.net.http.HttpResponse resp body]
+  (let [given (.headers resp)
+        {:keys [start cut]} (if (map? body) body {:start (decode-body body (first-header given "content-encoding"))})
+        text (String. ^bytes start "UTF-8")
+        [json-body unreadable] (if cut [nil false] (try [(read-json text) false] (catch Exception _ [nil true])))]
+    [(vs/jm "status" (.statusCode resp) "statusText" "" "headers" (answer-headers given)
+            "json" (fn [] json-body) "body" text "bytes" (fn [] start) "unreadable" unreadable) nil]))
 
 (def ^:private REDIRECT-STATUS #{301 302 303 307 308})
 (def ^:private REDIRECT-MAX 5)

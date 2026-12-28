@@ -257,7 +257,8 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
                 }
             }
             $page = self::_next($body['nextPage'] ?? null) ?? self::_next($body['next_page'] ?? null);
-            $href = self::_whole($page) === null ? $this->_link($page) : null;
+            $href = self::_whole($page) !== null ? null :
+                $this->_link($body['nextPage'] ?? null) ?? $this->_link($body['next_page'] ?? null);
             if ($href === null) {
                 $paging['nextPage'] = $paging['nextPage'] ?? $page;
             } elseif (!isset($form['next'])) {
@@ -361,7 +362,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
     private function _link(mixed $val): ?string
     {
         if (is_array($val)) {
-            $links = array_filter([$val['href'] ?? null, $val['url'] ?? null],
+            $links = array_filter([$val['href'] ?? null, $val['url'] ?? null, $val['uri'] ?? null],
                 fn($text) => is_string($text) && !self::_none($text));
             return [...$links][0] ?? null;
         }

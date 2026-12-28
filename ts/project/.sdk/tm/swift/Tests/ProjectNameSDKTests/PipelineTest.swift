@@ -1124,6 +1124,212 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual("response_too_large", SdkRunner.errCode(long.result?.err))
   }
 
+  // A server that sends one answer and, unless it closes at once, waits for
+  // its client to go: its base URL, and whether the client went.
+  private func heldOpen(_ head: String, _ sent: [UInt8], closes: Bool = false)
+    -> (base: String, left: () -> Bool)
+  {
+    final class Seen: @unchecked Sendable {
+      var left = false
+      let ended = DispatchSemaphore(value: 0)
+    }
+    let (fd, base) = SdkRunner.listener()
+    let seen = Seen()
+    Thread.detachNewThread {
+      let conn = accept(fd, nil, nil)
+      close(fd)
+      var limit = timeval(tv_sec: 5, tv_usec: 0)
+      setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+      var asked = ""
+      var buf = [UInt8](repeating: 0, count: 4096)
+      while !asked.contains("\r\n\r\n") {
+        let got = buf.withUnsafeMutableBytes { read(conn, $0.baseAddress, $0.count) }
+        if got <= 0 { break }
+        asked += String(decoding: buf[0..<got], as: UTF8.self)
+      }
+      let answer = Array("HTTP/1.1 200 X\r\nX-Asked: \(asked.prefix { $0 != " " })\r\n\(head)\r\n".utf8) + sent
+      _ = answer.withUnsafeBytes { write(conn, $0.baseAddress, $0.count) }
+      if !closes {
+        let got = buf.withUnsafeMutableBytes { read(conn, $0.baseAddress, $0.count) }
+        seen.left = got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+      }
+      close(conn)
+      seen.ended.signal()
+    }
+    return (base, { seen.ended.wait(); return seen.left })
+  }
+
+  // A live client that asks once and keeps no answer.
+  private func plain(_ base: String, _ limit: Int64 = 1 << 20) throws -> ProjectNameSDK {
+    func off() -> Value { .map(vm(("active", .bool(false)))) }
+    return try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("base", .string(base)), ("auth", off()),
+      ("feature", .map(vm(("cache", off()), ("retry", off())))),
+      ("limit", .map(vm(("buffer", .int(limit))))))))
+  }
+
+  // The media types a call answers as text, and what its point declares: a
+  // text of its own only in an SDK that has such an operation's reader.
+  private func texts() throws -> [(String, String)] {
+    let events = [(Self.eventType, "json")]
+    return try plain("http://h").getUtility().codec["raw"] == nil ? events : events + [("text/vtt", "raw")]
+  }
+
+  // What the SDK's own transport and body step make of one answer, text held
+  // to 64 bytes.
+  private func textRead(_ base: String, _ kind: String) throws -> Result {
+    let client = try plain(base, 64)
+    let utility = client.getUtility()
+    let ctx = plCtx(client, utility, nil)
+    ctx.op = Operation(vm(("name", .string("load"))))
+    ctx.point = vm(("response", .map(vm(("kind", .string(kind))))))
+    let answer = try utility.fetcher(
+      ctx, base, vm(("method", .string("GET")), ("headers", .map(VMap()))))
+    ctx.response = Response(try XCTUnwrap(answer.asMap))
+    ctx.result = Result(vm(("status", .int(200))))
+    return utility.resultBody(ctx)
+  }
+
+  // The server sends one byte past the bound, or a longer length alone.
+  func testATextPastLimitBufferIsLetGoBeforeItsServerEndsIt() throws {
+    let text = String(repeating: "x", count: 65)
+    let packed = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAC/6uooBAAAGe1X39BAAAA"))
+    for (type, kind) in try texts() {
+      for (head, sent) in [
+        ("", Array(text.utf8)),
+        ("Transfer-Encoding: chunked\r\n", Array("41\r\n\(text)\r\n".utf8)),
+        ("Content-Length: 65\r\n", []),
+        ("Content-Encoding: gzip\r\nContent-Length: \(packed.count + 1)\r\n", Array(packed)),
+      ] {
+        let server = heldOpen("Content-Type: \(type)\r\n\(head)", sent)
+        let result = try textRead(server.base, kind)
+        XCTAssertEqual("response_too_large", SdkRunner.errCode(result.err), "\(type) \(head)")
+        XCTAssertTrue(server.left(), "\(type) \(head)")
+      }
+    }
+  }
+
+  func testATextThatFitsLimitBufferArrivesWholePlainOrEncoded() throws {
+    let text = String(repeating: "y", count: 64)
+    let packed = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAC/6uspAwAAIulkkRAAAAA"))
+    for (type, kind) in try texts() {
+      for (encoding, sent) in [("identity", Array(text.utf8)), ("gzip", Array(packed))] {
+        let server = heldOpen("Content-Type: \(type)\r\nContent-Encoding: \(encoding)\r\n"
+          + "Content-Length: \(sent.count)\r\nConnection: close\r\n", sent)
+        let result = try textRead(server.base, kind)
+        XCTAssertNil(result.err, "\(type) \(encoding)")
+        XCTAssertEqual(text, result.text, "\(type) \(encoding)")
+        _ = server.left()
+      }
+    }
+  }
+
+  func testAnAnswerThatBreaksOffIsAnError() throws {
+    let title = String(repeating: "one ", count: 100)
+    let text = "{\"id\": \"mock01\", \"title\": \"\(title)\"}"
+    let data = Array(text.utf8)
+    let gzip = Array(try XCTUnwrap(Data(base64Encoded:
+      "H4sIAAAAAAAC/6tWykxRslJQys1PzjYwVNJRUCrJLMlJBQnl56UqjOLBg5VqAaaOKqCtAQAA")))
+    let deflate = Array(try XCTUnwrap(Data(base64Encoded:
+      "eNqrVspMUbJSUMrNT842MFTSUVAqySzJSQUJ5eelKoziwYOVagGgIJJL")))
+    let chunk = Array("\(String(data.count, radix: 16))\r\n\(text)\r\n".utf8)
+    let length = "Content-Length: \(data.count)"
+    let chunked = "Transfer-Encoding: chunked"
+    func half(_ all: [UInt8]) -> [UInt8] { Array(all[..<(all.count / 2)]) }
+    let endings: [(form: String, head: String, sent: [UInt8], whole: Bool)] = [
+      ("at its length", length, data, true),
+      ("at its last chunk", chunked, chunk + Array("0\r\n\r\n".utf8), true),
+      ("with its gzip data", "Content-Encoding: gzip", gzip, true),
+      ("with its deflate data", "Content-Encoding: deflate", deflate, true),
+      ("short of its length", length, half(data), false),
+      ("between two chunks", chunked, chunk, false),
+      ("inside a chunk", chunked, half(chunk), false),
+      ("inside its gzip data", "Content-Encoding: gzip", half(gzip), false),
+      ("inside its deflate data", "Content-Encoding: deflate", half(deflate), false),
+    ]
+    for (type, kind) in try [("application/json", "json")] + texts() {
+      for ending in endings {
+        // A compressed body that states no length and breaks off: URLSession gives what came, without an error.
+        if "application/json" != type && ending.form.hasPrefix("inside its") { continue }
+        let at = "\(type) that ends \(ending.form)"
+        let served = {
+          self.heldOpen("Content-Type: \(type)\r\n\(ending.head)\r\nConnection: close\r\n", ending.sent, closes: true)
+            .base
+        }
+        let base = served()
+        let client = try plain(base)
+        let utility = client.getUtility()
+        let ctx = plCtx(client, utility, nil)
+        ctx.point = vm(("response", .map(vm(("kind", .string(kind))))))
+        let spec = reqSpec()
+        spec.base = base
+        ctx.spec = spec
+        _ = try utility.makeRequest(ctx)
+        do {
+          _ = try utility.makeResponse(ctx)
+        } catch {
+          ctx.result?.err = error
+        }
+        let result = try XCTUnwrap(ctx.result, at)
+        XCTAssertEqual(ending.whole, result.err == nil, "\(at): \(String(describing: result.err))")
+        if ending.whole {
+          let record = result.body.asMap?.entries
+          let raw = "raw" == kind
+          XCTAssertEqual(Value.string(raw ? text : title), record?[raw ? "$body" : "title"], at)
+          continue
+        }
+        let res = try plain(served()).direct(vm(("path", .string("a"))))
+        XCTAssertEqual(Value.bool(false), res.entries["ok"], at)
+        XCTAssertNotNil(res.entries["err"], at)
+      }
+    }
+  }
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  func testADirectRequestGoesOutUnderItsOwnMethod() throws {
+    let methods = ["HEAD", "OPTIONS", "PURGE"]
+    func ask(_ base: String, _ method: String) throws -> VMap {
+      func off() -> Value { .map(vm(("active", .bool(false)))) }
+      let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("base", .string(base)), ("auth", off()),
+        ("allow", .map(vm(("method", .list([.string("HEAD"), .string("OPTIONS"), .string("PURGE")]))))),
+        ("feature", .map(vm(("cache", off()), ("retry", off())))))))
+      return client.direct(vm(("path", .string("a")), ("method", .string(method))))
+    }
+    let head = "Content-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n"
+    for method in methods {
+      let body = "HEAD" == method ? "" : "{\"id\":\"e1\"}"
+      let res = try ask(heldOpen(head, Array(body.utf8), closes: true).base, method)
+      XCTAssertEqual(Value.bool(true), res.entries["ok"], "\(method): \(res.entries["err"] ?? .null)")
+      XCTAssertEqual(Value.string(method), res.entries["headers"]?.asMap?.entries["x-asked"])
+      let id: Value? = "" == body ? nil : .string("e1")
+      XCTAssertEqual(id, res.entries["data"]?.asMap?.entries["id"], method)
+    }
+    let refused = try ask("http://127.0.0.1", "TRACE").entries["err"]?.asNative as? ProjectNameError
+    XCTAssertEqual("spec_method_allow", refused?.code)
+    XCTAssertTrue(refused?.message.contains("\"HEAD,OPTIONS,PURGE\"") == true, "\(refused?.message ?? "no error")")
+  }
+
+  // As a supplied transport's body may.
+  func testATextWhoseReadFailsIsAFailedReadOrACancelledCall() throws {
+    struct Cut: Error {}
+    for (cancel, code) in [(false, "response_body_read"), (true, "request_aborted")] {
+      let client = try plain("http://h")
+      var cancelled = false
+      let signal: () -> Bool = { cancelled }
+      let ctx = plCtx(client, client.getUtility(), vm(("signal", .nat(signal))))
+      let reader: () throws -> Data? = {
+        cancelled = cancel
+        throw Cut()
+      }
+      let response = Response(vm(("status", .int(200)), ("headers", .map(VMap())), ("stream", .nat(reader))))
+      XCTAssertThrowsError(try readText(ctx, response)) { raised in
+        XCTAssertEqual(code, SdkRunner.errCode(raised))
+        XCTAssertEqual(!cancel, (raised as? ProjectNameError)?.cause is Cut)
+      }
+    }
+  }
+
   func testEventStreamACleanedCopyMasksASecretInItAndCallsItNoFile() throws {
     let secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
     let ctx = try answered("load", answers(200, Self.eventType, "data: \(secret)\n\n"), vm(

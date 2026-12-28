@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	sdk "GOMODULE"
 )
@@ -98,6 +99,38 @@ func fhHeld(status int, body *fhLetGo) map[string]any {
 	res := fhResponse(status, map[string]any{"ok": status < 400}, nil)
 	res["body"] = body
 	return res
+}
+
+// fhSource gives its bytes, then ends, fails, or blocks until it is closed.
+type fhSource struct {
+	fhLetGo
+	text  string
+	sent  int
+	after error
+	shut  chan struct{}
+}
+
+func (s *fhSource) Read(p []byte) (int, error) {
+	if "" != s.text {
+		n := copy(p, s.text)
+		s.text, s.sent = s.text[n:], s.sent+n
+		return n, nil
+	}
+	if nil == s.after {
+		select {
+		case <-s.shut:
+		case <-time.After(3 * time.Second):
+		}
+		return 0, io.ErrClosedPipe
+	}
+	return 0, s.after
+}
+
+func (s *fhSource) Close() error {
+	if 0 == s.count() && nil != s.shut {
+		close(s.shut)
+	}
+	return s.fhLetGo.Close()
 }
 
 // fhRecorder is a mock transport recording every call, replying via an

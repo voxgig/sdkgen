@@ -99,11 +99,11 @@ function rustListMatch(entity: any): string {
 }
 
 
-// Option pairs as a map of `jo` calls; with an indent, one pair to a line and
-// a nested map on its key's line.
-function rustOptions(pairs: OptionPairs, indent?: string): string {
-  const pair = ([k, v]: [string, any, string?]): string =>
-    '(' + JSON.stringify(k) + ', ' + (Array.isArray(v) ? rustOptions(v) : v) + ')'
+// Option pairs as a map of `jo` calls; with an indent, one pair to a line as
+// deep as `depth` nests, and a map below on its key's line.
+function rustOptions(pairs: OptionPairs, indent?: string, depth: number = 1): string {
+  const pair = ([k, v]: [string, any, string?]): string => '(' + JSON.stringify(k) + ', ' +
+    (Array.isArray(v) ? rustOptions(v, depth < 2 ? undefined : indent + '    ', depth - 1) : v) + ')'
   if (null == indent) {
     return 'jo(vec![' + pairs.map(pair).join(', ') + '])'
   }

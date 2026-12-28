@@ -364,7 +364,8 @@ impl PagingFeature {
         if number.is_nullish() {
             number = next_mark(getp(&body, "next_page"));
         }
-        match link(&number, &mode).filter(|_| whole(&number).is_none()) {
+        let along = ["nextPage", "next_page"].iter().find_map(|name| link(&getp(&body, name), &mode));
+        match along.filter(|_| whole(&number).is_none()) {
             Some(href) => {
                 if !named("next") && getp(&paging, "next").is_nullish() {
                     setp(&paging, "next", Value::str(href));
@@ -488,7 +489,7 @@ fn whole(val: &Value) -> Option<i64> {
 // The link a value holds. HAL writes one as an object.
 fn link(val: &Value, mode: &str) -> Option<String> {
     if vs::is_map(val) {
-        return ["href", "url"].iter().find_map(|name| match mark(getp(val, name)) {
+        return ["href", "url", "uri"].iter().find_map(|name| match mark(getp(val, name)) {
             Value::Str(href) => Some(href),
             _ => None,
         });

@@ -11,6 +11,8 @@ local ascii = require("utility.ascii")
 
 local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
 local CONFIG = PROBE:get_root_ctx().config
+-- Only an SDK with an operation that answers a text carries its reader.
+local READS_TEXT = type((PROBE:get_utility().codec or {}).raw) == "function"
 
 -- Busted's progress marks share stdout, so a suite line starts a line of
 -- its own.
@@ -59,8 +61,14 @@ local len = tonumber(headers["content-length"] or "0") or 0
 if 0 < len then body = conn:receive(len) or "" end
 local out = answer.body or ""
 conn:send("HTTP/1.1 " .. (answer.status or 200) .. " OK\r\nContent-Type: " ..
-  (answer.type or "application/json") .. "\r\nContent-Length: " .. #out ..
-  "\r\nConnection: close\r\n\r\n" .. out)
+  (answer.type or "application/json") .. "\r\n" ..
+  (answer.more or "Content-Length: " .. #out .. "\r\nConnection: close\r\n") .. "\r\n" .. out)
+-- With headers of the answer's own the body is no end: the client is to go,
+-- unless they say that the connection closes.
+if answer.more ~= nil and answer.more:find("^Connection: close") == nil then
+  conn:settimeout(5)
+  conn:receive(1)
+end
 conn:close()
 local hex = function(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 io.write(hex(line or ""), "\n", hex(headers["content-type"] or ""), "\n", hex(body), "\n")
@@ -87,7 +95,8 @@ local function serve(answer)
   local afile = os.tmpname()
   f = assert(io.open(afile, "w"))
   f:write("return { status = ", tostring(answer.status or 200), ", type = ",
-    lua_string(answer.type or "application/json"), ", body = ", lua_string(answer.body or ""), " }")
+    lua_string(answer.type or "application/json"), ", body = ", lua_string(answer.body or ""),
+    ", more = ", answer.more ~= nil and lua_string(answer.more) or "nil", " }")
   f:close()
   local proc = assert(io.popen(interpreter() .. " " .. script .. " " .. afile, "r"))
   local port = proc:read("*l")
@@ -973,6 +982,171 @@ describe("codec", function()
       end
     end)
   end
+end)
+
+
+-- An answer that is text is read to one byte past limit.buffer. The server
+-- has more to send, or says so, and waits for the client to go.
+describe("codec: a text answer past limit.buffer", function()
+  local BOUND = 5000
+  local LONG = string.rep("x", 8192)
+  -- 10,000 letters, in a body that is longer than they need.
+  local PACKED = unhex("1f8b08000000000002ffedc1010d000000c2a0da8f6f0e37a0000000000000000000e0df00a3a4550d10270000") .. string.rep("\0", 4096)
+
+  local function refused(point, media, body, more)
+    if point.kind == "raw" and not READS_TEXT then
+      return
+    end
+    local server = serve({ type = media, body = body, more = more })
+    local client = sdk.new(runner.at_path({ base = server.base, auth = { active = false },
+      limit = { buffer = BOUND }, feature = { retry = { active = false }, cache = { active = false } } }))
+    local utility = client:get_utility()
+    local ctx = utility.make_context({ opname = "load", client = client, utility = utility }, client:get_root_ctx())
+    ctx.point = { response = point }
+    ctx.spec = require("core.spec").new({ base = server.base, path = "thing", method = "GET", headers = {}, step = "s" })
+    local began = require("socket").gettime()
+    for _, step in ipairs({ "make_request", "make_response", "make_result" }) do
+      local _, err = utility[step](ctx)
+      assert.is_nil(err)
+    end
+    assert.is_true(require("socket").gettime() - began < 3, "it was read to its end")
+    assert.are.equal("response_too_large", code_of(ctx.result.err))
+    server.arrived()
+  end
+
+  for how, frame in pairs({
+    ["with no length"] = { LONG, "" },
+    ["in chunks"] = { "2000\r\n" .. LONG .. "\r\n", "Transfer-Encoding: chunked\r\n" },
+    ["with a length past it"] = { "", "Content-Length: " .. BOUND + 1 .. "\r\n" },
+    ["compressed"] = { PACKED, "Content-Encoding: gzip\r\nContent-Length: " .. #PACKED + 1 .. "\r\n" },
+  }) do
+    it(how .. " is refused before it ends", function()
+      refused({ kind = "json", media = "application/json" }, "text/event-stream", frame[1], frame[2])
+      refused({ kind = "raw", media = "text/vtt" }, "text/vtt", frame[1], frame[2])
+    end)
+  end
+end)
+
+
+-- A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+describe("codec: the method of a direct request", function()
+  local METHODS = { "HEAD", "OPTIONS", "PURGE" }
+  local function ask(base, method)
+    return sdk.new(runner.at_path({ base = base, auth = { active = false }, allow = { method = METHODS },
+      feature = { retry = { active = false }, cache = { active = false } } })):direct({ path = "a", method = method })
+  end
+
+  for _, method in ipairs(METHODS) do
+    it(method .. " goes out as it is", function()
+      local server = serve({ body = method == "HEAD" and "" or '{"id":"e1"}',
+        more = "Connection: close\r\nContent-Length: 11\r\n" })
+      local res = ask(server.base, method)
+      assert.are.equal(method, server.arrived().line:match("^%S+"))
+      assert.are.same({ true, 200 }, { res.ok, res.status })
+      assert.are.same(method ~= "HEAD" and { id = "e1" } or nil, res.data)
+    end)
+  end
+
+  it("one the client does not allow is refused, by the names it does", function()
+    local res = ask("http://127.0.0.1", "TRACE")
+    assert.are.same({ false, "spec_method_allow" }, { res.ok, res.err.code })
+    assert.is_truthy(res.err.msg:find('"HEAD,OPTIONS,PURGE"', 1, true))
+  end)
+end)
+
+
+-- A connection that ends in the middle of an answer.
+describe("codec: an answer that breaks off", function()
+  local LINES = string.rep("data: one\n\n", 40)
+  local TITLE = string.rep("one ", 100)
+  local function half(data) return data:sub(1, #data // 2) end
+  local function chunk(data) return string.format("%x\r\n%s\r\n", #data, data) end
+
+  local kinds = {
+    {
+      name = "a JSON answer", type = "application/json", point = { kind = "json" },
+      text = '{"id":"mock01","title":"' .. TITLE .. '"}', body = { id = "mock01", title = TITLE },
+      gzip = unhex("1f8b08000000000002ffab56ca4c51b252cacd4fce363054d2512ac92cc949050ae4e7a52a8ce2c183956a01eca185c4aa010000"),
+      deflate = unhex("78daab56ca4c51b252cacd4fce363054d2512ac92cc949050ae4e7a52a8ce2c183956a01f82691eb"),
+    },
+    {
+      name = "an event stream", type = "text/event-stream", point = { kind = "json" },
+      text = LINES, body = { ["$body"] = LINES },
+      gzip = unhex("1f8b08000000000002ff4b492c49b452c8cf4be5e24a19650e1d2600a137a408b8010000"),
+      deflate = unhex("78da4b492c49b452c8cf4be5e24a19650e1d2600d13f8391"),
+    },
+  }
+  kinds[3] = setmetatable({ name = "a declared text", type = "text/csv",
+    point = { kind = "raw", media = "text/csv" } }, { __index = kinds[2] })
+
+  -- Each form of its end: the headers, what is sent of the body, and whether
+  -- that is all of it.
+  local ends = {
+    ["at its length"] = function(k) return "Content-Length: " .. #k.text, k.text, true end,
+    ["at its last chunk"] = function(k) return "Transfer-Encoding: chunked", chunk(k.text) .. "0\r\n\r\n", true end,
+    ["with its gzip data"] = function(k) return "Content-Encoding: gzip", k.gzip, true end,
+    ["with its deflate data"] = function(k) return "Content-Encoding: deflate", k.deflate, true end,
+    ["short of its length"] = function(k) return "Content-Length: " .. #k.text, half(k.text), false end,
+    ["between two chunks"] = function(k) return "Transfer-Encoding: chunked", chunk(k.text), false end,
+    ["inside a chunk"] = function(k) return "Transfer-Encoding: chunked", half(chunk(k.text)), false end,
+    ["inside its gzip data"] = function(k) return "Content-Encoding: gzip", half(k.gzip), false end,
+    ["inside its deflate data"] = function(k) return "Content-Encoding: deflate", half(k.deflate), false end,
+  }
+
+  local function client_of(base)
+    return sdk.new(runner.at_path({ base = base, auth = { active = false },
+      feature = { retry = { active = false }, cache = { active = false } } }))
+  end
+
+  for _, kind in ipairs(kinds) do
+    for form, ending in pairs(ends) do
+      it(kind.name .. " that ends " .. form, function()
+        if kind.point.kind == "raw" and not READS_TEXT then
+          return
+        end
+        local more, sent, whole = ending(kind)
+        local answer = { type = kind.type, body = sent, more = "Connection: close\r\n" .. more .. "\r\n" }
+        local server = serve(answer)
+        local client = client_of(server.base)
+        local utility = client:get_utility()
+        local ctx = utility.make_context({ opname = "load", client = client, utility = utility }, client:get_root_ctx())
+        ctx.point = { response = kind.point }
+        ctx.spec = require("core.spec").new({ base = server.base, path = "thing", method = "GET", headers = {}, step = "s" })
+        utility.make_request(ctx)
+        utility.make_response(ctx)
+        server.arrived()
+        assert.are.same({ whole, whole }, { ctx.result.ok, ctx.result.err == nil })
+        if whole then
+          assert.are.same(kind.body, ctx.result.body)
+          return
+        end
+        server = serve(answer)
+        local res = client_of(server.base):direct({ path = "thing" })
+        server.arrived()
+        assert.are.same({ false, false }, { res.ok, res.err == nil })
+      end)
+    end
+  end
+
+  -- As a supplied transport's body may.
+  it("a text whose read fails is a failed read, or a cancelled call", function()
+    for code, cancel in pairs({ response_body_read = false, request_aborted = true }) do
+      local cancelled, chunks = false, { "data: " }
+      local client = client_of("http://127.0.0.1")
+      local ctx = client:get_utility().make_context({ opname = "load", client = client, utility = client:get_utility(),
+        ctrl = { signal = function() return cancelled end } }, client:get_root_ctx())
+      local text, err = require("utility.response_body").read_text(ctx, require("core.response").new({
+        status = 200, headers = {}, body = function()
+          if #chunks > 0 then return table.remove(chunks) end
+          cancelled = cancel
+          error("gone", 0)
+        end,
+      }))
+      assert.is_nil(text)
+      assert.are.equal(code, code_of(err))
+      assert.are.equal(not cancel and "gone" or nil, err:cause())
+    end
+  end)
 end)
 
 

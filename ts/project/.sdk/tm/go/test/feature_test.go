@@ -805,38 +805,6 @@ func (k fhKind) read(t *testing.T, ms int, base string, fetch any, signal contex
 	return ctx.Result
 }
 
-// fhSource gives its bytes, then ends, fails, or blocks until it is closed.
-type fhSource struct {
-	fhLetGo
-	text  string
-	sent  int
-	after error
-	shut  chan struct{}
-}
-
-func (s *fhSource) Read(p []byte) (int, error) {
-	if "" != s.text {
-		n := copy(p, s.text)
-		s.text, s.sent = s.text[n:], s.sent+n
-		return n, nil
-	}
-	if nil == s.after {
-		select {
-		case <-s.shut:
-		case <-time.After(3 * time.Second):
-		}
-		return 0, io.ErrClosedPipe
-	}
-	return 0, s.after
-}
-
-func (s *fhSource) Close() error {
-	if 0 == s.count() && nil != s.shut {
-		close(s.shut)
-	}
-	return s.fhLetGo.Close()
-}
-
 // The headers of an answer come at once and its body later: the deadline and
 // the caller's cancel hold until the body has been read.
 func TestFeatureTimeoutBody(t *testing.T) {
@@ -962,7 +930,7 @@ func TestFeatureTimeoutBody(t *testing.T) {
 	t.Run("a-body-that-breaks-off-keeps-its-error", func(t *testing.T) {
 		cut := errors.New("cut")
 		result := text.read(t, 20000, "http://h", answered(text, map[string]any{"body": &fhSource{text: "x", after: cut}}), nil, nil)
-		if !errors.Is(result.Err, cut) {
+		if "response_body_read" != code(result) || !errors.Is(result.Err, cut) {
 			t.Errorf("expected the cut, got %v", result.Err)
 		}
 	})
@@ -2736,6 +2704,14 @@ const fhPagingCases = `[
   {"name": "a next link whose URL holds a comma", "query": ["page"],
     "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
     "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next page given as an object", "query": ["page"],
+    "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+      {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+    "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count beside a link that is not next", "query": ["page"],
     "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
     "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},

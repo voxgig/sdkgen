@@ -103,6 +103,7 @@ function makeClient(spec) {
     const e = new Error(msg)
     e.code = code
     e.isSdkError = true
+    e.sdk = 'ProjectName'
     return e
   }
 

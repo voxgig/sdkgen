@@ -299,6 +299,11 @@ static void answer(int c) {
     reply(c, "200 OK", "application/json", "{\"after\":100}");
   } else if (0 == strcmp(path, "/head")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n");
+  } else if (0 == strcmp(path, "/asked")) {
+    char head[256];
+    snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n"
+      "X-Asked: %s\r\n\r\n%s", method, 0 == strcmp(method, "HEAD") ? "" : "{\"id\":\"e1\"}");
+    say(c, head);
   } else if (0 == strcmp(path, "/moved")) {
     say(c, "HTTP/1.1 302 Found\r\nLocation: /length\r\nContent-Length: 0\r\n\r\n");
   } else if (0 == strcmp(path, "/missing")) {
@@ -331,6 +336,24 @@ static void answer(int c) {
   } else if (0 == strcmp(path, "/truncated")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
       "{\"short\":");
+  } else if (0 == strncmp(path, "/cut-", 5)) {
+    // Half of what each sends: a chunk without the last one, a part of a
+    // chunk, and the start of coded data that its connection ends.
+    static const char gzip[] = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x4b\x49\x2c\x49\xb4\x52\xc8\xcf";
+    static const char deflate[] = "\x78\xda\x4b\x49\x2c\x49\xb4\x52\xc8\xcf\x4b\xe5";
+    bool events = NULL != strstr(target, "?events");
+    say(c, events ? "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+      : "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n");
+    if (0 == strcmp(path, "/cut-gzip")) {
+      say(c, "Content-Encoding: gzip\r\n\r\n");
+      if (write(c, gzip, sizeof(gzip) - 1) < 0) return;
+    } else if (0 == strcmp(path, "/cut-deflate")) {
+      say(c, "Content-Encoding: deflate\r\n\r\n");
+      if (write(c, deflate, sizeof(deflate) - 1) < 0) return;
+    } else {
+      say(c, "Transfer-Encoding: chunked\r\n\r\nb\r\ndata: one\n\n");
+      if (0 == strcmp(path, "/cut-chunks")) say(c, "\r\n");
+    }
   } else {
     reply(c, "400 Bad Request", "application/json", "{}");
   }
@@ -828,6 +851,20 @@ int main(void) {
       failed[i][0]);
   }
 
+  // An answer that its connection cuts short is none, whatever it holds.
+  const char* cut[][2] = {
+    { "/cut-chunks", "ended before its last chunk" }, { "/cut-chunk", "ended before its last chunk" },
+    { "/cut-gzip", "gzip" }, { "/cut-deflate", "deflate" },
+  };
+  events.client = sdk;
+  events.utility = sdk_get_utility(sdk);
+  for (size_t i = 0; i < 8; i++) {
+    snprintf(url, sizeof(url), "%s%s%s", base, cut[i / 2][0], 0 == i % 2 ? "" : "?events");
+    err = NULL;
+    CHECK(NULL == http_fetch(make_context_util(events, NULL), url, cmap(2, "method", v_str("GET"),
+      "headers", v_map()), &err) && mentions(err, "fetch_transport", cut[i / 2][1]), url);
+  }
+
   err = NULL;
   CHECK(NULL == fetch(sdk, base, cmap(2, "method", v_str("GET"),
     "headers", cmap(1, "x-split", v_str("one\r\nInjected: two"))), &err) &&
@@ -880,6 +917,27 @@ int main(void) {
     "path", v_str("/length")), &err);
   CHECK(NULL == err && v_eq(getp(direct, "ok"), v_bool(true)), "a direct request goes live");
   CHECK_STR_EQ(get_str(getp(direct, "data"), "framing"), "length", "and reads the response");
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  const char* methods[] = { "HEAD", "OPTIONS", "PURGE" };
+  ProjectNameSDK* any = projectname_sdk_new(at_path(cmap(4, "base", v_str(base),
+    "auth", cmap(1, "active", v_bool(false)),
+    "allow", cmap(2, "op", clist(1, v_str("direct")),
+      "method", clist(3, v_str(methods[0]), v_str(methods[1]), v_str(methods[2]))),
+    "feature", cmap(2, "retry", cmap(1, "active", v_bool(false)), "cache", cmap(1, "active", v_bool(false))))), NULL);
+  for (size_t i = 0; i < 3; i++) {
+    err = NULL;
+    direct = sdk_direct(any, cmap(2, "method", v_str(methods[i]), "path", v_str("/asked")), &err);
+    CHECK(NULL == err && v_eq(getp(direct, "ok"), v_bool(true)), methods[i]);
+    CHECK_STR_EQ(get_str(getp(direct, "headers"), "x-asked"), methods[i], "goes out as it is");
+    CHECK(0 == i ? v_is_noval(getp(direct, "data"))
+      : 0 == strcmp(get_str(getp(direct, "data"), "id"), "e1"), "and is answered");
+  }
+  err = NULL;
+  direct = sdk_direct(any, cmap(2, "method", v_str("TRACE"), "path", v_str("/asked")), &err);
+  CHECK(v_eq(getp(direct, "ok"), v_bool(false)) &&
+    NULL != strstr(voxgig_jsonify(getp(direct, "err"), NULL), "HEAD,OPTIONS,PURGE"),
+    "another is refused, by the names the client allows");
 
   // The fetcher follows each hop, relative Location and all, and answers a
   // "manual" fetch with the 3xx.

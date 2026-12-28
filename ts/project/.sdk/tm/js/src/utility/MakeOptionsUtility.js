@@ -125,7 +125,7 @@ function makeOptions(ctx) {
     ;[config, cfgopts] = setExchange(struct, config, cfgopts, set)
   }
 
-  const fdefaults = featureDefaults(struct, config.feature, opts.feature)
+  const fdefaults = featureDefaults(struct, config.feature, opts, cfgopts)
   if (fdefaults !== opts.feature) {
     opts = { ...opts, feature: fdefaults }
   }
@@ -584,14 +584,29 @@ function optionPath(id) {
 }
 
 
+// Whether a feature starts: its switch may sit outside the feature map.
+/**
+ * @param {string} name
+ * @param {any} dflt
+ * @param {any[]} layers
+ * @returns {boolean}
+ */
+function starts(name, dflt, layers) {
+  const path = featurePath(name, 'active')
+  return true === (layers.map((layer) => walk(layer, path)).find((val) => null != val) ?? dflt.active)
+}
+
+
 // The model's options for a feature sit beneath the caller's.
 /**
  * @param {StructUtility} struct
  * @param {any} cfgfeature
- * @param {any} feature
+ * @param {any} opts
+ * @param {any} cfgopts
  * @returns {Record<string, any>}
  */
-function featureDefaults(struct, cfgfeature, feature) {
+function featureDefaults(struct, cfgfeature, opts, cfgopts) {
+  const feature = opts.feature
   if (null != feature && !isMap(feature)) {
     return feature
   }
@@ -600,7 +615,7 @@ function featureDefaults(struct, cfgfeature, feature) {
   for (const name of Object.keys(cfgfeature || {})) {
     const dflt = cfgfeature[name]?.options
     const given = out[name]
-    if (!isMap(dflt) || (null == given && true !== dflt.active) ||
+    if (!isMap(dflt) || (null == given && !starts(name, dflt, [opts, cfgopts])) ||
       (null != given && !isMap(given))) {
       continue
     }

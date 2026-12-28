@@ -768,6 +768,33 @@ let () =
         | None -> failwith "test.active: a client has no root context"
       end)
 
+(* A feature that starts has the settings the model gives it, whether its
+ * switch alone is given or the model starts it, and wherever this SDK sets the
+ * switch. *)
+let () =
+  test "construction.a feature that starts has the model's settings" (fun () ->
+      let config = Sdk_config.make_config in
+      let entries v = match v with Map m -> m.entries | _ -> [] in
+      let features = entries (getp (config ()) "feature") in
+      let at path node = Sdk_option.walk node (String.split_on_char '.' path) in
+      let held = ref 0 in
+      List.iter (fun on ->
+          let options = filled (turning_on on) in
+          match made_under options (config ()) with
+          | Error e -> failwith ("features: a client was refused: " ^ e.err_msg)
+          | Ok made ->
+            List.iter (fun (name, own) ->
+                if is_true (at (active_path name) made) then
+                  List.iter (fun (key, value) ->
+                      let path = path_of "feature" ^ "." ^ name ^ "." ^ key in
+                      match at path options with
+                      | (Noval | Null) when key <> "active" ->
+                        check ("features: " ^ path) (veq value (at path made));
+                        incr held
+                      | _ -> ()) (entries (getp own "options"))) features)
+        ([] :: List.map (fun (name, _) -> [name]) features);
+      Printf.printf "features: a client held %d setting(s) of the model\n" !held)
+
 (* A list a caller passes replaces the option's default whole, and one left
  * unset holds the default. *)
 let () =

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString } from './utility_kotlin'
+import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString, kotlinOptions, quickOptions } from './utility_kotlin'
 import { fileLang } from './fileexample_kotlin'
 
 import { LANG, kotlinAccessor } from './Language_kotlin'
@@ -377,21 +377,16 @@ The entity name (read-only property).
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`kotlin
-val feature = mutableMapOf<String, Any?>(
-`)
-        off.map((f: any) => {
-          Content(`    "${f.name}" to mapOf("active" to true),
-`)
-        })
-        Content(`)
-val client = ${SDK}(mutableMapOf<String, Any?>("feature" to feature))
+\`\`\`kotlin
+val client = ${SDK}(${kotlinOptions(options, 'mapOf(', 2)})
 \`\`\`
 
 `)

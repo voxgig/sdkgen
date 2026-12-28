@@ -30,17 +30,27 @@ module ProjectNameUtilities
     end
     if result && response && result.err.nil? && !(response.body || response.stream).nil? &&
         ProjectNameUtilities.event_answer?(ctx, result.status, response.headers)
-      result.err = ProjectNameUtilities.read_events(ctx, response, result)
+      begin
+        result.err = ProjectNameUtilities.read_events(ctx, response, result)
+      rescue StandardError => e
+        result.err = ProjectNameUtilities.read_error(ctx, result.status, result.headers, e)
+      end
       return result
     end
+    sent = ctx.spec ? ctx.spec.headers : nil
+    raised = nil
     if result && response && response.json_func && (response.body || response.json_only)
-      result.body = response.json_func.call
+      begin
+        result.body = response.json_func.call
+      rescue StandardError => e
+        raised = e
+        result.err = BodyError.call(ctx, result.status, result.headers, sent, result.err, e)
+      end
     elsif result && response && !result.err.nil?
       ProjectNameUtilities.cancel_body(response)
     end
     result.text = response.body if result && response && response.body.is_a?(String)
-    if result && response && response.unreadable
-      sent = ctx.spec ? ctx.spec.headers : nil
+    if result && response && response.unreadable && raised.nil?
       result.err = UnreadableBody.call(ctx, result.status, result.headers, response.body,
                                        sent, result.err)
     end
@@ -98,7 +108,11 @@ module ProjectNameUtilities
   # @param response [ProjectNameResponse]
   # @return [String, ProjectNameError]
   def self.read_text(ctx, response)
-    bytes = read_bounded(ctx, response, max_buffer(ctx), "response_too_large")
+    bytes = begin
+      read_bounded(ctx, response, max_buffer(ctx), "response_too_large")
+    rescue StandardError => e
+      read_error(ctx, response.status, response.headers, e)
+    end
     bytes.is_a?(ProjectNameError) ? bytes : body_text(bytes)
   end
 
@@ -117,6 +131,26 @@ module ProjectNameUtilities
     entry = OPTION["limit.buffer"]
     numeric_option(option(ctx, entry),
       numeric_option(ProjectNameStruct.getpath(ProjectNameSchema::OPTSPEC, entry["path"]), RAW_DEFAULT_MAX))
+  end
+
+  # The most bytes a transport reads of an answer that is text: one past the
+  # bound, by which it is refused, and none where it states a length past it.
+  # Nil for an answer that is read whole, as each one to a raw request is.
+  # @param ctx [ProjectNameContext]
+  # @param status [Integer]
+  # @param headers [Hash]
+  # @return [Integer, nil]
+  def self.text_bound(ctx, status, headers)
+    declared = ProjectNameStruct.getprop(ctx.point, "response")
+    text = if ProjectNameStruct.getprop(declared, "kind") == "raw"
+             status < 400 && ProjectNameStruct.getprop(declared, "binary") != true
+           else
+             ctx.out["direct"].nil? && event_answer?(ctx, status, headers)
+           end
+    return nil unless text
+    stated = header_integer(headers, "content-length")
+    max = max_buffer(ctx)
+    stated == UNFIT || (!stated.nil? && max < stated) ? 0 : max + 1
   end
 
   # @param body [Object]
@@ -271,6 +305,41 @@ module ProjectNameUtilities
       ctx.make_error("response_content_type", "response: expected JSON, got #{ctype} (#{detail})")
     end
   }
+
+  # What a transport's json raised, as a call reports it.
+  # @param ctx [ProjectNameContext]
+  # @param status [Integer]
+  # @param headers [Hash, nil]
+  # @param sent [Hash, nil]
+  # @param failed [Exception, String, nil]
+  # @param err [StandardError]
+  # @return [Exception, String]
+  BodyError = ->(ctx, status, headers, sent, failed, err) {
+    if err.is_a?(JSON::ParserError) || err.is_a?(EncodingError)
+      UnreadableBody.call(ctx, status, headers, nil, sent, failed)
+    else
+      failed || ProjectNameUtilities.read_error(ctx, status, headers, err)
+    end
+  }
+
+  # A body that stopped before its end, named by the failure's kind alone: its
+  # message can carry a value.
+  # @param ctx [ProjectNameContext]
+  # @param status [Integer]
+  # @param headers [Hash, nil]
+  # @param err [StandardError]
+  # @return [ProjectNameError]
+  def self.read_error(ctx, status, headers, err)
+    return err if err.is_a?(ProjectNameError)
+    if ProjectNameControl.cancelled?(ctx.ctrl&.signal)
+      return ctx.make_error("request_aborted", "request: aborted by the caller's signal")
+    end
+    ctype = header_value(headers, "content-type")
+    out = ctx.make_error("response_body_read", "response: body could not be read (#{err.class.name}) " \
+      "(HTTP #{status}, content-type #{ctype.empty? ? 'none' : ctype})")
+    out.failure = err
+    out
+  end
 
   # Cleaned whole: a secret the bound would split could leave its prefix.
   # @param ctx [ProjectNameContext]

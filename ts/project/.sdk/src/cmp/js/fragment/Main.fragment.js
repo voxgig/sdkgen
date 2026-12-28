@@ -3,7 +3,7 @@ const { inspect } = require('node:util')
 
 const { config } = require('./Config')
 const { Utility } = require('./utility/Utility')
-const { hasBody, noBody, unreadableBody } = require('./utility/ResultBodyUtility')
+const { bodyError, hasBody, noBody } = require('./utility/ResultBodyUtility')
 const { headerValue, isBinaryResponse, isEventStream, jsonText } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { cancelBody } = require('./utility/TransferUtility')
@@ -270,15 +270,15 @@ class ProjectNameSDK {
           }
         }
         catch (parseErr) {
-          if ('SyntaxError' !== parseErr?.name) {
+          if (true === fetchdef.signal?.aborted && 'SyntaxError' !== parseErr?.name) {
             throw parseErr
           }
-          text = text ?? parseErr.text
-          err = events && null != text ? undefined : unreadableBody(ctx, {
+          text = text ?? parseErr?.text
+          err = events && null != text ? undefined : bodyError(ctx, {
             status, headers, text, sent: fetchdef.headers,
             failed: 200 <= status && status < 300 ? undefined :
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
-          })
+          }, parseErr)
         }
       }
 

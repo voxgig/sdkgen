@@ -182,6 +182,12 @@ object SdkTestSupport {
       ("feature." + entry.feature + "." + entry.key) -> id
   }.toMap
 
+  // Whether this SDK has an option of that id that a caller can still set.
+  def takesOption(id: String): Boolean = {
+    val entry = OptionUtility.OPTION.get(id)
+    entry != null && entry.active && entry.retired == null
+  }
+
   // Where this SDK sets an option a test names by its id or by a path it was
   // set at, and back. A name no option has, beneath one that has, follows it.
   def pathOf(name: String): String =

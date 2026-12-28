@@ -167,7 +167,7 @@ defmodule ProjectName.MakeOptions do
         {config, cfgopts}
       end
 
-    feature_defaults(opts, S.getprop(config, "feature"))
+    feature_defaults(opts, cfgopts, S.getprop(config, "feature"))
 
     map_utility(ctx, read(opts, "utility"))
 
@@ -755,8 +755,15 @@ defmodule ProjectName.MakeOptions do
       S.ismap(count) and length(S.keysof(count)) == 1 and S.getprop(count, "min") == 1
   end
 
+  # Whether a feature starts: its switch may sit outside the feature map.
+  defp starts(name, dflt, layers) do
+    path = O.feature_path(name, "active")
+    given = layers |> Enum.map(&O.walk(&1, path)) |> Enum.find(&(&1 != nil))
+    if(given == nil, do: S.getprop(dflt, "active"), else: given) == true
+  end
+
   # The model's options for a feature sit beneath the caller's.
-  defp feature_defaults(opts, cfgfeature) do
+  defp feature_defaults(opts, cfgopts, cfgfeature) do
     given = S.getprop(opts, "feature")
 
     if S.ismap(cfgfeature) and (given == nil or S.ismap(given)) do
@@ -766,7 +773,7 @@ defmodule ProjectName.MakeOptions do
       Enum.each(S.keysof(cfgfeature), fn name ->
         dflt = S.getprop(S.getprop(cfgfeature, name), "options")
         fopts = S.getprop(out, name)
-        wanted = if fopts == nil, do: S.getprop(dflt, "active") == true, else: S.ismap(fopts)
+        wanted = if fopts == nil, do: starts(name, dflt, [opts, cfgopts]), else: S.ismap(fopts)
 
         if S.ismap(dflt) and wanted, do: S.setprop(out, name, overlay(S.clone(dflt), fopts))
       end)

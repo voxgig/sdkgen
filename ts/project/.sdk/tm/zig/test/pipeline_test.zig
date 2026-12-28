@@ -2527,6 +2527,39 @@ test "construction: test.active switches test mode on" {
     try testing.expect(h.veq(sdk.option.feature_option(offctx, "test", "active"), h.vbool(false)));
 }
 
+// A feature that starts has the settings the model gives it, whether its switch
+// alone is given or the model starts it, and wherever this SDK sets the switch.
+test "construction: a feature that starts has the model's settings" {
+    const features = h.getp(sdk.make_config(), "feature");
+    if (features != .object) return;
+    const known = features.object.data.keys();
+    var held: usize = 0;
+    for (0..known.len + 1) |on| {
+        const options = fh.filled(try turningOn(if (on < known.len) known[on .. on + 1] else &.{}, false));
+        const made = switch (madeUnder(options, sdk.make_config())) {
+            .ok => |opts| opts,
+            .err => |e| {
+                std.debug.print("{s}\n", .{e.msg});
+                return error.ClientRefused;
+            },
+        };
+        for (known) |name| {
+            const own = h.getp(h.getp(features, name), "options");
+            if (own != .object or !h.veq(sdk.option.walk(made, try activePath(name)), h.vbool(true))) continue;
+            for (own.object.data.keys(), own.object.data.values()) |key, value| {
+                const path = try std.fmt.allocPrint(h.A(), "{s}.{s}.{s}", .{ fh.path_of("feature"), name, key });
+                if (std.mem.eql(u8, "active", key) or sdk.option.walk(options, path) != .null) continue;
+                if (!h.veq(value, sdk.option.walk(made, path))) {
+                    std.debug.print("{s} is not the model's\n", .{path});
+                    return error.SettingLost;
+                }
+                held += 1;
+            }
+        }
+    }
+    std.debug.print("features: a client held {d} setting(s) of the model\n", .{held});
+}
+
 // A list a caller passes replaces the option's default whole, and one left
 // unset holds the default.
 test "construction: a list option replaces its default" {
@@ -2913,9 +2946,13 @@ fn eventClient(answer: Value, sdkopts: Value) !*sdk.SDK {
 
 // One operation through the pipeline's own steps, whose request is answered so.
 fn eventCall(opname: []const u8, answer: Value, sdkopts: Value) !*sdk.Context {
+    return controlledCall(opname, answer, sdkopts, null);
+}
+
+fn controlledCall(opname: []const u8, answer: Value, sdkopts: Value, ctrl: ?Value) !*sdk.Context {
     const client = try eventClient(answer, sdkopts);
     const utility = client.get_utility();
-    const ctx = plCtx(client, utility, null);
+    const ctx = plCtx(client, utility, ctrl);
     ctx.op = sdk.Operation.make(h.jo(&.{.{ "name", h.vstr(opname) }}));
     ctx.point = h.jo(&.{
         .{ "response", h.jo(&.{ .{ "kind", h.vstr("json") }, .{ "media", h.vstr("application/json") } }) },
@@ -2985,6 +3022,35 @@ test "pipeline event stream: a stream a transport hands over is read once, and l
     try testing.expectEqualStrings("response_too_large", refused.err.?.code);
     try testing.expectEqual(@as(usize, 2), long.read);
     try testing.expectEqual(@as(usize, 1), long.released);
+}
+
+test "pipeline event stream: one whose read fails is a failed read, or a cancelled call" {
+    const Cut = struct {
+        cancel: bool,
+        flag: std.atomic.Value(bool) = .init(false),
+
+        fn next(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+            const self: *@This() = @ptrCast(@alignCast(p));
+            self.flag.store(self.cancel, .seq_cst);
+            return error.ConnectionGone;
+        }
+    };
+    const cases = [_]struct { cancel: bool, code: []const u8 }{
+        .{ .cancel = false, .code = "response_body_read" },
+        .{ .cancel = true, .code = "request_aborted" },
+    };
+    for (cases) |case| {
+        var cut: Cut = .{ .cancel = case.cancel };
+        const answer = h.jo(&.{
+            .{ "status", h.vnum(200) },
+            .{ "headers", h.jo(&.{.{ "content-type", h.vstr(EVENT_TYPE) }}) },
+            .{ "stream", h.callable(@ptrCast(&cut), Cut.next) },
+        });
+        const ctrl = h.jo(&.{.{ "signal", sdk.cancel_signal(&cut.flag) }});
+        const result = (try controlledCall("load", answer, vnull(), ctrl)).result.?;
+        try testing.expect(!result.ok);
+        try testing.expectEqualStrings(case.code, result.err.?.code);
+    }
 }
 
 test "pipeline event stream: a list, another type and a failed status keep their errors" {

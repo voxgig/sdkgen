@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cListMatch, cString, cLit } from './utility_c'
+import { cIdent, cListMatch, cString, cLit, cOptions, quickOptions } from './utility_c'
 import { fileLang } from './fileexample_c'
 import { cEntityName } from './Language_c'
 
@@ -378,23 +378,19 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        // getenv(), which reads the credential, is in <stdlib.h>.
+        const includes = auth.refuses ? '#include <stdlib.h>\n#include "core/api.h"\n\n' : ''
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'v_bool(true)']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`c
-PNError* err = NULL;
-${Name}SDK* client = ${ident}_sdk_new(cmap(1,
-    "feature", cmap(${off.length},
-`)
-        off.map((f: any, i: number) => {
-          const comma = i < off.length - 1 ? ',' : ')'
-          Content(`        "${f.name}", cmap(1, "active", v_bool(true))${comma}
-`)
-        })
-        Content(`), &err);
+\`\`\`c
+${includes}PNError* err = NULL;
+${Name}SDK* client = ${ident}_sdk_new(${cOptions(options, 2)}, &err);
 \`\`\`
 
 `)

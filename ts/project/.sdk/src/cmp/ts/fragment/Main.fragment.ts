@@ -6,7 +6,7 @@ import type { Context, Feature } from './types'
 import { config } from './Config'
 import { ProjectNameEntityBase } from './ProjectNameEntityBase'
 import { Utility } from './utility/Utility'
-import { hasBody, noBody, unreadableBody } from './utility/ResultBodyUtility'
+import { bodyError, hasBody, noBody } from './utility/ResultBodyUtility'
 import { headerValue, isBinaryResponse, isEventStream, jsonText } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { cancelBody } from './utility/TransferUtility'
@@ -275,15 +275,15 @@ class ProjectNameSDK {
           }
         }
         catch (parseErr: any) {
-          if ('SyntaxError' !== parseErr?.name) {
+          if (true === fetchdef.signal?.aborted && 'SyntaxError' !== parseErr?.name) {
             throw parseErr
           }
-          text = text ?? parseErr.text
-          err = events && null != text ? undefined : unreadableBody(ctx, {
+          text = text ?? parseErr?.text
+          err = events && null != text ? undefined : bodyError(ctx, {
             status, headers, text, sent: fetchdef.headers,
             failed: 200 <= status && status < 300 ? undefined :
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
-          })
+          }, parseErr)
         }
       }
 

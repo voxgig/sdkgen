@@ -240,7 +240,7 @@ func Filled(opts map[string]any, left ...string) map[string]any {
 		for _, opt := range asked {
 			entry := opt.entry
 			if slices.Contains(left, entry.Path) || !vacant(out, entry.Path) ||
-				("" != entry.Feature && !turnedOn(out, entry.Feature)) {
+				("" != entry.Feature && !TurnedOn(out, entry.Feature)) {
 				continue
 			}
 			example := entry.Example
@@ -271,7 +271,7 @@ func vacant(node any, path string) bool {
 // The options of a client that sets none, read once.
 var started = sync.OnceValue(func() map[string]any { return sdk.TestSDK(nil, nil).Options() })
 
-func turnedOn(opts map[string]any, name string) bool {
+func TurnedOn(opts map[string]any, name string) bool {
 	path := PathOf("feature." + name + ".active")
 	given := Walk(opts, path)
 	if nil == given {

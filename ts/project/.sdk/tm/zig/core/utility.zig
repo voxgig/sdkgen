@@ -2857,6 +2857,17 @@ fn body_too_large(ctx: *Context, code: []const u8, max: usize, declared: ?usize)
     return ctx.fail(code, msg catch "response: body exceeds its limit");
 }
 
+// A body that stopped before its end.
+fn read_failed(ctx: *Context, response: *Response) E {
+    if (ctx.ctrl.cancelled()) return ctx.fail("request_aborted", "request aborted");
+    const ctype = body_header(response.headers, "content-type");
+    return ctx.fail("response_body_read", std.fmt.allocPrint(
+        h.A(),
+        "response: body could not be read (HTTP {d}, content-type {s})",
+        .{ response.status, if (0 == ctype.len) "none" else ctype },
+    ) catch "response: body could not be read");
+}
+
 // A body in chunks, as one slice: each chunk's bytes, in order.
 fn joined_chunks(chunks: []const Value) []const u8 {
     var out: std.ArrayList(u8) = .empty;
@@ -2894,7 +2905,7 @@ pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []cons
                 release_body(response);
                 if (file) return ctx.fail_err(transfer_mod.bodyFailure(lapse, out.items.len, stated));
                 if (lapse) |l| return ctx.fail_err(l);
-                return ctx.fail("response_body_read", "response: body could not be read");
+                return read_failed(ctx, response);
             }
             if (0 == chunk.string.len) break;
             out.appendSlice(h.A(), chunk.string) catch {};

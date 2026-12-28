@@ -274,8 +274,7 @@ public static partial class SdkUtility
             (config, cfgopts) = SetExchange(config, cfgopts, set);
         }
 
-        var fdefaults = FeatureDefaults(StructUtils.GetProp(config, "feature"),
-            StructUtils.GetProp(opts, "feature"));
+        var fdefaults = FeatureDefaults(StructUtils.GetProp(config, "feature"), opts, cfgopts);
         if (fdefaults != null)
         {
             opts["feature"] = fdefaults;
@@ -880,9 +879,20 @@ public static partial class SdkUtility
             && least is 1 or 1L or 1.0 or 1.0f;
     }
 
-    // The model's options for a feature sit beneath the caller's.
-    private static Dictionary<string, object?>? FeatureDefaults(object? cfgfeature, object? feature)
+    // Whether a feature starts: its switch may sit outside the feature map.
+    private static bool Starts(string name, Dictionary<string, object?> dflt,
+        Dictionary<string, object?> opts, Dictionary<string, object?> cfgopts)
     {
+        var path = SdkOption.FeaturePath(name, "active");
+        return true.Equals(SdkOption.Walk(opts, path) ?? SdkOption.Walk(cfgopts, path)
+            ?? StructUtils.GetProp(dflt, "active"));
+    }
+
+    // The model's options for a feature sit beneath the caller's.
+    private static Dictionary<string, object?>? FeatureDefaults(object? cfgfeature,
+        Dictionary<string, object?> opts, Dictionary<string, object?> cfgopts)
+    {
+        var feature = StructUtils.GetProp(opts, "feature");
         if (feature != null && feature is not Dictionary<string, object?>)
         {
             return null;
@@ -893,7 +903,7 @@ public static partial class SdkUtility
         {
             var dflt = Helpers.ToMapAny(StructUtils.GetProp(Helpers.ToMapAny(kv.Value), "options"));
             output.TryGetValue(kv.Key, out var given);
-            if (dflt == null || (given == null && !true.Equals(StructUtils.GetProp(dflt, "active"))) ||
+            if (dflt == null || (given == null && !Starts(kv.Key, dflt, opts, cfgopts)) ||
                 (given != null && given is not Dictionary<string, object?>))
             {
                 continue;

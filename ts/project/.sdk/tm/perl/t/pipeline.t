@@ -15,10 +15,13 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
 use Data::Dumper ();
+use Compress::Zlib ();
+use IO::Select ();
 use IO::Socket::INET ();
 use JSON::PP ();
 use MIME::Base64 ();
 use POSIX ();
+use Time::HiRes ();
 use Cwd ();
 
 use ProjectNameSDK;
@@ -1187,7 +1190,8 @@ SKIP: {
 {
   my $record = { 'id' => 'mock01' };
   my $item = sub { return { %$record } };
-  my $nojson = sub { die "no json\n" };
+  my $nojson = sub { Voxgig::Struct::parse_json('no json') };
+  my $cut = sub { die "cut off\n" };
 
   # An answer, its json, what an operation and a raw request make of it, and the
   # calls of json in two of each, without the cache and with it.
@@ -1197,11 +1201,16 @@ SKIP: {
     ['a 204', { 'status' => 204 }, $item, [1, undef, undef], [1, undef, undef], 0, 0],
     ['no length', { 'headers' => { 'Content-Length' => '0' } }, $item,
       [1, undef, undef], [1, undef, undef], 0, 0],
-    ['a json that fails', {}, $nojson, [0, undef, "no json\n"], [1, undef, undef], 4, 4],
+    ['a json that fails', {}, $nojson,
+      [0, undef, 'response_json_invalid'], [0, undef, 'response_json_invalid'], 4, 4],
+    ['a body that is cut off', {}, $cut,
+      [0, undef, 'response_body_read'], [0, undef, 'response_body_read'], 4, 4],
     ['an HTTP failure', { 'status' => 500 }, $nojson,
-      [0, undef, 'request_status'], [0, undef, undef], 4, 4],
+      [0, undef, 'request_status'], [0, undef, 'request_status'], 4, 4],
+    ['an HTTP failure that is cut off', { 'status' => 500 }, $cut,
+      [0, undef, 'request_status'], [0, undef, 'request_status'], 4, 4],
     ['an HTTP failure that names a body', { 'status' => 500, 'body' => 'x' }, $nojson,
-      [0, undef, 'request_status'], [0, undef, undef], 4, 4],
+      [0, undef, 'request_status'], [0, undef, 'request_status'], 4, 4],
   );
 
   my $operate = sub {
@@ -1209,8 +1218,8 @@ SKIP: {
     my $u = $c->get_utility;
     my $ctx = make_ctx('client' => $c, 'utility' => $u);
     $ctx->{spec} = spec_of('base' => 'http://h', 'prefix' => '', 'suffix' => '', 'path' => 'a');
-    my $done = eval { $u->{make_request}->($ctx); $u->{make_response}->($ctx); 1 };
-    return [0, undef, "$@"] unless $done;
+    $u->{make_request}->($ctx);
+    $u->{make_response}->($ctx);
     my $result = $ctx->{result};
     return [$result->{ok} ? 1 : 0, $result->{body}, $result->{err} && $result->{err}{code}];
   };
@@ -1233,10 +1242,11 @@ SKIP: {
           } },
         }));
         my @operated = map { $operate->($own) } 1 .. 2;
-        my @asked = map { my $res = $own->direct({ 'path' => 'b' });
-          [$res->{ok}, $res->{data}, $res->{err}] } 1 .. 2;
-        is_deeply([\@operated, \@asked, $calls],
-          [[$operation, $operation], [$direct, $direct], $calls[$cached]],
+        my %status;
+        my @asked = map { my $res = $own->direct({ 'path' => 'b' }); $status{$res->{status}}++;
+          [$res->{ok}, $res->{data}, $res->{err} && $res->{err}{code}] } 1 .. 2;
+        is_deeply([\@operated, \@asked, $calls, \%status],
+          [[$operation, $operation], [$direct, $direct], $calls[$cached], { $more->{status} // 200 => 2 }],
           "$name is read by its json unless it says it has none"
             . ($cached ? ', the same through the cache' : ''));
       }
@@ -1253,9 +1263,10 @@ my $EVENTS = 'text/event-stream';
 my $TEXT = "event: ping\ndata: {\"id\": \"\x{e9}1\"}\n\ndata: [DONE]\n\n";
 
 # What $run answers for the base URL of a server that answers one request so,
-# from a child: perl serves nothing while it waits.
+# from a child: perl serves nothing while it waits. With $more headers the
+# text is no end: the server waits for the client to go, unless it is to close.
 sub serving {
-  my ($status, $type, $text, $run) = @_;
+  my ($status, $type, $text, $run, $more) = @_;
   my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
     Listen => 1, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
   my $base = 'http://127.0.0.1:' . $listen->sockport;
@@ -1263,14 +1274,18 @@ sub serving {
   die "fork: $!" unless defined $pid;
   if (0 == $pid) {
     my $conn = $listen->accept;
-    my ($head, $length) = ('', 0);
+    my ($asked, $length) = ('', 0);
     while (defined(my $line = <$conn>)) {
       last if $line eq "\r\n";
+      ($asked) = split / /, $line if '' eq $asked;
       $length = $1 if $line =~ /\Acontent-length:\s*(\d+)/i;
     }
     read($conn, my $body, $length) if $length;
-    utf8::encode($text);
-    print {$conn} "HTTP/1.1 $status X\r\nContent-Type: $type\r\nConnection: close\r\n\r\n$text";
+    utf8::encode($text) unless defined $more;
+    my $frame = $more // "Connection: close\r\n";
+    print {$conn} "HTTP/1.1 $status X\r\nX-Asked: $asked\r\nContent-Type: $type\r\n$frame\r\n$text";
+    $conn->flush;
+    IO::Select->new($conn)->can_read(5) if defined $more && $more !~ /\AConnection: close/;
     close $conn;
     # Windows forks a thread, where _exit ends the whole test process.
     $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
@@ -1288,6 +1303,7 @@ sub events_client {
 
 sub events_ran {
   my ($opname, $status, $type, $text, %options) = @_;
+  my $more = delete $options{more};
   my $sdk = events_client(%options);
   my $u = $sdk->get_utility;
   my $ctx = $u->{make_context}->({ 'opname' => $opname, 'client' => $sdk, 'utility' => $u }, $sdk->get_root_ctx);
@@ -1300,7 +1316,7 @@ sub events_ran {
       die $err if $err;
     }
     return $ctx;
-  });
+  }, $more);
 }
 
 for my $opname (qw(load create update patch remove)) {
@@ -1341,6 +1357,23 @@ for my $case (['list', 200, $EVENTS, 'response_content_type'], ['load', 200, 'te
   is(is_sdk_error($err) ? $err->{code} : $err, 'response_too_large', 'event stream: a longer one is refused');
 }
 
+# The server sends one byte past the bound, or a longer length alone.
+{
+  my $long = 'x' x 65;
+  my $packed = Compress::Zlib::memGzip($long);
+  for my $case ([$long, ''], ["41\r\n$long\r\n", "Transfer-Encoding: chunked\r\n"],
+    ['', "Content-Length: 65\r\n"],
+    [$packed, "Content-Encoding: gzip\r\nContent-Length: " . (1 + length $packed) . "\r\n"]) {
+    my ($sent, $more) = @$case;
+    my $began = Time::HiRes::time();
+    my $ran = events_ran('load', 200, $EVENTS, $sent, 'limit' => { 'buffer' => 64 }, 'more' => $more);
+    my $err = $ran->{result}{err};
+    my $kind = $more =~ /\A([^:]*)/ && length $1 ? lc $1 : 'no length';
+    is(is_sdk_error($err) ? $err->{code} : $err, 'response_too_large', "event stream: a long one with $kind is refused");
+    ok(Time::HiRes::time() - $began < 3, "event stream: a long one with $kind is refused before it ends");
+  }
+}
+
 {
   my $secret = 'PIPELINE-STREAM-a1b2c3d4e5f6';
   my $ctx = events_ran('load', 200, $EVENTS, "data: $secret\n\n",
@@ -1369,6 +1402,97 @@ for my $case (['list', 200, $EVENTS, 'response_content_type'], ['load', 200, 'te
     my $res = $direct->($status, $type, $TEXT);
     is_deeply([$res->{ok}, $res->{err}{code}], [0, $code], "event stream: direct keeps the error of $status $type");
   }
+}
+
+
+# === an answer that breaks off ===
+
+# A connection that ends in the middle of an answer. Each form of its end: the
+# headers, what is sent of the body, and whether that is all of it.
+{
+  my $lines = "data: one\n\n" x 40;
+  my $title = join ' ', 1 .. 200;
+  my @kinds = (
+    ['a JSON answer', 'application/json', qq({"id": "mock01", "title": "$title"}), { 'kind' => 'json' },
+      { 'id' => 'mock01', 'title' => $title }],
+    ['an event stream', $EVENTS, $lines, { 'kind' => 'json' }, { '$body' => $lines }],
+    ['a declared text', 'text/csv', $lines, { 'kind' => 'raw', 'media' => 'text/csv' }, { '$body' => $lines }],
+  );
+  my $half = sub { substr $_[0], 0, int(length($_[0]) / 2) };
+  my $chunk = sub { sprintf "%x\r\n%s\r\n", length $_[0], $_[0] };
+  my @ends = (
+    ['at its length', sub { ('Content-Length: ' . length $_[0], $_[0], 1) }],
+    ['at its last chunk', sub { ('Transfer-Encoding: chunked', $chunk->($_[0]) . "0\r\n\r\n", 1) }],
+    ['with its gzip data', sub { ('Content-Encoding: gzip', Compress::Zlib::memGzip($_[0]), 1) }],
+    ['with its deflate data', sub { ('Content-Encoding: deflate', Compress::Zlib::compress($_[0]), 1) }],
+    ['short of its length', sub { ('Content-Length: ' . length $_[0], $half->($_[0]), 0) }],
+    ['between two chunks', sub { ('Transfer-Encoding: chunked', $chunk->($_[0]), 0) }],
+    ['inside a chunk', sub { ('Transfer-Encoding: chunked', $half->($chunk->($_[0])), 0) }],
+    ['inside its gzip data', sub { ('Content-Encoding: gzip', $half->(Compress::Zlib::memGzip($_[0])), 0) }],
+    ['inside its deflate data', sub { ('Content-Encoding: deflate', $half->(Compress::Zlib::compress($_[0])), 0) }],
+  );
+  my $sdk = sub {
+    return events_client('base' => $_[0],
+      'feature' => { 'retry' => { 'active' => 0 }, 'cache' => { 'active' => 0 } });
+  };
+  for my $kind (@kinds) {
+    my ($name, $type, $text, $response, $body) = @$kind;
+    # Only an SDK with an operation that answers a text carries its reader.
+    next if 'raw' eq $response->{kind} && !$sdk->('')->get_utility->{codec}{raw};
+    for my $end (@ends) {
+      my ($form, $ending) = @$end;
+      my ($more, $sent, $whole) = $ending->($text);
+      $more = "Connection: close\r\n$more\r\n";
+      my $result = serving(200, $type, $sent, sub {
+        my $client = $sdk->($_[0]);
+        my $u = $client->get_utility;
+        my $ctx = $u->{make_context}->({ 'opname' => 'load', 'client' => $client, 'utility' => $u },
+          $client->get_root_ctx);
+        $ctx->{point} = { 'response' => $response };
+        $ctx->{spec} = spec_of('base' => $_[0], 'path' => 'a', 'method' => 'GET');
+        $u->{$_}->($ctx) for qw(make_request make_response);
+        return $ctx->{result};
+      }, $more);
+      is_deeply([$result->{ok}, defined $result->{err} ? 0 : 1, $whole ? $result->{body} : undef],
+        [$whole, $whole, $whole ? $body : undef], "$name that ends $form " . ($whole ? 'is read' : 'is an error'));
+      next if $whole;
+      my $res = serving(200, $type, $sent, sub { $sdk->($_[0])->direct({ 'path' => 'a' }) }, $more);
+      is_deeply([$res->{ok}, defined $res->{err} ? 0 : 1], [0, 0], "$name that ends $form: direct says so too");
+    }
+  }
+}
+
+# A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+{
+  my @methods = qw(HEAD OPTIONS PURGE);
+  my $ask = sub {
+    my ($method, $base) = @_;
+    return events_client('base' => $base, 'allow' => { 'method' => \@methods },
+      'feature' => { 'retry' => { 'active' => 0 }, 'cache' => { 'active' => 0 } })
+      ->direct({ 'path' => 'a', 'method' => $method });
+  };
+  for my $method (@methods) {
+    my $data = 'HEAD' eq $method ? undef : { 'id' => 'e1' };
+    my $res = serving(200, 'application/json', $data ? '{"id":"e1"}' : '', sub { $ask->($method, $_[0]) },
+      "Connection: close\r\nContent-Length: 11\r\n");
+    is_deeply([$res->{ok}, $res->{status}, $res->{headers}{'x-asked'}, $res->{data}], [1, 200, $method, $data],
+      "a direct request goes out as $method");
+  }
+  my $res = $ask->('TRACE', 'http://127.0.0.1');
+  is_deeply([$res->{ok}, $res->{err}{code}], [0, 'spec_method_allow'], 'a method the client does not allow is refused');
+  like($res->{err}{msg}, qr/"HEAD,OPTIONS,PURGE"/, 'by the names it does');
+}
+
+# A text whose body dies in the middle, as a supplied transport's may.
+for my $case (['response_body_read', 0], ['request_aborted', 1]) {
+  my ($code, $cancel) = @$case;
+  my ($cancelled, @chunks) = (0, 'data: ');
+  my $sdk = events_client();
+  my $ctx = $sdk->get_utility->{make_context}->({ 'opname' => 'load', 'client' => $sdk,
+    'utility' => $sdk->get_utility, 'ctrl' => { 'signal' => sub { $cancelled } } }, $sdk->get_root_ctx);
+  my (undef, $err) = ProjectNameUtilities::read_text($ctx, ProjectNameResponse->new({ 'status' => 200,
+    'headers' => {}, 'body' => sub { return shift @chunks if @chunks; $cancelled = $cancel; die "gone\n" } }));
+  is_deeply([$err->{code}, $err->cause], [$code, $cancel ? undef : "gone\n"], "a text whose read fails is $code");
 }
 
 done_testing();

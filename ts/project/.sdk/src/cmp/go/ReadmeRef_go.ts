@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue, goOptionRef, goVarName } from './utility_go'
+import { exampleValue, goOptionRef, goVarName, goObject, quickOptions } from './utility_go'
 import { fileLang } from './fileexample_go'
 
 import { LANG, goModule, goAccessor } from './Language_go'
@@ -416,22 +416,18 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const imports = auth.refuses ?
+          `import (\n    "os"\n\n    sdk "${goModule(model, target.name)}"\n)\n\n` : ''
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), goObject)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`go
-client, err := sdk.New${model.const.Name}SDK(map[string]any{
-    "feature": map[string]any{
-`)
-        off.map((f: any) => {
-          Content(`        "${f.name}": map[string]any{"active": true},
-`)
-        })
-        Content(`    },
-})
+\`\`\`go
+${imports}client, err := sdk.New${model.const.Name}SDK(${goObject(options, '')})
 if err != nil {
     panic(err)
 }

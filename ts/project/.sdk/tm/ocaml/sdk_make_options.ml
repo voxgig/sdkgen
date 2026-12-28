@@ -87,9 +87,19 @@ let clean_settings (cfgopts : value) (opts : value) : value =
       setp out key (clone v)) clean_keys;
   out
 
+(* Whether a feature starts: its switch may sit outside the feature map. *)
+let starts (name : string) (dflt : value) (opts : value) (cfgopts : value) : bool =
+  let keys = String.split_on_char '.' (Sdk_option.feature_path name "active") in
+  match Sdk_option.walk opts keys with
+  | Noval | Null ->
+    (match Sdk_option.walk cfgopts keys with
+     | Noval | Null -> is_true (getp dflt "active")
+     | on -> is_true on)
+  | on -> is_true on
+
 (* Each feature's defaults the client starts from: those of a feature the
-   caller names, and of one its model switches on. *)
-let feature_layer (cfgfeature : value) (given : value) : value =
+   caller names, and of one that starts without being named. *)
+let feature_layer (cfgfeature : value) (opts : value) (cfgopts : value) (given : value) : value =
   let out = empty_map () in
   (match cfgfeature with
    | Map _ ->
@@ -97,7 +107,7 @@ let feature_layer (cfgfeature : value) (given : value) : value =
          let dflt = getp (getp cfgfeature name) "options" in
          match dflt, getp given name with
          | Map _, Map _ -> setp out name dflt
-         | Map _, (Noval | Null) when is_true (getp dflt "active") -> setp out name dflt
+         | Map _, (Noval | Null) when starts name dflt opts cfgopts -> setp out name dflt
          | _ -> ()) (keysof cfgfeature)
    | _ -> ());
   out
@@ -420,7 +430,7 @@ let make_options_util (ctx : ctx) : value =
      caller's: maps merge key by key, and anything else replaces, so a list
      is never merged by index. *)
   let layers = empty_map () in
-  Sdk_option.place layers fkeys (feature_layer cfgfeature (Sdk_option.walk opts fkeys));
+  Sdk_option.place layers fkeys (feature_layer cfgfeature opts cfgopts (Sdk_option.walk opts fkeys));
   let beneath = overlay (clone cfgopts) layers in
   (* A header of the caller's replaces the default of its name in any case. *)
   Sdk_prepare_headers.drop_headers (read beneath "headers")

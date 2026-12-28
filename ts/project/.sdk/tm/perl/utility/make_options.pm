@@ -168,9 +168,17 @@ sub scheme_auth {
   return $out;
 }
 
+# Whether a feature starts: its switch may sit outside the feature map.
+sub starts {
+  my ($name, $dflt, @layers) = @_;
+  my $path = ProjectNameOption::feature_path($name, 'active');
+  my ($given) = grep { defined } map { ProjectNameOption::walk($_, $path) } @layers;
+  return ProjectNameHelpers::is_true(defined $given ? $given : $dflt->{active});
+}
+
 # The model's options for a feature sit beneath the caller's.
 sub feature_defaults {
-  my ($cfgfeature, $feature) = @_;
+  my ($cfgfeature, $feature, @layers) = @_;
   return $feature if defined $feature && !ProjectNameOption::is_map($feature);
   my %out = %{ $feature || {} };
   my $cfg = Voxgig::Struct::ismap($cfgfeature) ? $cfgfeature : {};
@@ -178,7 +186,7 @@ sub feature_defaults {
     my $dflt = Voxgig::Struct::ismap($cfg->{$name}) ? $cfg->{$name}{options} : undef;
     my $given = $out{$name};
     next unless ProjectNameOption::is_map($dflt);
-    next if !defined $given && !ProjectNameHelpers::is_true($dflt->{active});
+    next if !defined $given && !starts($name, $dflt, @layers);
     next if defined $given && !ProjectNameOption::is_map($given);
     $out{$name} = overlay(Voxgig::Struct::clone($dflt), $given);
   }
@@ -469,7 +477,8 @@ $REGISTRY{make_options} = sub {
     ($config, $cfgopts) = set_exchange($config, $cfgopts, $set);
   }
 
-  my $fdefaults = feature_defaults($config->{feature}, ProjectNameOption::walk($opts, $fpath));
+  my $fdefaults = feature_defaults($config->{feature}, ProjectNameOption::walk($opts, $fpath),
+    $opts, $cfgopts);
   option_place($opts, $fpath, $fdefaults) if defined $fdefaults;
 
   # A key naming a real utility member REPLACES it; anything else is attached

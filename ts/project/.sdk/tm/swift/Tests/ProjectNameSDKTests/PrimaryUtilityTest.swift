@@ -587,36 +587,6 @@ final class PrimaryUtilityTest: XCTestCase {
       ("x-tenant", .string("acme")))
   }
 
-  // A listener on a loopback port of its own: its descriptor and its origin.
-  private func redirectListener() -> (Int32, String) {
-    // A peer that closes first fails a write, not the process.
-    _ = signal(SIGPIPE, SIG_IGN)
-    #if os(Linux)
-    let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-    #else
-    let fd = socket(AF_INET, SOCK_STREAM, 0)
-    #endif
-    var addr = sockaddr_in()
-    addr.sin_family = sa_family_t(AF_INET)
-    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-    _ = withUnsafeMutablePointer(to: &addr) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa -> Int32 in
-        #if os(Linux)
-        return bind(fd, sa, len)
-        #else
-        // A bare bind here names an instance method XCTestCase inherits.
-        return Darwin.bind(fd, sa, len)
-        #endif
-      }
-    }
-    listen(fd, 8)
-    _ = withUnsafeMutablePointer(to: &addr) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
-    }
-    return (fd, "http://127.0.0.1:\(UInt16(bigEndian: addr.sin_port))")
-  }
-
   // The API's origin redirects; the other origin, another port, keeps what
   // reaches it. Each serves until it is told to stop. The secret is
   // registered as a caller's is: as the apikey. Answers the response, the
@@ -624,8 +594,8 @@ final class PrimaryUtilityTest: XCTestCase {
   private func redirectFetch(
     _ options: VMap, _ path: String, _ body: String?
   ) throws -> (res: Value, failed: Error?, arrived: [Arrival]) {
-    let (apifd, apibase) = redirectListener()
-    let (otherfd, otherbase) = redirectListener()
+    let (apifd, apibase) = SdkRunner.listener()
+    let (otherfd, otherbase) = SdkRunner.listener()
     let routes = [
       "/out": "302 X\r\nLocation: \(otherbase)/landed",
       "/out307": "307 X\r\nLocation: \(otherbase)/landed",

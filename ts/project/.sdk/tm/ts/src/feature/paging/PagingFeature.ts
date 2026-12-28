@@ -165,8 +165,9 @@ class PagingFeature extends BaseFeature {
         paging.cursor = names.map((name) => this._cursor(ctx, body[name])).find((val) => null != val) ??
           paging.cursor
       }
-      const page = this._next(body.nextPage) ?? this._next(body.next_page)
-      const href = this._whole(page) ? undefined : this._link(page)
+      const onward = [body.nextPage, body.next_page]
+      const page = onward.map((val) => this._next(val)).find((val) => null != val)
+      const href = this._whole(page) ? undefined : onward.map((val) => this._link(val)).find((val) => null != val)
       if (null == href) { paging.nextPage = paging.nextPage ?? page }
       else if (null == form.next) { paging.next = paging.next ?? href }
       if (null == form.more) { [body.has_more, body.hasMore].forEach(flag) }
@@ -254,7 +255,7 @@ class PagingFeature extends BaseFeature {
   // The link a value holds. HAL writes one as an object.
   _link(this: any, val: any): string | undefined {
     if (null != val && 'object' === typeof val) {
-      return [val.href, val.url].find((text) => 'string' === typeof text && !this._none(text))
+      return [val.href, val.url, val.uri].find((text) => 'string' === typeof text && !this._none(text))
     }
     const next = this._next(val)
     return this._isLink(next) ? next : undefined

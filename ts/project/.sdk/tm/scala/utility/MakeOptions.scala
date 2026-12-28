@@ -219,7 +219,7 @@ object MakeOptions {
       cfgopts = exchanged._2
     }
 
-    val fdefaults = featureDefaults(config.get("feature"), opts.get("feature"))
+    val fdefaults = featureDefaults(config.get("feature"), opts, cfgopts)
     if (fdefaults != null) opts.put("feature", fdefaults)
 
     // A key naming a real utility member REPLACES it; anything else is
@@ -699,9 +699,19 @@ object MakeOptions {
       (least match { case n: Number => 1.0 == n.doubleValue; case _ => false })
   }
 
+  // Whether a feature starts: its switch may sit outside the feature map.
+  private def starts(name: String, dflt: JMap[String, Object], opts: JMap[String, Object],
+      cfgopts: JMap[String, Object]): Boolean = {
+    val path = OptionUtility.featurePath(name, "active")
+    val on = Seq(walk(opts, path), walk(cfgopts, path)).find(_ != null).getOrElse(dflt.get("active"))
+    java.lang.Boolean.TRUE == on
+  }
+
   // The model's options for a feature sit beneath the caller's: maps merge at
   // every depth, and a list or a scalar the caller sets replaces the default whole.
-  private def featureDefaults(cfgfeature: Object, feature: Object): JMap[String, Object] = {
+  private def featureDefaults(cfgfeature: Object, opts: JMap[String, Object],
+      cfgopts: JMap[String, Object]): JMap[String, Object] = {
+    val feature = opts.get("feature")
     if (feature != null && !feature.isInstanceOf[JMap[?, ?]]) return null
     val out = new LinkedHashMap[String, Object]()
     if (feature != null) out.putAll(feature.asInstanceOf[JMap[String, Object]])
@@ -711,7 +721,7 @@ object MakeOptions {
       val dflt = if (fm == null) null else Helpers.toMapAny(fm.get("options"))
       val supplied = out.get(name)
       val skip = dflt == null ||
-        (supplied == null && java.lang.Boolean.TRUE != dflt.get("active")) ||
+        (supplied == null && !starts(name, dflt, opts, cfgopts)) ||
         (supplied != null && !supplied.isInstanceOf[JMap[?, ?]])
       if (!skip) out.put(name, overlay(Struct.clone(dflt), supplied))
     })

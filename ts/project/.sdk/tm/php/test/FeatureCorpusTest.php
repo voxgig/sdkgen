@@ -79,23 +79,33 @@ class FeatureCorpusTest extends TestCase
      * transport, so test mode answers from the case's script, and each feature
      * the project starts for every client.
      */
-    private static function scripted(mixed $feature): mixed
+    private static function scripted(array &$opts, mixed $feature): void
     {
         $listed = null === $feature || (is_array($feature) && array_is_list($feature));
         $named = $listed ? array_column($feature ?? [], 'name') : array_keys((array) $feature);
-        $out = (array) $feature;
-        foreach ((array) (ProjectNameConfig::shared_config()['feature'] ?? []) as $name => $own) {
-            $on = 'test' === $name ? $listed : true === ($own['options']['active'] ?? null);
+        $off = [];
+        foreach (array_keys((array) (ProjectNameConfig::shared_config()['feature'] ?? [])) as $name) {
+            $on = 'test' === $name ? $listed : ProjectNameTestRunner::turnedOn([], $name);
             if (!$on || in_array($name, $named, true)) {
                 continue;
             }
-            if ($listed) {
-                $out[] = ['name' => $name, 'active' => false];
+            $path = self::pathOf('feature.' . $name . '.active');
+            $own = self::pathOf('feature') . '.' . $name . '.';
+            if (str_starts_with($path, $own)) {
+                self::place($off, $name . '.' . substr($path, strlen($own)), false);
             } else {
-                $out[$name] = ['active' => false];
+                self::place($opts, $path, false);
             }
         }
-        return [] === $out ? $feature : $out;
+        $out = (array) $feature;
+        foreach ($off as $name => $own) {
+            if ($listed) {
+                $out[] = ['name' => $name] + $own;
+            } else {
+                $out[$name] = $own;
+            }
+        }
+        self::place($opts, self::pathOf('feature'), [] === $out ? $feature : $out, true);
     }
 
     private static function corpus(): array
@@ -204,7 +214,7 @@ class FeatureCorpusTest extends TestCase
             $opts[$key] = $val;
         }
         self::serverVariables($opts);
-        self::place($opts, self::pathOf('feature'), self::scripted($kase['feature'] ?? null), true);
+        self::scripted($opts, $kase['feature'] ?? null);
         self::place($opts, self::pathOf('utility'),
             ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent, $at, $got)], true);
         // Outside test mode each required option is set, but the one a refusal names.
@@ -637,14 +647,12 @@ class FeatureCorpusTest extends TestCase
         if (!is_bool($kase['required'] ?? null)) {
             return null;
         }
-        $config = $client->get_root_ctx()->config;
         $sets = self::setsOf($client);
         $listed = false;
         foreach ($sets as $set) {
             $listed = $listed || 0 < count($set['credential'] ?? []);
         }
-        $supplied = true === ($config['feature']['secrets']['options']['active'] ?? null)
-            || true === ($config['feature']['station']['options']['active'] ?? null);
+        $supplied = ProjectNameTestRunner::turnedOn([], 'secrets') || ProjectNameTestRunner::turnedOn([], 'station');
         if ($kase['required']) {
             return $listed && !$supplied ? null : 'a credential the project requires';
         }
@@ -1293,7 +1301,7 @@ class FeatureCorpusTest extends TestCase
             self::place($opts, (string) $key, $val);
         }
         self::place($opts, self::pathOf('test.active'), true);
-        self::place($opts, self::pathOf('feature'), self::scripted($kase['feature'] ?? null), true);
+        self::scripted($opts, $kase['feature'] ?? null);
         self::place($opts, self::pathOf('utility'),
             ['fetcher' => self::bytesFetcher($kase['res'] ?? [['status' => 200, 'body' => '']], $sent)], true);
         $client = new ProjectNameSDK($opts);

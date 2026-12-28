@@ -91,6 +91,47 @@ public class Response {
         "response: expected JSON, got " + type + " (" + detail + ")");
   }
 
+  /** What a transport's json threw, as a call reports it. */
+  public static RuntimeException bodyError(Context ctx, int status, Object headers, Object sent,
+      RuntimeException failed, RuntimeException err) {
+    if (isJsonFailure(err)) {
+      return unreadableBody(ctx, status, headers, null, sent, failed);
+    }
+    return failed != null ? failed : readError(ctx, status, headers, err);
+  }
+
+  // Java has no JSON parser of its own: each library names its failure for
+  // JSON, in the class or, as this SDK's, in the message.
+  private static boolean isJsonFailure(Throwable err) {
+    for (Throwable e = err; e != null && !(e instanceof SdkError); e = e.getCause()) {
+      String name = e.getClass().getName().toLowerCase(Locale.ROOT);
+      if (name.contains("json") || name.contains("jackson")
+          || String.valueOf(e.getMessage()).startsWith("json: ")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A body that stopped before its end, named by the failure's kind alone: its
+   * message can carry a value.
+   */
+  public static SdkError readError(Context ctx, int status, Object headers, RuntimeException err) {
+    if (err instanceof SdkError) {
+      return (SdkError) err;
+    }
+    if (ctx.ctrl != null && ctx.ctrl.cancelled()) {
+      return ctx.makeError("request_aborted", "request aborted");
+    }
+    String type = headerValue(headers, "content-type");
+    SdkError out = ctx.makeError("response_body_read", "response: body could not be read ("
+        + err.getClass().getSimpleName() + ") (HTTP " + status + ", content-type "
+        + (type.isEmpty() ? "none" : type) + ")");
+    out.initCause(err);
+    return out;
+  }
+
   // Whether an answer has a body to read. A null one is no content; one left
   // out is read by the answer's json, unless its status or its length says none.
   public static boolean hasBody(Map<String, Object> res) {

@@ -711,6 +711,31 @@ test('construction: a list replaces its default whole', () => {
 })
 
 
+// A feature that starts has the settings the model gives it, whether its switch
+// alone is given or the model starts it, and wherever this SDK sets the switch.
+test('construction: a feature that starts has the model\'s settings', () => {
+  const features = (config as any).feature ?? {}
+  const names = Object.keys(features)
+  let held = 0
+  for (const on of [undefined, ...names]) {
+    const given = asGiven({ base: BASE, auth: OFF })
+    if (null != on) { place(given, pathOf('feature.' + on + '.active'), true) }
+    const options = filled(given)
+    const out = made(options, config)
+    for (const name of names.filter((n) => true === walk(out, pathOf('feature.' + n + '.active')))) {
+      for (const [key, value] of Object.entries(features[name].options ?? {})) {
+        const path = pathOf('feature') + '.' + name + '.' + key
+        if ('active' !== key && undefined === walk(options, path)) {
+          deepStrictEqual(walk(out, path), value, path)
+          held++
+        }
+      }
+    }
+  }
+  console.log('features: a client held ' + held + ' setting(s) of the model')
+})
+
+
 // Each map an option with a default sits in: an empty one is filled, and a
 // value of another kind is refused, never replaced by the defaults. So is one
 // in place of the feature map that test mode switches the mock on in.

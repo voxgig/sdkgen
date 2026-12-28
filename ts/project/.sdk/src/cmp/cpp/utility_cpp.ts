@@ -162,12 +162,15 @@ function cppListMatch(entity: any): string {
 }
 
 
-// An option's value: code as given, or the vmap of the pairs nested under it.
-function cppOptionValue(value: any): string {
-  return Array.isArray(value) ?
-    'vmap({' + value.map(([key, val]: [string, any]) =>
-      '{"' + cppEscape(key) + '", ' + cppOptionValue(val) + '}').join(', ') + '})' :
-    value
+// An option's value: code as given, or a vmap of its pairs, one a line under an indent.
+function cppOptionValue(value: any, indent?: string): string {
+  if (!Array.isArray(value)) {
+    return value
+  }
+  const pairs = value.map(([key, val]: [string, any]) =>
+    '{"' + cppEscape(key) + '", ' + cppOptionValue(val) + '}')
+  return 'vmap({' + (null == indent ? pairs.join(', ') :
+    pairs.map((pair: string) => '\n' + indent + '    ' + pair + ',').join('') + '\n' + indent) + '})'
 }
 
 
@@ -189,14 +192,15 @@ function quickOptions(model: any, target: any, showKey: boolean, showSecret: boo
 
 
 // The client of these options, after the environment variables they read.
-function quickClient(model: any, options: OptionPairs, showKey: boolean, showSecret: boolean): string {
+function quickClient(model: any, options: OptionPairs, showKey: boolean, showSecret: boolean,
+  lines: boolean = false): string {
   const SDK = model.const.Name + 'SDK'
   const [credId, secretId] = credentialIds(model)
   return 0 === options.length ? 'auto client = ' + SDK + '::create();' :
     (showKey && null != credId ? 'const char* key = std::getenv("' + envName(model) + '_APIKEY");\n' : '') +
     (showSecret && null != secretId ? 'const char* secret = std::getenv("' + envName(model) + '_SECRET");\n' : '') +
     'auto client = std::make_shared<' + SDK + '>(vmap({' +
-    options.map(([k, v]) => '\n    {"' + cppEscape(k) + '", ' + cppOptionValue(v) + '},').join('') +
+    options.map(([k, v]) => '\n    {"' + cppEscape(k) + '", ' + cppOptionValue(v, lines ? '    ' : undefined) + '},').join('') +
     '\n}));'
 }
 

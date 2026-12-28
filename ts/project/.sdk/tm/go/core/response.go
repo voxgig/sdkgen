@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -107,9 +108,29 @@ func EventAnswer(ctx *Context, status int, headers any) bool {
 func ReadText(ctx *Context, response *Response) (string, error) {
 	data, err := ReadBounded(ctx, response, MaxBuffer(ctx), "response_too_large", false)
 	if err != nil {
-		return "", err
+		return "", readError(ctx, response, err)
 	}
 	return strings.ToValidUTF8(string(data), "�"), nil
+}
+
+// A body that stopped before its end. Its message can carry a value, so the
+// failure is the cause alone.
+func readError(ctx *Context, response *Response, err error) error {
+	var coded *ProjectNameError
+	if errors.As(err, &coded) {
+		return coded
+	}
+	if nil != ctx.Ctrl && nil != ctx.Ctrl.Signal && nil != ctx.Ctrl.Signal.Err() {
+		return ctx.MakeError("request_aborted", "request: aborted by the caller's context")
+	}
+	mtype := HeaderValue(response.Headers, "content-type")
+	if "" == mtype {
+		mtype = "none"
+	}
+	failed := ctx.MakeError("response_body_read", fmt.Sprintf(
+		"response: body could not be read (HTTP %d, content-type %s)", response.Status, mtype))
+	failed.Cause = err
+	return failed
 }
 
 const defaultMaxBuffer = 16777216

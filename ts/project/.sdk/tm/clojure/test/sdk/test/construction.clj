@@ -650,6 +650,28 @@
         (t/is-true (some #(= "test" (:name (deref %))) (deref (core/client-features c)))
                    "test.active: the client carries the test feature"))))
 
+  ;; A feature that starts has the settings the model gives it, whether its
+  ;; switch alone is given or the model starts it, and wherever this SDK sets
+  ;; the switch.
+  (t/run-check rec "construction-a-feature-that-starts-has-the-models-settings"
+    (fn []
+      (let [features (map-or (vs/getprop (config/make-config) "feature") (vs/jm))
+            names (vec (vs/keysof features))
+            at (fn [name] (t/path-of (str "feature." name ".active")))
+            held (atom 0)]
+        (doseq [on (cons nil names)]
+          (let [given (t/as-given (with-off (vs/jm "base" keyless-base)))
+                options (t/filled (if on (t/place given (at on) true) given))
+                opts (first (made options (config/make-config)))]
+            (doseq [name names :when (true? (t/walk opts (at name)))
+                    :let [own (map-or (vs/getprop (vs/getprop features name) "options") (vs/jm))]
+                    key (vs/keysof own)
+                    :let [path (str (t/path-of "feature") "." name "." key)]
+                    :when (and (not= "active" key) (nil? (t/walk options path)))]
+              (t/is-deep (t/walk opts path) (vs/getprop own key) path)
+              (swap! held inc))))
+        (println (str "features: a client held " @held " setting(s) of the model")))))
+
   ;; A list replaces its default whole: a merge by index would keep the default's tail.
   (t/run-check rec "construction-a-list-replaces-its-default"
     (fn []
