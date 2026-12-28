@@ -395,7 +395,8 @@ turns the target's skill off with its guide.
 ### Building a target on Windows
 
 Windows is supported. A generated target builds and tests on Windows with the
-same commands as on Linux and macOS:
+same commands as on Linux and macOS, but for two things in c and cpp that the
+end of this section names:
 
 - The ts and js `package.json` scripts remove build output through `node`,
   so `npm run build`, `npm test` and `npm run clean` run under cmd.exe and
@@ -411,6 +412,12 @@ same commands as on Linux and macOS:
 The `recipes` job in the build workflow generates ts, js, go, csharp, rust
 and java projects on Windows and Linux, and runs each one's `build`, `test`
 and `clean` recipes as plain commands, with no shell.
+
+Two things do not build on Windows:
+
+- A c or cpp SDK with the `secrets` feature. The HTTP client that asks the
+  secret stores needs headers of a Unix system, such as `netdb.h`.
+- The tests of a c SDK. Their runner needs `regex.h`. The SDK itself builds.
 
 ## Build outputs
 
