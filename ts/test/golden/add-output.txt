@@ -2643,7 +2643,7 @@ src/cmp/zig/Config_zig.ts 3e48546605cd
 src/cmp/zig/EntityOperation_zig.ts ed20642af553
 src/cmp/zig/Entity_zig.ts 2eb0d4e25517
 src/cmp/zig/Gitignore_zig.ts ec49760abeae
-src/cmp/zig/Language_zig.ts 8b0adbd3543f
+src/cmp/zig/Language_zig.ts 109e3a51391f
 src/cmp/zig/MainEntity_zig.ts 6269f2d40764
 src/cmp/zig/Main_zig.ts ec4154c616ae
 src/cmp/zig/Package_zig.ts 5da49f4a8d5b

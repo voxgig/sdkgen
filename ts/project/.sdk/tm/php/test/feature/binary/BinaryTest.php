@@ -910,14 +910,16 @@ class BinaryTest extends TestCase
             case 'stream-maxbuffer':
                 $sdk = self::client([], ['limit' => ['buffer' => 1024]]);
                 [, $h] = self::handle($sdk, $slot);
+                // The listener reports a body before it answers, through a
+                // pipe that holds a few KB on Windows and that no one reads yet.
                 $h->put($sdk->binary()->stream((function () {
-                    for ($i = 0; $i < 64; $i++) {
-                        yield str_repeat(chr($i), 512);
+                    for ($i = 0; $i < 8; $i++) {
+                        yield str_repeat(chr($i), 256);
                     }
                 })()));
                 $body = $this->arrivals()[0]['body'];
-                $this->assertSame(64 * 512, strlen($body));
-                $this->assertSame(63, ord($body[64 * 512 - 1]));
+                $this->assertSame(8 * 256, strlen($body));
+                $this->assertSame(7, ord($body[8 * 256 - 1]));
                 return;
             case 'stream-broken':
                 $sdk = self::client(['idle' => 5000, 'connect' => 5000]);

@@ -33,7 +33,7 @@ from ${data}.${null == limit ? '' : `
 A text longer than the \`${limit}\` option fails the operation with the code
 \`response_too_large\`.`}` : ''}${listed ? `
 A \`list\` fails with the code \`response_content_type\`, because a stream is no
-list of records.` : ''}${raw ? `
+list.` : ''}${raw ? `
 ${direct} gives the text as its \`data\`.` : ''}
 A body that is one JSON value is read as JSON, whatever its type says.${null == transport ? '' : `
 To read the events one by one, give the client a transport of your own through
