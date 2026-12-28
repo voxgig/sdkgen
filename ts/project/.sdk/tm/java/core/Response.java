@@ -44,7 +44,7 @@ public class Response {
 
     this.body = Struct.getprop(resmap, "body", null);
     this.jsonOnly = this.body == null && resmap != null && hasBody(resmap);
-    if (this.jsonOnly && this.jsonFunc != null && 400 <= this.status) {
+    if (this.jsonFunc != null && 400 <= this.status) {
       this.jsonFunc = quiet(this.jsonFunc);
     }
     Object rs = Struct.getprop(resmap, "stream", null);

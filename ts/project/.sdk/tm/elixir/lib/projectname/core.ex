@@ -129,7 +129,7 @@ defmodule ProjectName.Response do
     # A transport may answer in Elixir's own maps and lists.
     jf = if S.isfunc(given), do: fn -> ProjectName.Helpers.deep(given.()) end
     json_only = S.getprop(m, "body") == nil and has_body?(m)
-    jf = if json_only and status >= 400 and jf != nil, do: quiet(jf), else: jf
+    jf = if status >= 400 and jf != nil, do: quiet(jf), else: jf
 
     S.jm([
       "status", status,

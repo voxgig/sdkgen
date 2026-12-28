@@ -1184,6 +1184,8 @@ ANSWERS = {
     "json-fails": ({}, _no_json, (False, None, "no json"), (True, None, None), 4, 4),
     "http-failure": ({"status": 500}, _no_json,
                      (False, None, "request_status"), (False, None, None), 4, 4),
+    "http-failure-body": ({"status": 500, "body": "x"}, _no_json,
+                          (False, None, "request_status"), (False, None, None), 4, 4),
 }
 
 

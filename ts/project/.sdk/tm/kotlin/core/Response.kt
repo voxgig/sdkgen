@@ -42,7 +42,7 @@ class Response(resmap: Map<String, Any?>?) {
 
     this.body = Struct.getprop(resmap, "body", null)
     this.jsonOnly = this.body == null && resmap != null && hasBody(resmap)
-    if (this.jsonOnly && 400 <= this.status) {
+    if (400 <= this.status) {
       this.jsonFunc = this.jsonFunc?.let { quiet(it) }
     }
     this.stream = Struct.getprop(resmap, "stream", null) ?: (this.body as? java.io.InputStream)

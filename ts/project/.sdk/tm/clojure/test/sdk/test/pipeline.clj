@@ -34,7 +34,7 @@
 
 ;; The first entity the client makes, whatever this API names it.
 (defn- an-entity [sdk]
-  (some (fn [ename] (when-let [accessor (requiring-resolve (symbol "sdk.api" ename))] (accessor sdk nil)))
+  (some (fn [ename] (when-let [accessor (t/accessor ename)] (accessor sdk nil)))
         (vs/keysof (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "entity"))))
 
 ;; A POST, then a GET, to a closed port: the guard's code and message, or
@@ -620,7 +620,9 @@
                  ["status-204" (vs/jm "status" 204) item none none 0 0]
                  ["no-length" (vs/jm "headers" (vs/jm "Content-Length" "0")) item none none 0 0]
                  ["json-fails" (vs/jm) fails (vs/jt false nil "no json") none 4 4]
-                 ["http-failure" (vs/jm "status" 500) fails (vs/jt false nil "request_status") (vs/jt false nil nil) 4 4]]
+                 ["http-failure" (vs/jm "status" 500) fails (vs/jt false nil "request_status") (vs/jt false nil nil) 4 4]
+                 ["http-failure-body" (vs/jm "status" 500 "body" "x") fails
+                  (vs/jt false nil "request_status") (vs/jt false nil nil) 4 4]]
                 through [false true]
                 :when (or carried (not through))]
           (chk (str "answer-" name (when through "-through-the-cache"))

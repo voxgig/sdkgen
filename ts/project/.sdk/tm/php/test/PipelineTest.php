@@ -1663,6 +1663,8 @@ class PipelineTest extends TestCase
             'a json that fails' => [[], $nojson, [false, null, 'no json'], [true, null, null], 4, 4],
             'an HTTP failure' => [['status' => 500], $nojson,
                 [false, null, 'request_status'], [false, null, null], 4, 4],
+            'an HTTP failure that names a body' => [['status' => 500, 'body' => 'x'], $nojson,
+                [false, null, 'request_status'], [false, null, null], 4, 4],
         ];
     }
 

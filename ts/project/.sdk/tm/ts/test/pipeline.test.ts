@@ -973,6 +973,7 @@ describe('pipeline:an answer and its body', () => {
     ['nor has an answer of no length', EMPTY, () => ITEM, NONE, 0, 0],
     ['a json that fails is an error', {}, bad, [false, undefined, 'response_json_invalid'], 4, 4],
     ['an HTTP failure stays the error', { status: 500 }, bad, [false, undefined, 'request_status'], 4, 4],
+    ['an HTTP failure that names a body', { status: 500, body: 'x' }, bad, [false, undefined, 'request_status'], 4, 4],
   ]
 
   for (const [name, more, json, want, calls, cached] of cases) {

@@ -28,10 +28,10 @@ sub new {
   my $jf = ProjectNameHelpers::gp($resmap, 'json');
   my $json_func = (ref $jf eq 'CODE') ? $jf : undef;
 
-  # An answer that names no body is read by its json alone, and stays an HTTP
-  # failure where that dies.
+  # An answer that names no body is read by its json alone.
   my $json_only = !defined $resmap->{body} && ProjectNameUtilities::has_body($resmap);
-  if ($json_only && $json_func && 400 <= $status) {
+  # An HTTP failure stays the error where its json dies.
+  if ($json_func && 400 <= $status) {
     my $read = $json_func;
     $json_func = sub { local $@; return scalar eval { $read->() } };
   }

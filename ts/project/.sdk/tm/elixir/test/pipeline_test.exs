@@ -651,7 +651,9 @@ defmodule ProjectName.PipelineTest do
       {"a 204", %{"status" => 204}, false, none, none, 0, 0},
       {"no length", %{"headers" => %{"Content-Length" => "0"}}, false, none, none, 0, 0},
       {"a json that raises", %{}, true, {false, nil, "no json"}, none, 4, 4},
-      {"an HTTP failure", %{"status" => 500}, true, {false, nil, "request_status"}, {false, nil, nil}, 4, 4}
+      {"an HTTP failure", %{"status" => 500}, true, {false, nil, "request_status"}, {false, nil, nil}, 4, 4},
+      {"an HTTP failure that names a body", %{"status" => 500, "body" => "x"}, true,
+       {false, nil, "request_status"}, {false, nil, nil}, 4, 4}
     ]
   end
 

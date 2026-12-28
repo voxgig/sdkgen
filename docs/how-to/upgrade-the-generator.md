@@ -7031,6 +7031,11 @@ answers a `json`, passes a null `body` instead. A status of `204` or `304`, or a
 An answer whose `body` is null has no content anywhere now: `direct()` and the
 `cache` feature called its `json` before.
 
+Where the `json` of an answer of status `400` or more fails, as it does on the
+HTML page that a proxy sends with a `502`, an operation now ends in that HTTP
+failure, with its status. In some targets, `py`, `rb`, `php`, `perl` and `lua`
+among them, it ended in whatever `json` had raised.
+
 ### Expect JSON after a byte-order mark to be read
 
 Some servers begin a JSON body with a byte-order mark. In most targets such a

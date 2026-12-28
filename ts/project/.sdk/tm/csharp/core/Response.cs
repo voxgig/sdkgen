@@ -48,7 +48,7 @@ public class Response
 
         Body = StructUtils.GetProp(resmap, "body");
         JsonOnly = Body == null && HasBody(resmap);
-        if (JsonOnly && JsonFunc != null && 400 <= Status)
+        if (JsonFunc != null && 400 <= Status)
         {
             JsonFunc = Quiet(JsonFunc);
         }

@@ -1207,6 +1207,8 @@ class PipelineTest < Minitest::Test
     "json_fails" => [{}, NO_JSON, [false, nil, "no json"], [true, nil, nil], 4, 4],
     "http_failure" => [{ "status" => 500 }, NO_JSON,
                        [false, nil, "request_status"], [false, nil, nil], 4, 4],
+    "http_failure_body" => [{ "status" => 500, "body" => "x" }, NO_JSON,
+                            [false, nil, "request_status"], [false, nil, nil], 4, 4],
   }.freeze
 
   def read_answer(more, json, feature)

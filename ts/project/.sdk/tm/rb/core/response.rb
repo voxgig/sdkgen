@@ -16,10 +16,10 @@ class ProjectNameResponse
     jf = ProjectNameStruct.getprop(resmap, "json")
     @json_func = jf.is_a?(Proc) ? jf : nil
     @body = ProjectNameStruct.getprop(resmap, "body")
-    # An answer that names no body is read by its json alone, and stays an HTTP
-    # failure where that raises.
+    # An answer that names no body is read by its json alone.
     @json_only = @body.nil? && ProjectNameUtilities.body?(resmap)
-    @json_func = quiet(@json_func) if @json_only && @json_func && 400 <= @status
+    # An HTTP failure stays the error where its json raises.
+    @json_func = quiet(@json_func) if @json_func && 400 <= @status
     @err = ProjectNameStruct.getprop(resmap, "err")
     # Set by a transport that could not read a non-blank body as JSON.
     @unreadable = true == ProjectNameStruct.getprop(resmap, "unreadable")

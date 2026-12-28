@@ -801,7 +801,7 @@ public:
     }
     body = getp(m, "body");
     jsonOnly = is_nullish(body) && hasBody(m);
-    if (jsonOnly && jsonFunc && 400 <= status) {
+    if (jsonFunc && 400 <= status) {
       // An HTTP failure stays the error where its json throws.
       jsonFunc = [json = jsonFunc]() -> Value {
         try {

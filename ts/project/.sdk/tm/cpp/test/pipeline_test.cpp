@@ -884,6 +884,8 @@ static void readAnswers(bool cached) {
     {"a json that fails", vmap(), fails, failed, failed, 4, 4},
     {"an HTTP failure", vmap({{"status", Value(500)}}), fails,
       plOutcome(false, Value::undef(), "request_status"), failed, 4, 4},
+    {"an HTTP failure that names a body", vmap({{"status", Value(500)}, {"body", Value("x")}}), fails,
+      plOutcome(false, Value::undef(), "request_status"), failed, 4, 4},
   };
   for (const PlAnswer& answer : answers) {
     auto calls = std::make_shared<int>(0);

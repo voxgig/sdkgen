@@ -1312,6 +1312,8 @@ public class PipelineTest {
         new Answer("no length", fhMap("headers", fhMap("Content-Length", "0")), item, none, none, 0, 0),
         new Answer("a json that fails", fhMap(), noJson, failed, failed, 4, 4),
         new Answer("an HTTP failure", fhMap("status", 500), noJson,
+            Arrays.asList(false, null, "request_status"), failed, 4, 4),
+        new Answer("an HTTP failure that names a body", fhMap("status", 500, "body", "x"), noJson,
             Arrays.asList(false, null, "request_status"), failed, 4, 4));
   }
 

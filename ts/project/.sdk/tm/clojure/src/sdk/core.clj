@@ -348,7 +348,7 @@
     (atom {:status (if (number? s) (long s) -1)
            :status-text (if (string? st) st "")
            :headers (g "headers")
-           :json (when (vs/isfunc jf) (if (and json-only (number? s) (<= 400 s)) (quiet jf) jf))
+           :json (when (vs/isfunc jf) (if (and (number? s) (<= 400 s)) (quiet jf) jf))
            :body (g "body")
            ;; An answer that names no body is read by its json alone.
            :json-only json-only

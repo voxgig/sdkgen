@@ -38,10 +38,10 @@ function Response.new(resmap)
     self.body = nil
   end
 
-  -- An answer that names no body is read by its json alone, and stays an HTTP
-  -- failure where that raises.
+  -- An answer that names no body is read by its json alone.
   self.json_only = self.body == nil and media.has_body(resmap)
-  if self.json_only and self.json_func ~= nil and 400 <= self.status then
+  -- An HTTP failure stays the error where its json raises.
+  if self.json_func ~= nil and 400 <= self.status then
     local read = self.json_func
     self.json_func = function()
       local ok, data = pcall(read)

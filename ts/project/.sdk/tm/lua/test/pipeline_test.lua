@@ -1228,6 +1228,8 @@ describe("pipeline", function()
       { "has no length", { headers = { ["Content-Length"] = "0" } }, item, { true }, { true }, 0, 0 },
       { "has a json that fails", {}, no_json, { false, nil, "no json" }, { true }, 4, 4 },
       { "is an HTTP failure", { status = 500 }, no_json, { false, nil, "request_status" }, { false }, 4, 4 },
+      { "is an HTTP failure that names a body", { status = 500, body = "x" }, no_json,
+        { false, nil, "request_status" }, { false }, 4, 4 },
     }
 
     local function operate(client)

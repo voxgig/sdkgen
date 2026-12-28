@@ -39,10 +39,10 @@ class ProjectNameResponse:
 
         self.body = vs.getprop(resmap, "body")
 
-        # An answer that names no body is read by its json alone, and stays an
-        # HTTP failure where that raises.
+        # An answer that names no body is read by its json alone.
         self.json_only = self.body is None and has_body(resmap)
-        if self.json_only and self.json_func is not None and 400 <= self.status:
+        # An HTTP failure stays the error where its json raises.
+        if self.json_func is not None and 400 <= self.status:
             self.json_func = _quiet(self.json_func)
 
         # A reader of the body, its headers readable before the first byte.

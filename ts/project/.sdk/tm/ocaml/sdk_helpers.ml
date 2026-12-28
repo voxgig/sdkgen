@@ -293,7 +293,7 @@ let new_response (m : value) : response =
     rs_headers = getp m "headers";
     rs_json = (match getp m "json" with
         (* An HTTP failure stays the error where its json raises. *)
-        | Func _ as f when json_only && status >= 400 ->
+        | Func _ as f when status >= 400 ->
           vfunc0 (fun () -> try call_json f with _ -> Noval)
         | Func _ as f -> f
         | _ -> Noval);

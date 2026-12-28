@@ -676,6 +676,9 @@ public class PipelineTest
             new("a json that fails", new Dictionary<string, object?>(), fails, failed, failed, 4, 4),
             new("an HTTP failure", new Dictionary<string, object?> { ["status"] = 500 }, fails,
                 Outcome(false, null, "request_status"), failed, 4, 4),
+            new("an HTTP failure that names a body",
+                new Dictionary<string, object?> { ["status"] = 500, ["body"] = "x" }, fails,
+                Outcome(false, null, "request_status"), failed, 4, 4),
         };
     }
 

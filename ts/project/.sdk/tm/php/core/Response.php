@@ -31,10 +31,10 @@ class ProjectNameResponse
         $this->json_func = is_callable($jf) ? $jf : null;
         $b = \Voxgig\Struct\Struct::getprop($resmap, 'body');
         $this->body = ($b === '__UNDEFINED__') ? null : $b;
-        // An answer that names no body is read by its json alone, and stays an
-        // HTTP failure where that throws.
+        // An answer that names no body is read by its json alone.
         $this->json_only = null === $this->body && ProjectNameMedia::hasBody($resmap);
-        if ($this->json_only && null !== $this->json_func && 400 <= $this->status) {
+        // An HTTP failure stays the error where its json throws.
+        if (null !== $this->json_func && 400 <= $this->status) {
             $read = $this->json_func;
             $this->json_func = static function () use ($read): mixed {
                 try {

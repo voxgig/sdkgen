@@ -330,7 +330,8 @@ read by its `json`, unless its status (`204` or `304`) or a `Content-Length` of
 `0` says it is empty. An answer whose `body` is null has no content, and its
 `json` is not called. In Lua, where a table holds no nil, that null is the
 `null` of `dkjson`. In Elixir, `json` may give the language's own maps and
-lists.
+lists. An answer of status `400` or more is that HTTP failure even where its
+`json` fails.
 
 ### Redirects are followed
 

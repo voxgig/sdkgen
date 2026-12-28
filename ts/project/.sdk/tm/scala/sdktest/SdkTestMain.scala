@@ -1446,6 +1446,9 @@ object SdkTestMain {
         "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
         "urls": ["/w?page=1", "/w?page=2"],
         "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a next link whose URL holds a comma", "query": ["page"],
+        "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+        "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
       {"name": "a page count beside a link that is not next", "query": ["page"],
         "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
         "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
@@ -1766,6 +1769,8 @@ object SdkTestMain {
       Answer("no length", om("headers" -> om("Content-Length" -> "0")), item, none, none, 0, 0),
       Answer("a json that fails", om(), fails, failed, failed, 4, 4),
       Answer("an HTTP failure", om("status" -> I(500)), fails,
+        Seq[Object](B(false), null, "request_status"), failed, 4, 4),
+      Answer("an HTTP failure that names a body", om("status" -> I(500), "body" -> "x"), fails,
         Seq[Object](B(false), null, "request_status"), failed, 4, 4))
   }
 

@@ -35,7 +35,7 @@ class Response(resmap: JMap[String, Object]) {
 
     body = Struct.getprop(resmap, "body", null)
     jsonOnly = body == null && resmap != null && Response.hasBody(resmap)
-    if (jsonOnly && jsonFunc != null && 400 <= status) jsonFunc = Response.quiet(jsonFunc)
+    if (jsonFunc != null && 400 <= status) jsonFunc = Response.quiet(jsonFunc)
 
     stream = Struct.getprop(resmap, "stream", null) match {
       case null => if (body.isInstanceOf[java.io.InputStream]) body else null

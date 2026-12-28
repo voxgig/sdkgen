@@ -825,6 +825,8 @@ let () =
     ("no length", [("headers", jo [("Content-Length", Str "0")])], false, none, none, 0, 0);
     ("a json that raises", [], true, (false, "", "response_body"), none, 4, 4);
     ("an HTTP failure", [("status", Num 500.)], true, (false, "", "request_status"), (false, "", ""), 4, 4);
+    ("an HTTP failure that names a body", [("status", Num 500.); ("body", Str "x")], true,
+     (false, "", "request_status"), (false, "", ""), 4, 4);
   ] in
   let read_answers (through : bool) =
     (* A project may start retry or the cache for every client. *)

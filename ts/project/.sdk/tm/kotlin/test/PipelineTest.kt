@@ -1085,6 +1085,8 @@ class PipelineTest {
       Answer("a json that fails", fhMap(), noJson, failed, failed, 4, 4),
       Answer("an HTTP failure", fhMap("status", 500), noJson,
         listOf(false, null, "request_status"), failed, 4, 4),
+      Answer("an HTTP failure that names a body", fhMap("status", 500, "body", "x"), noJson,
+        listOf(false, null, "request_status"), failed, 4, 4),
     )
   }
 

@@ -1200,6 +1200,8 @@ SKIP: {
     ['a json that fails', {}, $nojson, [0, undef, "no json\n"], [1, undef, undef], 4, 4],
     ['an HTTP failure', { 'status' => 500 }, $nojson,
       [0, undef, 'request_status'], [0, undef, undef], 4, 4],
+    ['an HTTP failure that names a body', { 'status' => 500, 'body' => 'x' }, $nojson,
+      [0, undef, 'request_status'], [0, undef, undef], 4, 4],
   );
 
   my $operate = sub {
