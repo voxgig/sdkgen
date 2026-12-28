@@ -805,6 +805,22 @@ class PipelineTest < Minitest::Test
     assert_equal "url_param_missing", asked.call("/x?user={name}")
   end
 
+  def test_make_url_a_boolean_goes_out_as_true_or_false
+    [true, false].each do |on|
+      ctx = make_ctx
+      ctx.point = {
+        "method" => "GET", "parts" => ["lamp", "{on}"],
+        "args" => { "params" => [{ "name" => "on", "orig" => "on", "kind" => "param" }] },
+      }
+      ctx.reqmatch = { "on" => on, "archived" => on, "flags" => [true, false] }
+      ctx.result = ProjectNameResult.new({})
+      ctx.spec = spec_of("base" => "http://h", "path" => "/lamp/{on}")
+      ctx.spec.params = @utility.prepare_params.call(ctx)
+      ctx.spec.query = @utility.prepare_query.call(ctx)
+      assert_equal ["http://h/lamp/#{on}?archived=#{on}&flags=true&flags=false", nil], @utility.make_url.call(ctx)
+    end
+  end
+
 
   # === make_error + done ===
 

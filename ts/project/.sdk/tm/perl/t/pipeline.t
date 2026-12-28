@@ -16,6 +16,7 @@ use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
 use Data::Dumper ();
 use IO::Socket::INET ();
+use JSON::PP ();
 use MIME::Base64 ();
 use POSIX ();
 use Cwd ();
@@ -723,6 +724,27 @@ for my $case (
   is(defined $err ? $err->{code} : $got, $url, "make_url: the path $path makes $url");
   ok(!exists(($ctx->{result}{resmatch} || {})->{api_key}),
     "make_url: no credential in the match of $path");
+}
+
+# A JSON library's boolean and the SDK's own go out as the same word.
+for my $case (
+  [Voxgig::Struct::JTRUE(), 'true'], [Voxgig::Struct::JFALSE(), 'false'],
+  [JSON::PP::true(), 'true'], [JSON::PP::false(), 'false'],
+) {
+  my ($on, $word) = @$case;
+  my $ctx = make_ctx();
+  $ctx->{point} = {
+    'method' => 'GET', 'parts' => ['lamp', '{on}'],
+    'args' => { 'params' => [{ 'name' => 'on', 'orig' => 'on', 'kind' => 'param' }] },
+  };
+  $ctx->{reqmatch} = { 'on' => $on, 'archived' => $on, 'flags' => [$on, 'x'] };
+  $ctx->{result} = ProjectNameResult->new({});
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => '/lamp/{on}');
+  $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
+  $ctx->{spec}{query} = $utility->{prepare_query}->($ctx);
+  my ($got, $err) = $utility->{make_url}->($ctx);
+  is(defined $err ? $err->{code} : $got, "http://h/lamp/$word?archived=$word&flags=$word&flags=x",
+    'make_url: a boolean of ' . ref($on) . " goes out as $word");
 }
 
 

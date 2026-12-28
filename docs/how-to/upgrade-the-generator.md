@@ -6139,6 +6139,19 @@ chain resolves nothing, and with auth off, as a client without the feature
 does. Several targets removed it.
 [The features reference](../reference/features.md#secrets) describes both.
 
+### Expect a boolean in a query or a path to go out as `true` or `false`
+
+A query argument or a path value of `false` used to be left out of the
+request in `rb`, and in `perl` when it was one of the SDK's own booleans, so
+a filter such as `archived: false` was not applied, and nothing said so. It
+now goes out as `false`.
+
+A boolean also goes out in JSON's words in the three targets that wrote it in
+another form: `py` sent `True` and `False`, `php` sent `1` and an empty text,
+and `perl` sent `1` and `0` for a boolean of `JSON::PP`. A `perl` caller who
+passes a plain `1` or `0` still sends that number. An API that came to rely
+on one of the old forms takes it as text: pass `'1'` in place of `true`.
+
 ## Upgrade to 5.6.0
 
 5.6.0 accepts apidef 11, lets one program hold two generated SDKs, and sends the

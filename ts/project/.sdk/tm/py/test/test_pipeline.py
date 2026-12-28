@@ -796,6 +796,22 @@ class TestMakeUrl:
         assert asked("/x/{id}?user={id}") == "http://h/x/u1?user=u1"
         assert asked("/x?user={name}") == "url_param_missing"
 
+    def test_a_boolean_goes_out_as_true_or_false(self):
+        client = _client()
+        for on, word in [(True, "true"), (False, "false")]:
+            ctx = _ctx(client)
+            ctx.point = {
+                "method": "GET", "parts": ["lamp", "{on}"],
+                "args": {"params": [{"name": "on", "orig": "on", "kind": "param"}]},
+            }
+            ctx.reqmatch = {"on": on, "archived": on, "flags": [True, False]}
+            ctx.result = ProjectNameResult({})
+            ctx.spec = ProjectNameSpec({"base": "http://h", "path": "/lamp/{on}"})
+            ctx.spec.params = client._utility.prepare_params(ctx)
+            ctx.spec.query = client._utility.prepare_query(ctx)
+            assert client._utility.make_url(ctx) == (
+                "http://h/lamp/" + word + "?archived=" + word + "&flags=true&flags=false", None)
+
 
 class TestMakeErrorAndDone:
 

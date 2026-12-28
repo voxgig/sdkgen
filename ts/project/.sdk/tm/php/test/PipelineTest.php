@@ -1206,6 +1206,25 @@ class PipelineTest extends TestCase
         $this->assertSame('url_param_missing', $asked('/x?user={name}'));
     }
 
+    public function test_make_url_a_boolean_goes_out_as_true_or_false(): void
+    {
+        foreach ([[true, 'true'], [false, 'false']] as [$on, $word]) {
+            $ctx = self::ctx([
+                'spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => '/lamp/{on}']),
+                'result' => new ProjectNameResult([]),
+            ]);
+            $ctx->point = [
+                'method' => 'GET', 'parts' => ['lamp', '{on}'],
+                'args' => ['params' => [['name' => 'on', 'orig' => 'on', 'kind' => 'param']]],
+            ];
+            $ctx->reqmatch = ['on' => $on, 'archived' => $on, 'flags' => [true, false]];
+            $ctx->spec->params = ProjectNamePrepareParams::call($ctx);
+            $ctx->spec->query = ProjectNamePrepareQuery::call($ctx);
+            $this->assertSame(["http://h/lamp/$word?archived=$word&flags=true&flags=false", null],
+                ProjectNameMakeUrl::call($ctx));
+        }
+    }
+
 
     // --- make_error + done ---------------------------------------------------------
 

@@ -56,7 +56,7 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
             key = item[0]
             val = item[1]
             if val is not None and isinstance(key, str):
-                val_str = val if isinstance(val, str) else str(val)
+                val_str = _text(val)
                 # A whole . or .. is a dot segment, which moves the request to another route.
                 if val_str in (".", ".."):
                     return "", ctx.make_error("url_param_invalid",
@@ -107,8 +107,13 @@ _QUERY_DELIMITER = {
 }
 
 
+# A value as its text in a URL, where a boolean is JSON's word and not Python's.
+def _text(val: Any) -> str:
+    return ("true" if val else "false") if isinstance(val, bool) else str(val)
+
+
 def _esc(val: Any) -> str:
-    return str(vs.escurl(val if isinstance(val, str) else str(val)))
+    return str(vs.escurl(_text(val)))
 
 
 # A query value as its parameter's style and explode send it, where OpenAPI's
