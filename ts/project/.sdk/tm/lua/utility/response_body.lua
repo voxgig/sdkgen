@@ -2,6 +2,7 @@
 
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
+local Control = require("core.control")
 local media = require("utility.media")
 local schema = require("schema")
 local xfer = require("utility.transfer")
@@ -105,7 +106,11 @@ end
 ---@return string?
 ---@return ProjectNameError?
 function M.read_text(ctx, response)
-  return M.read_bounded(ctx, response, M.max_buffer(ctx), "response_too_large")
+  local text, err = M.read_bounded(ctx, response, M.max_buffer(ctx), "response_too_large")
+  if err ~= nil then
+    return nil, M.read_error(ctx, response.status, response.headers, err)
+  end
+  return text, nil
 end
 
 
@@ -186,6 +191,9 @@ end
 function M.read_error(ctx, status, headers, err)
   if type(err) == "table" and err.is_sdk_error then
     return err
+  end
+  if Control.cancelled(type(ctx.ctrl) == "table" and ctx.ctrl.signal or nil) then
+    return ctx:make_error("request_aborted", "request: aborted by the caller's signal")
   end
   local ctype = media.header_value(headers, "content-type")
   local out = ctx:make_error("response_body_read", "response: body could not be read (HTTP " ..

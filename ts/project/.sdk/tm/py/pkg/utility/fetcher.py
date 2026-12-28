@@ -373,27 +373,39 @@ def _connect(parts: SplitResult, proxy: str | None, timeout: float | None,
 
 
 # The body of a response, decoded from the content coding it names. A
-# gzip body sent as several members is read whole, every member.
-def _decode(raw: bytes, coding: str | None) -> bytes:
+# gzip body sent as several members is read whole, every member. What does
+# not decode is left as it came.
+def _decode(raw: bytes, coding: str | None, whole: bool) -> bytes:
     coding = (coding or "").strip().lower()
     if not raw or coding not in ("gzip", "x-gzip", "deflate"):
         return raw
     try:
         if "deflate" == coding:
-            try:
-                return zlib.decompress(raw)
-            except zlib.error:
-                return zlib.decompress(raw, -zlib.MAX_WBITS)
+            return _member(zlib.decompressobj(_deflate_bits(raw)), raw, coding, whole)[0]
         out: list[bytes] = []
         rest = raw
-        while rest[:2] == b"\x1f\x8b":
-            member = zlib.decompressobj(16 + zlib.MAX_WBITS)
-            out.append(member.decompress(rest))
-            out.append(member.flush())
-            rest = member.unused_data
-        return b"".join(out)
+        while rest[:2] == _GZIP_MAGIC:
+            data, rest = _member(zlib.decompressobj(16 + zlib.MAX_WBITS), rest, coding, whole)
+            out.append(data)
+        return b"".join(out) if out else raw
     except zlib.error:
         return raw
+
+
+# The rest of a member, and what follows it. zlib says nothing of data that
+# stops before its end.
+def _member(inflate: zlib._Decompress | None, data: bytes, coding: str,
+            whole: bool) -> tuple[bytes, bytes]:
+    out = b"" if inflate is None else inflate.decompress(data) + inflate.flush()
+    if whole and (inflate is None or not inflate.eof):
+        raise EOFError("response body ended inside its %s data" % coding)
+    return out, b"" if inflate is None else inflate.unused_data
+
+
+# Deflate data with a zlib header, or raw as some servers send it.
+def _deflate_bits(data: bytes) -> int:
+    wrapped = 2 <= len(data) and 8 == data[0] & 15 and 0 == (data[0] << 8 | data[1]) % 31
+    return zlib.MAX_WBITS if wrapped else -zlib.MAX_WBITS
 
 
 # A body whose content coding does not decode: a fault of the body, raised
@@ -448,8 +460,10 @@ class _StreamBody:
             return out
         if "deflate" == self._coding:
             if self._inflate is None:
-                wrapped = 2 <= len(data) and 0x78 == data[0] and 0 == (data[0] << 8 | data[1]) % 31
-                self._inflate = zlib.decompressobj(zlib.MAX_WBITS if wrapped else -zlib.MAX_WBITS)
+                if len(data) < 2:
+                    self._input, self._more = data, True
+                    return b""
+                self._inflate = zlib.decompressobj(_deflate_bits(data))
             out = self._inflate.decompress(data, limit)
             self._input = self._inflate.unconsumed_tail
             return out
@@ -466,14 +480,17 @@ class _StreamBody:
             if not self._input or self._more:
                 data = self._resp.read1(65536)
                 if not data:
-                    if self._inflate is not None and not self._trailing:
+                    # http.client ends a body that was cut short as if it were whole.
+                    left = self._resp.length
+                    self.close()
+                    if left:
+                        raise EOFError("response body ended %d bytes before its declared length" % left)
+                    if (self._inflate is not None or self._input) and not self._trailing:
                         try:
-                            self._out += self._inflate.flush()
+                            self._out += _member(self._inflate, b"", self._coding, True)[0]
                         except zlib.error as e:
-                            self.close()
                             raise _BodyFault("response body is not valid %s data: %s" %
                                              (self._coding, e)) from None
-                    self.close()
                     break
                 self._input, self._more = self._input + data, False
             try:
@@ -788,13 +805,9 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         if isinstance(raw, _StreamBody):
             raw.decode(resp_headers.get("content-encoding"))
             if ctx is not None and not stream:
-                most = max_buffer(ctx)
-                raw = _read_events(raw, most)
-                # http.client ends a body that was cut short as if it were whole.
-                if len(raw) <= most and resp.length:
-                    raise http.client.IncompleteRead(raw, resp.length)
+                raw = _read_events(raw, max_buffer(ctx))
         else:
-            raw = _decode(raw, resp_headers.get("content-encoding"))
+            raw = _decode(raw, resp_headers.get("content-encoding"), bound is None or resp.status < 400)
     except Exception as e:
         if isinstance(raw, _StreamBody):
             raw.close()

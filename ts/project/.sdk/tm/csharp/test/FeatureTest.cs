@@ -1147,7 +1147,8 @@ public class FeatureTimeoutBodyTest
         var text = AText();
         var cut = new InvalidOperationException("cut");
         var result = text.Read(20000, "http://h", default, text.Answers(("body", new Source("x", cut))));
-        Assert.Same(cut, result.Err);
+        Assert.Equal("response_body_read", Fh.ErrCode(result.Err));
+        Assert.Same(cut, Assert.IsType<ProjectNameError>(result.Err).Cause);
     }
 
     // A long text stops at the bound, and a file is not the pipeline's to read.

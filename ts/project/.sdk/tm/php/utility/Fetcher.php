@@ -658,6 +658,7 @@ class ProjectNameFetcher
                 'ignore_errors' => true,
                 'follow_location' => 0,
                 'timeout' => $bound / 1000,
+                'auto_decode' => false,
             ],
         ];
 
@@ -715,14 +716,20 @@ class ProjectNameFetcher
         // server may send whatever the request asked for.
         $encoding = $resp_headers['content-encoding'] ?? '';
         $take = null === $most ? null : $most($status, $resp_headers);
+        $bodiless = 'HEAD' === strtoupper($method_str) || in_array($status, [204, 304], true);
+        $pieces = self::bodyPieces($response_stream, $bodiless ? ['content-length' => '0'] : $resp_headers);
         [$response_body, $decode_err] = null === $take ?
-            self::decodeBody((string)stream_get_contents($response_stream), $encoding) :
-            self::bodyStart($response_stream, $encoding, $take);
+            self::decodeBody(implode('', iterator_to_array($pieces, false)), $encoding) :
+            self::bodyStart($pieces, $encoding, $take);
+        $cut = null !== $take && null === $decode_err && $take <= strlen($response_body);
+        if (!$cut && !$pieces->valid() && !$pieces->getReturn()) {
+            $decode_err = 'response body ' . (stream_get_meta_data($response_stream)['timed_out'] ?
+                'timed out' : 'ended before it was complete');
+        }
         fclose($response_stream);
         if (null !== $decode_err) {
             return [null, $decode_err];
         }
-        $cut = null !== $take && $take <= strlen($response_body);
 
         $json_body = null;
         $unreadable = false;
@@ -780,9 +787,40 @@ class ProjectNameFetcher
         return [$decoded, null];
     }
 
+    // A body's bytes as they arrive, out of its chunks, and at the end whether
+    // it came whole: the stream wrapper does not say that one was cut short.
+    private static function bodyPieces(mixed $stream, array $headers): \Generator
+    {
+        if (false === stripos($headers['transfer-encoding'] ?? '', 'chunked')) {
+            $stated = ctype_digit($headers['content-length'] ?? '');
+            $left = yield from self::readUpTo($stream, $stated ? (int)$headers['content-length'] : PHP_INT_MAX);
+            return $stated ? 0 >= $left : !stream_get_meta_data($stream)['timed_out'];
+        }
+        while (1 === preg_match('/^[0-9a-f]+/i', (string)fgets($stream, 1024), $size)) {
+            if (0 >= hexdec($size[0])) {
+                return true;
+            }
+            if (0 < yield from self::readUpTo($stream, (int)hexdec($size[0]))) {
+                return false;
+            }
+            fgets($stream, 3);
+        }
+        return false;
+    }
+
+    // Answers how much of `$left` did not come.
+    private static function readUpTo(mixed $stream, int $left): \Generator
+    {
+        while (0 < $left && '' !== ($piece = (string)fread($stream, min(8192, $left)))) {
+            $left -= strlen($piece);
+            yield $piece;
+        }
+        return $left;
+    }
+
     // The start of a body, decoded as it arrives, `$most` bytes of it at the
     // most.
-    private static function bodyStart(mixed $stream, string $encoding, int $most): array
+    private static function bodyStart(\Generator $pieces, string $encoding, int $most): array
     {
         $encoding = strtolower(trim($encoding));
         $coded = in_array($encoding, ['gzip', 'x-gzip', 'deflate'], true);
@@ -792,18 +830,19 @@ class ProjectNameFetcher
         $invalid = [null, "response body is not valid {$encoding} data"];
         $out = $held = '';
         $inflate = null;
-        while (strlen($out) < $most && '' !== ($piece = (string)fread($stream, 8192))) {
+        for (; strlen($out) < $most && $pieces->valid(); $pieces->next()) {
             if (!$coded) {
-                $out .= $piece;
+                $out .= $pieces->current();
                 continue;
             }
-            $held .= $piece;
+            $held .= $pieces->current();
             if (null === $inflate && strlen($held) < 2) {
                 continue;
             }
+            // Deflate is zlib-wrapped, or raw as some servers send it.
+            $wrapped = 8 === (ord($held[0]) & 15) && 0 === ((ord($held[0]) << 8) | ord($held[1])) % 31;
             $inflate ??= inflate_init('deflate' !== $encoding ? ZLIB_ENCODING_GZIP :
-                ("\x78" === $held[0] && 0 === (0x7800 | ord($held[1])) % 31 ?
-                    ZLIB_ENCODING_DEFLATE : ZLIB_ENCODING_RAW));
+                ($wrapped ? ZLIB_ENCODING_DEFLATE : ZLIB_ENCODING_RAW));
             $piece = @inflate_add($inflate, $held, ZLIB_SYNC_FLUSH);
             $held = '';
             if (false === $piece) {

@@ -2556,6 +2556,8 @@
 ;; message can carry a value.
 (defn- read-error [ctx status headers err]
   (or (ex->sdk err)
+      (when (cancelled? (some-> (oget ctx :ctrl) (oget :signal)))
+        (ctx-error ctx "request_aborted" "request aborted"))
       (let [ctype (header-value headers "content-type")]
         (vary-meta (ctx-error ctx "response_body_read"
                               (str "response: body could not be read (" (.getSimpleName (class err))
@@ -3002,8 +3004,12 @@
 
        :else
        (let [out (java.io.ByteArrayOutputStream.)
-             pull (fn [cs n] (try [(seq cs) nil]
-                                  (catch Throwable e [nil (body-failure ctx e n length)])))]
+             pull (fn [cs n]
+                    (try [(seq cs) nil]
+                         (catch Throwable e
+                           [nil (if strict
+                                  (body-failure ctx e n length)
+                                  (read-error ctx (oget response :status) (oget response :headers) e))])))]
          (loop [cs (body-chunks response) n 0]
            (let [[s err] (pull cs n)]
              (cond

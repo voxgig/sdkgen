@@ -108,7 +108,11 @@ module ProjectNameUtilities
   # @param response [ProjectNameResponse]
   # @return [String, ProjectNameError]
   def self.read_text(ctx, response)
-    bytes = read_bounded(ctx, response, max_buffer(ctx), "response_too_large")
+    bytes = begin
+      read_bounded(ctx, response, max_buffer(ctx), "response_too_large")
+    rescue StandardError => e
+      read_error(ctx, response.status, response.headers, e)
+    end
     bytes.is_a?(ProjectNameError) ? bytes : body_text(bytes)
   end
 
@@ -327,6 +331,9 @@ module ProjectNameUtilities
   # @return [ProjectNameError]
   def self.read_error(ctx, status, headers, err)
     return err if err.is_a?(ProjectNameError)
+    if ProjectNameControl.cancelled?(ctx.ctrl&.signal)
+      return ctx.make_error("request_aborted", "request: aborted by the caller's signal")
+    end
     ctype = header_value(headers, "content-type")
     out = ctx.make_error("response_body_read", "response: body could not be read (#{err.class.name}) " \
       "(HTTP #{status}, content-type #{ctype.empty? ? 'none' : ctype})")

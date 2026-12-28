@@ -115,9 +115,12 @@ class Response(resmap: Map<String, Any?>?) {
      * A body that stopped before its end, named by the failure's kind alone:
      * its message can carry a value.
      */
-    fun readError(ctx: Context, status: Int, headers: Any?, err: RuntimeException): SdkError {
+    fun readError(ctx: Context, status: Int, headers: Any?, err: Exception): SdkError {
       if (err is SdkError) {
         return err
+      }
+      if (ctx.ctrl.cancelled) {
+        return ctx.makeError("request_aborted", "request aborted")
       }
       val type = headerValue(headers, "content-type").ifEmpty { "none" }
       val out = ctx.makeError("response_body_read", "response: body could not be read (" +

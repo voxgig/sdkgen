@@ -660,11 +660,11 @@ class TestTimeoutBody:
                 result = self._read(body, ms, fetch=self._answers(body, body=source))
                 assert (code, 1) == (getattr(result.err, "code", None), source.released), result.err
 
-    def test_a_body_that_breaks_off_keeps_its_error(self):
+    def test_a_body_that_breaks_off_is_a_failed_read(self):
         cut = OSError("cut")
         source = _Source(_FILL, after=cut)
-        result = self._read(_TEXT, 20000, fetch=self._answers(_TEXT, body=source))
-        assert (cut, 1) == (result.err, source.released)
+        err = self._read(_TEXT, 20000, fetch=self._answers(_TEXT, body=source)).err
+        assert ("response_body_read", cut, 1) == (err.code, err.__cause__, source.released)
 
     # A long text stops at the bound, and a file is not the pipeline's to read.
     def test_a_body_is_read_no_further_than_the_pipeline_reads_it(self):

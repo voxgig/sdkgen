@@ -121,6 +121,9 @@ public class Response {
     if (err instanceof SdkError) {
       return (SdkError) err;
     }
+    if (ctx.ctrl != null && ctx.ctrl.cancelled()) {
+      return ctx.makeError("request_aborted", "request aborted");
+    }
     String type = headerValue(headers, "content-type");
     SdkError out = ctx.makeError("response_body_read", "response: body could not be read ("
         + err.getClass().getSimpleName() + ") (HTTP " + status + ", content-type "

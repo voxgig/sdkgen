@@ -9,6 +9,7 @@ import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from projectname_sdk.core.binary_source import is_bytes, to_bytes
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse, let_go
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.media import (
@@ -211,7 +212,10 @@ def event_record(ctx: ProjectNameContext) -> bool:
 
 # The whole body as text, within the bound.
 def read_text(ctx: ProjectNameContext, response: ProjectNameResponse) -> str:
-    data = read_bounded(ctx, response, max_buffer(ctx), "response_too_large")
+    try:
+        data = read_bounded(ctx, response, max_buffer(ctx), "response_too_large")
+    except Exception as err:
+        raise _read_error(ctx, response.status, response.headers, err)
     return data.decode("utf-8", errors="replace")
 
 
@@ -340,6 +344,8 @@ def body_error(ctx: ProjectNameContext, status: int, headers: Any, sent: Any, fa
 def _read_error(ctx: ProjectNameContext, status: int, headers: Any, err: Exception) -> Any:
     if getattr(err, "is_sdk_error", False):
         return err
+    if signal_set(getattr(getattr(ctx, "ctrl", None), "signal", None)):
+        return ctx.make_error("request_aborted", "request: aborted by the caller's signal")
     out = ctx.make_error("response_body_read", "response: body could not be read (" +
                          type(err).__name__ + ") (HTTP " + str(status) + ", content-type " +
                          (header_value(headers, "content-type") or "none") + ")")

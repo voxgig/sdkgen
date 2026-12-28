@@ -267,9 +267,9 @@ public static partial class SdkUtility
         {
             text = ReadText(ctx, response);
         }
-        catch (Exception err)
+        catch (ProjectNameError err)
         {
-            result.Err = Response.ReadError(ctx, result.Status, result.Headers, err);
+            result.Err = err;
             return;
         }
         result.Text = text;
@@ -287,8 +287,15 @@ public static partial class SdkUtility
     // The whole body as text, within the bound.
     internal static string ReadText(Context ctx, Response? response)
     {
-        var text = Encoding.UTF8.GetString(ReadBounded(ctx, response, MaxBuffer(ctx), "response_too_large"));
-        return text.StartsWith('\uFEFF') ? text.Substring(1) : text;
+        try
+        {
+            var text = Encoding.UTF8.GetString(ReadBounded(ctx, response, MaxBuffer(ctx), "response_too_large"));
+            return text.StartsWith('\uFEFF') ? text.Substring(1) : text;
+        }
+        catch (Exception err)
+        {
+            throw Response.ReadError(ctx, response?.Status ?? -1, response?.Headers, err);
+        }
     }
 
     private static void CancelBody(object? body)

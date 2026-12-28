@@ -730,7 +730,7 @@ func decodeReader(body io.ReadCloser, encoding string) (io.ReadCloser, error) {
 		}
 		return readCloser{zr, body}, nil
 	default:
-		if head, err := buffered.Peek(2); err == nil && 0x78 == head[0] &&
+		if head, err := buffered.Peek(2); err == nil && 8 == head[0]&0x0f &&
 			0 == (uint16(head[0])<<8|uint16(head[1]))%31 {
 			zr, err := zlib.NewReader(buffered)
 			if err != nil {

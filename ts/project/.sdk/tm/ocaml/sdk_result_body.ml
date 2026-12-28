@@ -59,17 +59,6 @@ let unreadable_body (ctx : ctx) (status : int) (headers : value) (text : value) 
       ctx_make_error ctx "response_content_type"
         ("response: expected JSON, got " ^ ctype ^ " (" ^ detail ^ ")")
 
-(* A body that stopped before its end, named by the failure's kind alone: its
- * message can carry a value. *)
-let read_error (ctx : ctx) (status : int) (headers : value) (raised : exn) : sdk_error =
-  match raised with
-  | Sdk_error_exc e | Body_error e -> e
-  | _ ->
-    let ctype = vstring (header_ci headers "content-type") in
-    ctx_make_error ctx "response_body_read"
-      ("response: body could not be read (" ^ Printexc.exn_slot_name raised ^ ") (HTTP " ^
-       string_of_int status ^ ", content-type " ^ (if ctype = "" then "none" else ctype) ^ ")")
-
 (* What a transport's json raised, as a call reports it. The exception of each
  * JSON library is of a module named for JSON. *)
 let body_error (ctx : ctx) (status : int) (headers : value) (sent : value)
@@ -77,7 +66,7 @@ let body_error (ctx : ctx) (status : int) (headers : value) (sent : value)
   if has_json (Printexc.exn_slot_name raised) then unreadable_body ctx status headers Noval sent failed
   else match failed with
     | Some e -> e
-    | None -> read_error ctx status headers raised
+    | None -> Sdk_binary.read_error ctx status headers raised
 
 (* What an error answer to a file point is read to; the rest is let go. *)
 let error_body_max = 65536
@@ -115,8 +104,7 @@ let read_events (ctx : ctx) (response : response) (result : result) : unit =
   match (if streamed then Noval else try call_json response.rs_json with _ -> Noval) with
   | Noval | Null ->
     (match Sdk_binary.read_text ctx response with
-     | exception raised ->
-       result.rt_err <- Some (read_error ctx result.rt_status result.rt_headers raised)
+     | exception Body_error e -> result.rt_err <- Some e
      | text ->
        result.rt_text <- text;
        (* The reader takes a word for the literal it starts like: only a map or

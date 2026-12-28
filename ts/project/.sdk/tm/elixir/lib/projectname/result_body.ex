@@ -159,7 +159,13 @@ defmodule ProjectName.ResultBody do
         body = body_of(response)
         chunks = if is_binary(body) or body == nil, do: [body || ""], else: body
         counted = :counters.new(1, [])
-        failed = fn e -> raise Transfer.body_failure(ctx, e, :counters.get(counted, 1), length) end
+
+        failed = fn e ->
+          raise if(strict,
+                  do: Transfer.body_failure(ctx, e, :counters.get(counted, 1), length),
+                  else: read_error(ctx, S.getprop(response, "status"), S.getprop(response, "headers"), e)
+                )
+        end
 
         try do
           Enum.reduce_while(Transfer.guarded(chunks, failed), {:ok, [], 0}, fn chunk, {:ok, acc, count} ->
@@ -320,14 +326,18 @@ defmodule ProjectName.ResultBody do
   defp read_error(_ctx, _status, _headers, %ProjectName.Error{} = err), do: err
 
   defp read_error(ctx, status, headers, %name{} = err) do
-    type = body_header(headers, "content-type")
+    if ProjectName.Feature.cancelled?(S.getprop(S.getprop(ctx, "ctrl"), "signal")) do
+      Context.make_error(ctx, "request_aborted", "request aborted")
+    else
+      type = body_header(headers, "content-type")
 
-    e =
-      Context.make_error(ctx, "response_body_read",
-        "response: body could not be read (" <> inspect(name) <> ") (HTTP " <> to_string(status) <>
-          ", content-type " <> if(type == "", do: "none", else: type) <> ")")
+      e =
+        Context.make_error(ctx, "response_body_read",
+          "response: body could not be read (" <> inspect(name) <> ") (HTTP " <> to_string(status) <>
+            ", content-type " <> if(type == "", do: "none", else: type) <> ")")
 
-    %{e | cause: err}
+      %{e | cause: err}
+    end
   end
 
   def body_header(headers, name) do

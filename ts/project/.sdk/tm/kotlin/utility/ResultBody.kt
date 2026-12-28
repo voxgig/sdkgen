@@ -207,8 +207,8 @@ object ResultBody {
     }
     val text = try {
       readText(ctx, response)
-    } catch (e: RuntimeException) {
-      result.err = Response.readError(ctx, result.status, result.headers, e)
+    } catch (e: SdkError) {
+      result.err = e
       return
     }
     result.text = text
@@ -224,8 +224,11 @@ object ResultBody {
   }
 
   /** The whole body as text, within the bound. */
-  fun readText(ctx: Context, response: Response?): String =
+  fun readText(ctx: Context, response: Response?): String = try {
     String(readBounded(ctx, response, Media.maxBuffer(ctx), "response_too_large"), Charsets.UTF_8)
+  } catch (e: Exception) {
+    throw Response.readError(ctx, response?.status ?: -1, response?.headers, e)
+  }
 
   fun cancel(body: Any?) {
     if (body is Closeable) {

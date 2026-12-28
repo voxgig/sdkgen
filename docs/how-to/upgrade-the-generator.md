@@ -7292,6 +7292,27 @@ a longer one, raise `limit.buffer`:
 client = AcmeSDK.new({ "limit" => { "buffer" => 64 * 1024 * 1024 } })
 ```
 
+### Expect an error where a text breaks off
+
+A connection can drop before the whole answer has come. Where that answer was a
+text, `py` and `rb` gave the part that had come, as if it were all, and so did
+`php` without cURL. A text here is an answer that the API declares as text, or
+an event stream that answers a call for JSON. Such a call now fails there too.
+
+Where the SDK reads a text itself, such as one from a `system.fetch` that gives
+a body to read, the error of a failed read now has the code
+`response_body_read`, with the status and the content type, or `request_aborted`
+where the caller cancelled the call. It was the exception of the HTTP library in
+most targets, had the code `binary_truncated` in `elixir` and `clojure`, and
+`response_body` in `ocaml`. A program that looks for one of those looks for the
+new code instead. Where the transport reads the text first, as it does in `rb`,
+`php`, `perl`, and `lua`, the error stays that of a request that got no answer.
+
+Two kinds of break stay without an error in some targets, because their HTTP
+library does not report it:
+[Answers that break off](../reference/features.md#answers-that-break-off) lists
+them.
+
 ### Expect the `timeout` feature of an Elixir SDK to count in milliseconds
 
 An Elixir SDK with `timeout` on ended each call after a thousandth of its `ms`,

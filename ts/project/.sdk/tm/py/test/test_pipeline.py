@@ -14,11 +14,14 @@
 #   omitted.
 
 import base64
+import gzip
 import http.server
 import importlib.util
 import json
 import re
+import socket
 import threading
+import zlib
 
 import pytest
 
@@ -31,6 +34,7 @@ from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import DERIVED, feature_option, option
+from projectname_sdk.utility.result_body import read_text
 
 from test.feature_harness import LetGo, held
 from test.runner import at_home, at_path, credential, path_of, walk
@@ -1255,6 +1259,106 @@ def _transports():
     return out
 
 
+def _half(data):
+    return data[:len(data) // 2]
+
+
+def _chunk(data):
+    return b"%x\r\n%s\r\n" % (len(data), data)
+
+
+# The headers that say where a body ends, and what is sent of it.
+_ENDS = {
+    "at its end": lambda data: ("Content-Length: %d" % len(data), data),
+    "short of its length": lambda data: ("Content-Length: %d" % len(data), _half(data)),
+    "between two chunks": lambda data: ("Transfer-Encoding: chunked", _chunk(_half(data))),
+    "inside a chunk": lambda data: ("Transfer-Encoding: chunked", _half(_chunk(data))),
+    "at the end of its gzip data": lambda data: ("Content-Encoding: gzip", gzip.compress(data)),
+    "inside its gzip data": lambda data: ("Content-Encoding: gzip", _half(gzip.compress(data))),
+    "inside its deflate data": lambda data: ("Content-Encoding: deflate", _half(zlib.compress(data))),
+}
+
+_RECORD = {"id": "mock01", "title": "x" * 300}
+_LINES = "data: one\n\n" * 40
+
+_KINDS = {
+    "a JSON answer": ("application/json", json.dumps(_RECORD), {"kind": "json"}, _RECORD),
+    "an event stream": (_EVENTS, _LINES, {"kind": "json"}, {"$body": _LINES}),
+    "a declared text": ("text/csv", _LINES, {"kind": "raw", "media": "text/csv"}, {"$body": _LINES}),
+}
+
+
+# A connection that ends in the middle of an answer.
+@pytest.mark.parametrize("transport", _transports())
+class TestAnAnswerThatBreaksOff:
+
+    @pytest.mark.parametrize("form", _ENDS)
+    @pytest.mark.parametrize("kind", _KINDS)
+    def test_is_an_error(self, transport, kind, form):
+        ctype, text, response, body = _KINDS[kind]
+        end, data = _ENDS[form](text.encode("utf-8"))
+        # requests does not say that a gzip or deflate body stopped early.
+        if transport and form.startswith("inside its"):
+            pytest.skip("requests reads it as if it were whole")
+        server = socket.create_server(("127.0.0.1", 0))
+        base = "http://127.0.0.1:%d" % server.getsockname()[1]
+
+        def serve():
+            try:
+                while True:
+                    sock = server.accept()[0]
+                    sock.recv(65536)
+                    sock.sendall(("HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%s\r\nConnection: close\r\n\r\n" %
+                                  (ctype, end)).encode("ascii") + data)
+                    sock.close()
+            except OSError:
+                pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            client = ProjectNameSDK(at_path({
+                "base": base, "auth": {"active": False}, "feature": {
+                    "retry": {"active": False}, "cache": {"active": False}}, **transport}))
+            utility = client._utility
+            ctx = _ctx(client)
+            # Only an SDK with an operation that answers a text carries its reader.
+            if "raw" == response["kind"] and "raw" not in (getattr(utility, "codec", None) or {}):
+                pytest.skip("no declared text in this SDK")
+            ctx.point = {"response": response}
+            ctx.spec = _full_spec()
+            ctx.spec.base = base
+            fetched, failed = utility.make_request(ctx)
+            if failed is None:
+                _, failed = utility.make_response(ctx)
+            result = ctx.result
+            if form.startswith("at "):
+                assert (failed, result.ok, result.err, result.body) == (None, True, None, body)
+                return
+            assert (failed, result.ok, result.err is None) == (None, False, False)
+            if "raw" == response["kind"]:
+                assert result.err.code == "response_body_read"
+                assert result.err.__cause__ is not None
+            res = client.direct({"path": "a"})
+            assert (res["ok"], res["err"] is None) == (False, False)
+        finally:
+            server.close()
+
+    def test_once_its_call_is_cancelled_is_a_cancelled_call(self, transport):
+        signal = threading.Event()
+
+        class Body:
+            def read(self, _size=-1):
+                signal.set()
+                raise OSError("the connection is gone")
+
+        client = _client()
+        ctx = _ctx(client, ctrl={"signal": signal})
+        response = ProjectNameResponse({"status": 200, "headers": {"content-type": "text/csv"}, "body": Body()})
+        with pytest.raises(ProjectNameError) as refused:
+            read_text(ctx, response)
+        assert refused.value.code == "request_aborted"
+
+
 # A server that answers with an event stream where the model gives JSON: its
 # text is the record.
 @pytest.mark.parametrize("transport", _transports())
@@ -1356,7 +1460,7 @@ class TestEventStream:
     def test_one_cut_short_is_an_error_not_a_shorter_text(self, transport):
         result = self._ran(transport, "load", self._Server(200, _EVENTS, _TEXT, length=500)).result
         assert result.ok is False
-        assert "IncompleteRead" in str(result.err)
+        assert re.search("IncompleteRead|before its declared length", str(result.err))
 
     def test_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file(self, transport):
         secret = "PIPELINE-STREAM-a1b2c3d4e5f6"

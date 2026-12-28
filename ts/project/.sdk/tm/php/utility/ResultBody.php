@@ -124,7 +124,11 @@ class ProjectNameResultBody
      */
     public static function readText(ProjectNameContext $ctx, ?ProjectNameResponse $response): string|ProjectNameError
     {
-        $bytes = self::readBounded($ctx, $response, self::maxBuffer($ctx), 'response_too_large');
+        try {
+            $bytes = self::readBounded($ctx, $response, self::maxBuffer($ctx), 'response_too_large');
+        } catch (\Exception $err) {
+            $bytes = self::readError($ctx, $response->status, $response->headers, $err);
+        }
         return $bytes instanceof ProjectNameError ? $bytes : self::bodyText($bytes);
     }
 
@@ -372,6 +376,9 @@ class ProjectNameResultBody
     {
         if ($err instanceof ProjectNameError) {
             return $err;
+        }
+        if (ProjectNameControl::cancelled($ctx->ctrl?->signal)) {
+            return $ctx->make_error('request_aborted', "request: aborted by the caller's signal");
         }
         $type = ProjectNameMedia::headerValue($headers, 'content-type');
         $out = $ctx->make_error('response_body_read', 'response: body could not be read (' .

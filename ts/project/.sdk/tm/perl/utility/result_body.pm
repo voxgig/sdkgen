@@ -133,7 +133,7 @@ sub is_event_record {
 sub read_text {
   my ($ctx, $response) = @_;
   my ($bytes, $err) = read_bounded($ctx, $response, max_buffer($ctx), 'response_too_large');
-  return $err ? (undef, $err) : (body_text($bytes), undef);
+  return $err ? (undef, _read_error($ctx, @{$response}{qw(status headers)}, $err)) : (body_text($bytes), undef);
 }
 
 # (Str $bytes) -> Str
@@ -286,6 +286,8 @@ sub _read_error {
   my ($ctx, $status, $headers, $err) = @_;
   my $kind = Scalar::Util::blessed($err);
   return $err if defined $kind && $err->isa('ProjectNameError');
+  return $ctx->make_error('request_aborted', "request: aborted by the caller's signal")
+    if ProjectNameHelpers::cancelled($ctx->{ctrl} && $ctx->{ctrl}{signal});
   my $type = header_value($headers, 'content-type');
   my $out = $ctx->make_error('response_body_read', 'response: body could not be read'
     . (defined $kind ? " ($kind)" : '') . ' (HTTP ' . (defined $status ? $status : -1)

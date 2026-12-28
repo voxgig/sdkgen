@@ -237,8 +237,8 @@ object ResultBody {
     }
     try { result.text = readText(ctx, response) }
     catch {
-      case e: RuntimeException =>
-        result.err = Response.readError(ctx, result.status, result.headers, e)
+      case e: SdkError =>
+        result.err = e
         return
     }
     val json = Json.parseOrNull(Media.jsonText(result.text))
@@ -255,7 +255,8 @@ object ResultBody {
 
   // The whole body as text, within the bound.
   def readText(ctx: Context, response: Response): String =
-    new String(readBounded(ctx, response, Media.maxBuffer(ctx), "response_too_large"), StandardCharsets.UTF_8)
+    try new String(readBounded(ctx, response, Media.maxBuffer(ctx), "response_too_large"), StandardCharsets.UTF_8)
+    catch { case e: Exception => throw Response.readError(ctx, response.status, response.headers, e) }
 
   def textRecord(text: String): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()

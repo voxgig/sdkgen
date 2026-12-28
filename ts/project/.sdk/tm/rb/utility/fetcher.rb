@@ -163,50 +163,33 @@ module ProjectNameUtilities
   # body sent as several, and it cannot read a raw deflate stream either.
   # @param body [String, nil]
   # @param encoding [String, nil]
+  # @param whole [Boolean] whether the body is all that was sent
   # @return [String, nil]
-  def self.decode_body(body, encoding)
-    return body if body.nil? || body.empty?
-    case encoding
-    when "gzip", "x-gzip"
-      out = "".b
-      rest = body.b
-      while rest.bytesize > 2 && rest.start_with?("\x1f\x8b".b)
-        inflate = Zlib::Inflate.new(32 + Zlib::MAX_WBITS)
-        begin
-          out << inflate.inflate(rest)
-          used = inflate.total_in
-        ensure
-          inflate.close
-        end
-        break if used <= 0
-        rest = rest.byteslice(used..)
-      end
-      out
-    when "deflate"
-      begin
-        Zlib::Inflate.inflate(body)
-      rescue Zlib::DataError
-        inflate = Zlib::Inflate.new(-Zlib::MAX_WBITS)
-        begin
-          inflate.inflate(body)
-        ensure
-          inflate.close
-        end
-      end
-    else
-      body
+  def self.decode_body(body, encoding, whole = true)
+    return body if body.nil? || body.empty? || !Decoder::CODINGS.include?(encoding)
+    out = "".b
+    decoder = Decoder.new(encoding)
+    begin
+      decoder.feed(body.b) { |piece| out << piece }
+      raise EOFError, decoder.short if whole && decoder.short
+    ensure
+      decoder.close
     end
+    out
   end
 
   # Decodes a body as it arrives: each member of a gzip one in turn, and a
   # deflate stream with a zlib header or without.
   class Decoder
+    CODINGS = %w[gzip x-gzip deflate].freeze
+
     # @param encoding [String]
     # @return [void]
     def initialize(encoding)
       @encoding = encoding
       @held = "".b
       @inflate = nil
+      @begun = false
       @ended = false
     end
 
@@ -215,7 +198,7 @@ module ProjectNameUtilities
     # @return [void]
     def feed(chunk, &take)
       return if @ended
-      return take.call(chunk) unless %w[gzip x-gzip deflate].include?(@encoding)
+      return take.call(chunk) unless CODINGS.include?(@encoding)
       @held << chunk
       until @held.empty?
         @inflate ||= start or return
@@ -226,6 +209,13 @@ module ProjectNameUtilities
         @held = data.byteslice((@inflate.total_in - before)..)
         close
       end
+    end
+
+    # What is wrong with a body that ends here, which zlib does not say.
+    # @return [String, nil]
+    def short
+      "response body ended inside its #{@encoding} data" unless @ended ||
+        @inflate.nil? && (@begun || @held.empty?)
     end
 
     # @return [void]
@@ -240,35 +230,48 @@ module ProjectNameUtilities
     # @return [Zlib::Inflate, nil]
     def start
       return nil if @held.bytesize < 2
-      if @encoding == "deflate"
-        wrapped = @held.getbyte(0) == 0x78 && ((0x78 << 8) | @held.getbyte(1)) % 31 == 0
-        return Zlib::Inflate.new(wrapped ? Zlib::MAX_WBITS : -Zlib::MAX_WBITS)
-      end
-      return Zlib::Inflate.new(32 + Zlib::MAX_WBITS) if @held.start_with?("\x1f\x8b".b)
-      @ended = true
-      nil
+      gzip = @encoding != "deflate"
+      @ended = @begun && !(gzip && @held.start_with?("\x1f\x8b".b))
+      return nil if @ended
+      @begun = true
+      return Zlib::Inflate.new(32 + Zlib::MAX_WBITS) if gzip
+      # Deflate is zlib-wrapped, or raw as some servers send it.
+      head = (@held.getbyte(0) << 8) | @held.getbyte(1)
+      Zlib::Inflate.new((head & 0x0f00) == 0x0800 && (head % 31).zero? ? Zlib::MAX_WBITS : -Zlib::MAX_WBITS)
     end
   end
 
-  # The start of a body, decoded as it arrives, `most` bytes of it at the most.
+  # Net::HTTP takes a body that stops before its stated length for whole.
+  # @param resp [Net::HTTPResponse]
+  # @param size [Integer]
+  # @return [String, nil]
+  def self.short_of_length(resp, size)
+    missing = resp.chunked? ? 0 : resp.content_length.to_i - size
+    "response body ended #{missing} bytes before its declared length" if missing > 0
+  end
+
+  # The start of a body, decoded as it arrives, `most` bytes of it at the most,
+  # and what is wrong with its end.
   # @param resp [Net::HTTPResponse]
   # @param most [Integer]
-  # @return [String]
+  # @return [Array(String, String), Array(String, nil)]
   def self.body_start(resp, most)
     out = "".b
-    return out if most.zero?
+    return out, nil if most.zero?
+    size = 0
     decoder = Decoder.new(resp["content-range"].nil? ? resp["content-encoding"].to_s.strip.downcase : "")
     begin
       resp.read_body do |chunk|
+        size += chunk.bytesize
         decoder.feed(chunk) do |piece|
           out << piece
-          return out.byteslice(0, most) if most <= out.bytesize
+          return out.byteslice(0, most), nil if most <= out.bytesize
         end
       end
+      return out, short_of_length(resp, size) || decoder.short
     ensure
       decoder.close
     end
-    out
   end
 
   GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
@@ -558,12 +561,15 @@ module ProjectNameUtilities
         body << chunk
         break if !bound.nil? && bound <= body.bytesize
       end
-      unless bound.nil?
+      if bound.nil?
+        short = short_of_length(resp, body.bytesize)
+        raise EOFError, short if short
+      else
         stream.close
         body = body.byteslice(0, bound)
       end
       body = begin
-        decode_body(body.b, headers["content-encoding"].to_s.strip.downcase)
+        decode_body(body.b, headers["content-encoding"].to_s.strip.downcase, bound.nil?)
       rescue Zlib::Error
         body.b
       end
@@ -694,7 +700,7 @@ module ProjectNameUtilities
       bound = bound.is_a?(Numeric) && bound > 0 ? bound / 1000.0 : 60
       http.read_timeout = bound
       http.write_timeout = bound
-      text = nil
+      text = short = nil
       cut = false
       begin
         # Net::HTTP retries idempotent requests; an EOF can follow a committed POST.
@@ -704,12 +710,17 @@ module ProjectNameUtilities
             if text_bound && r.class.body_permitted?
               most = text_bound.call(r.code.to_i, ProjectNameUtilities.response_headers(r))
             end
-            next r.read_body if most.nil?
-            text = ProjectNameUtilities.body_start(r, most)
+            if most.nil?
+              whole = r.read_body
+              short = ProjectNameUtilities.short_of_length(r, whole.bytesize) unless whole.nil?
+              next
+            end
+            text, short = ProjectNameUtilities.body_start(r, most)
             cut = most <= text.bytesize
             throw :cut, r if cut
           end
         end
+        raise EOFError, short if short
       rescue StandardError
         ProjectNameUtilities.http_discard(http)
         raise

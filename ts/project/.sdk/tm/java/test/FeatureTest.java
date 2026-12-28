@@ -798,7 +798,8 @@ public class FeatureTest {
     RuntimeException cut = new IllegalStateException("cut");
     Result result = text.read(20000, "http://h",
         text.answers(fhMap("body", new Source("x", cut, false))), null, fhMap());
-    assertSame(cut, result.err);
+    assertEquals("response_body_read", fhErrCode(result.err));
+    assertSame(cut, result.err.getCause());
   }
 
   // A long text stops at the bound, and a file is not the pipeline's to read.

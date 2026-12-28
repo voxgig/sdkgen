@@ -4,9 +4,9 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_json, getp, jo};
-use crate::core::response::{unreadable_body, Response};
+use crate::core::response::{header_value, unreadable_body, Response};
 use crate::core::result::SdkResult;
-use crate::utility::binary::max_buffer;
+use crate::utility::binary::{max_buffer, sdk_error};
 use crate::utility::jsonparse::json_parse;
 use crate::utility::media::{body_bytes, is_event_stream, is_raw_response, json_text, RAW_BODY};
 use crate::utility::option::path;
@@ -133,6 +133,28 @@ pub fn read_text(ctx: &Context, response: &mut Response) -> Result<String, Proje
     Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
+// A body that stopped before its end. Its message can carry a value, so the
+// failure is the cause alone.
+fn read_error(ctx: &Context, response: &Response, e: std::io::Error) -> ProjectNameError {
+    if let Some(coded) = sdk_error(&e) {
+        return coded;
+    }
+    if ctx.ctrl.borrow().clone().borrow().cancelled() {
+        return ctx.make_error("request_aborted", "request aborted");
+    }
+    let mtype = header_value(&response.headers, "content-type");
+    let mut failed = ctx.make_error(
+        "response_body_read",
+        &format!(
+            "response: body could not be read (HTTP {}, content-type {})",
+            response.status,
+            if mtype.is_empty() { "none" } else { &mtype }
+        ),
+    );
+    failed.cause = Some(Rc::new(e));
+    failed
+}
+
 fn too_large(ctx: &Context, code: &str, max: usize, declared: Option<usize>) -> ProjectNameError {
     let what = match declared {
         Some(n) => format!("of {} bytes exceeds", n),
@@ -170,9 +192,7 @@ pub fn read_bounded(
             match reader.take(max as u64 + 1).read_to_end(&mut out) {
                 Ok(_) => Some(out),
                 Err(e) if file => return Err(body_failure(e, out.len() as u64, stated)),
-                Err(e) => {
-                    return Err(ctx.make_error("response_body_read", &format!("response: body could not be read ({})", e)))
-                }
+                Err(e) => return Err(read_error(ctx, response, e)),
             }
         }
         None => None,

@@ -430,9 +430,22 @@ let read_bounded ?(file = false) (response : response) (max : int) (code : strin
      | None -> ());
   Buffer.contents out
 
+(* A body that stopped before its end, named by the failure's kind alone: its
+ * message can carry a value. *)
+let read_error (ctx : ctx) (status : int) (headers : value) (raised : exn) : sdk_error =
+  match raised with
+  | Sdk_error_exc e | Body_error e -> e
+  | _ when signal_cancelled ctx.c_ctrl.ctrl_signal -> ctx_make_error ctx "request_aborted" "request aborted"
+  | _ ->
+    let ctype = header_value headers "content-type" in
+    ctx_make_error ctx "response_body_read"
+      ("response: body could not be read (" ^ Printexc.exn_slot_name raised ^ ") (HTTP " ^
+       string_of_int status ^ ", content-type " ^ (if ctype = "" then "none" else ctype) ^ ")")
+
 (* The whole body as text, within the bound. *)
 let read_text (ctx : ctx) (response : response) : value =
-  Str (read_bounded response (max_buffer ctx) "response_too_large")
+  try Str (read_bounded response (max_buffer ctx) "response_too_large")
+  with raised -> raise (Body_error (read_error ctx response.rs_status response.rs_headers raised))
 
 let text_record (text : value) : value = jo [(raw_body_key, text)]
 

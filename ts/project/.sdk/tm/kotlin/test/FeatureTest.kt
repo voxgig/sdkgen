@@ -710,7 +710,8 @@ class FeatureTest {
     val cut = IllegalStateException("cut")
     val result = text.read(20000, "http://h",
       "system", fhMap("fetch", text.answers("body", Source("x", cut))))
-    assertSame(cut, result.err)
+    assertEquals("response_body_read", codeOf(result))
+    assertSame(cut, result.err!!.cause)
   }
 
   // A long text stops at the bound, and a file is not the pipeline's to read.

@@ -522,7 +522,7 @@ object SdkTestMain {
     for (code <- List("timeout", "netsim_conn", null)) {
       eq("retry.failed." + code, "3 sent, 2 records, 3 ms", retried(code))
     }
-    { val clk = new FhClock()
+    if (takesOption("feature.retry.count")) { val clk = new FhClock()
       val client = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "https://127.0.0.1:1",
         "auth" -> om("active" -> B(false)), "tls" -> om("fingerprint" -> "none"),
         "feature" -> om("retry" -> om("active" -> B(true), "sleep" -> f0(clk.sleepFn))))))
@@ -2771,6 +2771,109 @@ object SdkTestMain {
     }
   }
 
+  // ---- an answer that breaks off -------------------------------------------
+
+  // How a connection ends: the header that says where the body ends, what is
+  // sent of it, and whether that is all.
+  private final case class Ending(form: String, head: String, sent: Array[Byte], whole: Boolean)
+
+  private def endings(text: String): Seq[Ending] = {
+    val data = text.getBytes("UTF-8")
+    def half(all: Array[Byte]): Array[Byte] = all.take(all.length / 2)
+    def packed(pack: java.io.OutputStream => java.io.OutputStream): Array[Byte] = {
+      val out = new java.io.ByteArrayOutputStream()
+      val to = pack(out)
+      to.write(data)
+      to.close()
+      out.toByteArray
+    }
+    val gzip = packed(out => new java.util.zip.GZIPOutputStream(out))
+    val deflate = packed(out => new java.util.zip.DeflaterOutputStream(out))
+    val chunk = (data.length.toHexString + "\r\n" + text + "\r\n").getBytes("UTF-8")
+    val length = "Content-Length: " + data.length
+    val chunked = "Transfer-Encoding: chunked"
+    Seq(
+      Ending("at its length", length, data, true),
+      Ending("at its last chunk", chunked, chunk ++ "0\r\n\r\n".getBytes("UTF-8"), true),
+      Ending("with its gzip data", "Content-Encoding: gzip", gzip, true),
+      Ending("with its deflate data", "Content-Encoding: deflate", deflate, true),
+      Ending("short of its length", length, half(data), false),
+      Ending("between two chunks", chunked, chunk, false),
+      Ending("inside a chunk", chunked, half(chunk), false),
+      Ending("inside its gzip data", "Content-Encoding: gzip", half(gzip), false),
+      Ending("inside its deflate data", "Content-Encoding: deflate", half(deflate), false))
+  }
+
+  // What the call gives, handed the base URL of a server that answers so and
+  // closes.
+  private def cutOff[T](ctype: String, ending: Ending)(call: String => T): T = {
+    val server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+    val answering = new Thread(() =>
+      try while (true) {
+        val socket = server.accept()
+        var head = ""
+        while (!head.endsWith("\r\n\r\n")) head += socket.getInputStream.read().toChar
+        socket.getOutputStream.write(("HTTP/1.1 200 OK\r\nContent-Type: " + ctype + "\r\n" + ending.head +
+          "\r\nConnection: close\r\n\r\n").getBytes("UTF-8") ++ ending.sent)
+        socket.close()
+      }
+      catch { case _: java.io.IOException => })
+    answering.setDaemon(true)
+    answering.start()
+    try call("http://127.0.0.1:" + server.getLocalPort) finally server.close()
+  }
+
+  private def testAnAnswerThatBreaksOff(): Unit = {
+    val title = "one " * 100
+    val lines = "data: one\n\n" * 40
+    val json = om("kind" -> "json")
+    val kinds = Seq(
+      ("application/json", "{\"id\": \"mock01\", \"title\": \"" + title + "\"}", json,
+        om("id" -> "mock01", "title" -> title)),
+      (EVENTS, lines, json, om("$body" -> lines))) ++
+      (if (readsText) Seq(("text/csv", lines, om("kind" -> "raw", "media" -> "text/csv"), om("$body" -> lines)))
+        else Nil)
+    for ((ctype, text, response, body) <- kinds; ending <- endings(text)) {
+      val name = "breaksOff." + ctype + " " + ending.form
+      def client(base: String): ProjectNameSDK = esLive(om("base" -> base, "feature" ->
+        om("cache" -> om("active" -> B(false)), "retry" -> om("active" -> B(false)))))
+      val result = cutOff(ctype, ending) { base =>
+        val sdk = client(base)
+        val utility = sdk.getUtility()
+        val ctx = utility.makeContext(om("opname" -> "load"), sdk.getRootCtx())
+        ctx.point = om("response" -> response)
+        ctx.spec = new Spec(om("base" -> base, "path" -> "a", "method" -> "GET", "headers" -> om(), "step" -> "s"))
+        utility.makeRequest(ctx)
+        try utility.makeResponse(ctx) catch { case e: SdkError => ctx.result.err = e }
+        ctx.result
+      }
+      check(name, ending.whole == (null == result.err), "err=" + result.err)
+      if (ending.whole) eq(name + ".body", body, result.body)
+      else {
+        val res = cutOff(ctype, ending)(base => client(base).direct(om("path" -> "a")))
+        check(name + ".direct", B(false) == res.get("ok") && null != res.get("err"), "got " + res)
+      }
+    }
+  }
+
+  // As a supplied transport's body may.
+  private def testATextWhoseReadFails(): Unit =
+    for ((code, cancel) <- Seq(("response_body_read", false), ("request_aborted", true))) {
+      val cut = new java.io.IOException("the connection is gone")
+      val signal = new java.util.concurrent.CompletableFuture[Object]()
+      val client = esLive(om())
+      val ctx = client.getUtility().makeContext(om("opname" -> "load", "ctrl" -> om("signal" -> signal)),
+        client.getRootCtx())
+      val body = new java.io.InputStream {
+        override def read(): Int = { if (cancel) signal.cancel(true); throw cut }
+      }
+      val answer = new Response(om("status" -> I(200), "headers" -> om(), "body" -> body))
+      val err: Throwable = try { SCALAPACKAGE.utility.ResultBody.readText(ctx, answer); null }
+        catch { case e: Throwable => e }
+      eq("readFails." + code, code, err match { case e: SdkError => e.code; case other => other })
+      check("readFails." + code + ".cause", null != err && (if (cancel) null else cut) == err.getCause, "err=" + err)
+    }
+
   // ---- bodies under a deadline ---------------------------------------------
 
   // An answer, what its point declares, and the body the pipeline gives.
@@ -2933,7 +3036,8 @@ object SdkTestMain {
     val text = aText
     val cut = new IllegalStateException("cut")
     val broken = text.read(20000, "http://h", null, text.answers("body" -> new Source("x", cut, false)))
-    check("timeout.text.cut", cut eq broken.err, "err=" + broken.err)
+    check("timeout.text.cut", "response_body_read" == codeOf(broken) && (cut eq broken.err.getCause),
+      "err=" + broken.err)
 
     val file = A_FAILURE.copy(name = "a file", status = 200, ctype = "image/png")
     for ((kind, length, most, code) <- Seq((text, "", 8192, "response_too_large"),
@@ -2994,7 +3098,8 @@ object SdkTestMain {
       "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer,
       "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
-      "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect)
+      "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
+      "anAnswerThatBreaksOff" -> testAnAnswerThatBreaksOff, "aTextWhoseReadFails" -> testATextWhoseReadFails)
 
     suites.foreach { case (name, fn) =>
       try fn()

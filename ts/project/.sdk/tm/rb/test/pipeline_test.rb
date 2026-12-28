@@ -1261,6 +1261,86 @@ class PipelineTest < Minitest::Test
 end
 
 
+# A connection that ends in the middle of an answer.
+class ProjectNameCutAnswerTest < Minitest::Test
+  LINES = "data: one\n\n" * 40
+  RECORD = { "id" => "mock01", "title" => (1..200).to_a.join(" ") }
+  KINDS = {
+    "a JSON answer" => ["application/json", JSON.generate(RECORD), { "kind" => "json" }, RECORD],
+    "an event stream" => ["text/event-stream", LINES, { "kind" => "json" }, { "$body" => LINES }],
+    "a declared text" => ["text/csv", LINES, { "kind" => "raw", "media" => "text/csv" }, { "$body" => LINES }],
+  }.freeze
+
+  HALF = ->(data) { data.byteslice(0, data.bytesize / 2) }
+  CHUNK = ->(data) { "#{data.bytesize.to_s(16)}\r\n#{data}\r\n" }
+
+  # The headers that say where a body ends, what is sent of it, and whether
+  # that is all.
+  ENDS = {
+    "at its length" => ->(data) { ["Content-Length: #{data.bytesize}", data, true] },
+    "at its last chunk" => ->(data) { ["Transfer-Encoding: chunked", "#{CHUNK.call(data)}0\r\n\r\n", true] },
+    "with its gzip data" => ->(data) { ["Content-Encoding: gzip", Zlib.gzip(data), true] },
+    "with its deflate data" => ->(data) { ["Content-Encoding: deflate", Zlib.deflate(data), true] },
+    "short of its length" => ->(data) { ["Content-Length: #{data.bytesize}", HALF.call(data), false] },
+    "between two chunks" => ->(data) { ["Transfer-Encoding: chunked", CHUNK.call(data), false] },
+    "inside a chunk" => ->(data) { ["Transfer-Encoding: chunked", HALF.call(CHUNK.call(data)), false] },
+    "inside its gzip data" => ->(data) { ["Content-Encoding: gzip", HALF.call(Zlib.gzip(data)), false] },
+    "inside its deflate data" => ->(data) { ["Content-Encoding: deflate", HALF.call(Zlib.deflate(data)), false] },
+  }.freeze
+
+  KINDS.each do |kind, (ctype, text, response, body)|
+    ENDS.each do |form, ending|
+      define_method("test_#{kind} that ends #{form}".tr(" ", "_")) do
+        more, sent, whole = ending.call(text)
+        port = ProjectNameTransferTest.listen("127.0.0.1") do |sock|
+          ProjectNameTransferTest.request(sock)
+          sock.write("HTTP/1.1 200 OK\r\nContent-Type: #{ctype}\r\n#{more}\r\nConnection: close\r\n\r\n", sent)
+          sock.close
+        end
+        base = "http://127.0.0.1:#{port}"
+        client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
+          "base" => base, "auth" => { "active" => false },
+          "feature" => { "retry" => { "active" => false }, "cache" => { "active" => false } } }))
+        utility = client.get_utility
+        # Only an SDK with an operation that answers a text carries its reader.
+        skip "no declared text in this SDK" if response["kind"] == "raw" && (utility.codec || {})["raw"].nil?
+        ctx = utility.make_context.call({ "opname" => "load", "client" => client, "utility" => utility },
+          client.get_root_ctx)
+        ctx.point = { "response" => response }
+        ctx.spec = ProjectNameSpec.new({ "base" => base, "path" => "a", "method" => "GET", "headers" => {}, "step" => "s" })
+        utility.make_request.call(ctx)
+        utility.make_response.call(ctx)
+        assert_equal [whole, whole], [ctx.result.ok, ctx.result.err.nil?], ctx.result.err.to_s
+        if whole
+          assert_equal body, ctx.result.body
+        else
+          res = client.direct({ "path" => "a" })
+          assert_equal [false, false], [res["ok"], res["err"].nil?]
+        end
+      end
+    end
+  end
+
+  # A text whose body raises in the middle, as a supplied transport's may.
+  def test_a_text_whose_read_fails_is_a_failed_read_or_a_cancelled_call
+    [["response_body_read", false], ["request_aborted", true]].each do |code, cancel|
+      cancelled = false
+      cut = IOError.new("the connection is gone")
+      body = Enumerator.new do |out|
+        out << "data: "
+        cancelled = cancel
+        raise cut
+      end
+      client = ProjectNameSDK.test(nil, nil)
+      ctx = client.get_utility.make_context.call({ "opname" => "load", "client" => client,
+        "utility" => client.get_utility, "ctrl" => { "signal" => -> { cancelled } } }, client.get_root_ctx)
+      err = ProjectNameUtilities.read_text(ctx, ProjectNameResponse.new({ "status" => 200, "headers" => {}, "body" => body }))
+      assert_equal [code, cancel ? nil : cut], [err.code, err.cause]
+    end
+  end
+end
+
+
 # A server that answers with an event stream where the model gives JSON: its
 # text is the record.
 class ProjectNameEventStreamTest < Minitest::Test

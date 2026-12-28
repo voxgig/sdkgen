@@ -517,8 +517,8 @@ sub _decoder {
     $held .= $chunk;
     return '' if !$inflate && length $held < 2;
     unless ($inflate) {
-      my ($cmf, $flg) = unpack 'CC', $held;
-      my $wrapped = 0x78 == $cmf && 0 == (0x7800 | $flg) % 31;
+      my $head = unpack 'n', $held;
+      my $wrapped = 0x0800 == ($head & 0x0f00) && 0 == $head % 31;
       my $bits = Compress::Raw::Zlib::MAX_WBITS();
       $inflate = Compress::Raw::Zlib::Inflate->new(-WindowBits =>
         'deflate' ne $encoding ? Compress::Raw::Zlib::WANT_GZIP() : $wrapped ? $bits : -$bits);

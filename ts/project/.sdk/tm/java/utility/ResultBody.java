@@ -272,8 +272,8 @@ public final class ResultBody {
     try {
       result.text = readText(ctx, response);
     }
-    catch (RuntimeException e) {
-      result.err = Response.readError(ctx, result.status, result.headers, e);
+    catch (SdkError e) {
+      result.err = e;
       return;
     }
     Object json = Json.parseOrNull(Media.jsonText(result.text));
@@ -290,8 +290,13 @@ public final class ResultBody {
 
   /** The whole body as text, within the bound. */
   public static String readText(Context ctx, Response response) {
-    return new String(readBounded(ctx, response, Media.maxBuffer(ctx), "response_too_large", false),
-        StandardCharsets.UTF_8);
+    try {
+      return new String(readBounded(ctx, response, Media.maxBuffer(ctx), "response_too_large", false),
+          StandardCharsets.UTF_8);
+    }
+    catch (RuntimeException e) {
+      throw Response.readError(ctx, response.status, response.headers, e);
+    }
   }
 
   public static void cancel(Object body) {

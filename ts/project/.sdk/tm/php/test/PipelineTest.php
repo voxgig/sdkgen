@@ -1778,7 +1778,7 @@ class PipelineTest extends TestCase
             fwrite($sock, "HTTP/1.1 {$status} X\r\nContent-Type: {$type}\r\n" .
                 ($more ?? "Connection: close\r\n") . "\r\n" . (null === $more ? $text : base64_decode($text)));
             // One with more to come waits for the client to go.
-            if (null !== $more) {
+            if (null !== $more && !str_starts_with($more, 'Connection: close')) {
                 stream_set_timeout($sock, 5);
                 fgetc($sock);
             }
@@ -1902,6 +1902,116 @@ class PipelineTest extends TestCase
             $this->assertSame('response_too_large', self::code($result->err), $more);
             $this->assertLessThan(3e9, hrtime(true) - $began, 'it was read to its end: ' . $more);
         }
+    }
+
+    // Each form of an answer's end: its headers, what is sent of its body, and
+    // whether that is all of it.
+    private static function ends(string $data): array
+    {
+        $length = strlen($data);
+        $packed = (string)gzencode($data);
+        $half = substr($data, 0, intdiv($length, 2));
+        $chunk = dechex($length) . "\r\n{$data}\r\n";
+        $chunked = "Transfer-Encoding: chunked\r\n";
+        $gzip = "Content-Encoding: gzip\r\n";
+        return [
+            'at its length' => ["Content-Length: {$length}\r\n", $data, true],
+            'at its last chunk' => [$chunked, "{$chunk}0\r\n\r\n", true],
+            'with its gzip data' => [$gzip, $packed, true],
+            'short of its length' => ["Content-Length: {$length}\r\n", $half, false],
+            'between two chunks' => [$chunked, $chunk, false],
+            'inside a chunk' => [$chunked, substr($chunk, 0, intdiv($length, 2)), false],
+            'inside gzip data of a stated length' => [$gzip . 'Content-Length: ' . strlen($packed) . "\r\n",
+                substr($packed, 0, 30), false],
+        ];
+    }
+
+    // A connection that ends in the middle of an answer.
+    public function test_an_answer_that_breaks_off_is_an_error(): void
+    {
+        $lines = str_repeat("data: one\n\n", 40);
+        $record = ['id' => 'mock01', 'title' => implode(' ', range(1, 200))];
+        $kinds = [
+            'a JSON answer' => ['application/json', (string)json_encode($record), ['kind' => 'json'], $record],
+            'an event stream' => [self::EVENTS, $lines, ['kind' => 'json'], ['$body' => $lines]],
+            'a declared text' => ['text/csv', $lines, ['kind' => 'raw', 'media' => 'text/csv'], ['$body' => $lines]],
+        ];
+        $still = ['feature' => ['retry' => ['active' => false], 'cache' => ['active' => false]]];
+        foreach ($kinds as $kind => [$type, $text, $response, $body]) {
+            foreach (self::ends($text) as $form => [$more, $sent, $whole]) {
+                [$client, $path] = $this->events_client($still, 200, $type, base64_encode($sent),
+                    "Connection: close\r\n{$more}");
+                $utility = $client->get_utility();
+                // Only an SDK with an operation that answers a text carries its reader.
+                if ('raw' === $response['kind'] && !isset($utility->codec['raw'])) {
+                    continue;
+                }
+                $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client, 'utility' => $utility],
+                    $client->get_root_ctx());
+                $ctx->point = ['response' => $response];
+                $ctx->spec = new ProjectNameSpec(['base' => self::$events_base, 'path' => $path, 'method' => 'GET',
+                    'headers' => [], 'step' => 's']);
+                ($utility->make_request)($ctx);
+                ($utility->make_response)($ctx);
+                $result = $ctx->result;
+                $said = "{$kind} that ends {$form}";
+                $this->assertSame([$whole, $whole], [$result->ok, null === $result->err], $said);
+                if ($whole) {
+                    $this->assertSame($body, $result->body, $said);
+                    continue;
+                }
+                $res = $client->direct(['path' => $path]);
+                $this->assertSame([false, false], [$res['ok'], null === $res['err']], $said);
+            }
+        }
+    }
+
+    // A text whose body throws in the middle, as a supplied transport's may.
+    public function test_a_text_whose_read_fails_is_a_failed_read_or_a_cancelled_call(): void
+    {
+        foreach (['response_body_read' => false, 'request_aborted' => true] as $code => $cancel) {
+            $cancelled = false;
+            $cut = new \RuntimeException('the connection is gone');
+            $body = (function () use ($cut, $cancel, &$cancelled) {
+                yield 'data: ';
+                $cancelled = $cancel;
+                throw $cut;
+            })();
+            $ctx = self::ctx(['ctrl' => new ProjectNameControl(['signal' => function () use (&$cancelled) {
+                return $cancelled;
+            }])]);
+            $err = ProjectNameResultBody::readText($ctx,
+                new ProjectNameResponse(['status' => 200, 'headers' => [], 'body' => $body]));
+            $this->assertSame([$code, $cancel ? null : $cut], [self::code($err), $err->cause]);
+        }
+    }
+
+    // The stream wrapper, which sends a request where PHP has no cURL, does not
+    // say that a body was cut short: the transport finds out by itself.
+    public function test_an_answer_that_breaks_off_is_an_error_without_curl(): void
+    {
+        $asked = $wanted = [];
+        $text = (string)json_encode(['id' => implode(' ', range(1, 200))]);
+        $ends = self::ends($text) +
+            ['inside gzip data' => ["Content-Encoding: gzip\r\n", substr((string)gzencode($text), 0, 90), false]];
+        foreach ($ends as $form => [$more, $sent, $whole]) {
+            [, $asked[$form]] = $this->events_client([], 200, 'application/json', base64_encode($sent),
+                "Connection: close\r\n{$more}");
+            $wanted[$form] = $whole ? true : ('inside gzip data' === $form ? 'response body is not valid gzip data' :
+                'response body ended before it was complete');
+        }
+        $code = 'require ' . var_export(realpath(__DIR__ . '/../projectname_sdk.php'), true) . ';'
+            . ' $client = new ProjectNameSDK(' . var_export(Runner::atPath(['base' => self::$events_base,
+                'auth' => ['active' => false], 'feature' => ['retry' => ['active' => false]]]), true) . ');'
+            . ' foreach (' . var_export($asked, true) . ' as $form => $path) {'
+            . ' $res = $client->direct(["path" => $path]);'
+            . ' $ran[$form] = $res["ok"] ? isset($res["data"]["id"]) : (string)$res["err"]; }'
+            . ' echo json_encode(["curl" => function_exists("curl_init"), "ran" => $ran]);';
+        $proc = proc_open([PHP_BINARY, '-d', 'disable_functions=curl_init', '-r', $code], [1 => ['pipe', 'w']], $pipes);
+        $told = json_decode((string)stream_get_contents($pipes[1]), true);
+        proc_close($proc);
+        $this->assertFalse($told['curl'] ?? null);
+        $this->assertSame($wanted, $told['ran'] ?? null);
     }
 
     public function test_a_cleaned_copy_masks_a_secret_in_an_event_stream_and_calls_it_no_file(): void

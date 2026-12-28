@@ -976,7 +976,8 @@ final class FeatureTimeoutBodyTest: XCTestCase {
     let kind = kinds()[0]
     let body = Slow("x", after: Cut())
     let result = try read(kind, 20000) { body.answer(kind) }
-    XCTAssertTrue(result.err is Cut, String(describing: result.err))
+    XCTAssertEqual("response_body_read", Fh.errCode(result.err))
+    XCTAssertTrue((result.err as? ProjectNameError)?.cause is Cut, String(describing: result.err))
   }
 
   // A long text stops at the bound, and a file is not the pipeline's to read.

@@ -962,7 +962,7 @@ func TestFeatureTimeoutBody(t *testing.T) {
 	t.Run("a-body-that-breaks-off-keeps-its-error", func(t *testing.T) {
 		cut := errors.New("cut")
 		result := text.read(t, 20000, "http://h", answered(text, map[string]any{"body": &fhSource{text: "x", after: cut}}), nil, nil)
-		if !errors.Is(result.Err, cut) {
+		if "response_body_read" != code(result) || !errors.Is(result.Err, cut) {
 			t.Errorf("expected the cut, got %v", result.Err)
 		}
 	})

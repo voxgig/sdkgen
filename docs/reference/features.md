@@ -336,6 +336,24 @@ lists. An answer of status `400` or more is that HTTP failure even where its
 [Responses that are not JSON](../how-to/run-a-live-suite.md#responses-that-are-not-json)
 lists.
 
+### Answers that break off
+
+A connection can drop before the whole answer has come. The call then fails.
+Where the transport reads the body before it hands the answer over, the error is
+that of a request that got no answer. Where the SDK reads the body itself, the
+error has the code `response_body_read` and names the status and the type.
+
+In some targets, the HTTP library takes a body that breaks off for a whole one,
+and reports nothing to the SDK:
+
+| Body | Targets |
+| --- | --- |
+| Data in `gzip` or `deflate` that states no length and ends with the connection | `ts`, `js`, `csharp`, `swift`, `php` with cURL, and the `requests` transport of `py` |
+| One that ends inside a chunk | `rust` |
+
+JSON that ends so is not JSON, and fails with the code `response_json_invalid`.
+A text ends early, without an error.
+
 ### Redirects are followed
 
 A default transport follows a `301`, `302`, `303`, `307` or `308` answer to

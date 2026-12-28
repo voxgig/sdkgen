@@ -61,8 +61,9 @@ local out = answer.body or ""
 conn:send("HTTP/1.1 " .. (answer.status or 200) .. " OK\r\nContent-Type: " ..
   (answer.type or "application/json") .. "\r\n" ..
   (answer.more or "Content-Length: " .. #out .. "\r\nConnection: close\r\n") .. "\r\n" .. out)
--- With headers of the answer's own the body is no end: the client is to go.
-if answer.more ~= nil then
+-- With headers of the answer's own the body is no end: the client is to go,
+-- unless they say that the connection closes.
+if answer.more ~= nil and answer.more:find("^Connection: close") == nil then
   conn:settimeout(5)
   conn:receive(1)
 end
@@ -1022,6 +1023,102 @@ describe("codec: a text answer past limit.buffer", function()
       refused({ kind = "raw", media = "text/vtt" }, "text/vtt", frame[1], frame[2])
     end)
   end
+end)
+
+
+-- A connection that ends in the middle of an answer.
+describe("codec: an answer that breaks off", function()
+  local LINES = string.rep("data: one\n\n", 40)
+  local TITLE = string.rep("one ", 100)
+  local function half(data) return data:sub(1, #data // 2) end
+  local function chunk(data) return string.format("%x\r\n%s\r\n", #data, data) end
+
+  local kinds = {
+    {
+      name = "a JSON answer", type = "application/json", point = { kind = "json" },
+      text = '{"id":"mock01","title":"' .. TITLE .. '"}', body = { id = "mock01", title = TITLE },
+      gzip = unhex("1f8b08000000000002ffab56ca4c51b252cacd4fce363054d2512ac92cc949050ae4e7a52a8ce2c183956a01eca185c4aa010000"),
+      deflate = unhex("78daab56ca4c51b252cacd4fce363054d2512ac92cc949050ae4e7a52a8ce2c183956a01f82691eb"),
+    },
+    {
+      name = "an event stream", type = "text/event-stream", point = { kind = "json" },
+      text = LINES, body = { ["$body"] = LINES },
+      gzip = unhex("1f8b08000000000002ff4b492c49b452c8cf4be5e24a19650e1d2600a137a408b8010000"),
+      deflate = unhex("78da4b492c49b452c8cf4be5e24a19650e1d2600d13f8391"),
+    },
+  }
+  kinds[3] = setmetatable({ name = "a declared text", type = "text/csv",
+    point = { kind = "raw", media = "text/csv" } }, { __index = kinds[2] })
+
+  -- Each form of its end: the headers, what is sent of the body, and whether
+  -- that is all of it.
+  local ends = {
+    ["at its length"] = function(k) return "Content-Length: " .. #k.text, k.text, true end,
+    ["at its last chunk"] = function(k) return "Transfer-Encoding: chunked", chunk(k.text) .. "0\r\n\r\n", true end,
+    ["with its gzip data"] = function(k) return "Content-Encoding: gzip", k.gzip, true end,
+    ["with its deflate data"] = function(k) return "Content-Encoding: deflate", k.deflate, true end,
+    ["short of its length"] = function(k) return "Content-Length: " .. #k.text, half(k.text), false end,
+    ["between two chunks"] = function(k) return "Transfer-Encoding: chunked", chunk(k.text), false end,
+    ["inside a chunk"] = function(k) return "Transfer-Encoding: chunked", half(chunk(k.text)), false end,
+    ["inside its gzip data"] = function(k) return "Content-Encoding: gzip", half(k.gzip), false end,
+    ["inside its deflate data"] = function(k) return "Content-Encoding: deflate", half(k.deflate), false end,
+  }
+
+  local function client_of(base)
+    return sdk.new(runner.at_path({ base = base, auth = { active = false },
+      feature = { retry = { active = false }, cache = { active = false } } }))
+  end
+
+  for _, kind in ipairs(kinds) do
+    for form, ending in pairs(ends) do
+      it(kind.name .. " that ends " .. form, function()
+        local more, sent, whole = ending(kind)
+        local answer = { type = kind.type, body = sent, more = "Connection: close\r\n" .. more .. "\r\n" }
+        local server = serve(answer)
+        local client = client_of(server.base)
+        local utility = client:get_utility()
+        -- Only an SDK with an operation that answers a text carries its reader.
+        if kind.point.kind == "raw" and type((utility.codec or {}).raw) ~= "function" then
+          return
+        end
+        local ctx = utility.make_context({ opname = "load", client = client, utility = utility }, client:get_root_ctx())
+        ctx.point = { response = kind.point }
+        ctx.spec = require("core.spec").new({ base = server.base, path = "thing", method = "GET", headers = {}, step = "s" })
+        utility.make_request(ctx)
+        utility.make_response(ctx)
+        server.arrived()
+        assert.are.same({ whole, whole }, { ctx.result.ok, ctx.result.err == nil })
+        if whole then
+          assert.are.same(kind.body, ctx.result.body)
+          return
+        end
+        server = serve(answer)
+        local res = client_of(server.base):direct({ path = "thing" })
+        server.arrived()
+        assert.are.same({ false, false }, { res.ok, res.err == nil })
+      end)
+    end
+  end
+
+  -- As a supplied transport's body may.
+  it("a text whose read fails is a failed read, or a cancelled call", function()
+    for code, cancel in pairs({ response_body_read = false, request_aborted = true }) do
+      local cancelled, chunks = false, { "data: " }
+      local client = client_of("http://127.0.0.1")
+      local ctx = client:get_utility().make_context({ opname = "load", client = client, utility = client:get_utility(),
+        ctrl = { signal = function() return cancelled end } }, client:get_root_ctx())
+      local text, err = require("utility.response_body").read_text(ctx, require("core.response").new({
+        status = 200, headers = {}, body = function()
+          if #chunks > 0 then return table.remove(chunks) end
+          cancelled = cancel
+          error("gone", 0)
+        end,
+      }))
+      assert.is_nil(text)
+      assert.are.equal(code, code_of(err))
+      assert.are.equal(not cancel and "gone" or nil, err:cause())
+    end
+  end)
 end)
 
 

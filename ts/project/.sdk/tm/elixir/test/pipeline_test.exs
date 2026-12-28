@@ -1557,10 +1557,10 @@ defmodule ProjectName.PipelineTest do
     assert S.getprop(refused, "err").code == "response_too_large"
   end
 
-  # A server that sends one answer and waits for its client to go: its base
-  # URL, and whether the client went. The body follows its head, since :httpc
-  # keeps what comes with a head until more does.
-  defp held_open(head, sent) do
+  # A server that sends one answer and, unless it closes at once, waits for its
+  # client to go: its base URL, and whether the client went. The body follows
+  # its head, since :httpc keeps what comes with a head until more does.
+  defp held_open(head, sent, closes \\ false) do
     {:ok, listen} =
       :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
 
@@ -1574,7 +1574,7 @@ defmodule ProjectName.PipelineTest do
       Process.sleep(50)
       :gen_tcp.send(sock, sent)
       send(parent, {tag, :sent})
-      send(parent, {tag, :gen_tcp.recv(sock, 0, 5000)})
+      if closes, do: :gen_tcp.close(sock), else: send(parent, {tag, :gen_tcp.recv(sock, 0, 5000)})
     end)
 
     left = fn ->
@@ -1588,11 +1588,15 @@ defmodule ProjectName.PipelineTest do
     {"http://127.0.0.1:#{port}", tag, left}
   end
 
+  # A live client that asks once and keeps no answer.
+  defp plain(base, extra \\ []) do
+    off = S.jm(["cache", S.jm(["active", false]), "retry", S.jm(["active", false])])
+    ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off(), "feature", off] ++ extra)))
+  end
+
   # One request over the SDK's own transport, whose text is held to 64 bytes.
   defp text_call(base, kind) do
-    off = S.jm(["active", false])
-    given = ["base", base, "auth", Omni.auth_off(), "feature", S.jm(["cache", off, "retry", off])]
-    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(given ++ event_bound()))))
+    ctx = make_ctx(plain(base, event_bound()))
     S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => kind}}))
     {ctx, Utility.fetcher(ctx, base, S.jm(["method", "GET", "headers", S.jm([])]))}
   end
@@ -1636,6 +1640,88 @@ defmodule ProjectName.PipelineTest do
       {base, _tag, _left} = held_open(head, sent)
       {ctx, {res, nil}} = text_call(base, "raw")
       assert ProjectName.ResultBody.read_text(ctx, Response.new(res)) == {:ok, fits}
+    end
+  end
+
+  # How a connection ends: the header that says where the body ends, what is
+  # sent of it, and whether that is all.
+  defp endings(text) do
+    half = fn all -> binary_part(all, 0, div(byte_size(all), 2)) end
+    {gzip, deflate} = {:zlib.gzip(text), :zlib.compress(text)}
+    chunk = Integer.to_string(byte_size(text), 16) <> "\r\n" <> text <> "\r\n"
+    {length, chunked} = {"Content-Length: #{byte_size(text)}", "Transfer-Encoding: chunked"}
+
+    [
+      {"at its length", length, text, true},
+      {"at its last chunk", chunked, chunk <> "0\r\n\r\n", true},
+      {"with its gzip data", "Content-Encoding: gzip", gzip, true},
+      {"with its deflate data", "Content-Encoding: deflate", deflate, true},
+      {"short of its length", length, half.(text), false},
+      {"between two chunks", chunked, chunk, false},
+      {"inside a chunk", chunked, half.(chunk), false},
+      {"inside its gzip data", "Content-Encoding: gzip", half.(gzip), false},
+      {"inside its deflate data", "Content-Encoding: deflate", half.(deflate), false}
+    ]
+  end
+
+  test "an answer that breaks off is an error" do
+    title = String.duplicate("one ", 100)
+    lines = String.duplicate("data: one\n\n", 40)
+    json = ~s({"id": "mock01", "title": "#{title}"})
+
+    kinds = [
+      {"application/json", "json", json, "title", title},
+      {@event_type, "json", lines, "$body", lines},
+      {"text/csv", "raw", lines, "$body", lines}
+    ]
+
+    codec = S.getprop(ProjectName.get_utility(plain("http://h")), "codec")
+
+    # Only an SDK with an operation that answers a text carries its reader.
+    for {type, kind, text, key, value} <- kinds, kind == "json" or S.getprop(codec, kind) != nil,
+        {form, head, sent, whole} <- endings(text) do
+      serve = fn ->
+        {base, _tag, _left} =
+          held_open("Content-Type: #{type}\r\n#{head}\r\nConnection: close\r\n", sent, true)
+
+        base
+      end
+
+      base = serve.()
+      ctx = make_ctx(plain(base))
+      S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => kind}}))
+      S.setprop(ctx, "spec", spec_of(%{"base" => base, "path" => "a", "method" => "GET"}))
+      {_response, nil} = Utility.make_request(ctx)
+      raised = elem(Utility.make_response(ctx), 1)
+      result = S.getprop(ctx, "result")
+      err = S.getprop(result, "err") || raised
+      assert {type, form, err == nil} == {type, form, whole}, inspect(err)
+
+      if whole do
+        assert S.getprop(S.getprop(result, "body"), key) == value
+      else
+        res = ProjectName.direct(plain(serve.()), S.jm(["path", "a"]))
+        assert {type, form, S.getprop(res, "ok"), S.getprop(res, "err") == nil} == {type, form, false, false}
+      end
+    end
+  end
+
+  # As a supplied transport's body may.
+  test "a text whose read fails is a failed read, or a cancelled call" do
+    for {code, cancel} <- [{"response_body_read", false}, {"request_aborted", true}] do
+      cancelled = :counters.new(1, [])
+
+      body =
+        Stream.resource(fn -> nil end, fn _ ->
+          if cancel, do: :counters.add(cancelled, 1, 1)
+          raise File.Error, reason: :epipe, action: "read", path: "the connection"
+        end, fn _ -> nil end)
+
+      ctx = make_ctx(plain("http://h"))
+      S.setprop(S.getprop(ctx, "ctrl"), "signal", fn -> :counters.get(cancelled, 1) == 1 end)
+      response = Response.new(S.jm(["status", 200, "headers", S.jm([]), "stream", body]))
+      {:error, err} = ProjectName.ResultBody.read_text(ctx, response)
+      assert {err.code, match?(%File.Error{}, err.cause)} == {code, not cancel}
     end
   end
 

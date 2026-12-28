@@ -379,6 +379,8 @@ Return the entity name.
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
         const auth = fact(model.main[KIT], 'auth')
+        // ProcessInfo, which reads the credential, is Foundation's.
+        const imports = auth.refuses ? `import Foundation\nimport ${MODULE}\n\n` : ''
         const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
           off.map((f: any): [string, any] => [`feature.${f.name}.active`, '.bool(true)']),
           off.map((f: any) => f.name)), (own) => '.map(' + swiftOptionMap(own) + ')')
@@ -387,7 +389,7 @@ Return the entity name.
 ${activationNote(off)}
 
 \`\`\`swift
-${quickClient(model, options)}
+${imports}${quickClient(model, options)}
 \`\`\`
 
 `)

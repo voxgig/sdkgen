@@ -278,9 +278,9 @@
 
 (defn- event-bound [] (vs/jm "limit" (vs/jm "buffer" 64)))
 
-;; A server that sends one answer and waits for its client to go: what `run`
-;; gives for its base URL, and whether the client went.
-(defn- held-open [head ^bytes sent run]
+;; A server that sends one answer and, unless it closes at once, waits for its
+;; client to go: what `run` gives for its base URL, and whether the client went.
+(defn- held-open [head ^bytes sent run & [closes]]
   (with-open [ss (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))]
     (let [left (future
                  (with-open [sock (.accept ss)]
@@ -292,19 +292,23 @@
                      (.write out (.getBytes (str "HTTP/1.1 200 X\r\n" head "\r\n") "UTF-8"))
                      (.write out sent)
                      (.flush out)
-                     (try (neg? (.read in))
-                          (catch java.net.SocketTimeoutException _ false)
-                          (catch java.io.IOException _ true)))))
+                     (when-not closes
+                       (try (neg? (.read in))
+                            (catch java.net.SocketTimeoutException _ false)
+                            (catch java.io.IOException _ true))))))
           got (run (str "http://127.0.0.1:" (.getLocalPort ss)))]
       [got (deref left 7000 false)])))
+
+;; A live client that asks once and keeps no answer.
+(defn- plain [base & more]
+  (let [off (fn [] (vs/jm "active" false))]
+    (client/make-sdk (t/at-path (apply vs/jm "base" base "auth" (off)
+                                       "feature" (vs/jm "cache" (off) "retry" (off)) more)))))
 
 ;; What the SDK's own transport reads of one answer, text held to 64 bytes:
 ;; read-text's [text err].
 (defn- text-read [base kind]
-  (let [sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false)
-                                               "feature" (vs/jm "cache" (vs/jm "active" false) "retry" (vs/jm "active" false))
-                                               "limit" (vs/jm "buffer" 64))))
-        ctx (make-ctx sdk "load")
+  (let [ctx (make-ctx (plain base "limit" (vs/jm "buffer" 64)) "load")
         _ (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" kind)))
         [res err] ((core/uget ctx :fetcher) ctx base (vs/jm "method" "GET" "headers" (vs/jm)))]
     (if err [nil err] (core/read-text ctx (core/make-response res)))))
@@ -319,7 +323,68 @@
       (.write ^java.io.OutputStream to (.getBytes text "UTF-8")))
     (.toByteArray out)))
 
+;; How a connection ends: the header that says where the body ends, what is
+;; sent of it, and whether that is all.
+(defn- endings [^String text]
+  (let [data (encoded "" text) gzip (encoded "gzip" text) deflate (encoded "deflate" text)
+        half (fn [^bytes all] (java.util.Arrays/copyOf all (int (quot (alength all) 2))))
+        chunk (str (Integer/toHexString (alength data)) "\r\n" text "\r\n")
+        length (str "Content-Length: " (alength data))
+        chunked "Transfer-Encoding: chunked"]
+    [["at its length" length data true]
+     ["at its last chunk" chunked (encoded "" (str chunk "0\r\n\r\n")) true]
+     ["with its gzip data" "Content-Encoding: gzip" gzip true]
+     ["with its deflate data" "Content-Encoding: deflate" deflate true]
+     ["short of its length" length (half data) false]
+     ["between two chunks" chunked (encoded "" chunk) false]
+     ["inside a chunk" chunked (half (encoded "" chunk)) false]
+     ["inside its gzip data" "Content-Encoding: gzip" (half gzip) false]
+     ["inside its deflate data" "Content-Encoding: deflate" (half deflate) false]]))
+
 (defn- text-checks [chk]
+  (chk "an-answer-that-breaks-off-is-an-error"
+       (fn [] (let [title (apply str (repeat 100 "one "))
+                    lines (apply str (repeat 40 "data: one\n\n"))
+                    json (str "{\"id\": \"mock01\", \"title\": \"" title "\"}")
+                    codec (core/uget (make-ctx (plain "http://h") "load") :codec)]
+                ;; Only an SDK with an operation that answers a text carries its reader.
+                (doseq [[media kind text k value] [["application/json" "json" json "title" title]
+                                                   [event-type "json" lines "$body" lines]
+                                                   ["text/csv" "raw" lines "$body" lines]]
+                        :when (or (= "json" kind) (get codec kind))
+                        [form head sent whole] (endings text)]
+                  (let [at (str media " that ends " form)
+                        served (fn [run]
+                                 (first (held-open (str "Content-Type: " media "\r\n" head "\r\nConnection: close\r\n")
+                                                   sent run true)))
+                        [result raised] (served
+                                         (fn [base]
+                                           (let [ctx (make-ctx (plain base) "load")]
+                                             (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" kind)))
+                                             (core/oset! ctx :spec (spec-of "base" base "path" "a"))
+                                             (t/is-nil (second ((core/uget ctx :make-request) ctx)) at)
+                                             (let [[_ err] ((core/uget ctx :make-response) ctx)]
+                                               [(core/oget ctx :result) err]))))
+                        err (or (core/oget result :err) raised)]
+                    (t/is-eq (nil? err) whole (str at ": " err))
+                    (if whole
+                      (t/is-eq (mget (core/oget result :body) k) value at)
+                      (let [res (served (fn [base] (client/direct (plain base) (vs/jm "path" "a"))))]
+                        (t/is-eq [(mget res "ok") (nil? (mget res "err"))] [false false] (str at ": direct")))))))))
+  ;; As a supplied transport's body may.
+  (chk "a-text-whose-read-fails-is-a-failed-read-or-a-cancelled-call"
+       (fn [] (doseq [[code cancel] [["response_body_read" false] ["request_aborted" true]]]
+                (let [cancelled (atom false)
+                      ctx (make-ctx (plain "http://h") "load")
+                      in (proxy [java.io.InputStream] []
+                           (read
+                             ([] (reset! cancelled cancel) (throw (java.io.IOException. "the connection is gone")))
+                             ([_] (reset! cancelled cancel) (throw (java.io.IOException. "the connection is gone")))
+                             ([_ _ _] (reset! cancelled cancel) (throw (java.io.IOException. "the connection is gone")))))
+                      _ (core/oset! (core/oget ctx :ctrl) :signal (fn [] @cancelled))
+                      [_ err] (core/read-text ctx (core/make-response (vs/jm "status" 200 "headers" (vs/jm) "body" in)))]
+                  (t/is-eq (:code err) code code)
+                  (t/is-eq (instance? java.io.IOException (:cause (meta err))) (not cancel) (str code " cause"))))))
   ;; The server sends one byte past the bound, or a longer length alone.
   (chk "a-text-past-limit-buffer-is-let-go-before-its-server-ends-it"
        (fn [] (let [long-text (apply str (repeat 65 "x"))

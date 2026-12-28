@@ -331,6 +331,24 @@ static void answer(int c) {
   } else if (0 == strcmp(path, "/truncated")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
       "{\"short\":");
+  } else if (0 == strncmp(path, "/cut-", 5)) {
+    // Half of what each sends: a chunk without the last one, a part of a
+    // chunk, and the start of coded data that its connection ends.
+    static const char gzip[] = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x4b\x49\x2c\x49\xb4\x52\xc8\xcf";
+    static const char deflate[] = "\x78\xda\x4b\x49\x2c\x49\xb4\x52\xc8\xcf\x4b\xe5";
+    bool events = NULL != strstr(target, "?events");
+    say(c, events ? "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+      : "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n");
+    if (0 == strcmp(path, "/cut-gzip")) {
+      say(c, "Content-Encoding: gzip\r\n\r\n");
+      if (write(c, gzip, sizeof(gzip) - 1) < 0) return;
+    } else if (0 == strcmp(path, "/cut-deflate")) {
+      say(c, "Content-Encoding: deflate\r\n\r\n");
+      if (write(c, deflate, sizeof(deflate) - 1) < 0) return;
+    } else {
+      say(c, "Transfer-Encoding: chunked\r\n\r\nb\r\ndata: one\n\n");
+      if (0 == strcmp(path, "/cut-chunks")) say(c, "\r\n");
+    }
   } else {
     reply(c, "400 Bad Request", "application/json", "{}");
   }
@@ -826,6 +844,20 @@ int main(void) {
     err = NULL;
     CHECK(NULL == get(sdk, url, &err) && mentions(err, "fetch_transport", failed[i][1]),
       failed[i][0]);
+  }
+
+  // An answer that its connection cuts short is none, whatever it holds.
+  const char* cut[][2] = {
+    { "/cut-chunks", "ended before its last chunk" }, { "/cut-chunk", "ended before its last chunk" },
+    { "/cut-gzip", "gzip" }, { "/cut-deflate", "deflate" },
+  };
+  events.client = sdk;
+  events.utility = sdk_get_utility(sdk);
+  for (size_t i = 0; i < 8; i++) {
+    snprintf(url, sizeof(url), "%s%s%s", base, cut[i / 2][0], 0 == i % 2 ? "" : "?events");
+    err = NULL;
+    CHECK(NULL == http_fetch(make_context_util(events, NULL), url, cmap(2, "method", v_str("GET"),
+      "headers", v_map()), &err) && mentions(err, "fetch_transport", cut[i / 2][1]), url);
   }
 
   err = NULL;

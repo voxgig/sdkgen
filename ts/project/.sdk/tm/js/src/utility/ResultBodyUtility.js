@@ -222,8 +222,13 @@ function eventRecord(ctx) {
  * @returns {Promise<string>}
  */
 async function readText(ctx, response) {
-  const bytes = await readBounded(ctx, response, maxBuffer(ctx), 'response_too_large')
-  return new TextDecoder().decode(bytes)
+  try {
+    const bytes = await readBounded(ctx, response, maxBuffer(ctx), 'response_too_large')
+    return new TextDecoder().decode(bytes)
+  }
+  catch (err) {
+    throw null != err?.sdk ? err : bodyReadError(ctx, response, err)
+  }
 }
 
 

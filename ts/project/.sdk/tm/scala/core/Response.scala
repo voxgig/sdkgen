@@ -110,8 +110,9 @@ object Response {
 
   // A body that stopped before its end, named by the failure's kind alone: its
   // message can carry a value.
-  def readError(ctx: Context, status: Int, headers: Object, err: RuntimeException): SdkError = err match {
+  def readError(ctx: Context, status: Int, headers: Object, err: Exception): SdkError = err match {
     case coded: SdkError => coded
+    case _ if ctx.ctrl.cancelled => ctx.makeError("request_aborted", "request aborted")
     case _ =>
       val ctype = headerValue(headers, "content-type")
       val out = ctx.makeError("response_body_read", "response: body could not be read (" +

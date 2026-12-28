@@ -8,6 +8,7 @@
 
 const { test, describe } = require('node:test')
 const { strictEqual, ok, deepStrictEqual } = require('node:assert')
+const { createServer } = require('node:net')
 
 const { ProjectNameSDK, config, stdutil } = require('..')
 const { DERIVED, featureOption, option } = require('../src/utility/OptionUtility')
@@ -1003,6 +1004,72 @@ describe('pipeline:an answer and its body', () => {
       deepStrictEqual(await read(more, json, { cache: { active: true, ttl: 10000 } }),
         [[want, want, want, want], cached])
     })
+  }
+})
+
+
+// A connection that ends in the middle of an answer.
+describe('pipeline:an answer that breaks off', () => {
+
+  const LINES = 'data: one\n\n'.repeat(40)
+  const RECORD = { id: 'mock01', title: 'x'.repeat(300) }
+  const KINDS = {
+    'a JSON answer': ['application/json', JSON.stringify(RECORD), undefined, RECORD],
+    'an event stream': ['text/event-stream', LINES, undefined, { $body: LINES }],
+    // Only an SDK with an operation that answers a text carries its reader.
+    ...('function' !== typeof stdutil.codec?.raw ? {} :
+      { 'a declared text': ['text/csv', LINES, { kind: 'raw', media: 'text/csv' }, { $body: LINES }] }),
+  }
+
+  const half = (data) => data.subarray(0, data.length >> 1)
+  const chunk = (data) =>
+    Buffer.concat([Buffer.from(data.length.toString(16) + '\r\n'), data, Buffer.from('\r\n')])
+
+  // The header that says where a body ends, and what is sent of it.
+  const FORMS = {
+    'at its end': (data) => ['Content-Length: ' + data.length, data],
+    'short of its length': (data) => ['Content-Length: ' + data.length, half(data)],
+    'between two chunks': (data) => ['Transfer-Encoding: chunked', chunk(half(data))],
+    'inside a chunk': (data) => ['Transfer-Encoding: chunked', half(chunk(data))],
+  }
+
+  for (const [kind, [type, text, response, body]] of Object.entries(KINDS)) {
+    for (const [form, sent] of Object.entries(FORMS)) {
+      test(kind + ' that ends ' + form, async () => {
+        const [end, data] = sent(Buffer.from(text))
+        const server = createServer((socket) => {
+          socket.on('error', () => { })
+          socket.once('data', () => {
+            socket.write('HTTP/1.1 200 OK\r\nContent-Type: ' + type + '\r\n' + end + '\r\n\r\n')
+            socket.end(data)
+          })
+        })
+        await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+        try {
+          const at = 'http://127.0.0.1:' + server.address().port
+          // A project may start retry or the cache for every client.
+          const client = new ProjectNameSDK(atPath({
+            base: at, auth: { active: false }, feature: { retry: { active: false }, cache: { active: false } },
+          }))
+          const utility = client._utility
+          const ctx = utility.makeContext({ opname: 'load' }, client._rootctx)
+          ctx.point = { response: response ?? { kind: 'json' } }
+          ctx.spec = { step: 's', method: 'GET', headers: {}, base: at, prefix: '', suffix: '', parts: ['a'] }
+          await utility.makeRequest(ctx)
+          await utility.makeResponse(ctx)
+          const whole = 'at its end' === form
+          deepStrictEqual([ctx.result.ok, ctx.result.err?.code, whole ? ctx.result.body : undefined],
+            [whole, whole ? undefined : 'response_body_read', whole ? body : undefined])
+          if (!whole) {
+            const res = await client.direct({ path: 'a' })
+            deepStrictEqual([res.ok, res.err?.code], [false, 'response_body_read'])
+          }
+        }
+        finally {
+          server.close()
+        }
+      })
+    }
   }
 })
 

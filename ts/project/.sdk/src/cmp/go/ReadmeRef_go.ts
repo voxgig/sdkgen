@@ -417,6 +417,8 @@ Return the entity name.
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
         const auth = fact(model.main[KIT], 'auth')
+        const imports = auth.refuses ?
+          `import (\n    "os"\n\n    sdk "${goModule(model, target.name)}"\n)\n\n` : ''
         const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
           off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
           off.map((f: any) => f.name)), goObject)
@@ -425,7 +427,7 @@ Return the entity name.
 ${activationNote(off)}
 
 \`\`\`go
-client, err := sdk.New${model.const.Name}SDK(${goObject(options, '')})
+${imports}client, err := sdk.New${model.const.Name}SDK(${goObject(options, '')})
 if err != nil {
     panic(err)
 }

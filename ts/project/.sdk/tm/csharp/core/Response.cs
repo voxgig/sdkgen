@@ -148,6 +148,10 @@ public class Response
         {
             return err;
         }
+        if (ctx.Ctrl.Cancelled)
+        {
+            return ctx.MakeError("request_aborted", "request aborted");
+        }
         var type = HeaderValue(headers, "content-type");
         var failed = ctx.MakeError("response_body_read", "response: body could not be read (" +
             err.GetType().Name + ") (HTTP " + status + ", content-type " + (type == "" ? "none" : type) + ")");

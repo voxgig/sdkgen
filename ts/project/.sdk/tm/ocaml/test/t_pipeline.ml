@@ -941,9 +941,9 @@ let event_client (opts : value) (answer : value) : sdk_client =
 
 (* One operation through the pipeline's own steps, whose request is answered
  * so. *)
-let event_call ?(opts = Noval) (opname : string) (answer : value) : ctx * result =
+let event_call ?(opts = Noval) ?(ctrl = Noval) (opname : string) (answer : value) : ctx * result =
   let cl = event_client opts answer in
-  let ctx = mk_ctx cl opname in
+  let ctx = mk_ctx ~ctrl cl opname in
   ctx.c_op <- new_operation (jo [("name", Str opname)]);
   ctx.c_point <- jo [("response", jo [("kind", Str "json"); ("media", Str "application/json")]);
                      ("transform", jo [("res", Str "`body.item`")])];
@@ -1013,6 +1013,18 @@ let () =
       check_str "past the bound" (event_code result) "response_too_large";
       check_int "read no further" !read 2;
       check_int "let go" !released 1);
+
+  test "event_stream.one_whose_read_fails_is_a_failed_read_or_a_cancelled_call" (fun () ->
+      List.iter (fun (cancel, code) ->
+          let cancelled = ref false in
+          let answer =
+            jo [("status", Num 200.); ("headers", jo [("content-type", Str event_type)]);
+                ("stream", vfunc0 (fun () -> cancelled := cancel; raise End_of_file))] in
+          let ctrl = jo [("signal", vfunc0 (fun () -> Bool !cancelled))] in
+          let (_, result) = event_call ~ctrl "load" answer in
+          check (code ^ " failed") (not result.rt_ok);
+          check_str code (event_code result) code)
+        [(false, "response_body_read"); (true, "request_aborted")]);
 
   test "event_stream.a_list_another_type_and_a_failed_status_keep_their_errors" (fun () ->
       List.iter (fun (opname, status, media, code) ->

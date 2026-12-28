@@ -181,8 +181,13 @@ function eventRecord(ctx: Context): boolean {
 
 // The whole body as text, within the bound.
 async function readText(ctx: Context, response: any): Promise<string> {
-  const bytes = await readBounded(ctx, response, maxBuffer(ctx), 'response_too_large')
-  return new TextDecoder().decode(bytes)
+  try {
+    const bytes = await readBounded(ctx, response, maxBuffer(ctx), 'response_too_large')
+    return new TextDecoder().decode(bytes)
+  }
+  catch (err: any) {
+    throw null != err?.sdk ? err : bodyReadError(ctx, response, err)
+  }
 }
 
 
