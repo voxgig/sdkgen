@@ -493,7 +493,9 @@ final class PipelineTest: XCTestCase {
   }
 
   func testAnAnswerReadsTheSameThroughTheCache() throws {
-    if Fh.skipWithout("cache") { return }
+    if isNil(gp(gp(SdkConfig.makeConfig(), "feature"), "cache")) {
+      throw XCTSkip("no cache in this SDK")
+    }
     try readAnswers(true)
   }
 

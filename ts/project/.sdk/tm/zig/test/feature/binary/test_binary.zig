@@ -3939,11 +3939,11 @@ const KINDS = [_][]const u8{ "query", "header", "cookie" };
 
 // Headers that a transfer, or a feature that is on, sends by itself.
 const SET_HEADERS = [_][]const u8{
-    "accept",       "accept-encoding", "content-digest", "content-length",
-    "content-type", "cookie",          "idempotency-key", "if-match",
-    "if-none-match", "if-range",       "range",          "repr-digest",
-    "traceparent",  "user-agent",      "x-client-id",    "x-request-id",
-    "x-span-id",    "x-trace-id",
+    "accept",        "accept-encoding", "content-digest",  "content-length",
+    "content-type",  "cookie",          "idempotency-key", "if-match",
+    "if-none-match", "if-range",        "range",           "repr-digest",
+    "traceparent",   "user-agent",      "x-client-id",     "x-request-id",
+    "x-span-id",     "x-trace-id",
 };
 
 const ARG_FILE = "FILE-" ++ "z" ** 995;

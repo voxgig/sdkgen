@@ -352,8 +352,8 @@ catch (err: any) {
 The token is plain data that names the record, the slot, the partial file
 beside the destination, and the SHA-256 of the bytes it holds. It holds no
 bytes and no path, so it can be stored as JSON. Pass it back to a save of
-the same record to the same destination, from this client or another. The
-match must hold what it held for the first save, every argument included:
+the same record to the same destination. Another client can make that save.
+The match must hold what it held for the first one, every argument included:
 
 ```ts
 const later = client.Episode()

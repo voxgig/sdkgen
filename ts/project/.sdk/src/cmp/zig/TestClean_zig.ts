@@ -16,6 +16,7 @@ import {
 } from '@voxgig/apidef'
 
 import { zigAccessor } from './Language_zig'
+import { zigElems } from './utility_zig'
 
 
 // The canary sweep, the zig port of TestClean_ts.ts: see that component.
@@ -166,7 +167,7 @@ fn stream_${c.method}_${c.op}(client: *sdk.SDK, mtch: Value, callopts: Value) sd
 
 function transferFn(t: Transfer, i: number): string {
   const ids = 0 === t.params.length ? 'h.omap()' :
-    'h.jo(&.{' + t.params.map((p) => '.{ ' + zigstr(p) + ', h.vstr("p1") }').join(', ') + '})'
+    'h.jo(&.' + zigElems(t.params.map((p) => '.{ ' + zigstr(p) + ', h.vstr("p1") }')) + ')'
   const call = 'read' === t.way ? `switch (handle.bytes(vnull(), .{ .ctrl = ctrl })) {
         .ok => |b| return .{ .err = null, .result = h.vstr(b), .match = ent.asEntity().matchv(null) },` :
     `switch (handle.put(sdk.BinarySource.bytes(CONTENT, null, ${null == t.media ? 'null' : zigstr(t.media)}), vnull(), .{ .ctrl = ctrl })) {

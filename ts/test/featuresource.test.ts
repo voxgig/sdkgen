@@ -430,6 +430,45 @@ describe('target add feature trimming', () => {
   })
 
 
+  // In these languages the files of a test folder share their names, so one
+  // left behind may lean on a helper that the dropped suite declares.
+  test('nothing left behind uses what a dropped suite declares', async () => {
+    const SHARED = /\.(swift|kt|java|cs|go)$/
+    const DECLARED = new RegExp('^(?:(?:public|private|internal|fileprivate|final|open|abstract|' +
+      'sealed|static|data) )*(?:class|struct|enum|protocol|interface|record|object|type|func|fun|' +
+      'let|var|val|const) ([A-Za-z_][A-Za-z0-9_]*)', 'gm')
+    const declares = (text: string) => [...text.matchAll(DECLARED)].map((m) => m[1])
+    const code = (text: string) => text.replace(/^\s*(\/\/|\*|\/\*).*$/gm, '')
+
+    const offenders: string[] = []
+    const judged: string[] = []
+
+    for (const target of allTargets()) {
+      const suites = (targetFeature(target).fullset ?? []).filter((f: string) => SHARED.test(f))
+      if (0 === suites.length) continue
+
+      const read = (path: string) => Fs.readFileSync(Path.join(SCAFFOLD, path), 'utf8')
+      const left = (await addTarget(target, {}))
+        .filter((path: string) => path.startsWith('tm/' + target + '/') && SHARED.test(path) &&
+          Fs.existsSync(Path.join(SCAFFOLD, path)))
+      const elsewhere = new Set(left.flatMap((path: string) => declares(read(path))))
+      const gone = suites.flatMap((f: string) => declares(read('tm/' + target + '/' + f)))
+        .filter((name: string) => !elsewhere.has(name))
+      judged.push(target + ' ' + (0 < gone.length))
+
+      for (const path of left) {
+        const text = code(read(path))
+        for (const name of gone) {
+          if (new RegExp('\\b' + name + '\\b').test(text)) offenders.push(path + ' -> ' + name)
+        }
+      }
+    }
+
+    deepStrictEqual(judged, ['csharp true', 'go true', 'java true', 'kotlin true', 'swift true'])
+    deepStrictEqual(offenders, [], 'files left behind use what a dropped suite declares')
+  })
+
+
   // Trimming must not turn into deleting. A project that selects everything
   // gets exactly what the scaffold ships, cross-feature test suite included.
   test('a full feature set copies the template tree intact', async () => {

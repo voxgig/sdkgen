@@ -1777,7 +1777,7 @@ config, the part of the model that a client reads when it runs. `'data'`
 embeds it as JSON text, which the SDK parses when it is first used.
 `'literal'` writes it as code in the SDK's language, which is easier to read
 while you debug and costs the compiler more. Unset, it is `'auto'`: a
-literal up to 256 KB of JSON, or up to 64 KB in `csharp`, and data above that.
+literal up to 256 KB of JSON, or up to 64 KB in `csharp`, and data past that.
 `cpp`, `java`, `kotlin`, `perl`, `rust`, `scala`, and `swift` embed data at
 every size, whatever the key says, and some others do where
 [an option record moves a default](#targets-that-read-options-through-the-table).

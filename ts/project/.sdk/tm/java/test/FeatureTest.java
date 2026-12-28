@@ -782,7 +782,8 @@ public class FeatureTest {
       Source body = new Source(text, null, late);
       long began = System.nanoTime();
       Result result = kind.read(late ? 20 : 20000, "http://h",
-          kind.answers(fhMap("body", new BufferedReader(new InputStreamReader(body)))), null, fhMap());
+          kind.answers(fhMap("body",
+              new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8)))), null, fhMap());
       long took = (System.nanoTime() - began) / 1_000_000L;
       assertEquals(late ? "timeout" : "", result.err == null ? "" : fhErrCode(result.err));
       assertTrue(took < 2000, "it took " + took + " ms");

@@ -31,7 +31,7 @@ The route, the query and the credential are checked as for any other
 operation. In place of the response check, the bytes must arrive as the
 mock answered them, or leave as the test gave them. A handle takes the
 arguments of its endpoint from the entity's match, so the test gives them
-there, a header and a cookie among them.
+there. That includes a header or a cookie the endpoint declares.
 
 The response check compares only what the example proves. A list compares
 the body when it is an array, or the one list of objects in a page, whose

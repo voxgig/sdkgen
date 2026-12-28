@@ -1462,7 +1462,7 @@ that the record holds and the endpoint can be asked with:
 A cursor or a page number whose name the endpoint does not declare comes last,
 because a server can ignore such a name and send its first page again.
 
-A walk does not repeat a request. A cursor, a link or a page number that the
+A walk does not repeat a request. A cursor, a link, or a page number that the
 page at hand was asked for with is passed over for another part of the answer,
 and leaves the record. One case is asked for again: a cursor that comes back
 unchanged, from an endpoint that declares it, where the answer holds nothing
@@ -2542,7 +2542,7 @@ await client.Upload().resume(token).send(client.binary.path('./big.wav'))
 in chunks, and after a failed append reads the offset again and carries on,
 until the session holds the whole source; it resolves to the entity. Each
 offset read and each append is one run of the entity's own operation, so
-every hook and feature applies, and each sends the query, header and cookie
+every hook and feature applies, and each sends the query, header, and cookie
 arguments its endpoint declares from the entity's match, as
 [a handle](#the-handle) does. The dialect's own headers are the plugin's
 to send: a caller never supplies them. A `409` answer is a failed append:
@@ -2575,8 +2575,8 @@ limit; a `max-append-size` of `0` is no limit. `send()` lets the caller's
 source go on every exit, success included: a stream is returned or
 cancelled, and a file's handle closed.
 
-`token()` returns plain data: the entity, its match less any list or map in
-it, the offset, the size, the session URL where the server gave one, and
+`token()` returns plain data: the entity, its match (a list or map in it is
+left out), the offset, the size, the session URL where the server gave one, and
 `sha256`, the base64 SHA-256 of the bytes the server has acknowledged, where
 the runtime has SHA-256 and the source could be hashed from its start. It is a
 capability, registered as a secret when it is made, and the SDK writes it

@@ -6173,8 +6173,8 @@ Then read which `@tabnas/jsonic` the project holds:
 node -p "require('./node_modules/@tabnas/jsonic/package.json').version"
 ```
 
-From 0.7.2, which a project first installed since 28 September 2026 holds, an
-ordinary install moves apidef:
+A project first installed since September 28, 2026 holds 0.7.2 or later, and
+there an ordinary install moves apidef:
 
 ```bash
 npm pkg set 'devDependencies.@voxgig/apidef=~11.1.0'
@@ -7210,9 +7210,9 @@ Where `retry` wraps a `timeout`, an attempt whose body is late is sent again. Th
 ### Expect a boolean in a query or a path to go out as `true` or `false`
 
 A query argument or a path value of `false` used to be left out of the
-request in `rb`, and in `perl` when it was one of the SDK's own booleans, so
-a filter such as `archived: false` was not applied, and nothing said so. It
-now goes out as `false`.
+request in `rb`, and in `perl` when it was one of the SDK's own boolean
+values, so a filter such as `archived: false` was not applied, and nothing
+said so. It now goes out as `false`.
 
 A boolean also goes out in JSON's words in the three targets that wrote it in
 another form: `py` sent `True` and `False`, `php` sent `1` and an empty text,

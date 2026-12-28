@@ -22719,7 +22719,8 @@ describe('the binary feature runs from a generated SDK', () => {
       deepStrictEqual(Object.keys(off).filter((f) => /(^|\/)binary(\/|\.)/i.test(f) &&
         !(lane.core?.test(f) ?? false)), [],
         lane.target + ': the binary feature shipped without being on')
-      ok(null == lane.prepare(offroot), lane.target + ': the SDK without the feature does not build')
+      const broken = lane.prepare(offroot)
+      ok(null == broken, lane.target + ': the SDK without the feature does not build: ' + broken)
       const probed = lane.probe(offroot, BINARY_OFF_PROBE)
       ok(probed.out.includes('BINARY-OFF binary_feature_inactive,binary_feature_inactive,' +
         'binary_feature_inactive,binary_feature_inactive' +
