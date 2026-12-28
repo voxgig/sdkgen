@@ -1675,7 +1675,8 @@ class PipelineTest extends TestCase
         };
         // A project may start retry or the cache for every client.
         $feature += ['retry' => ['active' => false], 'cache' => ['active' => false]];
-        $client = new ProjectNameSDK(Runner::atPath(['feature' => $feature, 'system' => ['fetch' =>
+        $client = new ProjectNameSDK(Runner::atPath(['base' => 'http://h', 'auth' => ['active' => false],
+            'feature' => $feature, 'system' => ['fetch' =>
             fn ($url, $init) => [$more + ['status' => 200, 'statusText' => 'OK', 'headers' => [], 'json' => $read], null],
         ]]));
         $utility = $client->get_utility();

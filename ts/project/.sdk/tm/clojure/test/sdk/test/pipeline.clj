@@ -597,7 +597,8 @@
                                                                   "json" (fn [] (swap! calls inc) (json)))
                                         (.putAll ^java.util.Map more))
                                       nil])
-                             live (client/make-sdk (t/at-path (vs/jm "feature" feature "system" (vs/jm "fetch" fetch))))
+                             live (client/make-sdk (t/at-path (vs/jm "base" "http://h" "auth" (vs/jm "active" false)
+                                                                     "feature" feature "system" (vs/jm "fetch" fetch))))
                              operate (fn []
                                        (let [ctx (make-ctx live "load")]
                                          (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))

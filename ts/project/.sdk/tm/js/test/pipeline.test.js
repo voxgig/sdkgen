@@ -957,7 +957,8 @@ describe('pipeline:an answer and its body', () => {
     })
     // A project may start retry or the cache for every client.
     const client = new ProjectNameSDK(atPath({
-      feature: { retry: { active: false }, cache: { active: false }, ...feature }, system: { fetch },
+      base: 'http://h', auth: { active: false }, system: { fetch },
+      feature: { retry: { active: false }, cache: { active: false }, ...feature },
     }))
     const utility = client._utility
     const seen = []

@@ -1103,7 +1103,7 @@ class PipelineTest {
     feature["retry"] = fhMap("active", false)
     feature.putIfAbsent("cache", fhMap("active", false))
     val client = ProjectNameSDK(RunnerSupport.atPath(
-      fhMap("feature", feature, "system", fhMap("fetch", fetch))))
+      fhMap("base", "http://h", "auth", fhMap("active", false), "feature", feature, "system", fhMap("fetch", fetch))))
     val out = mutableListOf<Any?>()
     repeat(2) {
       out.add(operate(client))

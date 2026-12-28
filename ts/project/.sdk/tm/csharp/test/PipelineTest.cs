@@ -737,6 +737,8 @@ public class PipelineTest
             };
             var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
+                ["base"] = "http://h",
+                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
                 ["feature"] = feature,
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
             }));

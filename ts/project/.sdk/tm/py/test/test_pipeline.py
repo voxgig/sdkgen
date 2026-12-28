@@ -1201,7 +1201,8 @@ class TestAnAnswerAndItsBody:
 
         # A project may start retry or the cache for every client.
         feature = {"retry": {"active": False}, "cache": {"active": False}, **feature}
-        client = ProjectNameSDK(at_path({"feature": feature, "system": {"fetch": fetch}}))
+        client = ProjectNameSDK(at_path({
+            "base": "http://h", "auth": {"active": False}, "feature": feature, "system": {"fetch": fetch}}))
         utility = client._utility
         operated, asked = [], []
         for _ in range(2):

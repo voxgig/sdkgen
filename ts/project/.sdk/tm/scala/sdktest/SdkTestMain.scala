@@ -1781,7 +1781,7 @@ object SdkTestMain {
     feature.put("retry", om("active" -> B(false)))
     feature.putIfAbsent("cache", om("active" -> B(false)))
     val client = new ProjectNameSDK(SdkTestSupport.atPath(
-      om("feature" -> feature, "system" -> om("fetch" -> fetch))))
+      om("base" -> "http://h", "auth" -> om("active" -> B(false)), "feature" -> feature, "system" -> om("fetch" -> fetch))))
     val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client)))
     (out, calls)
   }

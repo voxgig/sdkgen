@@ -837,7 +837,8 @@ let () =
             if raises then failwith "no json" else jo [("id", Str "mock01")]) in
         let fetch = vfunc0 (fun () ->
             jo ([("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ()); ("json", json)] @ more)) in
-        let cl = Sdk_client.make (at_path (jo [("feature", feature); ("system", jo [("fetch", fetch)])])) in
+        let cl = Sdk_client.make (at_path (jo [("base", Str "http://h"); ("auth", auth_off ()); ("feature", feature);
+          ("system", jo [("fetch", fetch)])])) in
         let same label (ok, id, code) (wok, wid, wcode) =
           if (ok, id, code) <> (wok, wid, wcode) then
             failwith (Printf.sprintf "%s: %s gave %b %S %S" name label ok id code) in
