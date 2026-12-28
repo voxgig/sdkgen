@@ -45,18 +45,18 @@ fn lowerAlloc(s: []const u8) []const u8 {
     return std.ascii.lowerString(buf, s);
 }
 
-// Extract the URL of the `rel="next"` entry from a Link header value.
+// Extract the URL of the `rel="next"` entry from a Link header value. The URL
+// may hold a comma.
 fn link_next(link: []const u8) ?[]const u8 {
-    var it = std.mem.splitScalar(u8, link, ',');
-    while (it.next()) |seg| {
-        const lower = lowerAlloc(seg);
-        if (std.mem.indexOf(u8, lower, "rel=\"next\"") != null or std.mem.indexOf(u8, lower, "rel=next") != null) {
-            const open = std.mem.indexOfScalar(u8, seg, '<') orelse return null;
-            const close = std.mem.indexOfScalar(u8, seg, '>') orelse return null;
-            if (open < close) {
-                return seg[open + 1 .. close];
-            }
+    var rest = link;
+    while (std.mem.indexOfScalar(u8, rest, '<')) |open| {
+        const close = std.mem.indexOfScalarPos(u8, rest, open, '>') orelse return null;
+        const end = std.mem.indexOfScalarPos(u8, rest, close, '<') orelse rest.len;
+        const params = lowerAlloc(rest[close..end]);
+        if (std.mem.indexOf(u8, params, "rel=\"next\"") != null or std.mem.indexOf(u8, params, "rel=next") != null) {
+            return rest[open + 1 .. close];
         }
+        rest = rest[end..];
     }
     return null;
 }

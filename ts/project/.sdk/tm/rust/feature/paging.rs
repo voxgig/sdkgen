@@ -719,17 +719,18 @@ fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
     sp.query = query;
 }
 
-// Extract the URL of the `rel="next"` entry from a Link header value.
+// Extract the URL of the `rel="next"` entry from a Link header value. The URL
+// may hold a comma.
 fn link_next(link: &str) -> Option<String> {
-    for seg in link.split(',') {
-        let lower = seg.to_lowercase();
-        if lower.contains("rel=\"next\"") || lower.contains("rel=next") {
-            let open = seg.find('<')?;
-            let close = seg.find('>')?;
-            if open < close {
-                return Some(seg[open + 1..close].to_string());
-            }
+    let mut rest = link;
+    while let Some(open) = rest.find('<') {
+        let close = open + rest[open..].find('>')?;
+        let end = rest[close..].find('<').map_or(rest.len(), |at| close + at);
+        let params = rest[close..end].to_lowercase();
+        if params.contains("rel=\"next\"") || params.contains("rel=next") {
+            return Some(rest[open + 1..close].to_string());
         }
+        rest = &rest[end..];
     }
     None
 }

@@ -6959,6 +6959,9 @@ the first page.
 `ocaml` now follows the link of a `Link` header that is named `next`. Where the
 header listed a previous page first, it went back to that one before.
 
+`c`, `rust` and `zig` now follow such a link where its URL holds a comma, as in
+`?fields=id,name&page=2`. The walk ended there before.
+
 A table that `py-data` fetches now goes on where a cursor comes back unchanged,
 and past an empty page that brings a new cursor. It stopped at both before. An
 accessor also warns where the server holds more rows than it can ask for.

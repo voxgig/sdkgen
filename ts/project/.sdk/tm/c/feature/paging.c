@@ -59,45 +59,30 @@ static bool is_list_op(voxgig_value* options, const char* opname) {
   return strcmp(opname, "list") == 0;
 }
 
-// Extract the URL of the `rel="next"` entry from a Link header value. Returns
-// a malloc'd string (caller frees) or NULL.
+// Extract the URL of the `rel="next"` entry from a Link header value. The URL
+// may hold a comma. Returns a malloc'd string (caller frees) or NULL.
 static char* link_next(const char* link) {
-  const char* p = link;
-  while (1) {
-    const char* comma = strchr(p, ',');
-    size_t seglen = comma ? (size_t)(comma - p) : strlen(p);
+  const char* open = strchr(link, '<');
+  while (open) {
+    const char* close = strchr(open, '>');
+    if (!close) return NULL;
+    const char* after = strchr(close, '<');
+    size_t len = after ? (size_t)(after - close) : strlen(close);
 
-    // Lowercase copy of the segment for the rel="next" test.
-    char* lower = (char*)malloc(seglen + 1);
-    for (size_t i = 0; i < seglen; i++) lower[i] = (char)ascii_lower((unsigned char)p[i]);
-    lower[seglen] = '\0';
-    bool match = strstr(lower, "rel=\"next\"") != NULL || strstr(lower, "rel=next") != NULL;
-    free(lower);
+    char* params = (char*)malloc(len + 1);
+    for (size_t i = 0; i < len; i++) params[i] = (char)ascii_lower((unsigned char)close[i]);
+    params[len] = '\0';
+    bool match = strstr(params, "rel=\"next\"") != NULL || strstr(params, "rel=next") != NULL;
+    free(params);
 
     if (match) {
-      // rust: seg.find('<')? and seg.find('>')? — absence returns None from
-      // the whole function.
-      const char* open = NULL;
-      for (size_t i = 0; i < seglen; i++) {
-        if (p[i] == '<') { open = &p[i]; break; }
-      }
-      if (!open) return NULL;
-      const char* close = NULL;
-      for (size_t i = 0; i < seglen; i++) {
-        if (p[i] == '>') { close = &p[i]; break; }
-      }
-      if (!close) return NULL;
-      if (open < close) {
-        size_t len = (size_t)(close - open) - 1;
-        char* out = (char*)malloc(len + 1);
-        memcpy(out, open + 1, len);
-        out[len] = '\0';
-        return out;
-      }
+      size_t n = (size_t)(close - open) - 1;
+      char* out = (char*)malloc(n + 1);
+      memcpy(out, open + 1, n);
+      out[n] = '\0';
+      return out;
     }
-
-    if (!comma) break;
-    p = comma + 1;
+    open = after;
   }
   return NULL;
 }
