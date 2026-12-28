@@ -329,6 +329,10 @@ public class CacheFeature : BaseFeature
             StatusText = res.GetValueOrDefault("statusText") as string ?? "",
             Text = res.GetValueOrDefault("body") as string,
         };
+        if (snap.Text == null && res.GetValueOrDefault("json") is not Func<object?>)
+        {
+            SdkUtility.Release(res);
+        }
         if (res.GetValueOrDefault("headers") is Dictionary<string, object?> headers)
         {
             foreach (var kv in headers)

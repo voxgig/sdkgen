@@ -293,6 +293,10 @@ public final class CacheFeature: BaseFeature {
         snap.statusText = st
       }
       snap.text = rm.entries["body"]?.asString
+      let json = rm.entries["json"]?.asNative as? NativeCall0
+      if json == nil && snap.text == nil {
+        releaseBody(res)
+      }
       if let headers = rm.entries["headers"]?.asMap {
         for (k, v) in headers.entries {
           snap.headers.entries[k.lowercased()] = v

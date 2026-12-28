@@ -7,7 +7,7 @@ import java.util.function.Supplier
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.{Json, Media}
+import SCALAPACKAGE.utility.{Fetcher, Json, Media}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Response caching for safe (read) requests, per client: see the features
@@ -232,7 +232,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     }
     res.get("body") match {
       case text: String => snap.text = text
-      case _ =>
+      case _ => if (!res.get("json").isInstanceOf[Supplier[_]]) Fetcher.closeBody(res)
     }
     res.get("headers") match {
       case hm: JMap[_, _] =>

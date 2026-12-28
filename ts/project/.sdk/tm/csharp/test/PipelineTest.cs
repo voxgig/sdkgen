@@ -337,6 +337,47 @@ public class PipelineTest
             $"expected parsed body, got {ctx.Result.Body}");
     }
 
+    // A failed call's answer that offers no json(): no step reads its body.
+    [Fact]
+    public void MakeResponseLetsGoAnUnreadAnswerToAFailedCallOnce()
+    {
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "its own error", "a failed status", "read by its json" })
+        {
+            var (client, utility) = PlClient(null);
+            var ctx = PlCtx(client, utility, null);
+            var body = new FhLetGo();
+            var answer = Fh.Held("its own error" == shape ? 200 : 503, body);
+            if ("read by its json" != shape)
+            {
+                answer.Remove("json");
+            }
+            if ("its own error" == shape)
+            {
+                answer["err"] = ctx.MakeError("own", "own");
+            }
+            utility.Fetcher = (_, _, _) => answer;
+            ctx.Spec = ReqSpec();
+            ctx.Point = new Dictionary<string, object?>
+            {
+                ["response"] = new Dictionary<string, object?>
+                {
+                    ["kind"] = "its own error" == shape ? "raw" : "json",
+                },
+            };
+            utility.MakeRequest(ctx);
+            utility.MakeResponse(ctx);
+            Assert.True(ctx.Result?.Err != null, shape + ": the call did not fail");
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["its own error"] = 1,
+            ["a failed status"] = 1,
+            ["read by its json"] = 0,
+        }, shapes);
+    }
+
     [Fact]
     public void MakeResponseRecordsToCtrlExplain()
     {
@@ -642,6 +683,45 @@ public class PipelineTest
         utility.MakeRequest(ctx);
         Assert.True(ctx.Ctrl.Explain!.ContainsKey("fetchdef"),
             "expected explain.fetchdef recorded");
+    }
+
+    [Fact]
+    public void DirectLetsGoAnAnswerItDoesNotReadOnce()
+    {
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "no content", "a stream", "held as both" })
+        {
+            var body = new FhLetGo();
+            Func<string, Dictionary<string, object?>, object?> fetch = (_, _) =>
+            {
+                var res = Fh.Held("no content" == shape ? 204 : 200, body);
+                if ("no content" != shape)
+                {
+                    res.Remove("json");
+                    res["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/octet-stream" };
+                }
+                if ("held as both" == shape)
+                {
+                    res["stream"] = body;
+                }
+                return res;
+            };
+            var res = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+            {
+                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+                ["base"] = "http://direct.test/api",
+                ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
+                ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
+            })).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+            Assert.True(Equals(true, res["ok"]), shape + ": " + res.GetValueOrDefault("err"));
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["no content"] = 1,
+            ["a stream"] = 1,
+            ["held as both"] = 1,
+        }, shapes);
     }
 
     [Fact]

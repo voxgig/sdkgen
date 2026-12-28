@@ -265,6 +265,7 @@ defmodule ProjectName do
 
         cond do
           fetch_err != nil ->
+            ProjectName.Transfer.cancel_body(fetched)
             S.jm(["ok", false, "err", Utility.clean(ctx, fetch_err)])
 
           fetched == nil ->
@@ -280,21 +281,18 @@ defmodule ProjectName do
             no_body = status in [204, 304] or to_string(content_length) == "0"
             events = Utility.event_stream?(status, headers)
 
-            json_data =
-              if no_body do
-                nil
-              else
-                jf = S.getprop(fetched, "json")
+            jf = if no_body, do: nil, else: S.getprop(fetched, "json")
 
-                if S.isfunc(jf) do
-                  try do
-                    jf.()
-                  rescue
-                    _ -> nil
-                  end
-                else
-                  nil
+            json_data =
+              if S.isfunc(jf) do
+                try do
+                  jf.()
+                rescue
+                  _ -> nil
                 end
+              else
+                ProjectName.Transfer.cancel_body(fetched)
+                nil
               end
 
             body_err =

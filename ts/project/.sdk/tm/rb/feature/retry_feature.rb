@@ -60,10 +60,14 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
       # method may be repeated; nothing buffers it to make it so.
       streamed = ProjectNameUtilities.stream_body?(fetchdef["body"])
       return res, err if streamed && !ProjectNameUtilities.idempotent?(ctx, fetchdef)
-      return nil, _spent(ctx, res, err) if streamed && !fetchdef["reopen"].respond_to?(:call)
+      if streamed && !fetchdef["reopen"].respond_to?(:call)
+        ProjectNameUtilities.cancel_body(res)
+        return nil, _spent(ctx, res, err)
+      end
 
       wait = _backoff(res, attempt, min_delay, max_delay, factor)
       _track(ctx, attempt + 1, res, err, wait)
+      ProjectNameUtilities.cancel_body(res)
       return nil, _aborted(ctx) if _sleep(wait, fetchdef)
       attempt += 1
       fetchdef = fetchdef.merge("body" => ProjectNameUtilities.resend_body(fetchdef)["body"]) if streamed

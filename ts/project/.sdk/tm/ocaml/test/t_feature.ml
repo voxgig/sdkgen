@@ -312,7 +312,35 @@ let () =
     test "retry.inactive_no_wrap" (fun () ->
         let (srv, calls) = recording_server ~reply:(fun _ _ -> (make_response 503 Noval, None)) () in
         let h = make_client ~server:srv [("retry", jo [("active", Bool false)])] in
-        ignore (op h ~op:"load" ()); check_int "calls" (List.length !calls) 1)
+        ignore (op h ~op:"load" ()); check_int "calls" (List.length !calls) 1);
+    test "retry.lets_go_of_an_answer_it_does_not_hand_on" (fun () ->
+        let answers = ref [] in
+        let answered status =
+          let released = ref 0 in
+          answers := !answers @ [released];
+          let r = make_response status Noval in
+          setp r "cancel" (vfunc0 (fun () -> incr released; Noval));
+          r in
+        let let_go () = String.concat " " (List.map (fun r -> string_of_int !r) !answers) in
+        let run ?(ctrl = Noval) ?(sleep = clock_sleep_fn (make_clock ())) ?(method_ = "GET") ?(body = Noval) reply =
+          answers := [];
+          let n = ref 0 in
+          let server ctx _ _ = incr n; reply ctx !n in
+          let h = make_client ~server [("retry", jo [("retries", Num 3.); ("minDelay", Num 10.);
+                                                     ("jitter", Bool false); ("sleep", sleep)])] in
+          ignore (op h ~op:"load" ~method_ ~body ~ctrl ());
+          let_go () in
+        let retried = run (fun _ n -> (answered (if n < 3 then 503 else 200), None)) in
+        let spent = run ~method_:"PUT" ~body:(vfunc0 (fun () -> Noval)) (fun _ _ -> (answered 503, None)) in
+        let flag = ref false in
+        let aborted = run ~ctrl:(jo [("signal", vfunc0 (fun () -> Bool !flag))])
+            ~sleep:(vfunc1 (fun _ -> flag := true; Noval)) (fun _ _ -> (answered 503, None)) in
+        let beside = run (fun ctx n ->
+            if n = 1 then (answered 500, Some (ctx_make_error ctx "conn" "connection lost"))
+            else (answered 200, None)) in
+        check_str "let go"
+          (Printf.sprintf "retried %s, spent %s, aborted %s, beside an error %s" retried spent aborted beside)
+          "retried 1 1 0, spent 1, aborted 1, beside an error 1 0")
   end;
 
   (* ---------------- cancel ---------------- *)
@@ -401,7 +429,22 @@ let () =
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("timeout", jo [("active", Bool false)])] in
         ignore (op h ~op:"load" ());
-        check "no timeout" (is_nullish (getp (getp (List.nth !calls 0) "fetchdef") "timeout")))
+        check "no timeout" (is_nullish (getp (getp (List.nth !calls 0) "fetchdef") "timeout")));
+    test "timeout.lets_go_of_an_answer_it_gives_up_on" (fun () ->
+        let let_go beside =
+          let c = make_clock () in
+          let released = ref 0 in
+          let server ctx _ _ =
+            clock_advance c 50.;
+            let r = make_response 200 (jo [("ok", Bool true)]) in
+            setp r "cancel" (vfunc0 (fun () -> incr released; Noval));
+            (r, if beside then Some (ctx_make_error ctx "conn" "connection lost") else None) in
+          let h = make_client ~server [("timeout", jo [("ms", Num 10.); ("now", clock_now_fn c)])] in
+          check_str "code" (err_code (op h ~op:"load" ())) "timeout";
+          !released in
+        let late = let_go false in
+        let beside = let_go true in
+        check_str "let go" (Printf.sprintf "late %d, beside an error %d" late beside) "late 1, beside an error 1")
   end;
 
   (* ---------------- ratelimit ---------------- *)
@@ -470,6 +513,26 @@ let () =
         check "the second read was handed on as returned"
           (match !sent with _ :: s :: _ -> b.or_response == s | _ -> false);
         check_vnum "bypass" (getp (track h "cache") "bypass") 2.);
+    test "cache.lets_go_of_the_answer_a_replay_stands_in_for_its_body_unread" (fun () ->
+        let let_go shape =
+          let released = ref 0 in
+          let server _ _ _ =
+            let headers = if "another type than JSON" = shape then jo [("content-type", Str "audio/wav")]
+              else empty_map () in
+            let r = if "read by its json" = shape then make_response 200 (jo [("id", Str "w1")])
+              else jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", headers)] in
+            if "another type than JSON" = shape then setp r "headers" headers;
+            setp r "cancel" (vfunc0 (fun () -> incr released; Noval));
+            (r, None) in
+          let h = make_client ~server [("cache", empty_map ())] in
+          ignore (op h ~op:"load" ~path:"/w/1" ());
+          !released in
+        let unread = let_go "no reader" in
+        let read = let_go "read by its json" in
+        let other = let_go "another type than JSON" in
+        check_str "let go"
+          (Printf.sprintf "no reader %d, read by its json %d, another type than JSON %d" unread read other)
+          "no reader 1, read by its json 0, another type than JSON 0");
     test "cache.refetches_after_ttl" (fun () ->
         let c = make_clock () in
         let (srv, calls) = recording_server () in

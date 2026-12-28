@@ -7,7 +7,7 @@ const {
 } = require('./MediaUtility')
 const { OPTION, option } = require('./OptionUtility')
 const { getpath } = require('./StructUtility')
-const { bodyFailure, lengthFailure, numericOption } = require('./TransferUtility')
+const { bodyFailure, cancelBody, lengthFailure, numericOption } = require('./TransferUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Response>} Response */
@@ -64,6 +64,9 @@ async function resultBody(ctx) {
           sent: ctx.spec?.headers, failed: result.err,
         })
       }
+    }
+    else if (null != response && null != result.err) {
+      await cancelBody(response)
     }
     if (null != response && noBody(result.status, response.headers)) {
       result.text = ''

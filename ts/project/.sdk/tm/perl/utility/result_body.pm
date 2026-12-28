@@ -64,6 +64,9 @@ $REGISTRY{result_body} = sub {
     && ProjectNameHelpers::rb_truthy($response->{body})) {
     $result->{body} = $response->{json_func}->();
   }
+  elsif ($result && $response && $result->{err}) {
+    cancel_body($response);
+  }
   if ($result && $response && defined $response->{body} && !ref $response->{body}) {
     $result->{text} = $response->{body};
   }

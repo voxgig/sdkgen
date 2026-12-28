@@ -9,6 +9,7 @@ import { Utility } from './utility/Utility'
 import { noBody, unreadableBody } from './utility/ResultBodyUtility'
 import { headerValue, isBinaryResponse, isEventStream } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
+import { cancelBody } from './utility/TransferUtility'
 import { DERIVED, OPTION, allows, featureOption, featurePath, option } from './utility/OptionUtility'
 import { directParams } from './utility/ParamUtility'
 import { directCtrl } from './utility/PrepareHeadersUtility'
@@ -259,12 +260,12 @@ class ProjectNameSDK {
       const empty = noBody(status, headers)
       const events = isEventStream(status, headers)
 
+      const raw: any = fetched
       let json: any = undefined
       let text: any = empty ? '' : undefined
       let err: any = undefined
       if (!empty) {
         try {
-          const raw: any = fetched
           if ('function' === typeof raw.text) {
             text = await raw.text()
             json = '' === text.trim() ? undefined : JSON.parse(text)
@@ -284,6 +285,11 @@ class ProjectNameSDK {
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
           })
         }
+      }
+
+      const unreadBody = empty || ('function' !== typeof raw.text && 'function' !== typeof raw.json)
+      if (unreadBody) {
+        await cancelBody(raw)
       }
 
       // Bytes are not text: decoding them would invent characters.

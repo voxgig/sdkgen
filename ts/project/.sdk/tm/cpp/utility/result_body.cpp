@@ -164,6 +164,8 @@ ResultPtr resultBody(CtxPtr ctx) {
     }
     if (response && response->jsonFunc && !is_nullish(response->body)) {
       result->body = response->jsonFunc();
+    } else if (response && result->err) {
+      response->cancelBody();
     }
     if (response && response->body.is_string()) result->text = response->body;
     if (response && response->unreadable) {

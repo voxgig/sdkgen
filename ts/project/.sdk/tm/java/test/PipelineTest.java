@@ -14,7 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import static JAVAPACKAGE.sdktest.FeatureHarness.FhLetGo;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
+import static JAVAPACKAGE.sdktest.FeatureHarness.fhHeld;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
 
@@ -288,6 +290,34 @@ public class PipelineTest {
     Map<String, Object> body = (Map<String, Object>) ctx.result.body;
     assertNotNull(body, "expected parsed body");
     assertEquals(1, body.get("v"));
+  }
+
+  // A failed call's answer that offers no json(): no step reads its body.
+  @Test
+  public void makeResponse_anUnreadAnswerToAFailedCallIsLetGoOnce() {
+    Map<String, Integer> shapes = new LinkedHashMap<>();
+    for (String shape : List.of("its own error", "a failed status", "read by its json")) {
+      ProjectNameSDK client = plClient(null);
+      Utility utility = client.getUtility();
+      Context ctx = plCtx(client, utility, null);
+      FhLetGo body = new FhLetGo();
+      Map<String, Object> answer = fhHeld("its own error".equals(shape) ? 200 : 503, body);
+      if (!"read by its json".equals(shape)) {
+        answer.remove("json");
+      }
+      if ("its own error".equals(shape)) {
+        answer.put("err", ctx.makeError("own", "own"));
+      }
+      utility.fetcher = (c, url, fetchdef) -> answer;
+      ctx.spec = reqSpec();
+      ctx.point = fhMap("response", fhMap("kind", "its own error".equals(shape) ? "raw" : "json"));
+      utility.makeRequest.apply(ctx);
+      utility.makeResponse.apply(ctx);
+      assertNotNull(ctx.result.err, shape + ": the call did not fail");
+      shapes.put(shape, body.count());
+    }
+    assertEquals(Map.of("its own error", 1, "a failed status", 1, "read by its json", 0), shapes,
+        "the answers were let go " + shapes + " time(s)");
   }
 
   @Test
@@ -585,6 +615,35 @@ public class PipelineTest {
     ctx.spec = reqSpec();
     utility.makeRequest.apply(ctx);
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
+  }
+
+  // A body direct() does not read is let go once, whether or not it is
+  // held as both the answer's stream and its body.
+  @Test
+  public void direct_anAnswerItDoesNotReadIsLetGoOnce() {
+    Map<String, Integer> shapes = new LinkedHashMap<>();
+    for (String shape : List.of("no content", "a stream", "held as both")) {
+      FhLetGo body = new FhLetGo();
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        Map<String, Object> res = fhHeld("no content".equals(shape) ? 204 : 200, body);
+        if (!"no content".equals(shape)) {
+          res.remove("json");
+          res.put("headers", fhMap("content-type", "application/octet-stream"));
+        }
+        if ("held as both".equals(shape)) {
+          res.put("stream", body);
+        }
+        return res;
+      };
+      Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
+          "auth", fhMap("active", false), "base", "http://direct.test/api",
+          "allow", fhMap("op", List.of("direct")),
+          "system", fhMap("fetch", fetch)))).direct(fhMap("path", "/thing"));
+      assertEquals(true, res.get("ok"), shape + ": " + res);
+      shapes.put(shape, body.count());
+    }
+    assertEquals(Map.of("no content", 1, "a stream", 1, "held as both", 1), shapes,
+        "the answers were let go " + shapes + " time(s)");
   }
 
   // The point is what the generated config holds for an update whose definition

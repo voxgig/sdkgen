@@ -8,7 +8,7 @@ import {
 } from './MediaUtility'
 import { OPTION, option } from './OptionUtility'
 import { getpath } from './StructUtility'
-import { bodyFailure, lengthFailure, numericOption } from './TransferUtility'
+import { bodyFailure, cancelBody, lengthFailure, numericOption } from './TransferUtility'
 
 
 const PREVIEW_LENGTH = 160
@@ -65,6 +65,9 @@ async function resultBody(ctx: Context): Promise<Result | undefined> {
           sent: ctx.spec?.headers, failed: result.err,
         })
       }
+    }
+    else if (null != response && null != result.err) {
+      await cancelBody(response)
     }
     if (null != response && noBody(result.status, response.headers)) {
       result.text = ''

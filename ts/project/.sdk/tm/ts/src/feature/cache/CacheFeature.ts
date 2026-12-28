@@ -6,6 +6,7 @@ import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isJsonMedia } from '../../utility/MediaUtility'
 import { bareOf } from '../../utility/OriginUtility'
 import { jsonify } from '../../utility/StructUtility'
+import { cancelBody } from '../../utility/TransferUtility'
 
 
 class CacheFeature extends BaseFeature {
@@ -162,8 +163,11 @@ class CacheFeature extends BaseFeature {
         unread = null == text ? err : undefined
       }
     }
+    else if ('function' === typeof res.json) {
+      try { data = await res.json() } catch (_e) { }
+    }
     else {
-      try { data = await res.json?.() } catch (_e) { }
+      await cancelBody(res)
     }
     const headers: any = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {

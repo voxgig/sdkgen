@@ -80,11 +80,13 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
                 return [$res, $err];
             }
             if ($streamed && !is_callable($fetchdef['reopen'] ?? null)) {
+                ProjectNameTransfer::cancelBody($res);
                 return [null, $this->_spent($ctx, $res, $err)];
             }
 
             $wait = $this->_backoff($res, $attempt, $min_delay, $max_delay, $factor);
             $this->_track($ctx, $attempt + 1, $res, $err, $wait);
+            ProjectNameTransfer::cancelBody($res);
             if ($this->_sleep($wait, $fetchdef)) {
                 return [null, $this->_aborted($ctx)];
             }

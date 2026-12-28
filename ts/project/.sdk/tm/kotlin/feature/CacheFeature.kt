@@ -10,6 +10,7 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.Media
+import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.struct.Struct
 
 // Response caching for safe (read) requests, per client: see the features
@@ -210,6 +211,9 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     snap.status = FeatureOptions.fresStatus(res)
     snap.statusText = res["statusText"] as? String ?: ""
     snap.text = res["body"] as? String
+    if (snap.text == null && res["json"] !is Supplier<*>) {
+      release(res)
+    }
     val headers = res["headers"]
     if (headers is Map<*, *>) {
       for ((name, value) in headers) {

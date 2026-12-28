@@ -293,6 +293,7 @@ defmodule ProjectName.Feature.Cache do
   end
 
   defp snapshot(res) do
+    unless S.isfunc(S.getprop(res, "json")), do: ProjectName.Transfer.cancel_body(res)
     headers = S.jm([])
     raw = S.getprop(res, "headers")
 

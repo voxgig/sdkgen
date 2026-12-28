@@ -46,6 +46,7 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -433,17 +434,27 @@ public final class Fetcher {
     }
   }
 
-  // A hop's answer, followed or refused, lets its body go.
-  private static void release(Object res) {
-    for (String key : List.of("stream", "body")) {
-      Object body = Struct.getprop(res, key, null);
-      if (body instanceof java.io.Closeable) {
-        try {
-          ((java.io.Closeable) body).close();
-        }
-        catch (IOException e) {
-          // Nothing more is read from it either way.
-        }
+  // An answer the SDK does not hand on lets its body go, as the transport
+  // gave it or as a Response: a reader held as both its stream and its body
+  // is closed once.
+  public static void release(Object res) {
+    Object stream = res instanceof Response ? ((Response) res).stream
+        : Struct.getprop(res, "stream", null);
+    Object body = res instanceof Response ? ((Response) res).body
+        : Struct.getprop(res, "body", null);
+    close(stream);
+    if (body != stream) {
+      close(body);
+    }
+  }
+
+  private static void close(Object body) {
+    if (body instanceof java.io.Closeable) {
+      try {
+        ((java.io.Closeable) body).close();
+      }
+      catch (IOException e) {
+        // Nothing more is read from it either way.
       }
     }
   }

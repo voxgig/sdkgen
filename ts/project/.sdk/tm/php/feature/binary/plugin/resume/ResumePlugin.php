@@ -307,11 +307,9 @@ class ProjectNameBinaryResumePlugin
                 } catch (\Throwable $e) {
                     return $e;
                 }
-                if ($gerr instanceof \Throwable) {
-                    return $gerr;
-                }
                 if (null !== $gerr) {
-                    return new \RuntimeException((string)$gerr);
+                    ProjectNameTransfer::cancelBody($got);
+                    return $gerr instanceof \Throwable ? $gerr : new \RuntimeException((string)$gerr);
                 }
                 return is_array($got) ? new ProjectNameResponse($got) : null;
             };

@@ -670,6 +670,134 @@ test "feature timeout: inactive does not wrap" {
 }
 
 // =====================================================================
+// let go: an answer the SDK does not hand on
+// =====================================================================
+
+// Answers by a script of statuses, each with a cancel that counts its
+// let-go: 1 for an answer dropped, 0 for one handed on.
+const LetGo = struct {
+    statuses: []const i64,
+    released: std.ArrayList(*usize) = .empty,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const n: *usize = @ptrCast(@alignCast(p));
+        n.* += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        const self: *LetGo = @ptrCast(@alignCast(p));
+        const status = self.statuses[@min(self.released.items.len, self.statuses.len - 1)];
+        const count = h.A().create(usize) catch unreachable;
+        count.* = 0;
+        self.released.append(h.A(), count) catch {};
+        const res = fh.fh_response(status, h.omap(), vnull());
+        h.setp(res, "cancel", h.callable(@ptrCast(count), cancel));
+        return res;
+    }
+
+    fn make(statuses: []const i64) *LetGo {
+        const g = h.A().create(LetGo) catch unreachable;
+        g.* = .{ .statuses = statuses };
+        return g;
+    }
+
+    fn fetcher(self: *LetGo) fh.Fetcher {
+        return .{ .ctx = @ptrCast(self), .call = call };
+    }
+
+    fn counts(self: *LetGo) []const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (self.released.items, 0..) |c, i| out.print(h.A(), "{s}{d}", .{ if (0 < i) " " else "", c.* }) catch {};
+        return out.items;
+    }
+};
+
+fn letGoRetry(g: *LetGo, delay: i64) *fh.FhHarness {
+    return fh.fh_make(g.fetcher(), &.{.{ .feat = sdk.RetryFeature.make(), .options = h.jo(&.{
+        .{ "retries", h.vnum(3) },
+        .{ "minDelay", h.vnum(delay) },
+        .{ "maxDelay", h.vnum(delay) },
+        .{ "jitter", h.vbool(false) },
+    }) }});
+}
+
+test "feature retry: an answer it does not hand on is let go, once" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    const retried = LetGo.make(&.{ 503, 503, 200 });
+    try testing.expect(letGoRetry(retried, 0).op(.{ .op = "load" }).ok);
+
+    const spent = LetGo.make(&.{503});
+    const res = letGoRetry(spent, 0).op(.{ .op = "update", .method = "PUT", .body = chunkBody(&.{"x"}) });
+    try testing.expectEqualStrings("binary_source_spent", fh.fh_err_code(res.err));
+
+    const aborted = LetGo.make(&.{503});
+    const started = h.now_ms();
+    try expect_aborted(letGoRetry(aborted, 20000).op(.{ .op = "load", .ctrl = cancelled_ctrl() }), started);
+
+    const got = std.fmt.allocPrint(h.A(), "retried {s}, spent {s}, aborted {s}", .{ retried.counts(), spent.counts(), aborted.counts() }) catch "";
+    try testing.expectEqualStrings("retried 1 1 0, spent 1, aborted 1", got);
+}
+
+test "feature timeout: a late answer is let go, once" {
+    if (!fh.fh_present(&.{"timeout"})) return;
+    const late = LetGo.make(&.{200});
+    const clock = fh.FhSeqClock.new(&.{ 0, 200 });
+    const hh = fh.fh_make(late.fetcher(), &.{.{ .feat = sdk.TimeoutFeature.make(), .options = h.jo(&.{
+        .{ "ms", h.vnum(10) },
+        .{ "now", clock.now_fn() },
+    }) }});
+    try testing.expectEqualStrings("timeout", fh.fh_err_code(hh.op(.{ .op = "load" }).err));
+    try testing.expectEqualStrings("1", late.counts());
+}
+
+// An answer in one shape, with a cancel that counts its let-go: 1 for one
+// that offers no json, whose body the cache's snapshot does not read, 0 for
+// one it reads or passes by unread.
+const Cached = struct {
+    shape: []const u8,
+    released: usize = 0,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Cached = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        const self: *Cached = @ptrCast(@alignCast(p));
+        const headers = if (std.mem.eql(u8, self.shape, "another type than JSON"))
+            h.jo(&.{.{ "content-type", h.vstr("audio/wav") }})
+        else
+            h.omap();
+        const res = if (std.mem.eql(u8, self.shape, "read by its json"))
+            fh.fh_response(200, h.jo(&.{.{ "id", h.vstr("w1") }}), headers)
+        else
+            h.jo(&.{ .{ "status", h.vnum(200) }, .{ "statusText", h.vstr("OK") }, .{ "headers", headers } });
+        h.setp(res, "cancel", h.callable(@ptrCast(self), cancel));
+        return res;
+    }
+
+    fn released_by_cache(shape: []const u8) usize {
+        const c = h.A().create(Cached) catch unreachable;
+        c.* = .{ .shape = shape };
+        const hh = fh.fh_make(.{ .ctx = @ptrCast(c), .call = call }, &.{.{ .feat = sdk.CacheFeature.make(), .options = vnull() }});
+        _ = hh.op(.{ .op = "load", .path = "/w/1" });
+        return c.released;
+    }
+};
+
+test "feature cache: the answer a replay stands in for, its body unread, is let go once" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    const got = std.fmt.allocPrint(h.A(), "no reader {d}, read by its json {d}, another type than JSON {d}", .{
+        Cached.released_by_cache("no reader"),
+        Cached.released_by_cache("read by its json"),
+        Cached.released_by_cache("another type than JSON"),
+    }) catch "";
+    try testing.expectEqualStrings("no reader 1, read by its json 0, another type than JSON 0", got);
+}
+
+// =====================================================================
 // ratelimit
 // =====================================================================
 

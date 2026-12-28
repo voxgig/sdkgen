@@ -31,6 +31,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -364,16 +365,24 @@ private fun sameOrigin(a: String, b: String): Boolean = try {
   false
 }
 
-// A hop's answer, followed or refused, lets its body go.
-private fun release(res: Any?) {
-  for (key in listOf("stream", "body")) {
-    val body = Struct.getprop(res, key, null)
-    if (body is java.io.Closeable) {
-      try {
-        body.close()
-      } catch (e: IOException) {
-        // Nothing more is read from it either way.
-      }
+// An answer the SDK does not hand on lets its body go, as the transport gave
+// it or as a Response: a reader held as both its stream and its body is
+// closed once.
+fun release(res: Any?) {
+  val stream = if (res is Response) res.stream else Struct.getprop(res, "stream", null)
+  val body = if (res is Response) res.body else Struct.getprop(res, "body", null)
+  close(stream)
+  if (body !== stream) {
+    close(body)
+  }
+}
+
+private fun close(body: Any?) {
+  if (body is java.io.Closeable) {
+    try {
+      body.close()
+    } catch (e: IOException) {
+      // Nothing more is read from it either way.
     }
   }
 }
