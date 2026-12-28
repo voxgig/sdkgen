@@ -64,7 +64,7 @@ tm/c/core/spec.c a01dad0c15f5
 tm/c/core/utility.c 66b33f26ecb3
 tm/c/feature/base.c bb9766d14bfc
 tm/c/feature/support.c 95edaa63ff9c
-tm/c/feature/test.c bdcc965108dd
+tm/c/feature/test.c acc4a4e9b114
 tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
@@ -344,7 +344,7 @@ tm/cpp/core/struct.hpp cc40427fe657
 tm/cpp/core/types.hpp bf93949d0c46
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp 38d1bf5ffbd3
-tm/cpp/feature/test.hpp 1316d583e901
+tm/cpp/feature/test.hpp 9c48b6aa55ae
 tm/cpp/src/feature/README.md 3f39917d4bcf
 tm/cpp/src/feature/base/.gitkeep e3b0c44298fc
 tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
@@ -933,7 +933,7 @@ tm/java/core/Spec.java aa38d8ef29d8
 tm/java/core/Utility.java 6259d2e4f0fc
 tm/java/feature/BaseFeature.java de43ff62c7d8
 tm/java/feature/FeatureOptions.java 2a82d956ec09
-tm/java/feature/TestFeature.java 403b9e14901d
+tm/java/feature/TestFeature.java 5c7ac25d18ce
 tm/java/src/feature/README.md fe95b0698ffe
 tm/java/src/feature/base/.gitkeep e3b0c44298fc
 tm/java/src/feature/test/.gitkeep e3b0c44298fc
@@ -1211,7 +1211,7 @@ tm/kotlin/core/Spec.kt 5bb5d4dd55f3
 tm/kotlin/core/Utility.kt 546cdd8f8f74
 tm/kotlin/feature/BaseFeature.kt 7c6e6ca6dbb1
 tm/kotlin/feature/FeatureOptions.kt 5395c5f02a7c
-tm/kotlin/feature/TestFeature.kt 37773f26538e
+tm/kotlin/feature/TestFeature.kt 35115a9edef8
 tm/kotlin/src/feature/README.md 9f8bde3f12e0
 tm/kotlin/src/feature/base/.gitkeep e3b0c44298fc
 tm/kotlin/src/feature/test/.gitkeep e3b0c44298fc
@@ -1338,7 +1338,7 @@ tm/lua/core/result.lua bd744baa768a
 tm/lua/core/spec.lua 792de9f01fc9
 tm/lua/core/utility_type.lua b262cb0be428
 tm/lua/feature/base_feature.lua 6765a25652f4
-tm/lua/feature/test_feature.lua b66f5d0c848c
+tm/lua/feature/test_feature.lua 8f9e0c765d64
 tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
@@ -1572,7 +1572,7 @@ tm/perl/core/result.pm e2b4b324246e
 tm/perl/core/spec.pm 403e27f37a85
 tm/perl/core/utility_type.pm ae99fdaaf3fb
 tm/perl/feature/base_feature.pm af88f71c0bd9
-tm/perl/feature/test_feature.pm ca9010a9e65d
+tm/perl/feature/test_feature.pm eae813f28892
 tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
@@ -1694,7 +1694,7 @@ tm/php/core/Result.php 6ab290d44d40
 tm/php/core/Spec.php 9f301a1f11fd
 tm/php/core/UtilityType.php 1c7a7c322a4e
 tm/php/feature/BaseFeature.php 99c2018327b3
-tm/php/feature/TestFeature.php 310a2b246217
+tm/php/feature/TestFeature.php da0ecb676999
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
@@ -1970,7 +1970,7 @@ tm/rb/core/result.rb a17c1f687e0f
 tm/rb/core/spec.rb df9face9d29b
 tm/rb/core/utility_type.rb 9f9b14e9e3b7
 tm/rb/feature/base_feature.rb 52177ab1325f
-tm/rb/feature/test_feature.rb 2e5994a078df
+tm/rb/feature/test_feature.rb b9aca3b85072
 tm/rb/src/feature/README.md 74fc01b8a34f
 tm/rb/src/feature/base/.gitkeep e3b0c44298fc
 tm/rb/src/feature/test/.gitkeep e3b0c44298fc
@@ -2097,7 +2097,7 @@ tm/rust/core/types.rs 91e83464b89c
 tm/rust/core/utility_type.rs 27628dbdc01b
 tm/rust/feature/base.rs 8f5e41de2dc6
 tm/rust/feature/support.rs 713da9ca37bc
-tm/rust/feature/test.rs 3b39ca355849
+tm/rust/feature/test.rs 0586694509f8
 tm/rust/feature/test/store.rs 2eb2f4d95ac0
 tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc

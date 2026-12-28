@@ -160,8 +160,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       end
 
       if op.name == "load"
-        args = test_self.build_args(fctx, op, fctx.reqmatch)
-        found = ProjectNameStruct.select(entmap, args)
+        found = test_self.matching(fctx, op, entmap, fctx.reqmatch)
         ent = ProjectNameStruct.getelem(found, 0)
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
         ProjectNameStruct.delprop(ent, "$KEY")
@@ -169,8 +168,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, out, nil)
 
       elsif op.name == "list"
-        args = test_self.build_args(fctx, op, fctx.reqmatch)
-        found = ProjectNameStruct.select(entmap, args)
+        found = test_self.matching(fctx, op, entmap, fctx.reqmatch)
         return respond.call(404, nil, { "statusText" => "Not found" }) unless found
         if found.is_a?(Array)
           found.each { |item| ProjectNameStruct.delprop(item, "$KEY") }
@@ -179,8 +177,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, out, nil)
 
       elsif op.name == "update" || op.name == "patch"
-        args = test_self.build_args(fctx, op, ProjectNameTestFeature.record(fctx.reqdata))
-        found = ProjectNameStruct.select(entmap, args)
+        found = test_self.matching(fctx, op, entmap, ProjectNameTestFeature.record(fctx.reqdata))
         ent = ProjectNameStruct.getelem(found, 0)
         # update miss: 404, never another record
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
@@ -193,8 +190,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, out, nil)
 
       elsif op.name == "remove"
-        args = test_self.build_args(fctx, op, fctx.reqmatch)
-        found = ProjectNameStruct.select(entmap, args)
+        found = test_self.matching(fctx, op, entmap, fctx.reqmatch)
         ent = ProjectNameStruct.getelem(found, 0)
         # Remove only the first matched entity. If nothing matches,
         # succeed as a no-op rather than erroring.
@@ -407,7 +403,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       ent = first.nil? ? nil : ProjectNameStruct.getprop(entmap, first)
     else
       args = names.to_h { |name| [name, ProjectNameUtilities.param_value(ctx, ctx.point, name)] }
-      ent = ProjectNameStruct.getelem(ProjectNameStruct.select(entmap, build_args(ctx, op, args)), 0)
+      ent = ProjectNameStruct.getelem(matching(ctx, op, entmap, args), 0)
     end
     ProjectNameStruct.delprop(ent, "$KEY") if ent.is_a?(Hash)
     ent
@@ -560,6 +556,40 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       end
     end
     point
+  end
+
+  # The stored records a call means. The route it took may ask for more than the
+  # one build_args reads, or take it from the entity. Most seeds name no parent,
+  # so that rules out only a record that holds another value.
+  def matching(ctx, op, entmap, args)
+    point = ctx.point
+    found = ProjectNameStruct.select(entmap, build_args(ctx, op, args))
+    return found if point.nil? || !ProjectNameStruct.getpath(point, "select.$action").nil?
+
+    needs = {}
+    %w[params query].each do |kind|
+      (ProjectNameStruct.getpath(point, "args.#{kind}") || []).each do |arg|
+        name = ProjectNameStruct.getprop(arg, "name")
+        val = if "query" == kind
+                ProjectNameStruct.getprop(args, name)
+              else
+                ProjectNameUtilities.param_value(ctx, point, name)
+              end
+        next if true != ProjectNameStruct.getprop(arg, "reqd") || "id" == name || val.nil?
+        needs[name] = ProjectNameStruct.stringify(val)
+      end
+    end
+
+    idfrom = ProjectNameStruct.getpath(ctx.config, "entity.#{op.entity}.id.from")
+    found.select do |ent|
+      needs.all? do |name, val|
+        from = ProjectNameStruct.getprop(idfrom, name)
+        held = [ProjectNameStruct.getprop(ent, name)]
+        held << ProjectNameStruct.getpath(ent, from) if from.is_a?(String)
+        held = held.reject { |one| one.nil? || ProjectNameStruct.isnode(one) }
+        held.empty? || held.any? { |one| val == ProjectNameStruct.stringify(one) }
+      end
+    end
   end
 
   # An id is compared as text: the call or the record may hold it as a number.

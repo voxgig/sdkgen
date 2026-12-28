@@ -219,8 +219,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
     when (op.name) {
       "load" -> {
-        val args = buildArgs(ctx, op, ctx.reqmatch)
-        val found = Struct.select(entmap, args)
+        val found = matching(ctx, op, entmap, ctx.reqmatch)
         val ent = Struct.getelem(found, 0, null)
         if (ent == null) {
           return respond(ctx, 404, null, extra("statusText", "Not found"))
@@ -230,8 +229,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         return respond(ctx, 200, out, null)
       }
       "list" -> {
-        val args = buildArgs(ctx, op, ctx.reqmatch)
-        val found = Struct.select(entmap, args)
+        val found = matching(ctx, op, entmap, ctx.reqmatch)
         for (item in found) {
           Struct.delprop(item, "\$KEY")
         }
@@ -240,8 +238,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       }
       "update", "patch" -> {
         val reqdata = ctx.reqdata
-        val args = buildArgs(ctx, op, record(reqdata))
-        val found = Struct.select(entmap, args)
+        val found = matching(ctx, op, entmap, record(reqdata))
         val ent = Struct.getelem(found, 0, null)
         if (ent == null) {
           // update miss: 404, never another record
@@ -259,8 +256,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         return respond(ctx, 200, out, null)
       }
       "remove" -> {
-        val args = buildArgs(ctx, op, ctx.reqmatch)
-        val found = Struct.select(entmap, args)
+        val found = matching(ctx, op, entmap, ctx.reqmatch)
         val ent = Struct.getelem(found, 0, null)
         // Remove only the first matched entity. If nothing matches, no-op.
         if (ent is MutableMap<*, *>) {
@@ -492,7 +488,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     val ent = if (args.isEmpty()) {
       Struct.keysof(entmap).firstOrNull()?.let { entmap[it] }
     } else {
-      Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), 0, null)
+      Struct.getelem(matching(ctx, op, entmap, args), 0, null)
     }
     if (ent != null) {
       Struct.delprop(ent, "\$KEY")
@@ -668,6 +664,40 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   private fun netSleep(ctx: Context, fetchdef: MutableMap<String, Any?>, net: MutableMap<String, Any?>, ms: Int) {
     if (FeatureOptions.fwait(net, fetchdef, ms)) {
       throw ctx.makeError("request_aborted", "request aborted")
+    }
+  }
+
+  // The stored records a call means. The route it took may ask for more than
+  // the one buildArgs reads, or take it from the entity. Most seeds name no
+  // parent, so that rules out only a record that holds another value.
+  private fun matching(ctx: Context, op: Operation, entmap: MutableMap<String, Any?>,
+    args: MutableMap<String, Any?>?): List<Any?> {
+    val found = Struct.select(entmap, buildArgs(ctx, op, args))
+    if (ctx.point == null ||
+      null != Struct.getprop(Struct.getprop(ctx.point, "select", null), "\$action", null)) {
+      return found
+    }
+
+    val needs = linkedMapOf<String, String>()
+    for (kind in listOf("params", "query")) {
+      for (arg in Struct.getpath(ctx.point, listOf("args", kind)) as? List<Any?> ?: listOf()) {
+        val name = Struct.getprop(arg, "name", null).toString()
+        val value = if ("query" == kind) args?.get(name) else paramValue(ctx, ctx.point, name)
+        if (true == Struct.getprop(arg, "reqd", null) && "id" != name && value != null) {
+          needs[name] = Struct.stringify(value)
+        }
+      }
+    }
+
+    val idfrom = Struct.getpath(ctx.config, listOf("entity", op.entity, "id", "from"))
+    return found.filter { ent ->
+      needs.all { (name, value) ->
+        val nested = (Struct.getprop(idfrom, name, null) as? String)?.let { Struct.getpath(ent, it) }
+        val held = listOf(Struct.getprop(ent, name, null), nested)
+          .filter { it != null && it !== Struct.UNDEF && !Struct.isnode(it) }
+          .map { Struct.stringify(it) }
+        held.isEmpty() || held.contains(value)
+      }
     }
   }
 

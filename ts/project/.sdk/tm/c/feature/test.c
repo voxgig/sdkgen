@@ -292,6 +292,54 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
   return q;
 }
 
+// Whether a record holds a value under a name, or none there at all.
+static bool agrees(voxgig_value* ent, const char* name, voxgig_value* from, voxgig_value* want) {
+  voxgig_value* found[] = {
+    getp(ent, name), voxgig_is_string(from) ? voxgig_getpath(ent, from, NULL) : v_undef(),
+  };
+  bool none = true;
+  for (size_t i = 0; i < 2; i++) {
+    if (v_is_noval(found[i]) || v_is_null(found[i]) || voxgig_isnode(found[i])) continue;
+    if (v_text_eq(found[i], want)) return true;
+    none = false;
+  }
+  return none;
+}
+
+// The stored records a call means. The route it took may ask for more than the
+// one build_args reads, or take it from the entity. Most seeds name no parent, so
+// that rules out only a record that holds another value.
+static voxgig_value* matching(Context* ctx, voxgig_value* entmap, voxgig_value* args) {
+  voxgig_value* found = voxgig_select(entmap, build_args(ctx, args));
+  if (!voxgig_is_list(found) || !v_is_map(ctx->point) ||
+      !v_is_noval(getpath2(ctx->point, "select", "$action"))) {
+    return found;
+  }
+
+  const char* frompath[5] = {"entity", ctx->op->entity, "id", "from", NULL};
+  voxgig_value* idfrom = getpath_c(ctx->config, frompath);
+  const char* kinds[] = { "params", "query" };
+  for (size_t k = 0; k < 2; k++) {
+    voxgig_value* list = getpath2(ctx->point, "args", kinds[k]);
+    for (size_t i = 0; voxgig_is_list(list) && i < voxgig_as_list(list)->len; i++) {
+      voxgig_value* arg = voxgig_as_list(list)->items[i];
+      const char* name = get_str(arg, "name");
+      bool reqd = false;
+      if (!name || 0 == strcmp(name, "id") || !get_bool(arg, "reqd", &reqd) || !reqd) continue;
+      voxgig_value* want = 1 == k ? getp(args, name) : param_value(ctx, ctx->point, name);
+      if (v_is_noval(want) || v_is_null(want)) continue;
+      voxgig_value* kept = v_list();
+      voxgig_list* ents = voxgig_as_list(found);
+      for (size_t e = 0; e < ents->len; e++) {
+        if (!agrees(ents->items[e], name, getp(idfrom, name), want)) continue;
+        voxgig_list_push(voxgig_as_list(kept), v_share(ents->items[e]));
+      }
+      found = kept;
+    }
+  }
+  return found;
+}
+
 // The entity's declared identity field (`entity.id.field`), where it names
 // one other than the `id` every record already carries; NULL otherwise.
 static const char* declared_id_field(voxgig_value* config, const char* entname) {
@@ -787,7 +835,7 @@ static voxgig_value* slot_record(Context* ctx, voxgig_value* entmap) {
     ent = 0 < keys.len ? getp(entmap, keys.data[0]) : NULL;
     voxgig_strvec_free(&keys);
   } else {
-    ent = voxgig_getelem(voxgig_select(entmap, build_args(ctx, args)), v_int(0), NULL);
+    ent = voxgig_getelem(matching(ctx, entmap, args), v_int(0), NULL);
   }
   if (!voxgig_is_map(ent)) return NULL;
   voxgig_delprop(ent, v_str("$KEY"));
@@ -982,8 +1030,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
   }
 
   if (strcmp(opname, "load") == 0) {
-    voxgig_value* args = build_args(ctx, ctx->reqmatch);
-    voxgig_value* found = voxgig_select(entmap, args);
+    voxgig_value* found = matching(ctx, entmap, ctx->reqmatch);
     voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
     if (v_is_noval(ent) || v_is_null(ent)) {
       voxgig_value* r = respond(ctx, 404, v_undef());
@@ -995,8 +1042,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
   }
 
   if (strcmp(opname, "list") == 0) {
-    voxgig_value* args = build_args(ctx, ctx->reqmatch);
-    voxgig_value* found = voxgig_select(entmap, args);
+    voxgig_value* found = matching(ctx, entmap, ctx->reqmatch);
     if (v_is_noval(found) || v_is_null(found)) {
       voxgig_value* r = respond(ctx, 404, v_undef());
       setp(r, "statusText", v_str("Not found"));
@@ -1016,8 +1062,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
     voxgig_value* reqdata = ctx->reqdata;
     voxgig_value* rec = voxgig_is_map(reqdata) ? voxgig_clone(reqdata) : v_map();
     voxgig_delprop(rec, v_str("$body"));
-    voxgig_value* args = build_args(ctx, rec);
-    voxgig_value* found = voxgig_select(entmap, args);
+    voxgig_value* found = matching(ctx, entmap, rec);
     voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
     if (v_is_noval(ent) || v_is_null(ent)) {
       // update miss: 404, never another record
@@ -1034,8 +1079,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
   }
 
   if (strcmp(opname, "remove") == 0) {
-    voxgig_value* args = build_args(ctx, ctx->reqmatch);
-    voxgig_value* found = voxgig_select(entmap, args);
+    voxgig_value* found = matching(ctx, entmap, ctx->reqmatch);
     voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
     // Remove only the first matched entity; a miss succeeds as a no-op.
     if (voxgig_is_map(ent)) {

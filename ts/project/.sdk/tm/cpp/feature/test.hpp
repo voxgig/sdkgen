@@ -405,7 +405,7 @@ private:
       Value ent = keys.empty() ? Value::undef() : getp(entmap, Value(keys[0]));
       return ent.is_map() ? ent : Value::undef();
     }
-    std::vector<Value> found = Struct::select(entmap, buildArgs(ctx, ctx->op, args));
+    std::vector<Value> found = matching(ctx, entmap, args);
     if (found.empty() || !found[0].is_map()) return Value::undef();
     Struct::delprop(found[0], Value("$KEY"));
     return found[0];
@@ -691,16 +691,14 @@ private:
     }
 
     if (op->name == "load") {
-      Value args = buildArgs(ctx, op, ctx->reqmatch);
-      std::vector<Value> found = Struct::select(entmap, args);
+      std::vector<Value> found = matching(ctx, entmap, ctx->reqmatch);
       Value ent = found.empty() ? Value::undef() : found[0];
       if (is_nullish(ent)) return respond(ctx, 404, Value(nullptr), extra1("statusText", Value("Not found")));
       Struct::delprop(ent, Value("$KEY"));
       Value out = Struct::clone(ent);
       return respond(ctx, 200, out, Value::undef());
     } else if (op->name == "list") {
-      Value args = buildArgs(ctx, op, ctx->reqmatch);
-      std::vector<Value> found = Struct::select(entmap, args);
+      std::vector<Value> found = matching(ctx, entmap, ctx->reqmatch);
       Value outlist = vlist();
       for (auto& item : found) {
         Struct::delprop(item, Value("$KEY"));
@@ -712,8 +710,7 @@ private:
       // `$body` travels on the wire alone; the record is the rest.
       Value rec = ctx->reqdata.is_map() ? Struct::clone(ctx->reqdata) : vmap();
       Struct::delprop(rec, Value("$body"));
-      Value args = buildArgs(ctx, op, rec);
-      std::vector<Value> found = Struct::select(entmap, args);
+      std::vector<Value> found = matching(ctx, entmap, rec);
       Value ent = found.empty() ? Value::undef() : found[0];
       // update miss: 404, never another record
       if (is_nullish(ent)) return respond(ctx, 404, Value(nullptr), extra1("statusText", Value("Not found")));
@@ -724,8 +721,7 @@ private:
       Value out = respond(ctx, 200, Struct::clone(ent), Value::undef());
       return SlotKind::Parts == slotkind ? partsAnswer(ctx, ent, fetchdef, out) : out;
     } else if (op->name == "remove") {
-      Value args = buildArgs(ctx, op, ctx->reqmatch);
-      std::vector<Value> found = Struct::select(entmap, args);
+      std::vector<Value> found = matching(ctx, entmap, ctx->reqmatch);
       Value ent = found.empty() ? Value::undef() : found[0];
       if (ent.is_map()) {
         Value id = getp(ent, "id", Value(nullptr));
@@ -849,6 +845,49 @@ private:
       }
     }
     return point;
+  }
+
+  // The stored records a call means. The route it took may ask for more than the
+  // one buildArgs reads, or take it from the entity. Most seeds name no parent,
+  // so that rules out only a record that holds another value.
+  std::vector<Value> matching(CtxPtr ctx, const Value& entmap, const Value& args) {
+    std::vector<Value> found = Struct::select(entmap, buildArgs(ctx, ctx->op, args));
+    if (!ctx->point.is_map() || !is_nullish(Struct::getpath(ctx->point, {"select", "$action"}))) {
+      return found;
+    }
+
+    Value idfrom = Struct::getpath(ctx->config, {"entity", ctx->op->entity, "id", "from"});
+    for (const char* kind : {"params", "query"}) {
+      Value list = Struct::getpath(ctx->point, {"args", kind});
+      if (!list.is_list()) continue;
+      for (const Value& arg : *list.as_list()) {
+        const std::string name = as_str(getp(arg, "name"));
+        if (!is_true(getp(arg, "reqd")) || name.empty() || "id" == name) continue;
+        Value want = "query" == std::string(kind) ? getp(args, name)
+                                                  : util::paramValue(ctx, ctx->point, name);
+        if (is_nullish(want)) continue;
+        std::vector<Value> kept;
+        for (const Value& ent : found) {
+          if (agrees(ent, name, as_str(getp(idfrom, name)), want)) kept.push_back(ent);
+        }
+        found = kept;
+      }
+    }
+    return found;
+  }
+
+  // Whether a record holds a value under a name, or none there at all.
+  static bool agrees(const Value& ent, const std::string& name, const std::string& from,
+                     const Value& want) {
+    std::vector<Value> found{getp(ent, name)};
+    if (!from.empty()) found.push_back(vs::getpath_v(ent, Value(from)));
+    bool none = true;
+    for (const Value& one : found) {
+      if (is_nullish(one) || Struct::isnode(one)) continue;
+      if (Struct::stringify(one) == Struct::stringify(want)) return true;
+      none = false;
+    }
+    return none;
   }
 
   // An id is compared as text: the call or the record may hold it as a number.

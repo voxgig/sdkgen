@@ -19649,8 +19649,8 @@ describe('probes driven through a generated SDK', () => {
         }
 
         ok(ran.ok, name + ': the required-parameter probe failed:\n' + tail(ran.out, 60))
-        strictEqual(reqdListed(ran.out), ['ts', 'js', 'py', 'go'].includes(lane.target) ?
-          REQD_EXPECT : 's1', name + ' probe output:\n' + tail(ran.out))
+        strictEqual(reqdListed(ran.out), TEST_MODE_LEFT.includes(lane.target) ?
+          's1' : REQD_EXPECT, name + ' probe output:\n' + tail(ran.out))
       })
 
     test(name + ': a test-mode load finds the record a number\'s text names', async (t) => {

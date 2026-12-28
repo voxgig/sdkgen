@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, ja, jo, json_thunk, rand_int, setp, to_map};
+use crate::core::helpers::{getp, getpath, ja, jo, json_thunk, rand_int, setp, to_map};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::media::bytes_value;
@@ -50,8 +50,7 @@ fn slot_record(ctx: &Rc<Context>, entmap: &Value) -> Value {
         for name in names {
             setp(&args, &name, param_value(ctx, &ctx.point.borrow().clone(), &name));
         }
-        let found = vs::select(entmap, &build_args(ctx, &args));
-        vs::get_elem(&found, &Value::Num(0.0), Value::Noval)
+        vs::get_elem(&matching(ctx, entmap, &args), &Value::Num(0.0), Value::Noval)
     };
     if let Value::Map(_) = &ent {
         vs::del_prop(ent.clone(), &Value::str("$KEY"));
@@ -194,6 +193,54 @@ fn reqd_names(point: &Value, kind: &str) -> Value {
         None,
     )
     .unwrap_or_else(|_| Value::empty_list())
+}
+
+// The stored records a call means. The route it took may ask for more than
+// the one build_args reads, or take it from the entity. Most seeds name no
+// parent, so that rules out only a record that holds another value.
+fn matching(ctx: &Rc<Context>, entmap: &Value, args: &Value) -> Value {
+    let found = vs::select(entmap, &build_args(ctx, args));
+    let point = ctx.point.borrow().clone();
+    if point.is_nullish() || !getpath(&["select", "$action"], &point).is_nullish() {
+        return found;
+    }
+
+    let mut needs: Vec<(String, String)> = vec![];
+    for kind in ["params", "query"] {
+        let list = match getpath(&["args", kind], &point) {
+            Value::List(list) => list.borrow().clone(),
+            _ => continue,
+        };
+        for arg in list {
+            let name = match getp(&arg, "name") {
+                Value::Str(name) if "id" != name => name,
+                _ => continue,
+            };
+            let val = if "query" == kind { getp(args, &name) } else { param_value(ctx, &point, &name) };
+            if Some(true) == getp(&arg, "reqd").as_bool() && !val.is_nullish() {
+                needs.push((name, vs::stringify(&val, None, false)));
+            }
+        }
+    }
+
+    let entname = ctx.op.borrow().entity.clone();
+    let idfrom = getpath(&["entity", &entname, "id", "from"], &ctx.config.borrow());
+    let holds = |ent: &Value| {
+        needs.iter().all(|(name, val)| {
+            let mut texts = vec![getp(ent, name)];
+            if let Value::Str(path) = getp(&idfrom, name) {
+                texts.push(vs::get_path(ent, &Value::Str(path), None));
+            }
+            texts.retain(|one| !one.is_nullish() && !vs::is_node(one));
+            texts.is_empty() || texts.iter().any(|one| *val == vs::stringify(one, None, false))
+        })
+    };
+    match &found {
+        Value::List(list) => {
+            Value::list(list.borrow().iter().filter(|ent| holds(ent)).cloned().collect())
+        }
+        _ => found,
+    }
 }
 
 // An id is compared as text: the call or the record may hold it as a number.
@@ -393,8 +440,7 @@ fn test_fetch(
 
     match op.name.as_str() {
         "load" => {
-            let args = build_args(ctx, &ctx.reqmatch.borrow().clone());
-            let found = vs::select(&entmap, &args);
+            let found = matching(ctx, &entmap, &ctx.reqmatch.borrow().clone());
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             if ent.is_noval() || ent.is_null() {
                 return Ok(respond(ctx, 404,
@@ -407,8 +453,7 @@ fn test_fetch(
         }
 
         "list" => {
-            let args = build_args(ctx, &ctx.reqmatch.borrow().clone());
-            let found = vs::select(&entmap, &args);
+            let found = matching(ctx, &entmap, &ctx.reqmatch.borrow().clone());
             if found.is_noval() || found.is_null() {
                 return Ok(respond(ctx, 404,
                     Value::Noval,
@@ -428,8 +473,7 @@ fn test_fetch(
             // `$body` travels on the wire alone; the record is the rest.
             let rec = vs::clone(&reqdata);
             vs::del_prop(rec.clone(), &Value::str("$body"));
-            let args = build_args(ctx, &rec);
-            let found = vs::select(&entmap, &args);
+            let found = matching(ctx, &entmap, &rec);
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             if ent.is_noval() || ent.is_null() {
                 // update miss: 404, never another record
@@ -447,8 +491,7 @@ fn test_fetch(
         }
 
         "remove" => {
-            let args = build_args(ctx, &ctx.reqmatch.borrow().clone());
-            let found = vs::select(&entmap, &args);
+            let found = matching(ctx, &entmap, &ctx.reqmatch.borrow().clone());
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             // Remove only the first matched entity. If nothing matches,
             // succeed as a no-op rather than erroring.
