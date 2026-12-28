@@ -2706,7 +2706,9 @@ final class BinaryTest: XCTestCase {
           _ = returned.wait(timeout: .now() + 5)
           return reply(200, typed(read), nil, body.reader, body.cancel)
         }
-        let err = refused { _ = try handleOf(via(s, vm(("connect", .int(20)))), read).h.bytes(nil, nil) }
+        // A project may start retry for every client: one body serves one attempt.
+        let once = vm(("feature", .map(vm(("retry", .map(vm(("active", .bool(false)))))))))
+        let err = refused { _ = try handleOf(via(s, vm(("connect", .int(20))), once), read).h.bytes(nil, nil) }
         returned.signal()
         try check(code(err) == "timeout", seenIn(err))
         for _ in 0..<200 where 0 == body.closes {

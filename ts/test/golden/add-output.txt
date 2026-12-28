@@ -275,7 +275,7 @@ tm/clojure/test/sdk/test/codec_test.clj 448193de3b5e
 tm/clojure/test/sdk/test/concurrency.clj e27337840dc5
 tm/clojure/test/sdk/test/construction.clj 5a779760419a
 tm/clojure/test/sdk/test/feature.clj a050642dfa0a
-tm/clojure/test/sdk/test/feature/binary/binary_test.clj 02c1ce61d5b9
+tm/clojure/test/sdk/test/feature/binary/binary_test.clj 9aa29a4b4710
 tm/clojure/test/sdk/test/feature/hmac.clj 8f1e53d1092a
 tm/clojure/test/sdk/test/feature/secrets.clj 294230dbaac2
 tm/clojure/test/sdk/test/netsim.clj 656d38e281f6
@@ -2311,7 +2311,7 @@ tm/scala/sdktest/SdkTestMain.scala 08f989ac09b4
 tm/scala/sdktest/SdkTestSupport.scala 9ac09a3313e2
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
-tm/scala/sdktest/feature/binary/BinaryTest.scala 8b90b4e1c1bc
+tm/scala/sdktest/feature/binary/BinaryTest.scala d2868db25f24
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala 7fafd433a65f
 tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 09d63ff6def9
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
@@ -2785,7 +2785,7 @@ tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 10dd0a8ee54d
-tm/zig/test/feature/binary/test_binary.zig 84a89cd842f2
+tm/zig/test/feature/binary/test_binary.zig a6b96ef6933b
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
 tm/zig/test/feature/secrets/secrets_test.zig 08f355817c2d
 tm/zig/test/feature_test.zig bc1dd49d99b4

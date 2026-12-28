@@ -2591,7 +2591,9 @@ def _hardening_cases(stall_base):
                         return _answer(200, typed(), body), TimeoutError("timed out")
                     returned.wait(5)
                     return _answer(200, typed(), body), None
-                sdk = _client("http://api.test", {"connect": 20}, {"system": {"fetch": fetch}})
+                # A project may start retry for every client: one body serves one attempt.
+                sdk = _client("http://api.test", {"connect": 20}, {"system": {"fetch": fetch}},
+                              {"retry": {"active": False}})
                 _refused(lambda: _handle(sdk, read)[1].bytes(), "timeout")
                 returned.set()
                 _settle(lambda: 0 < body.released)

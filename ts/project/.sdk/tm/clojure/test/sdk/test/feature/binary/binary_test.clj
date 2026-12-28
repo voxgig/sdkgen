@@ -1479,8 +1479,11 @@
                            (let [released (atom 0)
                                  [f calls] (quiet (fn [_ _ _]
                                                     (wait)
-                                                    (answer 200 (typed) HFILE [["cancel" #(swap! released inc)]])))]
-                             (t/is-eq (:code (refused #(handle-bytes (h (via f [["connect" 20]]))))) "timeout" "code")
+                                                    (answer 200 (typed) HFILE [["cancel" #(swap! released inc)]])))
+                                 ;; A project may start retry for every client: one body serves one attempt.
+                                 c (sdk "http://api.test" [["connect" 20]] [["system" (jmap [["fetch" f]])]]
+                                        [["retry" (jmap [["active" false]])]])]
+                             (t/is-eq (:code (refused #(handle-bytes (h c)))) "timeout" "code")
                              (loop [n 0] (when (and (zero? @released) (< n 100)) (Thread/sleep 10) (recur (inc n))))
                              (Thread/sleep 50)
                              (t/is-eq (count @calls) 1 "one request")

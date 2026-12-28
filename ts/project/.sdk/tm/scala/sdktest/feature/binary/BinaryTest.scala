@@ -1379,7 +1379,9 @@ object SdkBinaryTestMain {
             hold("at the lapse" == shape)
             s.reply(media, Seq(body))
           }
-          val (_, h) = handle(sclient(s, om("connect" -> I(20))), r)
+          // A project may start retry for every client: one body serves one attempt.
+          val once = om("feature" -> om("retry" -> om("active" -> B(false))))
+          val (_, h) = handle(sclient(s, om("connect" -> I(20)), once), r)
           same(shape, "timeout", refused(bytes(h)).code)
           settle(0 < s.cancels.get)
           shapes.put(shape, I(s.cancels.get))

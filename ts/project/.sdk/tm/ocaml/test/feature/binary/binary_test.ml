@@ -1219,7 +1219,10 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
 
      add "H47: an answer that arrives at or after the transfer timer's lapse is let go" (fun () ->
          let clock = ref 0. in
-         let cl = sclient ~opts:[("connect", Num 100.); ("now", Func (fun _ _ _ _ -> Num !clock))] () in
+         (* A project may start retry for every client: one body serves one attempt. *)
+         let once = [("feature", jo [("retry", jo [("active", Bool false)]);
+             ("binary", jo [("active", Bool true); ("connect", Num 100.); ("now", Func (fun _ _ _ _ -> Num !clock))])])] in
+         let cl = sclient ~sdk:once () in
          let (_, h) = handle cl r in
          cancels := 0;
          script := (fun _ _ _ -> clock := !clock +. 500.; reply media ["x"]);
