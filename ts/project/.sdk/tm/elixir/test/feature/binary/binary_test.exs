@@ -220,7 +220,7 @@ defmodule ProjectName.BinaryTestSlots do
 
   defp module(ename) do
     probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
-    mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
+    mod = S.getprop(ProjectName.Omni.entity(probe, ename), "_module")
     if Code.ensure_loaded?(mod), do: mod
   end
 end
@@ -430,7 +430,7 @@ defmodule ProjectName.BinaryFeatureTest do
   end
 
   defp handle(client, slot) do
-    ent = apply(ProjectName, String.to_atom(slot.entity), [client, nil])
+    ent = ProjectName.Omni.entity(client, slot.entity)
     mod = S.getprop(ent, "_module")
     mod.data_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
     mod.match_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
@@ -807,7 +807,7 @@ defmodule ProjectName.BinaryFeatureTest do
         Binary.stream(sdk, [content], name: "part.bin")
       end
 
-    ent = apply(ProjectName, String.to_atom(slot.entity), [sdk, nil])
+    ent = ProjectName.Omni.entity(sdk, slot.entity)
     mod = S.getprop(ent, "_module")
     apply(mod, String.to_atom(slot.op), [ent, jmap(params(slot) ++ select(slot) ++ [{slot.field, src}])])
     body = hd(arrivals(net)).body
@@ -1339,7 +1339,7 @@ defmodule ProjectName.BinaryStoreTest do
             "binary" => %{slot.entity => %{"p1" => %{key => content}}}}),
           ProjectName.Omni.at_path(S.jm(["feature", S.jm(["binary", S.jm(["active", true])])])))
 
-    ent = apply(ProjectName, String.to_atom(slot.entity), [client, nil])
+    ent = ProjectName.Omni.entity(client, slot.entity)
     mod = S.getprop(ent, "_module")
     mod.data_set(ent, S.jm(Enum.flat_map(ids, fn {k, v} -> [k, v] end)))
     mod.match_set(ent, S.jm(Enum.flat_map(ids, fn {k, v} -> [k, v] end)))
@@ -1620,7 +1620,7 @@ defmodule ProjectName.BinaryArgumentsTest do
         jmap([{"base", "http://api.test"}, {"auth", ProjectName.Omni.auth_off()}, {"system", jmap([{"fetch", fetch}])}] ++
           params ++ [{"feature", jmap([binary | opts[:features] || []])}])))
 
-    ent = apply(ProjectName, String.to_atom(slot.entity), [sdk, nil])
+    ent = ProjectName.Omni.entity(sdk, slot.entity)
     mod = S.getprop(ent, "_module")
     mod.match_set(ent, jmap(held))
     handle = if slot.slot == "", do: mod.binary(ent), else: mod.binary(ent, slot.slot)
@@ -1854,7 +1854,7 @@ defmodule ProjectName.BinaryHardeningTest do
   defp via(fetch, opts \\ [], sdkopts \\ []), do: client("http://api.test", opts, [{"system", jmap([{"fetch", fetch}])} | sdkopts])
 
   defp handle(sdk, slot, name \\ nil) do
-    ent = apply(ProjectName, String.to_atom(slot.entity), [sdk, nil])
+    ent = ProjectName.Omni.entity(sdk, slot.entity)
     mod = S.getprop(ent, "_module")
     mod.data_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
     mod.match_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
@@ -3013,7 +3013,7 @@ defmodule ProjectName.BinaryHardeningTest do
   defp run("H21: a multipart create answered 302 is refused; a 303 is followed", _base) do
     send = fn f ->
       sdk = via(f)
-      ent = apply(ProjectName, String.to_atom(@m.entity), [sdk, nil])
+      ent = ProjectName.Omni.entity(sdk, @m.entity)
       mod = S.getprop(ent, "_module")
       sel = if @m.action == nil, do: [], else: [{"$action", @m.action}]
       apply(mod, String.to_atom(@m.op), [ent, jmap(Enum.map(@m.params, &{&1, "p1"}) ++ sel ++ [{@m.field, Binary.bytes(@file_)}])])
@@ -3251,7 +3251,7 @@ defmodule ProjectName.BinaryTransportTest do
   defp via(fetch), do: client("http://api.test", [], [{"system", jmap([{"fetch", fetch}])}])
 
   defp h(sdk, slot \\ @r) do
-    ent = apply(ProjectName, String.to_atom(slot.entity), [sdk, nil])
+    ent = ProjectName.Omni.entity(sdk, slot.entity)
     mod = S.getprop(ent, "_module")
     mod.data_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
     mod.match_set(ent, jmap(Enum.map(slot.held, &{&1, "p1"})))
@@ -3387,7 +3387,7 @@ defmodule ProjectName.BinaryTransportTest do
 
   defp run("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", _base) do
     redirected(fn sdk, source ->
-      ent = apply(ProjectName, String.to_atom(@m.entity), [sdk, nil])
+      ent = ProjectName.Omni.entity(sdk, @m.entity)
       mod = S.getprop(ent, "_module")
       sel = if @m.action == nil, do: [], else: [{"$action", @m.action}]
       apply(mod, String.to_atom(@m.op), [ent, jmap(Enum.map(@m.params, &{&1, "p1"}) ++ sel ++ [{@m.field, source.(sdk)}])])
@@ -3396,7 +3396,7 @@ defmodule ProjectName.BinaryTransportTest do
 
   defp run("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", _base) do
     redirected(fn sdk, source ->
-      ent = apply(ProjectName, String.to_atom(@w.entity), [sdk, nil])
+      ent = ProjectName.Omni.entity(sdk, @w.entity)
       mod = S.getprop(ent, "_module")
       sel = if @w.action == nil, do: [], else: [{"$action", @w.action}]
       apply(mod, String.to_atom(@w.op), [ent, jmap(Enum.map(@w.params, &{&1, "p1"}) ++ sel ++ [{"$body", source.(sdk)}])])
@@ -3600,7 +3600,7 @@ defmodule ProjectName.BinaryResumeTest do
   end
 
   defp h(sdk) do
-    ent = apply(ProjectName, String.to_atom(@r.entity), [sdk, nil])
+    ent = ProjectName.Omni.entity(sdk, @r.entity)
     mod = S.getprop(ent, "_module")
     mod.data_set(ent, jmap(Enum.map(@r.held, &{&1, "p1"})))
     mod.match_set(ent, jmap(Enum.map(@r.held, &{&1, "p1"})))
@@ -3940,8 +3940,7 @@ defmodule ProjectName.BinarySessionTest do
             probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
 
             for {ename, ent} <- Enum.sort_by(ents.(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)),
-                function_exported?(ProjectName, String.to_atom(ename), 2),
-                mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module"),
+                mod = S.getprop(ProjectName.Omni.entity(probe, ename), "_module"),
                 Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0),
                 {_, create} <- Enum.take(ents.(S.getpath(ent, "op.create.points")), 1) do
               parts = Enum.map(ents.(S.getprop(create, "parts")), &to_string(elem(&1, 1)))
@@ -4062,7 +4061,7 @@ defmodule ProjectName.BinarySessionTest do
   defp session(chunk, more \\ []), do: [{"session", jmap([{"chunk", chunk} | more])}]
 
   defp entity(sdk, ref) do
-    ent = apply(ProjectName, String.to_atom(ref.entity), [sdk, nil])
+    ent = ProjectName.Omni.entity(sdk, ref.entity)
     {ent, S.getprop(ent, "_module")}
   end
 
@@ -4222,7 +4221,7 @@ defmodule ProjectName.BinarySessionTest do
   defp sha256(bytes), do: Base.encode64(:crypto.hash(:sha256, bytes))
 
   defp put_handle(sdk) do
-    ent = apply(ProjectName, String.to_atom(@w.entity), [sdk, nil])
+    ent = ProjectName.Omni.entity(sdk, @w.entity)
     mod = S.getprop(ent, "_module")
     mod.data_set(ent, jmap(Enum.map(@w.held, &{&1, "p1"})))
     mod.match_set(ent, jmap(Enum.map(@w.held, &{&1, "p1"})))

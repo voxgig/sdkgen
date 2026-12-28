@@ -80,7 +80,7 @@ const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RE
 
 // The client's own members, which the accessor of an entity must not meet.
 const SDK_MEMBERS = new Set<string>([
-  'direct', 'prepare',
+  'direct', 'options', 'prepare', 'secrets',
 ])
 
 

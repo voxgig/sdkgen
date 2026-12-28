@@ -7,6 +7,7 @@ import {
 } from '@voxgig/apidef'
 
 import { swiftVarName, testExample } from './utility_swift'
+import { swiftAccessor } from './Language_swift'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -27,14 +28,14 @@ ${seeded ? '// Seed fixture data so offline calls resolve without a live server.
     const eName = exampleEntity.Name
     const eVar = swiftVarName(exampleEntity.name)
     Content('list' === primaryOp
-      ? `let ${eVar}List = try client.${eName}().list(${arg}, nil)
+      ? `let ${eVar}List = try client.${swiftAccessor(eName)}().list(${arg}, nil)
 for ${eVar}Item in ${eVar}List.asList?.items ?? [] {
     if let ${eVar}Entity = ${eVar}Item.asNative as? Entity {
         print(${eVar}Entity.data())
     }
 }
 `
-      : `let ${eVar} = try client.${eName}().${primaryOp}(${arg}, nil)
+      : `let ${eVar} = try client.${swiftAccessor(eName)}().${primaryOp}(${arg}, nil)
 if let ${eVar}Entity = ${eVar}.asNative as? Entity {
     print(${eVar}Entity.data())
 }

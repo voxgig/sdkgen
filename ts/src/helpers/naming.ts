@@ -191,7 +191,8 @@ function safeVarName(name: string, language: Language): string {
 // caches its entity accessors in `_<name>`: an accessor's cache slot of the
 // same name would hand back the SDK's own field.
 const SDK_FIELDS = new Set([
-  'binary', 'client', 'entctx', 'options', 'rootctx', 'secrets', 'utility',
+  'binary', 'client', 'entctx', 'op_allowed', 'op_denied', 'options', 'raw_request', 'rootctx',
+  'secrets', 'utility',
 ])
 
 

@@ -9,7 +9,7 @@ import {
 import { swiftVarName, swiftListMatch, swiftString } from './utility_swift'
 import { fileLang } from './fileexample_swift'
 
-import { LANG } from './Language_swift'
+import { LANG, swiftAccessor } from './Language_swift'
 
 
 // Type names come from the shared canonToType 'swift' column (single source of truth).
@@ -68,7 +68,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     // Sanitise the local variable name — a camelCased Swift keyword gets a
     // trailing underscore (swiftVarName) so the snippet compiles.
     const eVar = swiftVarName(entity.name)
-    const accessor = entity.Name
+    const accessor = swiftAccessor(entity.Name)
 
     Content(`
 ### ${entity.Name}

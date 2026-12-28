@@ -73,9 +73,11 @@ function cVarName(name: string): string {
 const varName: LanguageCall['varName'] = cVarName
 
 
-// The SDK's own functions have a name of the form <entity>_<operation> for
-// these entities.
-const SDK_FUNCTION_ENTITIES = new Set<string>(['binary'])
+// For these entities the SDK's headers, struct's and C's own already hold a
+// name of the form <entity>_<operation>.
+const SDK_FUNCTION_ENTITIES = new Set<string>([
+  'binary', 'entity', 'fopt', 'sdk', 'sha2', 'v', 'va', 'voxgig',
+])
 
 
 // The name an entity's files, functions and accessor are built from.

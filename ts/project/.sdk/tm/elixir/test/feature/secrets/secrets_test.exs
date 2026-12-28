@@ -2642,16 +2642,11 @@ defmodule ProjectName.SecretsTest do
 
     found =
       Enum.find_value(names, fn name ->
-        factory = existing_atom(name)
+        ent = ProjectName.Omni.entity(client, name)
+        mod = S.getprop(ent, "_module")
 
-        if factory != nil and
-             Enum.member?(ProjectName.__info__(:functions), {factory, 2}) do
-          ent = apply(ProjectName, factory, [client, nil])
-          mod = S.getprop(ent, "_module")
-
-          if mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, op, 3) do
-            fn -> apply(mod, op, [ent, nil, nil]) end
-          end
+        if mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, op, 3) do
+          fn -> apply(mod, op, [ent, nil, nil]) end
         end
       end)
 
@@ -2682,12 +2677,6 @@ defmodule ProjectName.SecretsTest do
     if is_exception(out), do: Exception.message(out), else: ""
   rescue
     e -> Exception.message(e)
-  end
-
-  defp existing_atom(name) do
-    String.to_existing_atom(name)
-  rescue
-    ArgumentError -> nil
   end
 
   defp wait_dead(_pid, 0), do: :ok

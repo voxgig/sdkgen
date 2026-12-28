@@ -10,7 +10,7 @@ import { csLit, csOptionMap, csStringLiteral } from './utility_csharp'
 
 import { slotConsts } from './Entity_csharp'
 
-import { LANG } from './Language_csharp'
+import { LANG, csharpAccessor } from './Language_csharp'
 
 
 // The names the file examples declare beside the entity's own variable.
@@ -55,7 +55,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const matched = (slot: any, way: 'read' | 'write') =>
-    'var ' + eVar + ' = (' + cls + ')client.' + ent.Name + '();\n' +
+    'var ' + eVar + ' = (' + cls + ')client.' + csharpAccessor(ent.Name) + '();\n' +
     eVar + '.Match(' + mapLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ');\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
@@ -226,7 +226,7 @@ function sessionExample(ent: any, eVar: string, cls: string, Name: string, impor
   const held = exampleItems(ent, sessionMatchItems(ent))
   return imports + opened +
     'var content = BinarySource.Bytes(new byte[] { 1, 2, 3, 4 });\n' +
-    'var ' + eVar + ' = (' + cls + ')client.' + ent.Name + '().Create(' + mapLiteral(items) + ')!;\n' +
+    'var ' + eVar + ' = (' + cls + ')client.' + csharpAccessor(ent.Name) + '().Create(' + mapLiteral(items) + ')!;\n' +
     (0 === held.length ? '' : eVar + '.Match(' + mapLiteral(held) + ');\n') + '\n' +
     'try\n' +
     '{\n' +
@@ -235,7 +235,7 @@ function sessionExample(ent: any, eVar: string, cls: string, Name: string, impor
     'catch (' + Name + 'Error)\n' +
     '{\n' +
     '    var token = ' + eVar + '.Token();\n' +
-    '    ((' + cls + ')client.' + ent.Name + '()).Resume(token).Send(content);\n' +
+    '    ((' + cls + ')client.' + csharpAccessor(ent.Name) + '()).Resume(token).Send(content);\n' +
     '}'
 }
 

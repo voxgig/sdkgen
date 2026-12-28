@@ -12,8 +12,8 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_cpp'
-import { cppVarName, ownNames } from './utility_cpp'
-import { cppClassName } from './Language_cpp'
+import { ownNames } from './utility_cpp'
+import { cppClassName, cppHeaderName } from './Language_cpp'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -31,7 +31,7 @@ const Entity = cmp(function Entity(props: any) {
 
   Folder({ name: 'entity' }, () => {
 
-    File({ name: cppVarName(entity.name) + '.' + target.ext }, () => {
+    File({ name: cppHeaderName(entity.name) + '.' + target.ext }, () => {
 
       const opnames = Object.keys(entity.op || {})
 

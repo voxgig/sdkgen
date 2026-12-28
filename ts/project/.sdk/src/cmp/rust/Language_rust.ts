@@ -59,6 +59,12 @@ const jsonString = (s: string) => JSON.stringify(s)
 const varName: LanguageCall['varName'] = rustVarName
 
 
+// The module of an entity, beside entity/types.rs.
+function rustModuleName(name: string): string {
+  return suffixed(rustVarName(name), new Set(['types']))
+}
+
+
 function rustMethodName(name: string): string {
   return suffixed(rustVarName(name), METHOD_RESERVED)
 }
@@ -140,6 +146,7 @@ const LANG: Language = {
 
 
 export {
+  rustModuleName,
   rustMethodName,
   LANG, isRustSdkType, rustTypeName,
 }

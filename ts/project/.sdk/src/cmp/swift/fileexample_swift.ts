@@ -7,7 +7,7 @@ import type { FileLang } from '@voxgig/sdkgen'
 
 import { swiftClient, swiftString, swiftVarName } from './utility_swift'
 
-import { LANG } from './Language_swift'
+import { LANG, swiftAccessor } from './Language_swift'
 
 
 type Item = { name: string, code: string }
@@ -59,7 +59,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const matched = (slot: any, way: 'read' | 'write') =>
-    'let ' + eVar + ' = client.' + ent.Name + '() as! ' + cls + '\n' +
+    'let ' + eVar + ' = client.' + swiftAccessor(ent.Name) + '() as! ' + cls + '\n' +
     eVar + '.matchv(.map(' + mapLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + '))\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
@@ -223,7 +223,7 @@ function sessionExample(ent: any, eVar: string, cls: string, imports: string,
   const held = exampleItems(ent, sessionMatchItems(ent))
   return imports + opened +
     'let content = BinarySource.bytes(Data([1, 2, 3, 4]))\n' +
-    'let ' + eVar + ' = client.' + ent.Name + '() as! ' + cls + '\n' +
+    'let ' + eVar + ' = client.' + swiftAccessor(ent.Name) + '() as! ' + cls + '\n' +
     '_ = try ' + eVar + '.create(' + mapLiteral(items) + ', nil)\n' +
     (0 === held.length ? '' : eVar + '.matchv(.map(' + mapLiteral(held) + '))\n') + '\n' +
     'do {\n' +

@@ -468,6 +468,8 @@ const Drive = struct {
 /// driver), and the first entity whose model op map declares `load` or
 /// `list` is driven. `ran == false` means this SDK has no such entity.
 fn drive_entity(client: *sdk.SDK) Drive {
+    // Enough for the loop below where the API has thousands of entities.
+    @setEvalBranchQuota(100_000);
     const cfg = sdk.make_config();
     const info = @typeInfo(sdk.SDK).@"struct";
 

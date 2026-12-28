@@ -70,6 +70,13 @@ const grammar: Grammar = {
 }
 
 
+// The header of an entity, beside the umbrella entity/entities.hpp.
+function cppHeaderName(name: string): string {
+  const header = varName(name)
+  return 'entities' === header ? header + '_' : header
+}
+
+
 // The class of an entity `sdk` would be the base class of them all.
 function cppClassName(ent: any, entityColl: any): string {
   const cls = entityClassName(ent, entityColl)
@@ -121,6 +128,7 @@ const LANG: Language = {
 
 
 export {
+  cppHeaderName,
   cppClassName,
   cppAccessor,
   LANG,

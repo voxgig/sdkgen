@@ -66,10 +66,11 @@ function elixirTypeName(ent: any, entityColl: any): string {
 const _elixirAccessors = new WeakMap<object, Record<string, string>>()
 
 
-// The main module's own functions.
+// The main module's own functions, and Kernel's that it calls.
 const SDK_FUNCTIONS = new Set<string>([
-  'direct', 'get_root_ctx', 'get_utility', 'graphql', 'mode', 'new',
-  'op_denied', 'options', 'prepare', 'raw_request', 'test',
+  'def', 'defmodule', 'defp', 'direct', 'get_root_ctx', 'get_utility',
+  'graphql', 'if', 'is_binary', 'is_boolean', 'mode', 'new', 'op_denied',
+  'options', 'prepare', 'raise', 'raw_request', 'test', 'to_string', 'unless',
 ])
 
 

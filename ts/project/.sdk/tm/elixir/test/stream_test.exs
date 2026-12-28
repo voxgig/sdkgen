@@ -64,7 +64,7 @@ defmodule ProjectName.StreamTest do
     ])
   end
 
-  defp entity(sdk, name), do: apply(ProjectName, String.to_atom(name), [sdk, nil])
+  defp entity(sdk, name), do: ProjectName.Omni.entity(sdk, name)
   defp entmod(name), do: Module.concat([ProjectName.Entity, Macro.camelize(name)])
 
   defp do_stream(sdk, name, callopts) do

@@ -30,19 +30,23 @@ const SWIFT_SDK_TYPES = new Set<string>([
 ])
 
 
-// The standard library's and Foundation's types the SDK's sources name. An
-// entity's type of that name takes its place in the whole module.
+// The types of the standard library, of Foundation and of the package's other
+// modules that the SDK's sources and tests name. An entity's type of that name
+// takes its place in the whole module.
 const SWIFT_STD_TYPES = new Set<string>([
   'Any', 'AnyIterator', 'AnyObject', 'Array', 'AsyncStream', 'Bool',
   'Character', 'CharacterSet', 'CustomDebugStringConvertible',
   'CustomReflectable', 'CustomStringConvertible', 'Data', 'Date',
-  'DispatchQueue', 'DispatchSemaphore', 'DispatchTime', 'Double', 'Equatable',
-  'Error', 'ExpressibleByDictionaryLiteral', 'FileHandle', 'Hashable',
-  'InputStream', 'Int', 'Int32', 'Int64', 'Mirror', 'ObjectIdentifier',
-  'OutputStream', 'ProcessInfo', 'Range', 'Sendable', 'Sequence', 'Set',
-  'Stream', 'String', 'Substring', 'Swift', 'SystemRandomNumberGenerator',
-  'Thread', 'TimeZone', 'Unicode', 'UnicodeScalar', 'UnsafeMutablePointer',
-  'UnsafeRawPointer', 'Void',
+  'Definition', 'DispatchGroup', 'DispatchQueue', 'DispatchSemaphore',
+  'DispatchTime', 'Double', 'Equatable', 'Error',
+  'ExpressibleByDictionaryLiteral', 'FileHandle', 'FileManager', 'Hashable',
+  'InputStream', 'Int', 'Int32', 'Int64', 'MemoryLayout', 'Mirror',
+  'ObjectIdentifier', 'OutputStream', 'ProcessInfo', 'Provider',
+  'ProviderSpec', 'Range', 'Sekreto', 'SekretoError', 'Self', 'Sendable',
+  'Sequence', 'Set', 'StaticString', 'Stream', 'String', 'Substring', 'Swift',
+  'SystemRandomNumberGenerator', 'Thread', 'TimeInterval', 'TimeZone', 'UInt',
+  'Unicode', 'UnicodeScalar', 'UnsafeMutablePointer', 'UnsafeRawPointer',
+  'Void',
 ])
 
 
@@ -110,7 +114,13 @@ function projectName(slug: string): string {
 const varName: LanguageCall['varName'] = swiftVarName
 
 
-const factory: LanguageCall['factory'] = (x) => `client.${entityName(x.ent)}()`
+// Swift takes these two for keywords wherever they stand.
+function swiftAccessor(Name: any): string {
+  return 'Any' === Name || 'Self' === Name ? Name + '_' : Name
+}
+
+
+const factory: LanguageCall['factory'] = (x) => `client.${swiftAccessor(entityName(x.ent))}()`
 
 
 const vmap = (pairs: [string, string][]): string => 0 === pairs.length ? 'VMap()' :
@@ -173,6 +183,7 @@ const LANG: Language = {
 
 
 export {
+  swiftAccessor,
   LANG,
   isSwiftSdkType,
   swiftSafeTypeName,

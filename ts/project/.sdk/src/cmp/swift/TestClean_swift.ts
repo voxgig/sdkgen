@@ -14,6 +14,7 @@ import {
 
 
 import { swiftString } from './utility_swift'
+import { swiftAccessor } from './Language_swift'
 
 
 // The canary sweep, the swift twin of TestClean_ts.ts. The entity accessors
@@ -82,7 +83,7 @@ function render(
 ): string {
   const swiftList = (items: string[]) => '[' + items.map((i) => swiftString(i)).join(', ') + ']'
   const candidateLines = candidates.map((c) =>
-    `    Candidate(name: ${swiftString(c.name)}, accessor: { $0.${c.Name}(nil) }, ` +
+    `    Candidate(name: ${swiftString(c.name)}, accessor: { $0.${swiftAccessor(c.Name)}(nil) }, ` +
     `ops: ${swiftList(c.ops)}, params: [${c.ops.map((o) =>
       swiftString(o) + ': ' + swiftList(c.params[o] || [])).join(', ')}]),`)
     .join('\n')
