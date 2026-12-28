@@ -8,7 +8,7 @@ import {
 
 import { javaVarName, javaOptionPuts, testExample } from './utility_java'
 
-import { LANG } from './Language_java'
+import { LANG, javaAccessor } from './Language_java'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -40,7 +40,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eVar = exampleEntity ? javaVarName(exampleEntity.name) : 'entity'
-  const accessor = exampleEntity ? javaVarName(exampleEntity.name) : 'entity'
+  const accessor = exampleEntity ? javaAccessor(exampleEntity.name) : 'entity'
   const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.

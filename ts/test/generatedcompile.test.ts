@@ -4179,6 +4179,24 @@ namespace {
   })
 
 
+  test('py: every generated file parses, entities named like its constants included',
+    async () => {
+      const py = toolchain('python3')
+      if (null == py) {
+        return
+      }
+
+      const sdkroot = Path.join(tmp, 'py-names')
+      const files = await generateTo('py', sdkroot,
+        CLIENT_NAME_ENTITY + namedEntity('true') + namedEntity('false'))
+
+      const built = run(py, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
+      ok(built.ok, 'generated py does not parse:\n' + built.out)
+      ok(/def None_\(self/.test(files['demo_sdk/__init__.py']), 'the accessor was not renamed')
+      ok(/^class NoneType\(/m.test(files['demo_sdk/demo_types.py']), 'the record type was not renamed')
+    })
+
+
   test('php: every generated file parses, reserved-word entities included',
     async () => {
       const php = toolchain('php')
@@ -17925,7 +17943,8 @@ function rustExample(block: DocBlock, imports: string[]): string {
 }
 
 // zig rejects an unused local and a pointless discard, so a block is given
-// only the names it uses, and what it declares at its top level is kept used.
+// only the names it uses and does not capture, and what it declares at its top
+// level is kept used.
 function zigExamples(blocks: DocBlock[]): string {
   const parts: string[] = []
   const calls: string[] = []
@@ -17935,7 +17954,8 @@ function zigExamples(blocks: DocBlock[]): string {
     const code = body.map((l) => l.replace(/\/\/.*$/, '')).join('\n')
     const declared = [...code.matchAll(/^(?:const|var) (\w+)\b/gm)].map((m) => m[1])
     const given = ['client', 'options', 'testopts', 'sdkopts']
-      .filter((n) => !declared.includes(n) && new RegExp('\\b' + n + '\\b').test(code))
+      .filter((n) => !declared.includes(n) && !code.includes('|' + n + '|') &&
+        new RegExp('\\b' + n + '\\b').test(code))
     // A zig program reaches its environment only through what main receives.
     const init = !declared.includes('init') && /\binit\./.test(code)
     usesInit = usesInit || init

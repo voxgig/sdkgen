@@ -8,7 +8,7 @@ import {
 
 import { scalaVarName, scalaOptionPuts, testExample } from './utility_scala'
 
-import { LANG } from './Language_scala'
+import { LANG, scalaAccessor } from './Language_scala'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -39,7 +39,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eVar = exampleEntity ? scalaVarName(exampleEntity.name) : 'entity'
-  const accessor = exampleEntity ? scalaVarName(exampleEntity.name) : 'entity'
+  const accessor = exampleEntity ? scalaAccessor(exampleEntity.name) : 'entity'
   const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
