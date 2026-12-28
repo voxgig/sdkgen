@@ -7239,6 +7239,17 @@ that uses such an entity there needs the new name:
   language's type in the other data types, as `String` did for an entity
   `string` in Java. It is now `StringType`.
 
+## Upgrade to 5.8.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path).
+
+### Expect `paging` to follow a next page given as an object
+
+Some APIs give the next page as an object, such as Asana's `next_page`, which
+holds an `offset`, a `path` and a `uri`. The walk took the first page for all of
+it before. The object's `href`, `url` or `uri` is now followed as a link, in
+`next`, `nextPage` and `next_page` alike, in every target.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

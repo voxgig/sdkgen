@@ -249,7 +249,8 @@ defmodule ProjectName.Feature.Paging do
         cursor_val = if named == nil, do: cursor_val, else: named
 
         number = onward(S.getprop(body, "nextPage")) || onward(S.getprop(body, "next_page"))
-        along = if whole(number) == nil, do: link_of(number, mode), else: nil
+        onward_link = &link_of(S.getprop(body, &1), mode)
+        along = if whole(number) == nil, do: Enum.find_value(["nextPage", "next_page"], onward_link), else: nil
         next_page = if along == nil, do: next_page || number, else: next_page
         next_val = if own_next, do: next_val, else: next_val || along
 
@@ -347,7 +348,9 @@ defmodule ProjectName.Feature.Paging do
   # The link a value holds. HAL writes one as an object.
   defp link_of(val, mode) do
     if S.ismap(val) do
-      Enum.find([S.getprop(val, "href"), S.getprop(val, "url")], &(is_binary(&1) and mark(&1) != nil))
+      ["href", "url", "uri"]
+      |> Enum.map(&S.getprop(val, &1))
+      |> Enum.find(&(is_binary(&1) and mark(&1) != nil))
     else
       next = onward(val)
       if link?(next, mode), do: next, else: nil

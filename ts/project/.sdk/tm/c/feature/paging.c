@@ -332,6 +332,7 @@ static const char* paging_link(voxgig_value* val, const char* mode) {
   if (voxgig_is_map(val)) {
     voxgig_value* href = paging_mark(getp(val, "href"));
     if (!voxgig_is_string(href)) href = paging_mark(getp(val, "url"));
+    if (!voxgig_is_string(href)) href = paging_mark(getp(val, "uri"));
     return voxgig_is_string(href) ? voxgig_as_string(href) : NULL;
   }
   voxgig_value* next = paging_next(val);
@@ -844,7 +845,8 @@ static void paging_read(PagingFeature* pf, Context* ctx, bool empty) {
   }
   voxgig_value* number = paging_next(getp(body, "nextPage"));
   if (!paging_given(number)) number = paging_next(getp(body, "next_page"));
-  const char* along = paging_whole(number) < 0 ? paging_link(number, mode) : NULL;
+  const char* along = paging_whole(number) < 0 ? paging_link(getp(body, "nextPage"), mode) : NULL;
+  if (!along && paging_whole(number) < 0) along = paging_link(getp(body, "next_page"), mode);
   if (!along) {
     if (v_is_noval(getp(paging, "nextPage"))) setp(paging, "nextPage", number);
   } else if (!own_next && v_is_noval(getp(paging, "next"))) {

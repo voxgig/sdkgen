@@ -1877,7 +1877,9 @@ let paging_param (options : value) (point : value) (part : string) : string =
 let paging_link_of (v : value) (mode : string) : value = match v with
   | Map _ ->
     let text key = match getp v key with Str _ as s -> paging_mark s | _ -> Noval in
-    (match text "href" with Noval -> text "url" | href -> href)
+    (match text "href" with
+     | Noval -> (match text "url" with Noval -> text "uri" | url -> url)
+     | href -> href)
   | _ ->
     let next = paging_next v in
     if paging_is_link next mode then next else Noval
@@ -2079,7 +2081,7 @@ let paging_read (options : value) (ctx : ctx) (result : result) (no_records : bo
       (if beside then ["nextCursor"; "next_cursor"] else ["cursor"]) in
   if given cursor && not (named "cursor") then setp paging "cursor" cursor;
   let number = first paging_next ["nextPage"; "next_page"] in
-  (match paging_whole number, paging_link_of number mode with
+  (match paging_whole number, first (fun v -> paging_link_of v mode) ["nextPage"; "next_page"] with
    | None, (Str _ as along) -> if not (named "next") && lacks "next" then setp paging "next" along
    | _ -> if lacks "nextPage" then setp paging "nextPage" number);
   if not (named "more") then List.iter (fun name -> flag (getp body name)) ["has_more"; "hasMore"];

@@ -1418,15 +1418,16 @@ The `Link` header always holds a link. A body `next` is read by what it holds:
 | What `next` holds | Is read as |
 | --- | --- |
 | A URL or a path starting with `/` | A link to the next page. The record holds it as `next`. |
-| An object with a text under `href` or `url` | That text, as a link. |
+| An object with a text under `href`, `url` or `uri` | That text, as a link. |
 | `true` or `false` | Whether another page follows, as `has_more` is. |
 | A whole number, or text of digits alone, where the endpoint declares a page number and no cursor | The number of the next page. The record holds it as `nextPage`. |
 | Any other text or number | A cursor. The record holds it as `cursor`. |
 
 The `next` option changes how a text or a number is read: `'cursor'` reads each
 as a cursor, for an API whose cursors can start with `/`, and `'url'` reads each
-text as a link. A link in `nextPage` or `next_page` is followed as one in `next`
-is, and digits there are a page number under each value of the option.
+text as a link. A link in `nextPage` or `next_page`, or an object that holds
+one, is followed as in `next`, and digits there are a page number under each
+value of the option.
 
 A relative link is resolved against the URL of the request that returned
 it, by the rules of RFC 3986: `?page=2` keeps that request's path,

@@ -242,7 +242,8 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     var number = PagingFeature.next(bm.get("nextPage"))
     if (number == null) number = PagingFeature.next(bm.get("next_page"))
     val digits = PagingFeature.whole(number)
-    val along = if (digits == null) PagingFeature.link(number, mode) else null
+    val along = if (digits != null) null
+      else Seq("nextPage", "next_page").map(name => PagingFeature.link(bm.get(name), mode)).find(_ != null).orNull
     if (along == null) {
       if (digits != null && number.isInstanceOf[java.lang.Number]) number = digits
       if (paging.get("nextPage") == null) PagingFeature.set(paging, "nextPage", number)
@@ -549,7 +550,7 @@ object PagingFeature {
   def link(value: Object, mode: String): String = value match {
     case m: JMap[_, _] =>
       val holder = m.asInstanceOf[JMap[String, Object]]
-      Seq(holder.get("href"), holder.get("url")).collectFirst { case s: String if !none(s) => s }.orNull
+      Seq(holder.get("href"), holder.get("url"), holder.get("uri")).collectFirst { case s: String if !none(s) => s }.orNull
     case _ => next(value) match {
       case s: String if isLink(s, mode) => s
       case _ => null

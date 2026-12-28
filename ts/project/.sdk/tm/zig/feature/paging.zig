@@ -258,7 +258,7 @@ fn flag(val: Value, before: ?bool) ?bool {
 // The link a value holds. HAL writes one as an object.
 fn link_of(val: Value, mode: []const u8) ?[]const u8 {
     if (val == .object) {
-        for ([_][]const u8{ "href", "url" }) |key| {
+        for ([_][]const u8{ "href", "url", "uri" }) |key| {
             const text = mark(h.getp(val, key));
             if (text == .string) return text.string;
         }
@@ -741,7 +741,10 @@ pub const PagingFeature = struct {
             }
             var np = onward(h.getp(body, "nextPage"));
             if (h.is_noval(np)) np = onward(h.getp(body, "next_page"));
-            const along = if (whole(np) < 0) link_of(np, mode) else null;
+            const along = if (whole(np) < 0)
+                link_of(h.getp(body, "nextPage"), mode) orelse link_of(h.getp(body, "next_page"), mode)
+            else
+                null;
             if (along) |href| {
                 if (!own_next and h.is_noval(h.getp(paging, "next"))) h.setp(paging, "next", h.vstr(href));
             } else if (h.is_noval(h.getp(paging, "nextPage"))) {

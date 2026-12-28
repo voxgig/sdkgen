@@ -205,7 +205,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       }
     }
     val number = next(bm["nextPage"]) ?: next(bm["next_page"])
-    val along = if (whole(number) == null) link(number, mode) else null
+    val along = if (whole(number) != null) null else link(bm["nextPage"], mode) ?: link(bm["next_page"], mode)
     if (along == null) {
       val page = if (number is Number) whole(number) ?: number else number
       set(paging, "nextPage", paging["nextPage"] ?: page)
@@ -473,7 +473,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
 
     // The link a value holds. HAL writes one as an object.
     fun link(value: Any?, mode: String): String? =
-      if (value is Map<*, *>) listOf(value["href"], value["url"]).firstOrNull { it is String && !none(it) } as String?
+      if (value is Map<*, *>) listOf(value["href"], value["url"], value["uri"]).firstOrNull { it is String && !none(it) } as String?
       else next(value)?.takeIf { isLink(it, mode) } as String?
 
     // A part that is none is not in the record.

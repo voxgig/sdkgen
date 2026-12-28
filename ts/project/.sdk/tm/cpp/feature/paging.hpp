@@ -248,7 +248,8 @@ private:
     }
     Value number = nextMark(getp(body, "nextPage"));
     if (is_nullish(number)) number = nextMark(getp(body, "next_page"));
-    Value along = whole(number) < 0 ? linkOf(number, mode) : Value::undef();
+    Value along = whole(number) < 0 ? linkOf(getp(body, "nextPage"), mode) : Value::undef();
+    if (is_nullish(along) && whole(number) < 0) along = linkOf(getp(body, "next_page"), mode);
     if (is_nullish(along)) {
       if (is_nullish(getp(paging, "nextPage"))) set(paging, "nextPage", number);
     } else if (!ownNext && is_nullish(getp(paging, "next"))) {
@@ -379,6 +380,7 @@ private:
     if (val.is_map()) {
       Value href = mark(getp(val, "href"));
       if (!href.is_string()) href = mark(getp(val, "url"));
+      if (!href.is_string()) href = mark(getp(val, "uri"));
       return href.is_string() ? href : Value::undef();
     }
     Value next = nextMark(val);
