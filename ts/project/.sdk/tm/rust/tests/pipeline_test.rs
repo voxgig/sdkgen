@@ -1278,7 +1278,7 @@ fn pipeline_allow_lists_name_whole_operations_and_methods() {
 }
 
 // A transport may answer with its json alone, as one that parses by itself does.
-fn pl_answer(more: &Value, feature: Value) -> (Vec<Value>, usize) {
+fn pl_answer(more: &Value, cached: bool) -> (Vec<Value>, usize) {
     let calls = Rc::new(RefCell::new(0));
     let (seen, more) = (calls.clone(), more.clone());
     let fetch = vfn(move |_| {
@@ -1299,6 +1299,11 @@ fn pl_answer(more: &Value, feature: Value) -> (Vec<Value>, usize) {
         }
         res
     });
+    // A project may start retry or the cache for every client.
+    let feature = jo(vec![
+        ("retry", jo(vec![("active", Value::Bool(false))])),
+        ("cache", jo(vec![("active", Value::Bool(cached)), ("ttl", Value::Num(10000.0))])),
+    ]);
     let opts = jo(vec![("feature", feature), ("system", jo(vec![("fetch", fetch)]))]);
     let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
     let utility = client.get_utility();
@@ -1334,10 +1339,9 @@ fn pipeline_answer_is_read_by_its_json_unless_it_says_it_has_no_body() {
         let operation = ja(vec![Value::Bool(ok), body.clone(), Value::str(code)]);
         let direct = ja(vec![Value::Bool(ok), body.clone(), Value::str("")]);
         let want = vec![operation.clone(), direct.clone(), operation, direct];
-        assert_eq!(pl_answer(&more, jo(vec![])), (want.clone(), calls), "{}", name);
+        assert_eq!(pl_answer(&more, false), (want.clone(), calls), "{}", name);
         if fh_has_feature("cache") {
-            let cache = jo(vec![("active", Value::Bool(true)), ("ttl", Value::Num(10000.0))]);
-            assert_eq!(pl_answer(&more, jo(vec![("cache", cache)])), (want, cached), "{}, through the cache", name);
+            assert_eq!(pl_answer(&more, true), (want, cached), "{}, through the cache", name);
         }
     }
 }

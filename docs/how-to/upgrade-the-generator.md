@@ -7160,6 +7160,19 @@ entity's files gives each argument the endpoints require. Offline it makes one
 up. In a live run it reads one from `<PROJ>_TEST_<ENTITY>_ENTID`, under the
 argument's name or a key such as `rendition01`.
 
+### Set what your project requires of a client in `go-cli` and `go-mcp`
+
+Neither program had a way to set an option that the project marks
+`required: true`, and each stopped with a line such as `the region option is
+required`. Each such option now has an environment variable, `ACME_REGION` for
+`region` say, which the program's README lists with the credential's. [What an
+example gives a required
+option](../reference/model.md#what-an-example-gives-a-required-option) says how
+the variable is named and what it holds. While one is unset, the program names
+it after the SDK's error, as it does for a credential.
+
+Nothing changes for a project that requires no option of a client.
+
 ### Expect `timeout` to cover the body of an answer
 
 The deadline of the `timeout` feature now runs until the body of the answer has

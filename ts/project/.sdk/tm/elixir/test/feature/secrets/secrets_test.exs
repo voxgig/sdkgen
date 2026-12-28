@@ -1518,7 +1518,9 @@ defmodule ProjectName.SecretsTest do
             {"exchange", x}
           ])
 
-        ProjectName.direct(sdk(%{fetch: fetch}, [{"feature", fopts}]), S.jm(["path", "/thing"]))
+        # The project may give every client a prefix, which the paths below leave out.
+        opts = [{"feature", fopts}, {"path", S.jm(["prefix", ""])}]
+        ProjectName.direct(sdk(%{fetch: fetch}, opts), S.jm(["path", "/thing"]))
 
         t
         |> :ets.tab2list()
@@ -1741,7 +1743,7 @@ defmodule ProjectName.SecretsTest do
       r = recorder(%{expires: 3600})
       client = grant_sdk(r)
       ProjectName.direct(client, path)
-      ProjectName.direct(client, path)
+      ProjectName.direct(client, S.jm(["path", "/next"]))
       assert length(token(r)) == 1, "a token still in its life is not rebought"
       bought = bought + granted(r, @grantform, @clientpair, "without a scope")
       auth_is(Enum.at(api(r), 1), "ACCESS01")

@@ -636,8 +636,11 @@ class TestDirect:
 
     @staticmethod
     def _direct(fetch):
+        # A cache would read the answer itself, and retry ask for another.
         client = ProjectNameSDK(at_path({"auth": {"active": False},
                                          "base": "http://direct.test/api",
+                                         "feature": {"cache": {"active": False},
+                                                     "retry": {"active": False}},
                                          "system": {"fetch": fetch}}))
         return client.direct({"path": "/thing"})
 
@@ -1196,6 +1199,8 @@ class TestAnAnswerAndItsBody:
                 return json_func()
             return {"status": 200, "statusText": "OK", "headers": {}, "json": read, **more}, None
 
+        # A project may start retry or the cache for every client.
+        feature = {"retry": {"active": False}, "cache": {"active": False}, **feature}
         client = ProjectNameSDK(at_path({"feature": feature, "system": {"fetch": fetch}}))
         utility = client._utility
         operated, asked = [], []

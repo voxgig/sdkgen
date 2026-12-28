@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -9,7 +9,7 @@ import type { FileLang } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { LANG, luaKey } from './Language_lua'
-import { luaObject } from './utility_lua'
+import { luaObject, quickOptions } from './utility_lua'
 
 
 // The names the file examples declare or call beside the entity's own variable.
@@ -54,8 +54,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + ':binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'true']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ? 'local client = sdk.new(' +
-    luaObject(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + ')\n' : ''
+    luaObject(options, own.length < options.length ? '' : undefined) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

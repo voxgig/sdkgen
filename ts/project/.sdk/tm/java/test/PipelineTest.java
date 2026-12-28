@@ -638,9 +638,10 @@ public class PipelineTest {
         }
         return res;
       };
+      // A cache would read the answer itself.
       Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
           "auth", fhMap("active", false), "base", "http://direct.test/api",
-          "allow", fhMap("op", List.of("direct")),
+          "allow", fhMap("op", List.of("direct")), "feature", fhMap("cache", fhMap("active", false)),
           "system", fhMap("fetch", fetch)))).direct(fhMap("path", "/thing"));
       assertEquals(true, res.get("ok"), shape + ": " + res);
       shapes.put(shape, body.count());
@@ -1325,6 +1326,9 @@ public class PipelineTest {
       res.putAll(answer.more());
       return res;
     };
+    // A project may start retry or the cache for every client.
+    feature.put("retry", fhMap("active", false));
+    feature.putIfAbsent("cache", fhMap("active", false));
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(
         fhMap("feature", feature, "system", fhMap("fetch", fetch))));
     List<Object> out = new ArrayList<>();

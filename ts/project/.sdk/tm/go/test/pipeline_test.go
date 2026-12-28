@@ -737,6 +737,7 @@ func TestPipelineDirectLetsGo(t *testing.T) {
 				return fhHeld(200, body), errors.New("read: connection reset by peer")
 			},
 		},
+		"feature": map[string]any{"retry": map[string]any{"active": false}},
 	}))
 	res, err := client.Direct(map[string]any{"path": "/thing"})
 	if nil != err || true == res["ok"] {
@@ -771,6 +772,8 @@ func TestPipelineDirectLetsGoUnread(t *testing.T) {
 					return res, nil
 				},
 			},
+			// A cache would read the answer itself.
+			"feature": map[string]any{"cache": map[string]any{"active": false}},
 		}))
 		res, err := client.Direct(map[string]any{"path": "/thing"})
 		if nil != err || true != res["ok"] {
@@ -1654,7 +1657,9 @@ func TestPipelineAnswerAndItsBody(t *testing.T) {
 		want := []any{[]any{c.ok, c.body, c.code}, []any{c.ok, c.body, nil}}
 		want = append(want, want...)
 		for _, cache := range []bool{false, true} {
-			name, feature, calls := c.name, map[string]any{}, c.calls
+			// A project may start retry or the cache for every client.
+			name, calls, off := c.name, c.calls, map[string]any{"active": false}
+			feature := map[string]any{"retry": off, "cache": off}
 			if cache {
 				name, calls = name+"-through-the-cache", c.cached
 				feature["cache"] = map[string]any{"active": true, "ttl": 10000}

@@ -1,18 +1,20 @@
 import {
   entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang, OptionPairs } from '@voxgig/sdkgen'
 
-import { scalaVarName, scalaPackage, scalaLit, scalaOptionMap } from './utility_scala'
+import { KIT } from '@voxgig/apidef'
+
+import { scalaVarName, scalaPackage, scalaLit, scalaOptionMap, quickClient, quickOptions } from './utility_scala'
 
 import { LANG, javaMapItems, javaMapOf } from './Language_scala'
 
 
 // The names the file examples declare beside the entity's own variable.
-const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
+const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'options', 'token']
 
 
 type Item = { name: string, code: string }
@@ -60,9 +62,15 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.core.' + SDK + '\n' +
     (error ? 'import ' + pkg + '.core.SdkError\n' : '') +
     'import ' + pkg + '.entity.' + cls + '\n\n'
-  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']) : []
-  const opened = 'val client = new ' + SDK + '(' +
-    (0 === switched.length ? 'null' : openedMap(switched)) + ')\n'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  // A map of objects takes a boxed true, and one its values type takes either.
+  const given = (on: string) => quickOptions(model, target, showKey, showSecret,
+    feature ? [['feature.binary.active', on]] : [], feature ? ['binary'] : [])
+  const options = given('java.lang.Boolean.TRUE')
+  const opened = (feature ? 1 : 0) < options.length ? quickClient(model, options, [eVar, ...LOCALS]) + '\n' :
+    'val client = new ' + SDK + '(' + (0 === options.length ? 'null' : openedMap(given('true'))) + ')\n'
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const matched = (slot: any, way: 'read' | 'write') =>

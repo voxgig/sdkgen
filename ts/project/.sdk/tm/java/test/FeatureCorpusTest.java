@@ -298,25 +298,32 @@ public class FeatureCorpusTest {
     return (url, fetchdef) -> answer.fetch(null, url, fetchdef);
   }
 
-  // A case's features, with the mock transport off where the case names no
-  // test feature itself, so test mode answers from the case's script.
+  // A case's features, and off where the case does not name it: the mock
+  // transport, so test mode answers from the case's script, and each feature the
+  // project starts for every client.
   private static Object scripted(Object feature) {
-    Object carried = Config.sharedConfig().get("feature");
-    if (!(carried instanceof Map) || !((Map<String, Object>) carried).containsKey("test")
-        || (null != feature && !(feature instanceof List))) {
-      return feature;
-    }
-    List<Object> list = null == feature ? new ArrayList<>() : new ArrayList<>((List<Object>) feature);
+    boolean mapped = feature instanceof Map;
+    List<Object> list = feature instanceof List ? new ArrayList<>((List<Object>) feature) : new ArrayList<>();
+    Map<String, Object> byName = mapped ? new LinkedHashMap<>((Map<String, Object>) feature) : new LinkedHashMap<>();
+    List<Object> named = new ArrayList<>(byName.keySet());
     for (Object item : list) {
-      if (item instanceof Map && "test".equals(((Map<String, Object>) item).get("name"))) {
-        return feature;
+      named.add(item instanceof Map ? ((Map<String, Object>) item).get("name") : null);
+    }
+    Object carried = Config.sharedConfig().get("feature");
+    for (Map.Entry<String, Object> own : (carried instanceof Map
+        ? (Map<String, Object>) carried : new LinkedHashMap<String, Object>()).entrySet()) {
+      String name = own.getKey();
+      boolean on = "test".equals(name) ? !mapped : Boolean.TRUE.equals(valueAt(own.getValue(), "options.active"));
+      if (on && !named.contains(name)) {
+        Map<String, Object> off = new LinkedHashMap<>();
+        off.put("active", false);
+        byName.put(name, off);
+        Map<String, Object> entry = new LinkedHashMap<>(off);
+        entry.put("name", name);
+        list.add(entry);
       }
     }
-    Map<String, Object> off = new LinkedHashMap<>();
-    off.put("name", "test");
-    off.put("active", false);
-    list.add(off);
-    return list;
+    return mapped ? byName : list.isEmpty() ? feature : list;
   }
 
   // A case names an option by its id, or a path it was set at, and may give it

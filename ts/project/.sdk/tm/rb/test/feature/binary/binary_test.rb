@@ -330,8 +330,10 @@ class ProjectNameBinaryTest < Minitest::Test
     out
   end
 
+  # The listener finds a file by its route, to which a project may add a prefix.
   def self.client(opts = {}, sdkopts = {}, feature = {})
-    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => NET.base, "auth" => { "active" => false } }.merge(sdkopts)
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => NET.base, "auth" => { "active" => false },
+      "path" => { "prefix" => "", "suffix" => "" } }.merge(sdkopts)
       .merge("feature" => { "binary" => { "active" => true }.merge(opts) }.merge(feature))))
   end
 

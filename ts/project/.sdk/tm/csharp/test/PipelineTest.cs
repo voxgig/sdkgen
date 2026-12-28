@@ -729,11 +729,12 @@ public class PipelineTest
                 }
                 return res;
             };
-            var feature = new Dictionary<string, object?>();
-            if (cached)
+            // A project may start retry or the cache for every client.
+            var feature = new Dictionary<string, object?>
             {
-                feature["cache"] = new Dictionary<string, object?> { ["active"] = true, ["ttl"] = 10000 };
-            }
+                ["retry"] = new Dictionary<string, object?> { ["active"] = false },
+                ["cache"] = new Dictionary<string, object?> { ["active"] = cached, ["ttl"] = 10000 },
+            };
             var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["feature"] = feature,
@@ -847,6 +848,11 @@ public class PipelineTest
                 ["auth"] = new Dictionary<string, object?> { ["active"] = false },
                 ["base"] = "http://direct.test/api",
                 ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
+                // A cache would read the answer itself.
+                ["feature"] = new Dictionary<string, object?>
+                {
+                    ["cache"] = new Dictionary<string, object?> { ["active"] = false },
+                },
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
             })).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
             Assert.True(Equals(true, res["ok"]), shape + ": " + res.GetValueOrDefault("err"));

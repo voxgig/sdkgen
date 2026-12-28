@@ -1077,8 +1077,9 @@ static void read_answers(bool cached) {
   };
   for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
     PlAnswer answer = {more[i], 0};
-    voxgig_value* feature = cached
-      ? cmap(1, "cache", cmap(2, "active", v_bool(true), "ttl", v_num(10000))) : v_map();
+    // A project may start retry or the cache for every client.
+    voxgig_value* feature = cmap(2, "retry", cmap(1, "active", v_bool(false)),
+      "cache", cmap(2, "active", v_bool(cached), "ttl", v_num(10000)));
     PNError* err = NULL;
     PL_CLIENT = projectname_sdk_new(at_path(cmap(2, "feature", feature,
       "system", cmap(1, "fetch", vfn(an_fetch, &answer)))), &err);

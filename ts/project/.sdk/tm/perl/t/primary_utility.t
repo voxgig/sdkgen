@@ -109,6 +109,13 @@ my %PENDING = map { $_ => 1 } qw(
 
 # === Helpers ===
 
+# What a case that gives no option expects: this SDK's own defaults, which
+# its project may set.
+sub defaults {
+  my ($out, $spec) = @_;
+  return { map { $_ => ref($out->{$_}) ? defaults($out->{$_}, $spec->{$_}) : $spec->{$_} } keys %$out };
+}
+
 # The options a case gives, by id or by an earlier path, where this SDK sets
 # them (D36), with what make_options returns; an error naming an option by an
 # earlier name names it by today's.
@@ -133,8 +140,11 @@ sub translated_corpus {
           $holder->{options} = ProjectNameTestRunner::translated($holder->{options})
             if ref($holder->{options}) eq 'HASH';
         }
-        $kase->{match}{out} = ProjectNameTestRunner::translated($kase->{match}{out})
-          if 'makeOptions' eq $name && ref($kase->{match}) eq 'HASH' && defined $kase->{match}{out};
+        if ('makeOptions' eq $name && ref($kase->{match}) eq 'HASH' && defined $kase->{match}{out}) {
+          my $out = ProjectNameTestRunner::translated($kase->{match}{out});
+          my $given = grep { ref($_) && %$_ } $in->{options}, ($in->{config} || {})->{options};
+          $kase->{match}{out} = $given ? $out : defaults($out, ProjectNameSchema::optspec());
+        }
         $kase->{err} = ProjectNameTestRunner::renamed_text($kase->{err})
           if defined $kase->{err} && !ref $kase->{err};
       }
@@ -496,7 +506,9 @@ SKIP: {
   my $base = 'http://127.0.0.1:' . $server->sockport;
   close $server;
 
-  my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => $base, 'auth' => { 'active' => 0 } }));
+  # A project may start cache for every client, which would answer the second.
+  my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => $base, 'auth' => { 'active' => 0 },
+    'feature' => { 'cache' => { 'active' => 0 } } }));
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({
     'opname' => 'load',

@@ -600,8 +600,10 @@ class ConstructionTest extends TestCase
             return [['status' => 200, 'statusText' => 'OK', 'headers' => [],
                 'json' => function () { return []; }, 'body' => '{}'], null];
         };
+        // A project may start cache for every client, which would answer the repeats.
         $client = new ProjectNameSDK(Runner::atPath(['base' => self::KEYLESS_BASE, 'auth' => self::OFF,
-            'headers' => ['x-probe-a' => '1'], 'utility' => ['fetcher' => $fetcher]]));
+            'headers' => ['x-probe-a' => '1'], 'feature' => ['cache' => self::OFF],
+            'utility' => ['fetcher' => $fetcher]]));
         $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
 
         $call = function () use ($client, $point): void {
@@ -1011,6 +1013,21 @@ class ConstructionTest extends TestCase
             Runner::place($given, $path, $empty);
             $this->assertSame([], Runner::walk(self::made($given, $config), $path));
         }
+    }
+
+    // An option's type alone says whether an empty array is a map, at any depth.
+    public function test_construction_an_empty_array_is_the_map_its_type_asks_for(): void
+    {
+        $either = ['`$NOF`', ['min' => 1], '`$MAP`', '`$NIL`'];
+        $spec = ['plain' => '`$MAP`', 'maybe' => $either, 'list' => '`$LIST`', 'names' => ['`$CHILD`', '`$STRING`'],
+            'deep' => ['inner' => new \stdClass(), 'items' => ['`$CHILD`', ['when' => $either, 'tags' => '`$LIST`']]],
+            'open' => ['`$CHILD`' => '`$MAP`']];
+        $given = ['plain' => [], 'maybe' => [], 'list' => [], 'names' => [], 'open' => ['any' => []],
+            'deep' => ['inner' => [], 'items' => [['when' => [], 'tags' => []]]]];
+        $this->assertSame('{"plain":{},"maybe":{},"list":[],"names":[],"open":{"any":{}},' .
+            '"deep":{"inner":{},"items":[{"when":{},"tags":[]}]}}',
+            json_encode(ProjectNameHelpers::empty_maps($given, $spec)));
+        $this->assertSame('{}', json_encode(ProjectNameHelpers::empty_maps([], $spec)));
     }
 
     // Each map an option with a default sits in: an empty one is filled, and a

@@ -701,7 +701,8 @@ public partial class BinaryTest
                         Hold(d, "at the lapse" == shape);
                         return Answer(200, T(), body);
                     });
-                    var (_, h) = HandleOf(Via(s, Map(("connect", 20))), read);
+                    // A project may start retry for every client: one body serves one attempt.
+                    var (_, h) = HandleOf(Via(s, Map(("connect", 20)), Map(("retry", Map(("active", false))))), read);
                     RefusedAs("timeout", () => h.Bytes());
                     Settle(() => 0 < body.Closes);
                     shapes[shape] = body.Closes;

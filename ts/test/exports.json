@@ -292,6 +292,7 @@
     "optionPath",
     "optionSpec",
     "optionTable",
+    "optionVariables",
     "optionalDeps",
     "originName",
     "ownFetchLoad",

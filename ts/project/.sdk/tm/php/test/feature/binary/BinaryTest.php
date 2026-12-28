@@ -454,9 +454,11 @@ class BinaryTest extends TestCase
             json_decode((string)fgets(self::$pipes[1]), true));
     }
 
+    // The listener finds a file by its route, to which a project may add a prefix.
     private static function client(array $opts = [], array $sdkopts = [], array $feature = []): ProjectNameSDK
     {
-        return new ProjectNameSDK(ProjectNameTestRunner::atPath(array_merge(['base' => self::$base, 'auth' => ['active' => false]], $sdkopts,
+        return new ProjectNameSDK(ProjectNameTestRunner::atPath(array_merge(['base' => self::$base, 'auth' => ['active' => false],
+            'path' => ['prefix' => '', 'suffix' => '']], $sdkopts,
             ['feature' => array_merge(['binary' => array_merge(['active' => true], $opts)], $feature)])));
     }
 

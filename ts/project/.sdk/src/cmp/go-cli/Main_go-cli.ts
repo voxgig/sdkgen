@@ -4,8 +4,11 @@ import * as Path from 'node:path'
 import {
   cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
   entityIdField, matchArg, listMatchArg, dataArg, idLiteral, slotMatchItems, litFor,
-  File, Content, Fragment, Slot, packageVersion, credentialIds, optionPath, serverVariableOption, JSON_LANG,
+  File, Content, Fragment, Slot, packageVersion,
+  credentialIds, optionPath, optionVariables, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
+
+import type { OptionVariable } from '@voxgig/sdkgen'
 
 import type {
   ModelEntity,
@@ -90,9 +93,15 @@ function signs(kit: any): boolean {
 }
 
 
-// What a run reads from the environment beyond the base URL: the credential
-// and each server variable the API requires, with an example value each.
-function environment(model: any): Need[] {
+function shellValue(text: string): string {
+  return /^[\w.:/-]+$/.test(text) ? text : "'" + text.replace(/'/g, "'\\''") + "'"
+}
+
+
+// What a run reads from the environment beyond the base URL: the credential,
+// each server variable the API requires and each option the project does, with
+// an example value each.
+function environment(model: any, options: OptionVariable[]): Need[] {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
@@ -112,7 +121,25 @@ function environment(model: any): Need[] {
       row: `The \`${v.name}\` variable of the API's server URL, which has no default.`,
       help: `${v.name} in the url`,
     })),
+    ...options.map(({ path, name, text, example }) => {
+      const json = text ? '' : ' as JSON'
+      const desc = fact(kit, 'optdoc')[path]?.desc?.cell ?? ''
+      return {
+        kind: 'option', name, value: shellValue(text ? example : JSON.stringify(example)),
+        note: `the ${path} option${json}`,
+        row: `Required: the \`${path}\` option${json}.${'' === desc ? '' : ' ' + desc}`,
+        help: `${path} option${json}`,
+      }
+    }),
   ]
+}
+
+
+// The options the project requires of every client that no variable of the
+// credential, the server or the base URL sets.
+function ownOptions(model: any, required: OptionVariable[]): OptionVariable[] {
+  const read = Object.values(readPaths(model))
+  return required.filter(({ path }) => !read.includes(path))
 }
 
 
@@ -149,22 +176,34 @@ When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) 
 }
 
 
+// The variables that set what construction refuses a client without.
+function requiredNames(model: any, required: OptionVariable[]): string[] {
+  const kit = model.main[KIT]
+  const env = fact(kit, 'env')
+  const paths = readPaths(model)
+  const servers = (fact(kit, 'server') as any[]).filter((v: any) => v.required)
+    .map((v: any) => env.server[v.name])
+  return [...(fact(kit, 'auth').refuses ? credentialNames(model) : []),
+    ...required.flatMap(({ path, name }) => path === paths.base ? [env.base] :
+      path === paths.server ? servers : [name])]
+}
+
+
 // The README's sentence on the line a refused client adds.
 function refusedText(names: string[], says: string, where: string): string {
-  const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
+  const line = 1 === names.length ? names[0] + ' is not set' : phrase(names) + ' are not set'
   return 0 === names.length ? '' : `
 With ${phrase(names.map((name) => '`' + name + '`')).replace(' and ', ' or ')} unset, the client is
-refused before any request is sent, and ${says} \`${line}\`${1 < names.length ?
-    ', or names only the one that is unset,' : ''} ${where}. The SDK's own message is unchanged.
+refused before any request is sent, and ${says} \`${line}\`${2 < names.length ?
+    ', or names only those that are unset,' : 1 < names.length ?
+      ', or names only the one that is unset,' : ''} ${where}. The SDK's own message is unchanged.
 `
 }
 
 
-// The variables the credential is read from, as a Go slice; empty where no
-// refusal names one.
-function credentialVars(model: any): string {
-  const names = credentialNames(model)
-  return `var credentialVars = []string{${names.map((name) => JSON.stringify(name)).join(', ')}}\n`
+// The variables a refusal names, as a Go slice; empty where it names none.
+function namesVar(name: string, names: string[]): string {
+  return `var ${name} = []string{${names.map((one) => JSON.stringify(one)).join(', ')}}\n`
 }
 
 
@@ -206,9 +245,9 @@ function placeAt(map: string, path: string, val: string, indent: string): string
 }
 
 
-// Go that reads the credential, the server variables and the base URL into
-// the SDK options.
-function readOptions(model: any): string {
+// Go that reads the credential, the server variables, the base URL and the
+// required options into the SDK options.
+function readOptions(model: any, options: OptionVariable[]): string {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
   const paths = readPaths(model)
@@ -230,19 +269,24 @@ function readOptions(model: any): string {
   const base = null == paths.base ? '' :
     `\tif base := os.Getenv(${JSON.stringify(env.base)}); base != "" {\n` +
     set(paths.base, 'base') + '\t}\n'
-  return apikey + secret + vars + base
+  const own = options.map(({ path, name, text }) =>
+    `\tif text := os.Getenv(${JSON.stringify(name)}); text != "" {\n` + (text ? '' :
+      '\t\tvar val any\n\t\tif err := json.Unmarshal([]byte(text), &val); err != nil {\n' +
+      `\t\t\tfmt.Fprintf(errOut, "${name} is not JSON: %v\\n", err)\n\t\t\treturn 1\n` + '\t\t}\n') +
+    set(path, text ? 'text' : 'val') + '\t}\n').join('')
+  return apikey + secret + vars + base + own
 }
 
 
 // Go that switches the binary feature on in a copy of those options: one
 // assignment, unless an option read shares the first key of its path.
-function binaryOn(model: any, indent: string): string {
+function binaryOn(model: any, options: OptionVariable[], indent: string): string {
   const path = optionPath(model, 'feature.binary.active')
   if (null == path) {
     return ''
   }
   const keys = path.split('.')
-  const shared = Object.values(readPaths(model))
+  const shared = [...Object.values(readPaths(model)), ...options.map(({ path }) => path)]
     .some((read) => null != read && read.split('.')[0] === keys[0])
   return shared ? placeAt('fopts', path, 'true', indent) :
     `${indent}fopts[${JSON.stringify(keys[0])}] = ${goMapLiteral(keys.slice(1), 'true')}\n`
@@ -292,9 +336,15 @@ const Main = cmp(function Main(props: any) {
   const bin = `${model.name}-cli`
   const entityCount = entityNames.length
 
+  const activeEntityObjs: any[] =
+    Object.values(entityMap).filter((e: any) => e && e.active !== false)
+  const files = fileWords(model, sdk.name, activeEntityObjs)
+
   const env = fact(model.main[KIT], 'env')
   const baseEnv = env.base
-  const needs = environment(model)
+  const required = optionVariables(model, sdk.name, 0 < files.words.length ? ['binary'] : [])
+  const options = ownOptions(model, required)
+  const needs = environment(model, options)
   const keyed = needs.some((need) => 'apikey' === need.kind)
   const servered = needs.some((need) => 'server' === need.kind)
   // What a run is set up with before its first call: the credential only where
@@ -312,13 +362,10 @@ const Main = cmp(function Main(props: any) {
 
   // Concrete examples, each gated on the ops the entity it names can run
   // without an action, so no example is refused.
-  const activeEntityObjs: any[] =
-    Object.values(entityMap).filter((e: any) => e && e.active !== false)
   const firstEntityObj: any = activeEntityObjs[0]
   const firstEntity = firstEntityObj
     ? String(firstEntityObj.name).toLowerCase()
     : (entityNames[0] || 'entity')
-  const files = fileWords(model, sdk.name, activeEntityObjs)
   const hasOp = (entity: any, op: string) => entityOps(entity).includes(op)
   const firstHas = (op: string) => hasOp(firstEntityObj, op)
   const wordsOf = (entity: any) => ['list', 'load', 'update'].filter((op) => hasOp(entity, op))
@@ -329,6 +376,7 @@ const Main = cmp(function Main(props: any) {
   const verbRows = words.map((op) => CLI_VERB_ROWS[op]).join('\n')
   const fileUsage = files.words.map((word) => word + ' {<record>,' + ({
     save: '"$to":<file>', saveinto: '"$dir":<directory>', put: '"$from":<file>' } as any)[word] + '} <entity>').join(' / ')
+  const bare = [...(servered ? ['a server variable'] : []), ...(0 < options.length ? ['a required option'] : [])]
   const usage = [...needs.map((need) => `${need.name} (${need.help})`), `${baseEnv} (base url override)`]
   const otherLister = activeEntityObjs.slice(1).find((e: any) => hasOp(e, 'list'))
   const entityNoun = entityCount === 1 ? 'entity' : 'entities'
@@ -499,6 +547,7 @@ below does — this SDK exposes ${entityCount} ${entityNoun}.`)
     ...(setupKeyed ? ['your API key'] : []),
     ...(setup.some((need) => 'secret' === need.kind) ? ['secret'] : []),
     ...(servered ? ['the server variables'] : []),
+    ...(0 < options.length ? ['the required option' + (1 < options.length ? 's' : '')] : []),
   ])}** (read from the environment):
 
    \`\`\`sh
@@ -629,10 +678,11 @@ ${needs.map((need) => `| \`${need.name}\` | ${need.row} |\n`).join('')}| \`${bas
     'The whole API base URL, in place of the server variables.' :
     'Optional override of the API base URL.'} |
 
-Unset variables fall back to the SDK's built-in defaults${servered ? ', and a server variable has none' : ''}.
-${fact(model.main[KIT], 'auth').refuses
-  ? refusedText(credentialNames(model), 'the CLI prints', 'on its own line after the SDK\'s error')
-  : unsetText(credentialNames(model), 'a command', 'the CLI prints', 'on its own line after the error', '')}
+Unset variables fall back to the SDK's built-in defaults${0 === bare.length ? '' :
+    ', and ' + bare.join(' or ') + ' has none'}.
+${refusedText(requiredNames(model, required), 'the CLI prints', 'on its own line after the SDK\'s error')}${
+  fact(model.main[KIT], 'auth').refuses ? '' :
+    unsetText(credentialNames(model), 'a command', 'the CLI prints', 'on its own line after the error', '')}
 ### CLI flags
 
 - \`--help\` / \`-h\` — print usage (words, entities, env vars) and exit.
@@ -770,8 +820,12 @@ clean:
           GOMODULE: sdkModule,
           CLIBINNAME: bin,
           TARGETNAME: target.name,
-          '/[ \\t]*\\/\\/ #Options\\n/': () => Content(readOptions(model)),
-          '/[ \\t]*\\/\\/ #CredentialVars\\n/': () => Content(credentialVars(model)),
+          '/[ \\t]*\\/\\/ #Options\\n/': () => Content(readOptions(model, options)),
+          '/[ \\t]*\\/\\/ #ImportJson\\n/': () => Content(options.some((one) => !one.text) ?
+            '\t"encoding/json"\n' : ''),
+          '/[ \\t]*\\/\\/ #CredentialVars\\n/': () => Content(namesVar('credentialVars', credentialNames(model))),
+          '/[ \\t]*\\/\\/ #RequiredVars\\n/': () => Content(
+            namesVar('requiredVars', requiredNames(model, required))),
           '/[ \\t]*\\/\\/ #UsageWords\\n/': () => Content(0 === words.length ? '' :
             `\tfmt.Fprintln(out, "Words:    ${words.join(' / ')} <query?> <entity>")\n`),
           '/[ \\t]*\\/\\/ #UsageFiles\\n/': () => Content(0 === files.words.length ? '' :
@@ -803,7 +857,7 @@ clean:
           GOMODULE: sdkModule,
           TARGETNAME: target.name,
           FILEWORDS: files.words.map((word) => JSON.stringify(word)).join(', '),
-          '/[ \\t]*\\/\\/ #BinaryOn\\n/': () => Content(binaryOn(model, '\t\t\t')),
+          '/[ \\t]*\\/\\/ #BinaryOn\\n/': () => Content(binaryOn(model, options, '\t\t\t')),
         },
       },
       () => {

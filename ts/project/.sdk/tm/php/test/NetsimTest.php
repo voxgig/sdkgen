@@ -17,6 +17,12 @@ use PHPUnit\Framework\TestCase;
 
 class NetsimTest extends TestCase
 {
+    // A project may start retry for every client, whose next attempt would succeed.
+    private static function oneAttempt(): array
+    {
+        return ProjectNameTestRunner::atPath(['feature' => ['retry' => ['active' => false]]]);
+    }
+
     public function test_offline_simulation_fails_the_request(): void
     {
         $sdk = ProjectNameSDK::test(['net' => ['offline' => true]]);
@@ -27,7 +33,7 @@ class NetsimTest extends TestCase
 
     public function test_fail_status_simulation_surfaces_the_error_status(): void
     {
-        $sdk = ProjectNameSDK::test(['net' => ['fail' => ['times' => 1, 'status' => 503]]]);
+        $sdk = ProjectNameSDK::test(['net' => ['fail' => ['times' => 1, 'status' => 503]]], self::oneAttempt());
         $res = $sdk->direct(['path' => '/ping']);
         $this->assertFalse($res['ok']);
         $this->assertSame(503, $res['status'], 'simulated failure status is surfaced');
@@ -36,7 +42,7 @@ class NetsimTest extends TestCase
     public function test_the_mock_offers_no_text(): void
     {
         foreach ([null, ['net' => ['fail' => ['times' => 1, 'status' => 503]]]] as $opts) {
-            $res = ProjectNameSDK::test($opts)->direct(['path' => '/ping']);
+            $res = ProjectNameSDK::test($opts, self::oneAttempt())->direct(['path' => '/ping']);
             $this->assertArrayNotHasKey('text', $res, 'a test-mode result has no text');
         }
     }

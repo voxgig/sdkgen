@@ -651,7 +651,8 @@ SKIP: {
   ) {
     my ($label, $path, $value, $write) = @$case;
     my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ %$OFF, 'base' => $before,
-      'headers' => { 'x-kept' => 'kept' }, 'utility' => { 'fetcher' => $fetcher } }));
+      'path' => { 'prefix' => '', 'suffix' => '' }, 'headers' => { 'x-kept' => 'kept' },
+      'utility' => { 'fetcher' => $fetcher } }));
     my $map = $write->($client);
     is(Voxgig::Struct::getpath($map, $path), $value, "options written: $label, in place");
     @sent = ();

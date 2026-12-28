@@ -1,18 +1,22 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems,
   sessionMatchItems, entityClassName, entityCollection, fileMethods, entitySession,
-  fileExampleVarName, clientPairs, optionPath,
+  fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { cppEscape, cppOptionValue, cppVarName } from './utility_cpp'
+import { KIT } from '@voxgig/apidef'
+
+import { cppEscape, cppOptionValue, cppVarName, quickClient, quickOptions } from './utility_cpp'
 
 import { LANG } from './Language_cpp'
 
 
 // The names the file examples declare or call beside the entity's own variable.
-const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token', 'vlist', 'vmap']
+const LOCALS = [
+  'client', 'content', 'err', 'handle', 'head', 'info', 'key', 'secret', 'token', 'vlist', 'vmap',
+]
 
 
 type Item = { name: string, code: string }
@@ -57,8 +61,14 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     (only || '' === slot ? '' : JSON.stringify(slot)) + ')'
   const digest = plugins.includes('digest')
 
-  const opened = feature ? 'auto client = std::make_shared<' + SDK + '>(' +
-    cppOptionValue(clientPairs(model, target, LANG, [['feature.binary.active', 'Value(true)']], ['binary'])) + ');\n' : ''
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'Value(true)']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
+  const opened = !feature ? '' : own.length < options.length ?
+    quickClient(model, options, showKey, showSecret) + '\n' :
+    'auto client = std::make_shared<' + SDK + '>(' + cppOptionValue(options) + ');\n'
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const matched = (slot: any, way: 'read' | 'write') =>

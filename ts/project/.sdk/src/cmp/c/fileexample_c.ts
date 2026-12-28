@@ -1,11 +1,13 @@
 import {
   entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
-  fileMethods, entitySession, fileExampleVarName, clientPairs, optionPath,
+  fileMethods, entitySession, fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { cIdent, cVarName, cString, cLit, cOptions } from './utility_c'
+import { KIT } from '@voxgig/apidef'
+
+import { cIdent, cVarName, cString, cLit, cOptions, quickOptions } from './utility_c'
 
 import { LANG } from './Language_c'
 
@@ -35,6 +37,8 @@ function cmapOf(pairs: string[]): string {
 
 const FAIL = '    fprintf(stderr, "%s\\n", err->msg);\n'
 
+const INCLUDES = '#include <stdio.h>\n#include <stdlib.h>\n#include "core/api.h"\n\n'
+
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
@@ -46,10 +50,16 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const evar = fileExampleVarName(ent.name, LANG, LOCALS)
   const handle = (slot: string) => fn + '_binary(' + evar + ', ' +
     ('' === slot ? 'NULL' : cString(slot)) + ')'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'v_bool(true)']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ?
     'PNError* err = NULL;\n' +
-    Name + 'SDK* client = ' + ident + '_sdk_new(' +
-    cOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'v_bool(true)']], ['binary'])) + ', &err);\n' : ''
+    Name + 'SDK* client = ' + ident + '_sdk_new(' + cOptions(options) + ', &err);\n' : ''
+  // getenv() is in <stdlib.h>, which the page need not show elsewhere.
+  const opening = (feature && showKey ? INCLUDES : '') + opened
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const matched = (slot: any, way: 'read' | 'write') =>
@@ -62,8 +72,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const writer = slots.find((s: any) => null != s.write)
 
   const read = null == reader ? undefined :
-    '#include <stdio.h>\n#include <stdlib.h>\n#include "core/api.h"\n\n' + opened +
-    matched(reader, 'read') +
+    INCLUDES + opened + matched(reader, 'read') +
     'BinaryHandle handle = ' + handle(reader.name) + ';\n' +
     'size_t len = 0;\n' +
     (feature ?
@@ -81,7 +90,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'free(content);')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened + matched(writer, 'write') +
+  const write = null == writer ? undefined : opening + matched(writer, 'write') +
     'static const uint8_t content[] = {1, 2, 3, 4};\n' +
     'BinaryHandle handle = ' + handle(writer.name) + ';\n' +
     'Entity* written = binary_handle_put(&handle,\n' +
@@ -92,7 +101,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'if (NULL == written) {\n' + FAIL + '}'
 
   const file = cString(ent.name + '.bin')
-  const resume = null == reader ? undefined : opened + matched(reader, 'read') +
+  const resume = null == reader ? undefined : opening + matched(reader, 'read') +
     'BinaryHandle handle = ' + handle(reader.name) + ';\n' +
     'if (NULL == binary_handle_save(&handle, ' + file + ',\n' +
     '        cmap(1, "keepPartial", v_bool(true)), NULL, &err)) {\n' +
@@ -128,7 +137,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     },
     resume,
     session: sessionMethods(fn),
-    sessionExample: sessionExample(ent, evar, fn, ident, opened),
+    sessionExample: sessionExample(ent, evar, fn, ident, opening),
     methods: {
       bytes: {
         name: '`binary_handle_bytes()`',

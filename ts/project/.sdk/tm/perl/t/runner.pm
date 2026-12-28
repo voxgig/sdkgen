@@ -272,7 +272,7 @@ sub live_observe {
 
 # Each option the model sets elsewhere than the generator: from where, to where.
 # Read on first use, so this file loads where no schema.pm is generated.
-my ($OPTION, @TO_PATH, @TO_HOME, @ASKED);
+my ($OPTION, @TO_PATH, @TO_HOME, @ASKED, @RETIRED);
 
 sub option_table {
   return $OPTION if defined $OPTION;
@@ -283,6 +283,7 @@ sub option_table {
   @TO_HOME = deepest(map { [$_->{path}, $_->{home}] } @moved);
   # Those the model requires, each with the value a test that leaves it out gives.
   @ASKED = grep { defined $OPTION->{$_}{example} } sort keys %$OPTION;
+  @RETIRED = map { $_->{path} } grep { defined $_->{retired} } map { $OPTION->{$_} } sort keys %$OPTION;
   return $OPTION;
 }
 
@@ -294,10 +295,23 @@ sub deepest {
 
 # Options a test writes at the generator's paths, at this SDK's model paths,
 # with each one this SDK requires that the test leaves out.
-sub at_path { return filled(as_given($_[0])) }
+sub at_path { return filled(cleared(as_given($_[0]))) }
 
 # The same with nothing added: for a test whose subject is an option left out.
 sub as_given { option_table(); return moved($_[0], \@TO_PATH) }
+
+# Options less each retired one they only clear, which this SDK refuses in any form.
+sub cleared {
+  my ($opts) = @_;
+  return $opts unless @RETIRED;
+  return changed($opts, sub {
+    my ($out) = @_;
+    for my $path (@RETIRED) {
+      my $val = walk($out, $path);
+      take($out, [split /\./, $path]) if defined $val && !$val;
+    }
+  });
+}
 
 # Options this SDK hands back, where the generator sets them.
 sub at_home { option_table(); return moved($_[0], \@TO_HOME) }

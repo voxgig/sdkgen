@@ -331,6 +331,7 @@ fn merge(into: Value, from: Value) void {
     while (it.next()) |kv| h.setp(into, kv.key_ptr.*, kv.value_ptr.*);
 }
 
+// The listener finds a file by its route, to which a project may add a prefix.
 fn client(opts: Value, sdkopts: Value) *sdk.SDK {
     const binary = h.jo(&.{.{ "active", h.vbool(true) }});
     merge(binary, opts);
@@ -338,6 +339,7 @@ fn client(opts: Value, sdkopts: Value) *sdk.SDK {
         .{ "auth", fh.auth_off() },
         .{ "base", h.vstr(BASE) },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), fetchCall) }}) },
+        .{ "path", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "suffix", h.vstr("") } }) },
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
     });
     merge(all, sdkopts);
@@ -1209,7 +1211,11 @@ fn run(c: Case) !void {
         },
         .limit_upload => {
             setFault("stall-upload", null);
-            const e = try ent(client(h.jo(&.{.{ "idle", h.vnum(100) }}), none), s);
+            // With retry off: another attempt would find the stream spent.
+            const e = try ent(client(none, h.jo(&.{.{ "feature", h.jo(&.{
+                .{ "binary", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "idle", h.vnum(100) } }) },
+                .{ "retry", h.jo(&.{.{ "active", h.vbool(false) }}) },
+            }) }})), s);
             const Endless = struct {
                 fn read(_: *anyopaque, buf: []u8) sdk.binary.ReadResult {
                     @memset(buf, 'z');
@@ -1875,16 +1881,25 @@ fn h47Reply(_: *Script, _: []const u8, def: Value) Value {
 }
 
 fn hH47() !void {
-    const opts = h.jo(&.{ .{ "connect", h.vnum(100) }, .{ "now", h.callable(@ptrCast(&clock_anchor), fakeNow) } });
+    // A project may start retry for every client: one body serves one attempt.
+    const opts = h.jo(&.{.{ "feature", h.jo(&.{
+        .{ "binary", h.jo(&.{
+            .{ "active", h.vbool(true) },
+            .{ "connect", h.vnum(100) },
+            .{ "now", h.callable(@ptrCast(&clock_anchor), fakeNow) },
+        }) },
+        .{ "retry", h.jo(&.{.{ "active", h.vbool(false) }}) },
+    }) }});
     h47_reads = false;
     h47_body = countedBody(1, 10);
-    try expectCode(bytesOf(try readEnt(scriptWith(h47Reply).fetch(), opts), h.vnull(), .{}), "timeout", "at the lapse");
+    const reading = via(scriptWith(h47Reply).fetch(), h.vnull(), opts);
+    try expectCode(bytesOf(try ent(reading, hr.?), h.vnull(), .{}), "timeout", "at the lapse");
     const at = h47_body.?.releases;
     var after: usize = 1;
     if (hw != null and has("stream")) {
         h47_reads = true;
         h47_body = countedBody(1, 10);
-        const cl = via(scriptWith(h47Reply).fetch(), opts, h.vnull());
+        const cl = via(scriptWith(h47Reply).fetch(), h.vnull(), opts);
         var produced: Produced = .{};
         const src = try okOf(cl.Binary().stream(produced.reader(), null, null, null));
         const e = try ent(cl, hw.?);

@@ -186,18 +186,26 @@ function cOptions(pairs: OptionPairs, nested: boolean = false): string {
 }
 
 
-// The quick start's client: the constructor refuses a templated URL it has
-// no value for, and a client without an option the model requires.
-function quickClient(model: any, target: any, ident: string, showKey: boolean,
-  showSecret: boolean): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, `v_str(getenv("${envName(model)}_APIKEY"))`] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, `v_str(getenv("${envName(model)}_SECRET"))`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `v_str(${cString('<' + v.name + '>')})`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, ident: string, showKey: boolean,
+  showSecret: boolean): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return `${ident}_sdk_new(` + (0 === pairs.length ? 'NULL' : cOptions(pairs)) + ', &err)'
 }
 
@@ -222,6 +230,7 @@ export {
   cLit,
   cOptions,
   quickClient,
+  quickOptions,
   cString,
   cStringLiteral,
   clean,

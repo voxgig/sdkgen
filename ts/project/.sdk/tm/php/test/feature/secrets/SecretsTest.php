@@ -1272,6 +1272,8 @@ class ProjectNameSecretsTest extends TestCase
             $client = $this->withSecrets(function (bool $adopt) use ($counting, $exchange) {
                 $opts = [
                     'base' => 'http://exchange.test/api',
+                    // The project may give every client a prefix, which the paths below leave out.
+                    'path' => ['prefix' => ''],
                     'system' => ['fetch' => $counting],
                     'feature' => $this->secretsOpts(['name' => 'refresh_token', 'exchange' => $exchange]),
                 ];
@@ -1626,7 +1628,9 @@ class ProjectNameSecretsTest extends TestCase
                         'name' => 'refresh_token',
                         // Pinned, since a scheme holding `refresh` buys where its definition says.
                         'exchange' => ['active' => true, 'url' => $base . '/auth/token'],
-                    ]],
+                    ],
+                    // PHPUnit fails a test in a process of its own for a line on STDERR.
+                    'log' => ['active' => false]],
                 ];
                 // The scheme the stub reads, which a refresh value alone would not
                 // choose where a scheme of its own holds it.
@@ -1721,7 +1725,9 @@ ROUTER;
                     'name' => 'refresh_token',
                     // Pinned, since a scheme holding `refresh` buys where its definition says.
                     'exchange' => array_merge(['active' => true, 'url' => $base . '/auth/token'], $exchange),
-                ]],
+                ],
+                // PHPUnit fails a test in a process of its own for a line on STDERR.
+                'log' => ['active' => false]],
             ];
             if ($adopt) {
                 $opts['extend'] = [new ProjectNameSecretsFeature()];
@@ -2156,13 +2162,14 @@ ROUTER;
     }
 
     // An uncached chain that no longer has the value: what gave way to it goes
-    // out again.
+    // out again. A project may start cache for every client, which would answer
+    // the repeat.
     public function testWhatTheClientSetsGoesOutAgainWhereAnUncachedChainStopsAnswering(): void
     {
         foreach (self::ways(self::owned(), 'OWN01') as $way) {
             $value = 'REVOCABLE01';
             $wire = new ProjectNameSecretsWire();
-            $client = $this->secretsClient($wire, $way + ['feature' => ['secrets' => [
+            $client = $this->secretsClient($wire, $way + ['feature' => ['cache' => self::OFF, 'secrets' => [
                 'active' => true,
                 'cache' => false,
                 'providers' => [$this->customProvider(function (string $id) use (&$value) {

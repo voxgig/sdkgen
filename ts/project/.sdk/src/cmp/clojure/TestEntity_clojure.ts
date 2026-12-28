@@ -105,7 +105,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
                                                  (vs/jm "ctrl" (vs/jm "throw" false)))))
                       0 "throw false ends the stream quietly")
              (when (vs/getpath (config/shared-config) "feature.rbac")
-               (let [denied (api/test-sdk nil (t/at-path (vs/jm "feature" (vs/jm "rbac" (vs/jm "active" true "deny" true)))))]
+               (let [denied (api/test-sdk nil (t/at-path (vs/jm "feature" (vs/jm "rbac" (vs/jm "active" true "rules" (vs/jm "${e.name}.list" "nobody"))))))]
                  (t/is-throws (fn [] (vec (e-${e.name}/stream (api/${e.name} denied nil) "list" (vs/jm) nil)))
                               "rbac_denied" "the rbac denial raises from the stream"))))))
   (t/run-check rec "gen-stream-ctrl-${e.name}"
@@ -232,7 +232,10 @@ ${body.map((line) => '               ' + line).join('\n')})`)
     (fn [] (if-not (.exists (java.io.File. ${ex(fixture)}))
            (println "skip: no test data for this entity in this project: ${entity.name}")
            (let [fixture (core/json-parse (slurp ${ex(fixture)}))
-                 sdk (api/test-sdk (vs/jm "entity" (or (vs/getprop fixture "existing") (vs/jm))) nil)
+                 ;; Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+                 sdk (api/test-sdk (vs/jm "entity" (or (vs/getprop fixture "existing") (vs/jm)))
+                                   (t/at-path (vs/jm "feature" (vs/jm "rbac" (vs/jm "permissions" (vs/jt "*"))
+                                                                      "validate" (vs/jm "active" false)))))
                  idmap {${idmap.join(' ')}}
                  record (vs/jm)
                  moved (atom 0)

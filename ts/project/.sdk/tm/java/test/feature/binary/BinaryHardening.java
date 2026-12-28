@@ -559,8 +559,11 @@ final class BinaryHardening {
             hold("at the lapse".equals(shape));
             return answer(200, typed(read), body);
           });
-          assertEquals("timeout", BinaryTest.refused(() -> new BinaryTest.H(via(s,
-              map("connect", 20)), read).bytes(null, null)).code);
+          // A project may start retry for every client: one body serves one attempt.
+          ProjectNameSDK sdk = at("http://api.test", map("connect", 20),
+              map("system", map("fetch", s.fetch), "feature", map("retry", map("active", false))));
+          assertEquals("timeout",
+              BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null, null)).code);
           settle(() -> 0 < body.closes.get());
           shapes.put(shape, body.closes.get());
         }

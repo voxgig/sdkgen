@@ -87,7 +87,8 @@ function optionDocRows(model, records) {
     if (0 === client.size) {
         return [];
     }
-    const configured = (0, utility_1.configOptions)(model);
+    const configured = (0, option_1.clone)((0, utility_1.configOptions)(model));
+    (0, option_1.placeDefaults)(records, configured, {});
     const rows = [];
     // A block's value leaves out the members whose own default is not printed.
     const shown = (value, name) => !isMap(value) ? value :

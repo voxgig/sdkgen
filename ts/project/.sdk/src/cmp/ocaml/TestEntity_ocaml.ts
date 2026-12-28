@@ -151,7 +151,8 @@ let () =
         (List.length (List.of_seq (ent2.e_stream "list" (empty_map ()) quiet))) 0;
       if Harness.has_feature "rbac" then begin
         let denied = Sdk_client.test_with Noval
-            (at_path (jo [("feature", jo [("rbac", jo [("active", Bool true); ("deny", Bool true)])])])) in
+            (at_path (jo [("feature", jo [("rbac", jo [("active", Bool true);
+              ("rules", jo [("${ocamlString(entity.name)}.list", Str "nobody")])])])])) in
         let dent = Sdk_client.${fn} denied Noval in
         let derr = (try ignore (List.of_seq (dent.e_stream "list" (empty_map ()) Noval)); None
                     with e -> Some e) in
@@ -298,7 +299,10 @@ function fileFlowTest(entity: any, flow: any): string {
   return `
 let () =
   test "${ocamlString(entity.name)}.file" (fun () ->
-      let client = Sdk_client.test_with (jo [("entity", jo [(${str(entity.name)}, jo [${seeded}])])]) Noval in
+      (* Where the project starts rbac or validate: this caller holds every permission, and its new record names no id. *)
+      let client = Sdk_client.test_with (jo [("entity", jo [(${str(entity.name)}, jo [${seeded}])])])
+          (at_path (jo [("feature", jo [("rbac", jo [("permissions", ja [Str "*"])]);
+                                        ("validate", jo [("active", Bool false)])])])) in
       let record = ref (empty_map ()) in
       let moved = ref 0 and offline = ref 0 in
       (* Each step addresses its record afresh: a read of text replaces an entity's data. *)

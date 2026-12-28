@@ -799,7 +799,14 @@ public class CodecTest
                                     },
                                 },
                             },
-                        }, new Dictionary<string, object?> { ["headers"] = headers });
+                        }, TestRunner.AtPath(new Dictionary<string, object?>
+                        {
+                            ["headers"] = headers,
+                            ["feature"] = new Dictionary<string, object?>
+                            {
+                                ["binary"] = new Dictionary<string, object?> { ["active"] = false },
+                            },
+                        }));
                     ProjectNameEntityBase Seeded(Dictionary<string, object?> headers)
                     {
                         var ent = Entity(Store(headers));
@@ -970,7 +977,11 @@ public class CodecTest
     }
 
     private static ProjectNameSDK Client(Listener net) =>
-        new(new Dictionary<string, object?> { ["base"] = net.Base, ["auth"] = new Dictionary<string, object?> { ["active"] = false } });
+        new(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = net.Base,
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+        }));
 
     [Fact]
     public void EveryBodyPointRoundTripsThroughAListener()

@@ -1068,9 +1068,10 @@ public class ConstructionTest {
       res.put("json", (Supplier<Object>) LinkedHashMap::new);
       return res;
     };
+    // A project may start cache for every client, which would answer the repeats.
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", KEYLESS_BASE,
         "auth", fhMap("active", false), "headers", fhMap("x-probe-a", "1"),
-        "utility", fhMap("fetcher", fetcher))));
+        "feature", fhMap("cache", fhMap("active", false)), "utility", fhMap("fetcher", fetcher))));
     Runnable call = () -> {
       Map<String, Object> res = client.direct(fhMap("path", "/probe", "method", "GET"));
       assertTrue(Boolean.TRUE.equals(res.get("ok")), "the request failed: " + res.get("err"));

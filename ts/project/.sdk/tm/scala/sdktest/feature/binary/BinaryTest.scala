@@ -374,11 +374,15 @@ object SdkBinaryTestMain {
     case m => m.get(key)
   }
 
+  // The listener finds a file by its route, to which a project may add a prefix.
   private def client(base: String, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om(),
       features: JMap[String, Object] = om()): ProjectNameSDK = {
-    val binary = merge(om("active" -> B(true)), opts)
-    new ProjectNameSDK(SdkTestSupport.atPath(merge(om("base" -> base, "auth" -> om("active" -> B(false))), sdkopts,
-      om("feature" -> merge(features, om("binary" -> binary))))))
+    val feature = merge(features, om("binary" -> merge(om("active" -> B(true)), opts)))
+    val named = Helpers.toMapAny(sdkopts.get("feature"))
+    if (named != null) feature.putAll(named)
+    new ProjectNameSDK(SdkTestSupport.atPath(
+      merge(om("base" -> base, "auth" -> om("active" -> B(false)), "path" -> om("prefix" -> "", "suffix" -> "")),
+        sdkopts, om("feature" -> feature))))
   }
 
   // The runs at once, each on a thread of its own; the first failure is the case's.
@@ -1304,7 +1308,8 @@ object SdkBinaryTestMain {
 
       add("H7: an error answer to a file point is read to 64 KiB, the rest cancelled") { s =>
         s.answer = (_, _, _) => s.reply("application/json", Seq.fill(40)(Array.fill[Byte](8192)(' ')), status = 500)
-        val (_, h) = handle(sclient(s), r)
+        // A project may start retry for every client: one body serves one attempt.
+        val (_, h) = handle(sclient(s, sdkopts = om("feature" -> om("retry" -> om("active" -> B(false))))), r)
         val e = refused(bytes(h))
         same("500", I(500), I(e.status))
         same("pulled", I(8), I(s.pulled.get))
@@ -1338,7 +1343,9 @@ object SdkBinaryTestMain {
       }
 
       add("H16: a refused or abandoned download releases its body") { s =>
-        val (_, h) = handle(sclient(s), r)
+        // A project may start retry for every client: one body serves one attempt.
+        val once = om("feature" -> om("retry" -> om("active" -> B(false))))
+        val (_, h) = handle(sclient(s, sdkopts = once), r)
         def released(what: String, answer: () => Object, run: => Any): Unit = {
           s.cancels.set(0)
           s.answer = (_, _, _) => answer()
@@ -1374,7 +1381,9 @@ object SdkBinaryTestMain {
             hold("at the lapse" == shape)
             s.reply(media, Seq(body))
           }
-          val (_, h) = handle(sclient(s, om("connect" -> I(20))), r)
+          // A project may start retry for every client: one body serves one attempt.
+          val once = om("feature" -> om("retry" -> om("active" -> B(false))))
+          val (_, h) = handle(sclient(s, om("connect" -> I(20)), once), r)
           same(shape, "timeout", refused(bytes(h)).code)
           settle(0 < s.cancels.get)
           shapes.put(shape, I(s.cancels.get))

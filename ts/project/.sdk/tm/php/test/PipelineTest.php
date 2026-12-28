@@ -756,8 +756,10 @@ class PipelineTest extends TestCase
 
     private static function direct(callable $fetch): array
     {
+        // A cache would read the answer itself, and retry ask for another.
         $client = new ProjectNameSDK(Runner::atPath(['auth' => ['active' => false],
-            'base' => 'http://direct.test/api', 'system' => ['fetch' => $fetch]]));
+            'base' => 'http://direct.test/api', 'system' => ['fetch' => $fetch],
+            'feature' => ['cache' => ['active' => false], 'retry' => ['active' => false]]]));
         return $client->direct(['path' => '/thing']);
     }
 
@@ -829,7 +831,9 @@ class PipelineTest extends TestCase
         $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
-            $client = new ProjectNameSDK(Runner::atPath(['base' => $base, 'auth' => ['active' => false]]));
+            // A project may start cache for every client, which would answer the second.
+            $client = new ProjectNameSDK(Runner::atPath(['base' => $base, 'auth' => ['active' => false],
+                'feature' => ['cache' => ['active' => false]]]));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client,
                 'utility' => $utility], null);
@@ -1669,6 +1673,8 @@ class PipelineTest extends TestCase
             $calls++;
             return $json();
         };
+        // A project may start retry or the cache for every client.
+        $feature += ['retry' => ['active' => false], 'cache' => ['active' => false]];
         $client = new ProjectNameSDK(Runner::atPath(['feature' => $feature, 'system' => ['fetch' =>
             fn ($url, $init) => [$more + ['status' => 200, 'statusText' => 'OK', 'headers' => [], 'json' => $read], null],
         ]]));

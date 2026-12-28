@@ -71,7 +71,9 @@
     (.start server)
     (try
       (let [base (str "http://127.0.0.1:" (.getPort (.getAddress server)))
-            sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false))))
+            ;; A project may start cache for every client, which would answer the second.
+            sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false)
+                                                   "feature" (vs/jm "cache" (vs/jm "active" false)))))
             ctx (make-ctx sdk "load")
             fetch (fn [& kvs] ((core/uget ctx :fetcher) ctx (str base "/redirect/r1")
                                (apply vs/jm "method" "GET" "headers" (vs/jm) kvs)))
@@ -392,6 +394,8 @@
                                (let [released (atom 0)
                                      sdk (client/make-sdk (t/at-path (vs/jm "base" "http://direct.test/api"
                                                                             "auth" (vs/jm "active" false)
+                                                                            ;; A cache would read the answer itself, and retry ask for another.
+                                                                            "feature" (vs/jm "cache" (vs/jm "active" false) "retry" (vs/jm "active" false))
                                                                             "utility" (vs/jm "fetcher" (fn [_ _ _] (reply released))))))]
                                  (client/direct sdk (vs/jm "path" "/thing"))
                                  @released))]
@@ -619,7 +623,8 @@
                 through [false true]
                 :when (or carried (not through))]
           (chk (str "answer-" name (when through "-through-the-cache"))
-               (fn [] (let [feature (if through (vs/jm "cache" (vs/jm "active" true "ttl" 10000)) (vs/jm))
+               ;; A project may start retry or the cache for every client.
+               (fn [] (let [feature (vs/jm "retry" (vs/jm "active" false) "cache" (vs/jm "active" through "ttl" 10000))
                             [got count] (answered more json feature)]
                         (t/is-deep got (vs/jt operation direct operation direct) name)
                         (t/is-eq count (if through cached calls) "calls of json"))))))

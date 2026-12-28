@@ -218,8 +218,10 @@ def _expected(args):
                   "=" + str(arg["value"]) for arg in args)
 
 
+# The listener finds a file by its route, to which a project may add a prefix.
 def _client(base, opts=None, sdkopts=None, feature=None):
-    return ProjectNameSDK(at_path(dict({"auth": {"active": False}, **(sdkopts or {})}, base=base,
+    plain = {"auth": {"active": False}, "path": {"prefix": "", "suffix": ""}}
+    return ProjectNameSDK(at_path(dict({**plain, **(sdkopts or {})}, base=base,
                                        feature={"binary": dict(opts or {}, active=True), **(feature or {})})))
 
 
@@ -2589,7 +2591,9 @@ def _hardening_cases(stall_base):
                         return _answer(200, typed(), body), TimeoutError("timed out")
                     returned.wait(5)
                     return _answer(200, typed(), body), None
-                sdk = _client("http://api.test", {"connect": 20}, {"system": {"fetch": fetch}})
+                # A project may start retry for every client: one body serves one attempt.
+                sdk = _client("http://api.test", {"connect": 20}, {"system": {"fetch": fetch}},
+                              {"retry": {"active": False}})
                 _refused(lambda: _handle(sdk, read)[1].bytes(), "timeout")
                 returned.set()
                 _settle(lambda: 0 < body.released)

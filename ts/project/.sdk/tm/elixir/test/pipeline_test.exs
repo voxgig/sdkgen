@@ -383,7 +383,9 @@ defmodule ProjectName.PipelineTest do
 
     spawn(fn -> serve.(serve, 4) end)
     base = "http://127.0.0.1:#{port}"
-    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off()]))), "load")
+    # A project may start cache for every client, which would answer the second.
+    uncached = S.jm(["cache", S.jm(["active", false])])
+    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off(), "feature", uncached]))), "load")
     fetchdef = fn extra -> S.jm(["method", "GET", "headers", S.jm([])] ++ extra) end
 
     try do
@@ -656,7 +658,10 @@ defmodule ProjectName.PipelineTest do
   defp said(%ProjectName.Error{code: code}), do: code
   defp said(err), do: err && Exception.message(err)
 
-  defp read_answers(feature) do
+  defp read_answers(through) do
+    # A project may start retry or the cache for every client.
+    feature = %{"retry" => %{"active" => false}, "cache" => %{"active" => through, "ttl" => 10_000}}
+
     for {name, more, raises, operation, direct, calls, cached} <- answers() do
       count = :counters.new(1, [])
 
@@ -688,20 +693,20 @@ defmodule ProjectName.PipelineTest do
         assert got == direct, "#{name}: direct gave #{inspect(got)}"
       end
 
-      want = if feature == %{}, do: calls, else: cached
+      want = if through, do: cached, else: calls
       assert :counters.get(count, 1) == want, "#{name}: #{:counters.get(count, 1)} call(s) of json"
     end
   end
 
   test "an answer is read by its json unless it says it has no body" do
-    read_answers(%{})
+    read_answers(false)
   end
 
   test "an answer reads the same through the cache" do
     if S.getpath(ProjectName.Config.shared_config(), "feature.cache") == nil do
       IO.puts("skip: feature not present in this SDK: cache")
     else
-      read_answers(%{"cache" => %{"active" => true, "ttl" => 10_000}})
+      read_answers(true)
     end
   end
 

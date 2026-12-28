@@ -141,7 +141,7 @@ object SdkTestSupport {
 
   // Options a test writes at the generator's paths, at this SDK's model paths,
   // with each one this SDK requires that the test leaves out.
-  def atPath(opts: JMap[String, Object]): JMap[String, Object] = filled(asGiven(opts))
+  def atPath(opts: JMap[String, Object]): JMap[String, Object] = filled(cleared(asGiven(opts)))
 
   // The same with nothing added: for a test whose subject is an option left out.
   def asGiven(opts: JMap[String, Object]): JMap[String, Object] = moved(opts, TO_PATH)
@@ -338,6 +338,18 @@ object SdkTestSupport {
       for ((from, to) <- moves) {
         val v = take(out, from.split("\\.", -1))
         if (v ne ABSENT) put(out, to.split("\\.", -1), v)
+      }
+    }
+
+  private lazy val RETIRED: List[String] = ENTRIES.map(_._2).filter(_.retired != null).map(_.path)
+
+  // Options less each retired one they only clear, which this SDK refuses in any form.
+  private def cleared(opts: JMap[String, Object]): JMap[String, Object] =
+    if (opts == null || RETIRED.isEmpty) opts
+    else changed(opts) { out =>
+      RETIRED.foreach { path =>
+        val held = OptionUtility.walk(out, path)
+        if (java.lang.Boolean.FALSE == held || "" == held) take(out, path.split("\\.", -1))
       }
     }
 

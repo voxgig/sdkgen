@@ -1183,6 +1183,7 @@ fn a_write_into_the_options_changes_no_request() {
         let client = ProjectNameSDK::new(at_path(&jo(vec![
             ("auth", off()),
             ("base", Value::str(before)),
+            ("path", jo(vec![("prefix", Value::str("")), ("suffix", Value::str(""))])),
             ("headers", jo(vec![("x-kept", Value::str("kept"))])),
             ("system", jo(vec![("fetch", fetch.clone())])),
         ])))

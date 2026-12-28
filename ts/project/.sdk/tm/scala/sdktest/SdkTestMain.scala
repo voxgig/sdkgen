@@ -1668,7 +1668,8 @@ object SdkTestMain {
   private def testMockOffersNoText(): Unit = {
     val clients = Seq(
       ProjectNameSDK.testSDK(),
-      ProjectNameSDK.testSDK(om("net" -> om("fail" -> om("times" -> I(1), "status" -> I(503)))), null))
+      ProjectNameSDK.testSDK(om("net" -> om("fail" -> om("times" -> I(1), "status" -> I(503)))),
+        SdkTestSupport.atPath(om("feature" -> om("retry" -> om("active" -> B(false)))))))
     clients.foreach { client =>
       val res = client.direct(om("path" -> "/ping"))
       check("netsim.mockOffersNoText", !res.containsKey("text"), "a test-mode result has no text: " + res)
@@ -1776,6 +1777,9 @@ object SdkTestMain {
       res.putAll(answer.more)
       res
     }
+    // A project may start retry or the cache for every client.
+    feature.put("retry", om("active" -> B(false)))
+    feature.putIfAbsent("cache", om("active" -> B(false)))
     val client = new ProjectNameSDK(SdkTestSupport.atPath(
       om("feature" -> feature, "system" -> om("fetch" -> fetch))))
     val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client)))
@@ -1836,8 +1840,10 @@ object SdkTestMain {
         if ("held as both" == shape) res.put("stream", body)
         res
       }
+      // A cache would read the answer itself.
       val res = new ProjectNameSDK(SdkTestSupport.atPath(om("auth" -> om("active" -> B(false)),
         "base" -> "http://direct.test/api", "allow" -> om("op" -> jl("direct")),
+        "feature" -> om("cache" -> om("active" -> B(false))),
         "system" -> om("fetch" -> fetch)))).direct(om("path" -> "/thing"))
       eq("direct.letGo." + shape + ".ok", B(true), res.get("ok"))
       eqI("direct.letGo." + shape, 1, body.count)
@@ -2117,6 +2123,8 @@ object SdkTestMain {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
       opts.put("auth", om("active" -> B(false)))
+      // A project may start cache for every client, which would answer the second.
+      opts.put("feature", om("cache" -> om("active" -> B(false))))
       val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()

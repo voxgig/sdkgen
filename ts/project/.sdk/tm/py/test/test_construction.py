@@ -427,8 +427,10 @@ def test_construction_a_write_into_the_options_changes_no_request():
         return {"status": 200, "statusText": "OK", "headers": {},
                 "json": lambda: {}, "body": "{}"}, None
 
+    # A project may start cache for every client, which would answer the repeats.
     client = ProjectNameSDK(at_path({"base": KEYLESS_BASE, "auth": OFF,
                                      "headers": {"x-probe-a": "1"},
+                                     "feature": {"cache": OFF},
                                      "utility": {"fetcher": fetcher}}))
     point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
 

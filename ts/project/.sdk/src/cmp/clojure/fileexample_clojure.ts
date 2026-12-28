@@ -1,11 +1,13 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems,
-  sessionMatchItems, fileMethods, entitySession, fileExampleVarName, clientPairs, optionPath,
+  sessionMatchItems, fileMethods, entitySession, fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { cljOptions, cljString } from './utility_clojure'
+import { KIT } from '@voxgig/apidef'
+
+import { cljOptions, cljString, quickOptions } from './utility_clojure'
 
 import { LANG } from './Language_clojure'
 
@@ -59,8 +61,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const ns = 'e-' + ent.name
   const handle = (slot: string) =>
     '(' + ns + '/binary ' + eVar + ('' === slot ? '' : ' ' + cljString(slot)) + ')'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'true']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ? '(def client (api/make-sdk ' +
-    cljOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + '))\n' : ''
+    cljOptions(options, own.length < options.length ? '                           ' : undefined) + '))\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

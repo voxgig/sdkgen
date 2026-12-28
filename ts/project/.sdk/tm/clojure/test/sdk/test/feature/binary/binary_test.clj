@@ -86,12 +86,14 @@
 
 (defn- ens [ename sym] (requiring-resolve (symbol (str "sdk.entity." ename) sym)))
 
+;; The listener finds a file by its route, to which a project may add a prefix.
 (defn- sdk
   ([base] (sdk base [] []))
   ([base opts] (sdk base opts []))
   ([base opts sdkopts] (sdk base opts sdkopts []))
   ([base opts sdkopts features]
-   (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" (jmap [["active" false]])]] sdkopts
+   (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" (jmap [["active" false]])]
+                                              ["path" (jmap [["prefix" ""] ["suffix" ""]])]] sdkopts
                                              [["feature" (jmap (cons ["binary" (jmap (cons ["active" true] opts))]
                                                                      features))]]))))))
 
@@ -1477,8 +1479,11 @@
                            (let [released (atom 0)
                                  [f calls] (quiet (fn [_ _ _]
                                                     (wait)
-                                                    (answer 200 (typed) HFILE [["cancel" #(swap! released inc)]])))]
-                             (t/is-eq (:code (refused #(handle-bytes (h (via f [["connect" 20]]))))) "timeout" "code")
+                                                    (answer 200 (typed) HFILE [["cancel" #(swap! released inc)]])))
+                                 ;; A project may start retry for every client: one body serves one attempt.
+                                 c (sdk "http://api.test" [["connect" 20]] [["system" (jmap [["fetch" f]])]]
+                                        [["retry" (jmap [["active" false]])]])]
+                             (t/is-eq (:code (refused #(handle-bytes (h c)))) "timeout" "code")
                              (loop [n 0] (when (and (zero? @released) (< n 100)) (Thread/sleep 10) (recur (inc n))))
                              (Thread/sleep 50)
                              (t/is-eq (count @calls) 1 "one request")

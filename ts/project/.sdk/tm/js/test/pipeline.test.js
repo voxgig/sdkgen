@@ -164,6 +164,8 @@ describe('pipeline:direct', () => {
       const fetch = async () => answer
       const sdk = new ProjectNameSDK(atPath({
         auth: { active: false }, base: 'http://direct.test/api', system: { fetch },
+        // A cache would read the answer itself.
+        feature: { cache: { active: false } },
       }))
       const res = await sdk.direct({ path: '/thing' })
       strictEqual(res.ok, true, shape + ': ' + res.err?.message)
@@ -953,7 +955,10 @@ describe('pipeline:an answer and its body', () => {
     const fetch = async () => ({
       status: 200, statusText: 'OK', headers: {}, json: async () => { calls++; return json() }, ...more,
     })
-    const client = new ProjectNameSDK(atPath({ feature: feature ?? {}, system: { fetch } }))
+    // A project may start retry or the cache for every client.
+    const client = new ProjectNameSDK(atPath({
+      feature: { retry: { active: false }, cache: { active: false }, ...feature }, system: { fetch },
+    }))
     const utility = client._utility
     const seen = []
     for (let n = 0; n < 2; n++) {

@@ -1701,7 +1701,8 @@ public class SecretsFeatureTest {
       return res;
     };
     Map<String, Object> opts = map("base", BASE, "allow", map("op", List.of("direct")),
-        "system", map("fetch", counting));
+        // The project may give every client a prefix, which the paths below leave out.
+        "path", map("prefix", ""), "system", map("fetch", counting));
     opts.putAll(secrets);
     withSecrets(opts, ProjectNameSDK::new).direct(map("path", "/thing"));
     List<String> out = new ArrayList<>();

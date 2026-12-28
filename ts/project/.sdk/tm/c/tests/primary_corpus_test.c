@@ -625,6 +625,24 @@ static voxgig_value* s_operator(voxgig_value* a, char** e) {
               "name", nm ? voxgig_retain(nm) : v_str("_"),
               "points", voxgig_is_list(pts) ? voxgig_retain(pts) : v_list());
 }
+/* What a case that gives no option expects: this SDK's own defaults, which
+ * its project may set. */
+static voxgig_value* own_defaults(voxgig_value* out, voxgig_value* spec) {
+  voxgig_value* own = v_map();
+  voxgig_map* m = voxgig_as_map(out);
+  for (size_t i = 0; i < m->len; i++) {
+    voxgig_value* given = getp(spec, m->entries[i].key);
+    setp(own, m->entries[i].key, voxgig_is_map(m->entries[i].value)
+      ? own_defaults(m->entries[i].value, given) : voxgig_retain(given));
+  }
+  return own;
+}
+
+static bool gives_options(voxgig_value* holder) {
+  voxgig_value* opts = getp(holder, "options");
+  return voxgig_is_map(opts) && 0 < voxgig_as_map(opts)->len;
+}
+
 /* The options a case gives, by id or by a former path, where this SDK sets
  * them, with what make_options returns; an error naming an option by a former
  * name names it by today's. */
@@ -651,7 +669,11 @@ static void translated_corpus(voxgig_value* spec) {
         }
         voxgig_value* out = getpath2(kase, "match", "out");
         if (0 == strcmp("makeOptions", name) && voxgig_is_map(out)) {
-          setp(getp(kase, "match"), "out", translated(out));
+          out = translated(out);
+          if (!gives_options(getp(kase, "in")) && !gives_options(getpath2(kase, "in", "config"))) {
+            out = own_defaults(out, shared_optspec());
+          }
+          setp(getp(kase, "match"), "out", out);
         }
         voxgig_value* err = getp(kase, "err");
         if (voxgig_is_string(err)) {

@@ -635,8 +635,10 @@ sub request_spec {
 
 sub direct_via {
   my ($fetch) = @_;
+  # A cache would read the answer itself, and retry ask for another.
   my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => { 'active' => 0 },
-    'base' => 'http://direct.test/api', 'system' => { 'fetch' => $fetch } }));
+    'base' => 'http://direct.test/api', 'system' => { 'fetch' => $fetch },
+    'feature' => { 'cache' => { 'active' => 0 }, 'retry' => { 'active' => 0 } } }));
   return $sdk->direct({ 'path' => '/thing' });
 }
 
@@ -1219,8 +1221,9 @@ SKIP: {
         my ($name, $more, $json, $operation, $direct, @calls) = @$answer;
         my $calls = 0;
         my $own = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
-          'feature' => $cached
-            ? { 'cache' => { 'active' => Voxgig::Struct::JTRUE(), 'ttl' => 10000 } } : {},
+          # A project may start retry or the cache for every client.
+          'feature' => { 'retry' => { 'active' => 0 }, 'cache' => $cached
+            ? { 'active' => Voxgig::Struct::JTRUE(), 'ttl' => 10000 } : { 'active' => 0 } },
           'system' => { 'fetch' => sub {
             return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {},
               'json' => sub { $calls++; return $json->() }, %$more }, undef);

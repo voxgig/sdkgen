@@ -221,8 +221,10 @@ let slots () =
   points := List.map (fun s -> (s.s_url, s.s_point)) (!read @ !write);
   (!read, !write, !multipart)
 
+(* The listener finds a file by its route, to which a project may add a prefix. *)
 let client ?(opts = []) ?(sdk = []) () : sdk_client =
   make_client (jo ([("base", Str "http://listener.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", fetch)]);
+                        ("path", jo [("prefix", Str ""); ("suffix", Str "")]);
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
 let arg_kinds = ["query"; "header"; "cookie"]
@@ -830,8 +832,11 @@ let limit_fetch = Func (fun _ args _ _ ->
 let limit_client ?(timeout = []) opts =
   clock := 0.;
   let now = Func (fun _ _ _ _ -> Num !clock) in
+  (* With retry and cache off: another attempt would find an upload's stream
+   * spent, and a cache reads a body that declares no type. *)
   make_client (jo [("base", Str "http://limits.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", limit_fetch)]);
-                       ("feature", jo ([("binary", jo (("now", now) :: opts))]
+                       ("feature", jo ([("binary", jo (("now", now) :: opts)); ("retry", jo [("active", Bool false)]);
+                                        ("cache", jo [("active", Bool false)])]
                                        @ (if timeout = [] then [] else [("timeout", jo (("now", now) :: timeout))])))])
 
 let exchange ?(transfer = true) ?(body = Noval) cl path =
@@ -1161,7 +1166,9 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
      add "H7: an error answer to a file point is read to 64 KiB, the rest cancelled" (fun () ->
          script := (fun _ _ _ -> reply ~status:500 ~text:"Server Error" "application/json"
                        (List.init 40 (fun _ -> String.make 8192 ' ')));
-         let (_, h) = handle (sclient ()) r in
+         (* A project may start retry for every client: one body serves one attempt. *)
+         let once = [("feature", jo [("binary", jo [("active", Bool true)]); ("retry", jo [("active", Bool false)])])] in
+         let (_, h) = handle (sclient ~sdk:once ()) r in
          let e = refused (fun () -> h.bh_bytes ()) in
          check "500" (err_status e = 500);
          check ("pulled " ^ string_of_int !pulled) (!pulled = 8);
@@ -1199,7 +1206,9 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
            script := (fun _ _ _ -> answer ());
            (try run () with Sdk_error_exc _ -> ());
            check (what ^ " released") (!cancels = 1) in
-         let (_, h) = handle (sclient ()) r in
+         (* A project may start retry for every client: one body serves one attempt. *)
+         let once = [("feature", jo [("binary", jo [("active", Bool true)]); ("retry", jo [("active", Bool false)])])] in
+         let (_, h) = handle (sclient ~sdk:once ()) r in
          released "304" (fun () -> reply ~status:304 media ["x"]) (fun () -> ignore (h.bh_bytes ()));
          released "a wrong type" (fun () -> reply "text/html" ["x"]) (fun () -> ignore (h.bh_bytes ()));
          released "a 500" (fun () -> reply ~status:500 media ["x"]) (fun () -> ignore (h.bh_bytes ()));
@@ -1212,7 +1221,10 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
 
      add "H47: an answer that arrives at or after the transfer timer's lapse is let go" (fun () ->
          let clock = ref 0. in
-         let cl = sclient ~opts:[("connect", Num 100.); ("now", Func (fun _ _ _ _ -> Num !clock))] () in
+         (* A project may start retry for every client: one body serves one attempt. *)
+         let once = [("feature", jo [("retry", jo [("active", Bool false)]);
+             ("binary", jo [("active", Bool true); ("connect", Num 100.); ("now", Func (fun _ _ _ _ -> Num !clock))])])] in
+         let cl = sclient ~sdk:once () in
          let (_, h) = handle cl r in
          cancels := 0;
          script := (fun _ _ _ -> clock := !clock +. 500.; reply media ["x"]);

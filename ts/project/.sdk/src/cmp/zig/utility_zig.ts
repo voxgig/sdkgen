@@ -168,23 +168,31 @@ function zigOptions(pairs: OptionPairs, indent?: string, fmt?: boolean): string 
 }
 
 
-// The constructor refuses a client without a server variable or an option it requires.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const env = (name: string) => `h.vstr(init.environ_map.get("${envName(model)}_${name}") orelse "")`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `h.vstr(${JSON.stringify('<' + v.name + '>')})`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return `sdk.${model.const.Name}SDK.new(` + (0 === pairs.length ? 'h.vnull()' : zigOptions(pairs, '')) + ')'
 }
 
 
-// A test-mode example: the mock client, seeded with the record its call reads, and what the
-// call sends.
+// A test-mode example: the mock client, seeded with the record its call reads, and the call.
 function testExample(model: any, ent: any, op: string | null):
   { client: string, arg: string, seeded: boolean } {
   const { key, record, call } = mockExample(ent, op,
@@ -201,6 +209,7 @@ function testExample(model: any, ent: any, op: string | null):
 
 export {
   quickClient,
+  quickOptions,
   zigElems,
   zigIndent,
   zigListMatch,

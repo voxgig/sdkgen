@@ -850,12 +850,14 @@ final class BinaryTest: XCTestCase {
     return none ? "this SDK declares no binary slot, only upload sessions" : nil
   }
 
+  // The listener finds a file by its route, to which a project may add a prefix.
   static func client(_ net: Server, _ opts: VMap? = nil, _ sdkopts: VMap? = nil) -> ProjectNameSDK {
     let binary = vm(("active", .bool(true)))
     for (key, value) in opts?.entries ?? [:] {
       binary.entries[key] = value
     }
     let options = vm(("base", .string(net.base)), ("auth", .map(vm(("active", .bool(false))))),
+      ("path", .map(vm(("prefix", .string("")), ("suffix", .string(""))))),
       ("feature", .map(vm(("binary", .map(binary))))))
     for (key, value) in sdkopts?.entries ?? [:] {
       options.entries[key] = value
@@ -2704,7 +2706,9 @@ final class BinaryTest: XCTestCase {
           _ = returned.wait(timeout: .now() + 5)
           return reply(200, typed(read), nil, body.reader, body.cancel)
         }
-        let err = refused { _ = try handleOf(via(s, vm(("connect", .int(20)))), read).h.bytes(nil, nil) }
+        // A project may start retry for every client: one body serves one attempt.
+        let once = vm(("feature", .map(vm(("retry", .map(vm(("active", .bool(false)))))))))
+        let err = refused { _ = try handleOf(via(s, vm(("connect", .int(20))), once), read).h.bytes(nil, nil) }
         returned.signal()
         try check(code(err) == "timeout", seenIn(err))
         for _ in 0..<200 where 0 == body.closes {

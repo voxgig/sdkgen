@@ -920,7 +920,7 @@ SKIP: {
 
 # FEATURE ORDER decides wrapper nesting. Main adds features in the
 # table's featureorder - test first, then sorted - so `secrets` lands
-# after retry/cache/ratelimit and sits OUTERMOST: one credential
+# after retry/cache/ratelimit and sits OUTSIDE them: one credential
 # injection, retried underneath. That is correct, but it is an emergent
 # property of alphabetical ordering rather than a declaration, so pin it.
 {
@@ -937,13 +937,13 @@ SKIP: {
 
   my @transport = grep { defined }
     map { my $n = $_; (grep { $n eq $order->[$_] } 0 .. $#$order)[0] }
-    qw(retry cache ratelimit netsim proxy timeout);
+    qw(retry cache ratelimit netsim proxy);
   my $late = 1;
   for my $i (@transport) {
     $late = 0 if $i > $si;
   }
-  ok($late, 'secrets is added after every transport-wrapping feature,'
-    . ' so its credential injection sits OUTERMOST');
+  ok($late, 'secrets is added after the transport features above,'
+    . ' so one credential injection serves every attempt');
 }
 
 
@@ -1308,7 +1308,9 @@ sub exchange_sdk {
       }
       return ($res, $err);
     };
-    exchange_sdk({ 'fetch' => $counting }, $x)->direct({ 'path' => '/thing' });
+    # The project may give every client a prefix, which the paths below leave out.
+    exchange_sdk({ 'fetch' => $counting }, $x, { 'path' => { 'prefix' => '' } })
+      ->direct({ 'path' => '/thing' });
     return [map { "$_->[0]: $_->[1]{released}" } @seen];
   };
 
@@ -1961,14 +1963,16 @@ sub operate {
   print STDERR "secrets: the client's $CREDIN sent on $count{sent} request(s), replaced on $count{replaced}\n";
 
   # An uncached chain that no longer has the value: what the client sets goes
-  # out again.
+  # out again. A project may start cache for every client, which would answer
+  # the repeat.
   for my $way (@ways) {
     clear_env();
     my $value = 'REVOCABLE01';
     my $stub = counting_fetch();
-    my $sdk = secrets_sdk($stub, { 'cache' => 0, 'providers' => [{
-      'lookup' => sub { $CREDID eq $_[0] ? $value : undef }, 'describe' => sub { 'revocable:test' },
-    }] }, $way);
+    my $sdk = live_sdk($stub, { %$way, 'feature' => { 'cache' => { 'active' => 0 },
+      'secrets' => { 'active' => 1, 'cache' => 0, 'providers' => [{
+        'lookup' => sub { $CREDID eq $_[0] ? $value : undef }, 'describe' => sub { 'revocable:test' },
+      }] } } });
     operate($sdk, $owned);
     $value = undef;
     operate($sdk, $owned) for 1 .. 2;

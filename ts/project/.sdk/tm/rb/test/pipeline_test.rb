@@ -640,8 +640,10 @@ class PipelineTest < Minitest::Test
   # === direct ===
 
   def direct(fetch)
+    # A cache would read the answer itself, and retry ask for another.
     client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "auth" => { "active" => false },
-      "base" => "http://direct.test/api", "system" => { "fetch" => fetch } }))
+      "base" => "http://direct.test/api", "system" => { "fetch" => fetch },
+      "feature" => { "cache" => { "active" => false }, "retry" => { "active" => false } } }))
     client.direct({ "path" => "/thing" })
   end
 
@@ -1213,8 +1215,10 @@ class PipelineTest < Minitest::Test
       [{ "status" => 200, "statusText" => "OK", "headers" => {},
          "json" => -> { calls += 1; json.call } }.merge(more), nil]
     }
+    # A project may start retry or the cache for every client.
+    off = { "retry" => { "active" => false }, "cache" => { "active" => false } }
     client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(
-      { "feature" => feature, "system" => { "fetch" => fetch } }))
+      { "feature" => off.merge(feature), "system" => { "fetch" => fetch } }))
     utility = client.get_utility
     operated = Array.new(2) { operate(client, utility) }
     asked = Array.new(2) do
@@ -1634,12 +1638,15 @@ class ProjectNameTransferTest < Minitest::Test
     end
   end
 
+  # With retry off: another attempt would find the stream spent.
   def test_l4_an_upload_the_server_never_reads_fails_idle
     endless = Object.new
     def endless.read(n = 65536, _buf = nil)
       ("\0" * (n || 65536)).b
     end
-    res, err = limited({ "idle" => 100 }, "PUT", "/stall-upload", { "direction" => "write" }, endless)
+    ctx, utility = ctx_for({}, { "feature" => { "binary" => { "idle" => 100 }, "retry" => { "active" => false } } })
+    res, err = utility.fetcher.call(ctx, self.class.bases["limits"] + "/stall-upload",
+      fetchdef("PUT", { "direction" => "write" }, endless))
     assert_nil res
     assert_timeout(err, "idle", 100)
   end

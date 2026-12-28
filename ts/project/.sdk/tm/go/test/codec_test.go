@@ -1656,6 +1656,13 @@ func codecLimits(t *testing.T) {
 		}
 	}
 
+	// With cache off: it would read a body that declares no type.
+	uncached := func(t *testing.T, binary map[string]any) func() *core.Context {
+		_, at := codecLiveWith(t, server.URL, map[string]any{
+			"binary": binary, "cache": map[string]any{"active": false}})
+		return at
+	}
+
 	t.Run("L1 nothing answers within connect", func(t *testing.T) {
 		_, at := codecLive(t, server.URL, map[string]any{"connect": 60})
 		_, err := codecFetch(at(), server.URL+"/silent", "GET", nil, read(), nil)
@@ -1665,7 +1672,7 @@ func codecLimits(t *testing.T) {
 	for _, path := range []string{"/stall-headers", "/stall-body"} {
 		path := path
 		t.Run("L2 L3 "+path+": the body stops moving within idle", func(t *testing.T) {
-			_, at := codecLive(t, server.URL, map[string]any{"idle": 1000})
+			at := uncached(t, map[string]any{"idle": 1000})
 			res, err := codecFetch(at(), server.URL+path, "GET", nil, read(), nil)
 			if nil != err || 200 != res["status"] {
 				t.Fatalf("%v %v", res, err)
@@ -1675,8 +1682,10 @@ func codecLimits(t *testing.T) {
 		})
 	}
 
+	// With retry off: another attempt would find the stream spent.
 	t.Run("L4 an upload the server never reads stops within idle", func(t *testing.T) {
-		_, at := codecLive(t, server.URL, map[string]any{"idle": 100})
+		_, at := codecLiveWith(t, server.URL, map[string]any{
+			"binary": map[string]any{"idle": 100}, "retry": map[string]any{"active": false}})
 		endless := io.MultiReader(strings.NewReader(""), codecEndless{})
 		_, err := codecFetch(at(), server.URL+"/stall-upload", "PUT", endless,
 			&core.Transfer{Slot: "file", Direction: "write"}, nil)
@@ -1685,7 +1694,7 @@ func codecLimits(t *testing.T) {
 
 	t.Run("L5 a trickle within idle is read whole", func(t *testing.T) {
 		// Well above the trickle's pace, so a loaded machine cannot stall it.
-		_, at := codecLive(t, server.URL, map[string]any{"idle": 1500})
+		at := uncached(t, map[string]any{"idle": 1500})
 		res, err := codecFetch(at(), server.URL+"/trickle", "GET", nil, read(), nil)
 		if nil != err || "xxxxxxxx" != codecBody(res) {
 			t.Fatalf("%v %v", res, err)

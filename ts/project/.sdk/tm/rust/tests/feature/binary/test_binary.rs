@@ -385,6 +385,7 @@ fn has(plugin: &str) -> bool {
     }
 }
 
+// The listener finds a file by its route, to which a project may add a prefix.
 fn client(net: &Net, opts: Value, sdkopts: Value) -> codec_entities::Client {
     client_at(&net.base, opts, sdkopts)
 }
@@ -396,7 +397,8 @@ fn client_at(base: &str, opts: Value, sdkopts: Value) -> codec_entities::Client 
             setp(&binary, k, v.clone());
         }
     }
-    let all = jo(vec![("base", Value::str(base)), ("auth", jo(vec![("active", Value::Bool(false))]))]);
+    let all = jo(vec![("base", Value::str(base)), ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("path", jo(vec![("prefix", Value::str("")), ("suffix", Value::str(""))]))]);
     if let Value::Map(m) = &sdkopts {
         for (k, v) in m.borrow().iter() {
             setp(&all, k, v.clone());
@@ -2904,6 +2906,7 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
                 let cl = new_client(o(vec![
                     ("base", Value::str(net.base.clone())),
                     ("auth", jo(vec![("active", Value::Bool(false))])),
+                    ("path", o(vec![("prefix", Value::str("")), ("suffix", Value::str(""))])),
                     ("feature", o(vec![
                         ("binary", o(vec![("active", Value::Bool(true))])),
                         ("netsim", o(vec![("active", Value::Bool(true)), ("body", faults)])),

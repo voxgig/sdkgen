@@ -550,6 +550,7 @@ let () =
               let label = "options: " ^ holder ^ ", " ^ write in
               let client = Sdk_client.make (at_path (jo [
                   ("auth", auth_off ()); ("base", Str before);
+                  ("path", jo [("prefix", Str ""); ("suffix", Str "")]);
                   ("headers", jo [("x-kept", Str "kept")]);
                   ("system", jo [("fetch", fetch)])])) in
               let held = get client in

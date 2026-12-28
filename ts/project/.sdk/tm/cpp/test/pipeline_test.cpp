@@ -896,8 +896,9 @@ static void readAnswers(bool cached) {
       for (const auto& kv : *answer.more.as_map()) map_put(res, kv.first, kv.second);
       return res;
     };
-    Value feature = vmap();
-    if (cached) map_put(feature, "cache", vmap({{"active", Value(true)}, {"ttl", Value(10000)}}));
+    // A project may start retry or the cache for every client.
+    Value feature = vmap({{"retry", vmap({{"active", Value(false)}})},
+      {"cache", vmap({{"active", Value(cached)}, {"ttl", Value(10000)}})}});
     auto client = std::make_shared<ProjectNameSDK>(
       sdktest::atPath(vmap({{"feature", feature}, {"system", vmap({{"fetch", Value(fetch)}})}})));
     for (int i = 0; i < 2; i++) {

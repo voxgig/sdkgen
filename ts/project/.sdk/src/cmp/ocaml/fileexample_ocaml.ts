@@ -1,12 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
   canonScalarKey, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { entityModule, ocamlOptions, ocamlString, ocamlVarName } from './utility_ocaml'
+import { KIT } from '@voxgig/apidef'
+
+import { entityModule, ocamlOptions, ocamlString, ocamlVarName, quickOptions } from './utility_ocaml'
 
 import { LANG } from './Language_ocaml'
 
@@ -79,8 +81,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const accessor = ocamlVarName(ent.name)
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const handle = handleOf(ent, eVar)
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'Bool true']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = feature ? 'let client = Sdk_client.make (' +
-    ocamlOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'Bool true']], ['binary'])) + ')\n' : ''
+    ocamlOptions(options, own.length < options.length ? '' : undefined) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

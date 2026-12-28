@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cppVarName, cppListMatch, cppEscape, quickClient } from './utility_cpp'
+import { cppVarName, cppListMatch, cppEscape, quickClient, quickOptions } from './utility_cpp'
 
 import { LANG } from './Language_cpp'
 
@@ -34,7 +34,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, target, showKey, showSecret)
+  const ctor = quickClient(model, quickOptions(model, target, showKey, showSecret), showKey, showSecret)
   const ctorIncludes = showKey
     ? `#include <cstdlib>
 #include "core/sdk.hpp"`

@@ -438,10 +438,24 @@ defmodule ProjectName.Omni do
   Options a test writes at the generator's paths, at this SDK's model paths,
   with each one this SDK requires that the test leaves out.
   """
-  def at_path(opts), do: filled(as_given(opts))
+  def at_path(opts), do: filled(cleared(as_given(opts)))
 
   @doc "The same with nothing added: for a test whose subject is an option left out."
   def as_given(opts), do: moved(opts, @to_path)
+
+  # Options less each retired one they only clear, which this SDK refuses in any form.
+  defp cleared(opts) do
+    retired = Enum.filter(names().entries, &(&1["retired"] != nil))
+
+    if retired == [] or not S.ismap(opts),
+      do: opts,
+      else:
+        changed(opts, fn out ->
+          for %{"path" => path} <- retired, ProjectName.Option.walk(out, path) in [false, ""] do
+            take(out, String.split(path, "."))
+          end
+        end)
+  end
 
   @doc "Options this SDK hands back, where the generator sets them."
   def at_home(opts), do: moved(opts, @to_home)
@@ -899,6 +913,15 @@ defmodule ProjectName.Omni do
 
   defp translated_section(_table, _name, section), do: section
 
+  # What a case that gives no option expects: this SDK's own defaults, which
+  # its project may set.
+  defp own_defaults(out, spec) do
+    Map.new(out, fn {key, value} ->
+      own = S.getprop(spec, key)
+      {key, if(is_map(value), do: own_defaults(value, own), else: own)}
+    end)
+  end
+
   defp translated_case(table, name, kase) when is_map(kase) do
     kase =
       Enum.reduce([["ctx"], ["in"], ["in", "config"]], kase, fn keys, kase ->
@@ -910,8 +933,13 @@ defmodule ProjectName.Omni do
 
     kase =
       case dig(kase, ["match", "out"]) do
-        out when name == "makeOptions" and out != nil -> put_in(kase, ["match", "out"], translated(table, out))
-        _ -> kase
+        out when name == "makeOptions" and out != nil ->
+          given = Enum.any?([["in", "options"], ["in", "config", "options"]], &(dig(kase, &1) not in [nil, %{}]))
+          out = translated(table, out)
+          put_in(kase, ["match", "out"], if(given, do: out, else: own_defaults(out, ProjectName.Schema.optspec())))
+
+        _ ->
+          kase
       end
 
     if is_binary(kase["err"]), do: Map.put(kase, "err", renamed_text(table, kase["err"])), else: kase

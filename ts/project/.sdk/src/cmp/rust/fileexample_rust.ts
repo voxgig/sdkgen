@@ -1,12 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
   canonScalarKey, entityClassName, entityCollection, fileMethods, entitySession,
-  fileExampleVarName, clientPairs, optionPath,
+  fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { crateIdent, rustMethodName, rustOptions } from './utility_rust'
+import { KIT } from '@voxgig/apidef'
+
+import { crateIdent, quickOptions, rustMethodName, rustOptions } from './utility_rust'
 
 import { LANG } from './Language_rust'
 
@@ -58,9 +60,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const only = 1 === slots.length && '' === slots[0].name
   const handle = (slot: string) => eVar + '.binary(' + (only ? '' : JSON.stringify(slot)) + ')'
   const uses = 'use ' + crateIdent(model) + '::{jo, Entity, ' + (feature ? Name + 'SDK, ' : '') + 'Value};\n\n'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = [['feature.binary.active', 'Value::Bool(true)']]
+  const options = quickOptions(model, target, showKey, showSecret, own, ['binary'])
   const opened = uses + (feature ?
-    'let client = ' + Name + 'SDK::new(' +
-    rustOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'Value::Bool(true)']], ['binary']), '') +
+    'let client = ' + Name + 'SDK::new(' + rustOptions(options, '') +
     ')\n.expect("valid client options");\n' : '')
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
