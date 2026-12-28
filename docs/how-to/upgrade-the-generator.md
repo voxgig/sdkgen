@@ -7405,6 +7405,46 @@ JavaScript before:
   answers shares it between the entities those answers become. Let it give each
   answer a value of its own.
 
+### Expect the deadline of `timeout` to hold in Lua
+
+In a `lua` SDK the feature counted time in whole seconds, and it looked at the
+clock only once the answer was in. So a call with a limit of 500 ms failed as
+timed out whenever a new second began while it ran, and a call to a server that
+stopped answering waited for the 60 seconds that LuaSocket gives a request by
+itself. The call now fails at its deadline, and only there.
+
+If your program raised `feature.timeout.ms` to keep quick calls from failing,
+set it to the limit you want. A `system.fetch` of your own receives the limit in
+two new keys of its fetch definition, `timeout` and `deadline`: see
+[the features reference](../reference/features.md#timeout).
+
+### Expect durations in milliseconds in Lua
+
+Seven other features of a `lua` SDK read the same clock of whole seconds. So
+`metrics`, `telemetry` and `debug` recorded a call of 100 ms as 0 or as 1000 ms,
+an entry of `cache` lived up to a second longer or shorter than its `ttl`, and
+`ratelimit` held calls back for longer than its `rate` asks. They now count in
+milliseconds, by the clock of LuaSocket. If you collected durations from such an
+SDK, don't compare the old ones with the new.
+
+### Expect the deadline of `timeout` to hold on Windows in Perl
+
+Elsewhere the feature ends a request by an alarm, which Perl has no way to set
+on Windows. A call to a server that stopped answering waited there for the
+60 seconds that `HTTP::Tiny` gives each wait by itself, and a body that came in
+small pieces had no limit at all. The call now fails at its deadline there too.
+A `system.fetch` of your own receives the limit on Windows in two new keys of
+its fetch definition, `timeout` and `deadline`: see
+[the features reference](../reference/features.md#timeout).
+
+### Read the code `timeout` on Windows in Python
+
+On Windows, the clock that a `py` SDK reads moves about 16 ms at once in Python
+3.12 and earlier. A request could end at its deadline before that clock had
+reached it, and the call then failed without the code `timeout`. It now always
+has the code. If your program catches such an error by its message, `timed out`,
+it can look at `err.code` instead.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

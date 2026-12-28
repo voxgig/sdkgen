@@ -717,12 +717,8 @@ target:
 | Target | A body that is late |
 | --- | --- |
 | `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `csharp`, `swift` | The call fails at the deadline, whether the SDK's own transport sent the request or a `system.fetch` did. |
-| `py`, `rb`, `php`, `perl`, `c`, `rust`, `elixir`, `clojure` | The call fails at the deadline where the SDK's own transport sent the request. |
-| `lua` | The SDK's own transport reads the body to its end first, and the call then fails. |
+| `py`, `rb`, `php`, `perl`, `lua`, `c`, `rust`, `elixir`, `clojure` | The call fails at the deadline where the SDK's own transport sent the request. |
 | `cpp`, `zig`, `ocaml` | The SDK has no transport of its own, and the deadline covers what `system.fetch` does before it returns. |
-
-In `lua` the deadline does not end the read itself, because LuaSocket limits
-each call on a socket and not a whole request.
 
 Outside the first row, a body that the answer of a `system.fetch` reads later,
 in its `json` function for example, is under no deadline. Only `py` measures
@@ -761,6 +757,17 @@ In `py`, the fetch definition that a `system.fetch` receives carries the limit
 in two keys: `timeout`, the seconds the whole request has, and `deadline`, the
 reading of `time.monotonic()` at which they end. The `requests` transport that
 the SDK ships holds every read to it.
+
+In `lua` the two keys are `timeout`, the milliseconds the whole request has, and
+`deadline`, the reading of `socket.gettime()` at which they end. The SDK's own
+transport holds every wait to it but the lookup of the host name, which
+LuaSocket does not limit. Without LuaSocket the feature has only `os.time()`,
+which counts whole seconds, and an answer up to a second late counts as in time.
+
+In `perl` an alarm ends the request. Windows has none, so there the fetch
+definition carries `timeout`, the milliseconds the whole request has, and
+`deadline`, the reading of `Time::HiRes::time()` at which they end. The SDK's
+own transport holds every wait to it but the lookup of the host name.
 
 **A file transfer has no deadline.** In `ts` and `js` a request that moves
 a binary slot's bytes is bounded instead by two limits, whether `timeout`
