@@ -286,10 +286,12 @@
                  (with-open [sock (.accept ss)]
                    (.setSoTimeout sock 5000)
                    (let [in (.getInputStream sock) out (.getOutputStream sock)]
-                     (loop [asked ""]
-                       (when-not (clojure.string/ends-with? asked "\r\n\r\n")
-                         (let [b (.read in)] (when-not (neg? b) (recur (str asked (char b)))))))
-                     (.write out (.getBytes (str "HTTP/1.1 200 X\r\n" head "\r\n") "UTF-8"))
+                     (let [asked (loop [asked ""]
+                                   (let [b (if (clojure.string/ends-with? asked "\r\n\r\n") -1 (.read in))]
+                                     (if (neg? b) asked (recur (str asked (char b))))))]
+                       (.write out (.getBytes (str "HTTP/1.1 200 X\r\nX-Asked: "
+                                                   (first (clojure.string/split asked #" ")) "\r\n" head "\r\n")
+                                              "UTF-8")))
                      (.write out sent)
                      (.flush out)
                      (when-not closes
@@ -371,6 +373,20 @@
                       (t/is-eq (mget (core/oget result :body) k) value at)
                       (let [res (served (fn [base] (client/direct (plain base) (vs/jm "path" "a"))))]
                         (t/is-eq [(mget res "ok") (nil? (mget res "err"))] [false false] (str at ": direct")))))))))
+  ;; A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  (chk "a-direct-request-goes-out-under-its-own-method"
+       (fn [] (let [head "Content-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n"
+                    ask (fn [method base]
+                          (client/direct (plain base "allow" (vs/jm "method" (vs/jt "HEAD" "OPTIONS" "PURGE")))
+                                         (vs/jm "path" "a" "method" method)))]
+                (doseq [[method ^String body id] [["HEAD" "" nil] ["OPTIONS" "{\"id\":\"e1\"}" "e1"]
+                                                  ["PURGE" "{\"id\":\"e1\"}" "e1"]]]
+                  (let [[res _] (held-open head (.getBytes body "UTF-8") (partial ask method) true)]
+                    (t/is-eq [(mget res "ok") (mget (mget res "headers") "x-asked") (mget (mget res "data") "id")]
+                             [true method id] (str method ": " (mget res "err")))))
+                (let [err (mget (ask "TRACE" "http://127.0.0.1") "err")]
+                  (t/is-eq [(:code err) (clojure.string/includes? (str (:msg err)) "\"HEAD,OPTIONS,PURGE\"")]
+                           ["spec_method_allow" true] (str err))))))
   ;; As a supplied transport's body may.
   (chk "a-text-whose-read-fails-is-a-failed-read-or-a-cancelled-call"
        (fn [] (doseq [[code cancel] [["response_body_read" false] ["request_aborted" true]]]

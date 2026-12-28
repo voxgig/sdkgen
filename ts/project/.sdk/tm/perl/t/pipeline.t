@@ -1274,15 +1274,16 @@ sub serving {
   die "fork: $!" unless defined $pid;
   if (0 == $pid) {
     my $conn = $listen->accept;
-    my ($head, $length) = ('', 0);
+    my ($asked, $length) = ('', 0);
     while (defined(my $line = <$conn>)) {
       last if $line eq "\r\n";
+      ($asked) = split / /, $line if '' eq $asked;
       $length = $1 if $line =~ /\Acontent-length:\s*(\d+)/i;
     }
     read($conn, my $body, $length) if $length;
     utf8::encode($text) unless defined $more;
     my $frame = $more // "Connection: close\r\n";
-    print {$conn} "HTTP/1.1 $status X\r\nContent-Type: $type\r\n$frame\r\n$text";
+    print {$conn} "HTTP/1.1 $status X\r\nX-Asked: $asked\r\nContent-Type: $type\r\n$frame\r\n$text";
     $conn->flush;
     IO::Select->new($conn)->can_read(5) if defined $more && $more !~ /\AConnection: close/;
     close $conn;
@@ -1459,6 +1460,27 @@ for my $case (['list', 200, $EVENTS, 'response_content_type'], ['load', 200, 'te
       is_deeply([$res->{ok}, defined $res->{err} ? 0 : 1], [0, 0], "$name that ends $form: direct says so too");
     }
   }
+}
+
+# A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+{
+  my @methods = qw(HEAD OPTIONS PURGE);
+  my $ask = sub {
+    my ($method, $base) = @_;
+    return events_client('base' => $base, 'allow' => { 'method' => \@methods },
+      'feature' => { 'retry' => { 'active' => 0 }, 'cache' => { 'active' => 0 } })
+      ->direct({ 'path' => 'a', 'method' => $method });
+  };
+  for my $method (@methods) {
+    my $data = 'HEAD' eq $method ? undef : { 'id' => 'e1' };
+    my $res = serving(200, 'application/json', $data ? '{"id":"e1"}' : '', sub { $ask->($method, $_[0]) },
+      "Connection: close\r\nContent-Length: 11\r\n");
+    is_deeply([$res->{ok}, $res->{status}, $res->{headers}{'x-asked'}, $res->{data}], [1, 200, $method, $data],
+      "a direct request goes out as $method");
+  }
+  my $res = $ask->('TRACE', 'http://127.0.0.1');
+  is_deeply([$res->{ok}, $res->{err}{code}], [0, 'spec_method_allow'], 'a method the client does not allow is refused');
+  like($res->{err}{msg}, qr/"HEAD,OPTIONS,PURGE"/, 'by the names it does');
 }
 
 # A text whose body dies in the middle, as a supplied transport's may.

@@ -1644,7 +1644,7 @@ describe('feature', () => {
         utility, client: {}, ctrl: {}, out: {}, op: { name: 'load', entity: 'x' },
         point: { response: kind.declared ?? { kind: 'json' }, transform: { res: '`body`' } },
         spec: { method: 'GET', headers: {}, base: 'http://h', path: 'a' },
-        error: (code: string, msg: string) => Object.assign(new Error(msg), { code }), ...over,
+        error: (code: string, msg: string) => Object.assign(new Error(msg), { code, sdk: 'ProjectName' }), ...over,
       }
       await utility.makeRequest(ctx)
       await utility.makeResponse(ctx)
@@ -1736,12 +1736,13 @@ describe('feature', () => {
     })
 
     test('a body that breaks off keeps its error', async () => {
-      const kind = KINDS['a JSON body']
-      const cut = new ReadableStream({
-        pull: (controller) => controller.error(new Error('cut')),
-      })
-      strictEqual((await ran(kind, wrapped(() => platform(kind, cut), { ms: 20000 }))).err?.code,
-        'response_body_read')
+      for (const kind of Object.values(KINDS).filter((one: any) => null == one.status)) {
+        const cut = new ReadableStream({
+          pull: (controller) => controller.error(new Error('cut')),
+        })
+        strictEqual((await ran(kind, wrapped(() => platform(kind, cut), { ms: 20000 }))).err?.code,
+          'response_body_read', kind.type)
+      }
     })
 
     test('an answer read ahead looks as it came, and reads twice', async () => {

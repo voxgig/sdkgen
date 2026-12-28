@@ -40,7 +40,9 @@ defmodule ProjectName.Fetcher do
 
               trust ->
                 send = fn u, d -> default_http_fetch(ctx, u, d, trust) end
-                getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows, false)
+
+                getonly_refusal(ctx, fullurl, fetchdef) || method_refusal(ctx, fetchdef) ||
+                  follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows, false)
             end
 
           S.isfunc(sys_fetch) ->
@@ -63,6 +65,19 @@ defmodule ProjectName.Fetcher do
     Enum.each(H.entries(fetchdef), fn {key, value} -> S.setprop(asked, key, value) end)
     S.setprop(asked, "redirect", "manual")
     asked
+  end
+
+  # The methods :httpc sends. It fails on any other without naming it.
+  @methods ~w(GET HEAD POST PUT PATCH DELETE OPTIONS TRACE)
+
+  defp method_refusal(ctx, fetchdef) do
+    method = String.upcase(to_string(S.getprop(fetchdef, "method") || "GET"))
+
+    if method not in @methods do
+      {nil,
+       Context.make_error(ctx, "fetch_invalid",
+         "Erlang's HTTP client cannot send " <> method <> ": set " <> O.path("system.fetch") <> " to one that can")}
+    end
   end
 
   # The guard's refusal of a request the secrets feature's providers send, or nil.

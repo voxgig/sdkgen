@@ -139,7 +139,7 @@ describe('PrimaryUtility', async () => {
       utility,
       client: authClient,
       spec: { headers: {}, query: {} },
-      error: (code, msg) => Object.assign(new Error(msg), { code }),
+      error: (code, msg) => Object.assign(new Error(msg), { code, sdk: 'ProjectName' }),
     }
     try { utility.prepareAuth(ctx) } catch (e) { return null }
     for (const where of ['headers', 'query']) {

@@ -522,7 +522,7 @@ object SdkTestMain {
     for (code <- List("timeout", "netsim_conn", null)) {
       eq("retry.failed." + code, "3 sent, 2 records, 3 ms", retried(code))
     }
-    if (takesOption("feature.retry.count")) { val clk = new FhClock()
+    if (SdkTestSupport.takesOption("feature.retry.count")) { val clk = new FhClock()
       val client = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "https://127.0.0.1:1",
         "auth" -> om("active" -> B(false)), "tls" -> om("fingerprint" -> "none"),
         "feature" -> om("retry" -> om("active" -> B(true), "sleep" -> f0(clk.sleepFn))))))
@@ -2813,7 +2813,8 @@ object SdkTestMain {
         val socket = server.accept()
         var head = ""
         while (!head.endsWith("\r\n\r\n")) head += socket.getInputStream.read().toChar
-        socket.getOutputStream.write(("HTTP/1.1 200 OK\r\nContent-Type: " + ctype + "\r\n" + ending.head +
+        socket.getOutputStream.write(("HTTP/1.1 200 OK\r\nContent-Type: " + ctype + "\r\nX-Asked: " +
+          head.takeWhile(_ != ' ') + "\r\n" + ending.head +
           "\r\nConnection: close\r\n\r\n").getBytes("UTF-8") ++ ending.sent)
         socket.close()
       }
@@ -2853,6 +2854,27 @@ object SdkTestMain {
         val res = cutOff(ctype, ending)(base => client(base).direct(om("path" -> "a")))
         check(name + ".direct", B(false) == res.get("ok") && null != res.get("err"), "got " + res)
       }
+    }
+  }
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  private def testDirectMethod(): Unit = {
+    def ask(method: String)(base: String): JMap[String, Object] = esLive(om("base" -> base,
+      "allow" -> om("method" -> jl("HEAD", "OPTIONS", "PURGE")), "feature" ->
+        om("cache" -> om("active" -> B(false)), "retry" -> om("active" -> B(false)))))
+      .direct(om("path" -> "a", "method" -> method))
+    for (method <- Seq("HEAD", "OPTIONS", "PURGE")) {
+      val body = if ("HEAD" == method) "" else "{\"id\":\"e1\"}"
+      val res = cutOff("application/json", Ending(method, "Content-Length: 11", body.getBytes("UTF-8"), true))(ask(method))
+      eq("directMethod." + method + ".ok", B(true), res.get("ok"))
+      eq("directMethod." + method, method, Struct.getprop(res.get("headers"), "x-asked"))
+      eq("directMethod." + method + ".data", if (body.isEmpty) null else om("id" -> "e1"), res.get("data"))
+    }
+    ask("TRACE")("http://127.0.0.1").get("err") match {
+      case err: SdkError =>
+        eq("directMethod.refused", "spec_method_allow", err.code)
+        check("directMethod.names", err.getMessage.contains("\"HEAD,OPTIONS,PURGE\""), err.getMessage)
+      case other => check("directMethod.refused", false, "got " + other)
     }
   }
 
@@ -2931,11 +2953,6 @@ object SdkTestMain {
   private val A_FAILURE = Kind("a file point's error", 500, "application/json", "{\"why\":\"" + FILL + "\"}",
     om("kind" -> "raw", "media" -> "image/png", "binary" -> B(true)), om("why" -> FILL))
 
-  private def takesOption(id: String): Boolean = {
-    val entry = OptionUtility.OPTION.get(id)
-    entry != null && entry.retired == null
-  }
-
   // An SDK none of whose operations answers a text reads none.
   private def readsText: Boolean = {
     val codec = esLive(om()).getUtility().codec
@@ -2982,7 +2999,7 @@ object SdkTestMain {
   // The headers of an answer come at once and its body later: the deadline and
   // the caller's cancel hold until the body has been read. The request made
   // first loads the client, which outlasts a deadline.
-  private def testTimeoutBody(): Unit = if (takesOption("feature.timeout.ms")) {
+  private def testTimeoutBody(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
     val kinds = (if (readsText) Seq(A_TEXT) else Nil) ++ Seq(A_JSON, A_STREAM, A_FAILURE)
     esServed(A_JSON.slow(1, 0L))(base => A_JSON.read(20000, base, null))
 
@@ -3007,7 +3024,7 @@ object SdkTestMain {
     }
   }
 
-  private def testTimeoutBodyLetGo(): Unit = if (takesOption("feature.timeout.ms")) {
+  private def testTimeoutBodyLetGo(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
     for (kind <- Seq(A_JSON, A_FAILURE)) {
       // Let go after the call: a worker that waits holds a thread of the common
       // pool, and the attempt of the next check would find none.
@@ -3032,7 +3049,7 @@ object SdkTestMain {
   }
 
   // A long text stops at the bound, and a file is not the pipeline's to read.
-  private def testTimeoutText(): Unit = if (takesOption("feature.timeout.ms")) {
+  private def testTimeoutText(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
     val text = aText
     val cut = new IllegalStateException("cut")
     val broken = text.read(20000, "http://h", null, text.answers("body" -> new Source("x", cut, false)))
@@ -3052,7 +3069,7 @@ object SdkTestMain {
       eqI(name + ".letGo", 1, body.released.get())
     }
 
-    if (takesOption("feature.retry.count")) {
+    if (SdkTestSupport.takesOption("feature.retry.count")) {
       val sent = new java.util.concurrent.atomic.AtomicInteger()
       val answer: com.sun.net.httpserver.HttpHandler = (exchange: com.sun.net.httpserver.HttpExchange) =>
         text.slow(if (1 == sent.incrementAndGet()) 2 else 1, 3000L).handle(exchange)
@@ -3099,7 +3116,8 @@ object SdkTestMain {
       "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
-      "anAnswerThatBreaksOff" -> testAnAnswerThatBreaksOff, "aTextWhoseReadFails" -> testATextWhoseReadFails)
+      "anAnswerThatBreaksOff" -> testAnAnswerThatBreaksOff, "aTextWhoseReadFails" -> testATextWhoseReadFails,
+      "directMethod" -> testDirectMethod)
 
     suites.foreach { case (name, fn) =>
       try fn()

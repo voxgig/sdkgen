@@ -1029,6 +1029,9 @@ class ConstructionTest extends TestCase
                 }
             }
         }
+        if (0 === $held) {
+            $this->expectNotToPerformAssertions();
+        }
         fwrite(STDERR, 'features: a client held ' . $held . " setting(s) of the model\n");
     }
 

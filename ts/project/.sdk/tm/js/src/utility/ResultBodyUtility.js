@@ -227,7 +227,7 @@ async function readText(ctx, response) {
     return new TextDecoder().decode(bytes)
   }
   catch (err) {
-    throw null != err?.sdk ? err : bodyReadError(ctx, response, err)
+    throw null != /** @type {any} */ (err)?.sdk ? err : bodyReadError(ctx, response, err)
   }
 }
 
@@ -492,7 +492,7 @@ async function bodyText(response) {
 // named by the failure's kind alone: its message can carry a value.
 /**
  * @param {Context} ctx
- * @param {Result} result
+ * @param {Unreadable} res
  * @param {any} err
  * @returns {Error}
  */
@@ -537,6 +537,12 @@ function unreadableBody(ctx, res) {
 
 
 // What reading a body raised, as a call reports it.
+/**
+ * @param {Context} ctx
+ * @param {Unreadable} res
+ * @param {any} err
+ * @returns {Error}
+ */
 function bodyError(ctx, res, err) {
   if ('SyntaxError' === err?.name) {
     return unreadableBody(ctx, { ...res, text: res.text ?? err.text })

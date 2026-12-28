@@ -1368,7 +1368,8 @@ fn served_each(answers: Vec<(String, Rest)>) -> String {
             let (mut socket, _) = listener.accept().expect("a request");
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(socket.try_clone().expect("its reader"));
-                let (mut line, mut size) = (String::from("-"), 0);
+                let (mut asked, mut line, mut size) = (String::new(), String::from("-"), 0);
+                reader.read_line(&mut asked).expect("a request line");
                 while !line.trim().is_empty() {
                     line.clear();
                     reader.read_line(&mut line).expect("a header");
@@ -1377,7 +1378,8 @@ fn served_each(answers: Vec<(String, Rest)>) -> String {
                     }
                 }
                 reader.read_exact(&mut vec![0u8; size]).expect("the body");
-                let _ = socket.write_all(head.as_bytes());
+                let asked = format!("\r\nx-asked: {}\r\n", asked.split(' ').next().unwrap_or(""));
+                let _ = socket.write_all(head.replacen("\r\n", &asked, 1).as_bytes());
                 write(&mut socket);
             });
         }
@@ -1634,6 +1636,36 @@ fn pipeline_an_answer_that_breaks_off_is_an_error() {
             assert_eq!((getp(&res, "ok"), getp(&res, "err").is_noval()), (Value::Bool(false), false), "{} that ends {}", media, form);
         }
     }
+}
+
+// A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+#[test]
+fn pipeline_a_direct_request_goes_out_under_its_own_method() {
+    let methods = ["HEAD", "OPTIONS", "PURGE"];
+    let ask = |base: String, method: &str| {
+        let off = || jo(vec![("active", Value::Bool(false))]);
+        live(vec![
+            ("base", Value::str(base)),
+            ("allow", jo(vec![("method", Value::list(methods.iter().map(|m| Value::str(*m)).collect()))])),
+            ("feature", jo(vec![("retry", off()), ("cache", off())])),
+        ])
+        .direct(jo(vec![("path", Value::str("a")), ("method", Value::str(method))]))
+        .expect("an envelope")
+    };
+    for method in methods {
+        let (text, data) = match method {
+            "HEAD" => ("", Value::Noval),
+            _ => ("{\"id\":\"e1\"}", jo(vec![("id", Value::str("e1"))])),
+        };
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n";
+        let res = ask(served(format!("{}{}", head, text), |_| {}), method);
+        assert_eq!(getp(&res, "ok"), Value::Bool(true), "{}: {:?}", method, getp(&res, "err"));
+        assert_eq!(getp(&getp(&res, "headers"), "x-asked"), Value::str(method));
+        assert_eq!(getp(&res, "data"), data, "{}", method);
+    }
+    let res = ask("http://127.0.0.1".to_string(), "TRACE");
+    let told = format!("{:?}", getp(&res, "err"));
+    assert!(told.contains("HEAD,OPTIONS,PURGE"), "{}", told);
 }
 
 // As a supplied transport's body may.

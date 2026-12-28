@@ -11,6 +11,8 @@ local ascii = require("utility.ascii")
 
 local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
 local CONFIG = PROBE:get_root_ctx().config
+-- Only an SDK with an operation that answers a text carries its reader.
+local READS_TEXT = type((PROBE:get_utility().codec or {}).raw) == "function"
 
 -- Busted's progress marks share stdout, so a suite line starts a line of
 -- its own.
@@ -992,13 +994,13 @@ describe("codec: a text answer past limit.buffer", function()
   local PACKED = unhex("1f8b08000000000002ffedc1010d000000c2a0da8f6f0e37a0000000000000000000e0df00a3a4550d10270000") .. string.rep("\0", 4096)
 
   local function refused(point, media, body, more)
+    if point.kind == "raw" and not READS_TEXT then
+      return
+    end
     local server = serve({ type = media, body = body, more = more })
     local client = sdk.new(runner.at_path({ base = server.base, auth = { active = false },
       limit = { buffer = BOUND }, feature = { retry = { active = false }, cache = { active = false } } }))
     local utility = client:get_utility()
-    if point.kind == "raw" and type((utility.codec or {}).raw) ~= "function" then
-      return
-    end
     local ctx = utility.make_context({ opname = "load", client = client, utility = utility }, client:get_root_ctx())
     ctx.point = { response = point }
     ctx.spec = require("core.spec").new({ base = server.base, path = "thing", method = "GET", headers = {}, step = "s" })
@@ -1023,6 +1025,33 @@ describe("codec: a text answer past limit.buffer", function()
       refused({ kind = "raw", media = "text/vtt" }, "text/vtt", frame[1], frame[2])
     end)
   end
+end)
+
+
+-- A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+describe("codec: the method of a direct request", function()
+  local METHODS = { "HEAD", "OPTIONS", "PURGE" }
+  local function ask(base, method)
+    return sdk.new(runner.at_path({ base = base, auth = { active = false }, allow = { method = METHODS },
+      feature = { retry = { active = false }, cache = { active = false } } })):direct({ path = "a", method = method })
+  end
+
+  for _, method in ipairs(METHODS) do
+    it(method .. " goes out as it is", function()
+      local server = serve({ body = method == "HEAD" and "" or '{"id":"e1"}',
+        more = "Connection: close\r\nContent-Length: 11\r\n" })
+      local res = ask(server.base, method)
+      assert.are.equal(method, server.arrived().line:match("^%S+"))
+      assert.are.same({ true, 200 }, { res.ok, res.status })
+      assert.are.same(method ~= "HEAD" and { id = "e1" } or nil, res.data)
+    end)
+  end
+
+  it("one the client does not allow is refused, by the names it does", function()
+    local res = ask("http://127.0.0.1", "TRACE")
+    assert.are.same({ false, "spec_method_allow" }, { res.ok, res.err.code })
+    assert.is_truthy(res.err.msg:find('"HEAD,OPTIONS,PURGE"', 1, true))
+  end)
 end)
 
 
@@ -1072,15 +1101,14 @@ describe("codec: an answer that breaks off", function()
   for _, kind in ipairs(kinds) do
     for form, ending in pairs(ends) do
       it(kind.name .. " that ends " .. form, function()
+        if kind.point.kind == "raw" and not READS_TEXT then
+          return
+        end
         local more, sent, whole = ending(kind)
         local answer = { type = kind.type, body = sent, more = "Connection: close\r\n" .. more .. "\r\n" }
         local server = serve(answer)
         local client = client_of(server.base)
         local utility = client:get_utility()
-        -- Only an SDK with an operation that answers a text carries its reader.
-        if kind.point.kind == "raw" and type((utility.codec or {}).raw) ~= "function" then
-          return
-        end
         local ctx = utility.make_context({ opname = "load", client = client, utility = utility }, client:get_root_ctx())
         ctx.point = { response = kind.point }
         ctx.spec = require("core.spec").new({ base = server.base, path = "thing", method = "GET", headers = {}, step = "s" })

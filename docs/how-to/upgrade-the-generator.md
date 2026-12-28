@@ -7313,6 +7313,20 @@ library does not report it:
 [Answers that break off](../reference/features.md#answers-that-break-off) lists
 them.
 
+### Expect `direct()` to send the method you name
+
+In `rb`, `direct()` sent a method other than `GET`, `POST`, `PUT`, `PATCH`, or
+`DELETE` as a `GET`. That includes `OPTIONS`, which a client may send unless its
+`allow.method` option leaves it out. Each method now goes out under its own
+name.
+
+In `php` with cURL, a `HEAD` waited for a body until the server closed the
+connection or the time ran out. It now ends with the headers.
+
+In `elixir`, a method that `:httpc` does not know, such as `PURGE`, failed with
+the text `:invalid_method` and no code. The error now has the code
+`fetch_invalid` and names the method. A `system.fetch` of your own can send it.
+
 ### Expect the `timeout` feature of an Elixir SDK to count in milliseconds
 
 An Elixir SDK with `timeout` on ended each call after a thousandth of its `ms`,

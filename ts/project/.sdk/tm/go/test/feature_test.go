@@ -805,38 +805,6 @@ func (k fhKind) read(t *testing.T, ms int, base string, fetch any, signal contex
 	return ctx.Result
 }
 
-// fhSource gives its bytes, then ends, fails, or blocks until it is closed.
-type fhSource struct {
-	fhLetGo
-	text  string
-	sent  int
-	after error
-	shut  chan struct{}
-}
-
-func (s *fhSource) Read(p []byte) (int, error) {
-	if "" != s.text {
-		n := copy(p, s.text)
-		s.text, s.sent = s.text[n:], s.sent+n
-		return n, nil
-	}
-	if nil == s.after {
-		select {
-		case <-s.shut:
-		case <-time.After(3 * time.Second):
-		}
-		return 0, io.ErrClosedPipe
-	}
-	return 0, s.after
-}
-
-func (s *fhSource) Close() error {
-	if 0 == s.count() && nil != s.shut {
-		close(s.shut)
-	}
-	return s.fhLetGo.Close()
-}
-
 // The headers of an answer come at once and its body later: the deadline and
 // the caller's cancel hold until the body has been read.
 func TestFeatureTimeoutBody(t *testing.T) {

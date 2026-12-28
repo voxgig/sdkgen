@@ -739,6 +739,48 @@ func plPacked(data string, packer func(io.Writer) io.WriteCloser) string {
 	return out.String()
 }
 
+// A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+func TestPipelineMethodOfADirectRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "11")
+		w.Header().Set("X-Asked", r.Method)
+		if "HEAD" != r.Method {
+			io.WriteString(w, `{"id":"e1"}`)
+		}
+	}))
+	defer server.Close()
+	methods := []any{"HEAD", "OPTIONS", "PURGE"}
+	client := newClient(atPath(map[string]any{
+		"base": server.URL, "auth": map[string]any{"active": false}, "allow": map[string]any{"method": methods},
+		"feature": map[string]any{
+			"retry": map[string]any{"active": false}, "cache": map[string]any{"active": false},
+		},
+	}))
+	for _, method := range methods {
+		want := []any{true, 200, method, map[string]any{"id": "e1"}}
+		if "HEAD" == method {
+			want[3] = nil
+		}
+		res, err := client.Direct(map[string]any{"path": "a", "method": method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers, _ := res["headers"].(map[string]any)
+		if got := []any{res["ok"], res["status"], headers["x-asked"], res["data"]}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%v: got %v, want %v (%v)", method, got, want, res["err"])
+		}
+	}
+	res, err := client.Direct(map[string]any{"path": "a", "method": "TRACE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused, _ := res["err"].(*sdk.ProjectNameError)
+	if refused == nil || "spec_method_allow" != refused.Code || !strings.Contains(refused.Error(), `"HEAD,OPTIONS,PURGE"`) {
+		t.Errorf("TRACE: got %v", res)
+	}
+}
+
 // A connection that ends in the middle of an answer.
 func TestPipelineAnswerThatBreaksOff(t *testing.T) {
 	lines, title := strings.Repeat("data: one\n\n", 40), strings.Repeat("one ", 100)

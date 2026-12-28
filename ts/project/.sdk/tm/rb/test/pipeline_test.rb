@@ -1706,6 +1706,28 @@ class ProjectNameTransferTest < Minitest::Test
     assert_includes @@arrivals[1]["headers"]["authorization"].to_s, SECRET
   end
 
+  # A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  def test_a_direct_request_goes_out_under_its_own_method
+    methods = %w[HEAD OPTIONS PURGE]
+    port = self.class.listen("127.0.0.1") do |sock|
+      asked, = self.class.request(sock)
+      self.class.http_answer(sock, 200, { "Content-Type" => "application/json", "Content-Length" => 11, "X-Asked" => asked },
+        asked == "HEAD" ? "" : '{"id":"e1"}')
+      sock.close
+    end
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
+      "base" => "http://127.0.0.1:#{port}", "auth" => { "active" => false }, "allow" => { "method" => methods },
+      "feature" => { "retry" => { "active" => false }, "cache" => { "active" => false } } }))
+    methods.each do |method|
+      res = client.direct({ "path" => "a", "method" => method })
+      assert_equal [true, 200, method], [res["ok"], res["status"], res["headers"]["x-asked"]]
+      method == "HEAD" ? assert_nil(res["data"]) : assert_equal({ "id" => "e1" }, res["data"])
+    end
+    res = client.direct({ "path" => "a", "method" => "TRACE" })
+    assert_equal [false, "spec_method_allow"], [res["ok"], res["err"].code]
+    assert_includes res["err"].message, '"HEAD,OPTIONS,PURGE"'
+  end
+
   def test_o7_a_hosts_list_narrows_a_download
     ctx, utility = ctx_for({ "hosts" => ["cdn.example.com"] })
     err = refused(*utility.fetcher.call(ctx, self.class.bases["api"] + "/dl-out", fetchdef("GET", { "direction" => "read" })))

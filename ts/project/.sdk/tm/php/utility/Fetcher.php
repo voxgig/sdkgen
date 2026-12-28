@@ -792,7 +792,7 @@ class ProjectNameFetcher
     private static function bodyPieces(mixed $stream, array $headers): \Generator
     {
         if (false === stripos($headers['transfer-encoding'] ?? '', 'chunked')) {
-            $stated = ctype_digit($headers['content-length'] ?? '');
+            $stated = 1 === preg_match('/\A[0-9]+\z/', $headers['content-length'] ?? '');
             $left = yield from self::readUpTo($stream, $stated ? (int)$headers['content-length'] : PHP_INT_MAX);
             return $stated ? 0 >= $left : !stream_get_meta_data($stream)['timed_out'];
         }
@@ -890,6 +890,7 @@ class ProjectNameFetcher
         curl_setopt($ch, CURLOPT_TIMEOUT_MS, $bound);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
+        curl_setopt($ch, CURLOPT_NOBODY, 'HEAD' === $method);
         // '' offers every encoding this cURL decodes, and decodes it: a
         // server may compress its answer whatever the request asked for.
         curl_setopt($ch, CURLOPT_ENCODING, '');
@@ -1009,6 +1010,7 @@ class ProjectNameFetcher
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 0 < $limits['connect'] ? $limits['connect'] : 2147483647);
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
+        curl_setopt($ch, CURLOPT_NOBODY, 'HEAD' === $method);
         if (is_string($body)) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         } elseif ($body instanceof ProjectNameBodyReader) {

@@ -208,8 +208,8 @@ sub prepare {
   $method_val = uc $method_val;
   unless (ProjectNameOption::allows(
     ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowmethod}), $method_val)) {
-    my $allow_method = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'});
-    $allow_method = '' unless defined $allow_method && !ref $allow_method;
+    my $allow_method = ProjectNameOption::listed(
+      ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'}));
     die $ctx->make_error('spec_method_allow', "Method \"$method_val\" not allowed by SDK option "
       . $ProjectNameOption::OPTION{'allow.method'}{path} . " value: \"$allow_method\"");
   }

@@ -300,7 +300,7 @@ function ProjectNameSDK:prepare(fetchargs)
   if not optionmod.allows(option(ctx, DERIVED.allowmethod), method) then
     return nil, ctx:make_error("spec_method_allow",
       'Method "' .. method .. '" not allowed by SDK option ' .. OPTION["allow.method"].path ..
-      ' value: "' .. tostring(option(ctx, OPTION["allow.method"]) or "") .. '"')
+      ' value: "' .. optionmod.listed(option(ctx, OPTION["allow.method"])) .. '"')
   end
 
   local params = helpers.direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))

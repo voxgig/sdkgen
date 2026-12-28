@@ -141,9 +141,8 @@ sub _select_point {
   my $allow_ok = grep { ProjectNameOption::allows($allowop, $_) }
     ProjectNameUtilities::op_keys($ctx);
   unless ($allow_ok) {
-    my $allow_op = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.op'});
-    $allow_op = Voxgig::Struct::islist($allow_op)
-      ? join(',', map { defined $_ && !ref $_ ? $_ : '' } @$allow_op) : '';
+    my $allow_op = ProjectNameOption::listed(
+      ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.op'}));
     my $action = ProjectNameUtilities::op_action($ctx);
     my $named = defined $action ? "$op->{name}:$action" : $op->{name};
     return (undef, $ctx->make_error('point_op_allow', "Operation \"$named\" not allowed by SDK option "

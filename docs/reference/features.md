@@ -636,7 +636,7 @@ and `client._retry` records nothing. `retry` knows such an error by its code:
 | --- | --- |
 | `fetch_getonly_block`, `fetch_mode_block`, `fetch_test_block` | The run the client is part of allows no such request. |
 | `fetch_tls` | The `tls` options cannot be honoured. |
-| `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing to send the request with. |
+| `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing that can send the request. |
 | `binary_redirect_refused` | The file may not go where the server redirects it. |
 | `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
 | `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |

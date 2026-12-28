@@ -1373,7 +1373,8 @@ class PipelineTest {
             server.accept().use { socket ->
               val head = StringBuilder()
               while (!head.endsWith("\r\n\r\n")) head.append(socket.getInputStream().read().toChar())
-              socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\n${ending.more}" +
+              val asked = head.substring(0, head.indexOf(" "))
+              socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nX-Asked: $asked\r\n${ending.more}" +
                 "\r\nConnection: close\r\n\r\n").toByteArray() + ending.sent)
             }
           }
@@ -1428,6 +1429,27 @@ class PipelineTest {
         assertNotNull(res["err"], at)
       }
     }
+  }
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  @Test
+  fun aDirectRequestGoesOutUnderItsOwnMethod() {
+    val methods = listOf("HEAD", "OPTIONS", "PURGE")
+    val ask = { base: String, method: String ->
+      live(fhMap("base", base, "allow", fhMap("method", methods), "feature",
+        fhMap("retry", fhMap("active", false), "cache", fhMap("active", false))))
+        .direct(fhMap("path", "a", "method", method))
+    }
+    for (method in methods) {
+      val body = if ("HEAD" == method) "" else """{"id":"e1"}"""
+      val res = cutOff("application/json", Ending("Content-Length: 11", body.toByteArray(), true)) { base -> ask(base, method) }
+      assertEquals(listOf(true, 200, method, if ("" == body) null else fhMap("id", "e1")),
+        listOf(res["ok"], res["status"], Struct.getprop(res["headers"], "x-asked"), res["data"]), "$method: ${res["err"]}")
+    }
+    val res = ask("http://127.0.0.1", "TRACE")
+    val err = res["err"] as SdkError
+    assertEquals(listOf(false, "spec_method_allow"), listOf(res["ok"], err.code))
+    assertTrue(err.message!!.contains("\"HEAD,OPTIONS,PURGE\""), err.message)
   }
 
   // As a supplied transport's body may.

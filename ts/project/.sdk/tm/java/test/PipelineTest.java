@@ -1641,9 +1641,12 @@ public class PipelineTest {
         while (true) {
           try (Socket socket = server.accept()) {
             InputStream in = socket.getInputStream();
-            for (String head = ""; !head.endsWith("\r\n\r\n"); head += (char) in.read()) {
+            String head = "";
+            while (!head.endsWith("\r\n\r\n")) {
+              head += (char) in.read();
             }
-            socket.getOutputStream().write(joined(("HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\n"
+            socket.getOutputStream().write(joined(("HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nX-Asked: "
+                + head.split(" ")[0] + "\r\n"
                 + ending.more() + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8), ending.sent()));
           }
           catch (IOException e) {
@@ -1708,6 +1711,27 @@ public class PipelineTest {
         assertNotNull(res.get("err"), at);
       });
     }
+  }
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  @Test
+  public void aDirectRequestGoesOutUnderItsOwnMethod() {
+    List<Object> methods = List.of("HEAD", "OPTIONS", "PURGE");
+    BiFunction<String, Object, Map<String, Object>> ask = (base, method) -> live(fhMap("base", base,
+        "allow", fhMap("method", methods), "feature", fhMap("retry", fhMap("active", false),
+        "cache", fhMap("active", false)))).direct(fhMap("path", "a", "method", method));
+    for (Object method : methods) {
+      String body = "HEAD".equals(method) ? "" : "{\"id\":\"e1\"}";
+      Map<String, Object> res = cutOff("application/json",
+          new Ending("Content-Length: 11", body.getBytes(StandardCharsets.UTF_8), true), (base) -> ask.apply(base, method));
+      assertEquals(Arrays.asList(true, 200, method, body.isEmpty() ? null : fhMap("id", "e1")),
+          Arrays.asList(res.get("ok"), res.get("status"), Struct.getprop(res.get("headers"), "x-asked"), res.get("data")),
+          method + ": " + res.get("err"));
+    }
+    Map<String, Object> res = ask.apply("http://127.0.0.1", "TRACE");
+    SdkError err = (SdkError) res.get("err");
+    assertEquals(Arrays.asList(false, "spec_method_allow"), Arrays.asList(res.get("ok"), err.code));
+    assertTrue(err.getMessage().contains("\"HEAD,OPTIONS,PURGE\""), err.getMessage());
   }
 
   // As a supplied transport's body may.

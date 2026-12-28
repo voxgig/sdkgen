@@ -1288,6 +1288,48 @@ _KINDS = {
 }
 
 
+# A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+@pytest.mark.parametrize("transport", _transports())
+class TestTheMethodOfADirectRequest:
+
+    METHODS = ["HEAD", "OPTIONS", "PURGE"]
+
+    def _asked(self, transport, method):
+        server = socket.create_server(("127.0.0.1", 0))
+
+        def serve():
+            try:
+                sock = server.accept()[0]
+            except OSError:
+                return
+            heard = sock.recv(65536).split(b" ")[0]
+            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n"
+                         b"X-Asked: " + heard + b"\r\nConnection: close\r\n\r\n" +
+                         (b"" if b"HEAD" == heard else b'{"id":"e1"}'))
+            sock.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            return ProjectNameSDK(at_path({
+                "base": "http://127.0.0.1:%d" % server.getsockname()[1], "auth": {"active": False},
+                "allow": {"method": self.METHODS}, "feature": {
+                    "retry": {"active": False}, "cache": {"active": False}}, **transport,
+            })).direct({"path": "a", "method": method})
+        finally:
+            server.close()
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_goes_out_as_it_is(self, transport, method):
+        res = self._asked(transport, method)
+        assert (res["ok"], res["status"], res["headers"]["x-asked"], res["data"]) == (
+            True, 200, method, None if "HEAD" == method else {"id": "e1"})
+
+    def test_the_client_does_not_allow_is_refused_by_the_names_it_does(self, transport):
+        res = self._asked(transport, "TRACE")
+        assert (res["ok"], res["err"].code) == (False, "spec_method_allow")
+        assert '"HEAD,OPTIONS,PURGE"' in str(res["err"])
+
+
 # A connection that ends in the middle of an answer.
 @pytest.mark.parametrize("transport", _transports())
 class TestAnAnswerThatBreaksOff:

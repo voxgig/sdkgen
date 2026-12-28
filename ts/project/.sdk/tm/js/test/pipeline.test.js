@@ -1074,6 +1074,49 @@ describe('pipeline:an answer that breaks off', () => {
 })
 
 
+// A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+describe('pipeline:the method of a direct request', () => {
+
+  const METHODS = ['HEAD', 'OPTIONS', 'PURGE']
+
+  const asked = async (method) => {
+    const server = createServer((socket) => {
+      socket.on('error', () => { })
+      socket.once('data', (data) => {
+        const heard = String(data).split(' ')[0]
+        socket.end('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nX-Asked: ' +
+          heard + '\r\n\r\n' + ('HEAD' === heard ? '' : '{"id":"e1"}'))
+      })
+    })
+    await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+    try {
+      const client = new ProjectNameSDK(atPath({
+        base: 'http://127.0.0.1:' + server.address().port, auth: { active: false }, allow: { method: METHODS },
+        feature: { retry: { active: false }, cache: { active: false } },
+      }))
+      return await client.direct({ path: 'a', method })
+    }
+    finally {
+      server.close()
+    }
+  }
+
+  for (const method of METHODS) {
+    test(method + ' goes out as it is', async () => {
+      const res = await asked(method)
+      deepStrictEqual([res.ok, res.status, res.headers.get('x-asked'), res.data],
+        [true, 200, method, 'HEAD' === method ? undefined : { id: 'e1' }])
+    })
+  }
+
+  test('one the client does not allow is refused, by the names it does', async () => {
+    const res = await asked('TRACE')
+    deepStrictEqual([res.ok, res.err.code, res.err.message.includes('"HEAD,OPTIONS,PURGE"')],
+      [false, 'spec_method_allow', true])
+  })
+})
+
+
 // A server that answers with an event stream where the model gives JSON: its text is the record.
 describe('pipeline:event stream', () => {
 

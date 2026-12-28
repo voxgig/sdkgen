@@ -1764,7 +1764,7 @@ class PipelineTest extends TestCase
         fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
         fflush(STDOUT);
         while ($sock = @stream_socket_accept($srv, 60)) {
-            $path = explode(' ', (string)fgets($sock))[1] ?? '';
+            [$method, $path] = explode(' ', (string)fgets($sock)) + ['', ''];
             $length = 0;
             while (!in_array($line = fgets($sock), ["\r\n", "\n", false], true)) {
                 if (1 === preg_match('/^content-length:\s*(\d+)/i', $line, $m)) {
@@ -1775,7 +1775,7 @@ class PipelineTest extends TestCase
                 stream_get_contents($sock, $length);
             }
             [$status, $type, $text, $more] = json_decode((string)hex2bin(basename($path)), true);
-            fwrite($sock, "HTTP/1.1 {$status} X\r\nContent-Type: {$type}\r\n" .
+            fwrite($sock, "HTTP/1.1 {$status} X\r\nX-Asked: {$method}\r\nContent-Type: {$type}\r\n" .
                 ($more ?? "Connection: close\r\n") . "\r\n" . (null === $more ? $text : base64_decode($text)));
             // One with more to come waits for the client to go.
             if (null !== $more && !str_starts_with($more, 'Connection: close')) {
@@ -1964,6 +1964,24 @@ class PipelineTest extends TestCase
                 $this->assertSame([false, false], [$res['ok'], null === $res['err']], $said);
             }
         }
+    }
+
+    // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+    public function test_a_direct_request_goes_out_under_its_own_method(): void
+    {
+        $methods = ['HEAD', 'OPTIONS', 'PURGE'];
+        $options = ['allow' => ['method' => $methods],
+            'feature' => ['retry' => ['active' => false], 'cache' => ['active' => false]]];
+        foreach ($methods as $method) {
+            [$client, $path] = $this->events_client($options, 200, 'application/json',
+                base64_encode('HEAD' === $method ? '' : '{"id":"e1"}'), "Connection: close\r\nContent-Length: 11\r\n");
+            $res = $client->direct(['path' => $path, 'method' => $method]);
+            $this->assertSame([true, 200, $method, 'HEAD' === $method ? null : ['id' => 'e1']],
+                [$res['ok'], $res['status'] ?? null, $res['headers']['x-asked'] ?? null, $res['data'] ?? null]);
+        }
+        $res = $client->direct(['path' => 'a', 'method' => 'TRACE']);
+        $this->assertSame([false, 'spec_method_allow'], [$res['ok'], $res['err']->sdk_code]);
+        $this->assertStringContainsString('"HEAD,OPTIONS,PURGE"', $res['err']->getMessage());
     }
 
     // A text whose body throws in the middle, as a supplied transport's may.

@@ -365,7 +365,7 @@ Return the entity name.
       if (0 < off.length) {
         const auth = fact(model.main[KIT], 'auth')
         const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
-          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, LANG.value!.truth!(true)]),
           off.map((f: any) => f.name)), scalaOptionMap)
         Content(`
 

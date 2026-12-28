@@ -1569,8 +1569,8 @@ defmodule ProjectName.PipelineTest do
 
     spawn(fn ->
       {:ok, sock} = :gen_tcp.accept(listen)
-      origin_read(sock, "")
-      :gen_tcp.send(sock, "HTTP/1.1 200 X\r\n" <> head <> "\r\n")
+      [asked | _] = String.split(origin_read(sock, ""), " ")
+      :gen_tcp.send(sock, "HTTP/1.1 200 X\r\nX-Asked: " <> asked <> "\r\n" <> head <> "\r\n")
       Process.sleep(50)
       :gen_tcp.send(sock, sent)
       send(parent, {tag, :sent})
@@ -1703,6 +1703,30 @@ defmodule ProjectName.PipelineTest do
         res = ProjectName.direct(plain(serve.()), S.jm(["path", "a"]))
         assert {type, form, S.getprop(res, "ok"), S.getprop(res, "err") == nil} == {type, form, false, false}
       end
+    end
+  end
+
+  # A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  test "a direct request goes out under its own method" do
+    ask = fn base, method ->
+      allow = S.jm(["method", S.jt(["HEAD", "OPTIONS", "PURGE"])])
+      ProjectName.direct(plain(base, ["allow", allow]), S.jm(["path", "a", "method", method]))
+    end
+
+    head = "Content-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n"
+
+    for {method, body, id} <- [{"HEAD", "", nil}, {"OPTIONS", ~s({"id":"e1"}), "e1"}] do
+      {base, _tag, _left} = held_open(head, body, true)
+      res = ask.(base, method)
+      assert {method, S.getprop(res, "ok"), S.getprop(res, "err")} == {method, true, nil}
+      assert S.getprop(S.getprop(res, "headers"), "x-asked") == method
+      assert S.getprop(S.getprop(res, "data"), "id") == id
+    end
+
+    # Erlang's client knows no PURGE, and the SDK allows no TRACE here.
+    for {method, code, named} <- [{"PURGE", "fetch_invalid", "PURGE"}, {"TRACE", "spec_method_allow", "HEAD,OPTIONS,PURGE"}] do
+      err = S.getprop(ask.("http://127.0.0.1", method), "err")
+      assert {err.code, String.contains?(err.msg, named)} == {code, true}, inspect(err.msg)
     end
   end
 

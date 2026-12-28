@@ -637,7 +637,7 @@ module ProjectNameUtilities
 
   # `text_bound` gives the most bytes to read of an answer that is text.
   DefaultHttpFetch = ->(fullurl, fetchdef, trust = nil, limits = nil, text_bound = nil) {
-    method_str = fetchdef["method"] || "GET"
+    method_str = (fetchdef["method"] || "GET").to_s.upcase
     body_str = fetchdef["body"]
     headers = fetchdef["headers"] || {}
 
@@ -647,20 +647,12 @@ module ProjectNameUtilities
       proxy = nil unless proxy.is_a?(String) && !proxy.empty?
       key = [uri.scheme, uri.host, uri.port, proxy, trust]
 
-      klass = case method_str.upcase
-              when "POST" then Net::HTTP::Post
-              when "PUT" then Net::HTTP::Put
-              when "DELETE" then Net::HTTP::Delete
-              when "PATCH" then Net::HTTP::Patch
-              else Net::HTTP::Get
-              end
-
       # Net::HTTP would declare the empty body of a write without one as a form.
-      bare = klass::REQUEST_HAS_BODY && body_str.nil? &&
+      writes = %w[POST PUT PATCH].include?(method_str)
+      bare = writes && body_str.nil? &&
         headers.none? { |k, v| v.is_a?(String) && k.to_s.downcase == "content-type" }
-      request = bare ?
-        Net::HTTPGenericRequest.new(klass::METHOD, false, true, uri, "Content-Length" => "0") :
-        klass.new(uri)
+      request = Net::HTTPGenericRequest.new(method_str, writes && !bare, method_str != "HEAD", uri,
+        bare ? { "Content-Length" => "0" } : nil)
       has_ua = false
       headers.each do |k, v|
         next unless v.is_a?(String)

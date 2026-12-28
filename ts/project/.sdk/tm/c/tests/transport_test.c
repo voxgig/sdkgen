@@ -299,6 +299,11 @@ static void answer(int c) {
     reply(c, "200 OK", "application/json", "{\"after\":100}");
   } else if (0 == strcmp(path, "/head")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n");
+  } else if (0 == strcmp(path, "/asked")) {
+    char head[256];
+    snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n"
+      "X-Asked: %s\r\n\r\n%s", method, 0 == strcmp(method, "HEAD") ? "" : "{\"id\":\"e1\"}");
+    say(c, head);
   } else if (0 == strcmp(path, "/moved")) {
     say(c, "HTTP/1.1 302 Found\r\nLocation: /length\r\nContent-Length: 0\r\n\r\n");
   } else if (0 == strcmp(path, "/missing")) {
@@ -912,6 +917,27 @@ int main(void) {
     "path", v_str("/length")), &err);
   CHECK(NULL == err && v_eq(getp(direct, "ok"), v_bool(true)), "a direct request goes live");
   CHECK_STR_EQ(get_str(getp(direct, "data"), "framing"), "length", "and reads the response");
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  const char* methods[] = { "HEAD", "OPTIONS", "PURGE" };
+  ProjectNameSDK* any = projectname_sdk_new(at_path(cmap(4, "base", v_str(base),
+    "auth", cmap(1, "active", v_bool(false)),
+    "allow", cmap(2, "op", clist(1, v_str("direct")),
+      "method", clist(3, v_str(methods[0]), v_str(methods[1]), v_str(methods[2]))),
+    "feature", cmap(2, "retry", cmap(1, "active", v_bool(false)), "cache", cmap(1, "active", v_bool(false))))), NULL);
+  for (size_t i = 0; i < 3; i++) {
+    err = NULL;
+    direct = sdk_direct(any, cmap(2, "method", v_str(methods[i]), "path", v_str("/asked")), &err);
+    CHECK(NULL == err && v_eq(getp(direct, "ok"), v_bool(true)), methods[i]);
+    CHECK_STR_EQ(get_str(getp(direct, "headers"), "x-asked"), methods[i], "goes out as it is");
+    CHECK(0 == i ? v_is_noval(getp(direct, "data"))
+      : 0 == strcmp(get_str(getp(direct, "data"), "id"), "e1"), "and is answered");
+  }
+  err = NULL;
+  direct = sdk_direct(any, cmap(2, "method", v_str("TRACE"), "path", v_str("/asked")), &err);
+  CHECK(v_eq(getp(direct, "ok"), v_bool(false)) &&
+    NULL != strstr(voxgig_jsonify(getp(direct, "err"), NULL), "HEAD,OPTIONS,PURGE"),
+    "another is refused, by the names the client allows");
 
   // The fetcher follows each hop, relative Location and all, and answers a
   // "manual" fetch with the 3xx.
