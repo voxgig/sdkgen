@@ -314,12 +314,15 @@ defmodule ProjectName.Omni do
     Code.ensure_loaded(ProjectName)
 
     # An accessor whose name Elixir or the client holds ends in `_entity`,
-    # numbered where another entity has that name.
+    # numbered where another entity has that name. The bare name comes last:
+    # it may be the client's own function, such as `test/2`.
     (Enum.map(["", "2", "3"], &(name <> "_entity" <> &1)) ++ [name])
     |> Enum.map(&String.to_atom/1)
     |> Enum.filter(&function_exported?(ProjectName, &1, 2))
-    |> Enum.map(&apply(ProjectName, &1, [client, nil]))
-    |> Enum.find(&(name == S.getprop(&1, "_name")))
+    |> Enum.find_value(fn accessor ->
+      ent = apply(ProjectName, accessor, [client, nil])
+      if name == S.getprop(ent, "_name"), do: ent
+    end)
   end
 
   @doc "Where a test sets the option of an id: the generator's path for it."

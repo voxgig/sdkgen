@@ -913,7 +913,8 @@ public class FeatureTimeoutBodyTest
             params (string Name, object? Value)[] more)
         {
             var opts = Map(("auth", Map(("active", false))),
-                ("feature", Map(("timeout", Map(("active", true), ("ms", ms))))));
+                ("feature", Map(("retry", Map(("active", false))),
+                    ("timeout", Map(("active", true), ("ms", ms))))));
             foreach (var (name, value) in more)
             {
                 opts[name] = value;
@@ -3027,6 +3028,9 @@ public class FeaturePagingTest
             "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
             "urls": ["/w?page=1", "/w?page=2"],
             "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a next link whose URL holds a comma", "query": ["page"],
+            "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+            "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
           {"name": "a page count beside a link that is not next", "query": ["page"],
             "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
             "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},

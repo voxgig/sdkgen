@@ -315,7 +315,7 @@
   (first (for [[ename ent] (vs/getprop (config/shared-config) "entity")
                :let [points (vs/getpath ent "op.load.points")]
                :when (and (vs/islist points) (some #(vs/islist (vs/getpath % "args.params")) (vec points)))
-               :let [accessor (requiring-resolve (symbol "sdk.api" ename))
+               :let [accessor (t/accessor ename)
                      load (requiring-resolve (symbol (str "sdk.entity." ename) "load"))]
                :when (and accessor load)]
            [ename accessor load])))

@@ -176,7 +176,7 @@
 
 ;; A list of the named entity on a client, and what it raised.
 (defn- entity-lister [entname]
-  (let [accessor (requiring-resolve (symbol "sdk.api" entname))
+  (let [accessor (t/accessor entname)
         list-op (requiring-resolve (symbol (str "sdk.entity." entname) "list"))]
     (fn [sdk]
       (try (list-op (accessor sdk nil) nil nil) nil
@@ -350,7 +350,7 @@
                      "system" (vs/jm "fetch" fetch)
                      "feature" (apply vs/jt features)
                      "extend" (vs/jt (:feature held)))))
-        accessor (requiring-resolve (symbol "sdk.api" entname))
+        accessor (t/accessor entname)
         list-op (requiring-resolve (symbol (str "sdk.entity." entname) "list"))]
     (list-op (accessor sdk nil) nil (vs/jm "explain" (vs/jm) "throw" false))
     sdk))

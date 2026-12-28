@@ -439,7 +439,7 @@ ${candidates(entity)}
            :let [entns (find-ns (symbol (str "sdk.entity." ename)))
                  binary (some-> entns (ns-resolve 'binary))
                  table (some-> entns (ns-resolve 'BINARY-SLOTS) deref)
-                 accessor (ns-resolve 'sdk.api (symbol ename))]
+                 accessor (t/accessor ename)]
            :when (and binary accessor)
            [slot ops] (sort-by key table)
            [way op side] [["read" (get ops "read") "response"] ["write" (get ops "write") "body"]]

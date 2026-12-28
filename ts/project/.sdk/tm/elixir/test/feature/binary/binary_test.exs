@@ -29,7 +29,7 @@ defmodule ProjectName.BinaryTestSlots do
   end
 
   def points(ename, opname) do
-    ent = S.getprop(S.getprop(ProjectName.Config.make_config(), "entity"), ename)
+    ent = S.getprop(S.getprop(ProjectName.Config.shared_config(), "entity"), ename)
     Enum.map(entries(S.getprop(S.getprop(S.getprop(ent, "op"), opname), "points")), &elem(&1, 1))
   end
 
@@ -46,7 +46,7 @@ defmodule ProjectName.BinaryTestSlots do
   def kinds, do: @kinds
 
   defp set_header?(name) do
-    own = S.getprop(S.getprop(ProjectName.Config.make_config(), "options"), "headers")
+    own = S.getprop(S.getprop(ProjectName.Config.shared_config(), "options"), "headers")
     String.downcase(name) in (@set_headers ++ for({key, _} <- entries(own), do: String.downcase(key)))
   end
 
@@ -144,7 +144,7 @@ defmodule ProjectName.BinaryTestSlots do
     sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
     bin? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
 
-    for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+    for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.shared_config(), "entity")),
         not session?(ename),
         {opname, op} <- sorted.(S.getprop(ent, "op")),
         {_, point} <- ents.(S.getprop(op, "points")) do
@@ -189,8 +189,8 @@ defmodule ProjectName.BinaryTestSlots do
       multipart: Enum.find(all, & &1.multipart),
       plugins: plugins,
       recorders: Enum.filter(["audit", "metrics"], featured),
-      netsim: S.getprop(S.getprop(ProjectName.Config.make_config(), "feature"), "netsim") != nil,
-      validate: S.getprop(S.getprop(ProjectName.Config.make_config(), "feature"), "validate") != nil
+      netsim: S.getprop(S.getprop(ProjectName.Config.shared_config(), "feature"), "netsim") != nil,
+      validate: S.getprop(S.getprop(ProjectName.Config.shared_config(), "feature"), "validate") != nil
     }
   end
 
@@ -200,7 +200,7 @@ defmodule ProjectName.BinaryTestSlots do
     f = found()
 
     f.read == nil and f.write == nil and f.multipart == nil and
-      not Enum.any?(entries(S.getprop(ProjectName.Config.make_config(), "entity")), fn {e, _} -> session?(e) end)
+      not Enum.any?(entries(S.getprop(ProjectName.Config.shared_config(), "entity")), fn {e, _} -> session?(e) end)
   end
 
   # A block that needs what this SDK lacks is left out, and says so once,
@@ -218,9 +218,21 @@ defmodule ProjectName.BinaryTestSlots do
     mod != nil and function_exported?(mod, :binary_session, 0)
   end
 
+  # One client names the module of every entity, and its nodes are then freed.
   defp module(ename) do
-    probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
-    mod = S.getprop(ProjectName.Omni.entity(probe, ename), "_module")
+    key = {__MODULE__, :modules}
+
+    if :persistent_term.get(key, nil) == nil do
+      :persistent_term.put(key, S.scope(fn ->
+        probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
+
+        for {name, _} <- entries(S.getprop(ProjectName.Config.shared_config(), "entity")), into: %{} do
+          {name, S.getprop(ProjectName.Omni.entity(probe, name), "_module")}
+        end
+      end))
+    end
+
+    mod = :persistent_term.get(key)[ename]
     if Code.ensure_loaded?(mod), do: mod
   end
 end
@@ -246,7 +258,7 @@ defmodule ProjectName.BinaryFeatureTest do
             slot? = &ProjectName.BinaryTestSlots.slot?/4
 
             all =
-              for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+              for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.shared_config(), "entity")),
                   not session?.(ename),
                   {opname, op} <- sorted.(S.getprop(ent, "op")),
                   {_, point} <- ents.(S.getprop(op, "points")) do
@@ -1137,7 +1149,7 @@ defmodule ProjectName.BinaryStoreTest do
             bin? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
 
             slots =
-              for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+              for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.shared_config(), "entity")),
                   opname <- ["load", "update", "patch", "create"],
                   {_, point} <- ents.(S.getpath(ent, "op." <> opname <> ".points")),
                   action <- [S.getprop(S.getprop(point, "select"), "$action")],
@@ -3940,7 +3952,7 @@ defmodule ProjectName.BinarySessionTest do
             ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
             probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
 
-            for {ename, ent} <- Enum.sort_by(ents.(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)),
+            for {ename, ent} <- Enum.sort_by(ents.(S.getprop(ProjectName.Config.shared_config(), "entity")), &elem(&1, 0)),
                 mod = S.getprop(ProjectName.Omni.entity(probe, ename), "_module"),
                 Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0),
                 {_, create} <- Enum.take(ents.(S.getpath(ent, "op.create.points")), 1) do

@@ -563,3 +563,8 @@
          (.put feature "hmac" hmac)
          (.put given "feature" feature)
          given)))))
+
+;; The client's accessor of the named entity, or nil. One whose name the
+;; client holds itself ends in an underscore.
+(defn accessor [ename]
+  (some #(requiring-resolve (symbol "sdk.api" %)) [(str ename "_") (str ename)]))
