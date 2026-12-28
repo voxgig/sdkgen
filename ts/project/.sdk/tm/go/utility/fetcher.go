@@ -660,8 +660,8 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 
 	var jsonBody any
 	unreadable := false
-	if len(bytes.TrimSpace(bodyBytes)) > 0 {
-		unreadable = json.Unmarshal(bodyBytes, &jsonBody) != nil
+	if text := JSONBytes(bodyBytes); len(bytes.TrimSpace(text)) > 0 {
+		unreadable = json.Unmarshal(text, &jsonBody) != nil
 	}
 
 	return map[string]any{

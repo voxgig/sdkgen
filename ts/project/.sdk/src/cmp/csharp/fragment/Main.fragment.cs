@@ -327,7 +327,8 @@ public class ProjectNameSDK
             var events = global::ProjectNameSdk.Util.SdkUtility.IsEventStream(status, headers);
 
             object? jsonData = null;
-            if (!noBody && global::Voxgig.Struct.StructUtils.GetProp(fm, "json") is Func<object?> jf)
+            if (!noBody && global::ProjectNameSdk.Response.HasBody(fm) &&
+                global::Voxgig.Struct.StructUtils.GetProp(fm, "json") is Func<object?> jf)
             {
                 // jf() returns null on parse error in our fetcher.
                 try

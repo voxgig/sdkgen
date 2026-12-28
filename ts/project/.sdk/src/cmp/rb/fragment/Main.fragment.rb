@@ -277,8 +277,9 @@ class ProjectNameSDK
       json_data = nil
       body_err = nil
       jf = ProjectNameStruct.getprop(fetched, "json")
+      reads = !no_body && jf.is_a?(Proc) && ProjectNameUtilities.body?(fetched)
       unless no_body
-        if jf.is_a?(Proc)
+        if reads
           begin
             json_data = jf.call
           rescue StandardError
@@ -294,7 +295,7 @@ class ProjectNameSDK
         end
       end
       # An answer whose body direct() does not read is let go.
-      ProjectNameUtilities.cancel_body(fetched) if no_body || !jf.is_a?(Proc)
+      ProjectNameUtilities.cancel_body(fetched) unless reads
 
       out = {
         "ok" => body_err.nil? && status >= 200 && status < 300,

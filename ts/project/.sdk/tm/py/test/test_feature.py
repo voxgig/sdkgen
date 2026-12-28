@@ -618,6 +618,18 @@ class TestCacheFeature:
             assert entry["snapshot"]["data"] is None, "the entry holds a parsed body beside the text"
             assert entry["size"] == len(text)
 
+    def test_a_byte_order_mark_stays_in_the_text_alone(self):
+        text = '\ufeff{"id":"w1"}'
+        server, calls = recording_server(lambda _n, _fd: {**make_texted('{"id":"w1"}'), "body": text})
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        for _ in range(2):
+            res = h.op(op="load", path="/w/1")
+            assert res["data"] == {"id": "w1"}
+            assert res["ctx"].response["body"] == text
+        assert len(calls) == 1
+        assert [entry["size"] for entry in h.feature("cache").store.values()] == [len(text)]
+
     # Read from its text, the price would be a float.
     @pytest.mark.parametrize("text", ["not-used", '{"id":"w1","price":1.5,"list":[1,{"deep":true}]}'])
     def test_values_come_back_as_the_transport_gave_them(self, text):
@@ -672,6 +684,14 @@ class TestCacheFeature:
         assert err is None and len(seen) == reads
         assert out["json"]() == want
         assert h.client._cache["bypass"] == 1
+        assert len(h.feature("cache").store) == 0
+
+    @pytest.mark.parametrize("bound", [0, -1])
+    def test_a_max_of_zero_or_below_stores_nothing(self, bound):
+        server, _calls = recording_server(lambda n, _fd: make_texted('"' + str(n) + '"'))
+        h = make_client([{"name": "cache", "options": {"max": bound}}], server=server)
+        assert [h.op(op="load")["data"] for _ in range(2)] == ["1", "2"]
+        assert h.client._cache == {"hit": 0, "miss": 0, "bypass": 2}
         assert len(h.feature("cache").store) == 0
 
     def test_bounds_the_text_of_the_store(self):
@@ -741,20 +761,23 @@ class TestCacheFeature:
 
     def test_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once(self):
         shapes = {}
-        for shape, reads, mtype in (("no reader", False, None), ("read by its json", True, None),
+        for shape, reads, mtype in (("no reader", False, None), ("a null body", True, None),
+                                    ("read by its json", True, None),
                                     ("another type than json", False, "audio/wav")):
             body = LetGo()
             answer = held(200, body)
             if not reads:
                 del answer["json"]
+            if "a null body" == shape:
+                answer.update(stream=body, body=None)
             if mtype is not None:
                 answer["headers"] = {"content-type": mtype}
             server, _calls = recording_server(lambda _n, _fd, answer=answer: answer)
             h = make_client([{"name": "cache"}], server=server)
             h.op(op="load", path="/w/1")
             shapes[shape] = body.released
-        assert {"no reader": 1, "read by its json": 0, "another type than json": 0} == shapes, \
-            "the answers were let go %s time(s)" % shapes
+        assert {"no reader": 1, "a null body": 1, "read by its json": 0,
+                "another type than json": 0} == shapes, "the answers were let go %s time(s)" % shapes
 
     def test_keys_on_the_request_headers(self):
         server, calls = recording_server()
@@ -1116,6 +1139,14 @@ class TestDebugFeature:
         assert len(seen) == 2
         assert seen[0]["headers"]["authorization"] == "[redacted]"
 
+    @pytest.mark.parametrize("bound", [0, -1])
+    def test_a_max_of_zero_or_below_keeps_nothing(self, bound):
+        seen = []
+        h = make_client([{"name": "debug", "options": {"max": bound, "onEntry": seen.append}}])
+        h.op(op="load")
+        h.op(op="list")
+        assert (len(h.client._debug["entries"]), len(seen)) == (0, 2)
+
     # Drives netsim as the simulated network: runnable only when this
     # SDK was generated with it (the harness skips absent features).
     @pytest.mark.skipif(not has_feature("netsim"),
@@ -1185,6 +1216,14 @@ class TestDebugFeature:
 # --- audit ---------------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("audit"), reason="audit not in this SDK")
 class TestAuditFeature:
+
+    @pytest.mark.parametrize("bound", [0, -1])
+    def test_a_max_of_zero_or_below_keeps_nothing(self, bound):
+        sink = []
+        h = make_client([{"name": "audit", "options": {"max": bound, "sink": sink.append}}])
+        h.op(op="load")
+        h.op(op="list")
+        assert (len(h.client._audit["records"]), len(sink)) == (0, 2)
 
     # Drives netsim as the simulated network: runnable only when this
     # SDK was generated with it (the harness skips absent features).

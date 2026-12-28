@@ -22,6 +22,7 @@ pub const CacheSnapshot = struct {
     status_text: []const u8,
     headers: Value,
     text: ?[]const u8 = null,
+    empty: bool = false,
     // The body, where it is these values rather than the text.
     data: ?Value = null,
 };
@@ -267,8 +268,9 @@ fn full(track: *CacheTrack, options: Value, more: usize) bool {
     return track.store.count() >= max or over(options, track.size + more);
 }
 
-// Whether this much text is over the bound.
+// Whether this much text is over the bound, as any is where the store may hold no entry.
 fn over(options: Value, size: usize) bool {
+    if (sup.fopt_int(options, "max", 256) < 1) return true;
     return sup.fopt_num(sup.fopt_map(options, "size"), "max", 33554432) < @as(f64, @floatFromInt(size));
 }
 
@@ -367,8 +369,8 @@ fn snapshot(res: Value) CacheSnapshot {
         }
     }
 
-    const jf = h.getp(res, "json");
-    if (jf != .function) transfer.cancelBody(res);
+    const readable = media.has_body(res);
+    if (!readable or h.getp(res, "json") != .function) transfer.cancelBody(res);
 
     const body = h.getp(res, "body");
     return .{
@@ -376,6 +378,7 @@ fn snapshot(res: Value) CacheSnapshot {
         .status_text = h.get_str(res, "statusText") orelse "",
         .headers = headers,
         .text = if (body == .string) body.string else null,
+        .empty = !readable,
     };
 }
 
@@ -383,7 +386,7 @@ fn snapshot(res: Value) CacheSnapshot {
 // where reading it gives what the answer's json gave, else a copy of those
 // values.
 fn keep(snap: *CacheSnapshot, res: Value) Value {
-    const given = h.call_json(h.getp(res, "json"));
+    const given = if (snap.empty) h.vnull() else h.call_json(h.getp(res, "json"));
     if (snap.text != null) {
         const data = bodyOf(snap);
         if (same(data, given)) return data;
@@ -395,7 +398,7 @@ fn keep(snap: *CacheSnapshot, res: Value) Value {
 // A body of one answer's own.
 fn bodyOf(snap: *const CacheSnapshot) Value {
     if (snap.data) |data| return h.clone(data);
-    return jsonparse.json_parse(snap.text orelse "") catch h.vnull();
+    return jsonparse.json_parse(jsonparse.json_text(snap.text orelse "")) catch h.vnull();
 }
 
 // Whether two bodies are the same in kind, in value and in order, which
@@ -451,10 +454,11 @@ fn replay(snap: *const CacheSnapshot, data: Value) Value {
             h.setp(headers, kv.key_ptr.*, kv.value_ptr.*);
         }
     }
+    const unread = if (snap.empty) h.vnull() else h.ja(&.{h.vstr("not-used")});
     return h.jo(&.{
         .{ "status", h.vnum(snap.status) },
         .{ "statusText", h.vstr(snap.status_text) },
-        .{ "body", if (snap.text) |text| h.vstr(text) else h.ja(&.{h.vstr("not-used")}) },
+        .{ "body", if (snap.text) |text| h.vstr(text) else unread },
         .{ "json", h.json_thunk(data) },
         .{ "headers", headers },
     });

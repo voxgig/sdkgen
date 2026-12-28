@@ -143,7 +143,7 @@ impl DebugFeature {
         let entry = ctx.util().clean(ctx, &entry);
 
         self.entries.push(entry.clone());
-        let max = fopt_int(&self.options, "max", 100) as usize;
+        let max = fopt_int(&self.options, "max", 100).max(0) as usize;
         while self.entries.len() > max {
             self.entries.remove(0);
         }

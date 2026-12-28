@@ -1,6 +1,10 @@
+import { each } from 'jostraca'
+import { KIT } from '@voxgig/apidef'
 import { canonScalarKey } from './canonType'
 import { exampleArgItems } from './opExample'
 import type { ArgItem } from './opExample'
+import { entityIdField, entityOps, exampleReach } from './opShape'
+import { optionPath } from './optionkey'
 import type { Language } from './language'
 
 
@@ -16,6 +20,12 @@ type ExampleParts = {
   v: string
   factory: string
   arg: string
+}
+
+type OwnFetchLoad = {
+  at: string[]
+  ent: any
+  idF: string | null
 }
 
 type Grammar = {
@@ -85,14 +95,30 @@ function exampleParts(language: Language, x: ExampleInput): ExampleParts {
 }
 
 
+// What a README's test calls on a client that a block gives a transport of its own: the load of the
+// first entity that keeps the JSON of its answer whole as its record, beside where the options hold
+// the transport. Null where the SDK has no such load, or the project retired the option.
+function ownFetchLoad(model: any): OwnFetchLoad | null {
+  const at = optionPath(model, 'system.fetch')
+  const ent = each(model.main[KIT].entity).find((e: any) => {
+    if (null == e || false === e.active || !entityOps(e).includes('load')) return false
+    const { pt } = exampleReach(e, 'load')
+    return '`body`' === pt?.t?.res && 'graphql' !== pt.k && 'json' === (pt.rs?.kind ?? 'json')
+  })
+  return null == at || null == ent ? null : { at: at.split('.'), ent, idF: entityIdField(ent) }
+}
+
+
 export {
   exampleParts,
   exampleValue,
   entityName,
+  ownFetchLoad,
 }
 
 export type {
   ExampleInput,
   ExampleParts,
   Grammar,
+  OwnFetchLoad,
 }

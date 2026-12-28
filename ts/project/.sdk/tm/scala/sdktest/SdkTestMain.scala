@@ -742,11 +742,12 @@ object SdkTestMain {
     // The answer a replay stands in for, its body unread, is let go once; one
     // read by its json, or passed by unread for another type, is not.
     { val shapes = new LinkedHashMap[String, Object]()
-      for (shape <- Seq("no reader", "read by its json", "another type than JSON")) {
+      for (shape <- Seq("no reader", "a null body", "read by its json", "another type than JSON")) {
         val body = new FhLetGo(); val rec = new FhRecorder()
         rec.reply = (n, fd) => {
           val res = fhHeld(200, body)
-          if ("read by its json" != shape) res.remove("json")
+          if ("a null body" == shape) { res.put("stream", body); res.put("body", null) }
+          else if ("read by its json" != shape) res.remove("json")
           if ("another type than JSON" == shape) res.put("headers", om("content-type" -> "audio/wav"))
           res
         }
@@ -754,8 +755,8 @@ object SdkTestMain {
         h.op(fhOp("load").withPath("/w/1"))
         shapes.put(shape, I(body.count))
       }
-      eq("cache.letGo", om("no reader" -> I(1), "read by its json" -> I(0), "another type than JSON" -> I(0)),
-        shapes) }
+      eq("cache.letGo", om("no reader" -> I(1), "a null body" -> I(1), "read by its json" -> I(0),
+        "another type than JSON" -> I(0)), shapes) }
   }
 
   private def jsonOf(res: Object): Object =
@@ -784,6 +785,17 @@ object SdkTestMain {
       eqI("cache.own.calls", 1, rec.calls.size()); eq("cache.own.text", text, hit.ctx.response.body)
       // An entry counts the values it holds beside its text.
       eqL("cache.own.size", text.length, f.size) }
+    // A byte-order mark stays in the text alone.
+    { val text = "\uFEFF{\"id\":\"w1\"}"
+      val rec = new FhRecorder(); val f = new CacheFeature()
+      rec.reply = (n, fd) => { val res = fhTexted("{\"id\":\"w1\"}", null); res.put("body", text); res }
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("ttl" -> I(10000))))
+      for (which <- Seq("miss", "hit")) {
+        val answer = h.op(fhOp("load").withPath("/w/1"))
+        check("cache.marked." + which, om("id" -> "w1") == answer.data, "got " + answer.data)
+        eq("cache.marked.text." + which, text, answer.ctx.response.body)
+      }
+      eqI("cache.marked.calls", 1, rec.calls.size()); eqL("cache.marked.size", text.length, f.size) }
     // Values come back as the transport gave them: from the text, each number
     // would be a Long.
     { def made(): JMap[String, Object] = om("id" -> "w1", "moons" -> I(3), "list" -> jl(I(1), om("deep" -> B(true))))
@@ -840,6 +852,13 @@ object SdkTestMain {
 
   // The bound on the text the whole store holds, and what gives it back.
   private def testCacheSizes(): Unit = {
+    for (max <- Seq(0, -1)) {
+      var calls = 0; val f = new CacheFeature()
+      val srv: FetcherFn = (c, u, fd) => { calls += 1; fhTexted("\"" + calls + "\"", null) }
+      val h = fhMake(srv, fhF(f, om("max" -> I(max))))
+      for (read <- Seq("1", "2")) eq("cache.max" + max + ".read" + read, read, h.op(fhOp("load")).data)
+      eqI("cache.max" + max + ".hit", 0, f.hit); eqI("cache.max" + max + ".miss", 0, f.miss)
+      eqI("cache.max" + max + ".bypass", 2, f.bypass); eqL("cache.max" + max + ".size", 0, f.size) }
     { val sizes = Map("/a" -> 40, "/b" -> 40, "/c" -> 40, "/large" -> 90, "/over" -> 101)
       var calls = 0; val f = new CacheFeature()
       val srv: FetcherFn = (c, u, fd) => {
@@ -1123,6 +1142,12 @@ object SdkTestMain {
   }
 
   private def testDebug(): Unit = {
+    for (max <- Seq(0, -1)) {
+      var seen = 0; val f = new DebugFeature()
+      val oe: Consumer[JMap[String, Object]] = (m) => seen += 1
+      val h = fhMake(null, fhF(f, om("max" -> I(max), "onEntry" -> oe)))
+      h.op(fhOp("load")); h.op(fhOp("list"))
+      eqI("debug.max" + max + ".kept", 0, f.entries.size()); eqI("debug.max" + max + ".onEntry", 2, seen) }
     { val seen = new ArrayList[JMap[String, Object]](); val f = new DebugFeature()
       val oe: Consumer[JMap[String, Object]] = (m) => seen.add(m)
       val h = fhMake(null, fhF(f, om("max" -> I(1), "onEntry" -> oe)))
@@ -1180,6 +1205,12 @@ object SdkTestMain {
   }
 
   private def testAudit(): Unit = {
+    for (max <- Seq(0, -1)) {
+      var sunk = 0; val f = new AuditFeature()
+      val sink: Consumer[JMap[String, Object]] = (m) => sunk += 1
+      val h = fhMake(null, fhF(f, om("max" -> I(max), "sink" -> sink)))
+      h.op(fhOp("load")); h.op(fhOp("list"))
+      eqI("audit.max" + max + ".kept", 0, f.records.size()); eqI("audit.max" + max + ".sunk", 2, sunk) }
     { val sunk = new ArrayList[JMap[String, Object]](); val f = new AuditFeature()
       val sink: Consumer[JMap[String, Object]] = (m) => sunk.add(m)
       val h = fhMake(null, fhF(new NetsimFeature(), om("failTimes" -> I(1), "failStatus" -> I(500))), fhF(f, om("actor" -> "svc", "max" -> I(5), "sink" -> sink)))
@@ -1700,6 +1731,95 @@ object SdkTestMain {
     check("transformResponse.noValue", out == null, "returned " + out)
     check("transformResponse.noValue.resdata", ctx.result.resdata == null, "resdata " + ctx.result.resdata)
   }
+
+  private def testFilePointErrorPastAByteOrderMark(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "load", "client" -> client, "utility" -> utility),
+      client.getRootCtx())
+    val body = "\uFEFF{\"id\":\"e1\"}".getBytes("UTF-8")
+    ctx.point = om("response" -> om("kind" -> "raw", "binary" -> B(true)))
+    ctx.response = new Response(om("status" -> I(422), "stream" -> new java.io.ByteArrayInputStream(body)))
+    ctx.result = new Result(om("status" -> I(422)))
+    utility.resultBody(ctx)
+    check("filePointError.marked", om("id" -> "e1") == ctx.result.body, "got " + ctx.result.body)
+  }
+
+  // ---- an answer and its body ----------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  // An answer, its json, what an operation and a raw request make of it, and
+  // the calls of json in two of each, without the cache and with it.
+  private final case class Answer(name: String, more: JMap[String, Object], json: () => Object,
+      operation: Seq[Object], direct: Seq[Object], calls: Int, cached: Int)
+
+  private def answers(): Seq[Answer] = {
+    val item: () => Object = () => om("id" -> "mock01")
+    val fails: () => Object = () => throw new IllegalStateException("no json")
+    val read = Seq[Object](B(true), item(), null)
+    val none = Seq[Object](B(true), null, null)
+    val failed = Seq[Object](B(false), null, "no json")
+    Seq(
+      Answer("one that names no body", om(), item, read, read, 4, 2),
+      Answer("a null body", om("body" -> null), item, none, none, 0, 0),
+      Answer("a 204", om("status" -> I(204)), item, none, none, 0, 0),
+      Answer("no length", om("headers" -> om("Content-Length" -> "0")), item, none, none, 0, 0),
+      Answer("a json that fails", om(), fails, failed, failed, 4, 4),
+      Answer("an HTTP failure", om("status" -> I(500)), fails,
+        Seq[Object](B(false), null, "request_status"), failed, 4, 4))
+  }
+
+  private def readAnswer(answer: Answer, feature: JMap[String, Object]): (Seq[Seq[Object]], Int) = {
+    var calls = 0
+    val json: Supplier[Object] = () => { calls += 1; answer.json() }
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => {
+      val res = om("status" -> I(200), "statusText" -> "OK", "headers" -> om(), "json" -> json)
+      res.putAll(answer.more)
+      res
+    }
+    val client = new ProjectNameSDK(SdkTestSupport.atPath(
+      om("feature" -> feature, "system" -> om("fetch" -> fetch))))
+    val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client)))
+    (out, calls)
+  }
+
+  private def operate(client: ProjectNameSDK): Seq[Object] = {
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "load", "client" -> client, "utility" -> utility),
+      client.getRootCtx())
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "GET",
+      "headers" -> om(), "step" -> "s"))
+    try {
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+      val code = if (ctx.result.err == null) null else fhErrCode(ctx.result.err)
+      Seq[Object](B(ctx.result.ok), ctx.result.body, code)
+    } catch { case e: IllegalStateException => Seq[Object](B(false), null, e.getMessage) }
+  }
+
+  private def ask(client: ProjectNameSDK): Seq[Object] =
+    try {
+      val res = client.direct(om("path" -> "b"))
+      Seq[Object](res.get("ok"), res.get("data"), res.get("err"))
+    } catch { case e: IllegalStateException => Seq[Object](B(false), null, e.getMessage) }
+
+  private def testAnswerBody(): Unit =
+    for (answer <- answers()) {
+      val want = Seq(answer.operation, answer.direct, answer.operation, answer.direct)
+      val (seen, calls) = readAnswer(answer, om())
+      check("answer." + answer.name, want == seen && answer.calls == calls,
+        "expected " + want + " in " + answer.calls + " calls of json, got " + seen + " in " + calls)
+    }
+
+  private def testAnswerBodyCached(): Unit =
+    if (Struct.getprop(Config.makeConfig(), "feature").asInstanceOf[JMap[String, Object]].get("cache") == null) {
+      println("answerBodyCached: no cache in this SDK")
+    } else for (answer <- answers()) {
+      val want = Seq(answer.operation, answer.direct, answer.operation, answer.direct)
+      val (seen, calls) = readAnswer(answer, om("cache" -> om("active" -> B(true), "ttl" -> I(10000))))
+      check("answerCached." + answer.name, want == seen && answer.cached == calls,
+        "expected " + want + " in " + answer.cached + " calls of json, got " + seen + " in " + calls)
+    }
 
   // ---- the explain record --------------------------------------------------
 
@@ -2649,6 +2769,8 @@ object SdkTestMain {
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
+      "filePointErrorPastAByteOrderMark" -> testFilePointErrorPastAByteOrderMark,
+      "answerBody" -> testAnswerBody, "answerBodyCached" -> testAnswerBodyCached,
       "directLetsGo" -> testDirectLetsGo, "failedAnswerLetsGo" -> testFailedAnswerLetsGo,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,

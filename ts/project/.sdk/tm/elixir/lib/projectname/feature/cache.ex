@@ -76,27 +76,35 @@ defmodule ProjectName.Feature.Cache do
             do: lifetime(S.getprop(res, "headers"), option(opts, "ttl", 5000)),
             else: 0
 
-        if ttl > 0 do
-          {snap, data} = keep(snapshot(res), res)
-          size = size_of(snap)
+        case if(ttl > 0, do: call_json(res)) do
+          nil ->
+            track(f, "bypass")
+            {res, err}
 
-          # keep/1, as a value handed on as it came may hold a node.
-          entry = %{expiry: now + ttl, scope: scope(url), size: size,
-                    snapshot: :erlang.term_to_binary(S.keep(snap))}
+          # Not stored: the operation meets the failure.
+          {:error, failed} ->
+            track(f, "bypass")
+            given = Enum.flat_map(H.entries(res), fn {k, v} -> [k, v] end)
+            {S.setprop(S.jm(given), "json", fn -> raise failed end), nil}
 
-          F.locked(f, fn ->
-            if size > size_max(opts) do
-              track(f, "bypass")
-            else
-              put(f, opts, key, entry)
-              track(f, "miss")
-            end
-          end)
+          {:ok, given} ->
+            {snap, data} = keep(snapshot(res), given)
+            size = size_of(snap)
 
-          {replay(snap, data), nil}
-        else
-          track(f, "bypass")
-          {res, err}
+            # keep/1, as a value handed on as it came may hold a node.
+            entry = %{expiry: now + ttl, scope: scope(url), size: size,
+                      snapshot: :erlang.term_to_binary(S.keep(snap))}
+
+            F.locked(f, fn ->
+              if size > size_max(opts) do
+                track(f, "bypass")
+              else
+                put(f, opts, key, entry)
+                track(f, "miss")
+              end
+            end)
+
+            {replay(snap, data), nil}
         end
 
       entry ->
@@ -156,7 +164,12 @@ defmodule ProjectName.Feature.Cache do
     end
   end
 
-  defp size_max(opts), do: option(S.getprop(opts, "size"), "max", 33_554_432)
+  # No text where the store may hold no entry.
+  defp size_max(opts) do
+    if option(opts, "max", 256) < 1,
+      do: -1,
+      else: option(S.getprop(opts, "size"), "max", 33_554_432)
+  end
 
   defp header_text(nil), do: nil
   defp header_text(v) when is_binary(v), do: v
@@ -293,7 +306,8 @@ defmodule ProjectName.Feature.Cache do
   end
 
   defp snapshot(res) do
-    unless S.isfunc(S.getprop(res, "json")), do: ProjectName.Transfer.cancel_body(res)
+    full = ProjectName.Response.has_body?(res)
+    unless full and S.isfunc(S.getprop(res, "json")), do: ProjectName.Transfer.cancel_body(res)
     headers = S.jm([])
     raw = S.getprop(res, "headers")
 
@@ -307,29 +321,27 @@ defmodule ProjectName.Feature.Cache do
       status: S.getprop(res, "status"),
       status_text: S.getprop(res, "statusText"),
       headers: values(headers),
-      text: text(res)
+      text: text(res),
+      empty: not full
     }
   end
 
+  # What the answer's json gave, or what it raised.
   defp call_json(res) do
     jf = S.getprop(res, "json")
 
-    if S.isfunc(jf) do
-      try do
-        jf.()
-      rescue
-        _ -> nil
-      end
-    else
-      nil
+    try do
+      {:ok, if(S.isfunc(jf) and ProjectName.Response.has_body?(res), do: jf.())}
+    rescue
+      failed -> {:error, failed}
     end
   end
 
   # The snapshot with its body, and the body of this answer. It keeps the text
   # where reading it gives what the answer's json gave, else a copy of those
   # values.
-  defp keep(snap, res) do
-    given = values(call_json(res))
+  defp keep(snap, given) do
+    given = values(given)
     texted = snap.text != nil and read(snap.text) === given
     {if(texted, do: snap, else: Map.put(snap, :values, given)), Json.build(given)}
   end
@@ -340,6 +352,7 @@ defmodule ProjectName.Feature.Cache do
 
   # The text as the transport reads it: a blank one gives no value.
   defp read(text) do
+    text = ProjectName.Media.json_text(text)
     if String.trim(text) == "", do: nil, else: Json.read(text)
   rescue
     _ -> :unread
@@ -383,7 +396,7 @@ defmodule ProjectName.Feature.Cache do
     S.jm([
       "status", snap.status,
       "statusText", snap.status_text,
-      "body", snap.text || ["not-used"],
+      "body", if(snap.empty, do: nil, else: snap.text || ["not-used"]),
       "json", fn -> data end,
       "headers", Json.build(snap.headers)
     ])

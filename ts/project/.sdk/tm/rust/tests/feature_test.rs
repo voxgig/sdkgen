@@ -1044,6 +1044,29 @@ fn feature_cache_each_answer_has_a_body_of_its_own() {
     assert_eq!(text.len(), f.borrow().track.borrow().size);
 }
 
+#[test]
+fn feature_cache_a_byte_order_mark_stays_in_the_text_alone() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let text = "\u{FEFF}{\"id\":\"w1\"}";
+    let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+        let res = fh_texted(r#"{"id":"w1"}"#, Value::Noval);
+        setp(&res, "body", Value::str(text));
+        Ok(res)
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    for _ in 0..2 {
+        let answer = fh_cache_read(&h, "/w/1");
+        assert_eq!(r#"{"id":"w1"}"#, compact(&answer.data));
+        let body = answer.ctx.response.borrow().as_ref().map(|res| res.borrow().body.clone());
+        assert_eq!(Some(Value::str(text)), body);
+    }
+    assert_eq!(1, calls.borrow().len());
+    assert_eq!(text.len(), f.borrow().track.borrow().size);
+}
+
 // Text has no infinite number: read from it, this one would be null.
 #[test]
 fn feature_cache_values_come_back_as_the_transport_gave_them() {
@@ -1148,6 +1171,27 @@ fn feature_cache_hands_on_unread_what_it_will_not_store() {
         assert_eq!(want, call_json(&getp(&out, "json")), "{}", what);
         let track = f.borrow().track.clone();
         assert_eq!((1, 0), (track.borrow().bypass, track.borrow().size), "{}", what);
+    }
+}
+
+#[test]
+fn feature_cache_a_max_of_zero_or_below_stores_nothing() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    for max in [0.0, -1.0] {
+        let (server, _calls) = fh_recorder(Some(Rc::new(|n, _fd| {
+            Ok(fh_texted(&format!("\"{}\"", n), Value::Noval))
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let options = jo(vec![("max", Value::Num(max))]);
+        let h = fh_make(Some(server), vec![(fr(&f), options)]);
+        for read in ["1", "2"] {
+            assert_eq!(Value::str(read), h.op(opspec("load")).data, "max {}", max);
+        }
+        let track = f.borrow().track.clone();
+        let t = track.borrow();
+        assert_eq!((0, 0, 2, 0), (t.hit, t.miss, t.bypass, t.size), "max {}", max);
     }
 }
 
@@ -2048,6 +2092,32 @@ fn feature_telemetry_inactive_records_nothing() {
 // --- debug ----------------------------------------------------------------------
 
 #[test]
+fn feature_debug_a_max_of_zero_or_below_keeps_nothing() {
+    if !fh_present(&["debug"]) {
+        return;
+    }
+    for max in [0.0, -1.0] {
+        let seen = Rc::new(RefCell::new(0));
+        let count = seen.clone();
+        let on_entry = vfn(move |_e| {
+            *count.borrow_mut() += 1;
+            Value::Noval
+        });
+        let f = Rc::new(RefCell::new(DebugFeature::new()));
+        let options = jo(vec![("max", Value::Num(max)), ("onEntry", on_entry)]);
+        let h = fh_make(None, vec![(fr(&f), options)]);
+        h.op(opspec("load"));
+        h.op(opspec("list"));
+        assert_eq!(
+            (0, 2),
+            (f.borrow().entries.len(), *seen.borrow()),
+            "max {}",
+            max
+        );
+    }
+}
+
+#[test]
 fn feature_debug_redacts_and_honours_onentry_max() {
     if !fh_present(&["debug"]) {
         return;
@@ -2241,6 +2311,32 @@ fn feature_debug_trace_keeps_the_body_size_never_a_sensitive_field() {
 }
 
 // --- audit ----------------------------------------------------------------------
+
+#[test]
+fn feature_audit_a_max_of_zero_or_below_keeps_nothing() {
+    if !fh_present(&["audit"]) {
+        return;
+    }
+    for max in [0.0, -1.0] {
+        let sunk = Rc::new(RefCell::new(0));
+        let count = sunk.clone();
+        let sink = vfn(move |_r| {
+            *count.borrow_mut() += 1;
+            Value::Noval
+        });
+        let f = Rc::new(RefCell::new(AuditFeature::new()));
+        let options = jo(vec![("max", Value::Num(max)), ("sink", sink)]);
+        let h = fh_make(None, vec![(fr(&f), options)]);
+        h.op(opspec("load"));
+        h.op(opspec("list"));
+        assert_eq!(
+            (0, 2),
+            (f.borrow().records.len(), *sunk.borrow()),
+            "max {}",
+            max
+        );
+    }
+}
 
 #[test]
 fn feature_audit_one_record_per_op_sink_actor() {

@@ -827,7 +827,7 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
     parsed = call_json(jf);
   } else {
     voxgig_value* raw = getp(res, "body");
-    parsed = voxgig_is_string(raw) ? json_parse(voxgig_as_string(raw)) : raw;
+    parsed = voxgig_is_string(raw) ? json_parse(json_text(voxgig_as_string(raw))) : raw;
   }
 
   const char* token = get_str(parsed, x->response);

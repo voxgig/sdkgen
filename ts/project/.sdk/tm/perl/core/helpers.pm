@@ -59,6 +59,20 @@ sub rb_truthy {
   return 1;
 }
 
+# Whether a value was given. A false is one, undef and a JSON null are not.
+sub given {
+  my ($v) = @_;
+  return defined $v && !Voxgig::Struct::is_none($v) && !Voxgig::Struct::is_jnull($v) ? 1 : 0;
+}
+
+# A value as its text in a URL. A JSON library's own boolean reads as 1 or 0.
+sub wire_text {
+  my ($v) = @_;
+  return '' . $v unless Voxgig::Struct::is_jbool($v)
+    || (Scalar::Util::blessed($v) // '') =~ /\A(?:JSON::PP|Types::Serialiser)::Boolean\z/;
+  return $v ? 'true' : 'false';
+}
+
 # `== true`: a JSON true, or a plain truthy Perl scalar (1, "x", ...).
 sub is_true {
   my ($v) = @_;

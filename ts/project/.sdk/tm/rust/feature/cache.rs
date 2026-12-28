@@ -8,10 +8,11 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_json, get_str, getp, jo, json_thunk, setp};
+use crate::core::response::has_body;
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::jsonparse::json_parse;
-use crate::utility::media::{bytes_value, is_json_media};
+use crate::utility::media::{bytes_value, is_json_media, json_text};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -20,6 +21,7 @@ pub struct CacheSnapshot {
     status_text: String,
     headers: Value,
     text: Option<String>,
+    empty: bool,
     // The body, where it is these values rather than the text.
     data: Option<Value>,
 }
@@ -151,7 +153,12 @@ fn through(
     let out = inner(ctx, url, fetchdef);
 
     if let Ok(res) = &out {
-        let size_max = fopt_num(&fopt_map(options, "size"), "max", 33554432.0);
+        // No text where the store may hold no entry.
+        let size_max = if fopt_int(options, "max", 256) < 1 {
+            -1.0
+        } else {
+            fopt_num(&fopt_map(options, "size"), "max", 33554432.0)
+        };
         let ttl = if storable(res, size_max) {
             lifetime(&getp(res, "headers"), fopt_int(options, "ttl", 5000))
         } else {
@@ -343,10 +350,11 @@ fn snapshot(res: &Value) -> (CacheSnapshot, Value) {
             Value::Str(text) => Some(text),
             _ => None,
         },
+        empty: !has_body(res),
         data: None,
     };
 
-    let given = call_json(&getp(res, "json"));
+    let given = if snap.empty { Value::Noval } else { call_json(&getp(res, "json")) };
     if snap.text.is_some() {
         let data = body(&snap);
         if same(&data, &given) {
@@ -362,7 +370,7 @@ fn snapshot(res: &Value) -> (CacheSnapshot, Value) {
 fn body(snap: &CacheSnapshot) -> Value {
     match (&snap.data, &snap.text) {
         (Some(data), _) => vs::clone(data),
-        (None, Some(text)) => json_parse(text).unwrap_or(Value::Noval),
+        (None, Some(text)) => json_parse(json_text(text)).unwrap_or(Value::Noval),
         (None, None) => Value::Noval,
     }
 }
@@ -408,6 +416,7 @@ fn replay(snap: &CacheSnapshot, data: Value) -> Value {
             "body",
             match &snap.text {
                 Some(text) => Value::str(text.clone()),
+                None if snap.empty => Value::Null,
                 None => bytes_value(b"not-used"),
             },
         ),

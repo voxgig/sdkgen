@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Fetcher.php';
+require_once __DIR__ . '/../utility/Media.php';
 require_once __DIR__ . '/../utility/Option.php';
 require_once __DIR__ . '/../utility/PrepareHeaders.php';
 require_once __DIR__ . '/../utility/PrepareAuth.php';
@@ -779,7 +780,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $payload = is_callable($jf) ? $jf() : (is_array($res) ? ($res['body'] ?? null) : null);
 
         if (is_string($payload)) {
-            $decoded = json_decode($payload, true);
+            $decoded = json_decode(ProjectNameMedia::jsonText($payload), true);
             $payload = JSON_ERROR_NONE === json_last_error() ? $decoded : null;
         }
         if (is_object($payload)) {

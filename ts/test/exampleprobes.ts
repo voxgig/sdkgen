@@ -1,14 +1,24 @@
-// The test-mode examples of the READMEs, run as printed: a program per language that holds each
-// example, names it on a line of its own first, and prints the record after one that does not.
+// Examples of the READMEs, run as printed: a program per language that holds each example, names it
+// on a line of its own first, and prints the record after one that does not.
 
 import { printedLines } from './mediaprobes'
 
 // `example <i>`, then what that example prints.
 const mark = (i: number) => 'example ' + i
 
-// Which examples printed the record they loaded, whose parent is `planet_id: example...`.
-function exampleRecords(out: string): boolean[] {
-  return printedLines(out).join('\n').split(/^example \d+$/m).slice(1).map((part) => /planet_id\W.{0,24}?example/.test(part))
+// What each example printed of the record it loaded: `example`, the parent a test-mode one seeds,
+// or `mock01`, the id the transport example answers.
+function exampleRecords(out: string): (string | null)[] {
+  return printedLines(out).join('\n').split(/^example \d+$/m).slice(1)
+    .map((part) => /\bplanet_id\W.{0,24}?(example)|\bid\W.{0,24}?(mock01)/.exec(part))
+    .map((said) => said?.[1] ?? said?.[2] ?? null)
+}
+
+// The client a README gives a transport of its own, with the call its test-mode example makes.
+function transportExample(name: string, transport: string, testMode: string): string {
+  return 'ocaml' === name ?
+    'let () =\n' + transport.replace(/\bignore client\s*$/, '') + testMode.slice(testMode.indexOf('(* Entity ops')) :
+    transport + '\n\n' + testMode.slice(testMode.lastIndexOf('\n\n') + 2)
 }
 
 const joined = (examples: string[], write: (code: string, i: number) => string) =>
@@ -87,7 +97,8 @@ use DemoSDK;
 ${joined(examples, (code, i) => `print "${mark(i)}\\n";
 {
 ${code}
-print 'planet_id ', $leaf->data_get->{planet_id}, "\\n";
+my $record = $leaf->data_get;
+print "$_ $record->{$_}\\n" for sort keys %$record;
 }`)}
 `
 
@@ -98,7 +109,7 @@ local sdk = require("demo_sdk")
 ${joined(examples, (code, i) => `print("${mark(i)}")
 do
 ${code}
-print("planet_id " .. tostring(result:data_get().planet_id))
+for name, value in pairs(result:data_get()) do print(name .. " " .. tostring(value)) end
 end`)}
 `
 
@@ -186,7 +197,9 @@ import XCTest
 final class ExampleProbeTest: XCTestCase {
 ${joined(examples, (code, i) => `  func example${i}() throws {
 ${code}
-    print("planet_id " + (gp((leaf.asNative as! Entity).data(), "planet_id").asString ?? "none"))
+    for name in ["id", "planet_id"] {
+      print(name + " " + (gp((leaf.asNative as! Entity).data(), name).asString ?? "none"))
+    }
   }
 `)}
   func testExampleProbe() throws {
@@ -212,7 +225,7 @@ end
 const clojure = (examples: string[]) => joined(examples, (code, i) => `
 (println "${mark(i)}")
 ${code}
-(println (str "planet_id " (vs/getprop ((:data-get leaf)) "planet_id")))
+(doseq [field ["id" "planet_id"]] (println (str field " " (vs/getprop ((:data-get leaf)) field))))
 `)
 
 
@@ -230,13 +243,16 @@ ${joined(examples, (_code, i) => `    println!("${mark(i)}");
 `
 
 
+const C_FUNCTION = /^static [\s\S]*?^\}$/gm
+
 // The tests reach core/api.h by its bare name.
 const c = (examples: string[]) => `
 #include "api.h"
 #include <stdio.h>
 
-${joined(examples, (code, i) => `static int example_${i}(void) {
-${without(code, /^#include /)}
+${joined(examples, (code, i) => `${(code.match(C_FUNCTION) ?? []).join('\n')}
+static int example_${i}(void) {
+${without(code, /^#include /).replace(C_FUNCTION, '')}
 if (NULL != err || NULL == result) {
   fprintf(stderr, "failed: %s\\n", err ? err->msg : "no result");
   return 1;
@@ -313,4 +329,5 @@ function exampleProbes(examples: string[]): Record<string, string> {
 export {
   exampleProbes,
   exampleRecords,
+  transportExample,
 }

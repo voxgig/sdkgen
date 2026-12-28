@@ -7,6 +7,7 @@ import javax.crypto.spec.SecretKeySpec
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
+import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.Media
@@ -43,6 +44,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     var statusText: String = ""
     var headers: MutableMap<String, Any?> = linkedMapOf()
     var text: String? = null
+    var empty: Boolean = false
     // Whether the body is these values rather than the text.
     var valued: Boolean = false
     var data: Any? = null
@@ -131,8 +133,16 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
 
     if (ttl > 0) {
       val rm = res as Map<*, *>
+      val given: Any?
+      try {
+        given = if (Response.hasBody(rm)) (rm["json"] as? Supplier<*>)?.get() else null
+      } catch (failed: Exception) {
+        // Not stored: the operation meets the failure.
+        bypassed()
+        return LinkedHashMap<Any?, Any?>(rm).also { it["json"] = Supplier<Any?> { throw failed } }
+      }
       val snapshot = snapshot(rm)
-      val data = keep(snapshot, rm)
+      val data = keep(snapshot, given)
       val entry = CacheEntry()
       entry.expiry = now + ttl
       entry.scope = scope(url)
@@ -211,7 +221,8 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     snap.status = FeatureOptions.fresStatus(res)
     snap.statusText = res["statusText"] as? String ?: ""
     snap.text = res["body"] as? String
-    if (snap.text == null && res["json"] !is Supplier<*>) {
+    snap.empty = !Response.hasBody(res)
+    if (snap.text == null && (snap.empty || res["json"] !is Supplier<*>)) {
       release(res)
     }
     val headers = res["headers"]
@@ -230,7 +241,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     val out = linkedMapOf<String, Any?>()
     out["status"] = snap.status
     out["statusText"] = snap.statusText
-    out["body"] = snap.text ?: "not-used".toByteArray()
+    out["body"] = if (snap.empty) null else snap.text ?: "not-used".toByteArray()
     out["json"] = Supplier<Any?> { data }
     out["headers"] = LinkedHashMap(snap.headers)
     return out
@@ -255,8 +266,10 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     }
   }
 
+  // No text where the store may hold no entry.
   private fun sizeMax(): Long =
-    FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432.0).toLong()
+    if (FeatureOptions.foptInt(this.options, "max", 256) < 1) -1L
+    else FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432.0).toLong()
 
   companion object {
     private val SAFE_METHODS = listOf("GET", "HEAD")
@@ -305,8 +318,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     // The body of this answer, once the snapshot has it too. It keeps the
     // text where reading it gives what the answer's json gave, else a copy of
     // those values.
-    private fun keep(snap: CacheSnapshot, res: Map<*, *>): Any? {
-      val given = (res["json"] as? Supplier<*>)?.get()
+    private fun keep(snap: CacheSnapshot, given: Any?): Any? {
       if (snap.text != null) {
         val data = body(snap)
         if (same(data, given)) {
@@ -320,7 +332,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
 
     // A body of one answer's own.
     private fun body(snap: CacheSnapshot): Any? =
-      if (snap.valued) Struct.clone(snap.data) else Json.parseOrNull(snap.text)
+      if (snap.valued) Struct.clone(snap.data) else Json.parseOrNull(snap.text?.let { Media.jsonText(it) })
 
     // Whether two bodies are the same in kind, in value and in order, which
     // Map.equals does not read. What the parser never makes is not the same.

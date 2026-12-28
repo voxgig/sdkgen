@@ -626,6 +626,142 @@ public class PipelineTest
     }
 
     [Fact]
+    public void ResultBodyReadsAFilePointsJsonErrorPastAByteOrderMark()
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        var body = System.Text.Encoding.UTF8.GetBytes("\uFEFF{\"id\":\"e1\"}");
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["response"] = new Dictionary<string, object?> { ["kind"] = "raw", ["binary"] = true },
+        };
+        ctx.Response = new Response(new Dictionary<string, object?>
+        {
+            ["status"] = 422, ["stream"] = new System.IO.MemoryStream(body),
+        });
+        ctx.Result = new Result(new Dictionary<string, object?> { ["status"] = 422 });
+        utility.ResultBody(ctx);
+        Assert.Equal("e1", StructUtils.GetProp(ctx.Result.Body, "id"));
+    }
+
+    // --- an answer and its body -------------------------------------------------
+    // A transport may answer with its json alone, as the README's does.
+
+    // An answer, its json, what an operation and a raw request make of it, and
+    // the calls of json in two of each, without the cache and with it.
+    private sealed record Shape(string Name, Dictionary<string, object?> More, Func<object?> Json,
+        string Operation, string Direct, int Calls, int Cached);
+
+    private static string Outcome(object? ok, object? body, string? error)
+    {
+        return ok + " " + StructUtils.Jsonify(body, 0) + " " + error;
+    }
+
+    private static List<Shape> Shapes()
+    {
+        Func<object?> item = () => new Dictionary<string, object?> { ["id"] = "mock01" };
+        Func<object?> fails = () => throw new InvalidOperationException("no json");
+        var read = Outcome(true, item(), null);
+        var none = Outcome(true, null, null);
+        var failed = Outcome(false, null, "no json");
+        return new List<Shape>
+        {
+            new("one that names no body", new Dictionary<string, object?>(), item, read, read, 4, 2),
+            new("a null body", new Dictionary<string, object?> { ["body"] = null }, item, none, none, 0, 0),
+            new("a 204", new Dictionary<string, object?> { ["status"] = 204 }, item, none, none, 0, 0),
+            new("no length", new Dictionary<string, object?>
+            {
+                ["headers"] = new Dictionary<string, object?> { ["Content-Length"] = "0" },
+            }, item, none, none, 0, 0),
+            new("a json that fails", new Dictionary<string, object?>(), fails, failed, failed, 4, 4),
+            new("an HTTP failure", new Dictionary<string, object?> { ["status"] = 500 }, fails,
+                Outcome(false, null, "request_status"), failed, 4, 4),
+        };
+    }
+
+    private static string Operate(ProjectNameSDK client)
+    {
+        var utility = client.GetUtility();
+        var ctx = PlCtx(client, utility, null);
+        ctx.Spec = ReqSpec();
+        utility.MakeRequest(ctx);
+        utility.MakeResponse(ctx);
+        var err = ctx.Result!.Err;
+        return Outcome(ctx.Result.Ok, ctx.Result.Body, err is ProjectNameError e ? e.Code : err?.Message);
+    }
+
+    private static string Ask(ProjectNameSDK client)
+    {
+        try
+        {
+            var res = client.Direct(new Dictionary<string, object?> { ["path"] = "b" });
+            return Outcome(res.GetValueOrDefault("ok"), res.GetValueOrDefault("data"),
+                (res.GetValueOrDefault("err") as Exception)?.Message);
+        }
+        catch (InvalidOperationException err)
+        {
+            return Outcome(false, null, err.Message);
+        }
+    }
+
+    private static void ReadAnswers(bool cached)
+    {
+        foreach (var answer in Shapes())
+        {
+            var calls = 0;
+            Func<object?> json = () =>
+            {
+                calls++;
+                return answer.Json();
+            };
+            Func<string, Dictionary<string, object?>, object?> fetch = (_, _) =>
+            {
+                var res = new Dictionary<string, object?>
+                {
+                    ["status"] = 200,
+                    ["statusText"] = "OK",
+                    ["headers"] = new Dictionary<string, object?>(),
+                    ["json"] = json,
+                };
+                foreach (var kv in answer.More)
+                {
+                    res[kv.Key] = kv.Value;
+                }
+                return res;
+            };
+            var feature = new Dictionary<string, object?>();
+            if (cached)
+            {
+                feature["cache"] = new Dictionary<string, object?> { ["active"] = true, ["ttl"] = 10000 };
+            }
+            var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+            {
+                ["feature"] = feature,
+                ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
+            }));
+            for (var i = 0; i < 2; i++)
+            {
+                Assert.Equal(answer.Name + ": " + answer.Operation, answer.Name + ": " + Operate(client));
+                Assert.Equal(answer.Name + ": " + answer.Direct, answer.Name + ": " + Ask(client));
+            }
+            Assert.Equal(answer.Name + ": " + (cached ? answer.Cached : answer.Calls), answer.Name + ": " + calls);
+        }
+    }
+
+    [Fact]
+    public void AnAnswerIsReadByItsJsonUnlessItSaysItHasNoBody()
+    {
+        ReadAnswers(false);
+    }
+
+    [Fact]
+    public void AnAnswerReadsTheSameThroughTheCache()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        ReadAnswers(true);
+    }
+
+    [Fact]
     public void MakeRequestGuardsMissingSpec()
     {
         var (client, _) = PlClient(null);

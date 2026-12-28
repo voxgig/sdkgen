@@ -40,7 +40,7 @@ module ProjectNameUtilities
       param_items.each do |item|
         key = item[0]
         val = item[1]
-        if val && key.is_a?(String)
+        if !val.nil? && key.is_a?(String)
           placeholder = "{#{key}}"
           val_str = val.is_a?(String) ? val : val.to_s
           # A whole . or .. is a dot segment, which moves the request to another route.
@@ -72,7 +72,7 @@ module ProjectNameUtilities
       query_items.each do |item|
         key = item[0]
         val = item[1]
-        if val && key.is_a?(String)
+        if !val.nil? && key.is_a?(String)
           MakeUrlQueryPairs.call(ctx, key, val).each do |pair|
             url += qsep + pair
             qsep = "&"

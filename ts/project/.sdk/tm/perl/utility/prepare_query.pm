@@ -74,7 +74,7 @@ $REGISTRY{prepare_query} = sub {
   if ($items) {
     for my $item (@$items) {
       my ($key, $val) = @$item;
-      next unless ProjectNameHelpers::rb_truthy($val) && defined $key && !ref $key;
+      next unless ProjectNameHelpers::given($val) && defined $key && !ref $key;
       next if '$action' eq $key;
       next if grep { defined $_ && !ref $_ && $_ eq $key } @$params;
       $out->{exists $wire{$key} ? $wire{$key} : $key} = $val;

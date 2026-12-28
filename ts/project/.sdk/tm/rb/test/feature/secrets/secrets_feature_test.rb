@@ -113,8 +113,9 @@ class SecretsFeatureTest < Minitest::Test
 
   class Wire
     # `expires` is the expires_in on each token, when set; past `tokenok`
-    # purchases the token endpoint answers 500.
-    attr_accessor :apistatus, :tokens, :tokenpath, :respfield, :expires, :tokenok
+    # purchases the token endpoint answers 500. With `marked` it answers by its
+    # text alone, after a byte-order mark.
+    attr_accessor :apistatus, :tokens, :tokenpath, :respfield, :expires, :tokenok, :marked
 
     def initialize
       @calls = []
@@ -126,6 +127,7 @@ class SecretsFeatureTest < Minitest::Test
       @apicalls = 0
       @expires = nil
       @tokenok = nil
+      @marked = false
       @lock = Mutex.new
     end
 
@@ -160,6 +162,7 @@ class SecretsFeatureTest < Minitest::Test
           @issued += 1
           payload = { @respfield => token }
           payload["expires_in"] = @expires unless @expires.nil?
+          return [{ "status" => 200, "headers" => {}, "body" => "\uFEFF" + JSON.generate(payload) }, nil] if @marked
           return [{ "status" => 200, "statusText" => "OK", "headers" => {},
                     "json" => -> { payload } }, nil]
         end
@@ -871,6 +874,20 @@ class SecretsFeatureTest < Minitest::Test
 
   # -------------------------------------------------------------------
   # The access-token exchange.
+
+  def test_an_exchange_answered_by_its_text_alone_is_read_past_a_byte_order_mark
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    wire = Wire.new
+    wire.marked = true
+    client = secrets_client(wire, {
+      "feature" => secrets_opts({ "name" => "refresh_token", "exchange" => { "active" => true } }),
+    })
+
+    client.direct({ "path" => "/thing" })
+
+    assert_equal 1, wire.api.length
+    assert_credential wire.api[0]["auth"], "ACCESS01"
+  end
 
   def test_the_refresh_token_buys_an_access_token_and_a_spent_one_is_rebought_once
     setenv("REFRESH_TOKEN", "REFRESH01")

@@ -891,6 +891,11 @@ func TestFeatureCache(t *testing.T) {
 				delete(res, "json")
 				return res
 			},
+			"a null body": func(body *fhLetGo) map[string]any {
+				res := fhHeld(200, body)
+				res["stream"], res["body"] = body, nil
+				return res
+			},
 			"read by its json": func(body *fhLetGo) map[string]any { return fhHeld(200, body) },
 			"another type than json": func(body *fhLetGo) map[string]any {
 				res := fhHeld(200, body)
@@ -909,7 +914,7 @@ func TestFeatureCache(t *testing.T) {
 			h.op(fhOpSpec{op: "load", path: "/w/1"})
 			got[shape] = body.count()
 		}
-		want := map[string]int{"no reader": 1, "read by its json": 0, "another type than json": 0}
+		want := map[string]int{"no reader": 1, "a null body": 1, "read by its json": 0, "another type than json": 0}
 		if !reflect.DeepEqual(want, got) {
 			t.Fatalf("the answers were let go %v time(s), not %v", got, want)
 		}
@@ -969,6 +974,31 @@ func TestFeatureCache(t *testing.T) {
 			if snapshot := entry.FieldByName("snapshot").Elem(); !snapshot.FieldByName("data").IsNil() {
 				t.Error("the entry holds a parsed body beside the text")
 			}
+			if size := entry.FieldByName("size").Int(); size != int64(len(text)) {
+				t.Errorf("the entry counts %d, want the %d bytes of its text", size, len(text))
+			}
+		}
+	})
+
+	t.Run("a-byte-order-mark-stays-in-the-text-alone", func(t *testing.T) {
+		text := "\uFEFF{\"id\":\"w1\"}"
+		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+			res := fhTexted(`{"id":"w1"}`)
+			res["body"] = text
+			return res, nil
+		}}
+		f := feat.NewCacheFeature()
+		h := fhMake(rec.fetch, fhF(f, map[string]any{"ttl": 10000}))
+		for _, which := range []string{"the miss", "a hit"} {
+			res := h.op(fhOpSpec{op: "load", path: "/w/1"})
+			if !reflect.DeepEqual(any(map[string]any{"id": "w1"}), res.data) || res.ctx.Response.Body != text {
+				t.Errorf("%s: got %v from %q", which, res.data, res.ctx.Response.Body)
+			}
+		}
+		if len(rec.calls) != 1 {
+			t.Errorf("expected 1 call, got %d", len(rec.calls))
+		}
+		for _, entry := range fhCacheEntries(f) {
 			if size := entry.FieldByName("size").Int(); size != int64(len(text)) {
 				t.Errorf("the entry counts %d, want the %d bytes of its text", size, len(text))
 			}
@@ -1063,6 +1093,24 @@ func TestFeatureCache(t *testing.T) {
 			}
 			if f.Bypass != 1 || len(fhCacheEntries(f)) != 0 {
 				t.Errorf("%s: %d bypassed and %d stored", c.name, f.Bypass, len(fhCacheEntries(f)))
+			}
+		}
+	})
+
+	t.Run("a-max-of-zero-or-below-stores-nothing", func(t *testing.T) {
+		for _, max := range []int{0, -1} {
+			f := feat.NewCacheFeature()
+			rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+				return fhTexted(fmt.Sprintf("\"%d\"", n)), nil
+			}}
+			h := fhMake(rec.fetch, fhF(f, map[string]any{"max": max}))
+			for _, want := range []string{"1", "2"} {
+				if res := h.op(fhOpSpec{op: "load"}); res.data != want {
+					t.Fatalf("max %d: read %v, want %s", max, res.data, want)
+				}
+			}
+			if f.Hit != 0 || f.Miss != 0 || f.Bypass != 2 || fhCacheTotal(f) != 0 {
+				t.Errorf("max %d: %d hits, %d misses, %d passed by, %d of text", max, f.Hit, f.Miss, f.Bypass, fhCacheTotal(f))
 			}
 		}
 	})
@@ -1641,6 +1689,22 @@ func TestFeatureDebug(t *testing.T) {
 		}
 	})
 
+	t.Run("a-max-of-zero-or-below-keeps-nothing", func(t *testing.T) {
+		for _, max := range []int{0, -1} {
+			seen := 0
+			f := feat.NewDebugFeature()
+			h := fhMake(nil, fhF(f, map[string]any{
+				"max":     max,
+				"onEntry": (func(map[string]any))(func(map[string]any) { seen++ }),
+			}))
+			h.op(fhOpSpec{op: "load"})
+			h.op(fhOpSpec{op: "list"})
+			if len(f.Entries) != 0 || seen != 2 {
+				t.Errorf("max %d: %d entries kept and %d handed on, want 0 and 2", max, len(f.Entries), seen)
+			}
+		}
+	})
+
 	t.Run("captures-failures", func(t *testing.T) {
 		fhSkipWithout(t, "netsim")
 		f := feat.NewDebugFeature()
@@ -1749,6 +1813,22 @@ func TestFeatureDebug(t *testing.T) {
 
 func TestFeatureAudit(t *testing.T) {
 	fhSkipWithout(t, "audit")
+
+	t.Run("a-max-of-zero-or-below-keeps-nothing", func(t *testing.T) {
+		for _, max := range []int{0, -1} {
+			sunk := 0
+			f := feat.NewAuditFeature()
+			h := fhMake(nil, fhF(f, map[string]any{
+				"max":  max,
+				"sink": (func(map[string]any))(func(map[string]any) { sunk++ }),
+			}))
+			h.op(fhOpSpec{op: "load"})
+			h.op(fhOpSpec{op: "list"})
+			if len(f.Records) != 0 || sunk != 2 {
+				t.Errorf("max %d: %d records kept and %d handed on, want 0 and 2", max, len(f.Records), sunk)
+			}
+		}
+	})
 
 	t.Run("one-record-per-op-sink-actor", func(t *testing.T) {
 		fhSkipWithout(t, "netsim")

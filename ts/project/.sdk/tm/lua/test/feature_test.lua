@@ -1029,12 +1029,15 @@ describe("feature", function()
 
     it("lets go once an answer the replay stands in for, its body unread", function()
       local shapes = {}
-      for _, shape in ipairs({ { "no reader", false, nil }, { "read by its json", true, nil },
-          { "another type than json", false, "audio/wav" } }) do
+      for _, shape in ipairs({ { "no reader", false, nil }, { "a null body", true, nil },
+          { "read by its json", true, nil }, { "another type than json", false, "audio/wav" } }) do
         local name, reads, mtype = shape[1], shape[2], shape[3]
         local answer = held(200)
         if not reads then
           answer.json = nil
+        end
+        if name == "a null body" then
+          answer.body = require("dkjson").null
         end
         if mtype ~= nil then
           answer.headers = { ["content-type"] = mtype }
@@ -1043,7 +1046,8 @@ describe("feature", function()
         make_client({ features = { { name = "cache" } }, server = rec.server }).op({ op = "load", path = "/w/1" })
         shapes[name] = answer.released
       end
-      assert.are.same({ ["no reader"] = 1, ["read by its json"] = 0, ["another type than json"] = 0 }, shapes)
+      assert.are.same({ ["no reader"] = 1, ["a null body"] = 1, ["read by its json"] = 0,
+        ["another type than json"] = 0 }, shapes)
     end)
 
     it("re-fetches after the ttl", function()
@@ -1124,6 +1128,25 @@ describe("feature", function()
       assert.are.equal(#text, h.feature("cache").size)
     end)
 
+    it("keeps a byte-order mark in the text alone", function()
+      local text = '\239\187\191{"id":"w1"}'
+      local rec = recording_server(function()
+        local res = make_texted('{"id":"w1"}')
+        res.body = text
+        return res
+      end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = rec.server })
+      for _ = 1, 2 do
+        local answer = h.op({ op = "load", path = "/w/1" })
+        assert.are.equal('{"id":"w1"}', shown(answer.data))
+        assert.are.equal(text, answer.ctx.response.body)
+      end
+      assert.are.equal(1, #rec.calls)
+      assert.are.equal(#text, h.feature("cache").size)
+    end)
+
     -- Read from its text, the float would be an integer.
     it("gives values back as the transport gave them", function()
       for _, text in ipairs({ "not-used", '{"id":"w1","list":[1,{"deep":true}],"moons":3}' }) do
@@ -1194,6 +1217,20 @@ describe("feature", function()
         assert.are.equal(want, out.json(), what)
         assert.are.equal(1, h.client._cache.bypass, what)
         assert.are.equal(0, h.feature("cache").size, what)
+      end
+    end)
+
+    it("stores nothing at a max of zero or below", function()
+      for _, max in ipairs({ 0, -1 }) do
+        local rec = recording_server(function(n) return make_texted('"' .. n .. '"') end)
+        local h = make_client({ features = {
+          { name = "cache", options = { max = max } },
+        }, server = rec.server })
+        assert.are.equal("1", h.op({ op = "load" }).data, max)
+        assert.are.equal("2", h.op({ op = "load" }).data, max)
+        local track = h.client._cache
+        assert.are.same({ 0, 0, 2 }, { track.hit, track.miss, track.bypass }, max)
+        assert.are.equal(0, #h.feature("cache").order, max)
       end
     end)
 
@@ -1641,6 +1678,19 @@ describe("feature", function()
   -- debug -----------------------------------------------------------------
   if has_feature("debug") then describe("debug", function()
 
+    it("keeps nothing at a max of zero or below", function()
+      for _, max in ipairs({ 0, -1 }) do
+        local seen = 0
+        local h = make_client({ features = {
+          { name = "debug", options = { max = max, onEntry = function() seen = seen + 1 end } },
+        } })
+        h.op({ op = "load" })
+        h.op({ op = "list" })
+        assert.are.equal(0, #h.client._debug.entries, max)
+        assert.are.equal(2, seen, max)
+      end
+    end)
+
     it("captures a redacted trace and honours onEntry + max", function()
       local seen = {}
       local h = make_client({ features = {
@@ -1730,6 +1780,19 @@ describe("feature", function()
 
   -- audit -----------------------------------------------------------------
   if has_feature("audit") then describe("audit", function()
+
+    it("keeps nothing at a max of zero or below", function()
+      for _, max in ipairs({ 0, -1 }) do
+        local sunk = 0
+        local h = make_client({ features = {
+          { name = "audit", options = { max = max, sink = function() sunk = sunk + 1 end } },
+        } })
+        h.op({ op = "load" })
+        h.op({ op = "list" })
+        assert.are.equal(0, #h.client._audit.records, max)
+        assert.are.equal(2, sunk, max)
+      end
+    end)
 
     if has_feature("netsim") then it("one record per op with sink + actor", function()
       local sink = {}

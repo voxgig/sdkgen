@@ -20,6 +20,15 @@ package ProjectNameUtilities;
 # declared argument name.
 our $RAW_BODY = '$body';
 
+# A body's text as the JSON parser takes it, without a byte-order mark at its
+# start, be the text bytes or characters.
+# (Str $text) -> Str
+sub json_text {
+  my ($text) = @_;
+  $text =~ s/\A(?:\xEF\xBB\xBF|\x{FEFF})//;
+  return $text;
+}
+
 # (Any $media) -> Bool
 sub is_json_media {
   my ($media) = @_;
@@ -47,6 +56,16 @@ sub is_binary_response {
   my $response = ProjectNameHelpers::gp($point, 'response');
   return 1 if ProjectNameHelpers::is_true(ProjectNameHelpers::gp($response, 'binary'));
   return is_text_media($type) ? 0 : 1;
+}
+
+# Whether an answer has a body to read. An undef one is no content; one left out
+# is read by the answer's json, unless its status or its length says none.
+# (HashRef $res) -> Bool
+sub has_body {
+  my ($res) = @_;
+  return ProjectNameHelpers::rb_truthy($res->{body}) if exists $res->{body};
+  return 0 if ($res->{status} // '') =~ /\A(?:204|304)\z/;
+  return '0' ne header_value($res->{headers}, 'content-length') ? 1 : 0;
 }
 
 # A header's value, from a map in any spelling.

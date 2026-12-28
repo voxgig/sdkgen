@@ -21,7 +21,7 @@ static void error_preview(Response* response) {
   response_body_cancel(response);
   text[len] = '\0';
   response->body = voxgig_new_string_n(text, len);
-  voxgig_value* parsed = json_parse(text);
+  voxgig_value* parsed = json_parse(json_text(text));
   if (!v_is_noval(parsed)) response->json = json_thunk(parsed);
   free(text);
 }
@@ -144,7 +144,7 @@ SdkResult* result_body_util(Context* ctx) {
       read_events(ctx);
       return result;
     }
-    if (voxgig_is_func(json) && !v_is_noval(body) && !v_is_null(body)) {
+    if (voxgig_is_func(json) && ((!v_is_noval(body) && !v_is_null(body)) || response->json_only)) {
       result->body = call_json(json);
     } else if (NULL != result->err) {
       response_body_cancel(response);

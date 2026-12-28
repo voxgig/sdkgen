@@ -95,7 +95,7 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
       numbered.putAll(raw)
       val record = Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, numbered)) ?: numbered
       this.records.add(record)
-      val max = FeatureOptions.foptInt(this.options, "max", 1000)
+      val max = maxOf(0, FeatureOptions.foptInt(this.options, "max", 1000))
       while (this.records.size > max) {
         this.records.removeAt(0)
       }

@@ -253,7 +253,9 @@ public final class ProjectNameSDK {
       let events = isEventStream(status, headers)
 
       var jsonData: ProjectNameSdk.Value = .noval
-      if !noBody, let jf = gp(fm, "json").asNative as? ProjectNameSdk.NativeCall0 {
+      if !noBody, ProjectNameSdk.Response.hasBody(fm),
+        let jf = gp(fm, "json").asNative as? ProjectNameSdk.NativeCall0
+      {
         jsonData = jf()
       }
 

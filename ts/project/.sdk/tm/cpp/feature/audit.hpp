@@ -10,6 +10,7 @@
 #ifndef SDK_FEATURE_AUDIT_HPP
 #define SDK_FEATURE_AUDIT_HPP
 
+#include <algorithm>
 #include <mutex>
 #include <string>
 
@@ -99,7 +100,7 @@ private:
       if (0 <= bytes) map_put(record, "bytes", Value(static_cast<long long>(bytes)));
       else map_put(record, "streamed", Value(true));
     }
-    int max = fopt::foptInt(options, "max", 1000);
+    int max = std::max(0, fopt::foptInt(options, "max", 1000));
 
     // The sequence number is taken with the append, so the records stay in
     // its order when requests run at once.

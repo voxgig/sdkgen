@@ -527,7 +527,7 @@ let make ?(plugins : Defs.definition list = [])
                   | Func _ as jf -> (try call_json jf with _ -> Noval)
                   | _ -> getp res "body" in
                 let body = match body with
-                  | Str s -> (try Sdk_json.json_read s with _ -> Noval)
+                  | Str s -> (try Sdk_json.json_read (Sdk_media.json_text s) with _ -> Noval)
                   | b -> b in
                 if not read then Sdk_binary.cancel_answer res;
                 match getp body x.xresponse with

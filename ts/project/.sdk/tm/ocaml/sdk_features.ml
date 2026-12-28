@@ -526,6 +526,7 @@ type cache_snapshot = {
   cn_status_text : value;
   cn_headers : value;
   cn_text : string option;
+  cn_empty : bool;
   cn_values : value option;
 }
 
@@ -538,7 +539,8 @@ type cache_store = { mutable ca_entries : (string * cache_entry) list; mutable c
 let cache_body (snap : cache_snapshot) : value =
   match snap.cn_values, snap.cn_text with
   | Some values, _ -> clone values
-  | None, Some text when String.trim text <> "" -> (try Sdk_json.json_read text with _ -> Noval)
+  | None, Some text when String.trim text <> "" ->
+    (try Sdk_json.json_read (Sdk_media.json_text text) with _ -> Noval)
   | None, _ -> Noval
 
 (* Whether two bodies are the same in kind, in value and in order. What the
@@ -569,7 +571,9 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
     let cl = cc ctx in
     let bucket = track_bucket cl "cache" (fun () -> jo [("hit", Num 0.); ("miss", Num 0.); ("bypass", Num 0.)]) in
     locked lock (fun () -> bump_num bucket kind 1.) in
-  let over size = opt_num (getp !options "size") "max" ~default:33554432. < float_of_int size in
+  (* Any text is over the bound where the store may hold no entry. *)
+  let over size = opt_int !options "max" ~default:256 < 1
+    || opt_num (getp !options "size") "max" ~default:33554432. < float_of_int size in
   let json res =
     match header_ci (getp res "headers") "content-type" with
     | Str t -> "" = t || is_json_media t
@@ -584,18 +588,23 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
       && (match getp res "body" with Str t -> not (over (String.length t)) | _ -> true)
     | _ -> false in
   let snapshot res =
-    (match getp res "json" with Func _ -> () | _ -> Sdk_binary.cancel_answer res);
+    let full = has_body res in
+    (match getp res "json" with Func _ when full -> () | _ -> Sdk_binary.cancel_answer res);
     let headers = empty_map () in
     (match getp res "headers" with
      | Map _ as h -> List.iter (fun k -> setp headers (string_lower k) (getp h k)) (keysof h)
      | _ -> ());
     { cn_status = getp res "status"; cn_status_text = getp res "statusText"; cn_headers = headers;
-      cn_text = (match getp res "body" with Str t -> Some t | _ -> None); cn_values = None } in
+      cn_text = (match getp res "body" with Str t -> Some t | _ -> None);
+      cn_empty = not full; cn_values = None } in
+  (* What the answer's json gave, or what it raised. *)
+  let read res = match getp res "json" with
+    | Func _ as fn when has_body res -> (try Ok (call_json fn) with e -> Error e)
+    | _ -> Ok Noval in
   (* The snapshot with its body, and the body of this answer. It keeps the text
      where reading it gives what the answer's json gave, else a copy of those
      values. *)
-  let hold snap res =
-    let given = match getp res "json" with Func _ as fn -> (try call_json fn with _ -> Noval) | _ -> Noval in
+  let hold snap given =
     let data = cache_body snap in
     if cache_same data given then (snap, data)
     else begin
@@ -605,7 +614,8 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
   (* The text the transport read, or chunks when it read none: a replay offers
    * no text the original did not. *)
   let replay snap data =
-    let body = match snap.cn_text with Some t -> Str t | None -> ja [Str "not-used"] in
+    let body = if snap.cn_empty then Null
+      else match snap.cn_text with Some t -> Str t | None -> ja [Str "not-used"] in
     jo [("status", snap.cn_status); ("statusText", snap.cn_status_text); ("body", body);
         ("json", json_thunk data); ("headers", clone snap.cn_headers)] in
   (* put and drop run under the lock. The oldest entries go first. *)
@@ -651,9 +661,15 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
         let (res, err) = inner ctx url fetchdef in
         let ttl = if err = None && storable res
           then cache_lifetime (getp res "headers") (opt_num !options "ttl" ~default:5000.) else 0. in
-        if ttl <= 0. then (track ctx "bypass"; (res, err))
-        else begin
-          let (snap, data) = hold (snapshot res) res in
+        match (if ttl <= 0. then None else Some (read res)) with
+        | None -> track ctx "bypass"; (res, err)
+        (* Not stored: the operation meets the failure. *)
+        | Some (Error failed) ->
+          track ctx "bypass";
+          let fields = List.map (fun k -> (k, getprop_raw res k)) (keysof res) in
+          (jo (fields @ [("json", vfunc0 (fun () -> raise failed))]), None)
+        | Some (Ok given) ->
+          let (snap, data) = hold (snapshot res) given in
           let entry = { ce_expiry = now +. ttl; ce_scope = cache_scope url; ce_size = cache_size snap; ce_snapshot = snap } in
           if over entry.ce_size then track ctx "bypass"
           else begin
@@ -661,7 +677,6 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
             track ctx "miss"
           end;
           (replay snap data, None)
-        end
     end in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
@@ -1216,7 +1231,7 @@ let debug_feature () : feature =
          never saw. *)
       let entry = (cu ctx).u_clean ctx entry in
       let buf = getp (debug ctx) "entries" in
-      let mx = opt_int !options "max" ~default:100 in
+      let mx = max 0 (opt_int !options "max" ~default:100) in
       locked lock (fun () ->
           match buf with
           | List r ->
@@ -1321,7 +1336,7 @@ let audit_feature () : feature =
             | Some (slot, _, None) -> [("slot", Str slot); ("streamed", Bool true)]
             | None -> []) in
       let records = getp (audit ctx) "records" in
-      let mx = opt_int !options "max" ~default:1000 in
+      let mx = max 0 (opt_int !options "max" ~default:1000) in
       (* The sequence number is taken with the append, so the records keep
          its order. *)
       let record = locked lock (fun () ->
@@ -3173,7 +3188,7 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
            let content_length = match getp headers "content-length" with Str s -> s | Num n -> num_to_string n | _ -> "" in
            let no_body = status = 204 || status = 304 || content_length = "0" in
            let events = is_event_stream status headers in
-           let json_data = match if no_body then Noval else getp fetched "json" with
+           let json_data = match if no_body || not (has_body fetched) then Noval else getp fetched "json" with
              | Func _ as jf -> (try call_json jf with _ -> Noval)
              | _ -> Sdk_binary.cancel_answer fetched; Noval in
            let body_err =

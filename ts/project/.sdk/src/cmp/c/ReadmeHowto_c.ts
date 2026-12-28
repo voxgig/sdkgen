@@ -161,17 +161,15 @@ ${transportText(model, target)}
 ${null == optionPath(model, 'system.fetch') ? '' : `### Use a custom fetch function
 
 Replace the HTTP transport with your own function (the same shape the test
-transport uses). A response is read through its \`json\` only when it carries
-a \`body\`:
+transport uses):
 
 \`\`\`c
 static voxgig_value* mock_fetch(void* ud, voxgig_value* args) {
     (void)ud; (void)args;
-    return cmap(5,
+    return cmap(4,
         "status", v_num(200),
         "statusText", v_str("OK"),
         "headers", v_map(),
-        "body", v_str("{\\"id\\":\\"mock01\\"}"),
         "json", json_thunk(cmap(1, "id", v_str("mock01"))));
 }
 

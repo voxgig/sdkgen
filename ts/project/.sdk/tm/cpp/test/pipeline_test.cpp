@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -128,6 +129,25 @@ static void makeResponse_2xxParsesBodyAndMarksOk() {
   Value body = ctx->result->body;
   ASSERT_TRUE(body.is_map(), "expected parsed body");
   ASSERT_EQ_VAL(getp(body, "v"), Value(1), "expected body.v == 1");
+}
+
+static void resultBody_readsAFilePointsJsonErrorPastAByteOrderMark() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto chunks = std::make_shared<std::vector<std::string>>(1, "\xEF\xBB\xBF{\"id\":\"e1\"}");
+  vs::Injector read = [chunks](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    if (chunks->empty()) return Value::undef();
+    Value chunk(chunks->back());
+    chunks->pop_back();
+    return chunk;
+  };
+
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->point = vmap({{"response", vmap({{"kind", Value("raw")}, {"binary", Value(true)}})}});
+  ctx->response = std::make_shared<Response>(vmap({{"status", Value(422)}, {"stream", Value(read)}}));
+  ctx->result = std::make_shared<Result>(vmap({{"status", Value(422)}}));
+  utility->resultBody(ctx);
+  ASSERT_EQ_VAL(getp(ctx->result->body, "id"), Value("e1"), "the record of the error");
 }
 
 static void makeResponse_recordsToCtrlExplain() {
@@ -807,6 +827,97 @@ static void makePoint_allowEntryMayNameAnAction() {
   ASSERT_TRUE(msg.find("Operation \"load:audio\"") != std::string::npos, "allow refusal names load:audio");
 }
 
+// --- an answer and its body --------------------------------------------------
+// A transport may answer with its json alone, as one that parses by itself does.
+
+struct PlAnswer {
+  std::string name;
+  Value more;
+  std::function<Value()> json;
+  // What an operation and a raw request make of it.
+  std::string operation;
+  std::string direct;
+  // The calls of its json in two of each, without the cache and with it.
+  int calls;
+  int cached;
+};
+
+static std::string plOutcome(bool ok, const Value& body, const std::string& error) {
+  return std::string(ok ? "ok " : "failed ") +
+         (is_nullish(body) ? std::string("nothing") : vs::jsonify(body, 0)) + " " + error;
+}
+
+static std::string plOperate(std::shared_ptr<ProjectNameSDK> client) {
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->spec = reqSpec();
+  try {
+    utility->makeRequest(ctx);
+    utility->makeResponse(ctx);
+  } catch (const std::exception& e) {
+    return plOutcome(false, Value::undef(), e.what());
+  }
+  return plOutcome(ctx->result->ok, ctx->result->body, fhErrCode(ctx->result->err));
+}
+
+static std::string plAsk(std::shared_ptr<ProjectNameSDK> client) {
+  try {
+    Value res = client->direct(vmap({{"path", Value("b")}}));
+    return plOutcome(Value(true) == getp(res, "ok"), getp(res, "data"), as_str(getp(getp(res, "err"), "message")));
+  } catch (const std::exception& e) {
+    return plOutcome(false, Value::undef(), e.what());
+  }
+}
+
+static void readAnswers(bool cached) {
+  Value record = fhMap({{"id", Value("mock01")}});
+  std::function<Value()> item = [record]() { return record; };
+  std::function<Value()> fails = []() -> Value { throw std::runtime_error("no json"); };
+  std::string read = plOutcome(true, record, "");
+  std::string none = plOutcome(true, Value::undef(), "");
+  std::string failed = plOutcome(false, Value::undef(), "no json");
+  std::vector<PlAnswer> answers = {
+    {"one that names no body", vmap(), item, read, read, 4, 2},
+    {"a null body", vmap({{"body", Value(nullptr)}}), item, none, none, 0, 0},
+    {"a 204", vmap({{"status", Value(204)}}), item, none, none, 0, 0},
+    {"no length", vmap({{"headers", vmap({{"Content-Length", Value("0")}})}}), item, none, none, 0, 0},
+    {"a json that fails", vmap(), fails, failed, failed, 4, 4},
+    {"an HTTP failure", vmap({{"status", Value(500)}}), fails,
+      plOutcome(false, Value::undef(), "request_status"), failed, 4, 4},
+  };
+  for (const PlAnswer& answer : answers) {
+    auto calls = std::make_shared<int>(0);
+    vs::Injector json = [calls, answer](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      (*calls)++;
+      return answer.json();
+    };
+    vs::Injector fetch = [json, answer](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      Value res = vmap({{"status", Value(200)}, {"statusText", Value("OK")}, {"headers", vmap()}, {"json", Value(json)}});
+      for (const auto& kv : *answer.more.as_map()) map_put(res, kv.first, kv.second);
+      return res;
+    };
+    Value feature = vmap();
+    if (cached) map_put(feature, "cache", vmap({{"active", Value(true)}, {"ttl", Value(10000)}}));
+    auto client = std::make_shared<ProjectNameSDK>(
+      sdktest::atPath(vmap({{"feature", feature}, {"system", vmap({{"fetch", Value(fetch)}})}})));
+    for (int i = 0; i < 2; i++) {
+      ASSERT_EQ(plOperate(client), answer.operation, answer.name + ", an operation");
+      ASSERT_EQ(plAsk(client), answer.direct, answer.name + ", a raw request");
+    }
+    ASSERT_EQ(*calls, cached ? answer.cached : answer.calls, answer.name + ", the calls of its json");
+  }
+}
+
+static void anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() { readAnswers(false); }
+
+static void anAnswerReadsTheSameThroughTheCache() {
+  if (!fhHasFeature("cache")) {
+    std::cout << "  SKIP [anAnswerReadsTheSameThroughTheCache]: no cache in this SDK\n";
+    return;
+  }
+  readAnswers(true);
+}
+
 // --- event stream -------------------------------------------------------------
 
 using FetcherFunc = std::function<Value(CtxPtr, const std::string&, const Value&)>;
@@ -955,14 +1066,15 @@ static void eventStream_directAnswersItsTextAsTheData() {
 
 // The times direct() lets go of an answer with an open stream: 1 for one
 // whose body it does not read, 0 for one it reads.
-static int directReleased(int status, bool json) {
+static int directReleased(int status, bool json, bool nullBody = false) {
   auto released = std::make_shared<int>(0);
   auto client = plClient(Value::undef());
   // Through the base: an entity may be named utility.
-  static_cast<SdkClient&>(*client).utility->fetcher = [released, status, json](
+  static_cast<SdkClient&>(*client).utility->fetcher = [released, status, json, nullBody](
       CtxPtr, const std::string&, const Value&) -> Value {
     Value res = vmap({{"status", Value(status)}, {"statusText", Value("OK")},
                       {"headers", vmap()}});
+    if (nullBody) map_put(res, "body", Value(nullptr));
     map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
                                                          const std::string&, const Value&) -> Value {
       if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
@@ -980,8 +1092,10 @@ static int directReleased(int status, bool json) {
 
 static void direct_letsGoOfABodyItDoesNotRead() {
   std::string got = "204 " + std::to_string(directReleased(204, true)) + ", no json " +
-    std::to_string(directReleased(200, false)) + ", read " + std::to_string(directReleased(200, true));
-  ASSERT_EQ(got, std::string("204 1, no json 1, read 0"), "direct: a body it does not read is let go");
+    std::to_string(directReleased(200, false)) + ", a null body " +
+    std::to_string(directReleased(200, true, true)) + ", read " + std::to_string(directReleased(200, true));
+  ASSERT_EQ(got, std::string("204 1, no json 1, a null body 1, read 0"),
+            "direct: a body it does not read is let go");
 }
 
 // --- makeResponse: a failed call's unread answer is let go ---------------------
@@ -1022,6 +1136,7 @@ int main() {
   T_RUN(makePoint_allowEntryMayNameAnAction);
   T_RUN(makeResponse_4xxSetsResultErrAndCopiesHeaders);
   T_RUN(makeResponse_2xxParsesBodyAndMarksOk);
+  T_RUN(resultBody_readsAFilePointsJsonErrorPastAByteOrderMark);
   T_RUN(makeResponse_recordsToCtrlExplain);
   T_RUN(makeResult_guardsMissingSpecResult);
   T_RUN(makeResult_listOpWrapsResdataIntoEntities);
@@ -1049,6 +1164,8 @@ int main() {
   T_RUN(featureOrder_mapIsTestFirst);
   T_RUN(featureOrder_arrayIsExplicit);
   T_RUN(featureOrder_mapNoTestSorted);
+  T_RUN(anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody);
+  T_RUN(anAnswerReadsTheSameThroughTheCache);
   T_RUN(eventStream_itsTextIsTheRecordWhichNoResponseTransformReads);
   T_RUN(eventStream_itsTypeCountsInAnyCaseAndWithParameters);
   T_RUN(eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone);

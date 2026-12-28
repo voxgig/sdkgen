@@ -10,6 +10,11 @@ type ExampleParts = {
     factory: string;
     arg: string;
 };
+type OwnFetchLoad = {
+    at: string[];
+    ent: any;
+    idF: string | null;
+};
 type Grammar = {
     str: (s: string) => string;
     int: string;
@@ -25,5 +30,6 @@ type Grammar = {
 declare function entityName(ent: any): string;
 declare function exampleValue(g: Grammar, type: any, placeholder?: string): string;
 declare function exampleParts(language: Language, x: ExampleInput): ExampleParts;
-export { exampleParts, exampleValue, entityName, };
-export type { ExampleInput, ExampleParts, Grammar, };
+declare function ownFetchLoad(model: any): OwnFetchLoad | null;
+export { exampleParts, exampleValue, entityName, ownFetchLoad, };
+export type { ExampleInput, ExampleParts, Grammar, OwnFetchLoad, };

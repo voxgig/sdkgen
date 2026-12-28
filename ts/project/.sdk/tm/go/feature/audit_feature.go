@@ -109,7 +109,7 @@ func (f *AuditFeature) emit(ctx *core.Context, outcome string) {
 	record = fclean(ctx, record)
 	f.Records = append(f.Records, record)
 	max := foptInt(f.options, "max", 1000)
-	for len(f.Records) > max {
+	for 0 < len(f.Records) && max < len(f.Records) {
 		f.Records = f.Records[1:]
 	}
 	f.mu.Unlock()

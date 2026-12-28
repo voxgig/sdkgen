@@ -854,6 +854,30 @@ static void test_cache_each_answer_has_a_body_of_its_own(void) {
   CHECK_INT_EQ(fh_track_int(f, "size"), strlen(text), "cache own body: the entry is the text alone");
 }
 
+static voxgig_value* rep_marked(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  voxgig_value* res = fh_texted("{\"id\":\"w1\"}", v_undef());
+  setp(res, "body", v_str((const char*)ud));
+  return res;
+}
+
+static void test_cache_a_byte_order_mark_stays_in_the_text_alone(void) {
+  if (!fh_present("cache")) return;
+  const char* text = "\xEF\xBB\xBF{\"id\":\"w1\"}";
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(rep_marked, (void*)text, &calls);
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, cmap(1, "ttl", v_num(10000))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  for (int n = 0; n < 2; n++) {
+    FhOpResult answer = fh_op(&h, op_load_path("/w/1"));
+    CHECK_STR_EQ(compact(answer.data), "{\"id\":\"w1\"}", "cache marked: the answer");
+    CHECK(v_str_eq(answer.ctx->response->body, text), "cache marked: the text");
+  }
+  CHECK_INT_EQ(rec_count(calls), 1, "cache marked: 1 call");
+  CHECK_INT_EQ(fh_track_int(f, "size"), strlen(text), "cache marked: the entry is the text alone");
+}
+
 typedef struct {
   voxgig_value* seed;
   const char* text;
@@ -1019,6 +1043,21 @@ static voxgig_value* rep_numbered(void* ud, int64_t n, voxgig_value* fd, Context
   char text[32];
   snprintf(text, sizeof(text), "\"%lld\"", (long long)n);
   return 9 == n ? fh_response(500, v_undef(), v_undef()) : fh_texted(text, v_undef());
+}
+
+static void test_cache_a_max_of_zero_or_below_stores_nothing(void) {
+  if (!fh_present("cache")) return;
+  for (int max = 0; -1 <= max; max--) {
+    Feature* f = feature_cache_new();
+    FhFeat feats[] = {{f, cmap(1, "max", v_num(max))}};
+    FhHarness h = fh_make(fh_recorder(rep_numbered, NULL, NULL), feats, 1);
+    CHECK_STR_EQ(compact(fh_op(&h, op_load()).data), "\"1\"", "cache max 0 or below: the first read");
+    CHECK_STR_EQ(compact(fh_op(&h, op_load()).data), "\"2\"", "cache max 0 or below: the second read");
+    CHECK_INT_EQ(fh_track_int(f, "hit"), 0, "cache max 0 or below: hits");
+    CHECK_INT_EQ(fh_track_int(f, "miss"), 0, "cache max 0 or below: misses");
+    CHECK_INT_EQ(fh_track_int(f, "bypass"), 2, "cache max 0 or below: passed by");
+    CHECK_INT_EQ(fh_track_int(f, "size"), 0, "cache max 0 or below: total");
+  }
 }
 
 static void test_cache_an_entry_gives_its_text_back(void) {
@@ -1619,6 +1658,20 @@ static void test_telemetry_inactive_records_nothing(void) {
 // debug
 // =============================================================================
 
+static void test_debug_a_max_of_zero_or_below_keeps_nothing(void) {
+  if (!fh_present("debug")) return;
+  for (int max = 0; -1 <= max; max--) {
+    voxgig_value* seen = v_list();
+    Feature* f = feature_debug_new();
+    FhFeat feats[] = {{f, cmap(2, "max", v_num(max), "onEntry", vfn(collect_fn, seen))}};
+    FhHarness h = fh_make(NULL, feats, 1);
+    fh_op(&h, op_load());
+    fh_op(&h, op_load());
+    CHECK_INT_EQ(fh_track_int(f, "entries"), 0, "debug: max 0 or below keeps nothing");
+    CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(seen)), 2, "debug: max 0 or below hands both on");
+  }
+}
+
 static void test_debug_redacts_and_honours_onentry_max(void) {
   if (!fh_present("debug")) return;
   voxgig_value* seen = v_list();
@@ -1746,6 +1799,20 @@ static void test_debug_trace_keeps_the_body_size_never_a_sensitive_field(void) {
 // =============================================================================
 // audit
 // =============================================================================
+
+static void test_audit_a_max_of_zero_or_below_keeps_nothing(void) {
+  if (!fh_present("audit")) return;
+  for (int max = 0; -1 <= max; max--) {
+    voxgig_value* sunk = v_list();
+    Feature* f = feature_audit_new();
+    FhFeat feats[] = {{f, cmap(2, "max", v_num(max), "sink", vfn(collect_fn, sunk))}};
+    FhHarness h = fh_make(NULL, feats, 1);
+    fh_op(&h, op_load());
+    fh_op(&h, op_load());
+    CHECK_INT_EQ(fh_track_int(f, "records"), 0, "audit: max 0 or below keeps nothing");
+    CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(sunk)), 2, "audit: max 0 or below hands both on");
+  }
+}
 
 static void test_audit_one_record_per_op_sink_actor(void) {
   if (!fh_present("audit,netsim")) return;
@@ -3111,11 +3178,13 @@ static voxgig_value* lg_cached(void* ud, int64_t n, voxgig_value* fetchdef, Cont
                                PNError** err) {
   (void)n; (void)fetchdef; (void)ctx;
   LgCached* c = (LgCached*)ud;
-  voxgig_value* res = 0 == strcmp(c->shape, "read by its json")
+  bool null_body = 0 == strcmp(c->shape, "a null body");
+  voxgig_value* res = null_body || 0 == strcmp(c->shape, "read by its json")
     ? fh_response(200, cmap(1, "id", v_str("w1")), v_undef())
     : cmap(3, "status", v_num(200), "statusText", v_str("OK"), "headers",
         0 == strcmp(c->shape, "another type than JSON")
           ? cmap(1, "content-type", v_str("audio/wav")) : v_map());
+  if (null_body) voxgig_map_set(voxgig_as_map(res), "body", v_null());
   setp(res, "stream", vfn(lg_stream, &c->released));
   *err = NULL;
   return res;
@@ -3123,17 +3192,17 @@ static voxgig_value* lg_cached(void* ud, int64_t n, voxgig_value* fetchdef, Cont
 
 static void test_letgo_cache(void) {
   if (!fh_present("cache")) return;
-  LgCached shapes[] = { { "no reader", 0 }, { "read by its json", 0 },
+  LgCached shapes[] = { { "no reader", 0 }, { "a null body", 0 }, { "read by its json", 0 },
     { "another type than JSON", 0 } };
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 4; i++) {
     FhFeat feats[] = {{feature_cache_new(), v_undef()}};
     FhHarness h = fh_make(fh_recorder(lg_cached, &shapes[i], NULL), feats, 1);
     fh_op(&h, op_load_path("/w/1"));
   }
   char got[96];
-  snprintf(got, sizeof(got), "no reader %d, read by its json %d, another type than JSON %d",
-    shapes[0].released, shapes[1].released, shapes[2].released);
-  CHECK_STR_EQ(got, "no reader 1, read by its json 0, another type than JSON 0",
+  snprintf(got, sizeof(got), "no reader %d, a null body %d, read by its json %d, another type than JSON %d",
+    shapes[0].released, shapes[1].released, shapes[2].released, shapes[3].released);
+  CHECK_STR_EQ(got, "no reader 1, a null body 1, read by its json 0, another type than JSON 0",
     "let go: the answer a replay stands in for, its body unread, once");
 }
 
@@ -3322,9 +3391,11 @@ int main(void) {
   RUN(test_cache_does_not_cache_non_get);
   RUN(test_cache_does_not_cache_non_2xx);
   RUN(test_cache_each_answer_has_a_body_of_its_own);
+  RUN(test_cache_a_byte_order_mark_stays_in_the_text_alone);
   RUN(test_cache_values_come_back_as_the_transport_gave_them);
   RUN(test_cache_keeps_what_a_wrapper_beneath_it_changed);
   RUN(test_cache_hands_on_unread_what_it_will_not_store);
+  RUN(test_cache_a_max_of_zero_or_below_stores_nothing);
   RUN(test_cache_bounds_the_text_of_the_store);
   RUN(test_cache_an_entry_gives_its_text_back);
   RUN(test_cache_passes_other_than_json_by_unread);
@@ -3365,6 +3436,7 @@ int main(void) {
   RUN(test_telemetry_keeps_the_last_max_spans);
   RUN(test_telemetry_inactive_records_nothing);
   // debug
+  RUN(test_debug_a_max_of_zero_or_below_keeps_nothing);
   RUN(test_debug_redacts_and_honours_onentry_max);
   RUN(test_debug_captures_failures);
   RUN(test_debug_injected_clock_and_custom_redact);
@@ -3372,6 +3444,7 @@ int main(void) {
   RUN(test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef);
   RUN(test_debug_trace_keeps_the_body_size_never_a_sensitive_field);
   // audit
+  RUN(test_audit_a_max_of_zero_or_below_keeps_nothing);
   RUN(test_audit_one_record_per_op_sink_actor);
   RUN(test_audit_default_actor_anonymous);
   RUN(test_audit_injected_clock);

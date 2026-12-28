@@ -11,6 +11,17 @@ class ProjectNameMedia
     // be a declared argument name.
     public const RAW_BODY = '$body';
 
+    // A body's text as the JSON parser takes it, without a byte-order mark at
+    // its start.
+    /**
+     * @param string $text
+     * @return string
+     */
+    public static function jsonText(string $text): string
+    {
+        return str_starts_with($text, "\u{FEFF}") ? substr($text, 3) : $text;
+    }
+
     /**
      * @param mixed $media
      * @return bool
@@ -45,6 +56,21 @@ class ProjectNameMedia
         return (is_array($res) && true === ($res['binary'] ?? null)) || !self::isTextMedia($type);
     }
 
+    // Whether an answer has a body to read. A null one is no content; one left out
+    // is read by the answer's json, unless its status or its length says none.
+    /**
+     * @param array<string, mixed> $res
+     * @return bool
+     */
+    public static function hasBody(array $res): bool
+    {
+        if (array_key_exists('body', $res)) {
+            return null !== $res['body'];
+        }
+        return !in_array($res['status'] ?? null, [204, 304], true)
+            && '0' !== self::headerValue($res['headers'] ?? null, 'content-length');
+    }
+
     // A header's value, from a map in any spelling.
     /**
      * @param mixed $headers
@@ -58,7 +84,7 @@ class ProjectNameMedia
         }
         foreach ($headers as $key => $val) {
             if (strtolower((string)$key) === $name) {
-                return (string)$val;
+                return is_array($val) ? implode(', ', $val) : (string)$val;
             }
         }
         return '';

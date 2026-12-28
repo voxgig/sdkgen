@@ -92,7 +92,19 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         }
 
         if ($ttl > 0) {
-            [$snapshot, $data] = self::snapshot($res);
+            $given = null;
+            if (is_callable($res['json'] ?? null) && ProjectNameMedia::hasBody($res)) {
+                try {
+                    $given = ($res['json'])();
+                } catch (\Throwable $failed) {
+                    // Not stored: the operation meets the failure.
+                    $this->_track('bypass');
+                    return [['json' => static fn () => throw $failed] + $res, null];
+                }
+            } else {
+                ProjectNameTransfer::cancelBody($res);
+            }
+            [$snapshot, $data] = self::snapshot($res, $given);
             $size = self::size($snapshot);
             if ($size > $this->_sizeMax()) {
                 $this->_track('bypass');
@@ -158,8 +170,12 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         unset($this->store[$key]);
     }
 
+    // No text where the store may hold no entry.
     private function _sizeMax(): int
     {
+        if (is_numeric($this->options['max'] ?? null) && (int)$this->options['max'] < 1) {
+            return -1;
+        }
         $size = $this->options['size'] ?? null;
         $max = is_array($size) ? $size['max'] ?? null : null;
         return is_numeric($max) ? (int)$max : 33554432;
@@ -233,25 +249,15 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
     // What the store keeps of a response, and the body of this answer. It
     // keeps the text where reading it gives what the answer's json gave, else
     // a copy of those values.
-    private static function snapshot(array $res): array
+    private static function snapshot(array $res, mixed $given): array
     {
-        $given = null;
-        $jf = $res['json'] ?? null;
-        if (is_callable($jf)) {
-            try {
-                $given = $jf();
-            } catch (\Throwable $_e) {
-                $given = null;
-            }
-        } else {
-            ProjectNameTransfer::cancelBody($res);
-        }
         $body = $res['body'] ?? null;
         $snapshot = [
             'status' => $res['status'] ?? null,
             'statusText' => $res['statusText'] ?? '',
             'headers' => is_array($res['headers'] ?? null) ? $res['headers'] : [],
             'text' => is_string($body) ? $body : null,
+            'empty' => !ProjectNameMedia::hasBody($res),
             'valued' => false,
             'data' => null,
         ];
@@ -269,7 +275,8 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
     // A body of one answer's own, read as the transport reads one.
     private static function body(array $snapshot): mixed
     {
-        return $snapshot['valued'] ? self::copy($snapshot['data']) : json_decode($snapshot['text'], true);
+        return $snapshot['valued'] ? self::copy($snapshot['data']) :
+            json_decode(ProjectNameMedia::jsonText($snapshot['text']), true);
     }
 
     // An array is a value of its own already, but for the objects in it. Only
@@ -298,7 +305,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         return [
             'status' => $snapshot['status'],
             'statusText' => $snapshot['statusText'],
-            'body' => $snapshot['text'] ?? ['not-used'],
+            'body' => $snapshot['empty'] ? null : $snapshot['text'] ?? ['not-used'],
             'json' => function () use ($data) { return $data; },
             'headers' => $snapshot['headers'],
         ];

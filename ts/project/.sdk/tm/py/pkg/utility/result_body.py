@@ -12,7 +12,7 @@ from projectname_sdk.core.binary_source import is_bytes, to_bytes
 from projectname_sdk.core.response import let_go
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.media import (
-    RAW_BODY, header_value, is_binary_response, is_event_stream)
+    RAW_BODY, header_value, is_binary_response, is_event_stream, json_text)
 from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.utility.transfer import (
     body_failure, header_integer, length_failure, numeric_option)
@@ -44,7 +44,7 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
                 400 <= result.status:
             text = _bounded_text(response, ERROR_BODY_MAX)
             try:
-                result.body = None if "" == text.strip() else json.loads(text)
+                result.body = None if "" == text.strip() else json.loads(json_text(text))
             except ValueError:
                 pass
             return result
@@ -52,7 +52,8 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
                 event_answer(ctx, result.status, response.headers):
             _read_events(ctx, response, result)
             return result
-        if response is not None and response.json_func is not None and response.body is not None:
+        if response is not None and response.json_func is not None and \
+                (response.body is not None or getattr(response, "json_only", False)):
             json_data = response.json_func()
             result.body = json_data
         elif response is not None and result.err is not None:
@@ -88,7 +89,7 @@ def _read_events(ctx: ProjectNameContext, response: ProjectNameResponse,
         return
     result.text = read_text(ctx, response)
     try:
-        result.body = json.loads(result.text)
+        result.body = json.loads(json_text(result.text))
     except ValueError:
         pass
     if result.body is None:

@@ -58,7 +58,7 @@ class ProjectNameMakeUrl
                 $val = $item[1];
                 if ($val !== null && is_string($key)) {
                     $placeholder = '{' . $key . '}';
-                    $val_str = is_string($val) ? $val : (string)$val;
+                    $val_str = self::text($val);
                     // A whole . or .. is a dot segment, which moves the request to another route.
                     if ('.' === $val_str || '..' === $val_str) {
                         return ['', $ctx->make_error('url_param_invalid',
@@ -123,10 +123,16 @@ class ProjectNameMakeUrl
         'spaceDelimited' => '%20', 'pipeDelimited' => '%7C', 'tabDelimited' => '%09',
     ];
 
+    // A value as its text in a URL. PHP's own text for a boolean is 1 or nothing.
+    private static function text(mixed $val): string
+    {
+        return is_bool($val) ? ($val ? 'true' : 'false')
+            : (is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify($val));
+    }
+
     private static function esc(mixed $val): string
     {
-        return \Voxgig\Struct\Struct::escurl(is_string($val) ? $val
-            : (is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify($val)));
+        return \Voxgig\Struct\Struct::escurl(self::text($val));
     }
 
     /**

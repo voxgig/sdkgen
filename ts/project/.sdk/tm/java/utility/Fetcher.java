@@ -604,9 +604,10 @@ public final class Fetcher {
     }
     Object parsed = null;
     boolean unreadable = false;
-    if (!bodyText.isBlank()) {
+    String jsonText = Media.jsonText(bodyText);
+    if (!jsonText.isBlank()) {
       try {
-        parsed = Json.parse(bodyText);
+        parsed = Json.parse(jsonText);
       }
       catch (RuntimeException e) {
         unreadable = true;

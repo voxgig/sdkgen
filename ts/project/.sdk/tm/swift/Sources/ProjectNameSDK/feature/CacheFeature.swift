@@ -36,6 +36,7 @@ public final class CacheFeature: BaseFeature {
     var statusText: String = ""
     var headers: VMap = VMap()
     var text: String? = nil
+    var empty = false
     // The body, where it is these values rather than the text.
     var data: Value? = nil
   }
@@ -202,8 +203,9 @@ public final class CacheFeature: BaseFeature {
     }
   }
 
+  // No text where the store may hold no entry.
   private func sizeMax() -> Double {
-    return foptNum(foptMap(options, "size"), "max", 33554432)
+    return foptInt(options, "max", 256) < 1 ? -1 : foptNum(foptMap(options, "size"), "max", 33554432)
   }
 
   // The configured ttl capped by the response's Cache-Control; zero when the
@@ -293,8 +295,9 @@ public final class CacheFeature: BaseFeature {
         snap.statusText = st
       }
       snap.text = rm.entries["body"]?.asString
+      snap.empty = !Response.hasBody(rm)
       let json = rm.entries["json"]?.asNative as? NativeCall0
-      if json == nil && snap.text == nil {
+      if (snap.empty || json == nil) && snap.text == nil {
         releaseBody(res)
       }
       if let headers = rm.entries["headers"]?.asMap {
@@ -312,7 +315,7 @@ public final class CacheFeature: BaseFeature {
   // values.
   private static func keep(_ snap: CacheSnapshot, _ res: Value) -> Value {
     var given: Value = .noval
-    if let f = gp(res, "json").asNative as? NativeCall0 {
+    if !snap.empty, let f = gp(res, "json").asNative as? NativeCall0 {
       given = f()
     }
     if snap.text != nil {
@@ -375,7 +378,7 @@ public final class CacheFeature: BaseFeature {
     r.entries["status"] = .int(Int64(snap.status))
     r.entries["statusText"] = .string(snap.statusText)
     let body: Value = snap.text.map { Value.string($0) } ?? Value.nat(Data("not-used".utf8))
-    r.entries["body"] = body
+    r.entries["body"] = snap.empty ? .null : body
     r.entries["json"] = .nat({ () -> Value in data } as NativeCall0)
     r.entries["headers"] = .map(headers)
     return .map(r)

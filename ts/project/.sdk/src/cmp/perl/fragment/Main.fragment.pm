@@ -339,8 +339,9 @@ sub _raw_request {
     my $json_data;
     my $body_err;
     my $jf = ProjectNameHelpers::gp($fetched, 'json');
+    my $reads = !$no_body && ref $jf eq 'CODE' && ProjectNameUtilities::has_body($fetched);
     unless ($no_body) {
-      if (ref $jf eq 'CODE') {
+      if ($reads) {
         # Non-JSON body - leave data undef, keep status/headers.
         $json_data = eval { $jf->() };
       }
@@ -354,7 +355,7 @@ sub _raw_request {
       }
     }
     # An answer whose body direct() does not read is let go.
-    ProjectNameUtilities::cancel_body($fetched) if $no_body || ref $jf ne 'CODE';
+    ProjectNameUtilities::cancel_body($fetched) unless $reads;
 
     my $out = {
       'ok' => (!defined $body_err && $status >= 200 && $status < 300) ? 1 : 0,

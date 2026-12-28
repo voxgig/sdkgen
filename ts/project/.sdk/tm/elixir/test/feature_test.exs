@@ -791,10 +791,11 @@ defmodule ProjectName.FeatureTest do
             if shape == "another type than JSON", do: S.jm(["content-type", "audio/wav"]), else: S.jm([])
 
           res =
-            if shape == "read by its json",
+            if shape in ["a null body", "read by its json"],
               do: FH.make_response(200, H.deep(%{"id" => "w1"}), headers),
               else: S.jm(["status", 200, "statusText", "OK", "headers", headers])
 
+          if shape == "a null body", do: S.setprop(res, "body", nil)
           S.setprop(res, "cancel", fn -> :counters.add(released, 1, 1) end)
           {res, nil}
         end
@@ -805,11 +806,13 @@ defmodule ProjectName.FeatureTest do
       end
 
       unread = let_go.("no reader")
+      null_body = let_go.("a null body")
       read = let_go.("read by its json")
       other = let_go.("another type than JSON")
 
-      assert "no reader #{unread}, read by its json #{read}, another type than JSON #{other}" ==
-               "no reader 1, read by its json 0, another type than JSON 0"
+      assert "no reader #{unread}, a null body #{null_body}, read by its json #{read}, " <>
+               "another type than JSON #{other}" ==
+               "no reader 1, a null body 1, read by its json 0, another type than JSON 0"
     end
   end
 
@@ -873,6 +876,30 @@ defmodule ProjectName.FeatureTest do
       assert S.size(calls) == 1
       assert S.getprop(S.getprop(hit.ctx, "response"), "body") == text
       # An entry counts the values it holds beside its text.
+      assert S.getprop(FH.feature(h, "cache"), "size") == byte_size(text)
+    end
+  end
+
+  test "cache a byte-order mark stays in the text alone" do
+    if has?("cache") do
+      text = "\uFEFF" <> ~s({"id":"w1"})
+
+      reply = fn _n, _fd ->
+        res = FH.make_texted(~s({"id":"w1"}))
+        S.setprop(res, "body", text)
+        {res, nil}
+      end
+
+      {server, calls} = FH.recording_server(reply)
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+
+      for _ <- 1..2 do
+        answer = FH.op(h, %{path: "/w/1"})
+        assert shown(answer.data) == ~s({"id":"w1"})
+        assert S.getprop(S.getprop(answer.ctx, "response"), "body") == text
+      end
+
+      assert S.size(calls) == 1
       assert S.getprop(FH.feature(h, "cache"), "size") == byte_size(text)
     end
   end
@@ -977,6 +1004,22 @@ defmodule ProjectName.FeatureTest do
         assert S.getprop(out, "json").() == want, what
         assert S.getprop(track(h, "_cache"), "bypass") == 1, what
         assert S.getprop(FH.feature(h, "cache"), "size") == 0, what
+      end
+    end
+  end
+
+  test "cache stores nothing at a max of zero or below" do
+    if has?("cache") do
+      for max <- [0, -1] do
+        {server, _calls} = FH.recording_server(fn n, _fd -> {FH.make_texted("\"#{n}\""), nil} end)
+        h = harness([fspec("cache", %{"max" => max})], %{server: server})
+        assert {FH.op(h, %{}).data, FH.op(h, %{}).data} == {"1", "2"}, "max #{max}"
+        counts = track(h, "_cache")
+
+        assert Enum.map(["hit", "miss", "bypass"], &S.getprop(counts, &1)) == [0, 0, 2],
+               "max #{max}"
+
+        assert S.getprop(FH.feature(h, "cache"), "size") == 0
       end
     end
   end
@@ -1383,6 +1426,20 @@ defmodule ProjectName.FeatureTest do
 
   # === debug ===
 
+  test "debug keeps nothing at a max of zero or below" do
+    if has?("debug") do
+      for max <- [0, -1] do
+        me = self()
+        h = harness([fspec("debug", %{"max" => max, "onEntry" => fn _ -> send(me, :entry) end})])
+        FH.op(h, %{})
+        FH.op(h, %{op: "list"})
+        assert S.size(S.getprop(track(h, "_debug"), "entries")) == 0, "max #{max}"
+        assert_received :entry
+        assert_received :entry
+      end
+    end
+  end
+
   test "debug captures a redacted trace and honours onEntry and max" do
     if has?("debug") do
       seen = S.jt([])
@@ -1514,6 +1571,20 @@ defmodule ProjectName.FeatureTest do
       rec = S.getelem(S.getprop(track(h, "_audit"), "records"), 0)
       assert S.getprop(rec, "actor") == "anonymous"
       assert S.getprop(rec, "ts") == 42
+    end
+  end
+
+  test "audit keeps nothing at a max of zero or below" do
+    if has?("audit") do
+      for max <- [0, -1] do
+        me = self()
+        h = harness([fspec("audit", %{"max" => max, "sink" => fn _ -> send(me, :record) end})])
+        FH.op(h, %{})
+        FH.op(h, %{op: "list"})
+        assert S.size(S.getprop(track(h, "_audit"), "records")) == 0, "max #{max}"
+        assert_received :record
+        assert_received :record
+      end
     end
   end
 

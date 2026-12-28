@@ -37,7 +37,7 @@ public static partial class SdkUtility
                 ReadEvents(ctx, response, result);
                 return result;
             }
-            if (response?.JsonFunc != null && response.Body != null)
+            if (response?.JsonFunc != null && (response.Body != null || response.JsonOnly))
             {
                 result.Body = response.JsonFunc();
             }
@@ -63,7 +63,7 @@ public static partial class SdkUtility
     {
         try
         {
-            return JsonToNative(JsonSerializer.Deserialize<JsonElement>(text));
+            return ReadJson(text);
         }
         catch (JsonException)
         {

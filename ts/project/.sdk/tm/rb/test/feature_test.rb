@@ -860,6 +860,21 @@ class FeatureTest < Minitest::Test
     end
   end
 
+  def test_cache_a_byte_order_mark_stays_in_the_text_alone
+    skip_unless_feature("cache")
+    text = "\uFEFF{\"id\":\"w1\"}"
+    server, calls = H.recording_server { |_n, _fd| [H.make_texted('{"id":"w1"}').merge("body" => text.dup), nil] }
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    2.times do
+      res = h.op(path: "/w/1")
+      assert_equal({ "id" => "w1" }, res["data"])
+      assert_equal text, res["ctx"].response.body
+    end
+    assert_equal 1, calls.length
+    entries = h.feature("cache").instance_variable_get(:@store).values
+    assert_equal [text.bytesize], entries.map { |entry| entry["size"] }
+  end
+
   # Read from its text, the date would be a string.
   def test_cache_values_come_back_as_the_transport_gave_them
     skip_unless_feature("cache")
@@ -918,6 +933,17 @@ class FeatureTest < Minitest::Test
       assert_equal want, out["json"].call, what
       assert_equal 1, h.track(:@_cache)["bypass"], what
       assert_empty h.feature("cache").instance_variable_get(:@store), what
+    end
+  end
+
+  def test_cache_a_max_of_zero_or_below_stores_nothing
+    skip_unless_feature("cache")
+    [0, -1].each do |max|
+      server, = H.recording_server { |n, _fd| [H.make_texted("\"#{n}\""), nil] }
+      h = harness([fspec("cache", "max" => max)], server: server)
+      assert_equal %w[1 2], [h.op["data"], h.op["data"]], "max #{max}"
+      assert_equal({ "hit" => 0, "miss" => 0, "bypass" => 2 }, h.track(:@_cache), "max #{max}")
+      assert_equal 0, h.feature("cache").instance_variable_get(:@store).size
     end
   end
 
@@ -989,18 +1015,19 @@ class FeatureTest < Minitest::Test
   def test_cache_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once
     skip_unless_feature("cache")
     shapes = {}
-    [["no reader", false, nil], ["read by its json", true, nil],
+    [["no reader", false, nil], ["a null body", true, nil], ["read by its json", true, nil],
      ["another type than json", false, "audio/wav"]].each do |shape, reads, mtype|
       body = H::LetGo.new
       answer = H.held(200, body)
       answer.delete("json") unless reads
+      answer.merge!("stream" => body, "body" => nil) if shape == "a null body"
       answer["headers"] = { "content-type" => mtype } unless mtype.nil?
       server, _calls = H.recording_server { |_n, _fd| [answer, nil] }
       harness([fspec("cache")], server: server).op(path: "/w/1")
       shapes[shape] = body.released
     end
-    assert_equal({ "no reader" => 1, "read by its json" => 0, "another type than json" => 0 }, shapes,
-      "the answers were let go #{shapes} time(s)")
+    assert_equal({ "no reader" => 1, "a null body" => 1, "read by its json" => 0,
+      "another type than json" => 0 }, shapes, "the answers were let go #{shapes} time(s)")
   end
 
   def test_cache_refetches_after_the_ttl
@@ -1321,6 +1348,17 @@ class FeatureTest < Minitest::Test
 
   # === debug ===
 
+  def test_debug_a_max_of_zero_or_below_keeps_nothing
+    skip_unless_feature("debug")
+    [0, -1].each do |max|
+      seen = []
+      h = harness([fspec("debug", "max" => max, "onEntry" => ->(e) { seen << e })])
+      h.op
+      h.op(opname: "list")
+      assert_equal [0, 2], [h.track(:@_debug)["entries"].length, seen.length], "max #{max}"
+    end
+  end
+
   def test_debug_captures_a_redacted_trace_and_honours_on_entry_and_max
     skip_unless_feature("debug")
     seen = []
@@ -1427,6 +1465,17 @@ class FeatureTest < Minitest::Test
     rec = h.track(:@_audit)["records"][0]
     assert_equal "anonymous", rec["actor"]
     assert_equal 42, rec["ts"]
+  end
+
+  def test_audit_a_max_of_zero_or_below_keeps_nothing
+    skip_unless_feature("audit")
+    [0, -1].each do |max|
+      sink = []
+      h = harness([fspec("audit", "max" => max, "sink" => ->(r) { sink << r })])
+      h.op
+      h.op(opname: "list")
+      assert_equal [0, 2], [h.track(:@_audit)["records"].length, sink.length], "max #{max}"
+    end
   end
 
   def test_audit_bounds_the_record_list

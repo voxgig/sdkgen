@@ -16,6 +16,7 @@ use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
 use Data::Dumper ();
 use IO::Socket::INET ();
+use JSON::PP ();
 use MIME::Base64 ();
 use POSIX ();
 use Cwd ();
@@ -651,14 +652,15 @@ sub direct_via {
 
 {
   my %shapes;
-  for my $shape (['no content', 204, 1], ['no reader', 200, 0], ['read', 200, 1]) {
+  for my $shape (['no content', 204, 1], ['no reader', 200, 0], ['a null body', 200, 1], ['read', 200, 1]) {
     my ($name, $status, $reads) = @$shape;
     my ($answer, $let) = counted($status, $reads);
+    $answer->{body} = undef if 'a null body' eq $name;
     my $res = direct_via(sub { return ($answer, undef) });
     ok($res->{ok}, "direct: $name, the call succeeds");
     $shapes{$name} = $let->{released};
   }
-  is_deeply(\%shapes, { 'no content' => 1, 'no reader' => 1, 'read' => 0 },
+  is_deeply(\%shapes, { 'no content' => 1, 'no reader' => 1, 'a null body' => 1, 'read' => 0 },
     'direct: an answer whose body direct() does not read is let go once: the answers were let go '
       . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes) . ' time(s)');
 }
@@ -725,6 +727,27 @@ for my $case (
   is(defined $err ? $err->{code} : $got, $url, "make_url: the path $path makes $url");
   ok(!exists(($ctx->{result}{resmatch} || {})->{api_key}),
     "make_url: no credential in the match of $path");
+}
+
+# A JSON library's boolean and the SDK's own go out as the same word.
+for my $case (
+  [Voxgig::Struct::JTRUE(), 'true'], [Voxgig::Struct::JFALSE(), 'false'],
+  [JSON::PP::true(), 'true'], [JSON::PP::false(), 'false'],
+) {
+  my ($on, $word) = @$case;
+  my $ctx = make_ctx();
+  $ctx->{point} = {
+    'method' => 'GET', 'parts' => ['lamp', '{on}'],
+    'args' => { 'params' => [{ 'name' => 'on', 'orig' => 'on', 'kind' => 'param' }] },
+  };
+  $ctx->{reqmatch} = { 'on' => $on, 'archived' => $on, 'flags' => [$on, 'x'] };
+  $ctx->{result} = ProjectNameResult->new({});
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => '/lamp/{on}');
+  $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
+  $ctx->{spec}{query} = $utility->{prepare_query}->($ctx);
+  my ($got, $err) = $utility->{make_url}->($ctx);
+  is(defined $err ? $err->{code} : $got, "http://h/lamp/$word?archived=$word&flags=$word&flags=x",
+    'make_url: a boolean of ' . ref($on) . " goes out as $word");
 }
 
 
@@ -1143,7 +1166,78 @@ SKIP: {
   });
   $ctx->{result} = ProjectNameResult->new({});
   $utility->{result_body}->($ctx);
-  ok(!defined $ctx->{result}{body}, 'result_body skips parsing when the body is absent');
+  ok(!defined $ctx->{result}{body}, 'result_body skips parsing when the body is undef');
+}
+
+{
+  my $ctx = make_ctx();
+  my @chunks = ("\xEF\xBB\xBF" . '{"id":"e1"}');
+  $ctx->{point} = { 'response' => { 'kind' => 'raw', 'binary' => Voxgig::Struct::JTRUE() } };
+  $ctx->{response} = ProjectNameResponse->new({ 'status' => 422, 'stream' => sub { shift @chunks } });
+  $ctx->{result} = ProjectNameResult->new({ 'status' => 422 });
+  $utility->{result_body}->($ctx);
+  is_deeply($ctx->{result}{body}, { 'id' => 'e1' },
+    "result_body reads a file point's JSON error past a byte-order mark");
+}
+
+
+# === an answer and its body ===
+# A transport may answer with its json alone, as the README's does.
+
+{
+  my $record = { 'id' => 'mock01' };
+  my $item = sub { return { %$record } };
+  my $nojson = sub { die "no json\n" };
+
+  # An answer, its json, what an operation and a raw request make of it, and the
+  # calls of json in two of each, without the cache and with it.
+  my @answers = (
+    ['one that names no body', {}, $item, [1, $record, undef], [1, $record, undef], 4, 2],
+    ['an undef body', { 'body' => undef }, $item, [1, undef, undef], [1, undef, undef], 0, 0],
+    ['a 204', { 'status' => 204 }, $item, [1, undef, undef], [1, undef, undef], 0, 0],
+    ['no length', { 'headers' => { 'Content-Length' => '0' } }, $item,
+      [1, undef, undef], [1, undef, undef], 0, 0],
+    ['a json that fails', {}, $nojson, [0, undef, "no json\n"], [1, undef, undef], 4, 4],
+    ['an HTTP failure', { 'status' => 500 }, $nojson,
+      [0, undef, 'request_status'], [0, undef, undef], 4, 4],
+  );
+
+  my $operate = sub {
+    my ($c) = @_;
+    my $u = $c->get_utility;
+    my $ctx = make_ctx('client' => $c, 'utility' => $u);
+    $ctx->{spec} = spec_of('base' => 'http://h', 'prefix' => '', 'suffix' => '', 'path' => 'a');
+    my $done = eval { $u->{make_request}->($ctx); $u->{make_response}->($ctx); 1 };
+    return [0, undef, "$@"] unless $done;
+    my $result = $ctx->{result};
+    return [$result->{ok} ? 1 : 0, $result->{body}, $result->{err} && $result->{err}{code}];
+  };
+
+  my $has = ProjectNameConfig::shared_config()->{feature};
+  for my $cached (0, 1) {
+    SKIP: {
+      skip('no cache in this SDK', scalar @answers) if $cached && !defined $has->{cache};
+      for my $answer (@answers) {
+        my ($name, $more, $json, $operation, $direct, @calls) = @$answer;
+        my $calls = 0;
+        my $own = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+          'feature' => $cached
+            ? { 'cache' => { 'active' => Voxgig::Struct::JTRUE(), 'ttl' => 10000 } } : {},
+          'system' => { 'fetch' => sub {
+            return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {},
+              'json' => sub { $calls++; return $json->() }, %$more }, undef);
+          } },
+        }));
+        my @operated = map { $operate->($own) } 1 .. 2;
+        my @asked = map { my $res = $own->direct({ 'path' => 'b' });
+          [$res->{ok}, $res->{data}, $res->{err}] } 1 .. 2;
+        is_deeply([\@operated, \@asked, $calls],
+          [[$operation, $operation], [$direct, $direct], $calls[$cached]],
+          "$name is read by its json unless it says it has none"
+            . ($cached ? ', the same through the cache' : ''));
+      }
+    }
+  }
 }
 
 

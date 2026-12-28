@@ -17,6 +17,10 @@ bool hasHeader(const Value& headers, const std::string& name) {
 
 }  // namespace
 
+Value parseJson(const std::string& text) {
+  return 0 == text.compare(0, 3, "\xEF\xBB\xBF") ? vs::parse_json(text.substr(3)) : vs::parse_json(text);
+}
+
 bool isJsonMedia(const Value& v) {
   if (!v.is_string()) return false;
   std::string m = v.as_string().substr(0, v.as_string().find(';'));

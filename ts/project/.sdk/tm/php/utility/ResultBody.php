@@ -33,7 +33,7 @@ class ProjectNameResultBody
         if ($result && $response && true === \Voxgig\Struct\Struct::getpath($ctx->point, 'response.binary') &&
             400 <= $result->status) {
             $text = self::boundedText($response, ProjectNameTransfer::ERROR_BODY_MAX);
-            $parsed = '' === trim($text) ? null : json_decode($text, true);
+            $parsed = '' === trim($text) ? null : json_decode(ProjectNameMedia::jsonText($text), true);
             $result->body = JSON_ERROR_NONE === json_last_error() ? $parsed : null;
             return $result;
         }
@@ -42,7 +42,7 @@ class ProjectNameResultBody
             $result->err = self::readEvents($ctx, $response, $result);
             return $result;
         }
-        if ($result && $response && $response->json_func && null !== $response->body) {
+        if ($result && $response && $response->json_func && (null !== $response->body || $response->json_only)) {
             $result->body = ($response->json_func)();
         } elseif ($result && $response && null !== $result->err) {
             ProjectNameTransfer::cancelBody($response);
@@ -89,7 +89,7 @@ class ProjectNameResultBody
             return $text;
         }
         $result->text = $text;
-        $result->body = json_decode($text, true) ?? [ProjectNameMedia::RAW_BODY => $text];
+        $result->body = json_decode(ProjectNameMedia::jsonText($text), true) ?? [ProjectNameMedia::RAW_BODY => $text];
         return null;
     }
 

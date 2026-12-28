@@ -80,7 +80,8 @@ static void audit_emit(AuditFeature* af, Context* ctx, const char* outcome) {
 
   voxgig_list_push(voxgig_as_list(af->records), voxgig_retain(record));
   int64_t max = fopt_int(af->options, "max", 1000);
-  while (voxgig_list_len(voxgig_as_list(af->records)) > (size_t)max) {
+  while (0 < voxgig_list_len(voxgig_as_list(af->records)) &&
+         max < (int64_t)voxgig_list_len(voxgig_as_list(af->records))) {
     voxgig_list_erase(voxgig_as_list(af->records), 0);
   }
 

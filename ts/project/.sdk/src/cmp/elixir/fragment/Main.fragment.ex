@@ -281,7 +281,8 @@ defmodule ProjectName do
             no_body = status in [204, 304] or to_string(content_length) == "0"
             events = Utility.event_stream?(status, headers)
 
-            jf = if no_body, do: nil, else: S.getprop(fetched, "json")
+            full = not no_body and ProjectName.Response.has_body?(fetched)
+            jf = if full, do: S.getprop(fetched, "json")
 
             json_data =
               if S.isfunc(jf) do

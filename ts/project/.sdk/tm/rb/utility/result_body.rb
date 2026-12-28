@@ -22,7 +22,7 @@ module ProjectNameUtilities
     if result && response && true == ProjectNameStruct.getpath(ctx.point, "response.binary") && 400 <= result.status
       text = BoundedText.call(response, ERROR_BODY_MAX)
       begin
-        result.body = text.strip.empty? ? nil : JSON.parse(text)
+        result.body = text.strip.empty? ? nil : JSON.parse(json_text(text))
       rescue JSON::ParserError
         nil
       end
@@ -33,7 +33,7 @@ module ProjectNameUtilities
       result.err = ProjectNameUtilities.read_events(ctx, response, result)
       return result
     end
-    if result && response && response.json_func && response.body
+    if result && response && response.json_func && (response.body || response.json_only)
       result.body = response.json_func.call
     elsif result && response && !result.err.nil?
       ProjectNameUtilities.cancel_body(response)
@@ -80,7 +80,7 @@ module ProjectNameUtilities
     text = read_text(ctx, response)
     return text if text.is_a?(ProjectNameError)
     result.text = text
-    result.body = parsed.call(-> { JSON.parse(text) })
+    result.body = parsed.call(-> { JSON.parse(json_text(text)) })
     result.body = { RAW_BODY => text } if result.body.nil?
     nil
   end

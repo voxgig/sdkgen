@@ -11,7 +11,7 @@ import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.media import header_value, is_json_media
+from projectname_sdk.utility.media import has_body, header_value, is_json_media, json_text
 from projectname_sdk.utility.transfer import cancel_body
 
 
@@ -98,7 +98,17 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
                                  5000 if self.options.get("ttl") is None else self.options.get("ttl"))
 
         if ttl > 0:
-            snapshot, data = self._snapshot(res)
+            given = None
+            if callable(res.get("json")) and has_body(res):
+                try:
+                    given = res["json"]()
+                except Exception as failed:
+                    # Not stored: the operation meets the failure.
+                    self._track("bypass")
+                    return {**res, "json": raiser(failed)}, None
+            else:
+                cancel_body(res)
+            snapshot, data = self._snapshot(res, given)
             size = snapshot_size(snapshot)
             if size > self._size_max():
                 self._track("bypass")
@@ -151,16 +161,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
     # What the store keeps of a response, and the body of this answer. It keeps
     # the text where reading it gives what the answer's json gave, else a copy
     # of those values.
-    def _snapshot(self, res):
-        given = None
-        json_func = res.get("json")
-        if callable(json_func):
-            try:
-                given = json_func()
-            except Exception:
-                given = None
-        else:
-            cancel_body(res)
+    def _snapshot(self, res, given):
         headers = {}
         raw = res.get("headers")
         if isinstance(raw, dict):
@@ -172,6 +173,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
             "statusText": res.get("statusText"),
             "headers": headers,
             "text": body if isinstance(body, str) else None,
+            "empty": not has_body(res),
             "valued": False,
             "data": None,
         }
@@ -187,7 +189,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         if snapshot["valued"]:
             return copy_value(snapshot["data"])
         try:
-            return json.loads(snapshot["text"])
+            return json.loads(json_text(snapshot["text"]))
         except Exception:
             return None
 
@@ -198,7 +200,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         return {
             "status": snapshot["status"],
             "statusText": snapshot["statusText"],
-            "body": b"not-used" if text is None else text,
+            "body": None if snapshot["empty"] else b"not-used" if text is None else text,
             "json": lambda: data,
             "headers": dict(snapshot["headers"]),
         }
@@ -218,7 +220,10 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         if entry is not None:
             self._size -= entry["size"]
 
+    # No text where the store may hold no entry.
     def _size_max(self):
+        if self.options.get("max") is not None and self.options.get("max") < 1:
+            return -1
         size = self.options.get("size")
         mx = size.get("max") if isinstance(size, dict) else None
         return 33554432 if mx is None else mx
@@ -237,6 +242,12 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
                 track = {"hit": 0, "miss": 0, "bypass": 0}
                 client._cache = track
             track[kind] += 1
+
+
+def raiser(failed):
+    def json_func():
+        raise failed
+    return json_func
 
 
 # marshal writes plain values alone, each with its kind and a dict in its own

@@ -341,7 +341,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
       var bodyErr: RuntimeException? = null
       if (!noBody) {
         val jf = Struct.getprop(fm, "json")
-        if (jf is Supplier<*>) {
+        if (jf is Supplier<*> && Response.hasBody(fm)) {
           // The supplier returns null on parse error in our fetcher.
           jsonData = try {
             (jf as Supplier<Any?>).get()

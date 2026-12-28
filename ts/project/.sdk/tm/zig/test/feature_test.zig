@@ -770,10 +770,12 @@ const Cached = struct {
             h.jo(&.{.{ "content-type", h.vstr("audio/wav") }})
         else
             h.omap();
-        const res = if (std.mem.eql(u8, self.shape, "read by its json"))
+        const null_body = std.mem.eql(u8, self.shape, "a null body");
+        const res = if (null_body or std.mem.eql(u8, self.shape, "read by its json"))
             fh.fh_response(200, h.jo(&.{.{ "id", h.vstr("w1") }}), headers)
         else
             h.jo(&.{ .{ "status", h.vnum(200) }, .{ "statusText", h.vstr("OK") }, .{ "headers", headers } });
+        if (null_body) h.setp(res, "body", vnull());
         h.setp(res, "cancel", h.callable(@ptrCast(self), cancel));
         return res;
     }
@@ -789,12 +791,13 @@ const Cached = struct {
 
 test "feature cache: the answer a replay stands in for, its body unread, is let go once" {
     if (!fh.fh_present(&.{"cache"})) return;
-    const got = std.fmt.allocPrint(h.A(), "no reader {d}, read by its json {d}, another type than JSON {d}", .{
+    const got = std.fmt.allocPrint(h.A(), "no reader {d}, a null body {d}, read by its json {d}, another type than JSON {d}", .{
         Cached.released_by_cache("no reader"),
+        Cached.released_by_cache("a null body"),
         Cached.released_by_cache("read by its json"),
         Cached.released_by_cache("another type than JSON"),
     }) catch "";
-    try testing.expectEqualStrings("no reader 1, read by its json 0, another type than JSON 0", got);
+    try testing.expectEqualStrings("no reader 1, a null body 1, read by its json 0, another type than JSON 0", got);
 }
 
 // =====================================================================
@@ -999,6 +1002,28 @@ test "feature cache: each answer has a body of its own" {
     try testing.expect(cf.track.size == served_text.len);
 }
 
+fn replyMarked(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const res = fh.fh_texted("{\"id\":\"w1\"}", vnull());
+    h.setp(res, "body", h.vstr(served_text));
+    return res;
+}
+
+test "feature cache: a byte-order mark stays in the text alone" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    served_text = "\u{FEFF}{\"id\":\"w1\"}";
+    const rec = fh.Recorder.new(replyMarked);
+    const f = sdk.CacheFeature.make();
+    const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) }});
+    for (0..2) |_| {
+        const answer = hh.op(.{ .op = "load", .path = "/w/1" });
+        try testing.expectEqualStrings("{\"id\":\"w1\"}", h.jsonify_compact(answer.data));
+        try testing.expect(h.veq(answer.ctx.response.?.body, h.vstr(served_text)));
+    }
+    try testing.expect(rec.count() == 1);
+    try testing.expect(cf.track.size == served_text.len);
+}
+
 // Read from its text, each number would be an integer.
 fn floatSeed() Value {
     return h.jo(&.{
@@ -1158,6 +1183,21 @@ test "feature cache: bounds the text of the store" {
 fn replyNumbered(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
     if (n == 9) return fh.fh_response(500, vnull(), vnull());
     return fh.fh_texted(std.fmt.allocPrint(h.A(), "\"{d}\"", .{n}) catch unreachable, vnull());
+}
+
+test "feature cache: a max of zero or below stores nothing" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    for ([_]i64{ 0, -1 }) |bound| {
+        const f = sdk.CacheFeature.make();
+        const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
+        const rec = fh.Recorder.new(replyNumbered);
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "max", h.vnum(bound) }}) }});
+        for ([_][]const u8{ "1", "2" }) |read| {
+            try testing.expect(h.veq(hh.op(.{ .op = "load" }).data, h.vstr(read)));
+        }
+        try testing.expect(cf.track.hit == 0 and cf.track.miss == 0 and cf.track.bypass == 2);
+        try testing.expect(cf.track.size == 0);
+    }
 }
 
 test "feature cache: an entry gives its text back" {
@@ -1578,6 +1618,23 @@ test "feature telemetry: inactive records nothing" {
 // debug
 // =====================================================================
 
+test "feature debug: a max of zero or below keeps nothing" {
+    if (!fh.fh_present(&.{"debug"})) return;
+    for ([_]i64{ 0, -1 }) |bound| {
+        const seen = fh.Collector.new();
+        const f = sdk.DebugFeature.make();
+        const df: *sdk.DebugFeature = @ptrCast(@alignCast(f.ptr));
+        const hh = fh.fh_make(null, &.{.{ .feat = f, .options = h.jo(&.{
+            .{ "max", h.vnum(bound) },
+            .{ "onEntry", seen.fn_val() },
+        }) }});
+        _ = hh.op(.{ .op = "load" });
+        _ = hh.op(.{ .op = "list" });
+        try testing.expect(df.entries.items.len == 0);
+        try testing.expect(seen.len() == 2);
+    }
+}
+
 test "feature debug: redacts and honours onentry max" {
     if (!fh.fh_present(&.{"debug"})) return;
     const seen = fh.Collector.new();
@@ -1700,6 +1757,23 @@ test "feature debug: trace keeps the size of the body sent, never a field under 
 // =====================================================================
 // audit
 // =====================================================================
+
+test "feature audit: a max of zero or below keeps nothing" {
+    if (!fh.fh_present(&.{"audit"})) return;
+    for ([_]i64{ 0, -1 }) |bound| {
+        const sunk = fh.Collector.new();
+        const f = sdk.AuditFeature.make();
+        const af: *sdk.AuditFeature = @ptrCast(@alignCast(f.ptr));
+        const hh = fh.fh_make(null, &.{.{ .feat = f, .options = h.jo(&.{
+            .{ "max", h.vnum(bound) },
+            .{ "sink", sunk.fn_val() },
+        }) }});
+        _ = hh.op(.{ .op = "load" });
+        _ = hh.op(.{ .op = "list" });
+        try testing.expect(af.records.items.len == 0);
+        try testing.expect(sunk.len() == 2);
+    }
+}
 
 test "feature audit: one record per op sink actor" {
     if (!fh.fh_present(&.{ "audit", "netsim" })) return;

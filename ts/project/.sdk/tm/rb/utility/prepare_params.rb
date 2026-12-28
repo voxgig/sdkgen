@@ -18,7 +18,7 @@ module ProjectNameUtilities
     params.each do |pd|
       next unless pd.is_a?(Hash) && pd["name"].is_a?(String) && !pd["name"].empty?
       val = utility.param.call(ctx, pd)
-      out[pd["name"]] = val if val
+      out[pd["name"]] = val unless val.nil?
     end
     out
   }

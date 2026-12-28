@@ -3,7 +3,7 @@
 defmodule ProjectName.Fetcher do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Transfer, Utility}
+  alias ProjectName.{Context, Media, Transfer, Utility}
   alias ProjectName.Option, as: O
 
   @default_user_agent "PROJECTUSERAGENT"
@@ -581,9 +581,11 @@ defmodule ProjectName.Fetcher do
 
     case decode_body(raw_body, S.getprop(rh, "content-encoding")) do
       {:ok, body_str} ->
+        text = Media.json_text(body_str)
+
         {json_body, unreadable} =
-          if String.trim(body_str) != "" do
-            case safe_json(body_str) do
+          if String.trim(text) != "" do
+            case safe_json(text) do
               {:ok, v} -> {v, false}
               _ -> {nil, true}
             end

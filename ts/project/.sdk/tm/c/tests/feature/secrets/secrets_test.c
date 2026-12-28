@@ -176,6 +176,7 @@ typedef struct {
   const char* tokenfield; // the response field name
   int64_t expires;  // expires_in on each token; 0 means none
   int tokenfail;    // purchases from this one (1-based) answer 500; 0 means none
+  bool marked;      // the endpoint answers by its text alone, after a byte-order mark
 } Rec;
 
 static Rec* rec_new(void) {
@@ -215,6 +216,11 @@ static voxgig_value* live_fetch(void* ud, voxgig_value* args) {
     const char* tok = (n < MAX_CALLS && r->tokens[n]) ? r->tokens[n] : buf;
     int64_t st = 0 == r->tokenstatus ? 200 : r->tokenstatus;
     if (0 < r->tokenfail && r->tokenfail <= n + 1) st = 500;
+    if (r->marked) {
+      char text[128];
+      snprintf(text, sizeof(text), "\xEF\xBB\xBF{\"%s\":\"%s\"}", r->tokenfield, tok);
+      return cmap(2, "status", v_num((double)st), "body", v_str(text));
+    }
     voxgig_value* body = cmap(1, r->tokenfield, v_str(tok));
     if (0 != r->expires) setp(body, "expires_in", v_num((double)r->expires));
     return respond(st, body);
@@ -770,6 +776,15 @@ static void t_exchange_buys_and_carries(void) {
   CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "exchange: the request carries the bought access token");
   CHECK(NULL != strstr(get_str(call_fetchdef(r, 0), "method"), "POST"), "exchange: the purchase is a POST");
   CHECK_STR_EQ(get_str(call_fetchdef(r, 0), "redirect"), "manual", "exchange: the purchase follows no redirect");
+}
+
+static void t_exchange_reads_a_text_past_a_byte_order_mark(void) {
+  Rec* r = rec_new();
+  r->marked = true;
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
+  CHECK(res_ok(direct(sdk)), "exchange marked: the request succeeds");
+  CHECK_INT_EQ(r->token, 1, "exchange marked: one token purchase");
+  CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "exchange marked: the request carries the token");
 }
 
 static void t_exchange_explicit_refresh_wins(void) {
@@ -2732,6 +2747,7 @@ int main(void) {
     RUN(t_selected_kinds_in_vocabulary);
     RUN(t_raw_paths_get_chain_credential);
     RUN(t_exchange_buys_and_carries);
+    RUN(t_exchange_reads_a_text_past_a_byte_order_mark);
     RUN(t_exchange_explicit_refresh_wins);
     RUN(t_exchange_one_purchase_many_requests);
     RUN(t_exchange_401_rebuys_and_retries);

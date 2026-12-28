@@ -538,10 +538,11 @@ fn default_http_fetch(
             .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?,
     };
 
-    let parsed = if body_txt.trim().is_empty() {
+    let text = crate::utility::media::json_text(&body_txt);
+    let parsed = if text.trim().is_empty() {
         Ok(Value::Noval)
     } else {
-        crate::utility::jsonparse::json_parse(&body_txt)
+        crate::utility::jsonparse::json_parse(text)
     };
     let unreadable = parsed.is_err();
     let json_body = parsed.unwrap_or(Value::Noval);
@@ -595,10 +596,11 @@ fn raw_response(
     // A failure is read as any other: as JSON, else as unreadable.
     let (body, parsed) = match String::from_utf8(bytes) {
         Ok(text) => {
-            let parsed = if text.trim().is_empty() {
+            let json = crate::utility::media::json_text(&text);
+            let parsed = if json.trim().is_empty() {
                 Ok(Value::Noval)
             } else {
-                crate::utility::jsonparse::json_parse(&text)
+                crate::utility::jsonparse::json_parse(json)
             };
             (Value::str(text), parsed)
         }

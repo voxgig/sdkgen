@@ -294,6 +294,7 @@
     "optionTable",
     "optionalDeps",
     "originName",
+    "ownFetchLoad",
     "ownPoint",
     "ownPointFirst",
     "packageName",

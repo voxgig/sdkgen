@@ -51,7 +51,7 @@ $REGISTRY{result_body} = sub {
     # A body that is not JSON is no record; the parser's own complaint about
     # it is not the caller's to read.
     my $parsed = $text =~ /\S/
-      ? eval { local $SIG{__WARN__} = sub { }; Voxgig::Struct::parse_json($text) } : undef;
+      ? eval { local $SIG{__WARN__} = sub { }; Voxgig::Struct::parse_json(json_text($text)) } : undef;
     $result->{body} = $parsed if defined $parsed;
     return $result;
   }
@@ -61,7 +61,7 @@ $REGISTRY{result_body} = sub {
     return $result;
   }
   if ($result && $response && $response->{json_func}
-    && ProjectNameHelpers::rb_truthy($response->{body})) {
+    && ($response->{json_only} || ProjectNameHelpers::rb_truthy($response->{body}))) {
     $result->{body} = $response->{json_func}->();
   }
   elsif ($result && $response && $result->{err}) {
@@ -106,7 +106,7 @@ sub _read_events {
   if (!defined $result->{body}) {
     ($text, my $err) = read_text($ctx, $response);
     return $err if $err;
-    $result->{body} = $text =~ /\S/ ? $parsed->(sub { Voxgig::Struct::parse_json($text) }) : undef;
+    $result->{body} = $text =~ /\S/ ? $parsed->(sub { Voxgig::Struct::parse_json(json_text($text)) }) : undef;
     $result->{body} = { $ProjectNameUtilities::RAW_BODY => $text } unless defined $result->{body};
   }
   $result->{text} = $text;

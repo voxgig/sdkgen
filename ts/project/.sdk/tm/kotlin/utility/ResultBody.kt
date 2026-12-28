@@ -26,7 +26,7 @@ private fun boundedError(response: Response) {
   response.stream = null
   response.body = text
   val json = if (text.isBlank()) null else try {
-    Json.parse(text)
+    Json.parse(Media.jsonText(text))
   } catch (e: RuntimeException) {
     null
   }
@@ -55,7 +55,7 @@ fun resultBody(ctx: Context): Result {
       ResultBody.readEvents(ctx, response, result)
       return result
     }
-    if (response != null && response.jsonFunc != null && response.body != null) {
+    if (response != null && response.jsonFunc != null && (response.body != null || response.jsonOnly)) {
       result.body = response.jsonFunc!!.get()
     } else if (response != null && result.err != null) {
       release(response)
@@ -99,7 +99,7 @@ object ResultBody {
       return
     }
     result.text = text
-    result.body = Json.parseOrNull(text) ?: linkedMapOf<String, Any?>(Media.RAW_BODY to text)
+    result.body = Json.parseOrNull(Media.jsonText(text)) ?: linkedMapOf<String, Any?>(Media.RAW_BODY to text)
   }
 
   // Whether the record is an event stream's text, which no response transform reads.

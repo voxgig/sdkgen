@@ -9,6 +9,16 @@
 const RAW_BODY = '$body'
 
 
+// A body's text as the JSON parser takes it, without a byte-order mark at its start.
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function jsonText(text) {
+  return '\uFEFF' === text[0] ? text.slice(1) : text
+}
+
+
 /**
  * @param {unknown} type
  * @returns {boolean}
@@ -314,6 +324,7 @@ module.exports = {
   isRawValue,
   isStream,
   isTextMedia,
+  jsonText,
   mediaHeaders,
   defineHeader,
   rawBody,
