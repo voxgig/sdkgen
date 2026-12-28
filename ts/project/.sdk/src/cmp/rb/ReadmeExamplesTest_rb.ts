@@ -1,7 +1,7 @@
 
 import {
   cmp, File, Content, fact, featureDocs, entitySession, optionPairs, optionPath,
-  ownFetchLoad, primaryOpCall, entityName,
+  ownFetchLoad, primaryOpCall, entityName, litString,
 } from '@voxgig/sdkgen'
 
 import {
@@ -165,6 +165,7 @@ ${idFieldLines}
   MISREAD = "@@VOXMISREAD "
   # Where the options hold a transport of the block's own.
   FETCH_AT = ${JSON.stringify(ownFetch?.at ?? [])}.freeze
+  OWN_LOAD = ${litString(LANG, ownLoad)}
   VALUES = %w[nil true false self].freeze
   ENV_READ = /\\bENV(?:\\.fetch\\s*\\(\\s*|\\s*\\[\\s*)["']([^"']+)["']/
 
@@ -408,7 +409,7 @@ ${idFieldLines}
         said = client.direct({ "path" => "/", "method" => "GET" })["data"]
         return unless said.is_a?(Hash) && !said.empty?
         begin
-          record = ${ownLoad}
+          record = #{OWN_LOAD}
         rescue StandardError
           puts #{UNJUDGED.dump}
           return

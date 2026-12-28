@@ -1589,7 +1589,8 @@ fn slowly(status: u16, media: &str, text: &str, parts: usize, pause: u64) -> (St
 }
 
 fn limited(ms: f64) -> Vec<(&'static str, Value)> {
-    vec![("feature", jo(vec![("timeout", jo(vec![("active", Value::Bool(true)), ("ms", Value::Num(ms))]))]))]
+    let timeout = jo(vec![("active", Value::Bool(true)), ("ms", Value::Num(ms))]);
+    vec![("feature", jo(vec![("timeout", timeout), ("retry", jo(vec![("active", Value::Bool(false))]))]))]
 }
 
 fn code_of(ctx: &Rc<Context>) -> Option<String> {
