@@ -483,8 +483,7 @@ function TestFeature:init(ctx, options)
     end
 
     if op.name == "load" then
-      local args = test_self:build_args(fctx, op, fctx.reqmatch)
-      local found = vs.select(entmap, args)
+      local found = test_self:matching(fctx, op, entmap, fctx.reqmatch)
       local ent = vs.getelem(found, 0)
       if ent == nil then
         return respond(404, nil, { statusText = "Not found" })
@@ -494,8 +493,7 @@ function TestFeature:init(ctx, options)
       return respond(200, out, nil)
 
     elseif op.name == "list" then
-      local args = test_self:build_args(fctx, op, fctx.reqmatch)
-      local found = vs.select(entmap, args)
+      local found = test_self:matching(fctx, op, entmap, fctx.reqmatch)
       if found == nil then
         return respond(404, nil, { statusText = "Not found" })
       end
@@ -508,8 +506,7 @@ function TestFeature:init(ctx, options)
       return respond(200, out, nil)
 
     elseif op.name == "update" or op.name == "patch" then
-      local args = test_self:build_args(fctx, op, record(fctx.reqdata))
-      local found = vs.select(entmap, args)
+      local found = test_self:matching(fctx, op, entmap, record(fctx.reqdata))
       local ent = vs.getelem(found, 0)
       if ent == nil then
         -- update miss: 404, never another record
@@ -526,8 +523,7 @@ function TestFeature:init(ctx, options)
       return respond(200, out, nil)
 
     elseif op.name == "remove" then
-      local args = test_self:build_args(fctx, op, fctx.reqmatch)
-      local found = vs.select(entmap, args)
+      local found = test_self:matching(fctx, op, entmap, fctx.reqmatch)
       local ent = vs.getelem(found, 0)
       -- Remove only the first matched entity. If nothing matches,
       -- succeed as a no-op rather than erroring.
@@ -554,9 +550,7 @@ function TestFeature:init(ctx, options)
             ent[id_field] = id
           end
         end
-        if type(id) == "string" then
-          entmap[id] = ent
-        end
+        entmap[ascii.text(id)] = ent
         vs.delprop(ent, "$KEY")
         local out = vs.clone(ent)
         if kind == "parts" then
@@ -880,6 +874,59 @@ local function held(src, key)
   return v ~= nil and v ~= "__UNDEFINED__"
 end
 
+-- An id is compared as text: the call or the record may hold it as a number.
+local function id_forms(val)
+  local text = ascii.text(val)
+  if string.find(text, "^[0-9]+$") then
+    return { { ["`$LIKE`"] = "^" .. text .. "$" } }
+  end
+  return type(val) == "number" and { val, text } or { val }
+end
+
+-- The stored records a call means. The route it took may ask for more than the
+-- one build_args reads, or take it from the entity. Most seeds name no parent,
+-- so that rules out only a record that holds another value.
+function TestFeature:matching(ctx, op, entmap, args)
+  local found = vs.select(entmap, self:build_args(ctx, op, args))
+  local point = ctx.point
+  if point == nil or vs.getpath(point, "select.$action") ~= nil then
+    return found
+  end
+
+  local idfrom = vs.getpath(ctx.config, "entity." .. op.entity .. ".id.from")
+  for _, kind in ipairs({ "params", "query" }) do
+    for _, arg in ipairs(vs.getpath(point, "args." .. kind) or {}) do
+      local name = arg.name
+      local want = nil
+      if arg.reqd == true and name ~= "id" then
+        if kind == "query" then
+          want = vs.getprop(args, name)
+        else
+          want = helpers.param_value(ctx, point, name)
+        end
+      end
+      if want ~= nil then
+        local from = idfrom ~= nil and vs.getprop(idfrom, name) or nil
+        local kept = {}
+        for _, ent in ipairs(found) do
+          local none, same = true, false
+          for _, one in pairs({ flat = vs.getprop(ent, name), nested = from and vs.getpath(ent, from) }) do
+            if type(one) ~= "table" then
+              none = false
+              same = same or ascii.text(one) == ascii.text(want)
+            end
+          end
+          if none or same then
+            table.insert(kept, ent)
+          end
+        end
+        found = kept
+      end
+    end
+  end
+  return found
+end
+
 function TestFeature:build_args(ctx, op, args)
   local opname = op.name
 
@@ -938,8 +985,7 @@ function TestFeature:build_args(ctx, op, args)
       local kf = idfrom ~= nil and vs.getprop(idfrom, key) or nil
 
       local qor = {}
-      -- A record's id is its map key, so a number is also tried as its text.
-      for _, form in ipairs(type(v) == "number" and { v, tostring(v) } or { v }) do
+      for _, form in ipairs(id_forms(v)) do
         table.insert(qor, { [key] = form })
         if ka ~= nil and type(ka) == "string" then
           table.insert(qor, { [ka] = form })

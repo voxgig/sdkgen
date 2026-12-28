@@ -1695,10 +1695,10 @@ main: kit: flow: BasicAccessFlow: {
 
 
 // Entities whose routes name their own id after themselves, `/nova/{nova_id}`
-// and `/planet/{planet_id}/meteor/{meteor_id}`, with flows binding it under
-// that name; `nebula` has no list to show a remove left its record behind, and
-// `nova` is updated too. `pulsar`, `asteroid` and `quasar` are those shapes as
-// apidef writes them, the placeholder renamed `id`.
+// and `/planet/{planet_id}/meteor/{meteor_id}`, with flows binding it so. `nebula`
+// has no list to show a remove left its record behind, `nova` is updated too, and
+// `comet` is updated and never created. `pulsar`, `asteroid` and `quasar` are
+// those shapes as apidef writes them, the placeholder renamed `id`.
 function ownIdRoutes(names?: string[]): string {
   return entityOnly(ownIdEntities(names))
 }
@@ -1718,7 +1718,7 @@ function ownIdEntities(names: string[] = ['nova', 'meteor', 'nebula']): string {
         t: { req: "\`reqdata\`", res: "\`body\`" } }`
   }
   const entity = (name: string, base: string[], parents: string[], list: boolean, renamed = false,
-    update = false) => {
+    update = false, create = true) => {
     const coll = [...base, name]
     const rec = [...coll, `{${name}_id}`]
     const own = renamed ? `${name}_id` : undefined
@@ -1734,31 +1734,32 @@ main: kit: entity: ${name}: {
     ${['id', 'name', ...parents].map((f) => `"${f}": { h: '${f}', n: "${f}", r: ${'id' === f}, t: ${S} }`).join('\n    ')}
   }
   op: {
-    create: { name: "create", points: [ ${point('POST', coll, own)} ] }
+    ${create ? `create: { name: "create", points: [ ${point('POST', coll, own)} ] }` : ''}
     ${list ? `list: { name: "list", points: [ ${point('GET', coll, own)} ] }` : ''}
     ${update ? `update: { name: "update", points: [ ${point('PUT', rec, own)} ] }` : ''}
     load: { name: "load", points: [ ${point('GET', rec, own)} ] }
-    remove: { name: "remove", points: [ ${point('DELETE', rec, own)} ] }
+    ${create ? `remove: { name: "remove", points: [ ${point('DELETE', rec, own)} ] }` : ''}
   }
 }
 
 main: kit: flow: Basic${Name}Flow: {
   entity: "${name}", kind: "basic", name: "Basic${Name}Flow"
   step: [
-    { o: "create", m: { ${pm} }, i: { ref: "${name}_ref01" } }
+    ${create ? `{ o: "create", m: { ${pm} }, i: { ref: "${name}_ref01" } }` : ''}
     ${list ? `{ o: "list", m: { ${pm} }, v: [ { apply: "ItemExists", def: { ref: "${name}_ref01" } } ] }` : ''}
     ${update ? `{ o: "update", m: ${m}
       i: { ref: "${name}_ref01", srcdatavar: "${name}_ref01_data", suffix: "_up0", textfield: "name" }
       s: [ { apply: "TextFieldMark", def: { mark: "Mark01-${name}_ref01" } } ] }` : ''}
     { o: "load", m: ${m}, i: { ref: "${name}_ref01", suffix: "_dt0", srcdatavar: "${name}_ref01_data" } }
-    { o: "remove", m: ${m}, i: { ref: "${name}_ref01", suffix: "_rm0" } }
-    ${list ? `{ o: "list", m: { ${pm} }, i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ref: "${name}_ref01" } } ] }` : ''}
+    ${create ? `{ o: "remove", m: ${m}, i: { ref: "${name}_ref01", suffix: "_rm0" } }` : ''}
+    ${create && list ? `{ o: "list", m: { ${pm} }, i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ref: "${name}_ref01" } } ] }` : ''}
   ]
 }
 `
   }
   const all: Record<string, string> = {
     nova: entity('nova', [], [], true, false, true),
+    comet: entity('comet', [], [], true, false, true, false),
     meteor: entity('meteor', ['planet', '{planet_id}'], ['planet_id'], true),
     nebula: entity('nebula', [], [], false),
     pulsar: entity('pulsar', [], [], true, true),

@@ -4,12 +4,31 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::spec::Spec;
-use crate::core::helpers::{get_bool, getp, getpath, setp};
+use crate::core::helpers::{get_i64, getp, getpath, setp};
 use crate::core::types::Feature;
 use crate::feature::support::*;
 use crate::utility::option::{entry, option};
+use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::ordered_map::OrderedMap;
 use crate::utility::voxgigstruct::Value;
+
+// What the next page can be asked for with, best first.
+const PARTS: [&str; 3] = ["cursor", "next", "nextPage"];
+
+// The places of a next page in a body. A body with one of them, even an empty
+// one, says there whether a page follows, and its counts are not read.
+const PLACES: [&str; 8] = [
+    "next", "cursor", "nextCursor", "next_cursor", "nextPage", "next_page", "hasMore", "has_more",
+];
+
+const PAGES: [&str; 9] = [
+    "totalPages", "total_pages", "pageCount", "page_count", "lastPage", "last_page", "numPages",
+    "num_pages", "pages",
+];
+
+const SIZES: [&str; 7] = [
+    "pageSize", "page_size", "perPage", "per_page", "itemsPerPage", "items_per_page", "limit",
+];
 
 pub struct PagingFeature {
     pub name: String,
@@ -103,6 +122,318 @@ impl PagingFeature {
             fopt_str_list(&self.options, "ops").unwrap_or_else(|| vec!["list".to_string()]);
         ops.iter().any(|o| *o == opname)
     }
+
+    // The walk goes on with the first part that asks for something new, else
+    // with the cursor of a scroll. A part that comes before it leaves the record.
+    fn advance(&self, ctx: &Rc<Context>, paging: &Value) {
+        let point = ctx.point.borrow().clone();
+        let order = self.order(&point);
+        let mut at = order.iter().position(|part| {
+            let val = getp(paging, part);
+            !val.is_nullish() && !self.same(ctx, part, &val)
+        });
+        if at.is_none()
+            && !getp(paging, "cursor").is_nullish()
+            && declares(&point, &self.param(&point, "cursor"))
+        {
+            at = order.iter().position(|part| "cursor" == *part);
+        }
+        setp(paging, "hasMore", Value::Bool(at.is_some()));
+        match at {
+            Some(at) => order[..at].iter().for_each(|part| set(paging, part, Value::Noval)),
+            None => setp(paging, "unreachable", Value::Bool(true)),
+        }
+    }
+
+    // The parts a route can be asked with, best first. A link holds its own
+    // request, and a server may ignore a name that its route does not declare.
+    fn order(&self, point: &Value) -> Vec<&'static str> {
+        let (declared, loose): (Vec<&str>, Vec<&str>) = PARTS
+            .into_iter()
+            .partition(|part| "next" == *part || declares(point, &self.param(point, part)));
+        if graphql(point) {
+            return declared.into_iter().filter(|part| "cursor" == *part).collect();
+        }
+        declared.into_iter().chain(loose).collect()
+    }
+
+    // The name a cursor or a page number travels under.
+    fn param(&self, point: &Value, part: &str) -> String {
+        if "nextPage" == part {
+            return fopt_str(&self.options, "pageParam", "page");
+        }
+        if graphql(point) {
+            return fopt_str(&self.options, "afterVar", "after");
+        }
+        fopt_str(&self.options, "cursorParam", "cursor")
+    }
+
+    // Whether a part holds what the request just answered was asked for with.
+    fn same(&self, ctx: &Rc<Context>, part: &str, val: &Value) -> bool {
+        if let ("next", Some(link)) = (part, val.as_str()) {
+            return self.repeats(ctx, link);
+        }
+        let asked = self.asked(ctx, part);
+        !asked.is_nullish() && !val.is_nullish() && text(&asked) == text(val)
+    }
+
+    fn asked(&self, ctx: &Rc<Context>, part: &str) -> Value {
+        let point = ctx.point.borrow().clone();
+        let name = self.param(&point, part);
+        let (body, query) = match ctx.spec.borrow().as_ref() {
+            Some(spec) => (spec.borrow().body.clone(), spec.borrow().query.clone()),
+            None => return Value::Noval,
+        };
+        if graphql(&point) {
+            return getp(&getp(&body, "variables"), &name);
+        }
+        let from = if in_body(&point, &name) && vs::is_map(&body) { body } else { query };
+        getp(&from, &name)
+    }
+
+    // The page after the one asked for, on a route that takes a page number.
+    fn page_after(&self, ctx: &Rc<Context>) -> Option<i64> {
+        let point = ctx.point.borrow().clone();
+        if graphql(&point) || !declares(&point, &self.param(&point, "nextPage")) {
+            return None;
+        }
+        let asked = Value::empty_map();
+        num(self.asked(ctx, "nextPage"), &asked, "page");
+        get_i64(&asked, "page").map(|page| page + 1)
+    }
+
+    // Whether the counts in an answer leave a page after this one: the number of
+    // pages, else a page's size and the total.
+    fn counts(&self, ctx: &Rc<Context>, answer: &Value, paging: &Value) -> bool {
+        let form = form(&ctx.point.borrow());
+        let (headers, body) = (getp(answer, "headers"), getp(answer, "body"));
+        let after = match self.page_after(ctx) {
+            Some(after) => after,
+            None => return false,
+        };
+        if ["cursor", "next", "more"].iter().any(|part| !getp(&form, part).is_nullish())
+            || PLACES.iter().any(|name| has(&body, name))
+            || ["link", "x-next-page"].iter().any(|name| fheader_get(&headers, name).is_some())
+        {
+            return false;
+        }
+
+        let count = |part: &str, names: &[&str]| -> Option<i64> {
+            let path = getp(&form, part);
+            if !path.is_nullish() {
+                return whole(&at(answer, path));
+            }
+            names.iter().find_map(|name| whole(&getp(&body, name)))
+        };
+        let asked = after - fopt_int(&self.options, "startPage", 1);
+        if let Some(pages) = count("pages", &PAGES) {
+            return asked < pages;
+        }
+        let size = count("size", &SIZES).unwrap_or(0);
+        0 < size && asked.saturating_mul(size) < get_i64(paging, "totalCount").unwrap_or(0)
+    }
+
+    // Text or a number, and an object or a list too where the body carries it.
+    fn cursor(&self, point: &Value, val: &Value) -> Value {
+        if vs::is_node(val) && !vs::is_empty(val) && in_body(point, &self.param(point, "cursor")) {
+            return val.clone();
+        }
+        next_mark(val.clone())
+    }
+
+    // Whether a number in `next` is that of a page: the route takes one, and no
+    // cursor.
+    fn by_number(&self, point: &Value) -> bool {
+        "cursor" != fopt_str(&self.options, "next", "auto")
+            && declares(point, &self.param(point, "nextPage"))
+            && !declares(point, &self.param(point, "cursor"))
+    }
+
+    // Whether following a link would send the request just answered once more,
+    // with the credential and the page size a followed link is given.
+    fn repeats(&self, ctx: &Rc<Context>, link: &str) -> bool {
+        let (url, authquery) = match ctx.spec.borrow().as_ref() {
+            Some(spec) => (spec.borrow().url.clone(), spec.borrow().authquery.clone()),
+            None => return false,
+        };
+        let limit_param = fopt_str(&self.options, "limitParam", "limit");
+        let own = |text: &str| -> (String, Vec<(String, String)>) {
+            let (path, mut query) = split(text);
+            if !getp(&self.options, "limit").is_nullish()
+                && query.iter().all(|(key, _)| *key != limit_param)
+            {
+                let limit = fopt_int(&self.options, "limit", 0);
+                query.push((limit_param.clone(), limit.to_string()));
+            }
+            query.retain(|(key, _)| !authquery.contains(key));
+            query.sort();
+            (path.trim_start_matches('/').to_string(), query)
+        };
+        !url.is_empty() && own(link) == own(&url)
+    }
+
+    fn read(&mut self, ctx: &Rc<Context>, empty: bool) {
+        if !self.active || !self.is_list(ctx) {
+            return;
+        }
+        let result = match ctx.result.borrow().clone() {
+            Some(r) => r,
+            None => return,
+        };
+
+        let (headers, body) = {
+            let r = result.borrow();
+            (r.headers.clone(), r.body.clone())
+        };
+
+        // The parts of a page the model finds in the answer. Each is read at
+        // its path alone, and the others under their usual names in the body.
+        let point = ctx.point.borrow().clone();
+        let form = form(&point);
+        let answer = Value::empty_map();
+        setp(&answer, "headers", headers.clone());
+        setp(&answer, "body", body.clone());
+
+        let paging = Value::empty_map();
+        setp(&paging, "hasMore", Value::Bool(false));
+        header_num(&headers, "x-page", &paging, "page");
+        num(at(&answer, getp(&form, "total")), &paging, "totalCount");
+        header_num(&headers, "x-total-count", &paging, "totalCount");
+        header_num(&headers, "x-next-page", &paging, "nextPage");
+        set(&paging, "nextPage", next_mark(getp(&paging, "nextPage")));
+
+        // Link: <...>; rel="next"
+        if let Some(Value::Str(ls)) = fheader_get(&headers, "link") {
+            if let Some(next) = link_next(&ls) {
+                set(&paging, "next", mark(Value::str(next)));
+            }
+        }
+
+        // Whether another page follows, where the answer states it.
+        let mut explicit_more: Option<bool> = None;
+
+        // Relay connections carry the cursor in pageInfo, at the path the
+        // model recorded for this op.
+        let page = getpath(&["graphql", "page"], &point);
+        if vs::is_map(&page) && vs::is_map(&body) {
+            // `connpath` locates the connection object inside the response
+            // envelope (data.<field>); the cursor/more paths are relative
+            // to it.
+            let mut conn = at(&body, getp(&page, "connpath"));
+            if conn.is_nullish() {
+                conn = body.clone();
+            }
+            set(&paging, "cursor", mark(at(&conn, getp(&page, "cursor"))));
+            explicit_more = flag(at(&conn, getp(&page, "more")), explicit_more);
+        }
+
+        // A `next` is a link, the number of a page, a cursor, or whether one follows.
+        let mode = fopt_str(&self.options, "next", "auto");
+        let named = |part: &str| !getp(&form, part).is_nullish();
+        let held = if named("next") { at(&answer, getp(&form, "next")) } else { getp(&body, "next") };
+        let next = self.cursor(&point, &held);
+        if let Some(href) = link(&held, &mode) {
+            if named("next") || getp(&paging, "next").is_nullish() {
+                setp(&paging, "next", Value::str(href));
+            }
+        } else if whole(&next).is_some() && self.by_number(&point) {
+            if getp(&paging, "nextPage").is_nullish() {
+                num(next, &paging, "nextPage");
+            }
+        } else if !next.is_nullish() {
+            setp(&paging, "cursor", next);
+        }
+        if named("cursor") {
+            set(&paging, "cursor", self.cursor(&point, &at(&answer, getp(&form, "cursor"))));
+        }
+        let more = if named("more") { at(&answer, getp(&form, "more")) } else { held };
+        explicit_more = flag(more, explicit_more);
+
+        // Body-level signals; camelCase forms win over snake_case ones.
+        if !named("cursor") {
+            // Beside a next cursor, even an empty one, `cursor` names the page at hand.
+            let beside = has(&body, "nextCursor") || has(&body, "next_cursor");
+            for name in if beside { vec!["next_cursor", "nextCursor"] } else { vec!["cursor"] } {
+                let cursor = self.cursor(&point, &getp(&body, name));
+                if !cursor.is_nullish() {
+                    setp(&paging, "cursor", cursor);
+                }
+            }
+        }
+        let mut number = next_mark(getp(&body, "nextPage"));
+        if number.is_nullish() {
+            number = next_mark(getp(&body, "next_page"));
+        }
+        match link(&number, &mode).filter(|_| whole(&number).is_none()) {
+            Some(href) => {
+                if !named("next") && getp(&paging, "next").is_nullish() {
+                    setp(&paging, "next", Value::str(href));
+                }
+            }
+            None => {
+                if getp(&paging, "nextPage").is_nullish() {
+                    set(&paging, "nextPage", number);
+                }
+            }
+        }
+        if !named("more") {
+            explicit_more = flag(getp(&body, "has_more"), explicit_more);
+            explicit_more = flag(getp(&body, "hasMore"), explicit_more);
+        }
+
+        // A link to another origin is recorded, never followed, and ends the walk.
+        let base = match ctx.spec.borrow().as_ref() {
+            Some(sp) => sp.borrow().base.clone(),
+            None => option(ctx, entry("base")).as_str().unwrap_or("").to_string(),
+        };
+        let url = ctx.spec.borrow().as_ref().map(|sp| sp.borrow().url.clone());
+        if let (Some(l), Some(u)) = (getp(&paging, "next").as_str(), url) {
+            setp(&paging, "next", Value::str(resolve(l, &u)));
+        }
+        let link = getp(&paging, "next");
+        if link.as_str().map_or(false, |l| foreign(l, &base)) {
+            setp(&paging, "foreign", link);
+            set(&paging, "next", Value::Noval);
+        }
+
+        // An unchanged cursor is no next one where no record came with it, or
+        // where the link that was followed held it.
+        let followed = ctx.spec.borrow().as_ref().map_or(false, |sp| sp.borrow().followed);
+        if (empty || followed) && self.same(ctx, "cursor", &getp(&paging, "cursor")) {
+            set(&paging, "cursor", Value::Noval);
+        }
+
+        // What the server states wins over what a cursor implies: a last page
+        // normally carries both an end cursor and `hasNextPage: false`.
+        let given = has(&paging, "foreign") || PARTS.iter().any(|part| has(&paging, part));
+        if explicit_more.unwrap_or_else(|| given || (!empty && self.counts(ctx, &answer, &paging))) {
+            if let (false, Some(page)) = (given, self.page_after(ctx)) {
+                setp(&paging, "nextPage", Value::Num(page as f64));
+            }
+            self.advance(ctx, &paging);
+        }
+
+        result.borrow_mut().paging = paging.clone();
+        self.last = paging.clone();
+
+        // Value::Map is Rc-shared, so the caller's map is refilled in place;
+        // a fresh map on ctrl never reaches the caller.
+        let ctrl = ctx.ctrl.borrow().clone();
+        let shared = ctrl.borrow().paging.clone();
+        if let Value::Map(m) = &shared {
+            let entries: Vec<(String, Value)> = match &paging {
+                Value::Map(pm) => pm.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                _ => Vec::new(),
+            };
+            let mut mm = m.borrow_mut();
+            *mm = OrderedMap::new();
+            for (k, v) in entries {
+                mm.insert(k, v);
+            }
+        } else {
+            ctrl.borrow_mut().paging = paging;
+        }
+    }
 }
 
 // Where the model says a list on this point puts the parts of a page.
@@ -112,16 +443,70 @@ fn form(point: &Value) -> Value {
 
 // What the answer holds at a path the model writes between backticks.
 fn at(answer: &Value, path: Value) -> Value {
-    path.as_str().map_or(Value::Noval, |p| getpath_dotted(&p.replace('`', ""), answer))
+    match path.as_str() {
+        Some(p) if !p.is_empty() => getpath_dotted(&p.replace('`', ""), answer),
+        _ => Value::Noval,
+    }
 }
 
-// A cursor or a link is text or a number. An empty text is none, as a last
-// page's cursor often is.
+fn graphql(point: &Value) -> bool {
+    Some("graphql") == getp(point, "kind").as_str()
+}
+
+fn has(val: &Value, name: &str) -> bool {
+    matches!(val, Value::Map(m) if m.borrow().contains_key(name))
+}
+
+fn text(val: &Value) -> String {
+    vs::stringify(val, None, false)
+}
+
+// A link, a page number or a count is text or a number. A last page often holds
+// blank text where the others hold a cursor.
 fn mark(val: Value) -> Value {
     match &val {
         Value::Num(_) => val,
-        Value::Str(s) if !s.is_empty() => val,
+        Value::Str(s) if !s.trim().is_empty() => val,
         _ => Value::Noval,
+    }
+}
+
+// What stands for a next page. A scan that is over holds 0 there.
+fn next_mark(val: Value) -> Value {
+    if "0" == text(&val) { Value::Noval } else { mark(val) }
+}
+
+// A whole number, or text of digits alone.
+fn whole(val: &Value) -> Option<i64> {
+    let digits = text(&mark(val.clone()));
+    if digits.is_empty() || 18 < digits.len() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+// The link a value holds. HAL writes one as an object.
+fn link(val: &Value, mode: &str) -> Option<String> {
+    if vs::is_map(val) {
+        return ["href", "url"].iter().find_map(|name| match mark(getp(val, name)) {
+            Value::Str(href) => Some(href),
+            _ => None,
+        });
+    }
+    let next = next_mark(val.clone());
+    next.as_str().filter(|_| is_link(&next, mode)).map(str::to_string)
+}
+
+fn flag(val: Value, before: Option<bool>) -> Option<bool> {
+    val.as_bool().or(before)
+}
+
+// A part that is none is not in the record.
+fn set(paging: &Value, part: &str, val: Value) {
+    if val.is_nullish() {
+        vs::del_prop(paging.clone(), &Value::str(part));
+    } else {
+        setp(paging, part, val);
     }
 }
 
@@ -160,12 +545,12 @@ fn in_body(point: &Value, name: &str) -> bool {
 fn declares(point: &Value, name: &str) -> bool {
     let said = |arg: &Value, key: &str| getp(arg, key).as_str() == Some(name);
     in_body(point, name)
-        || match getpath(&["args", "query"], point) {
-            Value::List(query) => {
-                query.borrow().iter().any(|arg| said(arg, "name") || said(arg, "orig"))
+        || [["args", "query"], ["graphql", "vars"]].iter().any(|path| match getpath(path, point) {
+            Value::List(args) => {
+                args.borrow().iter().any(|arg| said(arg, "name") || said(arg, "orig"))
             }
             _ => false,
-        }
+        })
 }
 
 // A route that takes or answers a cursor and declares no page number starts
@@ -301,22 +686,24 @@ fn remove_dots(path: &str) -> String {
     format!("{}{}", if abs { "/" } else { "" }, out.join("/"))
 }
 
+// A URL's path as it is written, and the pairs of its query decoded.
+fn split(text: &str) -> (&str, Vec<(String, String)>) {
+    let rest = &text[origin_len(text).unwrap_or(0)..];
+    let rest = rest.split('#').next().unwrap_or("");
+    let (path, rawquery) = rest.split_once('?').unwrap_or((rest, ""));
+    let query = rawquery.split('&').filter(|p| !p.is_empty()).map(|pair| {
+        let (key, val) = pair.split_once('=').unwrap_or((pair, ""));
+        (unescape(key), unescape(val))
+    });
+    (path, query.collect())
+}
+
 // The request goes to the link's path and query, on the SDK's own origin.
 fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
-    let rest = &next[origin_len(next).unwrap_or(0)..];
-    let rest = rest.split('#').next().unwrap_or("");
-    let (path, rawquery) = match rest.find('?') {
-        Some(i) => (&rest[..i], &rest[i + 1..]),
-        None => (rest, ""),
-    };
-
+    let (path, pairs) = split(next);
     let query = Value::empty_map();
-    for pair in rawquery.split('&').filter(|p| !p.is_empty()) {
-        let (key, val) = match pair.find('=') {
-            Some(i) => (&pair[..i], &pair[i + 1..]),
-            None => (pair, ""),
-        };
-        setp(&query, &unescape(key), Value::str(unescape(val)));
+    for (key, val) in pairs {
+        setp(&query, &key, Value::str(val));
     }
 
     let mut sp = spec.borrow_mut();
@@ -403,17 +790,23 @@ impl Feature for PagingFeature {
         // the { query, variables } envelope, and before make_fetch_def
         // serialises it.
         let point = ctx.point.borrow().clone();
-        if Some("graphql") == getp(&point, "kind").as_str() {
+        if graphql(&point) {
             self.graphql_pre_request(&spec, &point, &paging);
             return;
         }
 
-        let cursor = getp(&paging, "cursor");
+        let base = spec.borrow().base.clone();
         let next = getp(&paging, "next");
-        if !cursor.is_nullish() {
-            setp(&place(&spec, &point, &cursor_param), &cursor_param, cursor);
-        } else if next.as_str().map_or(false, |l| !foreign(l, &spec.borrow().base)) {
-            follow(&spec, next.as_str().unwrap_or(""));
+        let linked = next.as_str().filter(|l| !foreign(l, &base));
+        let part = self.order(&point).into_iter().find(|part| match *part {
+            "next" => linked.is_some(),
+            one => !getp(&paging, one).is_nullish(),
+        });
+
+        if Some("cursor") == part {
+            setp(&place(&spec, &point, &cursor_param), &cursor_param, getp(&paging, "cursor"));
+        } else if let (Some("next"), Some(link)) = (part, linked) {
+            follow(&spec, link);
         } else {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -434,185 +827,20 @@ impl Feature for PagingFeature {
     }
 
     fn pre_result(&mut self, ctx: &Rc<Context>) {
-        if !self.active || !self.is_list(ctx) {
-            return;
-        }
-        let result = match ctx.result.borrow().clone() {
-            Some(r) => r,
-            None => return,
-        };
+        self.read(ctx, false);
+    }
 
-        let (headers, body) = {
-            let r = result.borrow();
-            (r.headers.clone(), r.body.clone())
-        };
-
-        // The parts of a page the model finds in the answer. Each is read at
-        // its path alone, and the others under their usual names in the body.
-        let point = ctx.point.borrow().clone();
-        let form = form(&point);
-        let answer = Value::empty_map();
-        setp(&answer, "headers", headers.clone());
-        setp(&answer, "body", body.clone());
-
-        let paging = Value::empty_map();
-        setp(&paging, "hasMore", Value::Bool(false));
-        header_num(&headers, "x-page", &paging, "page");
-        num(at(&answer, getp(&form, "total")), &paging, "totalCount");
-        header_num(&headers, "x-total-count", &paging, "totalCount");
-        header_num(&headers, "x-next-page", &paging, "nextPage");
-
-        // Link: <...>; rel="next"
-        if let Some(Value::Str(ls)) = fheader_get(&headers, "link") {
-            if let Some(next) = link_next(&ls) {
-                setp(&paging, "next", Value::str(next));
-            }
-        }
-
-        // Set when the response states hasMore outright, rather than leaving
-        // it to be inferred from the presence of a cursor.
-        let mut explicit_more = false;
-
-        // Relay connections carry the cursor in pageInfo, at the path the
-        // model recorded for this op.
-        let page = getpath(&["graphql", "page"], &point);
-        if matches!(page, Value::Map(_)) && matches!(body, Value::Map(_)) {
-            // `connpath` locates the connection object inside the response
-            // envelope (data.<field>); the cursor/more paths are relative
-            // to it.
-            let connpath = getp(&page, "connpath").as_str().unwrap_or("").to_string();
-            let mut conn = body.clone();
-            if !connpath.is_empty() {
-                let sub = getpath_dotted(&connpath, &body);
-                if !sub.is_noval() && !sub.is_null() {
-                    conn = sub;
-                }
-            }
-
-            let cursorpath = getp(&page, "cursor").as_str().unwrap_or("").to_string();
-            if !cursorpath.is_empty() {
-                let cursor = getpath_dotted(&cursorpath, &conn);
-                if !cursor.is_noval() && !cursor.is_null() {
-                    setp(&paging, "cursor", cursor);
-                }
-            }
-
-            let morepath = getp(&page, "more").as_str().unwrap_or("").to_string();
-            if !morepath.is_empty() {
-                if let Value::Bool(more) = getpath_dotted(&morepath, &conn) {
-                    setp(&paging, "hasMore", Value::Bool(more));
-                    explicit_more = true;
-                }
-            }
-        }
-
-        let mode = fopt_str(&self.options, "next", "auto");
-        let next = mark(at(&answer, getp(&form, "next")));
-        if !next.is_noval() {
-            setp(&paging, if is_link(&next, &mode) { "next" } else { "cursor" }, next);
-        }
-        if !getp(&form, "cursor").is_nullish() {
-            setp(&paging, "cursor", mark(at(&answer, getp(&form, "cursor"))));
-        }
-        if let Value::Bool(more) = at(&answer, getp(&form, "more")) {
-            setp(&paging, "hasMore", Value::Bool(more));
-            explicit_more = true;
-        }
-
-        // Body-level signals; snake_case forms are read first so camelCase wins.
-        if let Value::Map(_) = body {
-            let next = getp(&body, "next");
-            if getp(&form, "next").is_nullish() && !next.is_nullish() {
-                if !is_link(&next, &mode) {
-                    if getp(&form, "cursor").is_nullish() {
-                        setp(&paging, "cursor", next);
-                    }
-                } else if getp(&paging, "next").is_noval() {
-                    setp(&paging, "next", next);
-                }
-            }
-            if getp(&form, "cursor").is_nullish() {
-                for name in ["next_cursor", "cursor", "nextCursor"] {
-                    let cursor = getp(&body, name);
-                    if !cursor.is_nullish() {
-                        setp(&paging, "cursor", cursor);
-                    }
-                }
-            }
-            if getp(&paging, "nextPage").is_noval() {
-                let mut np = getp(&body, "nextPage");
-                if np.is_noval() || np.is_null() {
-                    np = getp(&body, "next_page");
-                }
-                if matches!(np, Value::Num(_) | Value::Str(_)) {
-                    setp(&paging, "nextPage", np);
-                }
-            }
-            if getp(&form, "more").is_nullish() {
-                for name in ["has_more", "hasMore"] {
-                    if let Some(more) = get_bool(&body, name) {
-                        setp(&paging, "hasMore", Value::Bool(more));
-                        explicit_more = true;
-                    }
-                }
-            }
-        }
-
-        // A link to another origin is recorded, never followed, and ends the walk.
-        let base = match ctx.spec.borrow().as_ref() {
-            Some(sp) => sp.borrow().base.clone(),
-            None => option(ctx, entry("base")).as_str().unwrap_or("").to_string(),
-        };
-        let url = ctx.spec.borrow().as_ref().map(|sp| sp.borrow().url.clone());
-        if let (Some(l), Some(u)) = (getp(&paging, "next").as_str(), url) {
-            setp(&paging, "next", Value::str(resolve(l, &u)));
-        }
-        let link = getp(&paging, "next");
-        if link.as_str().map_or(false, |l| foreign(l, &base)) {
-            setp(&paging, "foreign", link);
-            setp(&paging, "next", Value::Noval);
-        }
-
-        // Cursor presence only INFERS another page. When the server stated
-        // the answer outright — relay's `hasNextPage: false`, or a body
-        // `hasMore` — that wins: a final page normally carries both an end
-        // cursor and hasNextPage false, and inferring from the cursor there
-        // would send the caller back for a page that does not exist, forever.
-        if !explicit_more
-            && get_bool(&paging, "hasMore") != Some(true)
-            && (!getp(&paging, "next").is_noval()
-                || !getp(&paging, "cursor").is_noval()
-                || !getp(&paging, "nextPage").is_noval())
-        {
-            setp(&paging, "hasMore", Value::Bool(true));
-        }
-
-        if !getp(&paging, "foreign").is_noval()
-            && getp(&paging, "cursor").is_noval()
-            && getp(&paging, "nextPage").is_noval()
-        {
-            setp(&paging, "hasMore", Value::Bool(false));
-        }
-
-        result.borrow_mut().paging = paging.clone();
-        self.last = paging.clone();
-
-        // Value::Map is Rc-shared, so the caller's map is refilled in place;
-        // a fresh map on ctrl never reaches the caller.
-        let ctrl = ctx.ctrl.borrow().clone();
-        let shared = ctrl.borrow().paging.clone();
-        if let Value::Map(m) = &shared {
-            let entries: Vec<(String, Value)> = match &paging {
-                Value::Map(pm) => pm.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                _ => Vec::new(),
-            };
-            let mut mm = m.borrow_mut();
-            *mm = OrderedMap::new();
-            for (k, v) in entries {
-                mm.insert(k, v);
-            }
-        } else {
-            ctrl.borrow_mut().paging = paging;
+    // Only now are the records of a page unwrapped, and one without any ends a
+    // scroll.
+    fn pre_done(&mut self, ctx: &Rc<Context>) {
+        let empty = ctx.result.borrow().as_ref().map_or(false, |result| {
+            let result = result.borrow();
+            !result.paging.is_nullish()
+                && vs::is_list(&result.resdata)
+                && vs::is_empty(&result.resdata)
+        });
+        if empty {
+            self.read(ctx, true);
         }
     }
 }

@@ -6854,6 +6854,33 @@ generated test failed.
 If a test of yours compares a whole mock record of such an entity, add the name
 to what it expects.
 
+A seed that does say what `nova_id` holds now keeps it in `ts` and `js`, as in
+the other targets. A record seeded as `n1: { nova_id: 'x' }` is found by
+`load({ nova_id: 'x' })`, and a `list` answers `x` there. The two wrote the key,
+`n1`, over it before.
+
+### Expect test mode to find a record created with a number as its id
+
+In test mode, a record that a call creates with a number as its id is now found
+by that number and by its text, and a `remove` with either removes it. Some
+targets found it by the number alone before, and the others by neither. The
+answer still holds the id as the call gave it.
+
+### Expect test mode to compare with the endpoint a call takes
+
+An operation can have several endpoints, such as `GET /books` and
+`GET /authors/{author_id}/books`. In test mode the mock compared each call with
+one of them, whichever the call took. So `Book().list({ author_id: 'a2' })`
+answered the books of every author, and `Book().remove({ author_id: 'a2' })`
+could remove a book of another one.
+
+A record that holds another `author_id` is now left out, and one that holds none
+is found as before. The same goes for a parameter that the entity holds, as
+after `page.match({ author_id: 'a2' })`.
+
+A test of yours that reads a record through a parent other than the one that
+its seed names needs its seed or its expectation corrected.
+
 ### Expect `paging` to follow what the definition says of a list
 
 apidef records where the response of a list keeps its cursor, its "more" flag,
@@ -6876,6 +6903,62 @@ recognizes, name it in the project's guide, as
 The paging cases of the shared test corpus now run on a list that is asked for
 by page number. An SDK that has none skips them, and its test output says
 `feature.paging: inert`.
+
+### Expect a page walk to end, and to ask for each page once
+
+A program that passes one control object from call to call, for as long as its
+`paging.hasMore` is true, could ask for one page without end. The `paging`
+feature now asks with something new each time, or ends the walk:
+
+- An empty cursor, next link or next page is none, and so is a next cursor or a
+  next page of `0` or `false`. `ts` and `js` read an empty `X-Next-Page` header,
+  which GitLab sends with its last page, as page 0.
+- `has_more: true` with nothing beside it asks for the page after, where the
+  endpoint declares a page number. It asked for the first page again before.
+- A link, a page number or a cursor that would repeat the request just sent is
+  passed over for another part of the answer. A scroll, which sends one cursor
+  until a page is empty, still works where the endpoint declares the cursor.
+- A page number that the endpoint declares comes before a cursor that it does
+  not declare.
+- Beside `nextCursor` or `next_cursor`, a `cursor` in the body is that of the
+  page at hand, so a last answer with `next_cursor: null` ends the walk.
+- A link in `next_page` is followed. It went out as the page number before.
+- A whole number in `next` is the number of the next page, where the endpoint
+  declares a page number and no cursor. It went out as a cursor before. Set the
+  `next` option to `'cursor'` where your API means a cursor.
+- `next: true` and `next: false` say whether another page follows, and an object
+  in `next` is read for the link in its `href` or `url`. An object or a list is
+  a cursor only for an endpoint whose body declares the cursor.
+
+Where the server says that another page exists and gives nothing new to ask for
+it with, `hasMore` is false and the record holds `unreachable: true`. A link to
+another origin sets it as well. A test of yours that compares the whole record
+of such an answer needs the key added.
+
+With `start: 0`, the first request asks for page 0. `ts`, `js`, `py` and
+`elixir` read the zero as unset before, so a walk or a `py-data` table lacked
+the first page.
+
+`ocaml` now follows the link of a `Link` header that is named `next`. Where the
+header listed a previous page first, it went back to that one before.
+
+A table that `py-data` fetches now goes on where a cursor comes back unchanged,
+and past an empty page that brings a new cursor. It stopped at both before. An
+accessor also warns where the server holds more rows than it can ask for.
+
+### Expect a page walk to go on where an answer counts its pages
+
+Some APIs state how many pages or records there are and name no next page, as in
+`meta: { page: 1, totalPages: 3 }`. The `paging` record of such an answer said
+`hasMore: false`, so a program that lists for as long as `hasMore` is true took
+the first page for all of it. Where the endpoint declares a page number, the
+record now names the page after the one asked for, until the count is reached or
+a page holds no records. [The `paging` reference](../reference/features.md#paging)
+lists the names it reads.
+
+Such a program now sends one request for each page and holds every record. A
+table that `py-data` fetches holds every page as well, up to `max_pages`. A
+program that wants the first page alone makes one call.
 
 ### Expect a feature to keep its last 1000 records
 

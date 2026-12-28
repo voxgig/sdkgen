@@ -1,5 +1,5 @@
 const { test, describe, before, after, mock } = require('node:test')
-const { ok, deepStrictEqual, strictEqual } = require('node:assert')
+const { ok, deepStrictEqual, strictEqual, throws } = require('node:assert')
 const { createServer } = require('node:http')
 const { createHash } = require('node:crypto')
 const { gzipSync } = require('node:zlib')
@@ -1829,6 +1829,27 @@ describe('binary: session', {
     const again = client(base, { session: { chunk: 2000 } })[ref.accessor]().resume(token)
     await again.send(sessionContent(6))
     deepStrictEqual(kept[token.match.id].bytes, sessionContent(6))
+  })
+
+  add('a token on the server its operations declare resumes there', async (ref) => {
+    const points = Object.values(CONFIG.entity[ref.entity].op).flatMap((op) => op.points)
+    const held = points.map((point) => point.servers)
+    points.forEach((point) => { point.servers = [{ url: base }] })
+    try {
+      const own = () => client('', { session: { chunk: 2000, attempts: 1 } })[ref.accessor]()
+      const ent = own()
+      await ent.create({ size: SESSION_SIZE })
+      fault = 'drop'
+      ok(null != (await refused(ent.send(sessionContent(10)))))
+      const token = JSON.parse(JSON.stringify(ent.token()))
+      ok(token.url.startsWith(base), token.url)
+      await own().resume(token).send(sessionContent(10))
+      deepStrictEqual(kept[token.match.id].bytes, sessionContent(10))
+      throws(() => own().resume({ ...token, url: other + '/x' }), { code: 'binary_resume_invalid' })
+    }
+    finally {
+      points.forEach((point, n) => { point.servers = held[n] })
+    }
   })
 
   add('a token for another entity, or none, is refused', async (ref) => {

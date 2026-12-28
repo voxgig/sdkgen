@@ -80,6 +80,15 @@ def _seed_id(config, key, val, path):
     return val
 
 
+# An id is compared as text: the call or the record may hold it as a number.
+def _id_forms(val):
+    text = vs.stringify(val)
+    if re.fullmatch("[0-9]+", text):
+        return [{"`$LIKE`": "^" + text + "$"}]
+    numeric = isinstance(val, (int, float)) and not isinstance(val, bool)
+    return [val, text] if numeric else [val]
+
+
 # The record the mock keeps: the request data without `$body`, which only the
 # wire carries.
 def _record(reqdata):
@@ -177,8 +186,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return test_self._slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond)
 
             if op.name == "load":
-                args = test_self.build_args(fctx, op, fctx.reqmatch)
-                found = vs.select(entmap, args)
+                found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
                 ent = vs.getelem(found, 0)
                 if ent is None:
                     return respond(404, None, {"statusText": "Not found"})
@@ -187,8 +195,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, out)
 
             elif op.name == "list":
-                args = test_self.build_args(fctx, op, fctx.reqmatch)
-                found = vs.select(entmap, args)
+                found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
                 if found is None:
                     return respond(404, None, {"statusText": "Not found"})
                 if isinstance(found, list):
@@ -198,8 +205,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, out)
 
             elif op.name == "update" or op.name == "patch":
-                args = test_self.build_args(fctx, op, _record(fctx.reqdata))
-                found = vs.select(entmap, args)
+                found = test_self._matching(fctx, op, entmap, _record(fctx.reqdata))
                 ent = vs.getelem(found, 0)
                 if ent is None:
                     # update miss: 404, never another record
@@ -214,8 +220,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, out)
 
             elif op.name == "remove":
-                args = test_self.build_args(fctx, op, fctx.reqmatch)
-                found = vs.select(entmap, args)
+                found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
                 ent = vs.getelem(found, 0)
                 # Remove only the first matched entity. If nothing matches,
                 # succeed as a no-op rather than erroring.
@@ -238,8 +243,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     for id_field in _own_id_fields(fctx.config, op.entity):
                         if ent.get(id_field) is None:
                             ent[id_field] = eid
-                    if isinstance(eid, str):
-                        entmap[eid] = ent
+                    vs.setprop(entmap, eid, ent)
                     vs.delprop(ent, "$KEY")
                     out = vs.clone(ent)
                     if slotkind == "parts":
@@ -311,7 +315,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             keys = vs.keysof(entmap)
             ent = vs.getprop(entmap, keys[0]) if keys else None
         else:
-            ent = vs.getelem(vs.select(entmap, self.build_args(ctx, op, args)), 0)
+            ent = vs.getelem(self._matching(ctx, op, entmap, args), 0)
         if ent is not None:
             vs.delprop(ent, "$KEY")
         return ent
@@ -491,6 +495,36 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 point = cand
         return point
 
+    # The stored records a call means. The route it took may ask for more than
+    # the one build_args reads, or take it from the entity. Most seeds name no
+    # parent, so that rules out only a record that holds another value.
+    def _matching(self, ctx, op, entmap, args):
+        found = vs.select(entmap, self.build_args(ctx, op, args))
+        point = getattr(ctx, "point", None)
+        if point is None or vs.getpath(point, ["select", "$action"]) is not None:
+            return found
+
+        needs = []
+        for kind in ("params", "query"):
+            for arg in vs.getpath(point, ["args", kind]) or []:
+                name = vs.getprop(arg, "name")
+                val = vs.getprop(args, name) if "query" == kind else param_value(ctx, point, name)
+                if vs.getprop(arg, "reqd") is True and "id" != name and val is not None:
+                    needs.append((name, vs.stringify(val)))
+
+        idfrom = vs.getpath(ctx.config, ["entity", op.entity, "id", "from"])
+
+        def means(ent):
+            for name, val in needs:
+                held = [vs.stringify(one) for one in (
+                    vs.getprop(ent, name), vs.getpath(ent, vs.getprop(idfrom, name)))
+                    if one is not None and not vs.isnode(one)]
+                if held and val not in held:
+                    return False
+            return True
+
+        return [ent for ent in found if means(ent)]
+
     def build_args(self, ctx, op, args):
         opname = op.name
 
@@ -540,11 +574,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     ka = vs.getprop(op.alias, key)
 
                 kf = idfrom.get(key)
-                numeric = isinstance(v, (int, float)) and not isinstance(v, bool)
 
                 qor = []
-                # A record's id is its map key, so a number is also tried as its text.
-                for form in [v, str(v)] if numeric else [v]:
+                for form in _id_forms(v):
                     qor.append({key: form})
                     if ka is not None and isinstance(ka, str):
                         qor.append({ka: form})

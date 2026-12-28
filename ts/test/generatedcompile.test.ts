@@ -9930,6 +9930,84 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
             out: { last: { hasMore: false, foreign: 'http://elsewhere.test/corpus/page?after=b3' } },
           },
           {
+            name: 'blank text where a next page stands ends the walk',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [{ status: 200, body: { next: '', next_cursor: ' ', next_page: '' } }],
+            op: [{ op: '#OP1' }],
+            sent: [{ query: { page: '1' } }],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a next cursor of 0 ends the walk',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next_cursor: 'c2' } },
+              { status: 200, body: { next_cursor: 0 } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [{ query: { page: '1' } }, { query: { cursor: 'c2' } }],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'beside a next cursor, a body cursor is that of the page at hand',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { cursor: 'c1', next_cursor: 'c2' } },
+              { status: 200, body: { cursor: 'c2', next_cursor: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [{ query: { page: '1' } }, { query: { cursor: 'c2' } }],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a URL in next_page is the next request',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next_page: '/corpus/page?page=2&limit=3' } },
+              { status: 200, body: { next_page: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/page', query: { page: '2', limit: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'the href of a body next is the next request',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: { href: '/corpus/page?after=b3' } } },
+              { status: 200, body: { next: {} } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/page', query: { after: 'b3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a next URL that is the one just asked for ends the walk',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: '/corpus/page?page=2&limit=3' } },
+              { status: 200, body: { next: '/corpus/page?limit=3&page=2' } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/page', query: { page: '2', limit: '3' } },
+            ],
+            out: { last: { hasMore: false, unreachable: true } },
+          },
+          {
             name: 'next: cursor sends a value starting with / as the cursor',
             feature: [{ name: 'paging', active: true, next: 'cursor' }],
             ctrl: { paging: {} },
@@ -15507,19 +15585,19 @@ int main() {
 
 // The fixture's planet flow patches the record it created, marking a field,
 // so every target whose entity test runs a flow calls patch, takes the data
-// hop and checks the record it gets back. The compiled targets run the flow of
-// `nova` too, which its routes find by `nova_id`; the lanes of a remove that
-// removes nothing run it for the others.
+// hop and checks the record it gets back. The compiled targets run the flows of
+// `nova` and `comet` too, whose routes name their id after them; the lanes of a
+// remove that removes nothing run them for the others.
 describe('a basic flow calls patch where the entity has it', () => {
 
   let tmp = ''
   const LONG = 30 * 60 * 1000
-  const NOVA = ownIdEntities(['nova'])
+  const OWNID = ownIdEntities(['nova', 'comet'])
 
   // Every entity's data, since scala runs every entity's test in one main.
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-patchflow-'))
-    for (const entity of Object.values(makeModel(['ts'], undefined, NOVA).main.kit.entity) as any[]) {
+    for (const entity of Object.values(makeModel(['ts'], undefined, OWNID).main.kit.entity) as any[]) {
       const Name = entity.name.split('_').map((w: string) => w[0].toUpperCase() + w.slice(1)).join('')
       const dir = Path.join(tmp, '.sdk', 'test', 'entity', entity.name)
       Fs.mkdirSync(dir, { recursive: true })
@@ -15534,7 +15612,7 @@ describe('a basic flow calls patch where the entity has it', () => {
   // The flow's patch step, whatever the target names its variables.
   async function generatePatching(target: string, test: string, top?: boolean): Promise<string> {
     const root = Path.join(tmp, target)
-    await generateTo(target, root, NOVA, undefined, { top })
+    await generateTo(target, root, OWNID, undefined, { top })
     const src = Fs.readFileSync(Path.join(root, test), 'utf8')
     ok(/(\.|->|:)[Pp]atch\(/.test(src) && /planet_?[Rr]ef01_?[Dd]ata_?[Pp]t0/.test(src),
       target + ': the planet flow test makes no patch call:\n' + src.slice(0, 2000))
@@ -15629,7 +15707,7 @@ describe('a basic flow calls patch where the entity has it', () => {
 
   test('rust: the planet flow patches its record', async (t) => {
     const root = await generatePatching('rust', Path.join('tests', 'entity', 'planet_entity_test.rs'))
-    for (const name of ['planet', 'nova']) {
+    for (const name of ['planet', 'nova', 'comet']) {
       const cmd = cargoTest(['--test', 'entity', name + '_entity_test::'])
       if (null == cmd) return t.skip('needs cargo')
       const res = run(cmd.bin, cmd.args, root, cmd.env, LONG)
@@ -15644,11 +15722,11 @@ describe('a basic flow calls patch where the entity has it', () => {
 
   test('java: the planet flow patches its record', async (t) => {
     const root = await generatePatching('java', Path.join('test', 'PlanetEntityTest.java'))
-    const cmd = maven(['-Dtest=PlanetEntityTest,NovaEntityTest'])
+    const cmd = maven(['-Dtest=PlanetEntityTest,NovaEntityTest,CometEntityTest'])
     if (null == cmd) return t.skip('needs java and maven')
     const res = run(cmd.bin, cmd.args, root, undefined, LONG)
     if (res.timedOut) return t.skip('java: ' + res.out)
-    for (const suite of ['PlanetEntityTest', 'NovaEntityTest']) {
+    for (const suite of ['PlanetEntityTest', 'NovaEntityTest', 'CometEntityTest']) {
       ok(res.ok && new RegExp('Tests run: [1-9]\\d*, Failures: 0, Errors: 0, Skipped: \\d+, .* in [\\w.]*' + suite).test(res.out),
         'java: the flow of ' + suite + ' failed:\n' + tail(res.out, 80))
     }
@@ -15659,9 +15737,10 @@ describe('a basic flow calls patch where the entity has it', () => {
     const root = await generatePatching('kotlin', Path.join('test', 'PlanetEntityTest.kt'))
     const cmd = gradleTest('*PlanetEntityTest*')
     if (null == cmd) return t.skip('needs gradle (and not windows, where it hangs)')
-    const res = run(cmd.bin, [...cmd.args, '--tests', '*NovaEntityTest*'], root, undefined, LONG)
+    const res = run(cmd.bin, [...cmd.args, '--tests', '*NovaEntityTest*', '--tests', '*CometEntityTest*'],
+      root, undefined, LONG)
     if (res.timedOut) return t.skip('kotlin: ' + res.out)
-    for (const suite of ['PlanetEntityTest', 'NovaEntityTest']) {
+    for (const suite of ['PlanetEntityTest', 'NovaEntityTest', 'CometEntityTest']) {
       ok(res.ok && /tests="[1-9]\d*" skipped="\d+" failures="0" errors="0"/.test(junitReport(root, suite)),
         'kotlin: the flow of ' + suite + ' failed:\n' + tail(res.out, 80))
     }
@@ -15674,7 +15753,7 @@ describe('a basic flow calls patch where the entity has it', () => {
     if (null == dotnet) return t.skip('needs dotnet')
     const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', 'test'], root, undefined, LONG)
     ok(built.ok, 'csharp: the generated test project does not build:\n' + tail(built.out))
-    for (const suite of ['PlanetEntityTest', 'NovaEntityTest']) {
+    for (const suite of ['PlanetEntityTest', 'NovaEntityTest', 'CometEntityTest']) {
       const cmd = dotnetTest(suite)!
       const res = run(cmd.bin, cmd.args, root, undefined, LONG)
       if (res.timedOut) return t.skip('csharp: ' + res.out)
@@ -15688,7 +15767,9 @@ describe('a basic flow calls patch where the entity has it', () => {
     // Its one main also reads the root README.
     const root = await generatePatching('scala', Path.join('sdktest', 'PlanetEntityTest.scala'), true)
     const main = Fs.readFileSync(Path.join(root, 'sdktest', 'SdkEntityTestMain.scala'), 'utf8')
-    ok(main.includes('NovaEntityTest.run(rep)'), 'scala: the main runs no nova flow:\n' + main)
+    for (const suite of ['NovaEntityTest', 'CometEntityTest']) {
+      ok(main.includes(suite + '.run(rep)'), 'scala: the main does not run ' + suite + ':\n' + main)
+    }
     const scalacli = toolchain('scala-cli')
     if (null == scalacli) return t.skip('needs scala-cli (which resolves the Scala compiler from the network)')
     const res = run(scalacli, ['run', '.', '--main-class', 'SdkEntityTestMain'], root, undefined, LONG)
@@ -15704,7 +15785,7 @@ describe('a basic flow calls patch where the entity has it', () => {
     if (null == make || null == cxx) {
       return t.skip('needs make and a C++ compiler (make: ' + make + ', cxx: ' + cxx + ')')
     }
-    const suites = ['planet_entity_test', 'nova_entity_test']
+    const suites = ['planet_entity_test', 'nova_entity_test', 'comet_entity_test']
     const built = run(make, ['-j2', 'CXX=' + cxx, ...suites.map((suite) => 'test/' + suite + '.out')],
       root, undefined, LONG)
     if (built.timedOut) return t.skip('cpp: ' + built.out)
@@ -15720,12 +15801,14 @@ describe('a basic flow calls patch where the entity has it', () => {
 
 // A flow's remove names the record it made under the route's own id name, and
 // loads it afterwards: an SDK whose remove leaves the record fails the flow,
-// nebula's included, which has no list to notice.
+// nebula's included, which has no list to notice. The flow of comet, which
+// makes no record, names the one it updates under that name as well.
 describe('a flow remove that leaves its record fails the generated entity test', () => {
 
   let tmp = ''
   const LONG = 30 * 60 * 1000
   const ALL = ['nova', 'meteor', 'nebula', 'pulsar', 'asteroid', 'quasar']
+  const FLOWS = [...ALL, 'comet']
   const cap = (name: string) => name[0].toUpperCase() + name.slice(1)
 
   // Where each target's entity remove starts, and a body that removes nothing.
@@ -15770,9 +15853,9 @@ describe('a flow remove that leaves its record fails the generated entity test',
   async function removeLane(target: string, prepare: (root: string) => void,
     runOne: (root: string, name: string) => { ok: boolean, out: string, timedOut?: boolean }) {
     const root = Path.join(tmp, target)
-    await generateTo(target, root, ownIdRoutes(ALL))
+    await generateTo(target, root, ownIdRoutes(FLOWS))
     prepare(root)
-    for (const name of ALL) {
+    for (const name of FLOWS) {
       const res = runOne(root, name)
       if (res.timedOut) return 'timed out: ' + res.out
       ok(res.ok, target + ': the ' + name + ' flow failed as generated:\n' + tail(res.out))
@@ -15789,8 +15872,8 @@ describe('a flow remove that leaves its record fails the generated entity test',
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ownid-'))
-    const model = makeModel(['ts'], undefined, ownIdRoutes(ALL))
-    for (const name of ALL) {
+    const model = makeModel(['ts'], undefined, ownIdRoutes(FLOWS))
+    for (const name of FLOWS) {
       const dir = Path.join(tmp, '.sdk', 'test', 'entity', name)
       Fs.mkdirSync(dir, { recursive: true })
       Fs.writeFileSync(Path.join(dir, cap(name) + 'TestData.json'),
@@ -19678,9 +19761,7 @@ describe('probes driven through a generated SDK', () => {
 
       ok(ran.ok, name + ': the numeric id probe failed:\n' + tail(ran.out, 60))
       strictEqual(numidLoaded(ran.out), NUMID_EXPECT, name + ' probe output:\n' + tail(ran.out))
-      // The ts and js mocks write a seed's key over what it says its route's parameter holds.
-      strictEqual(ownidFound(ran.out), ['ts', 'js'].includes(lane.target) ?
-        OWNID_EXPECT.replace('second', 'missed') : OWNID_EXPECT, name + ' probe output:\n' + tail(ran.out))
+      strictEqual(ownidFound(ran.out), OWNID_EXPECT, name + ' probe output:\n' + tail(ran.out))
     })
 
     if (null == lane.label) {

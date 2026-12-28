@@ -7,7 +7,7 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { SCAFFOLD } from './actionharness'
-import { PAGING_CASES } from './pagingcases'
+import { PAGING_CASES, PAGING_WALKS } from './pagingcases'
 
 
 const PAGING_SOURCE: Record<string, string> = {
@@ -126,7 +126,7 @@ describe('paging parity', () => {
     deepStrictEqual(Object.keys(PAGING_SUITE).sort(), Object.keys(PAGING_SOURCE).sort())
     const missing = Object.keys(PAGING_SUITE).flatMap((t: string) => {
       const suite = template(t, PAGING_SUITE[t])
-      return PAGING_CASES
+      return [...PAGING_CASES, ...PAGING_WALKS]
         .filter((c: any) => !new RegExp(`["']${c.name}\\\\?["']`).test(suite))
         .map((c: any) => t + ': ' + c.name)
     })

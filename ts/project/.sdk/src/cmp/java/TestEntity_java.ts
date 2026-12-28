@@ -811,6 +811,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 `)
     }
   }
+  Content(parentMatch(step, `${datavar}Up`, entity, hasEntIdU ? srcdatavar : undefined))
 
   // Handle TextFieldMark spec
   if (step.s) {
