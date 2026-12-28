@@ -108,6 +108,8 @@ object PrimaryCorpus {
       case VStr(s) => cm.put("opname", s)
       case _       =>
     }
+    // A case that names no operation would share its client's control, and leave a transfer there.
+    cm.put("ctrl", new Control())
     val ctx = utility.makeContext(cm, client.getRootCtx())
 
     vget(ctxmap, "spec") match {
