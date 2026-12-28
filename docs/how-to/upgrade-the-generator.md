@@ -7350,6 +7350,29 @@ The README and the `REFERENCE.md` of such a project name each switch where it is
 set, and its generated tests look for it there. If your project moves no switch,
 nothing changes.
 
+## Upgrade to 5.9.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect the entities of a `go` SDK to share their code
+
+The file of each entity held its own copy of the code that runs an operation,
+beside the methods that are the same in every entity. The SDK now holds that
+code once, and the file of an entity holds what is its own. Nothing that a
+program calls changes. For 40 entities of ten fields:
+
+| Target | The shared code | `entity/` before | `entity/` now |
+| --- | --- | --- | --- |
+| `go` | `entity/entity_base.go` | 754 KB | 345 KB |
+
+A project that keeps an edited copy of `Entity.fragment.go` in its
+`.sdk/src/cmp/go/fragment/` moves an edit of the shared code to
+`EntityBase.fragment.go`, beside it. A copy that holds the old code still
+generates and builds. In Go, a file of your own in the `entity` package makes an
+entity with its constructor, since a struct literal no longer names the shared
+fields.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

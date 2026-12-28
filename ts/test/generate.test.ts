@@ -22,7 +22,7 @@ import {
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, CLIENT_NAME_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
-  offFeature,
+  offFeature, generateFiles,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
   bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
@@ -3824,6 +3824,62 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       ok(ent.includes('func (e *' + cls + ') MatchTyped(match ...' + match + ') ' + match + ' {'),
         'go: ' + cls + '.MatchTyped does not take ' + match)
     }
+  })
+
+
+  // Where a target's entities are written, the file of the runner they share, what
+  // only its body calls, and what it declares.
+  const ENTITY_RUNNER: Record<string, { entity: RegExp, base: string, body: RegExp, declares: RegExp[] }> = {
+    go: {
+      entity: /^go\/entity\/\w+_entity\.go$/,
+      base: 'go/entity/entity_base.go',
+      body: /\b(MakePoint|MakeSpec|MakeRequest|MakeResponse|MakeResult|Done|CleanExplain|recover)\(|\bRes(data|match)\b/,
+      declares: [/^func \(e \*\w+\) runOp\(entity /gm, /^func \(e \*\w+\) streamSteps\(/gm,
+        /^func \(e \*\w+\) lateDone\(/gm, /^func \(e \*\w+\) recovered\(/gm,
+        /^func \(e \*\w+\) storeMatch\(/gm, /^func \(e \*\w+\) storeData\(/gm],
+    },
+  }
+
+  for (const [target, { entity, base, body, declares }] of Object.entries(ENTITY_RUNNER)) {
+    test(target + ': the entities share one operation runner, in a file of its own', async () => {
+      const files = filesFor(await generate([target], undefined, CODEC_MODEL + SESSION_MODEL), target)
+      const entities = files.filter(([path]) => entity.test(path))
+      ok(5 < entities.length, target + ': too few entity files to compare: ' + entities.length)
+      deepStrictEqual(entities.filter(([, src]) => body.test(src)).map(([path]) => path), [],
+        target + ': an entity file holds a body of the runner')
+      for (const declared of declares) {
+        deepStrictEqual(files.flatMap(([path, src]) => (src.match(declared) ?? []).map(() => path)), [base],
+          target + ': not declared once, in the shared file: ' + declared)
+      }
+    })
+  }
+
+
+  // Go refuses an unused import, so an entity's file cannot hold them all.
+  test('go: an entity file imports what a project\'s own copy of an operation reads', async () => {
+    const load = Path.join(STAGE, '.sdk', 'src', 'cmp', 'go', 'fragment', 'EntityLoadOp.fragment.go')
+    const own = (line: string) => ({
+      [load]: readFileSync(load, 'utf8').replace(/^\/\/ EJECT-START$/m, '// EJECT-START\n\n' + line)
+    })
+    const imports = async (edited: Record<string, string>) => {
+      const files = await generateFiles(makeModel(['go'], undefined, CODEC_MODEL + SESSION_MODEL), makeRoot(), edited)
+      return Object.fromEntries(Object.entries(files)
+        .filter(([path]) => ENTITY_RUNNER.go.entity.test(path))
+        .map(([path, src]) => [Path.basename(path, '_entity.go'),
+          [.../^import \(\n([^)]*)^\)/m.exec(src)![1].matchAll(/^\t(.*)$/gm)].map((m) => m[1])]))
+    }
+    const core = '"github.com/voxgig-sdk/demo-sdk/go/core"'
+    const struct = 'vs "github.com/voxgig-sdk/demo-sdk/go/utility/struct"'
+    const std = ['"encoding/json"', '"fmt"']
+
+    // A list alone, a load, and a load in an upload session.
+    const shipped = await imports({})
+    deepStrictEqual([shipped.console, shipped.ambient, shipped.upload], [[core], [core], ['"context"', core]])
+    const edited = await imports(own('var _ = fmt.Sprint(vs.Clone(json.Valid(nil)))'))
+    deepStrictEqual([edited.console, edited.ambient, edited.upload],
+      [[core], [...std, core, struct], ['"context"', ...std, core, struct]])
+    deepStrictEqual(await imports(own('// As fmt.Sprint, json.Valid and vs.Clone do.')), shipped,
+      'a comment alone brings an import, which Go refuses')
   })
 
 

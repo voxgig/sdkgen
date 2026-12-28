@@ -1,11 +1,5 @@
 package entity
 
-import (
-	"GOMODULE/core"
-
-	vs "github.com/voxgig/struct"
-)
-
 type entityUpdateOp struct{}
 
 // EJECT-START
@@ -21,17 +15,8 @@ func (e *EntyClass) Update(reqdata map[string]any, ctrl map[string]any) (any, er
 	}, e.entctx)
 
 	return e.runOp(ctx, func() {
-		if ctx.Result != nil {
-			if ctx.Result.Resmatch != nil {
-				e.match = ctx.Result.Resmatch
-			}
-			if ctx.Result.Resdata != nil {
-				e.data = map[string]any{}
-				if data := core.ToMapAny(vs.Clone(ctx.Result.Resdata)); data != nil {
-					e.data = data
-				}
-			}
-		}
+		e.storeMatch(ctx)
+		e.storeData(ctx)
 	})
 }
 

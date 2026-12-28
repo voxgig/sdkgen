@@ -3127,8 +3127,14 @@ async function rootReadme(extra = '', change?: (model: any) => void): Promise<st
 
 
 // The files a Root writes for the model, by path under the project, in memory.
-async function generateFiles(model: any, root: any): Promise<Record<string, string>> {
+// `edited` stands a project's own text in for a file of the staged scaffold.
+async function generateFiles(model: any, root: any, edited: Record<string, string> = {}):
+  Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
+  for (const [file, text] of Object.entries(edited)) {
+    fs.mkdirSync(Path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, text)
+  }
   const generator = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
   const cwd = process.cwd()
   try {

@@ -35,6 +35,7 @@ import { Config } from './Config_go'
 import { Schema } from './Schema_go'
 import { Gitignore } from './Gitignore_go'
 import { MainEntity } from './MainEntity_go'
+import { EntityBase } from './EntityBase_go'
 import { EntityTypes } from './EntityTypes_go'
 import { PrepareAuth } from './PrepareAuth_go'
 import { CodecIndex } from './CodecIndex_go'
@@ -79,6 +80,8 @@ const Main = cmp(async function Main(props: any) {
       '"github.com/voxgig/struct"': `"${gomodule}/utility/struct"`,
     }
   })
+
+  EntityBase({ target })
 
   EntityTypes({ target })
 
