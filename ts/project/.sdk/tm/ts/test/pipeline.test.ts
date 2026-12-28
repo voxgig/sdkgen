@@ -277,13 +277,13 @@ describe('pipeline:makeResult', () => {
 })
 
 
-// The first entity the client makes, whatever this API names it.
-function anEntity(client: any): any {
+// The first entity the client makes that has an operation, whatever this API names it.
+function anEntity(client: any, op = 'make'): any {
   for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(client)).sort()) {
     if (!/^[A-Z]/.test(m) || 'function' !== typeof client[m]) { continue }
     try {
       const ent = client[m]()
-      if (null != ent && 'function' === typeof ent.make) { return ent }
+      if (null != ent && 'function' === typeof ent[op]) { return ent }
     }
     catch (_e) { }
   }
@@ -352,6 +352,134 @@ describe('pipeline:makeResult holds each listed record once', () => {
     utility.featureHook = (ctx: any, name: string) => (seen.push(name), hook(ctx, name))
     ent.data({ id: 'item0' })
     deepStrictEqual(seen, ['SetData', 'GetData'])
+  })
+})
+
+const SINGLE: Record<string, string> =
+  { load: 'GET', create: 'POST', update: 'PUT', patch: 'PATCH', remove: 'DELETE' }
+
+// A client whose every operation takes the test's point and answer. Its hooks
+// are the test's alone, so that no feature of the project takes a part.
+function driven(text: string, point: any, opts: any = {}): any {
+  const sent: any[] = []
+  const fetch = async (_url: string, fetchdef: any) => {
+    sent.push(fetchdef.body)
+    return { status: 200, statusText: 'OK', headers: {}, text: async () => text }
+  }
+  const client: any = new ProjectNameSDK(atPath({
+    base: 'http://h', auth: { active: false }, system: { fetch }, ...opts,
+    feature: { retry: { active: false }, cache: { active: false }, ...opts.feature },
+  }))
+  const out: any = { client, sent, hooks: {}, transforms: 0 }
+  let last: any
+  const utility = client._rootctx.utility
+  const { transform } = utility.struct
+  utility.struct = { ...utility.struct, transform: (...args: any[]) => (out.transforms++, transform(...args)) }
+  utility.featureHook = (ctx: any, name: string) => {
+    if ('PrePoint' === name) {
+      last = ctx
+      ctx.out.point = { method: SINGLE[ctx.op.name], parts: ['a'], params: [], args: {}, ...point }
+    }
+    return out.hooks[name]?.(ctx)
+  }
+  out.ops = Object.keys(SINGLE).filter((op) => null != anEntity(client, op))
+  out.run = async (op: string, arg?: any, ctrl?: any) => {
+    const ent = anEntity(client, op)
+    await ent[op](arg, ctrl)
+    return { ent, ctx: last }
+  }
+  return out
+}
+
+
+describe('pipeline:a transform that is one path', () => {
+
+  // Spaced, so that no copy of the body is this text again.
+  const TEXT = '{ "items": { "id": "item0", "b": [1, { "x": null }], "a": 2.5 } }'
+  const RECORD = JSON.parse(TEXT).items
+  const PATHS = { transform: { req: '`reqdata`', res: '`body.items`' } }
+  const NONE = 'this SDK has no such operation'
+
+  test('an entity holds the value itself, and hands out copies', async (t) => {
+    const sdk = driven(TEXT, PATHS)
+    if (0 === sdk.ops.length) { return t.skip(NONE) }
+    for (const op of sdk.ops) {
+      const { ent, ctx } = await sdk.run(op, {})
+      deepStrictEqual(ctx.result.resdata, RECORD, op)
+      strictEqual(ent._data, ctx.result.body.items, op + ' copied the record')
+      const given = ent.data()
+      given.b[1].x = given.id = 'changed'
+      deepStrictEqual(ent.data(), RECORD, op + ': a change to data() reached the entity')
+    }
+    strictEqual(sdk.transforms, 0)
+  })
+
+  test('a path that leads nowhere gives nothing, and a map is shaped', async (t) => {
+    const cases: any[] = [
+      ['`body.nope`', undefined], ['`body.items.b.1.x`', undefined], ['`body.items.id`', 'item0'],
+      [{ id: '`body.items.id`', none: '`body.nope`' }, { id: 'item0' }],
+    ]
+    for (const [res, want] of cases) {
+      const sdk = driven(TEXT, { transform: { req: '`reqdata`', res } })
+      if (0 === sdk.ops.length) { return t.skip(NONE) }
+      const { ctx } = await sdk.run(sdk.ops[0], {})
+      deepStrictEqual(ctx.result.resdata, want)
+      strictEqual(0 < sdk.transforms, 'string' !== typeof res, JSON.stringify(res))
+    }
+  })
+
+  test("a body is a copy of the caller's data, which a hook may write into", async (t) => {
+    const sdk = driven(TEXT, PATHS)
+    const ops = sdk.ops.filter((op: string) => !['load', 'remove'].includes(op))
+    if (0 === ops.length) { return t.skip(NONE) }
+    const make = () => ({ name: 'n', list: [{ n: 1.5 }], none: null })
+    const data: any = make()
+    for (const op of ops) {
+      delete sdk.hooks.PreRequest
+      await sdk.run(op, data)
+      strictEqual(sdk.sent.pop(), '{"name":"n","list":[{"n":1.5}],"none":null}', op)
+      sdk.hooks.PreRequest = ({ spec }: any) => { spec.body.list[0].n = spec.body.name = 'hook' }
+      await sdk.run(op, data)
+      strictEqual(sdk.sent.pop(), '{"name":"hook","list":[{"n":"hook"}],"none":null}', op)
+      deepStrictEqual(data, make(), op + ': a hook changed the data of the caller')
+    }
+    strictEqual(sdk.transforms, 0)
+  })
+
+  test('an explain record holds data of its own, with clean off too', async (t) => {
+    for (const active of [true, false]) {
+      const sdk = driven(TEXT, PATHS, { clean: { active } })
+      if (0 === sdk.ops.length) { return t.skip(NONE) }
+      const ctrl: any = { explain: {} }
+      const { ent } = await sdk.run(sdk.ops[0], {}, ctrl)
+      const { body, resdata } = ctrl.explain.result
+      deepStrictEqual([body.items, resdata], [RECORD, RECORD])
+      body.items.b[1].x = body.items.id = resdata.b[1].x = resdata.id = 'changed'
+      deepStrictEqual(ent.data(), RECORD, 'clean ' + active + ': a change to the record reached the entity')
+    }
+  })
+
+  test('an answer is parsed once: from the server, as a miss and as a hit', async (t) => {
+    const parse = t.mock.method(JSON, 'parse')
+    const parsed = async (read: () => Promise<any>): Promise<number> => {
+      parse.mock.resetCalls()
+      const record = await read()
+      const count = parse.mock.calls.filter((call) => TEXT === call.arguments[0]).length
+      deepStrictEqual(record, RECORD, 'a change made to an answer before it is here')
+      record.b[1].x = record.id = 'changed'
+      return count
+    }
+    for (const wrapped of ['', 'cache', 'timeout'].filter((name) => '' === name || hasFeature(name))) {
+      const cached = '' !== wrapped && hasFeature('cache')
+      const feature = { timeout: { active: 'timeout' === wrapped }, cache: { active: cached, ttl: 10000 } }
+      const sdk = driven(TEXT, PATHS, { feature })
+      const reads = [async () => (await sdk.client.direct({ path: 'b' })).data.items]
+      if (sdk.ops.includes('load')) { reads.push(async () => (await sdk.run('load')).ent._data) }
+      for (const read of reads) {
+        deepStrictEqual([await parsed(read), await parsed(read), await parsed(read)], [1, 1, 1], wrapped)
+      }
+      strictEqual(sdk.sent.length, reads.length * (cached ? 1 : 3))
+    }
   })
 })
 

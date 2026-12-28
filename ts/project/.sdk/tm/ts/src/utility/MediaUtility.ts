@@ -15,6 +15,11 @@ function jsonText(text: string): string {
   return '\uFEFF' === text[0] ? text.slice(1) : text
 }
 
+function parseText(res: any, text: string): any {
+  const already = res.text.parsed?.()
+  return undefined === already ? JSON.parse(jsonText(text)) : already
+}
+
 
 function isJsonMedia(type: unknown): boolean {
   const media = String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
@@ -233,6 +238,7 @@ export {
   jsonText,
   mediaHeaders,
   defineHeader,
+  parseText,
   rawBody,
   readStream,
   readStreamWithin,

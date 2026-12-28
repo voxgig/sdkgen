@@ -18,6 +18,16 @@ function jsonText(text) {
   return '\uFEFF' === text[0] ? text.slice(1) : text
 }
 
+/**
+ * @param {any} res
+ * @param {string} text
+ * @returns {any}
+ */
+function parseText(res, text) {
+  const already = res.text.parsed?.()
+  return undefined === already ? JSON.parse(jsonText(text)) : already
+}
+
 
 /**
  * @param {unknown} type
@@ -327,6 +337,7 @@ module.exports = {
   jsonText,
   mediaHeaders,
   defineHeader,
+  parseText,
   rawBody,
   readStream,
   readStreamWithin,

@@ -137,7 +137,8 @@ async function readAhead(ctx, res, lapse) {
   await Promise.race([read.catch(() => undefined), lapse.then(() => cancelBody(res))])
   return {
     ...res, status, statusText, headers, url, body,
-    json: async () => JSON.parse(jsonText(await read)), [name]: () => read,
+    json: async () => JSON.parse(jsonText(await read)),
+    [name]: Object.assign(() => read, { parsed: res[name].parsed }),
   }
 }
 

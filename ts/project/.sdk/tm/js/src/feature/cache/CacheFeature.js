@@ -198,15 +198,22 @@ class CacheFeature extends BaseFeature {
   }
 
 
-  // Every read of one answer gives the same body: the one parsed already, or
-  // one made of the entry when first asked for.
+  // Each json of one answer gives the same body: the one parsed already, or
+  // one made of the entry when first asked for. An operation reads the text,
+  // and takes the body parsed already unless a json gave it away.
   _replay(snapshot, data) {
     const headers = snapshot.headers || {}
+    let given = false
     const read = () => {
       if (null != snapshot.unread) {
         throw snapshot.unread
       }
       return snapshot
+    }
+    const parsed = () => {
+      const body = given ? undefined : data
+      data = given ? data : undefined
+      return body
     }
     return {
       status: snapshot.status,
@@ -214,8 +221,11 @@ class CacheFeature extends BaseFeature {
       // Where the answer came from, which the cost feature checks before it reads a price.
       ...('string' === typeof snapshot.url ? { url: snapshot.url } : {}),
       body: snapshot.body,
-      json: async () => data ??= this._body(read()),
-      ...(!snapshot.reads ? {} : { text: async () => read().text }),
+      json: async () => {
+        given = true
+        return data ??= this._body(read())
+      },
+      ...(!snapshot.reads ? {} : { text: Object.assign(async () => read().text, { parsed }) }),
       headers: {
         get(key) { return headers[String(key).toLowerCase()] },
         forEach(callback) {

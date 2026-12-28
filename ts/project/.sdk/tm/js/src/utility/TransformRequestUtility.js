@@ -1,5 +1,6 @@
 
 const { callArgs } = require('./ParamUtility')
+const { formPath } = require('./TransformResponseUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Point>} Point */
@@ -12,8 +13,7 @@ function transformRequest(ctx) {
   const spec = ctx.spec
   const utility = ctx.utility
   const point = ctx.point
-  const isfunc = utility.struct.isfunc
-  const transform = utility.struct.transform
+  const { clone, getpath, isfunc, transform } = utility.struct
 
   if (spec) {
     spec.step = 'reqform'
@@ -28,7 +28,10 @@ function transformRequest(ctx) {
     const data = omit(ctx.reqdata, routedArgNames(ctx))
     const fields = bodyFields(reqform)
     if (null == fields) {
-      return stripAction(transform({ reqdata: data }, reqform))
+      const path = formPath(reqform)
+      // A copy, since a step or a hook may write into the body.
+      return stripAction(null == path ? transform({ reqdata: data }, reqform) :
+        clone(getpath({ reqdata: data }, path)))
     }
 
     const body = transform({ reqdata: canonical(data, fields) }, reqform)
