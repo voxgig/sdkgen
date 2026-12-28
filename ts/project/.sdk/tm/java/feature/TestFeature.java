@@ -325,8 +325,7 @@ public class TestFeature extends BaseFeature {
     }
 
     if ("load".equals(op.name)) {
-      Object args = buildArgs(ctx, op, ctx.reqmatch);
-      List<Object> found = Struct.select(entmap, args);
+      List<Object> found = matching(ctx, op, entmap, ctx.reqmatch);
       Object ent = Struct.getelem(found, 0, null);
       if (ent == null) {
         return respond(ctx, 404, null, extra("statusText", "Not found"));
@@ -336,8 +335,7 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, out, null);
     }
     else if ("list".equals(op.name)) {
-      Object args = buildArgs(ctx, op, ctx.reqmatch);
-      List<Object> found = Struct.select(entmap, args);
+      List<Object> found = matching(ctx, op, entmap, ctx.reqmatch);
       if (found == null) {
         return respond(ctx, 404, null, extra("statusText", "Not found"));
       }
@@ -348,8 +346,7 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, out, null);
     }
     else if ("update".equals(op.name) || "patch".equals(op.name)) {
-      Object args = buildArgs(ctx, op, record(ctx.reqdata));
-      List<Object> found = Struct.select(entmap, args);
+      List<Object> found = matching(ctx, op, entmap, record(ctx.reqdata));
       Object ent = Struct.getelem(found, 0, null);
       if (ent == null) {
         // update miss: 404, never another record
@@ -367,8 +364,7 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, out, null);
     }
     else if ("remove".equals(op.name)) {
-      Object args = buildArgs(ctx, op, ctx.reqmatch);
-      List<Object> found = Struct.select(entmap, args);
+      List<Object> found = matching(ctx, op, entmap, ctx.reqmatch);
       Object ent = Struct.getelem(found, 0, null);
       // Remove only the first matched entity. If nothing matches,
       // succeed as a no-op rather than erroring.
@@ -397,9 +393,7 @@ public class TestFeature extends BaseFeature {
             entm.put(idField, id);
           }
         }
-        if (id instanceof String) {
-          entmap.put((String) id, entm);
-        }
+        Struct.setprop(entmap, id, entm);
         Struct.delprop(entm, "$KEY");
         Object out = Struct.clone(entm);
         if ("parts".equals(slotkind)) {
@@ -664,7 +658,7 @@ public class TestFeature extends BaseFeature {
       List<String> keys = Struct.keysof(entmap);
       ent = keys.isEmpty() ? null : entmap.get(keys.get(0));
     } else {
-      ent = Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), 0, null);
+      ent = Struct.getelem(matching(ctx, op, entmap, args), 0, null);
     }
     if (ent != null) {
       Struct.delprop(ent, "$KEY");
@@ -877,6 +871,61 @@ public class TestFeature extends BaseFeature {
     return v != null && !"__UNDEFINED__".equals(v);
   }
 
+  // The stored records a call means. The route it took may ask for more than
+  // the one buildArgs reads, or take it from the entity. Most seeds name no
+  // parent, so that rules out only a record that holds another value.
+  private List<Object> matching(Context ctx, Operation op, Map<String, Object> entmap,
+      Map<String, Object> args) {
+    List<Object> found = Struct.select(entmap, buildArgs(ctx, op, args));
+    if (ctx.point == null || found == null
+        || null != Struct.getprop(Struct.getprop(ctx.point, "select", null), "$action", null)) {
+      return found;
+    }
+
+    Map<String, String> needs = new LinkedHashMap<>();
+    for (String kind : List.of("params", "query")) {
+      Object given = Struct.getpath(ctx.point, List.of("args", kind));
+      for (Object arg : given instanceof List ? (List<Object>) given : List.of()) {
+        String name = String.valueOf(Struct.getprop(arg, "name", null));
+        Object val = "query".equals(kind) ? Struct.getprop(args, name, null)
+            : Param.paramValue(ctx, ctx.point, name);
+        if (Boolean.TRUE.equals(Struct.getprop(arg, "reqd", null)) && !"id".equals(name) && val != null) {
+          needs.put(name, Struct.stringify(val));
+        }
+      }
+    }
+
+    Object idfrom = Struct.getpath(ctx.config, List.of("entity", op.entity, "id", "from"));
+    List<Object> out = new ArrayList<>();
+    for (Object ent : found) {
+      if (needs.entrySet().stream().noneMatch((need) ->
+          holdsOther(ent, need.getKey(), Struct.getprop(idfrom, need.getKey(), null), need.getValue()))) {
+        out.add(ent);
+      }
+    }
+    return out;
+  }
+
+  private static boolean holdsOther(Object ent, String name, Object from, String val) {
+    List<String> held = new ArrayList<>();
+    for (Object path : from instanceof String ? List.of(List.of(name), from) : List.of(List.of(name))) {
+      Object one = Struct.getpath(ent, path);
+      if (one != null && one != Struct.UNDEF && !Struct.isnode(one)) {
+        held.add(Struct.stringify(one));
+      }
+    }
+    return !held.isEmpty() && !held.contains(val);
+  }
+
+  // An id is compared as text: the call or the record may hold it as a number.
+  private static List<Object> idForms(Object val) {
+    String text = Struct.stringify(val);
+    if (text.matches("[0-9]+")) {
+      return Struct.jt(Struct.jm("`$LIKE`", "^" + text + "$"));
+    }
+    return val instanceof Number ? Struct.jt(val, text) : Struct.jt(val);
+  }
+
   private Object buildArgs(Context ctx, Operation op, Map<String, Object> args) {
     String opname = op.name;
 
@@ -948,8 +997,7 @@ public class TestFeature extends BaseFeature {
         Object kf = Struct.getprop(idfrom, key);
 
         List<Object> qor = Struct.jt();
-        // A record's id is its map key, so a number is also tried as its text.
-        for (Object form : v instanceof Number ? Struct.jt(v, Struct.stringify(v)) : Struct.jt(v)) {
+        for (Object form : idForms(v)) {
           qor.add(Struct.jm(key, form));
           if (ka instanceof String) {
             qor.add(Struct.jm((String) ka, form));

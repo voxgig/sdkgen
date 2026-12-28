@@ -35,6 +35,7 @@ main: kit: feature: paging: {
   hook: {
     PreRequest: active: true
     PreResult: active: true
+    PreDone: active: true
   }
 }
 

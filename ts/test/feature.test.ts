@@ -23,7 +23,7 @@ import {
   PAYCONEX_FORMAT, PAYCONEX_SCHEME, PAYCONEX_GET, PAYCONEX_POST, RFC4231_2,
 } from './hmacvectors'
 
-import { PAGING_CASES, pagingPoint } from './pagingcases'
+import { PAGING_CASES, PAGING_WALKS, pagingPoint } from './pagingcases'
 
 
 jsSchema()
@@ -1809,6 +1809,21 @@ describe('feature:paging', () => {
       strictEqual(alone.paging.hasMore, false)
     })
 
+    test(lang + ': one path on two of the servers is two requests', async () => {
+      const point = { servers: [{ url: 'https://files.api.test' }] }
+      const rec = recordingServer(() => makeResponse(200, [1],
+        { link: '<https://files.api.test/widget?page=1>; rel="next"' }))
+      const h = makeClient({ features: [{ name: 'paging' }], server: rec.server, lang })
+      const ctrl: any = {}
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      strictEqual(ctrl.paging.hasMore, true)
+      await h.op({ op: 'list', path: '/widget', ctrl, point })
+      deepStrictEqual(rec.calls.map((c: any) => c.url),
+        ['http://api.test/widget?page=1', 'https://files.api.test/widget?page=1'])
+      strictEqual(ctrl.paging.hasMore, false)
+      strictEqual(ctrl.paging.unreachable, true)
+    })
+
     test(lang + ': a path in a link from a declared server it followed stays on that server', async () => {
       const point = { servers: [{ url: 'https://files.api.test/v1' }] }
       const links = ['<https://files.api.test/v1/widget?after=b3>; rel="next"', '</v1/widget?after=c4>; rel="next"']
@@ -1846,15 +1861,20 @@ describe('feature:paging', () => {
     strictEqual(res.result.paging.cursor, 'c')
   })
 
-  for (const c of PAGING_CASES) {
+  for (const c of [...PAGING_CASES, ...PAGING_WALKS]) {
     test('follows what the config says: ' + c.name, async () => {
-      const rec = recordingServer(() => makeResponse(200, c.res, c.headers))
+      const answers = c.answers || [c]
+      const rec = recordingServer((n) => {
+        const answer = answers[Math.min(n, answers.length) - 1]
+        return makeResponse(200, answer.res, answer.headers)
+      })
       const h = makeClient({ features: [{ name: 'paging', options: c.options }], server: rec.server })
       const ctrl: any = { paging: {} }
-      for (let n = 0; n < c.urls.length; n++) {
+      for (let n = 1; n <= c.urls.length; n++) {
         const point = pagingPoint(c)
         await h.op({ op: 'list', path: '/w', method: point.method, point, body: c.body && { ...c.body }, ctrl })
-        for (const part of 0 === n ? Object.keys(c.paging) : []) {
+        if (n < answers.length) { strictEqual(ctrl.paging.hasMore, true, 'more after request ' + n) }
+        for (const part of n === answers.length ? Object.keys(c.paging) : []) {
           strictEqual(ctrl.paging[part] ?? null, c.paging[part], part)
         }
       }

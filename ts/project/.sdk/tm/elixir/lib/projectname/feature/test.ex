@@ -191,8 +191,7 @@ defmodule ProjectName.Feature.Test do
   defp respond_record(f, _entity, entmap, fctx, op, opname) do
     case opname do
       "load" ->
-        args = build_args(f, fctx, op, S.getprop(fctx, "reqmatch"))
-        found = S.select(entmap, args)
+        found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
         ent = S.getelem(found, 0)
 
         if ent == nil do
@@ -203,8 +202,7 @@ defmodule ProjectName.Feature.Test do
         end
 
       "list" ->
-        args = build_args(f, fctx, op, S.getprop(fctx, "reqmatch"))
-        found = S.select(entmap, args)
+        found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
 
         if found == nil do
           respond(fctx, 404, nil, S.jm(["statusText", "Not found"]))
@@ -221,8 +219,7 @@ defmodule ProjectName.Feature.Test do
         # `$body` travels on the wire alone; the record is the rest.
         rec = if S.ismap(reqdata), do: S.clone(reqdata), else: S.jm([])
         S.delprop(rec, "$body")
-        args = build_args(f, fctx, op, rec)
-        found = S.select(entmap, args)
+        found = matching(f, fctx, op, entmap, rec)
         ent = S.getelem(found, 0)
 
         if ent == nil do
@@ -238,13 +235,11 @@ defmodule ProjectName.Feature.Test do
         end
 
       "remove" ->
-        args = build_args(f, fctx, op, S.getprop(fctx, "reqmatch"))
-        found = S.select(entmap, args)
+        found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
         ent = S.getelem(found, 0)
 
         if S.ismap(ent) do
-          eid = S.getprop(ent, "id")
-          S.delprop(entmap, eid)
+          S.delprop(entmap, S.stringify(S.getprop(ent, "id")))
         end
 
         respond(fctx, 200, nil)
@@ -263,7 +258,7 @@ defmodule ProjectName.Feature.Test do
               S.getprop(ent, id_field) == nil,
               do: S.setprop(ent, id_field, eid)
 
-          if is_binary(eid), do: S.setprop(entmap, eid, ent)
+          S.setprop(entmap, S.stringify(eid), ent)
           S.delprop(ent, "$KEY")
           respond(fctx, 200, S.clone(ent))
         else
@@ -473,8 +468,7 @@ defmodule ProjectName.Feature.Test do
       end
     else
       args = S.jm(Enum.flat_map(names, fn n -> [n, Utility.param_value(fctx, S.getprop(fctx, "point"), n)] end))
-      found = S.select(entmap, build_args(f, fctx, op, args))
-      ent = S.getelem(found, 0)
+      ent = S.getelem(matching(f, fctx, op, entmap, args), 0)
       if ent != nil, do: S.delprop(ent, "$KEY")
       ent
     end
@@ -683,6 +677,48 @@ defmodule ProjectName.Feature.Test do
 
   defp route_id_field(_config, _entname), do: "id"
 
+  # The stored records a call means. The route it took may ask for more than the
+  # one build_args reads, or take it from the entity. Most seeds name no parent,
+  # so that rules out only a record that holds another value.
+  defp matching(f, ctx, op, entmap, args) do
+    found = S.select(entmap, build_args(f, ctx, op, args))
+    point = S.getprop(ctx, "point")
+
+    if point == nil or S.getprop(S.getprop(point, "select"), "$action") != nil do
+      found
+    else
+      wants =
+        for kind <- ["params", "query"],
+            {_, arg} <- H.entries(S.getprop(S.getprop(point, "args"), kind)),
+            name = S.getprop(arg, "name"),
+            S.getprop(arg, "reqd") == true and name != "id",
+            val <- [if(kind == "query", do: S.getprop(args, name), else: Utility.param_value(ctx, point, name))],
+            val != nil,
+            do: {name, S.stringify(val)}
+
+      idfrom = S.getpath(S.getprop(ctx, "config"), S.jt(["entity", S.getprop(op, "entity"), "id", "from"]))
+      S.jt(for {_, ent} <- H.entries(found), Enum.all?(wants, &agrees?(ent, idfrom, &1)), do: ent)
+    end
+  end
+
+  defp agrees?(ent, idfrom, {name, text}) do
+    from = S.getprop(idfrom, name)
+    nested = if is_binary(from), do: S.getpath(ent, from), else: nil
+    held = for one <- [S.getprop(ent, name), nested], one != nil and not S.isnode(one), do: S.stringify(one)
+    held == [] or text in held
+  end
+
+  # An id is compared as text: the call or the record may hold it as a number.
+  defp id_forms(val) do
+    text = S.stringify(val)
+
+    cond do
+      Regex.match?(~r/\A[0-9]+\z/, text) -> [S.jm(["`$LIKE`", "^" <> text <> "$"])]
+      is_number(val) -> [val, text]
+      true -> [val]
+    end
+  end
+
   # Build a struct select query ($AND of $OR alternatives) from the required
   # params + id, resolving each value through the pipeline param resolver.
   def build_args(_f, ctx, op, args) do
@@ -733,12 +769,9 @@ defmodule ProjectName.Feature.Test do
 
         kf = if idfrom != nil, do: S.getprop(idfrom, key), else: nil
 
-        # A record's id is its map key, so a number is also tried as its text.
-        forms = if is_number(v), do: [v, S.stringify(v)], else: [v]
-
         qor = S.jt([])
 
-        Enum.each(forms, fn form ->
+        Enum.each(id_forms(v), fn form ->
           Feature.list_push(qor, S.jm([key, form]))
           if is_binary(ka), do: Feature.list_push(qor, S.jm([ka, form]))
 

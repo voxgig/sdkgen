@@ -744,6 +744,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 
   Content(`        ];
 `)
+  Content(parentMatch(step, `${datavar}_up`, entity, hasEntIdU ? srcdatavar : undefined))
 
   if (step.s) {
     for (const spec of step.s) {

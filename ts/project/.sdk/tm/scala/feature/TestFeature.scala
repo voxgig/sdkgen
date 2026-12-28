@@ -174,24 +174,21 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     if ("read" == slotkind || "write" == slotkind) return slotAnswer(ctx, op, entmap, fetchdef, slotkind)
 
     if ("load" == op.name) {
-      val args = buildArgs(ctx, op, ctx.reqmatch)
-      val found = Struct.select(entmap, args)
+      val found = matching(ctx, op, entmap, ctx.reqmatch)
       val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
       if (ent == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
       Struct.delprop(ent, "$KEY")
       val out = Struct.clone(ent)
       respond(ctx, 200, out, null)
     } else if ("list" == op.name) {
-      val args = buildArgs(ctx, op, ctx.reqmatch)
-      val found = Struct.select(entmap, args)
+      val found = matching(ctx, op, entmap, ctx.reqmatch)
       if (found == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
       val it = found.iterator()
       while (it.hasNext) Struct.delprop(it.next(), "$KEY")
       val out = Struct.clone(found)
       respond(ctx, 200, out, null)
     } else if ("update" == op.name || "patch" == op.name) {
-      val args = buildArgs(ctx, op, record(ctx.reqdata))
-      val found = Struct.select(entmap, args)
+      val found = matching(ctx, op, entmap, record(ctx.reqdata))
       val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
       // update miss: 404, never another record
       if (ent == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
@@ -201,8 +198,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       if ("parts" == slotkind) partsAnswer(ctx, op.entity, Struct.getprop(ent, "id"), fetchdef, respond(ctx, 200, out, null))
       else respond(ctx, 200, out, null)
     } else if ("remove" == op.name) {
-      val args = buildArgs(ctx, op, ctx.reqmatch)
-      val found = Struct.select(entmap, args)
+      val found = matching(ctx, op, entmap, ctx.reqmatch)
       val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
       ent match {
         case m: JMap[_, _] =>
@@ -229,7 +225,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
           ownIdFields(ctx.config, op.entity).foreach { idField =>
             if (entm.get(idField) == null) entm.put(idField, id)
           }
-          id match { case s: String => entmap.put(s, entm); case _ => }
+          Struct.setprop(entmap, id, entm)
           Struct.delprop(entm, "$KEY")
           val out = Struct.clone(entm)
           if ("parts" == slotkind) partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null))
@@ -291,7 +287,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     } else {
       val args = new LinkedHashMap[String, Object]()
       names.foreach(name => args.put(name, Param.paramValue(ctx, ctx.point, name)))
-      Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), java.lang.Integer.valueOf(0), null)
+      Struct.getelem(matching(ctx, op, entmap, args), java.lang.Integer.valueOf(0), null)
     }
     if (ent != null) Struct.delprop(ent, "$KEY")
     ent
@@ -447,6 +443,59 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     }
   }
 
+  // The stored records a call means. The route it took may ask for more than
+  // the one buildArgs reads, or take it from the entity. Most seeds name no
+  // parent, so that rules out only a record that holds another value.
+  private def matching(ctx: Context, op: Operation, entmap: JMap[String, Object],
+      args: JMap[String, Object]): JList[Object] = {
+    val found = Struct.select(entmap, buildArgs(ctx, op, args))
+    if (found == null || ctx.point == null
+        || Struct.getprop(Struct.getprop(ctx.point, "select", null), "$action", null) != null) {
+      return found
+    }
+
+    val needs: List[(String, String)] = List("params", "query").flatMap { kind =>
+      Struct.getpath(ctx.point, java.util.List.of("args", kind)) match {
+        case list: JList[_] => list.toArray().toList.flatMap { arg =>
+          val name = String.valueOf(Struct.getprop(arg, "name", null))
+          val value =
+            if (kind == "query") Struct.getprop(args, name, null) else Param.paramValue(ctx, ctx.point, name)
+          val reqd = java.lang.Boolean.TRUE == Struct.getprop(arg, "reqd", null)
+          if (reqd && name != "id" && value != null) List((name, Struct.stringify(value))) else Nil
+        }
+        case _ => Nil
+      }
+    }
+
+    val idfrom = Struct.getpath(ctx.config, java.util.List.of("entity", op.entity, "id", "from"))
+    val out = Struct.jt()
+    found.forEach { ent =>
+      if (needs.forall { case (name, value) => holds(ent, name, Struct.getprop(idfrom, name, null), value) }) {
+        out.add(ent)
+      }
+    }
+    out
+  }
+
+  private def holds(ent: Object, name: String, from: Object, value: String): Boolean = {
+    val nested = from match {
+      case path: String => Struct.getpath(ent, path)
+      case _ => null
+    }
+    val texts = List(Struct.getprop(ent, name, null), nested)
+      .filter(one => one != null && !(one eq Struct.UNDEF) && !Struct.isnode(one))
+      .map(one => Struct.stringify(one))
+    texts.isEmpty || texts.contains(value)
+  }
+
+  // An id is compared as text: the call or the record may hold it as a number.
+  private def idForms(value: Object): List[Object] = {
+    val text = Struct.stringify(value)
+    if (text.matches("[0-9]+")) List(Struct.jm("`$LIKE`", "^" + text + "$"))
+    else if (value.isInstanceOf[Number]) List(value, text)
+    else List(value)
+  }
+
   private def buildArgs(ctx: Context, op: Operation, args: JMap[String, Object]): Object = {
     val opname = op.name
 
@@ -532,14 +581,8 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
         val v = Param.paramValue(ctx, ctx.point, key)
         val ka = Struct.getprop(op.alias, key)
 
-        // A record's id is its map key, so a number is also tried as its text.
-        val forms: List[Object] = v match {
-          case n: Number => List(v, Struct.stringify(n))
-          case _ => List(v)
-        }
-
         val qor = Struct.jt()
-        for (form <- forms) {
+        for (form <- idForms(v)) {
           qor.add(Struct.jm(key, form))
           ka match { case s: String => qor.add(Struct.jm(s, form)); case _ => }
 

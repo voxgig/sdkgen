@@ -751,6 +751,7 @@ const generateUpdate: OpGen = (ctx, step: any, index) => {
 `)
     }
   }
+  Content(parentMatch(step, `${datavar}_up`, '  ', entity, hasEntIdU ? srcdatavar : undefined))
   let markname = ''
   let markval = ''
   if (step.s) {

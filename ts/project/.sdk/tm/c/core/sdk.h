@@ -129,6 +129,9 @@ bool v_eq(voxgig_value* a, voxgig_value* b);  // deep equals
 // String equality helper: v is a string equal to s.
 bool v_str_eq(voxgig_value* v, const char* s);
 
+// Whether two values read as the same text, as the number 7 and "7" do.
+bool v_text_eq(voxgig_value* a, voxgig_value* b);
+
 // Clock / sleep / rand (mirrors helpers.rs).
 int64_t now_ms(void);
 void sleep_ms(int64_t ms);

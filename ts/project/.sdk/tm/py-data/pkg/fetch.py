@@ -25,6 +25,9 @@ from .frames import to_records
 # no output. Hitting this is always reported, never silent.
 MAX_PAGES_DEFAULT = 1000
 
+# What the next page can be asked for with, as the paging feature records it.
+PAGE_PARTS = ("cursor", "next", "nextPage")
+
 
 def in_notebook() -> bool:
     """True when running under IPython/Jupyter/Colab with a display."""
@@ -85,8 +88,9 @@ def drain(
     rows: list = []
     ctrl: dict = {}
     pages = 0
-    seen_cursors: set = set()
+    cursor = None
     hit_max = False
+    unreachable = False
 
     while True:
         page = call(ctrl)
@@ -114,27 +118,20 @@ def drain(
             rows = rows[:limit]
             break
 
-        paging = _last_paging(client)
-        if not paging or not paging.get("hasMore"):
+        paging = _last_paging(client) or {}
+        if not paging.get("hasMore"):
+            unreachable = True is paging.get("unreachable")
             break
 
-        # An empty page that still claims more would spin forever.
-        if got == 0:
+        # Some servers count page numbers on without end, so an empty page goes
+        # on only where it brings a new cursor.
+        if got == 0 and paging.get("cursor") in (None, cursor):
             break
+        cursor = paging.get("cursor")
 
         nxt = _next_ctrl(paging)
         if nxt is None:
             break
-
-        # A cursor that repeats means the server is not advancing. Stopping
-        # beats looping: the analyst gets the rows fetched so far, plus a
-        # warning, instead of a hung cell.
-        token = repr(sorted(nxt.get("paging", {}).items()))
-        if token in seen_cursors:
-            _warn("pagination stopped advancing (repeated cursor) — "
-                  f"returning the {len(rows)} rows fetched so far")
-            break
-        seen_cursors.add(token)
 
         if pages >= max_pages:
             hit_max = True
@@ -144,6 +141,10 @@ def drain(
 
     if pages >= progress_after + 1:
         _progress_done(len(rows), pages, quiet)
+
+    if unreachable:
+        _warn(f"the server holds more rows than the {len(rows)} fetched, and its "
+              "last answer gives nothing that can ask for them.")
 
     if hit_max:
         _warn(f"stopped at max_pages={max_pages} with {len(rows)} rows; the "
@@ -165,24 +166,11 @@ def _last_paging(client: Any) -> dict | None:
 def _next_ctrl(paging: dict) -> dict | None:
     """Build the ctrl for the next page from the recorded paging state.
 
-    Cursor wins over page number: when a server offers both, the cursor is
-    the one with consistency guarantees.
+    Every part goes back as it was recorded. Which of them to ask with
+    depends on what the route declares, and the paging feature knows that.
     """
-    cursor = paging.get("cursor")
-    if cursor is not None:
-        return {"paging": {"cursor": cursor}}
-
-    # A next link (a body `next` URL or `Link: rel="next"`): the paging
-    # feature builds the next request from it.
-    nxt = paging.get("next")
-    if nxt is not None:
-        return {"paging": {"next": nxt}}
-
-    next_page = paging.get("nextPage")
-    if next_page is not None:
-        return {"paging": {"page": next_page}}
-
-    return None
+    parts = {part: paging[part] for part in PAGE_PARTS if paging.get(part) is not None}
+    return {"paging": parts} if parts else None
 
 
 def _warn(msg: str) -> None:
