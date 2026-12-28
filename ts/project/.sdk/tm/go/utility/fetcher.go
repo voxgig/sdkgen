@@ -24,8 +24,6 @@ import (
 	"sync"
 	"time"
 
-	vs "github.com/voxgig/struct"
-
 	"GOMODULE/core"
 )
 
@@ -607,11 +605,15 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		statusText = statusText[idx+1:]
 	}
 
-	// An error answer to a file point is read to errorBodyMax; the rest is
-	// never read.
-	if ctx != nil && true == vs.GetPath(ctx.Point, []any{"response", "binary"}) &&
-		400 <= resp.StatusCode {
-		head, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyMax))
+	reader, takes := "json", int64(0)
+	if ctx != nil {
+		reader, takes = answerReader(ctx, resp.StatusCode, headers)
+	}
+
+	// An error answer to a file point is read to its bound; the rest is never
+	// read.
+	if "failed" == reader {
+		head, _ := io.ReadAll(io.LimitReader(resp.Body, takes))
 		resp.Body.Close()
 		return map[string]any{
 			"status":     resp.StatusCode,
@@ -622,8 +624,7 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	}
 
 	// A raw success body is left unread: the raw codec reads it to maxBuffer.
-	if ctx != nil && "raw" == vs.GetPath(ctx.Point, []any{"response", "kind"}) &&
-		resp.StatusCode < 400 {
+	if "text" == reader || "file" == reader {
 		body, err := decodeReader(resp.Body, resp.Header.Get("Content-Encoding"))
 		if err != nil {
 			resp.Body.Close()
@@ -642,11 +643,11 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	// An event stream need not end: an operation reads one byte past
 	// limit.buffer, and refuses it by that byte.
 	var bodyBytes []byte
-	if ctx != nil && ctx.Point != nil && core.EventAnswer(ctx, resp.StatusCode, headers) {
+	if "events" == reader {
 		var body io.Reader
 		body, err = decodeReader(resp.Body, resp.Header.Get("Content-Encoding"))
 		if err == nil {
-			bodyBytes, err = io.ReadAll(io.LimitReader(body, core.MaxBuffer(ctx)+1))
+			bodyBytes, err = io.ReadAll(io.LimitReader(body, takes))
 		}
 	} else {
 		bodyBytes, err = io.ReadAll(resp.Body)

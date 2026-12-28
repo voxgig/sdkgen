@@ -799,7 +799,7 @@ tm/go/utility/done.go f3472740a2c4
 tm/go/utility/feature_add.go 0b62e5d1c8db
 tm/go/utility/feature_hook.go 7efab96be0c6
 tm/go/utility/feature_init.go 0d383f1d688b
-tm/go/utility/fetcher.go 6d9a2e7e1b08
+tm/go/utility/fetcher.go 65c28eff174c
 tm/go/utility/graphql.go f0e6b8fef4a8
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 66866f0e2325
@@ -822,7 +822,7 @@ tm/go/utility/prepare_path.go 9abb91c60ce8
 tm/go/utility/prepare_query.go 692f876bffa5
 tm/go/utility/register.go 35a53c05a409
 tm/go/utility/result_basic.go dabc3082aecf
-tm/go/utility/result_body.go 3d3fb7e6af68
+tm/go/utility/result_body.go 9125323a3c21
 tm/go/utility/result_headers.go 1bf8bf65b390
 tm/go/utility/struct/voxgigstruct.go 4332da0dc300
 tm/go/utility/transfer.go ddbcd9367e4b
@@ -1103,10 +1103,10 @@ tm/js/src/utility/PreparePathUtility.js dff2f2890d6a
 tm/js/src/utility/PrepareQueryUtility.js a0e5b9a60668
 tm/js/src/utility/README.md 443e45445e95
 tm/js/src/utility/ResultBasicUtility.js a522374ab3b8
-tm/js/src/utility/ResultBodyUtility.js 2de09234849d
+tm/js/src/utility/ResultBodyUtility.js 347b0cf4b876
 tm/js/src/utility/ResultHeadersUtility.js fdce9805b2e9
 tm/js/src/utility/StructUtility.js a97ebbb616e4
-tm/js/src/utility/TransferUtility.js 182667cc6e5c
+tm/js/src/utility/TransferUtility.js a6bef4bcf829
 tm/js/src/utility/TransformRequestUtility.js b9dae0389abe
 tm/js/src/utility/TransformResponseUtility.js e39ff8ecac4b
 tm/js/src/utility/Utility.js 1c8eb4862f7f
@@ -1119,7 +1119,7 @@ tm/js/test/codec.test.js 9028a888980c
 tm/js/test/construction.test.js f66c6b7ee2b9
 tm/js/test/definition-runner.js 501892fd0ea1
 tm/js/test/exists.test.js ba7655664d5c
-tm/js/test/feature.test.js 12e2cff27cb8
+tm/js/test/feature.test.js 2c069bfdf4a0
 tm/js/test/feature/Corpus.test.js fda334a4df51
 tm/js/test/feature/harness.js b719a29f1f24
 tm/js/test/filecontent.test.js 4180b10b4e15
@@ -2591,10 +2591,10 @@ tm/ts/src/utility/PreparePathUtility.ts 5c86ef5a025d
 tm/ts/src/utility/PrepareQueryUtility.ts 6eab459f2368
 tm/ts/src/utility/README.md b5e4e3a70bcd
 tm/ts/src/utility/ResultBasicUtility.ts 0ad8c87d5b09
-tm/ts/src/utility/ResultBodyUtility.ts 67cd55c1ee30
+tm/ts/src/utility/ResultBodyUtility.ts 37dcad7b5a0a
 tm/ts/src/utility/ResultHeadersUtility.ts 3324ad7c75f2
 tm/ts/src/utility/StructUtility.ts d9559121fc2d
-tm/ts/src/utility/TransferUtility.ts 9da6de7dd52a
+tm/ts/src/utility/TransferUtility.ts b7c3cb7e478c
 tm/ts/src/utility/TransformRequestUtility.ts aff9abaa9d61
 tm/ts/src/utility/TransformResponseUtility.ts 4fa1d500d897
 tm/ts/src/utility/Utility.ts 14c85c4fc7e4
@@ -2607,7 +2607,7 @@ tm/ts/test/codec.test.ts bb0ed766a1c5
 tm/ts/test/construction.test.ts 63f818ae0cdb
 tm/ts/test/definition-runner.ts 760a3dec7736
 tm/ts/test/exists.test.ts 0b0e94cf2d76
-tm/ts/test/feature.test.ts 52cf2b23b75b
+tm/ts/test/feature.test.ts 8ac2db946813
 tm/ts/test/feature/Corpus.test.ts 3f54fd6c1c8b
 tm/ts/test/feature/harness.ts e1f2a0252629
 tm/ts/test/filecontent.test.ts d764cb1c43b2

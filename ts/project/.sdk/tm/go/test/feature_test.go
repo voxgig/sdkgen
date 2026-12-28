@@ -729,6 +729,289 @@ func TestFeatureTimeout(t *testing.T) {
 	})
 }
 
+// --- timeout: a slow body -------------------------------------------------------
+
+// fhKind is an answer, what its point declares, and the body the pipeline gives.
+type fhKind struct {
+	status      int
+	ctype, text string
+	response    map[string]any
+	body        any
+}
+
+func fhKinds() map[string]fhKind {
+	fill := strings.Repeat("x", 20)
+	return map[string]fhKind{
+		"a JSON body": {200, "application/json", `{"id":"` + fill + `"}`,
+			map[string]any{"kind": "json"}, map[string]any{"id": fill}},
+		"a declared text": {200, "text/csv", fill,
+			map[string]any{"kind": "raw", "media": "text/csv"}, map[string]any{"$body": fill}},
+		"an event stream": {200, "text/event-stream", fill,
+			map[string]any{"kind": "json"}, map[string]any{"$body": fill}},
+		"a file point's error": {500, "application/json", `{"why":"` + fill + `"}`,
+			map[string]any{"kind": "raw", "media": "image/png", "binary": true}, map[string]any{"why": fill}},
+	}
+}
+
+// slow answers with the text in parts, one at once and one every ms, until its
+// request is cancelled.
+func (k fhKind) slow(parts int, ms int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", k.ctype)
+		w.WriteHeader(k.status)
+		size := (len(k.text) + parts - 1) / parts
+		for at := 0; at < len(k.text); at += size {
+			if 0 < at {
+				select {
+				case <-time.After(time.Duration(ms) * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			io.WriteString(w, k.text[at:min(at+size, len(k.text))])
+			w.(http.Flusher).Flush()
+		}
+	}
+}
+
+// read runs one request of the client through the pipeline's own steps, under
+// a deadline of ms, for a server at base or a transport of the caller's.
+func (k fhKind) read(t *testing.T, ms int, base string, fetch any, signal context.Context,
+	more map[string]any) *sdk.Result {
+	t.Helper()
+	opts := map[string]any{"feature": map[string]any{"timeout": map[string]any{"active": true, "ms": ms}}}
+	for name, val := range more {
+		opts[name] = val
+	}
+	if nil != fetch {
+		opts["system"] = map[string]any{"fetch": fetch}
+	}
+	client := newClient(atPath(opts))
+	utility := client.GetUtility()
+	ctx := plCtx(client, utility, nil)
+	ctx.Ctrl.Signal = signal
+	ctx.Op = sdk.NewOperation(map[string]any{"name": "load"})
+	ctx.Point = map[string]any{"response": k.response, "transform": map[string]any{"res": "`body`"}}
+	ctx.Spec = sdk.NewSpec(map[string]any{
+		"base": base, "path": "thing", "method": "GET", "headers": map[string]any{}, "step": "s",
+	})
+	if _, err := utility.MakeRequest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := utility.MakeResponse(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return ctx.Result
+}
+
+// fhSource gives its bytes, then ends, fails, or blocks until it is closed.
+type fhSource struct {
+	fhLetGo
+	text  string
+	sent  int
+	after error
+	shut  chan struct{}
+}
+
+func (s *fhSource) Read(p []byte) (int, error) {
+	if "" != s.text {
+		n := copy(p, s.text)
+		s.text, s.sent = s.text[n:], s.sent+n
+		return n, nil
+	}
+	if nil == s.after {
+		select {
+		case <-s.shut:
+		case <-time.After(3 * time.Second):
+		}
+		return 0, io.ErrClosedPipe
+	}
+	return 0, s.after
+}
+
+func (s *fhSource) Close() error {
+	if 0 == s.count() && nil != s.shut {
+		close(s.shut)
+	}
+	return s.fhLetGo.Close()
+}
+
+// The headers of an answer come at once and its body later: the deadline and
+// the caller's cancel hold until the body has been read.
+func TestFeatureTimeoutBody(t *testing.T) {
+	fhSkipWithout(t, "timeout")
+	_, utility := plClient(t, nil)
+	kinds := fhKinds()
+	text := kinds["a declared text"]
+	if nil == utility.Codec.Raw {
+		delete(kinds, "a declared text")
+	}
+	needsText := func(t *testing.T) {
+		t.Helper()
+		if nil == utility.Codec.Raw {
+			t.Skip("no operation of this SDK answers a text")
+		}
+	}
+	code := func(result *sdk.Result) string {
+		if nil == result.Err {
+			return ""
+		}
+		return fhErrCode(result.Err)
+	}
+	answered := func(k fhKind, more map[string]any) func(string, map[string]any) (map[string]any, error) {
+		return func(string, map[string]any) (map[string]any, error) {
+			res := map[string]any{"status": k.status, "statusText": "OK",
+				"headers": map[string]any{"content-type": k.ctype}}
+			for name, val := range more {
+				res[name] = val
+			}
+			return res, nil
+		}
+	}
+
+	for name, k := range kinds {
+		t.Run(name+"-that-comes-before-the-deadline-is-read-as-ever", func(t *testing.T) {
+			server := httptest.NewServer(k.slow(5, 5))
+			defer server.Close()
+			result := k.read(t, 20000, server.URL, nil, nil, nil)
+			if (400 <= k.status) != (nil != result.Err) || !reflect.DeepEqual(k.body, result.Body) {
+				t.Errorf("got %#v (%v)", result.Body, result.Err)
+			}
+		})
+
+		t.Run(name+"-that-stalls-or-trickles-fails-at-the-deadline", func(t *testing.T) {
+			for _, at := range [][2]int{{2, 3000}, {20, 20}} {
+				server := httptest.NewServer(k.slow(at[0], at[1]))
+				began := time.Now()
+				result := k.read(t, 100, server.URL, nil, nil, nil)
+				if took := time.Since(began); "timeout" != code(result) || 2*time.Second < took {
+					t.Errorf("a part every %dms: got %v after %v", at[1], result.Err, took)
+				}
+				server.Close()
+			}
+		})
+
+		t.Run(name+"-under-way-ends-at-the-callers-cancel", func(t *testing.T) {
+			server := httptest.NewServer(k.slow(2, 3000))
+			defer server.Close()
+			caller, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			began := time.Now()
+			result := k.read(t, 20000, server.URL, nil, caller, nil)
+			if took := time.Since(began); "request_aborted" != code(result) || 2*time.Second < took {
+				t.Errorf("got %v after %v", result.Err, took)
+			}
+		})
+	}
+
+	// The deadline's context ends when the feature returns, so a body still to
+	// be read then would be cut short.
+	t.Run("a-large-declared-text-is-read-whole", func(t *testing.T) {
+		needsText(t)
+		large := fhKind{200, "text/csv", strings.Repeat("0123456789abcde\n", 1<<16), text.response, nil}
+		server := httptest.NewServer(large.slow(1, 0))
+		defer server.Close()
+		for n := 0; n < 20; n++ {
+			if result := large.read(t, 20000, server.URL, nil, nil, nil); nil != result.Err || large.text != result.Text {
+				t.Fatalf("load %d: read %d byte(s) (%v)", n, len(fmt.Sprint(result.Text)), result.Err)
+			}
+		}
+	})
+
+	t.Run("a-transport-whose-answer-reads-its-body-late-is-held-to-the-deadline", func(t *testing.T) {
+		late := func() any {
+			time.Sleep(time.Second)
+			return nil
+		}
+		k := kinds["a JSON body"]
+		if result := k.read(t, 20, "http://h", answered(k, map[string]any{"json": late, "body": "late"}), nil, nil); "timeout" != code(result) {
+			t.Errorf("got %v", result.Err)
+		}
+	})
+
+	t.Run("an-answer-is-let-go-once-whether-the-deadline-gives-it-up-or-it-is-read", func(t *testing.T) {
+		for name, k := range kinds {
+			if "a JSON body" == name {
+				continue
+			}
+			for _, late := range []bool{true, false} {
+				body, ms, want := &fhSource{text: k.text, after: io.EOF}, 20000, ""
+				if late {
+					body, ms, want = &fhSource{text: k.text[:5], shut: make(chan struct{})}, 20, "timeout"
+				} else if 400 <= k.status {
+					want = "request_status"
+				}
+				result := k.read(t, ms, "http://h", answered(k, map[string]any{"body": body, "stream": body}), nil, nil)
+				for i := 0; i < 200 && 0 == body.count(); i++ {
+					time.Sleep(time.Millisecond)
+				}
+				time.Sleep(10 * time.Millisecond)
+				if want != code(result) || 1 != body.count() {
+					t.Errorf("%s, late %v: got %v, let go %d time(s)", name, late, result.Err, body.count())
+				}
+			}
+		}
+	})
+
+	t.Run("a-body-that-breaks-off-keeps-its-error", func(t *testing.T) {
+		needsText(t)
+		cut := errors.New("cut")
+		result := text.read(t, 20000, "http://h", answered(text, map[string]any{"body": &fhSource{text: "x", after: cut}}), nil, nil)
+		if !errors.Is(result.Err, cut) {
+			t.Errorf("expected the cut, got %v", result.Err)
+		}
+	})
+
+	// A long text stops at the bound, and a file is not the pipeline's to read.
+	t.Run("a-body-is-read-no-further-than-the-pipeline-reads-it", func(t *testing.T) {
+		needsText(t)
+		file := fhKind{200, "image/png", "", kinds["a file point's error"].response, nil}
+		bound := map[string]any{"limit": map[string]any{"buffer": 64}}
+		for name, c := range map[string]struct {
+			k      fhKind
+			length string
+			most   int
+			code   string
+		}{
+			"a long text":         {text, "", 65, "response_too_large"},
+			"a text that says so": {text, "1000", 0, "response_too_large"},
+			"a file":              {file, "", 0, ""},
+		} {
+			body := &fhSource{text: strings.Repeat("x", 1000), after: io.EOF}
+			headers := map[string]any{"content-type": c.k.ctype}
+			if "" != c.length {
+				headers["content-length"] = c.length
+			}
+			result := c.k.read(t, 20000, "http://h",
+				answered(c.k, map[string]any{"headers": headers, "body": body}), nil, bound)
+			if c.code != code(result) || c.most < body.sent || 1 != body.count() {
+				t.Errorf("%s: got %v, read %d byte(s), let go %d time(s)", name, result.Err, body.sent, body.count())
+			}
+		}
+	})
+
+	t.Run("retry-tries-an-attempt-again-whose-body-stalls", func(t *testing.T) {
+		needsText(t)
+		fhSkipWithout(t, "retry")
+		var sent int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			parts := 1
+			if 1 == atomic.AddInt32(&sent, 1) {
+				parts = 2
+			}
+			text.slow(parts, 3000)(w, r)
+		}))
+		defer server.Close()
+		result := text.read(t, 100, server.URL, nil, nil, map[string]any{"feature": []any{
+			map[string]any{"name": "timeout", "active": true, "ms": 100},
+			map[string]any{"name": "retry", "active": true, "count": 1, "delay": map[string]any{"min": 0}},
+		}})
+		if nil != result.Err || text.text != result.Text || 2 != atomic.LoadInt32(&sent) {
+			t.Errorf("got %#v after %d request(s) (%v)", result.Text, atomic.LoadInt32(&sent), result.Err)
+		}
+	})
+}
+
 // --- ratelimit ----------------------------------------------------------------
 
 func TestFeatureRatelimit(t *testing.T) {

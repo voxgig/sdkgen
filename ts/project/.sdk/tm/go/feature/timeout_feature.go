@@ -12,11 +12,11 @@ import (
 	"GOMODULE/utility"
 )
 
-// Per-request timeout. Wraps the active transport and races each attempt
-// against a deadline; if the deadline wins, the request resolves to a
-// `timeout` error instead of hanging. The inner transport is left to finish
-// in its own goroutine, on its own copy of the call, and its answer is let
-// go, as the ts feature lets go of the losing racer's.
+// Per-request timeout. Wraps the active transport and races each attempt, its
+// answer's body included, against a deadline; if the deadline wins, the
+// request resolves to a `timeout` error instead of hanging. The inner
+// transport finishes in its own goroutine, on its own copy of the call, and
+// its answer is let go, as the ts feature lets go of the losing racer's.
 type TimeoutFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
@@ -70,6 +70,7 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 		res      any
 		err      error
 		at       int64
+		over     error
 		deadline bool
 	}
 	now := foptNow(f.options)
@@ -99,14 +100,17 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 	gone := false
 	go func() {
 		res, err := inner(own, url, sent)
-		at := now()
+		if nil == err {
+			res = utility.ReadAhead(own, res, bounded)
+		}
+		at, over := now(), bounded.Err()
 		mu.Lock()
 		defer mu.Unlock()
 		if gone {
 			utility.CancelBody(res)
 			return
 		}
-		out <- landed{res: res, err: err, at: at}
+		out <- landed{res: res, err: err, at: at, over: over}
 	}()
 	abandon := func() {
 		mu.Lock()
@@ -135,11 +139,15 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 		default:
 		}
 	}
-	expired := got.err != nil && bounded.Err() == context.DeadlineExceeded && parent.Err() == nil
+	expired := got.over != nil && parent.Err() == nil
 	if got.deadline || expired || int64(ms) < got.at-start {
 		abandon()
 		utility.CancelBody(got.res)
 		return nil, f.timeout(ctx, ms)
+	}
+	if got.err == nil && got.over != nil {
+		utility.CancelBody(got.res)
+		return nil, parent.Err()
 	}
 	keep()
 	return got.res, got.err
