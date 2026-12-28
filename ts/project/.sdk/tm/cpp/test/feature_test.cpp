@@ -2208,6 +2208,21 @@ static void streaming_inactiveIsNoop() {
   ASSERT_EQ(f->opened, 0, "expected no opened streams");
 }
 
+static void streaming_aResultLetGoIsFreed() {
+  if (!have({"streaming"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) { return fhResponse(200, vlist({Value(1), Value(2)}), Value::undef()); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<StreamingFeature>(), Value::undef())});
+  std::weak_ptr<Result> kept;
+  {
+    FhOpResult res = h->op(fhOp("list").setPath("/w"));
+    ASSERT_TRUE(res.result->streaming, "expected a streamed result");
+    kept = res.result;
+  }
+  ASSERT_TRUE(kept.expired(), "a result the caller lets go must be freed");
+}
+
 // ============================ proxy ====================================
 
 static void proxy_routesThroughProxy() {
@@ -2833,6 +2848,7 @@ int main() {
   T_RUN(streaming_failedResultIsNotStreamed);
   T_RUN(streaming_emptyListStreamsNothing);
   T_RUN(streaming_inactiveIsNoop);
+  T_RUN(streaming_aResultLetGoIsFreed);
 
   T_RUN(proxy_routesThroughProxy);
   T_RUN(proxy_bypassesNoProxyHosts);
