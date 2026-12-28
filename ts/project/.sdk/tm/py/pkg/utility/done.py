@@ -3,6 +3,10 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
+import copy
+
+from projectname_sdk.core.helpers import copy_value
+
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
 
@@ -32,10 +36,14 @@ def clean_explain_util(ctx: ProjectNameContext) -> None:
             cleaned["fetchdef"] = _sent_fetchdef(cleaned["fetchdef"], live)
         explain.clear()
         explain.update(cleaned)
-    # With clean off, explain.result is the live result object, not a dict.
+    # With clean off, explain.result is the live result object, not a dict: the
+    # record holds one with data of its own, since the entity holds the live one's.
     result = explain.get("result")
     if isinstance(result, dict):
         explain["result"] = {k: v for k, v in result.items() if k != "err"}
+    elif result is not None and result is ctx.result:
+        explain["result"] = own = copy.copy(ctx.result)
+        own.body, own.resdata = copy_value(own.body), copy_value(own.resdata)
 
 
 # The body is serialised here, where clean cannot mask a field by its name,

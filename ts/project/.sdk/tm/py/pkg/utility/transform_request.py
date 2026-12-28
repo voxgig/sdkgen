@@ -6,6 +6,7 @@ import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.param import call_args
+from projectname_sdk.utility.transform_response import form_path
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -138,6 +139,11 @@ def transform_request_util(ctx: ProjectNameContext) -> Any:
     reqform = vs.getprop(transform, "req")
     if reqform is None:
         return _strip_action(data)
+
+    path = form_path(reqform)
+    if path is not None:
+        # A copy, since a step or a hook may write into the body.
+        return _strip_action(vs.clone(vs.getpath({"reqdata": data}, path)))
 
     fields = _body_fields(reqform)
 

@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from urllib.parse import SplitResult, unquote, urljoin, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment  # type: ignore[attr-defined]
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.utility.media import json_text
+from projectname_sdk.utility.media import TextJson, json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
@@ -705,7 +705,7 @@ def _response(status: int, reason: str | None, headers: dict[str, str], body: st
         "status": status,
         "statusText": reason or ("OK" if status < 400 else "Error"),
         "headers": headers,
-        "json": lambda: json_body,
+        "json": TextJson(body, json_body),
         "body": body,
         "unreadable": unreadable,
     }

@@ -13,7 +13,7 @@ from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse, let_go
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.media import (
-    RAW_BODY, has_body, header_value, is_binary_response, is_event_stream, json_text)
+    RAW_BODY, TextJson, has_body, header_value, is_binary_response, is_event_stream, json_text)
 from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.utility.transfer import (
     body_failure, header_integer, length_failure, numeric_option)
@@ -107,7 +107,8 @@ def read_ahead(ctx: ProjectNameContext, res: Any, late: Callable[[], bool]) -> A
         source = response.body
     if response.json_func is not None and has_body(res) and \
             ("json" == reader or ("events" == reader and response.stream is None)):
-        return dict(res, json=_kept(response.json_func))
+        return res if isinstance(res.get("json"), TextJson) else \
+            dict(res, json=_kept(response.json_func))
     if source is None or 0 == takes:
         return res
     held = _HeldBody(source)

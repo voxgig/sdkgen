@@ -11,7 +11,8 @@ import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.media import has_body, header_value, is_json_media, json_text
+from projectname_sdk.core.helpers import copy_value
+from projectname_sdk.utility.media import TextJson, has_body, header_value, is_json_media, json_text
 from projectname_sdk.utility.transfer import cancel_body
 
 
@@ -98,17 +99,18 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
                                  5000 if self.options.get("ttl") is None else self.options.get("ttl"))
 
         if ttl > 0:
-            given = None
-            if callable(res.get("json")) and has_body(res):
+            given, read = None, res.get("json")
+            told = isinstance(read, TextJson) and read.reads(res.get("body"))
+            if callable(read) and has_body(res):
                 try:
-                    given = res["json"]()
+                    given = read()
                 except Exception as failed:
                     # Not stored: the operation meets the failure.
                     self._track("bypass")
                     return {**res, "json": raiser(failed)}, None
             else:
                 cancel_body(res)
-            snapshot, data = self._snapshot(res, given)
+            snapshot, data = self._snapshot(res, given, told)
             size = snapshot_size(snapshot)
             if size > self._size_max():
                 self._track("bypass")
@@ -159,9 +161,9 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         return ctype == "" or is_json_media(ctype)
 
     # What the store keeps of a response, and the body of this answer. It keeps
-    # the text where reading it gives what the answer's json gave, else a copy
-    # of those values.
-    def _snapshot(self, res, given):
+    # the text where reading it gives what the answer's json gave, as a
+    # transport may have told, else a copy of those values.
+    def _snapshot(self, res, given, told):
         headers = {}
         raw = res.get("headers")
         if isinstance(raw, dict):
@@ -178,8 +180,8 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
             "data": None,
         }
         if snapshot["text"] is not None:
-            data = self._body(snapshot)
-            if same_body(data, given):
+            data = given if told else self._body(snapshot)
+            if told or same_body(data, given):
                 return snapshot, data
         snapshot["valued"], snapshot["data"] = True, copy_value(given)
         return snapshot, self._body(snapshot)
@@ -257,15 +259,6 @@ def same_body(a, b):
         return marshal.dumps(a, 2) == marshal.dumps(b, 2)
     except ValueError:
         return False
-
-
-# Only dicts and lists are copied: any other object is handed on as it is.
-def copy_value(val):
-    if type(val) is dict:
-        return {key: copy_value(item) for key, item in val.items()}
-    if type(val) in (list, tuple):
-        return type(val)(copy_value(item) for item in val)
-    return val
 
 
 def snapshot_size(snapshot):

@@ -35,6 +35,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import DERIVED, feature_option, option
 from projectname_sdk.utility.result_body import read_text
+from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from test.feature_harness import LetGo, held
 from test.runner import at_home, at_path, credential, path_of, walk
@@ -395,9 +396,10 @@ class TestListedRecords:
 
     ITEMS = [{"id": "item0"}, {"id": "item1"}, {"id": "item2"}]
 
-    # The first entity the client makes, whatever this API names it.
+    # The first entity the client makes that has an operation, whatever this
+    # API names it.
     @staticmethod
-    def _entity(client):
+    def _entity(client, op="make"):
         for attr in sorted(dir(client)):
             acc = getattr(client, attr, None) if attr[:1].isupper() else None
             if not callable(acc):
@@ -406,9 +408,9 @@ class TestListedRecords:
                 ent = acc()
             except Exception:
                 continue
-            if callable(getattr(ent, "make", None)):
+            if callable(getattr(ent, op, None)):
                 return ent
-        pytest.skip("this SDK has no entity")
+        pytest.skip("this SDK has no entity with a " + op)
 
     # A hook that records each name it fires, in front of the client's own.
     @staticmethod
@@ -1412,6 +1414,9 @@ class TestEventStream:
             outer = self
 
             class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.do_POST()
+
                 def do_POST(self):
                     self.rfile.read(int(self.headers.get("Content-Length") or 0))
                     self.send_response(status)
@@ -1525,6 +1530,122 @@ class TestEventStream:
                                     (401, _EVENTS, "request_status")):
             res = direct(status, ctype, _TEXT)
             assert (res["ok"], res["err"].code) == (False, code)
+
+
+# Spaced, so that no copy of the body is this text again.
+_RECORD_TEXT = '{ "items": { "id": "item0", "b": [1, { "x": null }], "a": 2.5 } }'
+_RECORD = json.loads(_RECORD_TEXT)["items"]
+_PATHS = {"req": "`reqdata`", "res": "`body.items`"}
+_SINGLE = {"load": "GET", "create": "POST", "update": "PUT", "patch": "PATCH", "remove": "DELETE"}
+
+
+# A client whose every operation takes the test's transform and answer. Its
+# hooks are the test's alone, so that no feature of the project takes a part.
+class _Driven:
+    def __init__(self, monkeypatch, transform, options=None):
+        self.sent, self.hooks, self.transforms, self.ctx = [], {}, 0, None
+        self._transform = transform
+        feature = {"retry": {"active": False}, "cache": {"active": False}}
+        given = {"base": "http://h", "auth": {"active": False}, "system": {"fetch": self._fetch}, **(options or {})}
+        self.client = ProjectNameSDK(at_path({**given, "feature": {**feature, **given.get("feature", {})}}))
+        self.client.get_root_ctx().utility.feature_hook = self._hook
+        shape = vs.transform
+
+        def counted(*args):
+            self.transforms += 1
+            return shape(*args)
+        monkeypatch.setattr(vs, "transform", counted)
+
+    def _fetch(self, _url, fetchdef):
+        self.sent.append(fetchdef.get("body"))
+        return {"status": 200, "statusText": "OK", "headers": {}, "body": _RECORD_TEXT,
+                "json": lambda: json.loads(_RECORD_TEXT)}, None
+
+    def _hook(self, ctx, name):
+        if "PrePoint" == name:
+            self.ctx = ctx
+            ctx.out["point"] = {"method": _SINGLE[ctx.op.name], "parts": ["a"], "params": [], "args": {},
+                                "transform": self._transform}
+        if name in self.hooks:
+            self.hooks[name](ctx)
+
+    def run(self, op, *args):
+        ent = TestListedRecords._entity(self.client, op)
+        getattr(ent, op)(*args)
+        return ent
+
+
+class TestTransformThatIsOnePath:
+
+    @pytest.mark.parametrize("op", _SINGLE)
+    def test_an_entity_holds_the_value_itself_and_hands_out_copies(self, monkeypatch, op):
+        sdk = _Driven(monkeypatch, _PATHS)
+        ent = sdk.run(op, {})
+        assert _RECORD == sdk.ctx.result.resdata
+        assert ent._data is sdk.ctx.result.body["items"], "the record was copied"
+        given = ent.data_get()
+        given["id"] = given["b"][1]["x"] = "changed"
+        assert _RECORD == ent.data_get(), "a change to what data_get gave reached the entity"
+        assert 0 == sdk.transforms
+
+    @pytest.mark.parametrize("res, want", [
+        ("`body.nope`", None), ("`body.items.b.1.x`", None), ("`body.items.id`", "item0"),
+        ({"id": "`body.items.id`", "none": "`body.nope`"}, {"id": "item0"})])
+    def test_a_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped(self, monkeypatch, res, want):
+        sdk = _Driven(monkeypatch, {"req": "`reqdata`", "res": res})
+        sdk.run("load")
+        assert want == sdk.ctx.result.resdata
+        assert (0 < sdk.transforms) is isinstance(res, dict)
+
+    @pytest.mark.parametrize("op", ["create", "update", "patch"])
+    def test_a_body_is_a_copy_of_the_callers_data_which_a_hook_may_write_into(self, monkeypatch, op):
+        def make():
+            return {"name": "n", "list": [{"n": 1.5}], "none": None}
+
+        def hook(ctx):
+            ctx.spec.body["name"] = ctx.spec.body["list"][0]["n"] = "hook"
+        sdk, data = _Driven(monkeypatch, _PATHS), make()
+        sdk.run(op, data)
+        sdk.hooks["PreRequest"] = hook
+        sdk.run(op, data)
+        assert ['{"name":"n","list":[{"n":1.5}],"none":null}',
+                '{"name":"hook","list":[{"n":"hook"}],"none":null}'] == sdk.sent
+        assert make() == data, "a hook changed the data of the caller"
+        assert 0 == sdk.transforms
+
+    @pytest.mark.parametrize("active", [True, False])
+    def test_an_explain_record_holds_data_of_its_own_with_clean_off_too(self, monkeypatch, active):
+        ctrl = {"explain": {}}
+        ent = _Driven(monkeypatch, _PATHS, {"clean": {"active": active}}).run("load", None, ctrl)
+        result = ctrl["explain"]["result"]
+        held = result if isinstance(result, dict) else vars(result)
+        for data in (held["resdata"], held["body"]["items"]):
+            assert _RECORD == data
+            data["id"] = data["b"][1]["x"] = "changed"
+        assert _RECORD == ent.data_get(), "a change to the record reached the entity"
+
+    @pytest.mark.parametrize("transport", _transports())
+    @pytest.mark.parametrize("wrapped", ["", "cache", "timeout"])
+    def test_an_answer_is_parsed_once_from_the_server_as_a_miss_and_as_a_hit(
+            self, monkeypatch, transport, wrapped):
+        if wrapped not in ("", *shared_config()["feature"]):
+            pytest.skip("no " + wrapped + " in this SDK")
+        cached = "" != wrapped and "cache" in shared_config()["feature"]
+        texts, loads = [], json.loads
+        monkeypatch.setattr(json, "loads", lambda text, *a, **kw: texts.append(text) or loads(text, *a, **kw))
+        with TestEventStream._Server(200, "application/json", _RECORD_TEXT) as server:
+            sdk = _Driven(monkeypatch, _PATHS, {
+                "base": server.base, "system": {"fetch": None}, **transport,
+                "feature": {"cache": {"active": cached, "ttl": 10000},
+                            "timeout": {"active": "timeout" == wrapped}}})
+            for read in (lambda: sdk.client.direct({"path": "b"})["data"]["items"], lambda: sdk.run("load")._data):
+                for _ in range(3):
+                    del texts[:]
+                    record = read()
+                    assert 1 == texts.count(_RECORD_TEXT)
+                    assert _RECORD == record, "a change made to an answer before it is here"
+                    record["id"] = record["b"][1]["x"] = "changed"
+        assert (2 if cached else 6) == server.sent
 
 
 class TestFeatureOrder:

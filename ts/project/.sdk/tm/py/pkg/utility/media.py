@@ -24,6 +24,23 @@ def json_text(text: str) -> str:
     return text.removeprefix("\ufeff")
 
 
+# The json of an answer whose text its transport has read already. It is unread
+# until the value is taken, which its taker may write into.
+class TextJson:
+    def __init__(self, text: str, value: Any) -> None:
+        self._text = text
+        self._value = value
+        self._unread = True
+
+    def __call__(self) -> Any:
+        self._unread = False
+        return self._value
+
+    # Whether to read this body's text would give what a call gives.
+    def reads(self, body: Any) -> bool:
+        return self._unread and body is self._text
+
+
 def is_json_media(media: Any) -> bool:
     m = str(media if media is not None else "").split(";")[0].strip().lower()
     return m == "application/json" or m == "text/json" or m.endswith("+json")
