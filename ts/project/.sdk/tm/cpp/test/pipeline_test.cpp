@@ -35,7 +35,7 @@ static CtxPtr plCtx(std::shared_ptr<ProjectNameSDK> client, UtilityPtr utility, 
   return utility->makeContext(cs, client->getRootCtx());
 }
 
-// PlEntity is a minimal fake entity for the list-wrap test. C++ Value cannot
+// PlEntity is a minimal fake entity for the test of a list. C++ Value cannot
 // hold entity instances, so data() calls are counted via a shared counter.
 struct PlEntity : public Entity {
   std::string nm;
@@ -182,7 +182,7 @@ static void makeResult_guardsMissingSpecResult() {
             "expected result_no_result");
 }
 
-static void makeResult_listOpWrapsResdataIntoEntities() {
+static void makeResult_leavesTheEntitiesOfAListToTheOperation() {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
 
@@ -197,8 +197,8 @@ static void makeResult_listOpWrapsResdataIntoEntities() {
 
   ResultPtr result = utility->makeResult(ctx);
   ASSERT_TRUE(result->resdata.is_list(), "expected list resdata");
-  ASSERT_EQ((int)result->resdata.as_list()->size(), 2, "expected 2 wrapped entities");
-  ASSERT_EQ(*counter, 2, "expected 2 data() calls");
+  ASSERT_EQ((int)result->resdata.as_list()->size(), 2, "expected the 2 records");
+  ASSERT_EQ(*counter, 0, "expected no data() call");
 }
 
 static void makeResult_emptyListYieldsEmptyResdata() {
@@ -425,6 +425,51 @@ static void makeUrl_theParametersFollowTheQueryAPathHolds() {
   ASSERT_EQ(asked("/x/?next=https://a/b", vmap()), "http://h/x/?next=https://a/b", "a URL in the query");
   ASSERT_EQ(asked("/x/{id}?user={id}", vmap()), "http://h/x/u1?user=u1", "a placeholder in the query");
   ASSERT_EQ(asked("/x?user={name}", vmap()), "url_param_missing", "a placeholder left in the query");
+  Value nulls = fhMap({{"m", fhMap({{"a", Value(1)}, {"b", Value(nullptr)}})},
+    {"q", vlist({Value("a"), Value(nullptr), Value("b")})}});
+  ASSERT_EQ(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b", "a null in a map or a list of the query");
+}
+
+static void makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto asked = [&](const Value& id) -> std::string {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value("/x/{id}")},
+      {"params", fhMap({{"id", id}})}}));
+    ctx->result = std::make_shared<Result>(vmap());
+    std::string url;
+    std::string code = errCodeOf([&] { url = utility->makeUrl(ctx); });
+    return code.empty() ? url : code;
+  };
+  Value map = fhMap({{"r", Value(1)}, {"g", Value(true)}, {"n", Value(nullptr)}});
+  ASSERT_EQ(asked(vlist({Value("a"), Value("b c")})), "http://h/x/a,b%20c", "a list's items");
+  ASSERT_EQ(asked(map), "http://h/x/g,true,r,1", "a map's names and values, without a null one");
+  ASSERT_EQ(asked(Value("a,b")), "http://h/x/a%2Cb", "a text's own comma is escaped");
+  ASSERT_EQ(asked(vlist({})), "url_param_missing", "an empty list fills nothing");
+}
+
+static void prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto sent = [&](const Value& call) -> Value {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    Value tags = vmap({{"name", Value("tags")}, {"orig", Value("X-Tags")}, {"kind", Value("header")}});
+    ctx->point = vmap({{"args", vmap({{"header", vlist({tags})}})}});
+    ctx->reqmatch = vmap({{"tags", vlist({Value("a"), Value(1)})}});
+    ctx->ctrl->headers = call;
+    return utility->prepareHeaders(ctx);
+  };
+  const std::vector<std::pair<Value, std::string>> texts = {
+    {Value(5), "5"}, {Value(2.5), "2.5"}, {Value(false), "false"}, {vlist({Value("a"), Value(1)}), "a,1"},
+    {vmap({{"a", Value(1)}}), "a,1"},
+  };
+  for (const auto& [given, text] : texts) {
+    ASSERT_EQ_VAL(getp(sent(vmap({{"X-A", given}})), "X-A"), Value(text), "a header sent as " + text);
+  }
+  Value out = sent(vmap({{"Cookie", vlist({Value("a=1"), Value("b=2")})}}));
+  ASSERT_EQ_VAL(getp(out, "Cookie"), Value("a=1; b=2"), "the cookies of a list");
+  ASSERT_EQ_VAL(getp(out, "x-tags"), Value("a,1"), "a declared header's list");
 }
 
 static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
@@ -1089,6 +1134,35 @@ static Value evDirect(const FetcherFunc& fetcher) {
     {"body", vmap({{"stream", Value(true)}})}}));
 }
 
+// The query of the URL a raw request asks, or the code that refuses it.
+static std::string rawAsked(ProjectNameSDK& client, const Value& args) {
+  try {
+    const std::string url = getp(client.prepare(args), "url").as_string();
+    return url.substr(std::min(url.find('?'), url.size()));
+  } catch (const SdkErrorPtr& err) {
+    return err->code;
+  }
+}
+
+static void rawRequest_takesAQueryAsTextAndRefusesAnArgumentWithoutNames() {
+  auto client = plClient(vmap({{"base", Value("http://h")}}));
+  const auto asked = [&](const std::string& name, const Value& val) {
+    return rawAsked(*client, vmap({{"path", Value("x?z=0#end")}, {name, val}}));
+  };
+  ASSERT_EQ(asked("query", Value("q=1")), std::string("?z=0&q=1#end"), "a text");
+  ASSERT_EQ(asked("query", Value("?q=1")), std::string("?z=0&q=1#end"), "a text with its ?");
+  ASSERT_EQ(asked("query", Value("")), std::string("?z=0#end"), "an empty text");
+  for (const std::string name : {"headers", "query", "params"}) {
+    ASSERT_EQ(asked(name, Value(nullptr)), std::string("?z=0#end"), name);
+    ASSERT_EQ(asked(name, vlist({Value("a")})), std::string("request_args_invalid"), name);
+    ASSERT_EQ(asked(name, Value(5)), std::string("request_args_invalid"), name);
+  }
+  ASSERT_EQ(rawAsked(*client, Value("x")), std::string("request_args_invalid"), "a text in place of the arguments");
+  const Value res = client->direct(vmap({{"path", Value("x")}, {"headers", Value("X-A: 1")}}));
+  const std::string told = getp(getp(res, "err"), "message").as_string();
+  ASSERT_TRUE(std::string::npos != told.find("takes names with their values, got string"), told);
+}
+
 static Value textRecord(const std::string& text) { return vmap({{"$body", Value(text)}}); }
 
 static void eventStream_itsTextIsTheRecordWhichNoResponseTransformReads() {
@@ -1131,6 +1205,23 @@ static void eventStream_aJsonReaderThatThrowsOnItLeavesTheText() {
   };
   ASSERT_EQ_VAL(evCall("load", throwing)->result->resdata, textRecord(STREAM), "the pipeline");
   ASSERT_EQ_VAL(getp(evDirect(throwing), "data"), Value(STREAM), "direct");
+}
+
+static void eventStream_aJsonReaderCutOffIsTheCallsError() {
+  auto failing = [](std::function<Value()> json) {
+    return errCodeOf([&] {
+      evCall("load", [=](CtxPtr ctx, const std::string& url, const Value& fetchdef) -> Value {
+        Value res = evAnswers(200, EVENTS, STREAM)(ctx, url, fetchdef);
+        map_put(res, "json", Value(vs::Injector([json](vs::Injection&, const Value&, const std::string&,
+          const Value&) -> Value { return json(); })));
+        return res;
+      });
+    });
+  };
+  ASSERT_EQ(failing([]() -> Value { throw std::runtime_error("cut off"); }), std::string("response_body_read"),
+            "a failure of the connection");
+  ASSERT_EQ(failing([]() -> Value { throw std::make_shared<SdkError>("boom", "boom", nullptr); }), std::string("boom"),
+            "an error of the SDK's own");
 }
 
 static void eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors() {
@@ -1262,7 +1353,7 @@ int main() {
   T_RUN(resultBody_readsAFilePointsJsonErrorPastAByteOrderMark);
   T_RUN(makeResponse_recordsToCtrlExplain);
   T_RUN(makeResult_guardsMissingSpecResult);
-  T_RUN(makeResult_listOpWrapsResdataIntoEntities);
+  T_RUN(makeResult_leavesTheEntitiesOfAListToTheOperation);
   T_RUN(makeResult_emptyListYieldsEmptyResdata);
   T_RUN(makeRequest_guardsMissingSpec);
   T_RUN(makeRequest_transportErrorCarriedOnResponse);
@@ -1277,6 +1368,8 @@ int main() {
   T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
+  T_RUN(makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing);
+  T_RUN(prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);
@@ -1298,10 +1391,12 @@ int main() {
   T_RUN(eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone);
   T_RUN(eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText);
   T_RUN(eventStream_aJsonReaderThatThrowsOnItLeavesTheText);
+  T_RUN(eventStream_aJsonReaderCutOffIsTheCallsError);
   T_RUN(eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors);
   T_RUN(eventStream_itIsHeldToLimitBuffer);
   T_RUN(eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile);
   T_RUN(eventStream_directAnswersItsTextAsTheData);
+  T_RUN(rawRequest_takesAQueryAsTextAndRefusesAnArgumentWithoutNames);
   T_RUN(direct_letsGoOfABodyItDoesNotRead);
   T_RUN(makeResponse_letsGoOfAFailedCallsUnreadAnswer);
   // A first set of several schemes places each where the API declares it, and

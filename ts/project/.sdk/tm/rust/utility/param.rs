@@ -5,8 +5,9 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::helpers::{get_str, getp, setp, to_map};
 use crate::core::types::ParamDef;
-use crate::utility::make_url::placeholders;
-use crate::utility::option::{entry, option};
+use crate::utility::make_url::{part_url, placeholders};
+use crate::utility::option::{entry, kind_of, option};
+use crate::utility::prepare_headers::copied;
 use crate::utility::voxgigstruct::value::VMap;
 use crate::utility::voxgigstruct::Value;
 
@@ -170,6 +171,41 @@ fn direct_default(ctx: &Rc<Context>, name: &str) -> Value {
         }
     }
     param_default(ctx, name, "")
+}
+
+// A raw request's arguments as the pipeline reads them: its path takes a query
+// given as text. An error's text names an argument that holds no names.
+pub fn direct_args(given: &Value) -> Result<Value, String> {
+    if !matches!(given, Value::Noval | Value::Null | Value::Map(_)) {
+        return Err(format!("raw request: takes a map of arguments, got {}", kind_of(given)));
+    }
+    let args = copied(given);
+    if let Value::Str(text) = getp(&args, "query") {
+        let path = with_query(&get_str(&args, "path").unwrap_or_default(), &text);
+        setp(&args, "path", Value::str(path));
+        setp(&args, "query", Value::Null);
+    }
+    for name in ["headers", "query", "params"] {
+        let val = getp(&args, name);
+        if !matches!(val, Value::Noval | Value::Null | Value::Map(_)) {
+            return Err(format!("raw request: \"{}\" takes names with their values, got {}", name, kind_of(&val)));
+        }
+    }
+    Ok(args)
+}
+
+fn with_query(path: &str, text: &str) -> String {
+    let text = text.strip_prefix(['?', '&']).unwrap_or(text);
+    if text.is_empty() {
+        return path.to_string();
+    }
+    let (route, query, fragment) = part_url(path);
+    let sep = match query {
+        "" => "?",
+        _ if query.ends_with(['?', '&']) => "",
+        _ => "&",
+    };
+    [route, query, sep, text, fragment].concat()
 }
 
 // A direct call's path parameters: the call's own, and the client's params

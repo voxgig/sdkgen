@@ -221,7 +221,7 @@ fn pipeline_make_result_guards_missing_spec_result() {
 }
 
 #[test]
-fn pipeline_make_result_list_op_wraps_resdata_into_entities() {
+fn pipeline_make_result_leaves_the_entities_of_a_list_to_the_operation() {
     let (client, utility) = pl_client(Value::Noval);
     let made: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
 
@@ -249,8 +249,8 @@ fn pipeline_make_result_list_op_wraps_resdata_into_entities() {
 
     let result = utility.make_result(&ctx).expect("no error");
     let resdata = result.borrow().resdata.clone();
-    assert_eq!(vs::size(&resdata), 2, "expected 2 wrapped entries");
-    assert_eq!(made.borrow().len(), 2, "expected 2 data() calls");
+    assert_eq!(vs::size(&resdata), 2, "expected the 2 records");
+    assert_eq!(made.borrow().len(), 0, "expected no data() call");
 }
 
 #[test]
@@ -557,6 +557,61 @@ fn pipeline_make_url_the_parameters_follow_the_query_a_path_holds() {
     assert_eq!(asked("/x/?next=https://a/b", vec![]), "http://h/x/?next=https://a/b");
     assert_eq!(asked("/x/{id}?user={id}", vec![]), "http://h/x/u1?user=u1");
     assert_eq!(asked("/x?user={name}", vec![]), "url_param_missing");
+    let nulls = vec![
+        ("m", jo(vec![("a", Value::Num(1.0)), ("b", Value::Null)])),
+        ("q", ja(vec![Value::str("a"), Value::Null, Value::str("b")])),
+    ];
+    assert_eq!(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b");
+}
+
+#[test]
+fn pipeline_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing() {
+    let (client, utility) = pl_client(Value::Noval);
+    let asked = |id: Value| -> String {
+        let ctx = pl_ctx(&client, &utility, None);
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
+            ("base", Value::str("http://h")),
+            ("path", Value::str("/x/{id}")),
+            ("params", jo(vec![("id", id)])),
+        ])))));
+        *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&jo(vec![])))));
+        utility.make_url(&ctx).unwrap_or_else(|e| e.code)
+    };
+    let map = jo(vec![("r", Value::Num(1.0)), ("g", Value::Bool(true)), ("n", Value::Null)]);
+    assert_eq!(asked(ja(vec![Value::str("a"), Value::str("b c")])), "http://h/x/a,b%20c");
+    assert_eq!(asked(map), "http://h/x/g,true,r,1");
+    assert_eq!(asked(Value::str("a,b")), "http://h/x/a%2Cb");
+    assert_eq!(asked(ja(vec![])), "url_param_missing");
+}
+
+#[test]
+fn pipeline_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives() {
+    let (client, utility) = pl_client(Value::Noval);
+    let sent = |call: Value| -> Value {
+        let ctx = pl_ctx(&client, &utility, None);
+        let tags = jo(vec![
+            ("name", Value::str("tags")),
+            ("orig", Value::str("X-Tags")),
+            ("kind", Value::str("header")),
+        ]);
+        *ctx.point.borrow_mut() = jo(vec![("args", jo(vec![("header", ja(vec![tags]))]))]);
+        *ctx.reqmatch.borrow_mut() = jo(vec![("tags", ja(vec![Value::str("a"), Value::Num(1.0)]))]);
+        let control = ctx.ctrl.borrow().clone();
+        control.borrow_mut().headers = call;
+        utility.prepare_headers(&ctx)
+    };
+    for (given, text) in [
+        (Value::Num(5.0), "5"),
+        (Value::Num(2.5), "2.5"),
+        (Value::Bool(false), "false"),
+        (ja(vec![Value::str("a"), Value::Num(1.0)]), "a,1"),
+        (jo(vec![("a", Value::Num(1.0))]), "a,1"),
+    ] {
+        assert_eq!(getp(&sent(jo(vec![("X-A", given)])), "X-A").as_str(), Some(text));
+    }
+    let out = sent(jo(vec![("Cookie", ja(vec![Value::str("a=1"), Value::str("b=2")]))]));
+    assert_eq!(getp(&out, "Cookie").as_str(), Some("a=1; b=2"));
+    assert_eq!(getp(&out, "x-tags").as_str(), Some("a,1"));
 }
 
 #[test]
@@ -1730,6 +1785,31 @@ fn pipeline_an_answer_that_breaks_off_is_an_error() {
             assert_eq!((getp(&res, "ok"), getp(&res, "err").is_noval()), (Value::Bool(false), false), "{} that ends {}", media, form);
         }
     }
+}
+
+#[test]
+fn pipeline_a_raw_request_takes_a_query_as_text_and_refuses_an_argument_without_names() {
+    let client = live(vec![]);
+    let asked = |name: &str, val: Value| match client.prepare(jo(vec![("path", Value::str("x?z=0#end")), (name, val)])) {
+        Ok(def) => match getp(&def, "url") {
+            Value::Str(url) => url[url.find('?').unwrap_or(0)..].to_string(),
+            _ => String::new(),
+        },
+        Err(err) => err.code,
+    };
+    for (text, url) in [("q=1", "?z=0&q=1#end"), ("?q=1", "?z=0&q=1#end"), ("", "?z=0#end")] {
+        assert_eq!(asked("query", Value::str(text)), url, "{}", text);
+    }
+    for name in ["headers", "query", "params"] {
+        assert_eq!(asked(name, Value::Null), "?z=0#end", "{}", name);
+        for val in [ja(vec![Value::str("a")]), Value::Num(5.0)] {
+            assert_eq!(asked(name, val), "request_args_invalid", "{}", name);
+        }
+    }
+    assert_eq!(client.prepare(Value::str("x")).err().map(|err| err.code), Some("request_args_invalid".to_string()));
+    let res = client.direct(jo(vec![("path", Value::str("x")), ("headers", Value::str("X-A: 1"))])).expect("an envelope");
+    let told = format!("{:?}", getp(&res, "err"));
+    assert!(told.contains("takes names with their values, got string"), "{}", told);
 }
 
 // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.

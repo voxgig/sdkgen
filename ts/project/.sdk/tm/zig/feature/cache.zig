@@ -192,19 +192,6 @@ fn through(track: *CacheTrack, options: Value, ctx: *Context, url: []const u8, f
     return replay(snap, data);
 }
 
-fn headerText(v: Value) ?[]const u8 {
-    return switch (v) {
-        .string => |t| t,
-        .integer => |n| std.fmt.allocPrint(h.A(), "{d}", .{n}) catch null,
-        .float => |f| if (f == @floor(f) and @abs(f) < 9.0e15)
-            std.fmt.allocPrint(h.A(), "{d}", .{@as(i64, @intFromFloat(f))}) catch null
-        else
-            std.fmt.allocPrint(h.A(), "{d}", .{f}) catch null,
-        .bool => |b| if (b) "true" else "false",
-        else => null,
-    };
-}
-
 const HeaderPair = struct { name: []const u8, value: []const u8 };
 
 fn pairLess(_: void, a: HeaderPair, b: HeaderPair) bool {
@@ -219,8 +206,8 @@ fn digest(secret: *const [32]u8, ctx: *Context, headers: Value) []const u8 {
     if (headers == .object) {
         var it = headers.object.iterator();
         while (it.next()) |kv| {
-            if (sup.fis_percall(ctx, kv.key_ptr.*)) continue;
-            const text = headerText(kv.value_ptr.*) orelse continue;
+            if (h.is_noval(kv.value_ptr.*) or sup.fis_percall(ctx, kv.key_ptr.*)) continue;
+            const text = media.header_text(kv.key_ptr.*, kv.value_ptr.*);
             pairs.append(h.A(), .{ .name = lowerAlloc(kv.key_ptr.*), .value = text }) catch {};
         }
     }
@@ -292,7 +279,7 @@ fn lifetime(headers: Value, ttl: i64) i64 {
         var it = headers.object.iterator();
         while (it.next()) |kv| {
             if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "cache-control")) {
-                control = lowerAlloc(headerText(kv.value_ptr.*) orelse "");
+                control = lowerAlloc(media.header_text(kv.key_ptr.*, kv.value_ptr.*));
             }
         }
     }

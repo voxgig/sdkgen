@@ -16,7 +16,6 @@ pub fn make_result_util(
     }
 
     let op = ctx.op.borrow().clone();
-    let entity = ctx.entity();
     let spec = ctx.spec.borrow().clone().ok_or_else(|| {
         ctx.make_error("result_no_spec", "Expected context spec property to be defined.")
     })?;
@@ -28,23 +27,10 @@ pub fn make_result_util(
 
     crate::utility::transform_response::transform_response_util(ctx);
 
-    if op.name == "list" {
-        let resdata = result.borrow().resdata.clone();
+    // `Value` has no slot for an entity, so the operation makes one of each
+    // record that a list holds.
+    if op.name == "list" && !matches!(result.borrow().resdata, Value::List(_)) {
         result.borrow_mut().resdata = Value::empty_list();
-
-        if let (Value::List(list), Some(ent)) = (&resdata, &entity) {
-            if !list.borrow().is_empty() {
-                // Wrap each entry through a made entity so entity hooks fire
-                // per item (go stores the entity objects; rust keeps the
-                // resdata as plain Value data — see the port notes).
-                let mut entities: Vec<Value> = Vec::new();
-                for entry in list.borrow().iter() {
-                    let e = ent.make();
-                    entities.push(e.data(Some(entry)));
-                }
-                result.borrow_mut().resdata = Value::list(entities);
-            }
-        }
     }
 
     {

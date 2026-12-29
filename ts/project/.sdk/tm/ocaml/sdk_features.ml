@@ -3114,7 +3114,7 @@ let make_client_base ~(config : value) ~(make_feature : string -> feature) (opti
 
 let prepare (client : sdk_client) (fetchargs : value) : value =
   let u = client.cl_utility in
-  let fetchargs = if is_noval fetchargs then empty_map () else fetchargs in
+  let fetchargs = direct_args fetchargs in
   let ctrl = direct_ctrl fetchargs in
   let ctx = u.u_make_context { (default_ctxspec ()) with cs_opname = Some "prepare"; cs_ctrl = Some ctrl } client.cl_rootctx in
   scratch_set ctx "direct" fetchargs;
@@ -3168,10 +3168,12 @@ let op_denied (client : sdk_client) (op : string) : value =
  * by passing it. *)
 let raw_request (client : sdk_client) (fetchargs : value) : value =
   let u = client.cl_utility in
-  let fetchargs = if is_noval fetchargs then empty_map () else fetchargs in
-  match (try `Ok (prepare client fetchargs) with Sdk_error_exc e -> `Err e) with
+  let prepared () =
+    let args = direct_args fetchargs in
+    (args, prepare client args) in
+  match (try `Ok (prepared ()) with Sdk_error_exc e -> `Err e) with
   | `Err e -> jo [("ok", Bool false); ("err", err_to_value e)]
-  | `Ok fetchdef ->
+  | `Ok (fetchargs, fetchdef) ->
     let ctrl = direct_ctrl fetchargs in
     let ctx = u.u_make_context { (default_ctxspec ()) with cs_opname = Some "direct"; cs_ctrl = Some ctrl } client.cl_rootctx in
     scratch_set ctx "direct" fetchargs;

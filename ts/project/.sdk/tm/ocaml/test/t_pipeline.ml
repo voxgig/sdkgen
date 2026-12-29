@@ -236,7 +236,7 @@ let () =
       ctx.c_spec <- Some (full_spec ()); ctx.c_result <- None;
       (match cl.cl_utility.u_make_result ctx with (_, Some e) -> check_str "no_res" e.err_code "result_no_result" | _ -> failwith "e2"));
 
-  test "make_result.list_wraps_resdata" (fun () ->
+  test "make_result.leaves_the_entities_of_a_list_to_the_operation" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "list" in
       let made = ref [] in
@@ -244,7 +244,7 @@ let () =
       ctx.c_spec <- Some (full_spec ());
       ctx.c_result <- Some (new_result (jo [("resdata", ja [jo [("a", Num 1.)]; jo [("a", Num 2.)]])]));
       (match cl.cl_utility.u_make_result ctx with (Some r, None) -> check_int "len" (size r.rt_resdata) 2 | _ -> failwith "unexpected");
-      check_int "made" (List.length !made) 2);
+      check_int "made" (List.length !made) 0);
 
   test "make_request.guards_spec" (fun () ->
       let cl = client () in
@@ -533,7 +533,40 @@ let () =
          ("/x?", [("size", Str "5")], "http://h/x?size=5");
          ("/x/?next=https://a/b", [], "http://h/x/?next=https://a/b");
          ("/x/{id}?user={id}", [], "http://h/x/u1?user=u1");
-         ("/x?user={name}", [], "url_param_missing")]);
+         ("/x?user={name}", [], "url_param_missing");
+         ("/x", [("m", jo [("a", Num 1.0); ("b", Null)]); ("q", ja [Str "a"; Null; Str "b"])],
+          "http://h/x?a=1&b=&q=a&q=&q=b")]);
+
+  test "make_url.a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing" (fun () ->
+      let cl = client () in
+      List.iter (fun (id, want) ->
+          let ctx = mk_ctx cl "load" in
+          ctx.c_spec <- Some (new_spec (jo [("base", Str "http://h"); ("path", Str "/x/{id}");
+                                            ("params", jo [("id", id)])]));
+          ctx.c_result <- Some (new_result (empty_map ()));
+          match cl.cl_utility.u_make_url ctx with
+          | (url, None) -> check_str want url want
+          | (_, Some e) -> check_str want e.err_code want)
+        [(ja [Str "a"; Str "b c"], "http://h/x/a,b%20c");
+         (jo [("r", Num 1.0); ("g", Bool true); ("n", Null)], "http://h/x/g,true,r,1");
+         (Str "a,b", "http://h/x/a%2Cb");
+         (ja [], "url_param_missing")]);
+
+  test "prepare_headers.a_header_goes_out_as_text_whatever_the_call_gives" (fun () ->
+      let cl = client () in
+      let sent call =
+        let ctx = mk_ctx cl "load" in
+        let tags = jo [("name", Str "tags"); ("orig", Str "X-Tags"); ("kind", Str "header")] in
+        ctx.c_point <- jo [("args", jo [("header", ja [tags])])];
+        ctx.c_reqmatch <- jo [("tags", ja [Str "a"; Num 1.0])];
+        ctx.c_ctrl.ctrl_headers <- jo call;
+        cl.cl_utility.u_prepare_headers ctx in
+      List.iter (fun (given, text) -> check text (veq (getp (sent [("X-A", given)]) "X-A") (Str text)))
+        [(Num 5.0, "5"); (Num 2.5, "2.5"); (Bool false, "false"); (ja [Str "a"; Num 1.0], "a,1");
+         (jo [("a", Num 1.0)], "a,1")];
+      let out = sent [("Cookie", ja [Str "a=1"; Str "b=2"])] in
+      check "cookies" (veq (getp out "Cookie") (Str "a=1; b=2"));
+      check "a declared header" (veq (getp out "x-tags") (Str "a,1")));
 
   test "json_read.surrogates" (fun () ->
       match Sdk_json.json_read {|"\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603"|} with
@@ -1149,6 +1182,17 @@ let () =
           check_str code (event_code result) code)
         [(false, "response_body_read"); (true, "request_aborted")]);
 
+  test "event_stream.a_json_that_fails_leaves_the_text_only_where_it_failed_at_the_text" (fun () ->
+      List.iter (fun (raised, code) ->
+          let answer =
+            jo [("status", Num 200.); ("headers", jo [("content-type", Str event_type)]);
+                ("json", vfunc0 (fun () -> raise raised)); ("body", Str event_text)] in
+          let (_, result) = event_call "load" answer in
+          check_str code (event_code result) code;
+          check_event code result.rt_resdata (if code = "none" then event_record event_text else Noval))
+        [(Parse_json_error "no json", "none"); (End_of_file, "response_body_read");
+         (Sdk_error_exc (mk_error "boom" "boom"), "boom")]);
+
   test "event_stream.a_list_another_type_and_a_failed_status_keep_their_errors" (fun () ->
       List.iter (fun (opname, status, media, code) ->
           let (_, result) = event_call opname (event_answer ~status ~media event_text) in
@@ -1173,6 +1217,28 @@ let () =
       let opts = jo [("clean", jo [("values", lst [Str secret]); ("mask", Str "[redacted]")])] in
       let (ctx, result) = event_call ~opts "load" (event_answer ("data: " ^ secret ^ "\n\n")) in
       check_event "the copy" ((cu ctx).u_clean ctx result.rt_body) (event_record "data: [redacted]\n\n"));
+
+  test "raw_request.takes_a_query_as_text_and_refuses_an_argument_without_names" (fun () ->
+      let client = event_client Noval (event_answer "") in
+      (* The query of the URL a raw request asks, or the code that refuses it. *)
+      let asked args =
+        match Sdk_client.prepare client args with
+        | def ->
+          let url = vstring (getp def "url") in
+          let at = Option.value ~default:0 (String.index_opt url '?') in
+          String.sub url at (String.length url - at)
+        | exception Sdk_error_exc err -> err.err_code in
+      let with_arg name v = asked (jo [("path", Str "x?z=0#end"); (name, v)]) in
+      List.iter (fun (text, query) -> check_str text (with_arg "query" (Str text)) query)
+        [("q=1", "?z=0&q=1#end"); ("?q=1", "?z=0&q=1#end"); ("", "?z=0#end")];
+      List.iter (fun name ->
+          check_str name (with_arg name Null) "?z=0#end";
+          check_str name (with_arg name (lst [Str "a"])) "request_args_invalid";
+          check_str name (with_arg name (Num 5.)) "request_args_invalid")
+        ["headers"; "query"; "params"];
+      check_str "a text in place of the arguments" (asked (Str "x")) "request_args_invalid";
+      let res = Sdk_client.direct client (jo [("path", Str "x"); ("headers", Str "X-A: 1")]) in
+      check_str "direct" (vstring (getp (getp res "err") "code")) "request_args_invalid");
 
   test "event_stream.direct_answers_its_text_as_the_data" (fun () ->
       let answered answer =

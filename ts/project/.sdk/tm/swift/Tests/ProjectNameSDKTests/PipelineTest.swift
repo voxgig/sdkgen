@@ -673,6 +673,48 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(asked("/x/?next=https://a/b", VMap()), "http://h/x/?next=https://a/b")
     XCTAssertEqual(asked("/x/{id}?user={id}", VMap()), "http://h/x/u1?user=u1")
     XCTAssertEqual(asked("/x?user={name}", VMap()), "url_param_missing")
+    let nulls = vm(("m", .map(vm(("a", .int(1)), ("b", .null)))), ("q", .list([.string("a"), .null, .string("b")])))
+    XCTAssertEqual(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b")
+  }
+
+  func testMakeUrlAListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+    let (client, utility) = plClient(nil)
+    func asked(_ id: Value) -> String {
+      let ctx = plCtx(client, utility, nil)
+      ctx.spec = Spec(vm(("base", .string("http://h")), ("path", .string("/x/{id}")),
+        ("params", .map(vm(("id", id))))))
+      ctx.result = Result(nil)
+      var url = ""
+      let code = errCode { url = try utility.makeUrl(ctx) }
+      return "" == code ? url : code
+    }
+    let map = vm(("r", .int(1)), ("g", .bool(true)), ("n", .null))
+    XCTAssertEqual(asked(.list([.string("a"), .string("b c")])), "http://h/x/a,b%20c")
+    XCTAssertEqual(asked(.map(map)), "http://h/x/g,true,r,1")
+    XCTAssertEqual(asked(.string("a,b")), "http://h/x/a%2Cb")
+    XCTAssertEqual(asked(.list([])), "url_param_missing")
+  }
+
+  func testPrepareHeadersAHeaderGoesOutAsTextWhateverTheCallGives() {
+    let (client, utility) = plClient(nil)
+    func sent(_ call: VMap) -> VMap {
+      let ctx = plCtx(client, utility, nil)
+      let tags = vm(("name", .string("tags")), ("orig", .string("X-Tags")), ("kind", .string("header")))
+      ctx.point = vm(("args", .map(vm(("header", .list([.map(tags)]))))))
+      ctx.reqmatch = vm(("tags", .list([.string("a"), .int(1)])))
+      ctx.ctrl.headers = call
+      return utility.prepareHeaders(ctx)
+    }
+    let texts: [(Value, String)] = [
+      (.int(5), "5"), (.double(2.5), "2.5"), (.bool(false), "false"), (.list([.string("a"), .int(1)]), "a,1"),
+      (.map(vm(("a", .int(1)))), "a,1"),
+    ]
+    for (given, text) in texts {
+      XCTAssertEqual(sent(vm(("X-A", given))).entries["X-A"]?.asString, text)
+    }
+    let out = sent(vm(("Cookie", .list([.string("a=1"), .string("b=2")]))))
+    XCTAssertEqual(out.entries["Cookie"]?.asString, "a=1; b=2")
+    XCTAssertEqual(out.entries["x-tags"]?.asString, "a,1")
   }
 
   func testDoneCleanedExplainKeepsTheBodySizeNeverASensitiveField() {
@@ -1342,13 +1384,19 @@ final class PipelineTest: XCTestCase {
   func testATextPastLimitBufferIsLetGoBeforeItsServerEndsIt() throws {
     let text = String(repeating: "x", count: 65)
     let packed = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAC/6uooBAAAGe1X39BAAAA"))
+    let answers: [(String, [UInt8])] = [
+      ("", Array(text.utf8)),
+      ("Transfer-Encoding: chunked\r\n", Array("41\r\n\(text)\r\n".utf8)),
+      ("Content-Encoding: gzip\r\nContent-Length: \(packed.count + 1)\r\n", Array(packed)),
+    ]
+    #if canImport(FoundationNetworking)
+    let stated: [(String, [UInt8])] = [("Content-Length: 65\r\n", [])]
+    #else
+    // Apple's loader hands over no headers before it has some of the body.
+    let stated: [(String, [UInt8])] = []
+    #endif
     for (type, kind) in try texts() {
-      for (head, sent) in [
-        ("", Array(text.utf8)),
-        ("Transfer-Encoding: chunked\r\n", Array("41\r\n\(text)\r\n".utf8)),
-        ("Content-Length: 65\r\n", []),
-        ("Content-Encoding: gzip\r\nContent-Length: \(packed.count + 1)\r\n", Array(packed)),
-      ] {
+      for (head, sent) in answers + stated {
         let server = heldOpen("Content-Type: \(type)\r\n\(head)", sent)
         let result = try textRead(server.base, kind)
         XCTAssertEqual("response_too_large", SdkRunner.errCode(result.err), "\(type) \(head)")
@@ -1399,6 +1447,10 @@ final class PipelineTest: XCTestCase {
       for ending in endings {
         // A compressed body that states no length and breaks off: URLSession gives what came, without an error.
         if "application/json" != type && ending.form.hasPrefix("inside its") { continue }
+        #if !canImport(FoundationNetworking)
+        // Apple's loader takes an answer that ends here for a whole one.
+        if "between two chunks" == ending.form { continue }
+        #endif
         let at = "\(type) that ends \(ending.form)"
         let served = {
           self.heldOpen("Content-Type: \(type)\r\n\(ending.head)\r\nConnection: close\r\n", ending.sent, closes: true)
@@ -1431,6 +1483,28 @@ final class PipelineTest: XCTestCase {
         XCTAssertNotNil(res.entries["err"], at)
       }
     }
+  }
+
+  func testARawRequestTakesAQueryAsTextAndRefusesAnArgumentWithoutNames() throws {
+    let client = try plain("http://h")
+    func asked(_ name: String, _ val: Value) -> String {
+      do {
+        let url = gp(try client.prepare(vm(("path", .string("x?z=0#end")), (name, val))), "url").asString ?? ""
+        return String(url[(url.firstIndex(of: "?") ?? url.startIndex)...])
+      } catch {
+        return SdkRunner.errCode(error)
+      }
+    }
+    for (text, query) in [("q=1", "?z=0&q=1#end"), ("?q=1", "?z=0&q=1#end"), ("", "?z=0#end")] {
+      XCTAssertEqual(query, asked("query", .string(text)), text)
+    }
+    for name in ["headers", "query", "params"] {
+      XCTAssertEqual("?z=0#end", asked(name, .null), name)
+      XCTAssertEqual("request_args_invalid", asked(name, .list([.string("a")])), name)
+      XCTAssertEqual("request_args_invalid", asked(name, .int(5)), name)
+    }
+    let res = client.direct(vm(("path", .string("x")), ("headers", .string("X-A: 1"))))
+    XCTAssertEqual("request_args_invalid", SdkRunner.errCode(res.entries["err"]?.asNative as? Error))
   }
 
   // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.

@@ -434,11 +434,9 @@ private func sendOnce(
 
   var hasUA = false
   if let headers = gp(fetchdef, "headers").asMap {
-    for (k, v) in headers.entries {
-      if let sv = v.asString {
-        if k.lowercased() == "user-agent" { hasUA = true }
-        req.setValue(sv, forHTTPHeaderField: k)
-      }
+    for (k, v) in headers.entries where !isNil(v) {
+      if k.lowercased() == "user-agent" { hasUA = true }
+      req.setValue(headerText(k, v), forHTTPHeaderField: k)
     }
   }
   // The default User-Agent is recorded with the headers the request sent.

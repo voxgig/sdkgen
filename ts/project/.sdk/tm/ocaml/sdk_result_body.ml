@@ -59,11 +59,14 @@ let unreadable_body (ctx : ctx) (status : int) (headers : value) (text : value) 
       ctx_make_error ctx "response_content_type"
         ("response: expected JSON, got " ^ ctype ^ " (" ^ detail ^ ")")
 
-(* What a transport's json raised, as a call reports it. The exception of each
- * JSON library is of a module named for JSON. *)
+(* Whether a transport's json failed at its text: the exception of each JSON
+ * library is of a module named for JSON. *)
+let is_json_error (raised : exn) : bool = has_json (Printexc.exn_slot_name raised)
+
+(* What a transport's json raised, as a call reports it. *)
 let body_error (ctx : ctx) (status : int) (headers : value) (sent : value)
     (failed : sdk_error option) (raised : exn) : sdk_error =
-  if has_json (Printexc.exn_slot_name raised) then unreadable_body ctx status headers Noval sent failed
+  if is_json_error raised then unreadable_body ctx status headers Noval sent failed
   else match failed with
     | Some e -> e
     | None -> Sdk_binary.read_error ctx status headers raised
@@ -101,8 +104,16 @@ let is_event_answer (ctx : ctx) (status : int) (headers : value) : bool =
  * JSON. A stream is read once, so its text comes first. *)
 let read_events (ctx : ctx) (response : response) (result : result) : unit =
   let streamed = is_callable response.rs_stream in
-  match (if streamed then Noval else try call_json response.rs_json with _ -> Noval) with
-  | Noval | Null ->
+  let given =
+    if streamed || not (is_callable response.rs_json) then Ok Noval
+    else match call_json response.rs_json with
+      | json -> Ok json
+      | exception raised when is_json_error raised -> Ok Noval
+      | exception raised -> Error raised in
+  match given with
+  | Error raised ->
+    result.rt_err <- Some (Sdk_binary.read_error ctx result.rt_status result.rt_headers raised)
+  | Ok (Noval | Null) ->
     (match Sdk_binary.read_text ctx response with
      | exception Body_error e -> result.rt_err <- Some e
      | text ->
@@ -113,7 +124,7 @@ let read_events (ctx : ctx) (response : response) (result : result) : unit =
            | (Map _ | List _) as v -> v
            | _ -> Sdk_binary.text_record text
            | exception _ -> Sdk_binary.text_record text))
-  | json ->
+  | Ok json ->
     result.rt_body <- json;
     (match response.rs_body with Str _ -> result.rt_text <- response.rs_body | _ -> ())
 

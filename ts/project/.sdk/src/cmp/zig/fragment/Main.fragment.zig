@@ -212,10 +212,8 @@ pub const ProjectNameSDK = struct {
     }
 
     pub fn prepare(self: *ProjectNameSDK, fetchargs_in: Value) E!Value {
-        const fetchargs: Value = switch (fetchargs_in) {
-            .object => fetchargs_in,
-            else => h.omap(),
-        };
+        // The root context holds a failure, where direct() reads it.
+        const fetchargs = try utility_mod.direct_args(self.get_root_ctx(), fetchargs_in);
 
         const ctx = self.sdkUtility.make_context(CtxSpec{
             .opname = "prepare",
@@ -230,7 +228,6 @@ pub const ProjectNameSDK = struct {
             break :blk std.ascii.allocUpperString(h.A(), given) catch given;
         };
 
-        // The root context holds the failure, where direct() reads it.
         if (!option.allows(option.held(ctx, &option.DERIVED.allowmethod), method)) {
             const shown = option.listed(option.held(ctx, option.entry("allow.method")));
             return self.get_root_ctx().fail("spec_method_allow", std.fmt.allocPrint(h.A(), "Method \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ method, option.path("allow.method"), shown }) catch "");
@@ -316,11 +313,13 @@ pub const ProjectNameSDK = struct {
             });
         };
 
+        const fetchargs = utility_mod.direct_args(self.get_root_ctx(), fetchargs_in) catch fetchargs_in;
+
         const ctx = self.sdkUtility.make_context(CtxSpec{
             .opname = "direct",
-            .ctrl = utility_mod.direct_ctrl(fetchargs_in),
+            .ctrl = utility_mod.direct_ctrl(fetchargs),
         }, self.get_root_ctx());
-        ctx.out_set("direct", .{ .val = fetchargs_in });
+        ctx.out_set("direct", .{ .val = fetchargs });
 
         const url = h.get_str(fetchdef, "url") orelse "";
         const fetched = self.sdkUtility.fetch(ctx, url, fetchdef) catch {

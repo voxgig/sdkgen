@@ -11,6 +11,7 @@ namespace util {
 Value prepareHeaders(CtxPtr ctx);
 
 std::string headerLower(std::string name);
+std::string headerText(const std::string& name, const Value& val);
 bool holds(const std::vector<std::string>& names, const std::string& name);
 void dropHeaders(const Value& headers, const std::vector<std::string>& names);
 std::vector<std::string> sentCookies(const Value& headers, const std::vector<std::string>& names);

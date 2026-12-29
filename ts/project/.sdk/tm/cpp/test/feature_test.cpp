@@ -987,6 +987,10 @@ static void cache_keysOnRequestHeaders() {
   ASSERT_EQ((int)rec->calls.size(), 2, "a second tenant was served the first tenant's entry");
   h->op(fhOp("load").setPath("/w/1").setHeaders(fhMap({{"x-tenant", Value("tenant-b")}})));
   ASSERT_EQ((int)rec->calls.size(), 2, "the same headers did not share an entry");
+  for (const char* last : {"b", "c", "c"}) {
+    h->op(fhOp("load").setPath("/w/1").setHeaders(fhMap({{"x-tenant", vlist({Value("a"), Value(last)})}})));
+  }
+  ASSERT_EQ((int)rec->calls.size(), 4, "a list of tenants was not told from another");
 }
 
 static void cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
