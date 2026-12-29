@@ -75,14 +75,12 @@ private fun plainIn(value: Any?, walk: Walk): Any? {
   return form
 }
 
-/**
- * Whether JSON has a value as it is, a map or a list of its scalars included.
- * Most of a body is that, so a walk does not remember one.
- */
-internal fun settled(value: Any?): Boolean = when (value) {
-  is Map<*, *> -> value is MutableMap<*, *> && value.all { (name, item) -> name is String && isScalar(item) }
-  is List<*> -> value.all { isScalar(it) }
-  else -> isScalar(value)
+// Whether JSON has a value as it is: a scalar, or a few levels of maps and lists
+// of them. Most of a body is that, so a walk does not remember one.
+internal fun settled(value: Any?, levels: Int = 4): Boolean = isScalar(value) || 0 < levels && when (value) {
+  is Map<*, *> -> value is MutableMap<*, *> && value.all { (name, item) -> name is String && settled(item, levels - 1) }
+  is List<*> -> value.all { settled(it, levels - 1) }
+  else -> false
 }
 
 private fun isScalar(value: Any?): Boolean =

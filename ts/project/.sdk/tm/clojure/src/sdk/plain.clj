@@ -69,14 +69,18 @@
   (or (nil? val) (string? val) (boolean? val) (and (number? val) (not (ratio? val)))))
 
 (defn settled?
-  "Whether JSON has a value as it is, a map or a list of its scalars included.
-  Most of a body is that, so a walk does not remember one."
-  [val]
-  (cond
-    (vs/ismap val) (every? (fn [^java.util.Map$Entry e] (and (string? (.getKey e)) (scalar? (.getValue e))))
-                           (.entrySet ^java.util.Map val))
-    (vs/islist val) (every? scalar? val)
-    :else (scalar? val)))
+  "Whether JSON has a value as it is: a scalar, or a few levels of maps and
+  lists of them. Most of a body is that, so a walk does not remember one."
+  ([val] (settled? val 4))
+  ([val levels]
+   (cond
+     (scalar? val) true
+     (zero? levels) false
+     (vs/ismap val) (every? (fn [^java.util.Map$Entry e]
+                              (and (string? (.getKey e)) (settled? (.getValue e) (dec levels))))
+                            (.entrySet ^java.util.Map val))
+     (vs/islist val) (every? #(settled? % (dec levels)) val)
+     :else false)))
 
 (declare plain-in)
 

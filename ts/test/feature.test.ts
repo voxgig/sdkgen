@@ -2029,7 +2029,7 @@ describe('feature:test-envelope', () => {
       ['clojure', 'src/sdk/features.clj', String.raw`(map (fn [item] (vs/jm ikey item)) data)`],
       ['cpp', 'feature/test.hpp', String.raw`map_put(wrapped, key, item)`],
       ['csharp', 'feature/TestFeature.cs', String.raw`new Dictionary<string, object?> { [key] = item }`],
-      ['elixir', 'lib/projectname/feature/test.ex', String.raw`S.jm([key, S.getelem(data, i)])`],
+      ['elixir', 'lib/projectname/feature/test.ex', String.raw`S.jm([key, item])`],
       ['go', 'feature/test_feature.go', String.raw`map[string]any{key: item}`],
       ['java', 'feature/TestFeature.java', String.raw`wrapped.put(key, item)`],
       ['js', 'src/feature/test/TestFeature.js', String.raw`data.map((item) => ({ [itemkey]: item }))`],

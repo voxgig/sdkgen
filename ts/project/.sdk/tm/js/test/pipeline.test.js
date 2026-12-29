@@ -7,7 +7,7 @@
 // `stdutil`, so this suite is API-agnostic.
 
 const { test, describe } = require('node:test')
-const { strictEqual, ok, deepStrictEqual } = require('node:assert')
+const { strictEqual, ok, deepStrictEqual, rejects } = require('node:assert')
 const { createServer } = require('node:net')
 
 const { ProjectNameSDK, config, stdutil } = require('..')
@@ -1329,11 +1329,22 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
-  test('each of many objects that hold each other is read once', () => {
-    const linked = Array.from({ length: 12 }, () => ({}))
-    linked.forEach((one) => { one.near = linked.slice() })
+  test('each of many objects that hold each other is read once', async () => {
+    const linked = () => {
+      const all = Array.from({ length: 12 }, () => ({}))
+      all.forEach((one) => { one.near = all.slice() })
+      return all[0]
+    }
+    const want = 'the value of "near.0" has no JSON form (a circular reference)'
     const start = Date.now()
-    ok(sent(linked[0]).message.includes('the value of "near.0" has no JSON form (a circular reference)'))
+    ok(sent(linked()).message.includes(want))
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    for (const op of sdk.ops.filter((name) => ['create', 'update', 'patch'].includes(name))) {
+      await rejects(sdk.run(op, linked()), (err) => {
+        deepStrictEqual([err.code, err.message.includes(want)], ['request_body_encode', true], op)
+        return true
+      })
+    }
     ok(Date.now() - start < 5000)
   })
 

@@ -53,18 +53,17 @@ defmodule ProjectName.Plain do
 
   # A call's own raw body in pieces is no list of values, nor is a tagged one.
   defp form_of(node, forms) do
+    held = if S.islist(node), do: H.elements(node), else: H.entries(node)
+
     cond do
       S.islist(node) ->
-        held = H.elements(node)
         {found, forms} = Enum.map_reduce(held, forms, &plain_in/2)
         {if(found === held, do: node, else: S.jt(found)), forms}
 
-      entity?(node) ->
+      entity?(held) ->
         plain_in(EntityBase.data_get(node), forms)
 
       true ->
-        held = H.entries(node)
-
         {found, forms} =
           Enum.map_reduce(held, forms, fn {key, value} = pair, forms ->
             if node == forms.call and key == Media.raw_body_key() and as_given?(value) do
@@ -205,8 +204,8 @@ defmodule ProjectName.Plain do
 
   defp items(value), do: if(is_list(value), do: value, else: H.elements(value))
 
-  defp entity?(node) do
-    module = S.getprop(node, "_module")
+  defp entity?(entries) do
+    {_, module} = List.keyfind(entries, "_module", 0, {"_module", nil})
     is_atom(module) and module not in [nil, true, false]
   end
 
@@ -318,7 +317,7 @@ defmodule ProjectName.Plain do
   # Whether a whole body is one JSON has no form for, but not a file source.
   @spec formless?(term()) :: boolean()
   def formless?(body) do
-    value = if as_given?(body), do: body, else: plain(body)
+    value = if S.isnode(body) or as_given?(body), do: body, else: plain(body)
     not (value == nil or is_boolean(value) or is_number(value) or is_binary(value) or S.isnode(value) or Binary.source?(value))
   end
 
@@ -347,8 +346,8 @@ defmodule ProjectName.Plain do
         {at, "a circular reference"}
 
       true ->
-        Enum.find_value(S.keysof(value), fn key ->
-          formless(S.getprop(value, key), if(at == "", do: key, else: at <> "." <> key), [value | within])
+        Enum.find_value(H.entries(value), fn {key, item} ->
+          formless(item, if(at == "", do: key, else: at <> "." <> key), [value | within])
         end)
     end
   end

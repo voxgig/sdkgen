@@ -102,28 +102,33 @@ public final class Plain {
     return form;
   }
 
-  /**
-   * Whether JSON has a value as it is, a map or a list of its scalars included.
-   * Most of a body is that, so a walk does not remember one.
-   */
+  // Whether JSON has a value as it is: a scalar, or a few levels of maps and
+  // lists of them. Most of a body is that, so a walk does not remember one.
   static boolean settled(Object val) {
-    if (val instanceof Map<?, ?> map) {
+    return settled(val, 4);
+  }
+
+  private static boolean settled(Object val, int levels) {
+    if (isScalar(val)) {
+      return true;
+    }
+    if (0 < levels && val instanceof Map<?, ?> map) {
       for (Map.Entry<?, ?> e : map.entrySet()) {
-        if (!(e.getKey() instanceof String) || !isScalar(e.getValue())) {
+        if (!(e.getKey() instanceof String) || !settled(e.getValue(), levels - 1)) {
           return false;
         }
       }
       return true;
     }
-    if (val instanceof List<?> list) {
+    if (0 < levels && val instanceof List<?> list) {
       for (Object item : list) {
-        if (!isScalar(item)) {
+        if (!settled(item, levels - 1)) {
           return false;
         }
       }
       return true;
     }
-    return isScalar(val);
+    return false;
   }
 
   private static boolean isScalar(Object val) {

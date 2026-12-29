@@ -57,15 +57,16 @@ object Plain {
       form
   }
 
-  /** Whether JSON has a value as it is, a map or a list of its scalars included.
-    * Most of a body is that, so a walk does not remember one.
-    */
-  def settled(value: Object): Boolean = value match {
+  // Whether JSON has a value as it is: a scalar, or a few levels of maps and
+  // lists of them. Most of a body is that, so a walk does not remember one.
+  def settled(value: Object, levels: Int = 4): Boolean = isScalar(value) || 0 < levels && (value match {
     case map: JMap[_, _] =>
-      map.asInstanceOf[JMap[Object, Object]].asScala.forall { case (key, item) => key.isInstanceOf[String] && isScalar(item) }
-    case list: JList[_] => list.asInstanceOf[JList[Object]].asScala.forall(isScalar)
-    case _ => isScalar(value)
-  }
+      map.asInstanceOf[JMap[Object, Object]].asScala.forall { case (key, item) =>
+        key.isInstanceOf[String] && settled(item, levels - 1)
+      }
+    case list: JList[_] => list.asInstanceOf[JList[Object]].asScala.forall(settled(_, levels - 1))
+    case _ => false
+  })
 
   // Scala's own large numbers go out as Java's.
   private def isScalar(value: Object): Boolean = value match {

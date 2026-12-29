@@ -1,7 +1,7 @@
 
 
 import { test, describe } from 'node:test'
-import { strictEqual, ok, deepStrictEqual } from 'node:assert'
+import { strictEqual, ok, deepStrictEqual, rejects } from 'node:assert'
 import { createServer } from 'node:net'
 
 import { ProjectNameSDK, config, stdutil } from '..'
@@ -1315,11 +1315,22 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
-  test('each of many objects that hold each other is read once', () => {
-    const linked: any[] = Array.from({ length: 12 }, () => ({}))
-    linked.forEach((one: any) => { one.near = linked.slice() })
+  test('each of many objects that hold each other is read once', async () => {
+    const linked = (): any => {
+      const all: any[] = Array.from({ length: 12 }, () => ({}))
+      all.forEach((one: any) => { one.near = all.slice() })
+      return all[0]
+    }
+    const want = 'the value of "near.0" has no JSON form (a circular reference)'
     const start = Date.now()
-    ok(sent(linked[0]).message.includes('the value of "near.0" has no JSON form (a circular reference)'))
+    ok(sent(linked()).message.includes(want))
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    for (const op of sdk.ops.filter((name: string) => ['create', 'update', 'patch'].includes(name))) {
+      await rejects(sdk.run(op, linked()), (err: any) => {
+        deepStrictEqual([err.code, err.message.includes(want)], ['request_body_encode', true], op)
+        return true
+      })
+    }
     ok(Date.now() - start < 5000)
   })
 

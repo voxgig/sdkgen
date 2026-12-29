@@ -111,33 +111,37 @@ public static partial class SdkUtility
         return form;
     }
 
-    // Whether JSON has a value as it is, a map or a list of its scalars included.
-    // Most of a body is that, so a walk does not remember one.
-    private static bool IsSettled([NotNullWhen(false)] object? value)
+    // Whether JSON has a value as it is: a scalar, or a few levels of maps and
+    // lists of them. Most of a body is that, so a walk does not remember one.
+    private static bool IsSettled([NotNullWhen(false)] object? value, int levels = 4)
     {
-        if (value is Dictionary<string, object?> map)
+        if (IsJsonScalar(value))
+        {
+            return true;
+        }
+        if (0 < levels && value is Dictionary<string, object?> map)
         {
             foreach (var kv in map)
             {
-                if (!IsJsonScalar(kv.Value))
+                if (!IsSettled(kv.Value, levels - 1))
                 {
                     return false;
                 }
             }
             return true;
         }
-        if (value is List<object?> list)
+        if (0 < levels && value is List<object?> list)
         {
             foreach (var item in list)
             {
-                if (!IsJsonScalar(item))
+                if (!IsSettled(item, levels - 1))
                 {
                     return false;
                 }
             }
             return true;
         }
-        return IsJsonScalar(value);
+        return false;
     }
 
     private static object? FormOf(object value, Walk walk)

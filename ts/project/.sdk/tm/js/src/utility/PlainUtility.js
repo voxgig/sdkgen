@@ -8,6 +8,13 @@ const { stringify } = require('./StructUtility')
 const BOXED = ['String', 'Number', 'Boolean', 'BigInt']
 const BYTES = ['Uint8Array', 'Uint8ClampedArray', 'DataView']
 
+// Stands where a value holds itself, so that no later walk runs on and on.
+class Loop { }
+const LOOP = new Loop()
+
+
+/** @typedef {{ forms: Map<any, any>, loops: number, own: boolean }} Walk */
+
 
 // What a program passes, as the values JSON has: a Map as a map, a Set or
 // another iterable as a list, an object with a toJSON as what that gives. The
@@ -17,58 +24,112 @@ const BYTES = ['Uint8Array', 'Uint8ClampedArray', 'DataView']
  * @returns {any}
  */
 function plain(val) {
-  return plainIn(val, new Map())
+  return plainIn(val, newWalk())
 }
 
 
-// The forms hold each object the walk has reached: itself, until its form is
-// known, so that one that holds itself ends the walk.
+// The forms hold what a walk has reached: the loop until a form is known, and
+// from then on where that form holds a loop, so what the walk gives never
+// outgrows what it was given. It is JSON's own until the walk leaves a value
+// that JSON.stringify would not write as jsonBody does.
+/**
+ * @returns {Walk}
+ */
+function newWalk() {
+  return { forms: new Map([[LOOP, LOOP]]), loops: 0, own: true }
+}
+
+
 /**
  * @param {any} val
- * @param {Map<any, any>} forms
+ * @param {Walk} walk
  * @returns {any}
  */
-function plainIn(val, forms) {
-  if ('bigint' === typeof val && 'function' !== typeof (/** @type {any} */ (val)).toJSON) {
-    return Number.isSafeInteger(Number(val)) ? Number(val) : val
-  }
-  if (null == val || 'object' !== typeof val || isRawValue(val) || isSource(val)) {
+function plainIn(val, walk) {
+  if (settled(val)) {
     return val
   }
-  if (!forms.has(val)) {
-    forms.set(val, val)
-    forms.set(val, formOf(val, forms))
+  if ('bigint' === typeof val && 'function' !== typeof (/** @type {any} */ (val)).toJSON &&
+    Number.isSafeInteger(Number(val))) {
+    return Number(val)
   }
-  return forms.get(val)
+  if ('object' !== typeof val || isRawValue(val) || isSource(val)) {
+    walk.own = false
+    return val
+  }
+  if (walk.forms.has(val)) {
+    const met = walk.forms.get(val)
+    if (LOOP === met) {
+      walk.loops++
+      walk.own = false
+    }
+    return met
+  }
+  walk.forms.set(val, LOOP)
+  const before = walk.loops
+  const form = formOf(val, walk)
+  if (before === walk.loops) {
+    walk.forms.set(val, form)
+  }
+  return form
+}
+
+
+// Whether a value stays as it is: a scalar, or a few levels of objects and
+// arrays of them. Most of a body is that, so a walk does not remember one.
+/**
+ * @param {any} val
+ * @param {number} [levels]
+ * @returns {boolean}
+ */
+function settled(val, levels = 4) {
+  if (null === val || ('object' !== typeof val && 'bigint' !== typeof val)) {
+    return true
+  }
+  if (0 === levels || 'bigint' === typeof val || 'function' === typeof val.toJSON) {
+    return false
+  }
+  if (Array.isArray(val)) {
+    return val.every((item) => settled(item, levels - 1))
+  }
+  if (Object.prototype !== Object.getPrototypeOf(val) || Symbol.iterator in val) {
+    return false
+  }
+  for (const key in val) {
+    if (!settled(val[key], levels - 1)) {
+      return false
+    }
+  }
+  return true
 }
 
 
 /**
  * @param {any} val
- * @param {Map<any, any>} forms
+ * @param {Walk} walk
  * @returns {any}
  */
-function formOf(val, forms) {
+function formOf(val, walk) {
   if (BOXED.includes(kindOf(val))) {
-    return plainIn(val.valueOf(), forms)
+    return plainIn(val.valueOf(), walk)
   }
   if ('function' === typeof val.toJSON) {
     const json = jsonOf(val)
     if (val !== json) {
-      return plainIn(json, forms)
+      return plainIn(json, walk)
     }
   }
   if (holdsNames(val)) {
-    return plainIn(mapOf([...val]), forms)
+    return plainIn(mapOf([...val]), walk)
   }
   if (iterates(val)) {
-    return plainIn([...val], forms)
+    return plainIn([...val], walk)
   }
 
   /** @type {any} */
   let out = undefined
   for (const key of Object.keys(val)) {
-    const item = plainIn(val[key], forms)
+    const item = plainIn(val[key], walk)
     if (!Object.is(item, val[key])) {
       out = out ?? (Array.isArray(val) ? val.slice() : { ...val })
       put(out, key, item)
@@ -255,12 +316,13 @@ function withQuery(path, text) {
  * @returns {string | Error}
  */
 function jsonBody(body) {
-  const val = plain(body)
+  const walk = newWalk()
+  const val = plainIn(body, walk)
   try {
-    return JSON.stringify(val, jsonForm) ?? 'null'
+    return (walk.own ? JSON.stringify(val) : JSON.stringify(val, jsonForm)) ?? 'null'
   }
   catch (err) {
-    const at = formless(val, [], [])
+    const at = formless(val, [])
     if (null == at) {
       return /** @type {Error} */ (err)
     }
@@ -279,7 +341,7 @@ function jsonBody(body) {
  * @returns {any}
  */
 function jsonForm(key, val) {
-  if (isSource(this[key])) {
+  if (LOOP === val || isSource(this[key])) {
     throw new TypeError(kindOf(this[key]))
   }
   if (ArrayBuffer.isView(val) && !BYTES.includes(kindOf(val))) {
@@ -301,18 +363,17 @@ function writesDigits() {
 /**
  * @param {any} val
  * @param {string[]} path
- * @param {any[]} above
  * @returns {{ path: string[], kind: string } | undefined}
  */
-function formless(val, path, above) {
-  const kind = above.includes(val) ? 'a circular reference' :
+function formless(val, path) {
+  const kind = LOOP === val ? 'a circular reference' :
     isSource(val) ? kindOf(val).replace('Object', 'BinarySource') :
       'bigint' === typeof val && !writesDigits() ? 'BigInt' : undefined
   if (null != kind) {
     return { path, kind }
   }
   for (const key of null != val && 'object' === typeof val ? Object.keys(val) : []) {
-    const found = formless(val[key], path.concat([key]), above.concat([val]))
+    const found = formless(val[key], path.concat([key]))
     if (null != found) {
       return found
     }

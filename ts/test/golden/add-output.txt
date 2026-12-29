@@ -277,7 +277,7 @@ tm/clojure/src/sdk/core.clj 4b17c791e966
 tm/clojure/src/sdk/features.clj d228a8d5a574
 tm/clojure/src/sdk/make_options.clj 5f5993f3c905
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
-tm/clojure/src/sdk/plain.clj 77272b03f0f9
+tm/clojure/src/sdk/plain.clj 82edbe700b56
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
 tm/clojure/test/sdk/test/codec_test.clj a00727942c7b
@@ -569,7 +569,7 @@ tm/csharp/utility/Media.cs 324fe13cdc37
 tm/csharp/utility/OpKey.cs aa72b764ae2f
 tm/csharp/utility/Option.cs fab8ee287f7b
 tm/csharp/utility/Param.cs 68282beefebf
-tm/csharp/utility/Plain.cs 59573e4ea562
+tm/csharp/utility/Plain.cs ec57b260de1c
 tm/csharp/utility/PrepareBody.cs 2523dc986ead
 tm/csharp/utility/PrepareHeaders.cs fef53765b84e
 tm/csharp/utility/PrepareMethod.cs a79cca84546b
@@ -673,7 +673,7 @@ tm/elixir/lib/projectname/media.ex 903a72c04906
 tm/elixir/lib/projectname/op_key.ex 5a989f43fd0a
 tm/elixir/lib/projectname/option.ex d82c44b1cdd3
 tm/elixir/lib/projectname/param.ex eaaec6a27bfa
-tm/elixir/lib/projectname/plain.ex 4c19352e14f4
+tm/elixir/lib/projectname/plain.ex 3c8fa15a3c08
 tm/elixir/lib/projectname/prepare_body.ex ca0be3232729
 tm/elixir/lib/projectname/prepare_headers.ex d2759f3bdd8c
 tm/elixir/lib/projectname/prepare_method.ex c2b93800b79a
@@ -769,7 +769,7 @@ tm/go/core/error.go c054e2b4944a
 tm/go/core/helpers.go aedd702982d6
 tm/go/core/operation.go 4a062081b076
 tm/go/core/option.go b3a9300f232e
-tm/go/core/plain.go 291120bee114
+tm/go/core/plain.go 5b7ad21804af
 tm/go/core/response.go d0cb6d7df524
 tm/go/core/result.go bbeda5eb3517
 tm/go/core/spec.go f2aa9d4df0dc
@@ -998,7 +998,7 @@ tm/java/utility/Media.java 18814bd96de9
 tm/java/utility/OpKey.java cd57df2c68eb
 tm/java/utility/Option.java 06df10333a2a
 tm/java/utility/Param.java f7206106c38b
-tm/java/utility/Plain.java 16eac6485bfd
+tm/java/utility/Plain.java 7e3cca3217b6
 tm/java/utility/PrepareBody.java 578d143f8908
 tm/java/utility/PrepareHeaders.java 0fda52cc3ea5
 tm/java/utility/PrepareMethod.java 916632d0a043
@@ -1111,7 +1111,7 @@ tm/js/src/utility/OpKeyUtility.js 675160be785a
 tm/js/src/utility/OptionUtility.js 1a806df03363
 tm/js/src/utility/OriginUtility.js 690a7861a679
 tm/js/src/utility/ParamUtility.js 424c0d79c6cc
-tm/js/src/utility/PlainUtility.js 80f6bb1014fb
+tm/js/src/utility/PlainUtility.js 3ead2d2861d4
 tm/js/src/utility/PrepareBodyUtility.js 632e0d6d20fb
 tm/js/src/utility/PrepareHeadersUtility.js 968d36c2495d
 tm/js/src/utility/PrepareMethodUtility.js 1c6db4111016
@@ -1148,7 +1148,7 @@ tm/js/test/live-scenarios.js 9a1909229845
 tm/js/test/netsim.test.js cbf1a50c2b59
 tm/js/test/omni.js 345514561303
 tm/js/test/omni.test.js 0ddeaba756b9
-tm/js/test/pipeline.test.js 18b07b882b32
+tm/js/test/pipeline.test.js c346a1604f38
 tm/js/test/sdk-test-control.json 91aad509f363
 tm/js/test/sharedconfig.test.js badcc0873112
 tm/js/test/utility.js b5c8d83ad502
@@ -1280,7 +1280,7 @@ tm/kotlin/utility/Media.kt d1e0afff3414
 tm/kotlin/utility/OpKey.kt c0f8da588e2b
 tm/kotlin/utility/Option.kt cfbfc52ebee7
 tm/kotlin/utility/Param.kt e45707fe9274
-tm/kotlin/utility/Plain.kt 700d008c97ba
+tm/kotlin/utility/Plain.kt e67a41d1ad72
 tm/kotlin/utility/PrepareBody.kt f617a433ba0d
 tm/kotlin/utility/PrepareHeaders.kt c213aeae80c3
 tm/kotlin/utility/PrepareMethod.kt 0c452be50a1c
@@ -2373,7 +2373,7 @@ tm/scala/utility/MakeSpec.scala 86c622155769
 tm/scala/utility/Media.scala f6752f4334cf
 tm/scala/utility/Misc.scala e0fe61bb1570
 tm/scala/utility/Option.scala d3cc34035f15
-tm/scala/utility/Plain.scala a81d2deba2dc
+tm/scala/utility/Plain.scala d7a8bc78b23b
 tm/scala/utility/Prepare.scala 9b0e60b190ac
 tm/scala/utility/Register.scala cffd56fe8bb2
 tm/scala/utility/Results.scala d2f920948e25
@@ -2604,7 +2604,7 @@ tm/ts/src/utility/OpKeyUtility.ts 7ec327b4367d
 tm/ts/src/utility/OptionUtility.ts 31a99a66c5ed
 tm/ts/src/utility/OriginUtility.ts 8ba6d7ff4916
 tm/ts/src/utility/ParamUtility.ts be93738a48e2
-tm/ts/src/utility/PlainUtility.ts eb5575ab9ce6
+tm/ts/src/utility/PlainUtility.ts 4c0bd59840d3
 tm/ts/src/utility/PrepareBodyUtility.ts 01ae75211e4a
 tm/ts/src/utility/PrepareHeadersUtility.ts 086009f3f58c
 tm/ts/src/utility/PrepareMethodUtility.ts 2dc20fd6df62
@@ -2641,7 +2641,7 @@ tm/ts/test/live-scenarios.ts 2e59ade69a4b
 tm/ts/test/netsim.test.ts baf69fae0d23
 tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 4547922e163b
-tm/ts/test/pipeline.test.ts f40ef8ff879f
+tm/ts/test/pipeline.test.ts 41ed15ce08f7
 tm/ts/test/sdk-test-control.json fc9f12dbb98c
 tm/ts/test/sharedconfig.test.ts 73420f720137
 tm/ts/test/tsconfig.json 919b2e464c0b

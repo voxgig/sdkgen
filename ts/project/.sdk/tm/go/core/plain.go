@@ -156,24 +156,34 @@ func (w *plainWalk) read(val any) plainForm {
 	return form
 }
 
-// Whether JSON has a value as it is, a map or a list of its scalars included.
-// Most of a body is that, and a walk need not remember it.
+// settled is whether JSON has a value as it is: a scalar, or a few levels of
+// maps and lists of them. Most of a body is that, so a walk does not remember one.
 func settled(val any) bool {
+	return settledWithin(val, 4)
+}
+
+func settledWithin(val any, levels int) bool {
 	switch v := val.(type) {
 	case map[string]any:
+		if nil == v || 0 == levels {
+			return false
+		}
 		for _, item := range v {
-			if !isScalar(item) {
+			if !settledWithin(item, levels-1) {
 				return false
 			}
 		}
-		return nil != v
+		return true
 	case []any:
+		if nil == v || 0 == levels {
+			return false
+		}
 		for _, item := range v {
-			if !isScalar(item) {
+			if !settledWithin(item, levels-1) {
 				return false
 			}
 		}
-		return nil != v
+		return true
 	}
 	return isScalar(val)
 }
