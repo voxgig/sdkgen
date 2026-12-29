@@ -535,12 +535,12 @@ public class PagingFeature extends BaseFeature {
   // What stands for a next page. A scan that is over holds 0 there.
   static Object next(Object val) {
     Object mark = mark(val);
-    return mark == null || "0".equals(Struct.stringify(mark)) ? null : mark;
+    return mark == null || "0".equals(Plain.wireText(mark)) ? null : mark;
   }
 
   // A whole number, or text of digits alone.
   static Number whole(Object val) {
-    String text = mark(val) == null ? "" : Struct.stringify(val);
+    String text = mark(val) == null ? "" : Plain.wireText(val);
     if (!text.matches("[0-9]{1,18}")) {
       return null;
     }

@@ -11,6 +11,7 @@ import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.paramValue
 import KOTLINPACKAGE.utility.struct.Struct
+import KOTLINPACKAGE.utility.wireText
 
 /**
  * In-memory mock transport for offline testing. Serves entity fixtures
@@ -684,7 +685,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val name = Struct.getprop(arg, "name", null).toString()
         val value = if ("query" == kind) args?.get(name) else paramValue(ctx, ctx.point, name)
         if (true == Struct.getprop(arg, "reqd", null) && "id" != name && value != null) {
-          needs[name] = Struct.stringify(value)
+          needs[name] = wireText(value)
         }
       }
     }
@@ -695,7 +696,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val nested = (Struct.getprop(idfrom, name, null) as? String)?.let { Struct.getpath(ent, it) }
         val held = listOf(Struct.getprop(ent, name, null), nested)
           .filter { it != null && it !== Struct.UNDEF && !Struct.isnode(it) }
-          .map { Struct.stringify(it) }
+          .map { wireText(it) }
         held.isEmpty() || held.contains(value)
       }
     }
@@ -703,7 +704,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
   // An id is compared as text: the call or the record may hold it as a number.
   private fun idForms(value: Any?): List<Any?> {
-    val text = Struct.stringify(value)
+    val text = wireText(value)
     if (text.isNotEmpty() && text.all { it in '0'..'9' }) {
       return listOf(Struct.jm("`\$LIKE`", "^$text$"))
     }

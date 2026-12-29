@@ -23,6 +23,7 @@ import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Response caching for safe (read) requests, per client: see the features
@@ -208,7 +209,8 @@ public class CacheFeature extends BaseFeature {
     if (headers instanceof Map) {
       for (Map.Entry<?, ?> h : ((Map<?, ?>) headers).entrySet()) {
         if (h.getValue() != null && !percall.contains(h.getKey())) {
-          pairs.add(new String[] {String.valueOf(h.getKey()).toLowerCase(Locale.ROOT), String.valueOf(h.getValue())});
+          String name = String.valueOf(h.getKey());
+          pairs.add(new String[] {name.toLowerCase(Locale.ROOT), Plain.headerText(name, h.getValue())});
         }
       }
     }

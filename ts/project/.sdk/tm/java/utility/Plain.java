@@ -2,6 +2,7 @@ package JAVAPACKAGE.utility;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.RecordComponent;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URL;
 import java.net.http.HttpHeaders;
@@ -24,6 +25,7 @@ import java.util.Date;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -332,10 +334,20 @@ public final class Plain {
         .collect(Collectors.joining("cookie".equalsIgnoreCase(name) ? "; " : ","));
   }
 
-  /** The text that goes out. Struct's own takes a number through a double. */
+  /** The text that goes out. */
   public static String wireText(Object val) {
-    double num = val instanceof Number n ? Math.abs(n.doubleValue()) : 0;
-    return 1e15 <= num && num <= Double.MAX_VALUE ? Struct.jsonify(val) : Struct.stringify(val);
+    return val instanceof Number num && Double.isFinite(num.doubleValue()) ? numberText(num) : Struct.stringify(val);
+  }
+
+  /** A number as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on. */
+  static String numberText(Number num) {
+    String text = num.toString();
+    if (num instanceof BigDecimal dec) {
+      int point = dec.precision() - dec.scale();
+      return 0 == dec.signum() || -6 < point && point <= 21 ? dec.toPlainString() : text.toLowerCase(Locale.ROOT);
+    }
+    double val = num instanceof Float ? Double.parseDouble(text) : num.doubleValue();
+    return text.matches("-?[0-9]+") || !Double.isFinite(val) ? text : Struct.jsonify(val);
   }
 
   /**

@@ -15,6 +15,7 @@ import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.Param;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /**
@@ -890,7 +891,7 @@ public class TestFeature extends BaseFeature {
         Object val = "query".equals(kind) ? Struct.getprop(args, name, null)
             : Param.paramValue(ctx, ctx.point, name);
         if (Boolean.TRUE.equals(Struct.getprop(arg, "reqd", null)) && !"id".equals(name) && val != null) {
-          needs.put(name, Struct.stringify(val));
+          needs.put(name, Plain.wireText(val));
         }
       }
     }
@@ -911,7 +912,7 @@ public class TestFeature extends BaseFeature {
     for (Object path : from instanceof String ? List.of(List.of(name), from) : List.of(List.of(name))) {
       Object one = Struct.getpath(ent, path);
       if (one != null && one != Struct.UNDEF && !Struct.isnode(one)) {
-        held.add(Struct.stringify(one));
+        held.add(Plain.wireText(one));
       }
     }
     return !held.isEmpty() && !held.contains(val);
@@ -919,7 +920,7 @@ public class TestFeature extends BaseFeature {
 
   // An id is compared as text: the call or the record may hold it as a number.
   private static List<Object> idForms(Object val) {
-    String text = Struct.stringify(val);
+    String text = Plain.wireText(val);
     if (text.matches("[0-9]+")) {
       return Struct.jt(Struct.jm("`$LIKE`", "^" + text + "$"));
     }
