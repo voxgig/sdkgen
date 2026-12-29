@@ -1134,6 +1134,35 @@ static Value evDirect(const FetcherFunc& fetcher) {
     {"body", vmap({{"stream", Value(true)}})}}));
 }
 
+// The query of the URL a raw request asks, or the code that refuses it.
+static std::string rawAsked(ProjectNameSDK& client, const Value& args) {
+  try {
+    const std::string url = getp(client.prepare(args), "url").as_string();
+    return url.substr(std::min(url.find('?'), url.size()));
+  } catch (const SdkErrorPtr& err) {
+    return err->code;
+  }
+}
+
+static void rawRequest_takesAQueryAsTextAndRefusesAnArgumentWithoutNames() {
+  auto client = plClient(vmap({{"base", Value("http://h")}}));
+  const auto asked = [&](const std::string& name, const Value& val) {
+    return rawAsked(*client, vmap({{"path", Value("x?z=0#end")}, {name, val}}));
+  };
+  ASSERT_EQ(asked("query", Value("q=1")), std::string("?z=0&q=1#end"), "a text");
+  ASSERT_EQ(asked("query", Value("?q=1")), std::string("?z=0&q=1#end"), "a text with its ?");
+  ASSERT_EQ(asked("query", Value("")), std::string("?z=0#end"), "an empty text");
+  for (const std::string name : {"headers", "query", "params"}) {
+    ASSERT_EQ(asked(name, Value(nullptr)), std::string("?z=0#end"), name);
+    ASSERT_EQ(asked(name, vlist({Value("a")})), std::string("request_args_invalid"), name);
+    ASSERT_EQ(asked(name, Value(5)), std::string("request_args_invalid"), name);
+  }
+  ASSERT_EQ(rawAsked(*client, Value("x")), std::string("request_args_invalid"), "a text in place of the arguments");
+  const Value res = client->direct(vmap({{"path", Value("x")}, {"headers", Value("X-A: 1")}}));
+  const std::string told = getp(getp(res, "err"), "message").as_string();
+  ASSERT_TRUE(std::string::npos != told.find("takes names with their values, got string"), told);
+}
+
 static Value textRecord(const std::string& text) { return vmap({{"$body", Value(text)}}); }
 
 static void eventStream_itsTextIsTheRecordWhichNoResponseTransformReads() {
@@ -1367,6 +1396,7 @@ int main() {
   T_RUN(eventStream_itIsHeldToLimitBuffer);
   T_RUN(eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile);
   T_RUN(eventStream_directAnswersItsTextAsTheData);
+  T_RUN(rawRequest_takesAQueryAsTextAndRefusesAnArgumentWithoutNames);
   T_RUN(direct_letsGoOfABodyItDoesNotRead);
   T_RUN(makeResponse_letsGoOfAFailedCallsUnreadAnswer);
   // A first set of several schemes places each where the API declares it, and

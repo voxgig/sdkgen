@@ -162,6 +162,38 @@ let direct_default (ctx : ctx) (name : string) : value =
   | Some v -> v
   | None -> param_default ctx name ""
 
+let with_query (path : string) (given : string) : string =
+  let lead = given <> "" && (given.[0] = '?' || given.[0] = '&') in
+  let text = if lead then String.sub given 1 (String.length given - 1) else given in
+  if text = "" then path
+  else
+    let (route, query, fragment) = part_url path in
+    let sep = if query = "" then "?"
+      else match query.[String.length query - 1] with '?' | '&' -> "" | _ -> "&" in
+    route ^ query ^ sep ^ text ^ fragment
+
+(* A raw request's arguments as the pipeline reads them: its path takes a query
+ * given as text. One that holds no names is refused. *)
+let direct_args (fetchargs : value) : value =
+  let refused why = raise (Sdk_error_exc (mk_error "request_args_invalid" ("raw request: " ^ why))) in
+  let args = empty_map () in
+  (match fetchargs with
+   | Noval | Null -> ()
+   | Map _ -> List.iter (fun key -> setp args key (getp fetchargs key)) (keysof fetchargs)
+   | v -> refused ("takes a map of arguments, got " ^ Sdk_option.kind_of v));
+  (match getp args "query" with
+   | Str text ->
+     let path = match getp args "path" with Str s -> s | _ -> "" in
+     setp args "path" (Str (with_query path text));
+     setp args "query" Null
+   | _ -> ());
+  List.iter (fun name ->
+      match getp args name with
+      | Noval | Null | Map _ -> ()
+      | v -> refused ("\"" ^ name ^ "\" takes names with their values, got " ^ Sdk_option.kind_of v))
+    ["headers"; "query"; "params"];
+  args
+
 (* A direct call's path parameters: the call's own, and the client's params
    option for each other placeholder its path names. It follows placeholders,
    which it reads, rather than param_default. *)

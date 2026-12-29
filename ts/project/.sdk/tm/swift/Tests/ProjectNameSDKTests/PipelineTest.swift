@@ -1485,6 +1485,28 @@ final class PipelineTest: XCTestCase {
     }
   }
 
+  func testARawRequestTakesAQueryAsTextAndRefusesAnArgumentWithoutNames() throws {
+    let client = try plain("http://h")
+    func asked(_ name: String, _ val: Value) -> String {
+      do {
+        let url = gp(try client.prepare(vm(("path", .string("x?z=0#end")), (name, val))), "url").asString ?? ""
+        return String(url[(url.firstIndex(of: "?") ?? url.startIndex)...])
+      } catch {
+        return SdkRunner.errCode(error)
+      }
+    }
+    for (text, query) in [("q=1", "?z=0&q=1#end"), ("?q=1", "?z=0&q=1#end"), ("", "?z=0#end")] {
+      XCTAssertEqual(query, asked("query", .string(text)), text)
+    }
+    for name in ["headers", "query", "params"] {
+      XCTAssertEqual("?z=0#end", asked(name, .null), name)
+      XCTAssertEqual("request_args_invalid", asked(name, .list([.string("a")])), name)
+      XCTAssertEqual("request_args_invalid", asked(name, .int(5)), name)
+    }
+    let res = client.direct(vm(("path", .string("x")), ("headers", .string("X-A: 1"))))
+    XCTAssertEqual("request_args_invalid", SdkRunner.errCode(res.entries["err"]?.asNative as? Error))
+  }
+
   // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
   func testADirectRequestGoesOutUnderItsOwnMethod() throws {
     let methods = ["HEAD", "OPTIONS", "PURGE"]

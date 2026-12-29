@@ -1528,6 +1528,38 @@ static voxgig_value* fx_read(Fetcher* s, Context* c, const char* u, voxgig_value
   return pl_held(200, true);
 }
 
+// The query of the URL a raw request asks, or the code that refuses it.
+static const char* ra_asked(voxgig_value* args) {
+  PNError* err = NULL;
+  voxgig_value* def = sdk_prepare(PL_CLIENT, args, &err);
+  if (NULL != err) return err->code;
+  const char* url = get_str(def, "url");
+  const char* query = NULL == url ? NULL : strchr(url, '?');
+  return NULL == query ? "" : query;
+}
+
+static void test_raw_request_takes_a_query_as_text_and_refuses_an_argument_without_names(void) {
+  pl_client(cmap(1, "base", v_str("http://h")));
+  const char* path = "x?z=0#end";
+  const char* texts[] = { "q=1", "?q=1" };
+  for (size_t i = 0; i < 2; i++) {
+    CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), "query", v_str(texts[i]))), "?z=0&q=1#end", texts[i]);
+  }
+  CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), "query", v_str(""))), "?z=0#end", "an empty text");
+  const char* names[] = { "headers", "query", "params" };
+  for (size_t i = 0; i < 3; i++) {
+    CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), names[i], v_null())), "?z=0#end", names[i]);
+    CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), names[i], clist(1, v_str("a")))),
+      "request_args_invalid", names[i]);
+    CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), names[i], v_num(5))), "request_args_invalid", names[i]);
+  }
+  CHECK_STR_EQ(ra_asked(v_str("x")), "request_args_invalid", "a text in place of the arguments");
+  PNError* err = NULL;
+  voxgig_value* res = sdk_direct(PL_CLIENT, cmap(2, "path", v_str("x"), "headers", v_str("X-A: 1")), &err);
+  const char* told = get_str(res, "err");
+  CHECK(NULL != told && NULL != strstr(told, "takes names with their values, got string"), "what direct() says");
+}
+
 static void test_letgo_make_request_beside_an_error(void) {
   pl_client(v_undef());
   util_with(fx_beside);
@@ -1657,6 +1689,7 @@ int main(void) {
   RUN(test_event_stream_it_is_held_to_limit_buffer);
   RUN(test_event_stream_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file);
   RUN(test_event_stream_direct_answers_its_text_as_the_data);
+  RUN(test_raw_request_takes_a_query_as_text_and_refuses_an_argument_without_names);
   RUN(test_letgo_make_request_beside_an_error);
   RUN(test_letgo_direct);
   RUN(test_letgo_an_unread_answer_to_a_failed_call);

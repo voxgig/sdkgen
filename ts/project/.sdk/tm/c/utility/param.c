@@ -177,6 +177,50 @@ static bool given(voxgig_value* val) {
   return !v_is_noval(val) && !v_is_null(val);
 }
 
+static voxgig_value* with_query(const char* path, const char* text) {
+  if ('?' == text[0] || '&' == text[0]) text++;
+  if ('\0' == text[0]) return v_str(path);
+  size_t route, query;
+  part_url(path, &route, &query);
+  const size_t at = route + query;
+  const char* sep = 0 == query ? "?" : '?' == path[at - 1] || '&' == path[at - 1] ? "" : "&";
+  const size_t size = strlen(path) + strlen(text) + 2;
+  char* out = v_text((char*)malloc(size));
+  snprintf(out, size, "%.*s%s%s%s", (int)at, path, sep, text, path + at);
+  return v_str(out);
+}
+
+// A raw request's arguments as the pipeline reads them: its path takes a query
+// given as text. One that holds no names is an error.
+voxgig_value* direct_args(Context* ctx, voxgig_value* passed, PNError** err) {
+  char msg[128];
+  if (given(passed) && !voxgig_is_map(passed)) {
+    snprintf(msg, sizeof(msg), "raw request: takes a map of arguments, got %s", option_kind(passed));
+    *err = context_make_error(ctx, "request_args_invalid", msg);
+    return NULL;
+  }
+
+  voxgig_value* args = map_copied(passed);
+  voxgig_value* query = getp(args, "query");
+  if (voxgig_is_string(query)) {
+    const char* path = get_str(args, "path");
+    setp(args, "path", with_query(NULL == path ? "" : path, voxgig_as_string(query)));
+    setp(args, "query", v_null());
+  }
+
+  static const char* const names[] = { "headers", "query", "params" };
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    voxgig_value* val = getp(args, names[i]);
+    if (given(val) && !voxgig_is_map(val)) {
+      snprintf(msg, sizeof(msg), "raw request: \"%s\" takes names with their values, got %s",
+        names[i], option_kind(val));
+      *err = context_make_error(ctx, "request_args_invalid", msg);
+      return NULL;
+    }
+  }
+  return args;
+}
+
 bool through_handle(Context* ctx) {
   return NULL != ctx->transfer || (NULL != ctx->ctrl && voxgig_is_map(ctx->ctrl->transfer));
 }

@@ -117,7 +117,8 @@ void projectname_sdk_free(ProjectNameSDK* sdk) {
 }
 
 static voxgig_value* raw_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err) {
-  fetchargs = voxgig_is_map(fetchargs) ? fetchargs : voxgig_new_map();
+  fetchargs = direct_args(sdk_get_root_ctx(sdk), fetchargs, err);
+  if (*err) return NULL;
 
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
@@ -225,6 +226,7 @@ static voxgig_value* raw_request(ProjectNameSDK* sdk, voxgig_value* fetchargs) {
   if (perr) {
     return err_map(perr->msg);
   }
+  fetchargs = direct_args(sdk_get_root_ctx(sdk), fetchargs, &perr);
 
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));

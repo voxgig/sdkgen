@@ -7600,6 +7600,11 @@ can't read, it fails with the code `request_args_invalid`. So does a call that
 gives a list as its `params`, which filled `{0}` and `{1}` in the path before.
 Pass a map with the names that the path has.
 
+In C, C++, OCaml, Rust, Swift, and Zig, a raw request dropped its headers, query,
+or path parameters where they were no map, without an error. A query given as a
+text now goes out, after the one in the path. Any other value but a map fails with
+the same code.
+
 ### Expect a list in a path or a header as its items
 
 In every target, a list in a path or a header goes out in the form that OpenAPI

@@ -1730,6 +1730,42 @@ fn direct_default(ctx: *Context, name: []const u8) Value {
     return param_default(ctx, name, "");
 }
 
+fn with_query(path: []const u8, asked: []const u8) []const u8 {
+    const lead = asked.len > 0 and (asked[0] == '?' or asked[0] == '&');
+    const text = if (lead) asked[1..] else asked;
+    if (text.len == 0) return path;
+    const parts = part_url(path);
+    const last: u8 = if (parts.query.len == 0) 0 else parts.query[parts.query.len - 1];
+    const sep: []const u8 = switch (last) {
+        0 => "?",
+        '?', '&' => "",
+        else => "&",
+    };
+    return std.mem.concat(h.A(), u8, &.{ parts.route, parts.query, sep, text, parts.fragment }) catch path;
+}
+
+// A raw request's arguments as the pipeline reads them: its path takes a query
+// given as text. One that holds no names is refused.
+pub fn direct_args(ctx: *Context, fetchargs: Value) E!Value {
+    if (!h.is_noval(fetchargs) and fetchargs != .object) {
+        const why = std.fmt.allocPrint(h.A(), "raw request: takes a map of arguments, got {s}", .{option.kind_of(fetchargs)});
+        return ctx.fail("request_args_invalid", why catch "");
+    }
+    const args = map_copy(fetchargs);
+    const query = h.getp(args, "query");
+    if (query == .string) {
+        h.setp(args, "path", h.vstr(with_query(h.get_str(args, "path") orelse "", query.string)));
+        h.setp(args, "query", h.vnull());
+    }
+    for ([_][]const u8{ "headers", "query", "params" }) |name| {
+        const val = h.getp(args, name);
+        if (h.is_noval(val) or val == .object) continue;
+        const why = std.fmt.allocPrint(h.A(), "raw request: \"{s}\" takes names with their values, got {s}", .{ name, option.kind_of(val) });
+        return ctx.fail("request_args_invalid", why catch "");
+    }
+    return args;
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 pub fn direct_params(ctx: *Context, path: []const u8, params: Value) Value {

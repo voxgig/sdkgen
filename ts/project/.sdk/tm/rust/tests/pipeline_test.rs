@@ -1787,6 +1787,31 @@ fn pipeline_an_answer_that_breaks_off_is_an_error() {
     }
 }
 
+#[test]
+fn pipeline_a_raw_request_takes_a_query_as_text_and_refuses_an_argument_without_names() {
+    let client = live(vec![]);
+    let asked = |name: &str, val: Value| match client.prepare(jo(vec![("path", Value::str("x?z=0#end")), (name, val)])) {
+        Ok(def) => match getp(&def, "url") {
+            Value::Str(url) => url[url.find('?').unwrap_or(0)..].to_string(),
+            _ => String::new(),
+        },
+        Err(err) => err.code,
+    };
+    for (text, url) in [("q=1", "?z=0&q=1#end"), ("?q=1", "?z=0&q=1#end"), ("", "?z=0#end")] {
+        assert_eq!(asked("query", Value::str(text)), url, "{}", text);
+    }
+    for name in ["headers", "query", "params"] {
+        assert_eq!(asked(name, Value::Null), "?z=0#end", "{}", name);
+        for val in [ja(vec![Value::str("a")]), Value::Num(5.0)] {
+            assert_eq!(asked(name, val), "request_args_invalid", "{}", name);
+        }
+    }
+    assert_eq!(client.prepare(Value::str("x")).err().map(|err| err.code), Some("request_args_invalid".to_string()));
+    let res = client.direct(jo(vec![("path", Value::str("x")), ("headers", Value::str("X-A: 1"))])).expect("an envelope");
+    let told = format!("{:?}", getp(&res, "err"));
+    assert!(told.contains("takes names with their values, got string"), "{}", told);
+}
+
 // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
 #[test]
 fn pipeline_a_direct_request_goes_out_under_its_own_method() {

@@ -1218,6 +1218,28 @@ let () =
       let (ctx, result) = event_call ~opts "load" (event_answer ("data: " ^ secret ^ "\n\n")) in
       check_event "the copy" ((cu ctx).u_clean ctx result.rt_body) (event_record "data: [redacted]\n\n"));
 
+  test "raw_request.takes_a_query_as_text_and_refuses_an_argument_without_names" (fun () ->
+      let client = event_client Noval (event_answer "") in
+      (* The query of the URL a raw request asks, or the code that refuses it. *)
+      let asked args =
+        match Sdk_client.prepare client args with
+        | def ->
+          let url = vstring (getp def "url") in
+          let at = Option.value ~default:0 (String.index_opt url '?') in
+          String.sub url at (String.length url - at)
+        | exception Sdk_error_exc err -> err.err_code in
+      let with_arg name v = asked (jo [("path", Str "x?z=0#end"); (name, v)]) in
+      List.iter (fun (text, query) -> check_str text (with_arg "query" (Str text)) query)
+        [("q=1", "?z=0&q=1#end"); ("?q=1", "?z=0&q=1#end"); ("", "?z=0#end")];
+      List.iter (fun name ->
+          check_str name (with_arg name Null) "?z=0#end";
+          check_str name (with_arg name (lst [Str "a"])) "request_args_invalid";
+          check_str name (with_arg name (Num 5.)) "request_args_invalid")
+        ["headers"; "query"; "params"];
+      check_str "a text in place of the arguments" (asked (Str "x")) "request_args_invalid";
+      let res = Sdk_client.direct client (jo [("path", Str "x"); ("headers", Str "X-A: 1")]) in
+      check_str "direct" (vstring (getp (getp res "err") "code")) "request_args_invalid");
+
   test "event_stream.direct_answers_its_text_as_the_data" (fun () ->
       let answered answer =
         Sdk_client.direct (event_client Noval answer)

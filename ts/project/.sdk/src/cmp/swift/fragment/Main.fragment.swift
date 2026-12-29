@@ -121,7 +121,7 @@ public final class ProjectNameSDK {
   public func prepare(_ fetchargsIn: ProjectNameSdk.VMap?) throws -> ProjectNameSdk.VMap {
     let utility = self.utility
 
-    let fetchargs = fetchargsIn ?? ProjectNameSdk.VMap()
+    let fetchargs = try directArgs(rootctx, fetchargsIn)
 
     let ctx = utility.makeContext(["opname": "prepare", "ctrl": directCtrl(fetchargs)], rootctx)
     ctx.out["direct"] = fetchargs
@@ -207,9 +207,11 @@ public final class ProjectNameSDK {
 
     // The error is returned rather than passed through makeError, so it is
     // cleaned here.
+    let fetchargs: ProjectNameSdk.VMap
     let fetchdef: ProjectNameSdk.VMap
     do {
-      fetchdef = try prepare(fetchargsIn)
+      fetchargs = try directArgs(rootctx, fetchargsIn)
+      fetchdef = try prepare(fetchargs)
     } catch {
       let r = ProjectNameSdk.VMap()
       r.entries["ok"] = .bool(false)
@@ -217,8 +219,8 @@ public final class ProjectNameSDK {
       return r
     }
 
-    let ctx = utility.makeContext(["opname": "direct", "ctrl": directCtrl(fetchargsIn)], rootctx)
-    ctx.out["direct"] = fetchargsIn ?? ProjectNameSdk.VMap()
+    let ctx = utility.makeContext(["opname": "direct", "ctrl": directCtrl(fetchargs)], rootctx)
+    ctx.out["direct"] = fetchargs
 
     let url = gp(fetchdef, "url").asString ?? ""
 

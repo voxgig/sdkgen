@@ -636,6 +636,31 @@ private func directDefault(_ ctx: Context, _ name: String) -> Value {
   return paramDefault(ctx, name)
 }
 
+private func withQuery(_ path: String, _ given: String) -> String {
+  let text = given.hasPrefix("?") || given.hasPrefix("&") ? String(given.dropFirst()) : given
+  if text.isEmpty { return path }
+  let (route, query, fragment) = partUrl(path)
+  let sep = query.isEmpty ? "?" : query.hasSuffix("?") || query.hasSuffix("&") ? "" : "&"
+  return route + query + sep + text + fragment
+}
+
+// A raw request's arguments as the pipeline reads them: its path takes a query
+// given as text. One that holds no names is refused.
+func directArgs(_ ctx: Context, _ given: VMap?) throws -> VMap {
+  let args = VMap(given?.entries ?? [:])
+  if let text = gp(args, "query").asString {
+    args.entries["path"] = .string(withQuery(gp(args, "path").asString ?? "", text))
+    args.entries["query"] = .null
+  }
+  for name in ["headers", "query", "params"] {
+    let val = gp(args, name)
+    if isNil(val) || val.asMap != nil { continue }
+    throw ctx.makeError("request_args_invalid",
+      "raw request: \"\(name)\" takes names with their values, got " + kindOf(val))
+  }
+  return args
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 func directParams(_ ctx: Context, _ path: String, _ params: VMap?) -> VMap {

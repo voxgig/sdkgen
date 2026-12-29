@@ -3214,6 +3214,33 @@ test "pipeline event stream: a cleaned copy masks a secret in it, and calls it n
     try expectValue(eventRecord("data: [redacted]\n\n"), ctx.client.?.get_utility().clean(ctx, ctx.result.?.body));
 }
 
+// The query of the URL a raw request asks, or the code that refuses it.
+fn rawAsked(client: *sdk.SDK, args: Value) []const u8 {
+    const def = client.prepare(args) catch return client.get_root_ctx().pending_err.?.code;
+    const url = h.get_str(def, "url") orelse "";
+    return url[std.mem.indexOfScalar(u8, url, '?') orelse 0 ..];
+}
+
+test "pipeline raw request: takes a query as text, and refuses an argument without names" {
+    const client = try eventClient(vnull(), vnull());
+    const path = h.vstr("x?z=0#end");
+    for ([_][2][]const u8{ .{ "q=1", "?z=0&q=1#end" }, .{ "?q=1", "?z=0&q=1#end" }, .{ "", "?z=0#end" } }) |case| {
+        const args = h.jo(&.{ .{ "path", path }, .{ "query", h.vstr(case[0]) } });
+        try testing.expectEqualStrings(case[1], rawAsked(client, args));
+    }
+    for ([_][]const u8{ "headers", "query", "params" }) |name| {
+        try testing.expectEqualStrings("?z=0#end", rawAsked(client, h.jo(&.{ .{ "path", path }, .{ name, vnull() } })));
+        for ([_]Value{ h.ja(&.{h.vstr("a")}), h.vnum(5) }) |val| {
+            const args = h.jo(&.{ .{ "path", path }, .{ name, val } });
+            try testing.expectEqualStrings("request_args_invalid", rawAsked(client, args));
+        }
+    }
+    try testing.expectEqualStrings("request_args_invalid", rawAsked(client, h.vstr("x")));
+    const res = client.direct(h.jo(&.{ .{ "path", h.vstr("x") }, .{ "headers", h.vstr("X-A: 1") } }));
+    const told = h.get_str(res, "err") orelse "";
+    try testing.expect(null != std.mem.indexOf(u8, told, "takes names with their values, got string"));
+}
+
 test "pipeline event stream: direct answers its text as the data" {
     const args = h.jo(&.{
         .{ "method", h.vstr("POST") },
