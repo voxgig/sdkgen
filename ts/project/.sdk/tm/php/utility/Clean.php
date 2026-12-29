@@ -393,7 +393,7 @@ class ProjectNameClean
             if (null !== $bin) {
                 $desc = $bin['sized'] ? [self::BINARY => 'bytes', 'size' => strlen($val)] : [self::BINARY => 'bytes'];
             }
-        } elseif (self::is_stream($val)) {
+        } elseif (self::is_stream($val) || $val instanceof \Generator || $val instanceof \SplFileObject) {
             $desc = [self::BINARY => 'stream'];
         }
         if (null !== $desc && null !== $bin && null !== $bin['type']) {
@@ -441,6 +441,11 @@ class ProjectNameClean
 
         if (is_array($val)) {
             return self::plain($cfg, $bin, $val, $depth, $seen);
+        }
+
+        $stream = self::describe_binary($val, $bin);
+        if (null !== $stream) {
+            return $stream;
         }
 
         $id = spl_object_id($val);

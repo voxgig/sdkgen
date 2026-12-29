@@ -12,6 +12,7 @@ require_once __DIR__ . '/core/Helpers.php';
 require_once __DIR__ . '/utility/Register.php';
 require_once __DIR__ . '/utility/Option.php';
 require_once __DIR__ . '/utility/Binary.php';
+require_once __DIR__ . '/utility/Plain.php';
 
 // Load config and features
 require_once __DIR__ . '/config.php';
@@ -174,19 +175,26 @@ class ProjectNameSDK implements \JsonSerializable
 
     public function prepare(array $fetchargs = []): mixed
     {
+        return $this->_prepared(ProjectNamePlain::directArgs($fetchargs));
+    }
+
+    private function _prepared(array|\InvalidArgumentException $fetchargs): mixed
+    {
         $utility = $this->_utility;
-        $fetchargs = $fetchargs ?? [];
+        $refused = is_array($fetchargs) ? null : $fetchargs->getMessage();
+        $fetchargs = is_array($fetchargs) ? $fetchargs : [];
 
         $ctx = ($utility->make_context)([
             "opname" => "prepare",
             "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
         ], $this->_rootctx);
-        $ctx->out["direct"] = ["query" => $fetchargs["query"] ?? null, "path" => $fetchargs["path"] ?? null];
+        if (null !== $refused) {
+            return ($utility->make_error)($ctx, $ctx->make_error("request_args_invalid", $refused));
+        }
+        $path = $fetchargs["path"];
+        $ctx->out["direct"] = ["query" => $fetchargs["query"], "path" => $path];
 
-        $path = Struct::getprop($fetchargs, "path") ?? "";
-        $path = is_string($path) ? $path : "";
-        $method_val = Struct::getprop($fetchargs, "method") ?? "GET";
-        $method_val = strtoupper(is_string($method_val) && '' !== $method_val ? $method_val : "GET");
+        $method_val = strtoupper($fetchargs["method"]);
         if (!ProjectNameOption::allows(
             ProjectNameOption::option($ctx, ProjectNameOption::derived("allowmethod")), $method_val)) {
             $allow_method = ProjectNameOption::option($ctx, ProjectNameOption::entry("allow.method"));
@@ -195,9 +203,8 @@ class ProjectNameSDK implements \JsonSerializable
                 ProjectNameOption::path("allow.method") . " value: \"" .
                 ProjectNameOption::listed($allow_method) . "\""));
         }
-        $params = ProjectNameParam::directParams($ctx, $path,
-            ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "params")));
-        $query = ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "query")) ?? [];
+        $params = ProjectNameParam::directParams($ctx, $path, $fetchargs["params"]);
+        $query = $fetchargs["query"] ?? [];
         $headers = ($utility->prepare_headers)($ctx);
 
         $base = ProjectNameOption::option($ctx, ProjectNameOption::entry("base")) ?? "";
@@ -211,7 +218,7 @@ class ProjectNameSDK implements \JsonSerializable
             "base" => $base, "prefix" => $prefix, "suffix" => $suffix,
             "path" => $path, "method" => $method_val,
             "params" => $params, "query" => $query, "headers" => $headers,
-            "body" => Struct::getprop($fetchargs, "body"),
+            "body" => $fetchargs["body"] ?? null,
             "step" => "start",
         ]);
 
@@ -281,19 +288,27 @@ class ProjectNameSDK implements \JsonSerializable
         $utility = $this->_utility;
 
         // direct() is the raw-HTTP escape hatch: it never throws, it returns
-        // an {ok, err, ...} dict. prepare() now raises on error, so catch it
-        // and surface the failure through the dict instead.
+        // an {ok, err, ...} dict. prepare() raises on error, whatever the
+        // control says of throwing, so catch it and surface the failure through
+        // the dict instead. It reads the arguments again, and a generator among
+        // them can be read once.
         try {
-            $fetchdef = $this->prepare($fetchargs);
+            $args = ProjectNamePlain::directArgs($fetchargs);
+            if (is_array($args)) {
+                $ctrl = ProjectNameHelpers::to_map($args["ctrl"] ?? null) ?? [];
+                $fetchdef = $this->prepare(["ctrl" => ["throw" => true] + $ctrl] + $args);
+            } else {
+                $fetchdef = $this->_prepared($args);
+            }
         } catch (\Throwable $err) {
             return ["ok" => false, "err" => $err];
         }
 
         $ctx = ($utility->make_context)([
             "opname" => "direct",
-            "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
+            "ctrl" => ProjectNamePrepareHeaders::directCtrl($args),
         ], $this->_rootctx);
-        $ctx->out["direct"] = ["query" => $fetchargs["query"] ?? null, "path" => $fetchargs["path"] ?? null];
+        $ctx->out["direct"] = ["query" => $args["query"], "path" => $args["path"]];
 
         $url = $fetchdef["url"] ?? "";
         [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $url, $fetchdef);

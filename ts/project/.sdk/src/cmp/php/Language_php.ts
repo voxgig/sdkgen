@@ -35,7 +35,7 @@ const PHP_SDK_CLASSES = new Set<string>([
   'omnismoketest', 'pipelinetest', 'primaryutilitytest',
   'readmeexamplestest', 'structutilitytest',
   'ftclient', 'ftclock', 'ftctrl', 'ftentity', 'ftharness', 'ftrecorder',
-  'plclient', 'plentity', 'plentityitem',
+  'plclient', 'plentity', 'plentityitem', 'pllevel', 'plword',
 ])
 
 
