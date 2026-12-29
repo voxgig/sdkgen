@@ -204,6 +204,9 @@ fn esc_key(key: &str) -> String {
 }
 
 fn esc_val(val: &Value) -> String {
+    if matches!(val, Value::Null) {
+        return String::new();
+    }
     vs::esc_url(&Value::str(vs::stringify(val, None, false)))
 }
 

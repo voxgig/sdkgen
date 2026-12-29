@@ -82,7 +82,7 @@ tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
 tm/c/tests/omni_resolver.h 914c8eb0f8c4
 tm/c/tests/omni_smoke_test.c 6408be08e5b4
-tm/c/tests/pipeline_test.c bdd0c30f3b43
+tm/c/tests/pipeline_test.c cb983db41644
 tm/c/tests/primary_corpus_test.c 4bd0bad4db1d
 tm/c/tests/primary_utility_test.c f9586053f784
 tm/c/tests/server_variable_test.c 1e502bb7c6de
@@ -118,7 +118,7 @@ tm/c/utility/make_request.c 2b26bf30f13e
 tm/c/utility/make_response.c b95f23c92469
 tm/c/utility/make_result.c 72d34041744c
 tm/c/utility/make_spec.c 446fe1ab2852
-tm/c/utility/make_url.c 71905490aff8
+tm/c/utility/make_url.c 278f3d4220de
 tm/c/utility/media.c 633f7ee2eb7a
 tm/c/utility/op_key.c 1489183e7f20
 tm/c/utility/option.c d300730e2b1f
@@ -273,7 +273,7 @@ tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
-tm/clojure/src/sdk/core.clj 4b17c791e966
+tm/clojure/src/sdk/core.clj 9d8588ada300
 tm/clojure/src/sdk/features.clj d228a8d5a574
 tm/clojure/src/sdk/make_options.clj 5f5993f3c905
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
@@ -290,7 +290,7 @@ tm/clojure/test/sdk/test/feature/secrets.clj 294230dbaac2
 tm/clojure/test/sdk/test/netsim.clj 656d38e281f6
 tm/clojure/test/sdk/test/omni.clj 8a1062dba551
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
-tm/clojure/test/sdk/test/pipeline.clj 138cd92e9f6a
+tm/clojure/test/sdk/test/pipeline.clj 9a50d0d24943
 tm/clojure/test/sdk/test/primary.clj 2061418e93f3
 tm/clojure/test/sdk/test/struct_corpus.clj 5ab1267b1745
 tm/clojure/test/sdk/test_runner.clj aba4d2639419
@@ -369,7 +369,7 @@ tm/cpp/test/harness.hpp 70a1df0f2a8f
 tm/cpp/test/netsim_test.cpp 98dce09eb736
 tm/cpp/test/omni_resolver.hpp 814a1a233959
 tm/cpp/test/omni_smoke_test.cpp dacc9e1b8327
-tm/cpp/test/pipeline_test.cpp a59310a6d8b1
+tm/cpp/test/pipeline_test.cpp 4bf33d6dfcce
 tm/cpp/test/primary_utility_test.cpp 9c7bf3249840
 tm/cpp/test/runner_support.hpp 1e6720a8a6cb
 tm/cpp/test/sdk-test-control.json acadc87764f6
@@ -418,7 +418,7 @@ tm/cpp/utility/make_result.cpp 74d308b192cd
 tm/cpp/utility/make_result.hpp 899697e6c23c
 tm/cpp/utility/make_spec.cpp 8888d238b84a
 tm/cpp/utility/make_spec.hpp 73610106c7b8
-tm/cpp/utility/make_url.cpp 7efacfd9273e
+tm/cpp/utility/make_url.cpp 6d0471e36cfa
 tm/cpp/utility/make_url.hpp c5ef9970436f
 tm/cpp/utility/media.cpp dd43626b78a1
 tm/cpp/utility/media.hpp 9c3d22b20fd1
@@ -539,7 +539,7 @@ tm/csharp/test/FileContentTest.cs 42ac51579409
 tm/csharp/test/NetsimTest.cs 78caad9dd1e5
 tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
-tm/csharp/test/PipelineTest.cs f7799f62a6f2
+tm/csharp/test/PipelineTest.cs 180ea4e1cf2c
 tm/csharp/test/PrimaryUtilityTest.cs 4adf7793d17c
 tm/csharp/test/Runner.cs c917898466a6
 tm/csharp/test/SharedConfigTest.cs 679dba883350
@@ -564,7 +564,7 @@ tm/csharp/utility/MakeRequest.cs 5dfabedb56d0
 tm/csharp/utility/MakeResponse.cs 86cf8db8ebd2
 tm/csharp/utility/MakeResult.cs 0b5b57e3d2c3
 tm/csharp/utility/MakeSpec.cs 6be053b47f83
-tm/csharp/utility/MakeUrl.cs 6bdb6df7178c
+tm/csharp/utility/MakeUrl.cs 67f4a0042236
 tm/csharp/utility/Media.cs 324fe13cdc37
 tm/csharp/utility/OpKey.cs aa72b764ae2f
 tm/csharp/utility/Option.cs fab8ee287f7b
@@ -668,7 +668,7 @@ tm/elixir/lib/projectname/make_request.ex 0454cb1bb421
 tm/elixir/lib/projectname/make_response.ex cece2f009f62
 tm/elixir/lib/projectname/make_result.ex a20bdadf178e
 tm/elixir/lib/projectname/make_spec.ex 2566cdfd3f2e
-tm/elixir/lib/projectname/make_url.ex 2bf124032496
+tm/elixir/lib/projectname/make_url.ex 44a6a612139f
 tm/elixir/lib/projectname/media.ex 903a72c04906
 tm/elixir/lib/projectname/op_key.ex 5a989f43fd0a
 tm/elixir/lib/projectname/option.ex d82c44b1cdd3
@@ -698,7 +698,7 @@ tm/elixir/test/feature_test.exs de1a5864dca0
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 9aa0529e2fb8
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
-tm/elixir/test/pipeline_test.exs 703eb1481129
+tm/elixir/test/pipeline_test.exs 94bda986df43
 tm/elixir/test/primary_utility_test.exs 326fe55a36a2
 tm/elixir/test/shared_config_test.exs a5bf221da840
 tm/elixir/test/stream_test.exs 8fc821e59b95
@@ -796,7 +796,7 @@ tm/go/test/omni/util.go 7f827091a81f
 tm/go/test/omniresolver_test.go fc716e3b1001
 tm/go/test/omnismoke_test.go 5e50937ee9ef
 tm/go/test/pipeline_test.go 415cc202cbba
-tm/go/test/plain_test.go 52cb3e02fa37
+tm/go/test/plain_test.go a073a8592e72
 tm/go/test/primary_utility_test.go b0fd7521f168
 tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
@@ -825,7 +825,7 @@ tm/go/utility/make_request.go 947548c634f6
 tm/go/utility/make_response.go 57ad84a7b3be
 tm/go/utility/make_result.go 14a9ef2f5b73
 tm/go/utility/make_spec.go f60d149d4b95
-tm/go/utility/make_url.go a64c362a946b
+tm/go/utility/make_url.go 3e0460173c66
 tm/go/utility/media.go cfbb54c60019
 tm/go/utility/op_key.go 71546d09b817
 tm/go/utility/param.go 283ed021de3a
@@ -963,7 +963,7 @@ tm/java/test/FileContentTest.java 8b170dea9b17
 tm/java/test/NetsimTest.java a3a252748bc6
 tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
-tm/java/test/PipelineTest.java fe02fd7b2505
+tm/java/test/PipelineTest.java c2dd7d69a5aa
 tm/java/test/PrimaryUtilityTest.java ec1db1325d0d
 tm/java/test/RunnerSupport.java 69df15c3468a
 tm/java/test/SharedConfigTest.java 5413f07a9079
@@ -993,7 +993,7 @@ tm/java/utility/MakeRequest.java 4ccf68ba305d
 tm/java/utility/MakeResponse.java bce6807c2f70
 tm/java/utility/MakeResult.java 4dd36dacaeb1
 tm/java/utility/MakeSpec.java 0331286a592d
-tm/java/utility/MakeUrl.java ad1ecec33c19
+tm/java/utility/MakeUrl.java f124f2f8f329
 tm/java/utility/Media.java 18814bd96de9
 tm/java/utility/OpKey.java cd57df2c68eb
 tm/java/utility/Option.java 06df10333a2a
@@ -1148,7 +1148,7 @@ tm/js/test/live-scenarios.js 9a1909229845
 tm/js/test/netsim.test.js cbf1a50c2b59
 tm/js/test/omni.js 345514561303
 tm/js/test/omni.test.js 0ddeaba756b9
-tm/js/test/pipeline.test.js c346a1604f38
+tm/js/test/pipeline.test.js 648e7b94c845
 tm/js/test/sdk-test-control.json 91aad509f363
 tm/js/test/sharedconfig.test.js badcc0873112
 tm/js/test/utility.js b5c8d83ad502
@@ -1245,7 +1245,7 @@ tm/kotlin/test/FileContentTest.kt d57473d7c237
 tm/kotlin/test/NetsimTest.kt 0dc5244d5ea4
 tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
-tm/kotlin/test/PipelineTest.kt 0017c73c9a0a
+tm/kotlin/test/PipelineTest.kt becf8e4fc204
 tm/kotlin/test/PrimaryUtilityTest.kt a745f17660c4
 tm/kotlin/test/RunnerSupport.kt 231ce038139f
 tm/kotlin/test/ServerVariableTest.kt 5fc3677293a1
@@ -1275,7 +1275,7 @@ tm/kotlin/utility/MakeRequest.kt 1bcbe47b942b
 tm/kotlin/utility/MakeResponse.kt 4dedf6097917
 tm/kotlin/utility/MakeResult.kt d4bf0c60b53f
 tm/kotlin/utility/MakeSpec.kt dc8efdae6a4c
-tm/kotlin/utility/MakeUrl.kt 66c20487de0d
+tm/kotlin/utility/MakeUrl.kt 996608482291
 tm/kotlin/utility/Media.kt d1e0afff3414
 tm/kotlin/utility/OpKey.kt c0f8da588e2b
 tm/kotlin/utility/Option.kt cfbfc52ebee7
@@ -1529,7 +1529,7 @@ tm/ocaml/test/struct_corpus.ml c2da78edc42b
 tm/ocaml/test/t_construction.ml 66fe1e1554ed
 tm/ocaml/test/t_feature.ml a12c9c17eafc
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
-tm/ocaml/test/t_pipeline.ml 89a240659d93
+tm/ocaml/test/t_pipeline.ml 32b38ce1df9b
 tm/ocaml/test/t_transfer.ml 91271c05b668
 tm/ocaml/test/testutil.ml d566fd56e752
 tm/ocaml/test/vendor/omni/omni.ml bc2aeb8746ab
@@ -2133,7 +2133,7 @@ tm/rust/tests/filecontent_test.rs d752c753e45d
 tm/rust/tests/netsim_test.rs 535f3701e4a0
 tm/rust/tests/omni_resolver/mod.rs 354288b5a769
 tm/rust/tests/omni_smoke_test.rs f412dbc766e8
-tm/rust/tests/pipeline_test.rs 5211b4651ed8
+tm/rust/tests/pipeline_test.rs 903c4344a31e
 tm/rust/tests/primary_utility_test.rs 3f29b3b4f45b
 tm/rust/tests/sdk-test-control.json 8e1530378d2f
 tm/rust/tests/server_variable_test.rs 05f7851346b9
@@ -2165,7 +2165,7 @@ tm/rust/utility/make_request.rs baf36ea28f5f
 tm/rust/utility/make_response.rs 87ae886eda3b
 tm/rust/utility/make_result.rs 003c1e3d34fe
 tm/rust/utility/make_spec.rs 265f63c1cb2d
-tm/rust/utility/make_url.rs b5f46cd9d19f
+tm/rust/utility/make_url.rs 730f2ff54ce9
 tm/rust/utility/media.rs 2624ea15072c
 tm/rust/utility/mod.rs 6b5eeb53c54e
 tm/rust/utility/op_key.rs 044aed1a7805
@@ -2327,7 +2327,7 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala ab4f052a9b60
-tm/scala/sdktest/SdkTestMain.scala f9a8b30b46ca
+tm/scala/sdktest/SdkTestMain.scala c904531d7e0e
 tm/scala/sdktest/SdkTestSupport.scala 56b397dfb876
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
@@ -2367,7 +2367,7 @@ tm/scala/utility/FeatureUtils.scala a0bcdd4c33c4
 tm/scala/utility/Fetcher.scala 33b68ec47e52
 tm/scala/utility/Graphql.scala be39f9134d5d
 tm/scala/utility/Json.java dd5c2c0f42a2
-tm/scala/utility/Make.scala d2a4aced67e2
+tm/scala/utility/Make.scala c3a5c50e241d
 tm/scala/utility/MakeOptions.scala 1035842ec3c0
 tm/scala/utility/MakeSpec.scala 86c622155769
 tm/scala/utility/Media.scala f6752f4334cf
@@ -2472,7 +2472,7 @@ tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift b290c82208fb
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 7a1b53755d05
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
-tm/swift/Sources/ProjectNameSDK/utility/Make.swift 4eb74c824bed
+tm/swift/Sources/ProjectNameSDK/utility/Make.swift bea94e417d36
 tm/swift/Sources/ProjectNameSDK/utility/MakeError.swift f89a13ab705a
 tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift 22045b405f57
 tm/swift/Sources/ProjectNameSDK/utility/Media.swift b196f8ab542c
@@ -2495,7 +2495,7 @@ tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift 1358a4214686
 tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift 7444e05fecf2
 tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 2f94c20b966e
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 17f74831eca6
-tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 14900bf1446c
+tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 658083da6ccc
 tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift 69d73269f254
 tm/swift/Tests/ProjectNameSDKTests/Runner.swift 0869485891d5
 tm/swift/Tests/ProjectNameSDKTests/ServerVariableTest.swift f2f84cddb309
@@ -2641,7 +2641,7 @@ tm/ts/test/live-scenarios.ts 2e59ade69a4b
 tm/ts/test/netsim.test.ts baf69fae0d23
 tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 4547922e163b
-tm/ts/test/pipeline.test.ts 41ed15ce08f7
+tm/ts/test/pipeline.test.ts 97456d04627d
 tm/ts/test/sdk-test-control.json fc9f12dbb98c
 tm/ts/test/sharedconfig.test.ts 73420f720137
 tm/ts/test/tsconfig.json 919b2e464c0b
@@ -2719,7 +2719,7 @@ tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 361b857bf854
 tm/zig/core/transfer.zig 491b5d807ad6
 tm/zig/core/types.zig 1fcfc70b4645
-tm/zig/core/utility.zig 5106a861ad08
+tm/zig/core/utility.zig 5164f36c019c
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/binary.zig 1a13f4df4357
@@ -2818,7 +2818,7 @@ tm/zig/test/fh.zig cfad4104c59c
 tm/zig/test/gotcha_test.zig 63d42eee59ae
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
-tm/zig/test/pipeline_test.zig d9f35077e2f6
+tm/zig/test/pipeline_test.zig b01bf162199c
 tm/zig/test/primary_utility_test.zig 926fd4afedd6
 tm/zig/test/server_variable_test.zig 7386bba26c17
 tm/zig/test/struct_corpus.zig de599fb44c6f

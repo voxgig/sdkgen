@@ -2291,6 +2291,11 @@ defmodule ProjectName.PipelineTest do
     assert asked(path: nil, method: nil, headers: nil, query: nil, params: nil, body: nil) == asked(%{})
   end
 
+  test "values: a null in a list or a map of the query goes out empty, and a null alone is not sent" do
+    {_method, url, _header} = asked(path: "x", query: %{m: %{a: 1, b: nil}, q: ["a", nil, "b"], z: nil})
+    assert String.ends_with?(url, "x?a=1&b=&q=a&q=&q=b"), url
+  end
+
   test "values: a list or a map in a path goes out in the simple style, and an empty one fills nothing" do
     for {id, want} <- [
           {["a", "b c"], "a,b%20c"},

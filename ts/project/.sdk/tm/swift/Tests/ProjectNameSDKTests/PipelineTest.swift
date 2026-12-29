@@ -673,6 +673,8 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(asked("/x/?next=https://a/b", VMap()), "http://h/x/?next=https://a/b")
     XCTAssertEqual(asked("/x/{id}?user={id}", VMap()), "http://h/x/u1?user=u1")
     XCTAssertEqual(asked("/x?user={name}", VMap()), "url_param_missing")
+    let nulls = vm(("m", .map(vm(("a", .int(1)), ("b", .null)))), ("q", .list([.string("a"), .null, .string("b")])))
+    XCTAssertEqual(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b")
   }
 
   func testMakeUrlAListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {

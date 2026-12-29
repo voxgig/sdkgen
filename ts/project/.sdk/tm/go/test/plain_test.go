@@ -276,6 +276,14 @@ func TestPlainDirectArguments(t *testing.T) {
 	}
 }
 
+func TestPlainNullInAQuery(t *testing.T) {
+	query := map[string]any{"m": map[string]any{"a": 1, "b": nil}, "q": []any{"a", nil, "b"}, "z": nil}
+	got := fmt.Sprint(pnAsked(t, map[string]any{"path": "x", "query": query}, nil))
+	if !strings.Contains(got, "x?a=1&b=&q=a&q=&q=b ") {
+		t.Errorf("got %s, want an empty value for each null", got)
+	}
+}
+
 func TestPlainListInAPathOrAHeader(t *testing.T) {
 	for _, c := range [][2]any{{[]any{"a", "b c"}, "a,b%20c"}, {[2]int{1, 2}, "1,2"}, {"a,b", "a%2Cb"},
 		{map[string]any{"r": 1, "g": true, "n": nil}, "g,true,r,1"}} {

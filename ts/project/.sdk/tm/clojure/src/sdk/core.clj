@@ -2272,7 +2272,7 @@
 ;; A query value as its parameter's style and explode send it, where OpenAPI's
 ;; default is form and exploded. An empty list or map sends nothing.
 (defn- query-pairs [point k v]
-  (let [esc (fn [x] (vs/escurl (if (string? x) x (vs/stringify x))))]
+  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (if (string? x) x (vs/stringify x)))))]
     (if-not (or (vs/islist v) (vs/ismap v))
       [(str (vs/escurl k) "=" (esc v))]
       (let [args (when point (vs/getprop point "args"))

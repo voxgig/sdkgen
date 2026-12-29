@@ -1500,6 +1500,13 @@ public class PipelineTest {
   }
 
   @Test
+  public void passed_aNullInAListOrAMapOfTheQueryGoesOutEmptyAndANullAloneIsNotSent() {
+    Object query = fhMap("m", fhMap("a", 1, "b", null), "q", java.util.Arrays.asList("a", null, "b"), "z", null);
+    String url = ((List<?>) asked(fhMap("path", "x", "query", query), fhMap())).get(1).toString();
+    assertTrue(url.endsWith("x?a=1&b=&q=a&q=&q=b"), url);
+  }
+
+  @Test
   public void passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
     Object[][] cases = {{List.of("a", "b c"), "a,b%20c"}, {new int[] {1, 2}, "1,2"},
         {fhMap("r", 1, "g", true, "n", null), "g,true,r,1"}, {"a,b", "a%2Cb"}};

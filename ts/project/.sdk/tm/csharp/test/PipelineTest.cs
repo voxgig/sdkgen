@@ -2348,6 +2348,14 @@ public class PipelineTest
     }
 
     [Fact]
+    public void PassedANullInAListOrAMapOfTheQueryGoesOutEmptyAndANullAloneIsNotSent()
+    {
+        var query = new { m = new { a = 1, b = (object?)null }, q = new[] { "a", null, "b" }, z = (object?)null };
+        var given = new Dictionary<string, object?> { ["path"] = "x", ["query"] = query };
+        Assert.Equal(Asked(new() { ["path"] = "x?a=1&b=&q=a&q=&q=b" }), Asked(given));
+    }
+
+    [Fact]
     public void PassedAListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing()
     {
         foreach (var (id, wanted) in new (object? Id, string Wanted)[]

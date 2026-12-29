@@ -3099,6 +3099,9 @@ object SdkTestMain {
     eq("passed.direct.null", asked(om()), asked(om("path" -> null, "method" -> null, "headers" -> null, "query" -> null,
       "params" -> null, "body" -> null)))
 
+    val nulls = om("m" -> om("a" -> I(1), "b" -> null), "q" -> java.util.Arrays.asList("a", null, "b"), "z" -> null)
+    val nullurl = sent(asked(om("path" -> "x", "query" -> nulls)), 1)
+    check("passed.query.null", nullurl.endsWith("x?a=1&b=&q=a&q=&q=b"), nullurl)
     for ((id, text) <- Seq[(Any, String)](List("a", "b c") -> "a,b%20c", Array(1, 2) -> "1,2",
         Map("r" -> 1, "g" -> true, "n" -> null) -> "g,true,r,1", "a,b" -> "a%2Cb")) {
       val url = sent(asked(om("path" -> "x/{id}", "params" -> om("id" -> id.asInstanceOf[Object]))), 1)

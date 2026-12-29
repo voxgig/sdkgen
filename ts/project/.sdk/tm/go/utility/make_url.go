@@ -134,6 +134,9 @@ var queryDelimiter = map[string]string{
 }
 
 func escQuery(val any) string {
+	if nil == val {
+		return ""
+	}
 	return vs.EscUrl(vs.Stringify(val))
 }
 

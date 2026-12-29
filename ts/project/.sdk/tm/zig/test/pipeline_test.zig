@@ -664,6 +664,10 @@ test "pipeline make_url: the parameters follow the query a path holds" {
         .{ .path = "/x/?next=https://a/b", .query = h.omap(), .want = "http://h/x/?next=https://a/b" },
         .{ .path = "/x/{id}?user={id}", .query = h.omap(), .want = "http://h/x/u1?user=u1" },
         .{ .path = "/x?user={name}", .query = h.omap(), .want = "url_param_missing" },
+        .{ .path = "/x", .query = h.jo(&.{
+            .{ "m", h.jo(&.{ .{ "a", h.vnum(1) }, .{ "b", vnull() } }) },
+            .{ "q", h.ja(&.{ h.vstr("a"), vnull(), h.vstr("b") }) },
+        }), .want = "http://h/x?a=1&b=&q=a&q=&q=b" },
     };
     for (cases) |case| {
         const ctx = plCtx(client, utility, null);

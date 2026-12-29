@@ -438,7 +438,10 @@ private let queryDelimiter: [String: String] = [
 
 private func escKey(_ key: String) -> String { escurl(.string(key)) }
 
-private func escVal(_ val: Value) -> String { escurl(.string(stringify(val))) }
+private func escVal(_ val: Value) -> String {
+  if case .null = val { return "" }
+  return escurl(.string(stringify(val)))
+}
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.

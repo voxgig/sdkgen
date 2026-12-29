@@ -425,6 +425,9 @@ static void makeUrl_theParametersFollowTheQueryAPathHolds() {
   ASSERT_EQ(asked("/x/?next=https://a/b", vmap()), "http://h/x/?next=https://a/b", "a URL in the query");
   ASSERT_EQ(asked("/x/{id}?user={id}", vmap()), "http://h/x/u1?user=u1", "a placeholder in the query");
   ASSERT_EQ(asked("/x?user={name}", vmap()), "url_param_missing", "a placeholder left in the query");
+  Value nulls = fhMap({{"m", fhMap({{"a", Value(1)}, {"b", Value(nullptr)}})},
+    {"q", vlist({Value("a"), Value(nullptr), Value("b")})}});
+  ASSERT_EQ(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b", "a null in a map or a list of the query");
 }
 
 static void makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {

@@ -557,6 +557,11 @@ fn pipeline_make_url_the_parameters_follow_the_query_a_path_holds() {
     assert_eq!(asked("/x/?next=https://a/b", vec![]), "http://h/x/?next=https://a/b");
     assert_eq!(asked("/x/{id}?user={id}", vec![]), "http://h/x/u1?user=u1");
     assert_eq!(asked("/x?user={name}", vec![]), "url_param_missing");
+    let nulls = vec![
+        ("m", jo(vec![("a", Value::Num(1.0)), ("b", Value::Null)])),
+        ("q", ja(vec![Value::str("a"), Value::Null, Value::str("b")])),
+    ];
+    assert_eq!(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b");
 }
 
 #[test]

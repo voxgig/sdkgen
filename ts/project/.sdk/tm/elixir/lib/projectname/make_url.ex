@@ -144,6 +144,7 @@ defmodule ProjectName.MakeUrl do
 
   @query_delimiter %{"spaceDelimited" => "%20", "pipeDelimited" => "%7C", "tabDelimited" => "%09"}
 
+  defp esc(nil), do: ""
   defp esc(val), do: S.escurl(if is_binary(val), do: val, else: S.stringify(val))
 
   # A query value as its parameter's style and explode send it, where OpenAPI's

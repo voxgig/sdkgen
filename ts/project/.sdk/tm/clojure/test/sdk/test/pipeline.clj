@@ -758,6 +758,10 @@
        (fn []
          (t/is-eq (asked {:path nil :method nil :headers nil :query nil :params nil :body nil}) (asked {})
                   "each argument nil")))
+  (chk "passed-a-null-in-a-list-or-a-map-of-the-query-goes-out-empty-and-a-null-alone-is-not-sent"
+       (fn []
+         (let [url (str (second (asked {:path "x" :query {:m {:a 1 :b nil} :q ["a" nil "b"] :z nil}})))]
+           (t/is-true (clojure.string/ends-with? url "x?a=1&b=&q=a&q=&q=b") url))))
   (chk "passed-a-list-or-a-map-in-a-path-goes-out-in-the-simple-style-and-an-empty-one-fills-nothing"
        (fn []
          (doseq [[id want] [[["a" "b c"] "a,b%20c"] [(int-array [1 2]) "1,2"] [{:r 1 :g true :n nil} "g,true,r,1"]

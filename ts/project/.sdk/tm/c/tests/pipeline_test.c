@@ -454,6 +454,19 @@ static void test_make_url_the_parameters_follow_the_query_a_path_holds(void) {
   }
 }
 
+static void test_make_url_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty(void) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  voxgig_value* query = cmap(2, "m", cmap(2, "a", v_int(1), "b", v_null()),
+                             "q", clist(3, v_str("a"), v_null(), v_str("b")));
+  ctx->spec = spec_new(cmap(3, "base", v_str("http://h"), "path", v_str("/x"), "query", query));
+  ctx->result = result_new(v_map());
+  PNError* err = NULL;
+  char* url = make_url_util(ctx, &err);
+  CHECK_STR_EQ(err ? err->code : url, "http://h/x?a=1&b=&q=a&q=&q=b", "make_url: an empty value for each null");
+  if (NULL == err) free(url);
+}
+
 // OpenAPI's simple style, which a path and a header have where they declare none.
 static void test_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style(void) {
   const struct { voxgig_value* id; const char* want; } cases[] = {
@@ -1591,6 +1604,7 @@ int main(void) {
   RUN(test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does);
   RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
   RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
+  RUN(test_make_url_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty);
   RUN(test_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style);
   RUN(test_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);

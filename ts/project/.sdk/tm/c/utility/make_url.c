@@ -45,6 +45,7 @@ static char* url_esc_text(const char* text) {
 
 // A query value escaped for a URL as a scalar is printed, malloc'd.
 static char* url_esc_value(voxgig_value* val) {
+  if (v_is_null(val)) return strdup("");
   char* text = voxgig_stringify(val, -1);
   char* out = url_esc_text(NULL == text ? "" : text);
   free(text);

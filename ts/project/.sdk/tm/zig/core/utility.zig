@@ -1267,6 +1267,10 @@ fn simple_items(val: Value) [][]const u8 {
     return out.items;
 }
 
+fn esc_query(v: Value) []const u8 {
+    return if (h.is_noval(v)) "" else h.esc_url(h.scalar_str(v));
+}
+
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.
 fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
@@ -1274,7 +1278,7 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     const is_list = val == .array;
     const is_map = val == .object;
     if (!is_list and !is_map) {
-        pairs.append(fmt("{s}={s}", .{ h.esc_url(key), h.esc_url(h.scalar_str(val)) })) catch {};
+        pairs.append(fmt("{s}={s}", .{ h.esc_url(key), esc_query(val) })) catch {};
         return pairs.items;
     }
     const arg = query_arg(point, key);
@@ -1289,15 +1293,15 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
         const v = entry.array.data.items[1];
         if (is_map and std.mem.eql(u8, style, "deepObject")) {
             const name = fmt("{s}[{s}]", .{ key, k });
-            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), h.esc_url(h.scalar_str(v)) })) catch {};
+            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), esc_query(v) })) catch {};
         } else if (explode) {
             const name = if (is_list) key else k;
-            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), h.esc_url(h.scalar_str(v)) })) catch {};
+            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), esc_query(v) })) catch {};
         } else if (is_list) {
-            parts.append(h.esc_url(h.scalar_str(v))) catch {};
+            parts.append(esc_query(v)) catch {};
         } else {
             parts.append(h.esc_url(k)) catch {};
-            parts.append(h.esc_url(h.scalar_str(v))) catch {};
+            parts.append(esc_query(v)) catch {};
         }
     }
     if (0 < parts.items.len) {

@@ -1380,6 +1380,11 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
+  test('a null in a list or a map of the query goes out empty, and a null alone is not sent', async () => {
+    const [url] = await asked({ path: 'x', query: { m: { a: 1, b: null }, q: ['a', null, 'b'], z: null } })
+    ok(url.endsWith('x?a=1&b=&q=a&q=&q=b'), url)
+  })
+
   test('a list or a map in a path goes out in the simple style, and an empty one fills nothing', async () => {
     /** @type {[any, string][]} */
     const routes = [[['a', 'b c'], 'a,b%20c'], [new Set([1, 2]), '1,2'],

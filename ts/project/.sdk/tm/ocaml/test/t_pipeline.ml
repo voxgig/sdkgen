@@ -533,7 +533,9 @@ let () =
          ("/x?", [("size", Str "5")], "http://h/x?size=5");
          ("/x/?next=https://a/b", [], "http://h/x/?next=https://a/b");
          ("/x/{id}?user={id}", [], "http://h/x/u1?user=u1");
-         ("/x?user={name}", [], "url_param_missing")]);
+         ("/x?user={name}", [], "url_param_missing");
+         ("/x", [("m", jo [("a", Num 1.0); ("b", Null)]); ("q", ja [Str "a"; Null; Str "b"])],
+          "http://h/x?a=1&b=&q=a&q=&q=b")]);
 
   test "make_url.a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing" (fun () ->
       let cl = client () in

@@ -1818,6 +1818,13 @@ class PipelineTest {
   }
 
   @Test
+  fun passed_aNullInAListOrAMapOfTheQueryGoesOutEmptyAndANullAloneIsNotSent() {
+    val query = fhMap("m", fhMap("a", 1, "b", null), "q", listOf("a", null, "b"), "z", null)
+    val url = (asked(fhMap("path", "x", "query", query)) as List<Any?>)[1].toString()
+    assertTrue(url.endsWith("x?a=1&b=&q=a&q=&q=b"), url)
+  }
+
+  @Test
   fun passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
     for ((id, wanted) in listOf(listOf("a", "b c") to "a,b%20c", intArrayOf(1, 2) to "1,2",
       fhMap("r", 1, "g", true, "n", null) to "g,true,r,1", "a,b" to "a%2Cb")) {

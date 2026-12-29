@@ -21,7 +21,7 @@ const char* queryDelimiter(const std::string& style) {
 
 std::string escKey(const std::string& key) { return Struct::escurl(Value(key)); }
 
-std::string escVal(const Value& val) { return Struct::escurl(Value(Struct::stringify(val))); }
+std::string escVal(const Value& val) { return val.is_null() ? "" : Struct::escurl(Value(Struct::stringify(val))); }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.
