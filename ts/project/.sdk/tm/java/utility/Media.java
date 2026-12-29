@@ -65,8 +65,6 @@ public final class Media {
         Transfer.essence(JAVAPACKAGE.core.Response.headerValue(headers, "content-type")));
   }
 
-  // The declared JSON type alone, else every declared type in the model's
-  // order; null when no success response declares a body.
   // Every response type a point declares, in model order.
   static List<String> declaredMedia(Object point) {
     Object res = Struct.getprop(point, "response");
@@ -98,6 +96,8 @@ public final class Media {
     return null;
   }
 
+  // The declared JSON type alone, else every declared type in the model's
+  // order; null when no success response declares a body.
   static String acceptOf(Object point) {
     Object res = Struct.getprop(point, "response");
     Object media = Struct.getprop(res, "media");

@@ -69,8 +69,6 @@ fn text_of(v: &Value) -> Option<String> {
     }
 }
 
-// The declared JSON type alone, else every declared type in the model's
-// order; None when no success response declares a body.
 // Every response type a point declares, in model order.
 pub fn declared_media(point: &Value) -> Vec<String> {
     let res = getp(point, "response");
@@ -91,6 +89,8 @@ pub fn chosen_media(point: &Value, accept: &str) -> Option<String> {
     declared_media(point).into_iter().find(|media| want == media.to_lowercase())
 }
 
+// The declared JSON type alone, else every declared type in the model's
+// order; None when no success response declares a body.
 pub fn accept_of(point: &Value) -> Option<String> {
     let res = getp(point, "response");
     let media = text_of(&getp(&res, "media"))?;

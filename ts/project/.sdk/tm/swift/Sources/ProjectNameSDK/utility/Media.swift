@@ -67,8 +67,6 @@ func isEventStream(_ status: Int, _ headers: Value) -> Bool {
     && essence(Response.headerValue(headers, "content-type")) == "text/event-stream"
 }
 
-// The declared JSON type alone, else every declared type in the model's
-// order; nil when no success response declares a body.
 // Every response type a point declares, in model order.
 func declaredMedia(_ point: VMap?) -> [String] {
   let res = gp(point, "response")
@@ -86,6 +84,8 @@ func chosenMedia(_ point: VMap?, _ accept: String) -> String? {
   return declaredMedia(point).first { want == $0.lowercased() }
 }
 
+// The declared JSON type alone, else every declared type in the model's
+// order; nil when no success response declares a body.
 func acceptOf(_ point: VMap?) -> String? {
   let res = gp(point, "response")
   guard let media = gp(res, "media").asString, media != "" else { return nil }

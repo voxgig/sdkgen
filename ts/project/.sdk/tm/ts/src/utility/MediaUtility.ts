@@ -36,7 +36,6 @@ function isTextMedia(type: unknown): boolean {
 }
 
 
-// The declared JSON type alone, else every declared type in model order; nothing without a body.
 // A response whose body is bytes: by the model, or by the type it declares.
 function isBinaryResponse(point: Point | undefined, type: unknown): boolean {
   return true === point?.response?.binary || !isTextMedia(type)
@@ -97,6 +96,7 @@ function chosenMedia(point: Point | undefined, accept: unknown): string | undefi
 }
 
 
+// The declared JSON type alone, else every declared type in model order; nothing without a body.
 function acceptOf(point: Point | undefined): string | undefined {
   const res = point?.response
   if (null == res || 'string' !== typeof res.media || '' === res.media) {
