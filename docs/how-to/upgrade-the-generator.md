@@ -7719,7 +7719,7 @@ send the request with `direct()`.
 ### Expect other examples of a `create`
 
 Where a `create` has both an endpoint of the list and one of a single record,
-the documents showed the one of the record. For the Petstore API,
+the documents showed the one of the record. An example such as
 `client.Pet().create({ id: 1 })` sent `POST /pet/1`, which updates a pet by a
 form, and no example showed how to add one. The example now takes the endpoint
 of the list, `POST /pet`. The note under it that says how the data is encoded
