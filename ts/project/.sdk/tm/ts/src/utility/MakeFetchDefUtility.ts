@@ -3,7 +3,7 @@ import { Context, Result, Spec } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
 import { isForm, isJsonRequest, isRawValue, isStream, defineHeader } from './MediaUtility'
-import { jsonBody } from './PlainUtility'
+import { jsonBody, plain } from './PlainUtility'
 import { dropHeaders, ownNames, placed } from './PrepareHeadersUtility'
 
 
@@ -71,6 +71,8 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
       ('object' !== typeof body && !isJsonRequest(ctx.point)) ?
       body : jsonBody(body)
     if (fetchdef.body instanceof Error) {
+      // The error holds a copy of the body, which one that holds itself would never end.
+      spec.body = plain(body)
       return ctx.error('request_body_encode', fetchdef.body.message)
     }
 

@@ -66,6 +66,8 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 	} else if spec.Body != nil {
 		body, err := requestBody(ctx.Point, spec.Body)
 		if err != nil {
+			// The error holds a copy of the body, which one that holds itself would never end.
+			spec.Body = core.Plain(spec.Body)
 			return nil, ctx.MakeError("request_body_encode", err.Error())
 		}
 		fetchdef["body"] = body

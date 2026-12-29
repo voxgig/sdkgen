@@ -714,7 +714,7 @@
   (chk "passed-each-of-many-maps-that-hold-each-other-is-read-once"
        (fn []
          ;; Maps that each hold all of them.
-         (let [linked #(let [all (vec (repeatedly 12 vs/jm))]
+         (let [linked #(let [all (vec (repeatedly 40 vs/jm))]
                          (doseq [one all] (.put ^java.util.Map one "near" (java.util.ArrayList. ^java.util.Collection all)))
                          (first all))
                refused? #(and (clojure.string/starts-with? % "request_body_encode ")
@@ -723,7 +723,10 @@
                said (str (sent-body (linked)))]
            (t/is-true (refused? said) said)
            (doseq [opname ["create" "update" "patch"]
-                   :let [said (try (when (path-run (path-client) opname (linked)) "sent")
+                   ;; One that a hook sets as well.
+                   hooked [false true]
+                   :let [run (path-client :hook (fn [ctx] (when hooked (core/oset! (core/oget ctx :spec) :body (linked)))))
+                         said (try (when (path-run run opname (if hooked (vs/jm) (linked))) "sent")
                                    (catch Exception e
                                      (let [err (core/ex->sdk e)] (str (:code err) " " (:msg err)))))]]
              (t/is-true (or (nil? said) (refused? said)) (str opname ": " said)))

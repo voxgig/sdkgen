@@ -1317,7 +1317,7 @@ describe('pipeline:what a call passes', () => {
 
   test('each of many objects that hold each other is read once', async () => {
     const linked = (): any => {
-      const all: any[] = Array.from({ length: 12 }, () => ({}))
+      const all: any[] = Array.from({ length: 40 }, () => ({}))
       all.forEach((one: any) => { one.near = all.slice() })
       return all[0]
     }
@@ -1325,11 +1325,16 @@ describe('pipeline:what a call passes', () => {
     const start = Date.now()
     ok(sent(linked()).message.includes(want))
     const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    // A hook can set such a body as well.
+    let set = false
+    sdk.hooks.PreRequest = (ctx: any) => { if (set) { ctx.spec.body = linked() } }
     for (const op of sdk.ops.filter((name: string) => ['create', 'update', 'patch'].includes(name))) {
-      await rejects(sdk.run(op, linked()), (err: any) => {
-        deepStrictEqual([err.code, err.message.includes(want)], ['request_body_encode', true], op)
-        return true
-      })
+      for (set of [false, true]) {
+        await rejects(sdk.run(op, set ? {} : linked()), (err: any) => {
+          deepStrictEqual([err.code, err.message.includes(want)], ['request_body_encode', true], op)
+          return true
+        })
+      }
     }
     ok(Date.now() - start < 5000)
   })

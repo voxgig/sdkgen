@@ -64,6 +64,8 @@ public static partial class SdkUtility
             }
             catch (ArgumentException err)
             {
+                // The error holds a copy of the body, which one that holds itself would never end.
+                spec.Body = Plain(spec.Body);
                 throw ctx.MakeError("request_body_encode", err.Message);
             }
         }

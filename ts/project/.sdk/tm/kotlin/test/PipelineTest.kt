@@ -1744,7 +1744,7 @@ class PipelineTest {
 
   // Maps that each hold all of them.
   private fun linked(): MutableMap<String, Any?> {
-    val all = List(12) { fhMap() }
+    val all = List(40) { fhMap() }
     all.forEach { it["near"] = all.toMutableList() }
     return all[0]
   }
@@ -1755,9 +1755,12 @@ class PipelineTest {
     val start = System.nanoTime()
     val said = sentBody(linked()).toString()
     assertTrue(said.contains(wanted), said)
-    for (op in listOf("create", "update", "patch")) {
+    // The second body of each operation is one that a hook sets.
+    for ((op, set) in listOf("create", "update", "patch").flatMap { listOf(it to false, it to true) }) {
+      val driven = Driven("`body.items`")
+      driven.hook = { hooked, name -> if (set && "PreRequest" == name) hooked.spec!!.body = linked() }
       try {
-        assertSame(null, Driven("`body.items`").run(op, linked()), "$op sent it")
+        assertSame(null, driven.run(op, if (set) fhMap() else linked()), "$op sent it")
       } catch (err: RuntimeException) {
         assertEquals("request_body_encode", fhErrCode(err), op)
         assertTrue(err.message!!.contains(wanted), "$op: ${err.message}")

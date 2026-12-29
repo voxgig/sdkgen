@@ -70,6 +70,8 @@ final class MakeFetchDef {
         fetchdef.put("body", Media.requestBody(ctx.point, spec.body));
       }
       catch (IllegalArgumentException err) {
+        // The error holds a copy of the body, which one that holds itself would never end.
+        spec.body = Plain.plain(spec.body);
         throw ctx.makeError("request_body_encode", err.getMessage());
       }
     }

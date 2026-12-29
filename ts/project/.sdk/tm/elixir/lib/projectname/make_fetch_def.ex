@@ -88,7 +88,10 @@ defmodule ProjectName.MakeFetchDef do
     S.setprop(fetchdef, "body", Plain.json_body(body))
     {fetchdef, nil}
   rescue
-    err in ArgumentError -> {nil, Context.make_error(ctx, "request_body_encode", Exception.message(err))}
+    err in ArgumentError ->
+      # The error holds a copy of the body, which one that holds itself would never end.
+      S.setprop(S.getprop(ctx, "spec"), "body", Plain.plain(body))
+      {nil, Context.make_error(ctx, "request_body_encode", Exception.message(err))}
   end
 
   # A server may refuse a content type without a body. None does for a GET or a

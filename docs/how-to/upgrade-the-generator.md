@@ -7583,9 +7583,9 @@ Look for these in your program:
   empty there, or hold a text such as `~D[2026-01-02]`.
 - A hook or a feature of your own that reads `ctx.reqdata` or `ctx.reqmatch`. It
   finds the JSON form there, so the text of a date and not the date.
-- A body with a value that has no JSON form, such as a function. It is no longer
-  sent: the call fails with the code `request_body_encode`, and the error names
-  the place of the value.
+- A body with a value that has no JSON form, such as a map that holds itself, or
+  in most targets a function. It is no longer sent: the call fails with the code
+  `request_body_encode`, and the error names the place of the value.
 
 ### Expect a raw request to read every kind of map
 

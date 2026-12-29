@@ -4,7 +4,7 @@ const { BodyPlan } = require('./BinaryUtility')
 const {
   isForm, isJsonRequest, isRawValue, isStream, defineHeader,
 } = require('./MediaUtility')
-const { jsonBody } = require('./PlainUtility')
+const { jsonBody, plain } = require('./PlainUtility')
 const { dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -80,6 +80,8 @@ function makeFetchDef(ctx) {
       ('object' !== typeof body && !isJsonRequest(ctx.point)) ?
       body : jsonBody(body)
     if (fetchdef.body instanceof Error) {
+      // The error holds a copy of the body, which one that holds itself would never end.
+      spec.body = plain(body)
       return ctx.error('request_body_encode', fetchdef.body.message)
     }
 

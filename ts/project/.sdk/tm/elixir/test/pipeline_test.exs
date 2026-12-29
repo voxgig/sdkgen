@@ -2213,7 +2213,7 @@ defmodule ProjectName.PipelineTest do
 
   # Maps that each hold all of them.
   defp linked do
-    all = for _ <- 1..12, do: S.jm([])
+    all = for _ <- 1..40, do: S.jm([])
     Enum.each(all, &S.setprop(&1, "near", S.jt(all)))
     hd(all)
   end
@@ -2223,10 +2223,13 @@ defmodule ProjectName.PipelineTest do
     start = System.monotonic_time(:millisecond)
     assert sent_body(linked()) == "request_body_encode " <> want
 
-    for opname <- ["create", "update", "patch"] do
+    # The second body of each operation is one that a hook sets.
+    set = fn ctx -> S.setprop(S.getprop(ctx, "spec"), "body", linked()) end
+
+    for opname <- ["create", "update", "patch"], hooks <- [[], [request: set]] do
       said =
         try do
-          if path_run(path_client([]), opname, linked()) != nil, do: "sent"
+          if path_run(path_client(hooks), opname, if(hooks == [], do: linked(), else: S.jm([]))) != nil, do: "sent"
         rescue
           err in ProjectName.Error -> err.code <> " " <> err.msg
         end

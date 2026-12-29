@@ -1413,7 +1413,7 @@ public class PipelineTest {
   // Maps that each hold all of them.
   static Map<String, Object> linked() {
     List<Map<String, Object>> all = new ArrayList<>();
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 40; i++) {
       all.add(fhMap());
     }
     all.forEach((one) -> one.put("near", new ArrayList<>(all)));
@@ -1427,12 +1427,21 @@ public class PipelineTest {
     String said = String.valueOf(sentBody(linked()));
     assertTrue(said.contains(wanted), said);
     for (String op : List.of("create", "update", "patch")) {
-      try {
-        assertSame(null, new Driven("`body.items`", true).run(op, linked(), null), op + " sent it");
-      }
-      catch (RuntimeException err) {
-        assertEquals("request_body_encode", fhErrCode(err), op);
-        assertTrue(err.getMessage().contains(wanted), op + ": " + err.getMessage());
+      // The second body is one that a hook sets.
+      for (boolean set : new boolean[] {false, true}) {
+        Driven driven = new Driven("`body.items`", true);
+        driven.hook = (hooked, name) -> {
+          if (set && "PreRequest".equals(name)) {
+            hooked.spec.body = linked();
+          }
+        };
+        try {
+          assertSame(null, driven.run(op, set ? fhMap() : linked(), null), op + " sent it");
+        }
+        catch (RuntimeException err) {
+          assertEquals("request_body_encode", fhErrCode(err), op);
+          assertTrue(err.getMessage().contains(wanted), op + ": " + err.getMessage());
+        }
       }
     }
     assertTrue(System.nanoTime() - start < 5_000_000_000L);

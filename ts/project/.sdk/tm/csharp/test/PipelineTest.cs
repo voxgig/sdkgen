@@ -2247,7 +2247,7 @@ public class PipelineTest
     // Maps that each hold all of them.
     private static Dictionary<string, object?> Linked()
     {
-        var all = Enumerable.Range(0, 12).Select(_ => new Dictionary<string, object?>()).ToList();
+        var all = Enumerable.Range(0, 40).Select(_ => new Dictionary<string, object?>()).ToList();
         all.ForEach(one => one["near"] = all.ToList<object?>());
         return all[0];
     }
@@ -2258,11 +2258,20 @@ public class PipelineTest
         const string wanted = "the value of \"near.0\" has no JSON form (a circular reference)";
         var start = DateTime.UtcNow;
         Assert.Contains(wanted, Assert.IsType<string>(SentBody(Linked())));
-        foreach (var op in new[] { "create", "update", "patch" })
+        // The second body of each operation is one that a hook sets.
+        foreach (var (op, set) in new[] { "create", "update", "patch" }.SelectMany(op => new[] { (op, false), (op, true) }))
         {
+            var driven = new Driven("`body.items`", true);
+            driven.Hook = (ctx, name) =>
+            {
+                if (set && "PreRequest" == name)
+                {
+                    ctx.Spec!.Body = Linked();
+                }
+            };
             try
             {
-                Assert.True(new Driven("`body.items`", true).Run(op, Linked()) == null, op + " sent it");
+                Assert.True(driven.Run(op, set ? new() : Linked()) == null, op + " sent it");
             }
             catch (ProjectNameError err)
             {

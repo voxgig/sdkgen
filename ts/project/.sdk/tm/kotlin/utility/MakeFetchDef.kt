@@ -51,6 +51,8 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
     fetchdef["body"] = try {
       Media.requestBody(ctx.point, body)
     } catch (err: IllegalArgumentException) {
+      // The error holds a copy of the body, which one that holds itself would never end.
+      spec.body = plain(body)
       throw ctx.makeError("request_body_encode", err.message ?: "")
     }
   }

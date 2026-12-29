@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,15 +159,42 @@ func TestPlainBodyWithoutAJSONForm(t *testing.T) {
 	}
 }
 
-func TestPlainReadsEachValueOnce(t *testing.T) {
+// pnLinked gives maps that each hold all of them, in a list of their own.
+func pnLinked() []any {
 	linked := make([]any, 40)
 	for i := range linked {
 		linked[i] = map[string]any{}
 	}
 	for _, one := range linked {
-		one.(map[string]any)["near"] = linked
+		one.(map[string]any)["near"] = slices.Clone(linked)
 	}
-	start := time.Now()
+	return linked
+}
+
+func TestPlainRefusesABodyAHookSetsAtOnce(t *testing.T) {
+	d, start := plDrive("`body.items`", true), time.Now()
+	d.hook = func(ctx *sdk.Context, name string) {
+		if "PreRequest" == name {
+			ctx.Spec.Body = pnLinked()[0]
+		}
+	}
+	for _, ent := range plEntities(d.client) {
+		base, is := ent.(sdk.ProjectNameEntityBase)
+		if !is {
+			continue
+		}
+		d.ctx = nil
+		if _, err := base.Create(map[string]any{}, nil); nil != d.ctx && "request_body_encode" != fhErrCode(err) {
+			t.Errorf("got %v", err)
+		}
+	}
+	if took := time.Since(start); 5*time.Second < took {
+		t.Errorf("took %v", took)
+	}
+}
+
+func TestPlainReadsEachValueOnce(t *testing.T) {
+	linked, start := pnLinked(), time.Now()
 	if said := fmt.Sprint(pnBody(t, linked[0], nil)); !strings.Contains(said, "has no JSON form (a circular reference)") {
 		t.Errorf("got %s", said)
 	}

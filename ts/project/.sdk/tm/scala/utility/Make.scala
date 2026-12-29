@@ -359,7 +359,12 @@ object MakeFetchDef {
       case body =>
         fetchdef.put("body",
           try Media.requestBody(ctx.point, body)
-          catch { case err: IllegalArgumentException => throw ctx.makeError("request_body_encode", err.getMessage) })
+          catch {
+            case err: IllegalArgumentException =>
+              // The error holds a copy of the body, which one that holds itself would never end.
+              spec.body = Plain.plain(body)
+              throw ctx.makeError("request_body_encode", err.getMessage)
+          })
     }
 
     fetchdef

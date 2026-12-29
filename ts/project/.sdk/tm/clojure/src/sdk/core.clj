@@ -2419,6 +2419,8 @@
                           (.put ^java.util.Map fetchdef "body" (request-body (oget ctx :point) body)))
                         [fetchdef nil]
                         (catch IllegalArgumentException err
+                          ;; The error holds a copy of the body, which one that holds itself would never end.
+                          (oset! spec :body (plain/plain body))
                           [nil (ctx-error ctx "request_body_encode" (.getMessage err))])))))))))))
 
 ;; A body streamed from its sources: sized where every part is, and opened

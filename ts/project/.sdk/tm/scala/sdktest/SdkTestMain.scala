@@ -3038,7 +3038,7 @@ object SdkTestMain {
 
   // Maps that each hold all of them.
   private def linked(): JMap[String, Object] = {
-    val all = List.fill(12)(om())
+    val all = List.fill(40)(om())
     all.foreach(one => one.put("near", jl(all*)))
     all.head
   }
@@ -3048,8 +3048,11 @@ object SdkTestMain {
     val start = System.nanoTime()
     val said = String.valueOf(passedBody(linked()))
     check("passed.linked", said.contains(wanted), said)
-    for (op <- Seq("create", "update", "patch")) {
-      try check("passed.linked." + op, new PathClient("`body.items`").run(op, linked()) == null, "it was sent")
+    // The second body of each operation is one that a hook sets.
+    for (op <- Seq("create", "update", "patch"); set <- Seq(false, true)) {
+      val driven = new PathClient("`body.items`")
+      driven.hook = (hooked, name) => if (set && "PreRequest" == name) hooked.spec.body = linked()
+      try check("passed.linked." + op, driven.run(op, if (set) om() else linked()) == null, "it was sent")
       catch {
         case err: SdkError =>
           check("passed.linked." + op, "request_body_encode" == err.code && err.getMessage.contains(wanted), err.getMessage)
