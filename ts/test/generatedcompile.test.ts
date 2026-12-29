@@ -7921,13 +7921,17 @@ main: kit: option: {
   'clean.min': { path: 'redact.min', was: ['clean.min'] }
   'clean.values': { path: 'redact.values', was: ['clean.values'] }
   extend: { active: false, reason: 'not in this SDK' }
-  'feature.audit.active': { path: 'trail', was: ['feature.audit.active'] }
   'feature.retry.active': { path: 'repeat', was: ['feature.retry.active'] }
   'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
   # A project's list may leave out the key that the feature's source reads.
   'feature.retry.delay.max': { path: 'retry.delay.max', was: ['feature.retry.delay.max'] }
 }
+`
+
+// The switch of a feature that not every lane above has.
+const MOVED_AUDIT = `
+main: kit: option: 'feature.audit.active': { path: 'trail', was: ['feature.audit.active'] }
 `
 
 // What the project of the moved lanes requires as well: an option for each kind
@@ -25189,7 +25193,7 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
       const shows = lane.ran
       ok(null != shows, lane.target + ': its whole-suite lane has no `ran` line to read')
       const ran = await wholeSuite(
-        t, { ...lane, twice: false }, tmp, MOVED_OPTIONS + MOVED_REQUIRED + CODEC_MODEL)
+        t, { ...lane, twice: false }, tmp, MOVED_OPTIONS + MOVED_AUDIT + MOVED_REQUIRED + CODEC_MODEL)
       if (null == ran) return
       ok(shows.test(ran.out),
         lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))
