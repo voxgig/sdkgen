@@ -25,6 +25,7 @@ local media = require("utility.media")
 local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -279,23 +280,21 @@ function ProjectNameSDK:get_root_ctx()
 end
 
 
-function ProjectNameSDK:prepare(fetchargs)
+function ProjectNameSDK:prepare(given)
   local utility = self._utility
-
-  fetchargs = fetchargs or {}
+  local fetchargs, refused = plainmod.direct_args(given)
 
   local ctx = utility.make_context({
     opname = "prepare",
     ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
-  ctx.out.direct = { query = vs.getprop(fetchargs, "query"), path = vs.getprop(fetchargs, "path") }
+  if refused ~= nil then
+    return nil, ctx:make_error("request_args_invalid", refused)
+  end
+  local path = fetchargs.path
+  ctx.out.direct = { query = fetchargs.query, path = path }
 
-  local path = vs.getprop(fetchargs, "path") or ""
-  if type(path) ~= "string" then path = "" end
-
-  local method = vs.getprop(fetchargs, "method") or "GET"
-  if type(method) ~= "string" or method == "" then method = "GET" end
-  method = ascii.upper(method)
+  local method = ascii.upper(fetchargs.method)
 
   if not optionmod.allows(option(ctx, DERIVED.allowmethod), method) then
     return nil, ctx:make_error("spec_method_allow",
@@ -303,9 +302,9 @@ function ProjectNameSDK:prepare(fetchargs)
       ' value: "' .. optionmod.listed(option(ctx, OPTION["allow.method"])) .. '"')
   end
 
-  local params = helpers.direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
+  local params = helpers.direct_params(ctx, path, fetchargs.params)
   local query = {}
-  for name, val in pairs(helpers.to_map(vs.getprop(fetchargs, "query")) or {}) do
+  for name, val in pairs(fetchargs.query or {}) do
     query[name] = val
   end
 
@@ -327,7 +326,7 @@ function ProjectNameSDK:prepare(fetchargs)
     params = params,
     query = query,
     headers = headers,
-    body = vs.getprop(fetchargs, "body"),
+    body = fetchargs.body,
     step = "start",
   })
 
@@ -387,10 +386,14 @@ end
 -- own allow.op token first. Private, rather than a flag on fetchargs: a
 -- caller-supplied marker would let anyone opt straight back out of the gate
 -- by passing it.
-function ProjectNameSDK:_raw_request(fetchargs)
+function ProjectNameSDK:_raw_request(given)
   local utility = self._utility
 
-  local fetchdef, err = self:prepare(fetchargs)
+  local fetchargs, refused = plainmod.direct_args(given)
+  if refused == nil then
+    given = fetchargs
+  end
+  local fetchdef, err = self:prepare(given)
   if err ~= nil then
     return { ok = false, err = err }, nil
   end
@@ -399,7 +402,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
     opname = "direct",
     ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
-  ctx.out.direct = { query = vs.getprop(fetchargs, "query"), path = vs.getprop(fetchargs, "path") }
+  ctx.out.direct = { query = fetchargs.query, path = fetchargs.path }
 
   local url = fetchdef["url"] or ""
   local fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
@@ -511,7 +514,7 @@ function ProjectNameSDK:graphql(query, variables, ctrl)
     headers = { ["content-type"] = "application/json" },
     body = {
       query = query,
-      variables = type(variables) == "table" and variables or {},
+      variables = plainmod.record(variables) or {},
     },
     ctrl = type(ctrl) == "table" and ctrl or {},
   })
@@ -545,14 +548,12 @@ end
 
 
 function ProjectNameSDK.test(testopts, sdkopts)
-  sdkopts = sdkopts or {}
-  sdkopts = vs.clone(sdkopts)
   if type(sdkopts) ~= "table" then
     sdkopts = {}
   end
+  sdkopts = vs.clone(optionmod.named_options(sdkopts))
 
-  testopts = testopts or {}
-  testopts = vs.clone(testopts)
+  testopts = vs.clone(plainmod.plain(testopts))
   if type(testopts) ~= "table" then
     testopts = {}
   end

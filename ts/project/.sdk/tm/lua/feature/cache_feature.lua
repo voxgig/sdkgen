@@ -14,6 +14,7 @@ local BaseFeature = require("feature.base_feature")
 local helpers = require("core.helpers")
 local media = require("utility.media")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 local helpers = require("core.helpers")
 local transfer = require("utility.transfer")
 
@@ -342,9 +343,8 @@ function CacheFeature:_digest(ctx, headers)
   local pairs_ = {}
   if type(headers) == "table" then
     for k, v in pairs(headers) do
-      local text = type(k) == "string" and header_text(v) or nil
-      if text ~= nil and not percall[k] then
-        table.insert(pairs_, { ascii.lower(k), text })
+      if type(k) == "string" and not percall[k] then
+        table.insert(pairs_, { ascii.lower(k), plainmod.header_text(k, v) })
       end
     end
   end

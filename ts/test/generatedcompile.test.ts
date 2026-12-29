@@ -15082,6 +15082,17 @@ const PASSED_LANES: FeatureSuiteLane[] = [
     passed: (out) => /^ok \d+ # skip a call passes/m.test(out) ? null
       : (out.match(/^ok \d+ - a call passes: /gm) || []).length,
   },
+  {
+    target: 'lua',
+    runner: 'test/pipeline_test.lua',
+    needs: 'lua 5.4 with busted and the dkjson and luasocket rocks',
+    command: () => {
+      const lua = toolchain('lua5.4') || toolchain('lua')
+      if (null == lua || !probeOk(lua, ['-e', 'require "dkjson" require "socket.http"'])) return null
+      return busted(['-o', 'TAP', '--filter', 'pipeline what a call passes', 'test/pipeline_test.lua'])
+    },
+    passed: tapPassed,
+  },
 ]
 
 describe('the values a call passes in its own types, from a generated SDK', () => {

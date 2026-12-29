@@ -747,7 +747,7 @@ describe("feature", function()
       local once, thrice = { 1, 0, 0 }, { 3, 2, 3 }
       for code, want in pairs({
         fetch_getonly_block = once, fetch_tls = once, hmac_secret = once, request_aborted = once,
-        timeout = thrice, netsim_conn = thrice, [""] = thrice,
+        request_body_encode = once, timeout = thrice, netsim_conn = thrice, [""] = thrice,
       }) do
         local clock = make_clock()
         local calls = 0
@@ -1420,6 +1420,10 @@ describe("feature", function()
       assert.are.equal(2, #rec.calls)
       h.op({ op = "load", path = "/w/1", headers = { ["x-tenant"] = "tenant-b" } })
       assert.are.equal(2, #rec.calls)
+      for _, last in ipairs({ "b", "c", "c" }) do
+        h.op({ op = "load", path = "/w/1", headers = { ["x-tenant"] = { "a", last } } })
+      end
+      assert.are.equal(4, #rec.calls, "a list tells its items")
     end)
 
     -- A feature, the names it gives its headers, and a header of the caller's.

@@ -241,16 +241,36 @@ function M.is_json_request(point)
   return vs.getpath(point, "body.kind") == "json"
 end
 
--- A table is JSON, and so is a scalar on a point that declares a JSON body.
--- Anything else goes as given.
+-- A stream as a function that answers its next chunk, nil at the end. Nil for a
+-- value that is none.
+---@param body any
+---@return fun(): string?|nil
+function M.chunk_reader(body)
+  if io.type(body) == "file" then
+    return function() return body:read(65536) end
+  end
+  return type(body) == "function" and body or nil
+end
+
+-- A stream goes as given. On a point that declares no JSON body so do text, an
+-- object that is text among it, and a body of a type JSON has no form for: the
+-- transport decides. Anything else is JSON; the second answer says what cannot be.
 ---@param point table?
 ---@param body any
 ---@return any
+---@return string?
 function M.request_body(point, body)
-  if type(body) == "table" or (type(body) ~= "userdata" and M.is_json_request(point)) then
-    return vs.jsonify(body, { indent = 0 })
+  if M.chunk_reader(body) ~= nil then
+    return body, nil
   end
-  return body
+  local plainmod = require("utility.plain")
+  if not M.is_json_request(point) then
+    local text = plainmod.body_text(body)
+    if text ~= nil or plainmod.unknown_body(body) then
+      return text or body, nil
+    end
+  end
+  return plainmod.json_body(body)
 end
 
 local function has_header(headers, name)
@@ -304,12 +324,13 @@ function M.raw_body(values, max)
     return nil
   end
   local raw = values[M.RAW_BODY]
-  if type(raw) ~= "function" or max == nil then
+  local read = M.chunk_reader(raw)
+  if read == nil or max == nil then
     return raw
   end
   local parts, size = {}, 0
   while true do
-    local chunk = raw()
+    local chunk = read()
     if chunk == nil then
       return table.concat(parts)
     end

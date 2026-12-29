@@ -395,7 +395,7 @@ end
 
 
 local function absent(value)
-  return value == nil or value == NULLMARK
+  return value == NULLMARK or not require("utility.plain").given(value)
 end
 
 
@@ -404,7 +404,7 @@ end
 ---@return string
 function M.item_text(value)
   if type(value) == "table" then
-    return vs.jsonify(value, { indent = 0 })
+    return (require("utility.plain").json_body(value)) or ""
   end
   return ascii.text(value)
 end

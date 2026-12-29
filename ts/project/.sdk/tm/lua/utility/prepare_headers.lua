@@ -5,6 +5,7 @@ local helpers = require("core.helpers")
 local media = require("utility.media")
 local cleanmod = require("utility.clean")
 local optionmod = require("utility.option")
+local plainmod = require("utility.plain")
 
 local OPTION = optionmod.OPTION
 
@@ -40,16 +41,16 @@ local function prepare_headers_util(ctx)
   for _, arg in ipairs(helpers.carried_args(ctx, "header")) do
     local wire = helpers.fold(arg.wire)
     helpers.drop_headers(out, { wire })
-    out[wire] = vs.stringify(arg.val)
+    out[wire] = plainmod.header_text(wire, arg.val)
   end
 
   -- A cookie argument travels in the cookie header, form serialized and
   -- percent-encoded, replacing a same-named cookie the caller's headers send.
   local pairs_, names = {}, {}
   for _, arg in ipairs(helpers.carried_args(ctx, "cookie")) do
-    if vs.ismap(arg.val) then
-      for _, key in ipairs(vs.keysof(arg.val)) do
-        names[#names + 1] = vs.escurl(key)
+    if type(arg.val) == "table" and not vs.islist(arg.val) then
+      for _, entry in ipairs(plainmod.entries(arg.val)) do
+        names[#names + 1] = vs.escurl(entry[1])
       end
     else
       names[#names + 1] = arg.wire
