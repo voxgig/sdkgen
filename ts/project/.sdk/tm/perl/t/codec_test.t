@@ -178,14 +178,14 @@ sub form_pairs {
 sub serve {
   my ($answer) = @_;
   my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
-    Listen => 1, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+    Listen => 1, Proto => 'tcp', ReuseAddr => 1, Timeout => 30) or die "listen: $!";
   my $port = $listen->sockport;
   pipe(my $rd, my $wr) or die "pipe: $!";
   my $pid = fork();
   die "fork: $!" unless defined $pid;
   if (0 == $pid) {
     close $rd;
-    my $conn = $listen->accept;
+    my $conn = $listen->accept or POSIX::_exit(1);
     my $head = '';
     while ($head !~ /\r\n\r\n/) {
       my $n = sysread($conn, my $buf, 1);

@@ -1583,7 +1583,7 @@ tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
-tm/perl/t/codec_test.t 7fe34b9dc298
+tm/perl/t/codec_test.t 26406d4b53b2
 tm/perl/t/construction.t 09ae113d074d
 tm/perl/t/feature.t 7d8f85bbc53d
 tm/perl/t/feature_corpus.t 32beada500d4
@@ -1591,8 +1591,8 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/pipeline.t 1435c4ebfbfc
-tm/perl/t/primary_utility.t d01bee2fecf9
+tm/perl/t/pipeline.t 3e46e4a587f7
+tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm 0c697244c381
 tm/perl/t/sdk-test-control.json b75ea700c514
 tm/perl/t/server_variables.t 9ba7f6acf836

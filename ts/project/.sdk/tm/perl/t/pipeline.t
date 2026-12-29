@@ -1417,12 +1417,12 @@ my $TEXT = "event: ping\ndata: {\"id\": \"\x{e9}1\"}\n\ndata: [DONE]\n\n";
 sub serving {
   my ($status, $type, $text, $run, $more) = @_;
   my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
-    Listen => 1, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+    Listen => 1, Proto => 'tcp', ReuseAddr => 1, Timeout => 30) or die "listen: $!";
   my $base = 'http://127.0.0.1:' . $listen->sockport;
   my $pid = fork();
   die "fork: $!" unless defined $pid;
   if (0 == $pid) {
-    my $conn = $listen->accept;
+    my $conn = $listen->accept or POSIX::_exit(1);
     my ($asked, $length) = ('', 0);
     while (defined(my $line = <$conn>)) {
       last if $line eq "\r\n";
