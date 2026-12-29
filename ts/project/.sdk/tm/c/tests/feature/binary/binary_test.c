@@ -2471,7 +2471,8 @@ static voxgig_value* script_fetch(void* ud, voxgig_value* args) {
   int call = CALLS++;
   if (call < 16) {
     snprintf(CALL_URL[call], sizeof(CALL_URL[call]), "%s", url);
-    CALL_DEF[call] = def;
+    voxgig_release(CALL_DEF[call]);
+    CALL_DEF[call] = voxgig_retain(def);
   }
   return SCRIPT(call, url, def);
 }
@@ -2888,16 +2889,6 @@ static bool h20_supplied(void) {
 static int MOVED = 302;
 static const char* MOVED_TO = "/moved";
 
-static voxgig_value* moved_once(int call, const char* url, voxgig_value* def) {
-  (void)url; (void)def;
-  if (0 == call) {
-    voxgig_value* h = cmap(1, "content-type", v_str("application/json"));
-    if (NULL != MOVED_TO) setp(h, "location", v_str(MOVED_TO));
-    return answer(MOVED, h, "", 0);
-  }
-  return answer(200, cmap(1, "content-type", v_str("application/json")), "{\"id\":\"p1\"}", 11);
-}
-
 static char* drain_body(voxgig_value* def) {
   voxgig_value* body = getp(def, "body");
   if (voxgig_is_string(body)) return strdup(voxgig_as_string(body));
@@ -2912,6 +2903,23 @@ static char* drain_body(voxgig_value* def) {
     out[n] = '\0';
   }
   return out;
+}
+
+// Each body read while its request is sent, as a transport reads one.
+static char* SENT[2];
+
+static voxgig_value* moved_once(int call, const char* url, voxgig_value* def) {
+  (void)url;
+  if (call < 2) {
+    free(SENT[call]);
+    SENT[call] = drain_body(def);
+  }
+  if (0 == call) {
+    voxgig_value* h = cmap(1, "content-type", v_str("application/json"));
+    if (NULL != MOVED_TO) setp(h, "location", v_str(MOVED_TO));
+    return answer(MOVED, h, "", 0);
+  }
+  return answer(200, cmap(1, "content-type", v_str("application/json")), "{\"id\":\"p1\"}", 11);
 }
 
 static bool part_create(PNError** err) {
@@ -2960,12 +2968,8 @@ static bool h34_case(bool multipart) {
     if (i < 2) {
       EXPECT(NULL == err && 2 == CALLS, NULL == err ? "a same-origin 307 or 308 was not followed"
         : err->msg);
-      char* first = drain_body(CALL_DEF[0]);
-      char* again = drain_body(CALL_DEF[1]);
-      bool same = 0 < strlen(again) && NULL != strstr(again, multipart ? "PART-FILE" : "RAW-FILE");
-      free(first);
-      free(again);
-      EXPECT(same, "the body was not sent again whole");
+      EXPECT(NULL != strstr(SENT[1], multipart ? "PART-FILE" : "RAW-FILE"),
+        "the body was not sent again whole");
     } else {
       EXPECT_CODE(err, "binary_redirect_refused");
       EXPECT(1 == CALLS, "a refused redirect was followed");
@@ -3008,12 +3012,8 @@ static bool h34_data_case(const Slot* slot, const char* name) {
       } else {
         EXPECT(NULL == err && 2 == CALLS, NULL == err ? "a same-origin 307 or 308 was not followed"
           : err->msg);
-        char* first = drain_body(CALL_DEF[0]);
-        char* again = drain_body(CALL_DEF[1]);
-        bool same = strlen(first) == strlen(again) && NULL != strstr(again, "DATA-FILE");
-        free(first);
-        free(again);
-        EXPECT(same, "the body was not sent again whole");
+        EXPECT(strlen(SENT[0]) == strlen(SENT[1]) && NULL != strstr(SENT[1], "DATA-FILE"),
+          "the body was not sent again whole");
       }
     }
   }
@@ -6057,7 +6057,7 @@ static int SEEN_CALLS = 0;
 
 static voxgig_value* seen_progress(void* ud, voxgig_value* p) {
   (void)ud;
-  LAST_SEEN = p;
+  LAST_SEEN = voxgig_retain(p);
   SEEN_CALLS++;
   return voxgig_new_undef();
 }

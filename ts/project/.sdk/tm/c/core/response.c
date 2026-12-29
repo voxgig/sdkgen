@@ -1,6 +1,6 @@
 // Transport response wrapper (mirrors core/response.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -17,8 +17,13 @@ static char* dup_str(const char* s) {
   return d;
 }
 
+static void response_free(void* ptr) {
+  free(((Response*)ptr)->status_text);
+  free(ptr);
+}
+
 Response* response_new(voxgig_value* resmap) {
-  Response* r = (Response*)calloc(1, sizeof(Response));
+  Response* r = (Response*)v_defer(calloc(1, sizeof(Response)), response_free);
 
   voxgig_value* status = getp(resmap, "status");
   r->status = v_is_noval(status) ? -1 : to_int(status);
@@ -36,6 +41,7 @@ Response* response_new(voxgig_value* resmap) {
   r->overflow = get_bool(resmap, "overflow", &overflow) && overflow;
   voxgig_value* stream = getp(resmap, "stream");
   r->stream = voxgig_is_func(stream) ? stream : voxgig_new_undef();
+  v_slot(&r->pending);
   return r;
 }
 

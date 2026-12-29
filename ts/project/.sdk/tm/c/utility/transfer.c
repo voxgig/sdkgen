@@ -3,7 +3,7 @@
 // another origin, the connect and idle limits, a body sent again, and the
 // bytes a record of it counts.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <math.h>
@@ -58,7 +58,7 @@ static voxgig_value* shallow(voxgig_value* map) {
   voxgig_value* out = voxgig_new_map();
   if (!voxgig_is_map(map)) return out;
   voxgig_map* m = voxgig_as_map(map);
-  for (size_t i = 0; i < m->len; i++) setp(out, m->entries[i].key, voxgig_retain(m->entries[i].value));
+  for (size_t i = 0; i < m->len; i++) setp(out, m->entries[i].key, m->entries[i].value);
   return out;
 }
 
@@ -71,12 +71,7 @@ int64_t transfer_numeric_option(voxgig_value* v, int64_t fallback, int64_t min) 
 
 int64_t transfer_limit(Context* ctx, const char* name) {
   int64_t fallback = 0 == strcmp(name, "connect") ? TRANSFER_CONNECT : TRANSFER_IDLE;
-  voxgig_value* opts = binary_options(ctx);
-  voxgig_value* limit = getp(opts, name);
-  int64_t ms = transfer_numeric_option(limit, fallback, 0);
-  voxgig_release(limit);
-  voxgig_release(opts);
-  return ms;
+  return transfer_numeric_option(getp(binary_options(ctx), name), fallback, 0);
 }
 
 // Digits only, within a safe integer: -1 for anything else, -2 for digits
@@ -149,7 +144,7 @@ PNError* transfer_body_failure(Context* ctx, PNError* err, int64_t count, int64_
     snprintf(msg, sizeof(msg), "The transfer stopped after %lld bytes.", (long long)count);
   }
   PNError* out = context_make_error(ctx, "binary_truncated", msg);
-  out->cause = err;
+  out->cause = pn_error_keep(err);
   return out;
 }
 
@@ -254,10 +249,7 @@ size_t transfer_cut_utf8(const char* text, size_t max) {
 }
 
 int64_t transfer_now(Context* ctx) {
-  voxgig_value* opts = binary_options(ctx);
-  int64_t now = fopt_now_call(opts);
-  voxgig_release(opts);
-  return now;
+  return fopt_now_call(binary_options(ctx));
 }
 
 PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms) {
@@ -266,7 +258,7 @@ PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms) {
     ? "did not start within its connect timeout" : "moved no byte within its idle timeout",
     (long long)ms);
   PNError* err = context_make_error(ctx, "timeout", msg);
-  err->timeout = cmap(2, "kind", v_str(kind), "ms", v_num((double)ms));
+  err->timeout = v_keep(cmap(2, "kind", v_str(kind), "ms", v_num((double)ms)));
   return err;
 }
 
@@ -320,13 +312,10 @@ static bool loopback(const HopUrl* u) {
 
 // The binary feature's hosts option, read whether or not the feature is on.
 static bool host_listed(Context* ctx, const HopUrl* to, size_t* count) {
-  voxgig_value* opts = binary_options(ctx);
-  voxgig_value* hosts = getp(opts, "hosts");
-  voxgig_release(opts);
+  voxgig_value* hosts = getp(binary_options(ctx), "hosts");
   bool listed = false;
   *count = 0;
   if (!voxgig_is_list(hosts)) {
-    voxgig_release(hosts);
     return false;
   }
   voxgig_list* l = voxgig_as_list(hosts);
@@ -344,7 +333,6 @@ static bool host_listed(Context* ctx, const HopUrl* to, size_t* count) {
     name[n] = '\0';
     if (0 == strcmp(name, to->hostname) || 0 == strcmp(name, to->host)) listed = true;
   }
-  voxgig_release(hosts);
   return listed;
 }
 
@@ -532,13 +520,18 @@ typedef struct {
   bool released;
 } Timed;
 
+static void timed_free(void* ptr) {
+  pn_error_free(((Timed*)ptr)->expired);
+  free(ptr);
+}
+
 static PNError* lapse(Timed* t) {
   if (NULL != t->expired) return t->expired;
   int64_t now = transfer_now(t->ctx);
   if (!t->moved && 0 < t->connect && t->connect < now - t->start) {
-    t->expired = transfer_timeout_error(t->ctx, "connect", t->connect);
+    t->expired = pn_error_keep(transfer_timeout_error(t->ctx, "connect", t->connect));
   } else if (t->moved && 0 < t->idle && t->idle < now - t->last) {
-    t->expired = transfer_timeout_error(t->ctx, "idle", t->idle);
+    t->expired = pn_error_keep(transfer_timeout_error(t->ctx, "idle", t->idle));
   }
   return t->expired;
 }
@@ -572,7 +565,7 @@ static voxgig_value* timed_body(void* ud, voxgig_value* arg) {
 static voxgig_value* timed_reopen(void* ud, voxgig_value* arg) {
   (void)arg;
   Timed* t = (Timed*)ud;
-  t->body = call_vfn(t->reopen, voxgig_new_undef());
+  v_hold(&t->body, call_vfn(t->reopen, voxgig_new_undef()));
   return vfn(timed_body, t);
 }
 
@@ -595,20 +588,20 @@ static voxgig_value* timed_stream(void* ud, voxgig_value* arg) {
 voxgig_value* transfer_timed_fetch(Context* ctx, voxgig_value* fetchdef,
                                    TransferSend send, void* user, PNError** err) {
   *err = NULL;
-  Timed* t = (Timed*)calloc(1, sizeof(Timed));
+  int64_t connect = transfer_limit(ctx, "connect");
+  int64_t idle = transfer_limit(ctx, "idle");
+  if (0 >= connect && 0 >= idle) return send(user, fetchdef, err);
+  Timed* t = (Timed*)v_defer(calloc(1, sizeof(Timed)), timed_free);
+  v_slot(&t->body);
   t->ctx = ctx;
-  t->connect = transfer_limit(ctx, "connect");
-  t->idle = transfer_limit(ctx, "idle");
-  if (0 >= t->connect && 0 >= t->idle) {
-    free(t);
-    return send(user, fetchdef, err);
-  }
+  t->connect = connect;
+  t->idle = idle;
   t->start = transfer_now(ctx);
 
   voxgig_value* def = shallow(fetchdef);
   voxgig_value* body = getp(fetchdef, "body");
   if (voxgig_is_func(body)) {
-    t->body = body;
+    v_hold(&t->body, body);
     setp(def, "body", vfn(timed_body, t));
   }
   voxgig_value* reopen = getp(fetchdef, "reopen");
@@ -647,7 +640,7 @@ struct TransferFaults {
 static const char* const FAULT_KINDS[3] = { "cut", "stall", "corrupt" };
 
 TransferFaults* transfer_faults_new(voxgig_value* spec, voxgig_value* options) {
-  TransferFaults* f = (TransferFaults*)calloc(1, sizeof(TransferFaults));
+  TransferFaults* f = (TransferFaults*)v_defer(calloc(1, sizeof(TransferFaults)), free);
   f->spec = voxgig_is_map(spec) ? spec : NULL;
   f->options = options;
   for (int i = 0; i < 3; i++) {
@@ -670,6 +663,11 @@ typedef struct {
   size_t chunk_at;
 } FaultyBody;
 
+static void faulty_free(void* ud) {
+  v_own(((FaultyBody*)ud)->chunk);
+  free(ud);
+}
+
 static voxgig_value* cut_error(FaultyBody* b) {
   char msg[96];
   snprintf(msg, sizeof(msg), "Simulated connection cut after %lld bytes", (long long)b->cut);
@@ -684,7 +682,7 @@ static voxgig_value* faulty_next(void* ud, voxgig_value* arg) {
     if (NULL != b->inner) call_vfn(b->inner, v_str("cancel"));
     b->inner = NULL;
     b->whole = NULL;
-    b->chunk = NULL;
+    v_hold(&b->chunk, NULL);
     return voxgig_new_undef();
   }
   while (NULL == b->chunk || voxgig_string_len(b->chunk) <= b->chunk_at) {
@@ -697,11 +695,11 @@ static voxgig_value* faulty_next(void* ud, voxgig_value* arg) {
       b->whole = NULL;
     }
     if (NULL == next || !voxgig_is_string(next) || 0 == voxgig_string_len(next)) {
-      b->chunk = NULL;
+      v_hold(&b->chunk, NULL);
       if (0 <= b->cut && b->cut <= b->at) return cut_error(b);
       return voxgig_new_undef();
     }
-    b->chunk = next;
+    v_hold(&b->chunk, next);
     b->chunk_at = 0;
   }
   size_t len = voxgig_string_len(b->chunk) - b->chunk_at;
@@ -768,11 +766,7 @@ voxgig_value* transfer_faults_apply(TransferFaults* f, Context* ctx, voxgig_valu
   b->corrupt = mark[2];
   b->stall_ms = 0 <= mark[1]
     ? transfer_numeric_option(getp(getp(f->spec, "stall"), "ms"), 0, 0) : 0;
-  voxgig_value* out = voxgig_new_map();
-  voxgig_map* m = voxgig_as_map(res);
-  for (size_t i = 0; i < m->len; i++) {
-    setp(out, m->entries[i].key, voxgig_retain(m->entries[i].value));
-  }
-  setp(out, "stream", vfn(faulty_next, b));
+  voxgig_value* out = shallow(res);
+  setp(out, "stream", v_closure(faulty_next, b, faulty_free));
   return out;
 }

@@ -3,6 +3,7 @@
 // and Upload-Complete, the last one true, and a server's Upload-Limit
 // max-append-size bounds each.
 
+#include "scope.h"
 #include "../../BinaryFeature.h"
 #include "ascii.h"
 

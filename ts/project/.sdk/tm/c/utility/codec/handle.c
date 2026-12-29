@@ -1,7 +1,7 @@
 // An entity's named bytes (mirrors utility/codec/HandleCodec.ts). Each call
 // is one run of the entity's own operation on the slot's point.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,7 +55,7 @@ static voxgig_value* transfer_ctrl(voxgig_value* ctrl, voxgig_value* transfer) {
   if (voxgig_is_map(ctrl)) {
     voxgig_map* m = voxgig_as_map(ctrl);
     for (size_t i = 0; i < m->len; i++) {
-      setp(out, m->entries[i].key, voxgig_retain(m->entries[i].value));
+      setp(out, m->entries[i].key, m->entries[i].value);
     }
   }
   setp(out, "transfer", transfer);
@@ -84,9 +84,8 @@ static BinaryCall call_of(BinaryHandle* h, bool read) {
   return call;
 }
 
-uint8_t* binary_handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+static uint8_t* handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
                              size_t* len, PNError** err) {
-  *err = NULL;
   *len = 0;
   if (NULL != (*err = direction(h, true))) return NULL;
   BinaryApi* api = feature_of(h);
@@ -104,24 +103,18 @@ uint8_t* binary_handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* 
   voxgig_value* run = transfer_ctrl(ctrl, transfer);
   Entity* e = h->entity;
   if (0 == strcmp(h->def->read, "load")) e->vt->load(e, select_of(h), run, err);
-  voxgig_release(run);
-  if (NULL != *err) {
-    voxgig_release(transfer);
-    return NULL;
-  }
+  if (NULL != pn_error_own(*err)) return NULL;
 
   voxgig_value* bytes = getp(transfer, "bytes");
   size_t n = voxgig_is_string(bytes) ? voxgig_string_len(bytes) : 0;
   uint8_t* out = (uint8_t*)malloc(0 == n ? 1 : n);
   if (0 < n) memcpy(out, voxgig_as_string(bytes), n);
   *len = n;
-  voxgig_release(transfer);
   return out;
 }
 
-Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* opts,
+static Entity* handle_put(BinaryHandle* h, BinarySource source, voxgig_value* opts,
                           voxgig_value* ctrl, PNError** err) {
-  *err = NULL;
   if (NULL != (*err = direction(h, false))) return NULL;
   BinaryApi* api = feature_of(h);
   if (NULL != api) {
@@ -137,96 +130,122 @@ Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* op
   if (0 == strcmp(write, "update")) entity_update_with(e, select_of(h), &body, 1, run, err);
   else if (0 == strcmp(write, "patch")) entity_patch_with(e, select_of(h), &body, 1, run, err);
   else entity_create_with(e, select_of(h), &body, 1, run, err);
-  voxgig_release(run);
-  voxgig_release(transfer);
-  return NULL == *err ? e : NULL;
+  return NULL == pn_error_own(*err) ? e : NULL;
 }
 
-BinaryReadStream* binary_handle_stream(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
-                                       PNError** err) {
+// The feature a read needs, else NULL with the refusal.
+static BinaryApi* reader_of(BinaryHandle* h, const char* what, PNError** err) {
   *err = direction(h, true);
   BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
-  if (NULL == *err && NULL == api) *err = inactive(h, "stream");
-  if (NULL != *err) return NULL;
+  if (NULL == *err && NULL == api) *err = inactive(h, what);
+  return api;
+}
+
+static BinaryReadStream* handle_stream(BinaryHandle* h, const char* what, voxgig_value* opts,
+                                       voxgig_value* ctrl, PNError** err) {
+  BinaryApi* api = reader_of(h, what, err);
+  if (NULL == api) return NULL;
   BinaryCall call = call_of(h, true);
   return api->stream(api->feature, &call, opts, ctrl, err);
 }
 
-BinaryReadStream* binary_handle_open(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
-                                     PNError** err) {
-  *err = direction(h, true);
-  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
-  if (NULL == *err && NULL == api) *err = inactive(h, "open");
-  if (NULL != *err) return NULL;
-  BinaryCall call = call_of(h, true);
-  return api->stream(api->feature, &call, opts, ctrl, err);
-}
-
-Entity* binary_handle_pipe(BinaryHandle* h, BinarySinkFn sink, void* user, voxgig_value* opts,
+static Entity* handle_pipe(BinaryHandle* h, BinarySinkFn sink, void* user, voxgig_value* opts,
                            voxgig_value* ctrl, PNError** err) {
-  *err = direction(h, true);
-  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
-  if (NULL == *err && NULL == api) *err = inactive(h, "pipe");
-  if (NULL != *err) return NULL;
+  BinaryApi* api = reader_of(h, "pipe", err);
+  if (NULL == api) return NULL;
   BinaryCall call = call_of(h, true);
   return api->pipe(api->feature, &call, sink, user, opts, ctrl, err);
 }
 
-Entity* binary_handle_save(BinaryHandle* h, const char* path, voxgig_value* opts,
+static Entity* handle_save(BinaryHandle* h, const char* path, voxgig_value* opts,
                            voxgig_value* ctrl, PNError** err) {
-  *err = direction(h, true);
-  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
-  if (NULL == *err && NULL == api) *err = inactive(h, "save");
-  if (NULL != *err) return NULL;
+  BinaryApi* api = reader_of(h, "save", err);
+  if (NULL == api) return NULL;
   BinaryCall call = call_of(h, true);
   return api->save(api->feature, &call, path, opts, ctrl, err);
 }
 
-Entity* binary_handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* opts,
+static Entity* handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* opts,
                                 voxgig_value* ctrl, PNError** err) {
-  *err = direction(h, true);
-  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
-  if (NULL == *err && NULL == api) *err = inactive(h, "saveInto");
-  if (NULL != *err) return NULL;
+  BinaryApi* api = reader_of(h, "saveInto", err);
+  if (NULL == api) return NULL;
   BinaryCall call = call_of(h, true);
   return api->save_into(api->feature, &call, dir, opts, ctrl, err);
 }
 
-bool binary_handle_info(BinaryHandle* h, BinaryInfo* out, PNError** err) {
-  if (NULL != err) *err = NULL;
-  if (NULL == h->def) {
-    const char* entity = h->entity->vt->get_name(h->entity);
-    if (NULL != err) {
-      *err = handle_error("binary_slot_unknown", "Entity \"%s\" has no binary slot \"%s\".%s",
-        entity, h->slot, "");
-    }
-    return false;
-  }
-  BinaryApi* api = feature_of(h);
+static Entity* handle_save_resume(BinaryHandle* h, const char* path,
+                                  const BinaryResumeToken* token, voxgig_value* opts,
+                                  voxgig_value* ctrl, PNError** err) {
+  BinaryApi* api = reader_of(h, "save", err);
+  if (NULL == api) return NULL;
+  BinaryCall call = call_of(h, true);
+  return api->save_resume(api->feature, &call, path, token, opts, ctrl, err);
+}
+
+// The feature that tells of a slot, else NULL: with an error where the entity
+// has no such slot.
+static BinaryApi* teller_of(BinaryHandle* h, PNError** err) {
+  if (NULL != h->def) return feature_of(h);
+  *err = handle_error("binary_slot_unknown", "Entity \"%s\" has no binary slot \"%s\".%s",
+    h->entity->vt->get_name(h->entity), h->slot, "");
+  return NULL;
+}
+
+static bool handle_info(BinaryHandle* h, BinaryInfo* out, PNError** err) {
+  BinaryApi* api = teller_of(h, err);
   return NULL != api && api->info(api->feature, h->entity, h->slot, out);
+}
+
+static BinaryResumeToken* handle_token(BinaryHandle* h, PNError** err) {
+  BinaryApi* api = teller_of(h, err);
+  return NULL == api ? NULL : api->token(api->feature, h->entity, h->slot);
+}
+
+uint8_t* binary_handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+                             size_t* len, PNError** err) {
+  V_CALL(uint8_t*, handle_bytes(h, opts, ctrl, len, &failed))
+}
+
+Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* opts,
+                          voxgig_value* ctrl, PNError** err) {
+  V_CALL(Entity*, handle_put(h, source, opts, ctrl, &failed))
+}
+
+BinaryReadStream* binary_handle_stream(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+                                       PNError** err) {
+  V_CALL(BinaryReadStream*, handle_stream(h, "stream", opts, ctrl, &failed))
+}
+
+BinaryReadStream* binary_handle_open(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+                                     PNError** err) {
+  V_CALL(BinaryReadStream*, handle_stream(h, "open", opts, ctrl, &failed))
+}
+
+Entity* binary_handle_pipe(BinaryHandle* h, BinarySinkFn sink, void* user, voxgig_value* opts,
+                           voxgig_value* ctrl, PNError** err) {
+  V_CALL(Entity*, handle_pipe(h, sink, user, opts, ctrl, &failed))
+}
+
+Entity* binary_handle_save(BinaryHandle* h, const char* path, voxgig_value* opts,
+                           voxgig_value* ctrl, PNError** err) {
+  V_CALL(Entity*, handle_save(h, path, opts, ctrl, &failed))
+}
+
+Entity* binary_handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* opts,
+                                voxgig_value* ctrl, PNError** err) {
+  V_CALL(Entity*, handle_save_into(h, dir, opts, ctrl, &failed))
+}
+
+bool binary_handle_info(BinaryHandle* h, BinaryInfo* out, PNError** err) {
+  V_CALL(bool, handle_info(h, out, &failed))
 }
 
 Entity* binary_handle_save_resume(BinaryHandle* h, const char* path,
                                   const BinaryResumeToken* token, voxgig_value* opts,
                                   voxgig_value* ctrl, PNError** err) {
-  *err = direction(h, true);
-  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
-  if (NULL == *err && NULL == api) *err = inactive(h, "save");
-  if (NULL != *err) return NULL;
-  BinaryCall call = call_of(h, true);
-  return api->save_resume(api->feature, &call, path, token, opts, ctrl, err);
+  V_CALL(Entity*, handle_save_resume(h, path, token, opts, ctrl, &failed))
 }
 
 BinaryResumeToken* binary_handle_token(BinaryHandle* h, PNError** err) {
-  if (NULL != err) *err = NULL;
-  if (NULL == h->def) {
-    const char* entity = h->entity->vt->get_name(h->entity);
-    if (NULL != err) {
-      *err = handle_error("binary_slot_unknown", "Entity \"%s\" has no binary slot \"%s\".%s",
-        entity, h->slot, "");
-    }
-    return NULL;
-  }
-  BinaryApi* api = feature_of(h);
-  return NULL == api ? NULL : api->token(api->feature, h->entity, h->slot);
+  V_CALL(BinaryResumeToken*, handle_token(h, &failed))
 }

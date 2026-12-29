@@ -1,6 +1,6 @@
 // prepare_path utility (mirrors utility/prepare_path.rs). Returns malloc'd.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>

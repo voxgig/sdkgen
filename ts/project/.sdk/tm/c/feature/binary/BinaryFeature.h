@@ -137,5 +137,6 @@ BinarySessionToken* binary_session_token(const BinarySessionHost* host, Entity* 
 Entity* binary_session_resume(const BinarySessionHost* host, Entity* entity,
                               const BinarySessionToken* token, PNError** err);
 void binary_session_done(Context* ctx);
+void binary_session_forget(Entity* entity);
 
 #endif

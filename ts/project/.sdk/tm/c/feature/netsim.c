@@ -7,7 +7,7 @@
 // reproducible without mocking timers. `failRate` adds optional pseudo-random
 // failures via a seeded LCG for coverage-style testing.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +23,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -77,7 +77,7 @@ static void track_applied(NetsimState* st, Context* ctx, voxgig_value* applied) 
   // Snapshot the applied list (mirrors Value::list(t.applied.clone())).
   voxgig_value* applied_list = v_list();
   for (size_t i = 0; i < al->len; i++) {
-    voxgig_list_push(voxgig_as_list(applied_list), voxgig_retain(al->items[i]));
+    voxgig_list_push(voxgig_as_list(applied_list), al->items[i]);
   }
   setp(c->explain, "netsim",
        cmap(2, "calls", v_num((double)t->calls), "applied", applied_list));
@@ -167,7 +167,7 @@ static voxgig_value* netsim_fetch(Fetcher* self, Context* ctx, const char* url,
     *err = context_make_error(ctx, "request_aborted", "request aborted");
     return NULL;
   }
-  voxgig_value* res = st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  voxgig_value* res = fetcher_call(st->inner, ctx, url, fetchdef, err);
   return NULL == *err ? transfer_faults_apply(st->faults, ctx, res, fetchdef) : res;
 }
 
@@ -188,16 +188,13 @@ static void netsim_init(Feature* f, Context* ctx, voxgig_value* options) {
   if (!nf->active) return;
 
   Utility* util = context_util(ctx);
-  NetsimState* st = (NetsimState*)calloc(1, sizeof(NetsimState));
+  NetsimState* st = (NetsimState*)v_defer(calloc(1, sizeof(NetsimState)), free);
   st->track = nf->track;
   st->options = options;
   st->inner = util->fetcher;
   st->faults = transfer_faults_new(getp(options, "body"), options);
 
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = netsim_fetch;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(netsim_fetch, st);
 }
 
 static void netsim_hook(Feature* f, const char* name, Context* ctx) {
@@ -206,9 +203,9 @@ static void netsim_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* netsim_track(Feature* f) {
   NetsimTrack* t = ((NetsimFeature*)f)->track;
-  return cmap(3, "calls", v_num((double)t->calls),
+  return v_handed(cmap(3, "calls", v_num((double)t->calls),
               "applied", v_num((double)voxgig_list_len(voxgig_as_list(t->applied))),
-              "oldest", voxgig_getelem(t->applied, v_int(0), v_undef()));
+              "oldest", voxgig_getelem(t->applied, v_int(0), v_undef())));
 }
 
 static const FeatureVT NETSIM_VT = {
@@ -217,13 +214,13 @@ static const FeatureVT NETSIM_VT = {
 };
 
 Feature* feature_netsim_new(void) {
-  NetsimFeature* nf = (NetsimFeature*)calloc(1, sizeof(NetsimFeature));
+  NetsimFeature* nf = (NetsimFeature*)v_defer(calloc(1, sizeof(NetsimFeature)), free);
   nf->base.vt = &NETSIM_VT;
-  nf->name = strdup("netsim");
+  nf->name = "netsim";
   nf->active = true; // matches rust new() (overridden by init from options)
   nf->add_opts = NULL;
   nf->options = voxgig_new_undef();
-  nf->track = (NetsimTrack*)calloc(1, sizeof(NetsimTrack));
+  nf->track = (NetsimTrack*)v_defer(calloc(1, sizeof(NetsimTrack)), free);
   nf->track->seed = 0;
   nf->track->calls = 0;
   nf->track->applied = voxgig_new_list();

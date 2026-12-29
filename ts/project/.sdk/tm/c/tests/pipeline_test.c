@@ -1134,12 +1134,14 @@ static void op_change(voxgig_value* data) {
   setp(data, "id", v_str("changed"));
 }
 
-// Gives each operation the test's own endpoint, and keeps its context.
+// Gives each operation the test's own endpoint, and keeps what it resolved to.
 typedef struct {
   Feature base;
-  Context* ctx;
+  bool asked;
   bool write;
   voxgig_value* sent;
+  voxgig_value* body;
+  voxgig_value* resdata;
 } OpDriver;
 
 static const char* op_driver_name(Feature* f) { (void)f; return "driver"; }
@@ -1147,12 +1149,17 @@ static const char* op_driver_name(Feature* f) { (void)f; return "driver"; }
 static void op_driver_hook(Feature* f, const char* name, Context* ctx) {
   OpDriver* d = (OpDriver*)f;
   if (0 == strcmp(name, "PrePoint")) {
-    d->ctx = ctx;
+    d->asked = true;
     ctx_out_set_point_val(ctx, cmap(5, "method", v_str(0 == strcmp(ctx->op->name, "load") ? "GET" : "POST"),
       "parts", clist(1, v_str("a")), "params", v_list(), "args", v_map(),
       "transform", cmap(2, "req", v_str("`reqdata`"), "res", v_str("`body.items`"))));
   }
   if (d->write && 0 == strcmp(name, "PreRequest")) op_change(ctx->spec->body);
+  // The context ends with the call.
+  if (0 == strcmp(name, "PreDone")) {
+    d->body = voxgig_retain(ctx->result->body);
+    d->resdata = voxgig_retain(ctx->result->resdata);
+  }
 }
 
 static const FeatureVT OP_DRIVER_VT = {
@@ -1194,14 +1201,14 @@ static Entity* op_run(OpDriver* d, const char* op, voxgig_value* arg, voxgig_val
   }
   if (NULL == e) return NULL;
   PNError* err = NULL;
-  d->ctx = NULL;
+  d->asked = false;
   const EntityVT* vt = e->vt;
   Entity* (*call)(Entity*, voxgig_value*, voxgig_value*, PNError**) =
     0 == strcmp(op, "load") ? vt->load : 0 == strcmp(op, "create") ? vt->create
     : 0 == strcmp(op, "update") ? vt->update : 0 == strcmp(op, "patch") ? vt->patch : vt->remove;
   Entity* got = call(e, arg, ctrl, &err);
-  CHECK(NULL == err && NULL != got && NULL != d->ctx, err ? err->msg : op);
-  return err || !d->ctx ? NULL : got;
+  CHECK(NULL == err && NULL != got && d->asked, err ? err->msg : op);
+  return err || !d->asked ? NULL : got;
 }
 
 static const char* OP_SINGLE[] = { "load", "create", "update", "patch", "remove" };
@@ -1213,8 +1220,8 @@ static void test_one_path_an_entity_holds_the_record_itself_and_hands_out_copies
     if (NULL == e) continue;
     op_change(e->vt->data(e, NULL));
     CHECK(v_eq(e->vt->data(e, NULL), op_record()), "one path: a change to what data() gave reached the entity");
-    voxgig_value* items = getp(d->ctx->result->body, "items");
-    CHECK(items == d->ctx->result->resdata, "one path: the result is the value at that path itself");
+    voxgig_value* items = getp(d->body, "items");
+    CHECK(items == d->resdata, "one path: the result is the value at that path itself");
     op_change(items);
     CHECK(v_str_eq(getp(e->vt->data(e, NULL), "id"), "changed"), "one path: the record was copied");
   }

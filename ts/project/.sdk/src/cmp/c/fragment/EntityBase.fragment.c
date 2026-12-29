@@ -7,6 +7,9 @@
 // argument starts the match, so an argument holding `planet_id` names the parent.
 Entity* entity_new(const EntityVT* vt, const char* name, ProjectNameSDK* client,
                    voxgig_value* entarg) {
+  EntityBase* self = (EntityBase*)calloc(1, sizeof(EntityBase));
+  v_scope* scope = scope_open();
+
   voxgig_value* entopts = voxgig_new_map();
   voxgig_value* mtch = voxgig_new_map();
   if (voxgig_is_map(entarg)) {
@@ -24,15 +27,16 @@ Entity* entity_new(const EntityVT* vt, const char* name, ProjectNameSDK* client,
     setp(entopts, "active", v_bool(true));
   }
 
-  EntityBase* self = (EntityBase*)calloc(1, sizeof(EntityBase));
   self->base.vt = vt;
-  self->name = strdup(name);
+  self->name = v_text(strdup(name));
   self->client = client;
-  self->utility = sdk_get_utility(client);
+  client->holders++;
+  self->utility = utility_copy(client->utility);
   self->entopts = entopts;
-  self->data = voxgig_new_map();
-  self->mtch = mtch;
-  self->entctx = NULL;
+  self->data = v_keep(voxgig_new_map());
+  v_slot(&self->data);
+  self->mtch = v_keep(mtch);
+  v_slot(&self->mtch);
 
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
@@ -43,19 +47,36 @@ Entity* entity_new(const EntityVT* vt, const char* name, ProjectNameSDK* client,
   feature_hook_util(entctx, "PostConstructEntity");
 
   self->entctx = entctx;
+  self->memory = scope_rest(scope);
   return (Entity*)self;
 }
 
-voxgig_value* entity_clone_opts(Entity* e) {
+void entity_end(Entity* e) {
   EntityBase* self = (EntityBase*)e;
-  voxgig_value* opts = voxgig_new_map();
-  if (voxgig_is_map(self->entopts)) {
-    voxgig_map* m = voxgig_as_map(self->entopts);
-    for (size_t i = 0; i < m->len; i++) {
-      setp(opts, m->entries[i].key, voxgig_retain(m->entries[i].value));
-    }
+  ProjectNameSDK* client = self->client;
+  if (NULL != client->binary && NULL != client->binary->forget) {
+    client->binary->forget(client->binary->feature, e);
   }
-  return opts;
+  scope_end(self->memory);
+  free(self);
+  projectname_sdk_free(client);
+}
+
+void entity_free(Entity* e) {
+  if (NULL == e || NULL == e->vt->end) return;
+  if (0 < e->readers) e->readers--;
+  else e->vt->end(e);
+}
+
+void entity_list_free(Entity** list) {
+  for (size_t i = 0; NULL != list && NULL != list[i]; i++) entity_free(list[i]);
+  free(list);
+}
+
+// A new entity of the same client, with the options of this one.
+Entity* entity_make(Entity* e) {
+  EntityBase* self = (EntityBase*)e;
+  return entity_new(e->vt, self->name, self->client, self->entopts);
 }
 
 const char* entity_get_name(Entity* e) {
@@ -83,35 +104,37 @@ bool entity_deleted(Entity* e) {
 
 voxgig_value* entity_data(Entity* e, voxgig_value* args) {
   EntityBase* self = (EntityBase*)e;
+  v_scope* step = scope_step();
   if (args && !v_is_noval(args) && !v_is_null(args)) {
-    self->data = voxgig_clone(args);
+    v_hold(&self->data, voxgig_clone(args));
     feature_hook_util(self->entctx, "SetData");
   }
   feature_hook_util(self->entctx, "GetData");
-  return voxgig_clone(self->data);
+  return scope_out(step, voxgig_clone(self->data), NULL);
 }
 
 voxgig_value* entity_matchv(Entity* e, voxgig_value* args) {
   EntityBase* self = (EntityBase*)e;
+  v_scope* step = scope_step();
   if (args && !v_is_noval(args) && !v_is_null(args)) {
     voxgig_value* cloned = to_map(voxgig_clone(args));
-    self->mtch = voxgig_is_map(cloned) ? cloned : voxgig_new_map();
+    v_hold(&self->mtch, voxgig_is_map(cloned) ? cloned : voxgig_new_map());
     feature_hook_util(self->entctx, "SetMatch");
   }
   feature_hook_util(self->entctx, "GetMatch");
-  return voxgig_clone(self->mtch);
+  return scope_out(step, voxgig_clone(self->mtch), NULL);
 }
 
 void entity_store_match(EntityBase* self, Context* ctx) {
   SdkResult* result = ctx->result;
-  if (result && voxgig_is_map(result->resmatch)) self->mtch = result->resmatch;
+  if (result && voxgig_is_map(result->resmatch)) v_hold(&self->mtch, result->resmatch);
 }
 
 void entity_store_data(EntityBase* self, Context* ctx) {
   SdkResult* result = ctx->result;
   if (result && !v_is_noval(result->resdata) && !v_is_null(result->resdata)) {
-    voxgig_value* m = to_map(v_share(result->resdata));
-    self->data = voxgig_is_map(m) ? m : voxgig_new_map();
+    voxgig_value* m = to_map(result->resdata);
+    v_hold(&self->data, voxgig_is_map(m) ? m : voxgig_new_map());
   }
 }
 
@@ -178,28 +201,16 @@ static voxgig_value* stream_items(voxgig_value* data, PNError** err) {
   if (voxgig_is_list(data)) {
     voxgig_list* l = voxgig_as_list(data);
     for (size_t i = 0; i < l->len; i++) {
-      voxgig_list_push(voxgig_as_list(out), voxgig_retain(l->items[i]));
+      voxgig_list_push(voxgig_as_list(out), l->items[i]);
     }
   } else if (data && !v_is_noval(data) && !v_is_null(data)) {
-    voxgig_list_push(voxgig_as_list(out), voxgig_retain(data));
+    voxgig_list_push(voxgig_as_list(out), data);
   }
   return out;
 }
 
-// Streaming operation. Runs `action` through the full pipeline and returns a
-// List of the result items, so the `streaming` feature's incremental output,
-// when that feature is active, is reachable from a generated entity (a
-// normal op call materialises the whole result). This runtime is synchronous
-// and C has no lazy iterators, so the returned value is a List cursor the
-// caller walks (voxgig_as_list). `callopts` parameterises the call:
-//   - inbound (download): the items/chunks the streaming feature produces when
-//     active, else the materialised items;
-//   - `ctrl` (pipeline control) threads pipeline options.
-voxgig_value* entity_stream(Entity* e, const char* action, voxgig_value* args,
-                            voxgig_value* callopts, PNError** err) {
-  EntityBase* self = (EntityBase*)e;
-  *err = NULL;
-
+static voxgig_value* stream_run(EntityBase* self, const char* action, voxgig_value* args,
+                                voxgig_value* callopts, PNError** err) {
   voxgig_value* stream_opts = voxgig_is_map(callopts) ? callopts : voxgig_new_map();
 
   // A copy: the caller's ctrl gains no key, and explain stays its own record.
@@ -208,10 +219,10 @@ voxgig_value* entity_stream(Entity* e, const char* action, voxgig_value* args,
   if (voxgig_is_map(given)) {
     voxgig_map* gm = voxgig_as_map(given);
     for (size_t i = 0; i < gm->len; i++) {
-      setp(ctrl, gm->entries[i].key, voxgig_retain(gm->entries[i].value));
+      setp(ctrl, gm->entries[i].key, gm->entries[i].value);
     }
   }
-  setp(ctrl, "stream", v_share(stream_opts));
+  setp(ctrl, "stream", stream_opts);
 
   voxgig_value* reqmatch = to_map(args);
   if (!voxgig_is_map(reqmatch)) reqmatch = voxgig_new_map();
@@ -260,8 +271,32 @@ voxgig_value* entity_stream(Entity* e, const char* action, voxgig_value* args,
   if (res && res->stream) {
     // done() does not run on this path, so its record is cleaned here.
     clean_explain_util(ctx);
-    return res->stream(res->stream_ud);
+    v_window* w = window_open();
+    voxgig_value* items = window_take(w, res->stream(res->stream_ud));
+    window_close(w);
+    v_own(items);
+    return items;
   }
 
   return stream_items(done_util(ctx, err), err);
+}
+
+// Streaming operation. Runs `action` through the full pipeline and returns a
+// List of the result items, so the `streaming` feature's incremental output,
+// when that feature is active, is reachable from a generated entity (a
+// normal op call materialises the whole result). This runtime is synchronous
+// and C has no lazy iterators, so the returned value is a List cursor the
+// caller walks (voxgig_as_list). `callopts` parameterises the call:
+//   - inbound (download): the items/chunks the streaming feature produces when
+//     active, else the materialised items;
+//   - `ctrl` (pipeline control) threads pipeline options.
+voxgig_value* entity_stream(Entity* e, const char* action, voxgig_value* args,
+                            voxgig_value* callopts, PNError** err) {
+  v_scope* scope = scope_open();
+  PNError* failure = NULL;
+  voxgig_value* items = stream_run((EntityBase*)e, action, args, callopts, &failure);
+  items = scope_out(scope, items, &failure);
+  if (NULL != err) *err = failure;
+  else pn_error_free(failure);
+  return items;
 }

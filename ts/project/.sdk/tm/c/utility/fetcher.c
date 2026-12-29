@@ -2,7 +2,7 @@
 // caller-supplied system.fetch when there is one, else the SDK's own
 // (utility/http.c).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -171,7 +171,7 @@ static voxgig_value* hop_def(Context* ctx, voxgig_value* def, const char* method
   for (size_t i = 0; i < dm->len; i++) {
     const char* key = dm->entries[i].key;
     if (0 != strcmp(key, "headers") && 0 != strcmp(key, "body")) {
-      setp(next, key, voxgig_retain(dm->entries[i].value));
+      setp(next, key, dm->entries[i].value);
     }
   }
   setp(next, "method", v_str(toget ? "GET" : method));
@@ -183,7 +183,7 @@ static voxgig_value* hop_def(Context* ctx, voxgig_value* def, const char* method
       const char* name = hm->entries[i].key;
       bool dropped = (toget && content_header(name)) ||
         (cross && is_credential(ctx, name, hm->entries[i].value));
-      if (!dropped) setp(kept, name, voxgig_retain(hm->entries[i].value));
+      if (!dropped) setp(kept, name, hm->entries[i].value);
     }
   }
   setp(next, "headers", kept);
@@ -293,7 +293,7 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
     // chain is on its first origin; once it has left, no hop is signed.
     Fetcher* signer = ctx->client->signer;
     if (NULL == *err && resign && NULL != signer) {
-      fetchdef = signer->fn(signer, ctx, url, fetchdef, err);
+      fetchdef = fetcher_call(signer, ctx, url, fetchdef, err);
     }
     voxgig_value* res = NULL != *err ? NULL : send(user, ctx, url, fetchdef, err);
     if (NULL == res || NULL != *err || (!governed && !follow)) {
@@ -336,7 +336,7 @@ typedef struct {
 
 static voxgig_value* supplied_send(void* user, voxgig_value* fetchdef, PNError** err) {
   SuppliedSend* one = (SuppliedSend*)user;
-  voxgig_value* args = clist(2, v_str(one->url), v_share(fetchdef));
+  voxgig_value* args = clist(2, v_str(one->url), fetchdef);
   voxgig_value* out = call_vfn(one->call->fetch, args);
   const char* emsg = get_str(out, "__err__");
   if (emsg) {

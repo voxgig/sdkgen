@@ -5,7 +5,7 @@
 // recorded exactly once (the per-context start marker in ctx.out is consumed
 // on record). The clock is injectable (`now`) for deterministic tests.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +26,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -39,6 +39,19 @@ typedef struct {
   size_t ops_len;
   size_t ops_cap;
 } MetricsFeature;
+
+static void ops_clear(MetricsFeature* mf) {
+  for (size_t i = 0; i < mf->ops_len; i++) free(mf->op_keys[i]);
+  mf->ops_len = 0;
+}
+
+static void metrics_free(void* ptr) {
+  MetricsFeature* mf = (MetricsFeature*)ptr;
+  ops_clear(mf);
+  free(mf->op_keys);
+  free(mf->op_buckets);
+  free(mf);
+}
 
 static void add_bytes(MetricsBucket* bucket, const char* direction, int64_t bytes) {
   bucket->has_bytes = true;
@@ -140,7 +153,7 @@ static void metrics_init(Feature* f, Context* ctx, voxgig_value* options) {
   mf->options = options;
   mf->active = fopt_bool(options, "active", false);
   memset(&mf->total, 0, sizeof(MetricsBucket));
-  mf->ops_len = 0; // reset to an empty HashMap
+  ops_clear(mf);
 }
 
 static void metrics_hook(Feature* f, const char* name, Context* ctx) {
@@ -171,7 +184,7 @@ static voxgig_value* metrics_track(Feature* f) {
   for (size_t i = 0; i < mf->ops_len; i++) {
     setp(ops, mf->op_keys[i], bucket_value(&mf->op_buckets[i]));
   }
-  return cmap(2, "total", bucket_value(&mf->total), "ops", ops);
+  return v_handed(cmap(2, "total", bucket_value(&mf->total), "ops", ops));
 }
 
 // Each bucket is cleaned on its own, so a sensitive word in an operation name
@@ -190,9 +203,9 @@ static const FeatureVT METRICS_VT = {
 };
 
 Feature* feature_metrics_new(void) {
-  MetricsFeature* mf = (MetricsFeature*)calloc(1, sizeof(MetricsFeature));
+  MetricsFeature* mf = (MetricsFeature*)v_defer(calloc(1, sizeof(MetricsFeature)), metrics_free);
   mf->base.vt = &METRICS_VT;
-  mf->name = strdup("metrics");
+  mf->name = "metrics";
   mf->active = true;
   mf->add_opts = NULL;
   mf->options = voxgig_new_undef();

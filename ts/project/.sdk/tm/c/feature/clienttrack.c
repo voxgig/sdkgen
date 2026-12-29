@@ -5,7 +5,7 @@
 // names, client name/version and the id generator (`idgen`) are configurable;
 // caller-provided User-Agent / X-Client-Id values are never clobbered.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +13,7 @@
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -24,6 +24,19 @@ typedef struct {
   char* last_request_id;
   char* client_name;
 } ClienttrackFeature;
+
+static void ct_free(void* ptr) {
+  ClienttrackFeature* cf = (ClienttrackFeature*)ptr;
+  free(cf->session);
+  free(cf->last_request_id);
+  free(cf->client_name);
+  free(cf);
+}
+
+static void set_text(char** slot, char* text) {
+  free(*slot);
+  *slot = text;
+}
 
 static char* ct_full_name(ClienttrackFeature* cf) {
   const char* name = fopt_str(cf->options, "clientName", "ProjectName-SDK");
@@ -52,14 +65,18 @@ static char* ct_genid(ClienttrackFeature* cf, const char* kind) {
   return strdup(buf);
 }
 
+static void ct_open_session(ClienttrackFeature* cf) {
+  const char* sid = fopt_str(cf->options, "sessionId", "");
+  set_text(&cf->session, (sid[0] == '\0') ? ct_genid(cf, "session") : strdup(sid));
+}
+
 static void ct_post_construct(ClienttrackFeature* cf, Context* ctx) {
   (void)ctx;
   if (!cf->active) {
     return;
   }
-  const char* sid = fopt_str(cf->options, "sessionId", "");
-  cf->session = (sid[0] == '\0') ? ct_genid(cf, "session") : strdup(sid);
-  cf->client_name = ct_full_name(cf);
+  ct_open_session(cf);
+  set_text(&cf->client_name, ct_full_name(cf));
 }
 
 static void ct_pre_request(ClienttrackFeature* cf, Context* ctx) {
@@ -79,24 +96,18 @@ static void ct_pre_request(ClienttrackFeature* cf, Context* ctx) {
   }
 
   // Lazily establish the session when PostConstruct never fired.
-  if (cf->session == NULL || cf->session[0] == '\0') {
-    const char* sid = fopt_str(cf->options, "sessionId", "");
-    cf->session = (sid[0] == '\0') ? ct_genid(cf, "session") : strdup(sid);
-  }
+  if (cf->session == NULL || cf->session[0] == '\0') ct_open_session(cf);
 
   voxgig_value* h = fopt_map(cf->options, "headers");
   cf->requests += 1;
-  char* request_id = ct_genid(cf, "request");
+  set_text(&cf->last_request_id, ct_genid(cf, "request"));
+  set_text(&cf->client_name, ct_full_name(cf));
 
-  char* full = ct_full_name(cf);
-  fheader_set_default(headers, fopt_str(h, "agent", "User-Agent"), full);
+  fheader_set_default(headers, fopt_str(h, "agent", "User-Agent"), cf->client_name);
   fheader_set_default(headers, fopt_str(h, "client", "X-Client-Id"), cf->session);
   const char* request = fopt_str(h, "request", "X-Request-Id");
-  setp(headers, request, v_str(request_id));
+  setp(headers, request, v_str(cf->last_request_id));
   fpercall(ctx, request);
-
-  cf->last_request_id = request_id;
-  cf->client_name = ct_full_name(cf);
 }
 
 static const char* ct_name(Feature* f) { return ((ClienttrackFeature*)f)->name; }
@@ -122,8 +133,8 @@ static void ct_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* ct_track(Feature* f) {
   ClienttrackFeature* cf = (ClienttrackFeature*)f;
-  return cmap(2, "requests", v_num((double)cf->requests),
-              "session", v_str(cf->session ? cf->session : ""));
+  return v_handed(cmap(2, "requests", v_num((double)cf->requests),
+              "session", v_str(cf->session ? cf->session : "")));
 }
 
 static const FeatureVT CLIENTTRACK_VT = {
@@ -132,9 +143,9 @@ static const FeatureVT CLIENTTRACK_VT = {
 };
 
 Feature* feature_clienttrack_new(void) {
-  ClienttrackFeature* cf = (ClienttrackFeature*)calloc(1, sizeof(ClienttrackFeature));
+  ClienttrackFeature* cf = (ClienttrackFeature*)v_defer(calloc(1, sizeof(ClienttrackFeature)), ct_free);
   cf->base.vt = &CLIENTTRACK_VT;
-  cf->name = strdup("clienttrack");
+  cf->name = "clienttrack";
   cf->active = true;
   cf->add_opts = NULL;
   cf->options = voxgig_new_undef();
