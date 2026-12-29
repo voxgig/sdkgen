@@ -1575,8 +1575,8 @@ describe("pipeline", function()
       return setmetatable(held, Home)
     end
 
-    local function locked(held)
-      return setmetatable(held, { __metatable = "locked" })
+    local function locked(held, text)
+      return setmetatable(held, { __metatable = "locked", __tostring = text and function() return text end })
     end
 
     local function array(...)
@@ -1604,7 +1604,7 @@ describe("pipeline", function()
         { labelled("a class's text", { at = day() }), { at = DAY } }, { home({ since = { day() } }), { since = { DAY } } },
         { setmetatable({ n = 7 }, { __tojson = function(self) return '{"shown":[' .. self.n .. "]}" end }), { shown = { 7 } } },
         { giving({ { "a", day() }, { "b", 1 }, { "b", 2 }, { "b", 3 } }), { a = DAY, b = { 1, 2, 3 } } },
-        { locked({ at = day() }), { at = DAY } }, { both, texts },
+        { locked({ at = day() }, "a text"), { at = DAY } }, { locked({}, "a text"), "a text" }, { both, texts },
         { { [2] = "x", [0] = day(), [1.5] = 1, [true] = 1 }, { ["0"] = DAY, ["2"] = "x", ["1.5"] = 1, ["true"] = 1 } },
         { table.pack("a", nil, day()), { "a", json.null, DAY } }, { { n = 2 }, { n = 2 } },
       }) do
@@ -1708,6 +1708,7 @@ describe("pipeline", function()
         ["the value has no JSON form (BinarySource)"] = file,
         ['the value of "at" has no JSON form (a table of names and numbers)'] = { at = { "x", y = 1 } },
         ["the value has no JSON form (a name of type table)"] = { [{}] = 1 },
+        ["the value has no JSON form"] = setmetatable({ 1 }, { __len = function() error("boom") end }),
       }) do
         assert.are.equal("request_body_encode: request body: " .. said, sent(body))
       end
@@ -1913,7 +1914,8 @@ describe("pipeline", function()
       for _, case in ipairs({
         { { "a", "b c" }, "a,b%20c" }, { { r = 1, g = true, n = json.null }, "g,true,r,1" }, { "a,b", "a%2Cb" },
         { table.pack(2.5, nil, { a = 1 }), "2.5,%7Ba%3A1%7D" }, { day(), "2026-01-02T03%3A04%3A05%2B09%3A00" },
-        { labelled("a/b", { a = 1 }), "a%2Fb" }, { {}, nil }, { { json.null }, nil }, { json.null, nil }, { nil, nil },
+        { labelled("a/b", { a = 1 }), "a%2Fb" }, { locked({ a = 1 }, "a/b"), "a%2Fb" }, { {}, nil }, { { json.null }, nil },
+        { json.null, nil }, { nil, nil },
       }) do
         local out = asked({ path = "x/{id}", params = { id = case[1] } })
         assert.are.equal(case[2] or "url_param_missing", type(out) == "table" and string.match(out[2], ".*/x/(.*)$") or out)
@@ -1923,7 +1925,8 @@ describe("pipeline", function()
     it("a header goes out as text, whatever the call gives", function()
       for _, case in ipairs({
         { 5, "5" }, { 2.5, "2.5" }, { true, "true" }, { { "a", 1, json.null }, "a,1" }, { { b = 2, a = 1 }, "a,1,b,2" },
-        { day(), DAY }, { labelled("5 EUR", { a = 1 }), "5 EUR" }, { false, nil }, { json.null, nil },
+        { day(), DAY }, { labelled("5 EUR", { a = 1 }), "5 EUR" }, { locked({ a = 1 }, "5 EUR"), "5 EUR" },
+        { false, nil }, { json.null, nil },
       }) do
         assert.are.equal(case[2], asked({ path = "x", headers = { ["x-a"] = case[1] } })[3])
       end

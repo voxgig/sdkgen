@@ -16,7 +16,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream
-from projectname_sdk.core.helpers import settled
+from projectname_sdk.core.helpers import get_attr, settled
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
@@ -121,19 +121,19 @@ def _form(val: Any, body: bool) -> Any:
     if _is_file(val) or isinstance(val, type):
         return val
 
-    form = getattr(val, "isoformat", None)
+    form = get_attr(val, "isoformat")
     if callable(form):
         # The date that pandas has for none is not equal to itself.
         return form() if val == val else None
     # Another type's text, such as a UserString or a translation read when it is shown.
-    if isinstance(val, _TEXT) or callable(getattr(val, "casefold", None)):
+    if isinstance(val, _TEXT) or callable(get_attr(val, "casefold")):
         return str(val)
     if isinstance(val, (SplitResult, ParseResult)):
         return val.geturl()
     if not body and _own_text(val):
         return val
 
-    form = getattr(val, "to_json", None)
+    form = get_attr(val, "to_json")
     if callable(form):
         return form()
     if isinstance(val, Enum):
@@ -143,14 +143,14 @@ def _form(val: Any, body: bool) -> Any:
     names = _names(val)
     if names is not None:
         return names
-    form = getattr(val, "model_dump", None)
+    form = get_attr(val, "model_dump")
     if callable(form):
         return form(mode="json")
     # An array of numpy's without a dimension has a length by its type, and none when asked.
     if isinstance(val, Iterator) or isinstance(val, Sized) and isinstance(val, Iterable) and \
-            0 != getattr(val, "ndim", 1):
+            0 != get_attr(val, "ndim"):
         return _items(val)
-    return bool(val) if "bool" == str(getattr(val, "dtype", None)) else val
+    return bool(val) if "bool" == str(get_attr(val, "dtype")) else val
 
 
 # Content for a file slot or a raw body, or a file's path.
@@ -165,7 +165,7 @@ def _is_content(val: Any) -> bool:
 # Whether the program gave the value's type its text. A map, an array of numpy's
 # or a model of pydantic's has one that is made to be read by a person.
 def _own_text(val: Any) -> bool:
-    if isinstance(val, Enum) or hasattr(val, "keys") or hasattr(val, "dtype"):
+    if isinstance(val, Enum) or get_attr(val, "keys") is not None or get_attr(val, "dtype") is not None:
         return False
     owner = next(kind for kind in type(val).__mro__ if "__str__" in vars(kind))
     return owner is not object and "model_dump" not in vars(owner)
@@ -186,10 +186,10 @@ def _items(val: Iterable[Any]) -> list[Any]:
 # None for a value that holds no names.
 def _names(val: Any) -> dict[Any, Any] | None:
     if isinstance(val, Mapping) or \
-            callable(getattr(val, "keys", None)) and hasattr(val, "__getitem__"):
+            callable(get_attr(val, "keys")) and callable(get_attr(val, "__getitem__")):
         # items() of a map that repeats a name may give its first value alone.
         for name in ("multi_items", "items"):
-            pairs = getattr(val, name, None)
+            pairs = get_attr(val, name)
             if callable(pairs):
                 return _map(pairs())
         return _map((key, val[key]) for key in val.keys())
@@ -244,7 +244,7 @@ def sent_form(val: Any) -> Any:
 def attributes(val: Any) -> dict[str, Any] | None:
     if callable(val) or _is_file(val) or isinstance(val, (Number, BaseException)):
         return None
-    held = getattr(val, "__dict__", None)
+    held = get_attr(val, "__dict__")
     own = {name: item for name, item in (held or {}).items() if not name.startswith("__")}
     return own if own or held == {} else None
 
@@ -422,7 +422,7 @@ def _formless(val: Any, path: list[str]) -> tuple[list[str], str] | None:
         return None if isinstance(val, _JSON) else \
             (path, str(val) if val is _LOOP else type(val).__name__)
     for key, item in val.items() if isinstance(val, dict) else enumerate(val):
-        if not isinstance(key, (str, int)):
+        if not isinstance(key, _JSON) and not isinstance(_name(key), str):
             return path, "a name of type " + type(key).__name__
         found = _formless(item, path + [str(key)])
         if found is not None:

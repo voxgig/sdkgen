@@ -12,6 +12,9 @@ module ProjectNameUtilities
     Object Kernel Enumerable JSON ActiveSupport Struct Data Set OpenStruct Range
   ].freeze
 
+  # The methods a value gives a form or a text of itself by.
+  FORM_METHODS = %i[iso8601 to_str to_s to_hash as_json to_json to_h to_ary each].freeze
+
   # A number's text as JSON has it, or as Ruby writes one that is none.
   NUMBER_TEXT = /\A(-?\d+(\.\d+)?(e[-+]?\d+)?|NaN|-?Infinity)\z/i.freeze
 
@@ -147,6 +150,7 @@ module ProjectNameUtilities
   # @param body [Boolean]
   # @return [Object]
   def self.plain_form(val, body)
+    val = val.__getobj__ while stands_for_another?(val)
     case val
     when String, nil, true, false then return val
     when Symbol then return val.to_s
@@ -160,11 +164,28 @@ module ProjectNameUtilities
 
     held = given_as(val, :to_hash, Hash)
     return held unless held.nil?
-    return val.as_json if own_method?(val, :as_json)
+    return form_by(val, :as_json) if own_method?(val, :as_json)
     return parsed(val) if own_method?(val, :to_json)
     held = names_of(val) || items_of(val)
     return held unless held.nil?
-    val.respond_to?(:as_json) ? val.as_json : val
+    val.respond_to?(:as_json) ? form_by(val, :as_json) : val
+  end
+
+  # Whether a value is a delegator whose class adds no form or text of its own.
+  # @param val [Object]
+  # @return [Boolean]
+  def self.stands_for_another?(val)
+    return false unless defined?(::Delegator) && ::Delegator === val
+    FORM_METHODS.none? { |name| val.class.method_defined?(name) }
+  end
+
+  # What a value's own method gives, with no options for one that must have them.
+  # @param val [Object]
+  # @param name [Symbol]
+  # @return [Object]
+  def self.form_by(val, name)
+    takes = Kernel.instance_method(:method).bind_call(val, name).arity
+    [1, -2].include?(takes) ? val.public_send(name, {}) : val.public_send(name)
   end
 
   # Content for a file slot or a raw body, a function, a class or a folder: no
@@ -195,7 +216,7 @@ module ProjectNameUtilities
   # @param val [Object]
   # @return [Object]
   def self.parsed(val)
-    JSON.parse(val.to_json)
+    JSON.parse(form_by(val, :to_json))
   rescue JSON::ParserError
     val
   end
@@ -248,8 +269,9 @@ module ProjectNameUtilities
   # @return [Hash, nil]
   def self.names_of(val)
     return val if val.is_a?(Hash)
-    return nil if val.nil? || val.is_a?(Array) || kept?(val)
+    return nil if val.nil? || kept?(val)
     held = given_as(val, :to_hash, Hash)
+    return nil if held.nil? && given_as(val, :to_ary, Array)
     held = given_as(val, :to_h, Hash) if held.nil? && Enumerable != owner_of(val, :to_h)
     typed = val.is_a?(Struct) && val.class.to_s.start_with?("ProjectName::")
     typed && !held.nil? ? held.compact : held
@@ -348,7 +370,7 @@ module ProjectNameUtilities
   # @return [String]
   def self.header_text(name, val)
     return val if val.is_a?(String)
-    simple_items(val).map { |item| ProjectNameStruct.stringify(item) }
+    simple_items(val).map { |item| ProjectNameStruct.stringify(sent_form(item)) }
       .join("cookie" == name.to_s.downcase ? "; " : ",")
   end
 
