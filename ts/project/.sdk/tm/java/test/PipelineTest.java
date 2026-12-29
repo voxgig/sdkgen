@@ -1384,7 +1384,7 @@ public class PipelineTest {
   public void passed_aBodyOfThemIsWrittenAsJsonAndATextGoesAsItIs() {
     Object[][] cases = {{fhMap("at", DAY, "nums", new double[] {1, 0.5}), "{\"at\":\"2026-01-02T03:04:05Z\",\"nums\":[1,0.5]}"},
         {Set.of(5), "[5]"}, {new Home("s", null), "{\"street\":\"s\",\"since\":null}"},
-        {5, "5"}, {false, "false"}, {"a=1", "a=1"}};
+        {5, "5"}, {false, "false"}, {"a=1", "a=1"}, {new StringBuilder("a=1"), "a=1"}};
     for (Object[] each : cases) {
       assertEquals(each[1], sentBody(each[0]));
     }

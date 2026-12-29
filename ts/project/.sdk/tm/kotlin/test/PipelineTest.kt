@@ -1722,7 +1722,7 @@ class PipelineTest {
   fun passed_aBodyOfThemIsWrittenAsJsonAndATextGoesAsItIs() {
     for ((body, wanted) in listOf(
       fhMap("at", day, "nums", doubleArrayOf(1.0, 0.5)) to """{"at":"2026-01-02T03:04:05Z","nums":[1,0.5]}""",
-      setOf(5) to "[5]", 5 to "5", false to "false", "a=1" to "a=1")) {
+      setOf(5) to "[5]", 5 to "5", false to "false", "a=1" to "a=1", StringBuilder("a=1") to "a=1")) {
       assertEquals(wanted, sentBody(body))
     }
   }

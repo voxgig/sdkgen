@@ -3017,7 +3017,8 @@ object SdkTestMain {
   private def testPassedBody(): Unit = {
     for ((body, wanted) <- Seq[(Any, String)](
         Map("at" -> DAY, "nums" -> Array(1.0, 0.5)) -> "{\"at\":\"2026-01-02T03:04:05Z\",\"nums\":[1,0.5]}",
-        Set(5) -> "[5]", Home("s", Nil) -> "{\"street\":\"s\",\"since\":[]}", 5 -> "5", false -> "false", "a=1" -> "a=1")) {
+        Set(5) -> "[5]", Home("s", Nil) -> "{\"street\":\"s\",\"since\":[]}", 5 -> "5", false -> "false", "a=1" -> "a=1",
+        new java.lang.StringBuilder("a=1") -> "a=1")) {
       eq("passed.body." + body, wanted, passedBody(body))
     }
     val loop = om("n" -> I(1))

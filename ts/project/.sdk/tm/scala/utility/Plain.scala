@@ -34,7 +34,7 @@ object Plain {
 
   private def plainParts(value: Object, within: List[Object]): Object = value match {
     case map: JMap[_, _] => plainMap(map.asInstanceOf[JMap[Object, Object]], within)
-    case map: scala.collection.Map[_, _] => plainMap(mapOf(map), within)
+    case map: scala.collection.Map[_, _] => plainMap(mapOf(map.iterator.map((key, held) => (key, held))), within)
     case list: JList[_] => plainList(list.asInstanceOf[JList[Object]], within)
     case option: Option[_] => plainIn(option.getOrElse(null).asInstanceOf[Object], within)
     case option: java.util.Optional[_] => plainIn(option.orElse(null).asInstanceOf[Object], within)

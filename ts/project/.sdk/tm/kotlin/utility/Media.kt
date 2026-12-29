@@ -94,7 +94,8 @@ object Media {
   // Bytes, a stream and a text go as given, but a text on a point that declares
   // a JSON body is JSON, as every other value is.
   fun requestBody(point: Any?, body: Any): Any = when {
-    body is ByteArray || body is InputStream || (body is String && !isJsonRequest(point)) -> body
+    body is ByteArray || body is InputStream -> body
+    body is CharSequence && !isJsonRequest(point) -> body.toString()
     else -> jsonBody(body)
   }
 

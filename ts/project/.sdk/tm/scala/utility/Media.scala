@@ -106,7 +106,7 @@ object Media {
   // a JSON body is JSON, as every other value is.
   def requestBody(point: Object, body: Object): Object = body match {
     case _: Array[Byte] | _: java.io.InputStream => body
-    case _: String if !isJsonRequest(point) => body
+    case text: CharSequence if !isJsonRequest(point) => text.toString
     case _ => Plain.jsonBody(body)
   }
 

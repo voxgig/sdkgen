@@ -161,10 +161,17 @@ public static partial class SdkUtility
         {
             return el.EnumerateArray().Select(NativeOf).ToList();
         }
-        if (JsonValueKind.Number != el.ValueKind || el.TryGetInt64(out _) ||
-            el.GetRawText() == el.GetDouble().ToString("R", CultureInfo.InvariantCulture))
+        if (JsonValueKind.Number != el.ValueKind)
         {
             return JsonToNative(el);
+        }
+        if (el.TryGetInt64(out var whole))
+        {
+            return whole;
+        }
+        if (el.GetRawText() == el.GetDouble().ToString("R", CultureInfo.InvariantCulture))
+        {
+            return el.GetDouble();
         }
         if (el.TryGetDecimal(out var exact) && el.GetRawText() == exact.ToString(CultureInfo.InvariantCulture))
         {

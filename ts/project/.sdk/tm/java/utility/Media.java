@@ -132,11 +132,10 @@ public final class Media {
   // Bytes, a stream and a text go as given, but a text on a point that declares
   // a JSON body is JSON, as every other value is.
   static Object requestBody(Object point, Object body) {
-    if (body instanceof byte[] || body instanceof InputStream
-        || (body instanceof String && !isJsonRequest(point))) {
+    if (body instanceof byte[] || body instanceof InputStream) {
       return body;
     }
-    return Plain.jsonBody(Plain.plain(body));
+    return body instanceof CharSequence && !isJsonRequest(point) ? body.toString() : Plain.jsonBody(Plain.plain(body));
   }
 
   private static boolean hasHeader(Map<String, Object> headers, String name) {
