@@ -10,6 +10,8 @@ exports.matchExampleItems = matchExampleItems;
 exports.fileCallItems = fileCallItems;
 exports.slotMatchItems = slotMatchItems;
 exports.sessionMatchItems = sessionMatchItems;
+exports.fileExampleText = fileExampleText;
+exports.isIfMatch = isIfMatch;
 exports.matchArg = matchArg;
 exports.heldMatch = heldMatch;
 exports.listMatchArg = listMatchArg;
@@ -116,6 +118,14 @@ function sessionMatchItems(ent) {
         const { params = [] } = (0, opShape_1.activeArgs)((0, opShape_1.exampleReach)(ent, op).pt?.g);
         return requiredItems(ent, op).filter((it) => !params.some((p) => p.n === it.name));
     }).reduce(opShape_1.withMore);
+}
+// Takes `*` from a caller that knows no entity tag: any stored file meets it.
+function isIfMatch(it) {
+    return 'header' === it.in && 'if-match' === String(it.wire).toLowerCase();
+}
+// The text a file example gives an argument: the entity's id, `*` for If-Match, or its own name.
+function fileExampleText(ent, it) {
+    return it.name === (0, opShape_1.entityIdField)(ent) ? ent.name + '_id' : isIfMatch(it) ? '*' : it.name;
 }
 function matchArg(language, ent, op, idF, idLit) {
     const items = requiredItems(ent, op);

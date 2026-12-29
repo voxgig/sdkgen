@@ -121,6 +121,18 @@ function sessionMatchItems(ent: any): OpShapeItem[] {
 }
 
 
+// Takes `*` from a caller that knows no entity tag: any stored file meets it.
+function isIfMatch(it: OpShapeItem): boolean {
+  return 'header' === it.in && 'if-match' === String(it.wire).toLowerCase()
+}
+
+
+// The text a file example gives an argument: the entity's id, `*` for If-Match, or its own name.
+function fileExampleText(ent: any, it: OpShapeItem): string {
+  return it.name === entityIdField(ent) ? ent.name + '_id' : isIfMatch(it) ? '*' : it.name
+}
+
+
 function matchArg(
   language: Language, ent: any, op: string, idF: string | null, idLit: string
 ): string {
@@ -394,6 +406,8 @@ export {
   fileCallItems,
   slotMatchItems,
   sessionMatchItems,
+  fileExampleText,
+  isIfMatch,
   matchArg,
   heldMatch,
   listMatchArg,

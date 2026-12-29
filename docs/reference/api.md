@@ -796,6 +796,9 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   answered gives.
   **`fileCallItems(ent, op)`** — the members a file example passes to an
   operation itself: the id, then what else the call requires.
+- **`fileExampleText(ent, item)`** — the text a file example gives one of
+  these members whose type is text: `<entity>_id` for the id, `*` for the
+  `If-Match` header, and the member's own name for any other.
 - **`CODECS`** — the codec names: `form`, `multipart`, `raw` and `handle`.
 - **`CODEC_DIR`** — `codec`, the directory a target keeps one source per
   codec in.

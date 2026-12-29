@@ -1,5 +1,5 @@
 import {
-  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
   fileMethods, entitySession, fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
@@ -24,9 +24,8 @@ const LOCALS = [
 
 // What a file example passes, as the pairs of a cmap.
 function examplePairs(ent: any, items: any[]): string[] {
-  const idF = entityIdField(ent)
   return items.map((it: any) =>
-    cString(it.name) + ', ' + cLit(it.type, it.name === idF ? ent.name + '_id' : it.name))
+    cString(it.name) + ', ' + cLit(it.type, fileExampleText(ent, it)))
 }
 
 

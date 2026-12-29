@@ -1,5 +1,5 @@
 import {
-  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
   fact, optionPath,
 } from '@voxgig/sdkgen'
@@ -22,10 +22,9 @@ type Item = { name: string, code: string }
 
 // What a file example passes, each with the literal the example writes for it.
 function exampleItems(ent: any, items: any[]): Item[] {
-  const idF = entityIdField(ent)
   return javaMapItems(items).map((it: any) => ({
     name: it.name,
-    code: javaLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
+    code: javaLit(it.type, fileExampleText(ent, it)),
   }))
 }
 

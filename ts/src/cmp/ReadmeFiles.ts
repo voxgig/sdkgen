@@ -6,6 +6,8 @@ import { atTier } from '../helpers/codec'
 import {
   carriedItems, carriedUses, entitySession, entitySlots, handlePoints, slotMedia,
 } from '../helpers/opShape'
+import type { BinarySlot, OpShapeItem } from '../helpers/opShape'
+import { fileCallItems, isIfMatch, sessionMatchItems, slotMatchItems } from '../helpers/opExample'
 import { featureDocs, codeList } from './FeatureDocs'
 import { optionPath } from '../helpers/optionkey'
 
@@ -120,6 +122,23 @@ gives the endpoint's arguments: path parameters, which the record can give
 too, and any in the query, a header or a cookie.`
 
 
+// Follows an example that gives If-Match `*`.
+function tagNote(items: OpShapeItem[]): string {
+  const tag = items.find(isIfMatch)
+  return null == tag ? '' : `With \`*\` for \`${tag.name}\`, the request succeeds only where a file is there
+already; with that file's ETag, only while the file is unchanged.
+
+`
+}
+
+
+// The same for the slot an example takes, the first that is read or written.
+function slotNote(entity: any, slots: BinarySlot[], way: 'read' | 'write'): string {
+  const slot = slots.find((s) => null != s[way])
+  return null == slot ? '' : tagNote(slotMatchItems(entity, slot, way))
+}
+
+
 // The sections of an entity's REFERENCE entry on its files: its slots, or
 // the upload session it is. Called from inside a target's own reference.
 const ReadmeRefFiles = cmp(function ReadmeRefFiles(props: any) {
@@ -225,7 +244,7 @@ read or a write the slot does not offer with \`binary_slot_direction\`.
 ${lang.read}
 \`\`\`
 
-`)
+${slotNote(entity, slots, 'read')}`)
   }
 
   if (null != lang.write && slots.some((s: any) => null != s.write)) {
@@ -235,7 +254,7 @@ ${lang.read}
 ${lang.write}
 \`\`\`
 
-`)
+${slotNote(entity, slots, 'write')}`)
   }
 
   if (shown.includes('save') && shown.includes('token') && null != lang.resumeOption &&
@@ -333,7 +352,7 @@ those the token binds.
 ${lang.sessionExample}
 \`\`\`
 
-`)
+${tagNote([...fileCallItems(entity, 'create'), ...sessionMatchItems(entity)])}`)
   }
 })
 
@@ -373,8 +392,9 @@ ${example}
 `)
   }
 
+  const note = null == example ? '' : slotNote(entity, slots, reads ? 'read' : 'write')
   Content(`
-[REFERENCE.md](REFERENCE.md) lists every method of the handle.
+${note}[REFERENCE.md](REFERENCE.md) lists every method of the handle.
 
 `)
 })

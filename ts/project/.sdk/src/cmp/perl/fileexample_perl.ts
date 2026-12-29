@@ -1,5 +1,5 @@
 import {
-  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
   fact, optionPath,
 } from '@voxgig/sdkgen'
@@ -34,10 +34,9 @@ function perlValue(type: any, placeholder: string): { code: string, value: any }
 
 // What a file example passes, each with its value.
 function exampleItems(ent: any, items: any[]): Item[] {
-  const idF = entityIdField(ent)
   return items.map((it: any) => ({
     name: it.name,
-    ...perlValue(it.type, it.name === idF ? ent.name + '_id' : it.name),
+    ...perlValue(it.type, fileExampleText(ent, it)),
   }))
 }
 
@@ -241,7 +240,7 @@ function attempts(model: any): number {
 
 // What the examples read, for the test that runs them: each entity with a
 // slot gets a record under every value they pass, whichever of them is its
-// id, and each slot it reads holds content of the declared media type. Where
+// id, and each slot holds content of the media type it answers. Where
 // a download resumes, the mock cuts the first save's every attempt short, so
 // its example has a token to resume from.
 function fileSeed(model: any, entities: any[], target: any): {
@@ -266,10 +265,10 @@ function fileSeed(model: any, entities: any[], target: any): {
       }
       if (null != s.read) {
         exampleItems(ent, slotMatchItems(ent, s, 'read')).forEach((it) => { record[it.name] = it.value })
-        held['' === s.name ? '$body' : s.name] = {
-          data: content,
-          type: slotMedia(ent, s).read || 'application/octet-stream',
-        }
+      }
+      held['' === s.name ? '$body' : s.name] = {
+        data: content,
+        type: slotMedia(ent, s).read || 'application/octet-stream',
       }
     }
     // A slot whose route names no record reads the entity's first by key:
