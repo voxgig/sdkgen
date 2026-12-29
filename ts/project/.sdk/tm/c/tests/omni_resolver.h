@@ -18,8 +18,8 @@
  *    omnivx_tomni below convert whole values in both directions, and the
  *    ownership rule is the SDK's own (core/sdk.h): omni values are
  *    pool-owned and freed in one go by omni_pool_free; voxgig values the
- *    bridge creates for a subject are released after the call, and values
- *    the SDK pipeline builds are never released at all.
+ *    bridge creates for a subject, and the one the subject answers with,
+ *    are released after the call.
  *
  * 2. "NO ARGUMENT" AND "NULL" ARE NATIVELY DISTINCT. The corpus carries
  *    entries with no `in`, `args` or `ctx`, meaning "call the subject with

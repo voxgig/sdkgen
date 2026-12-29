@@ -4,7 +4,7 @@
 // network conditions (latency, first-N failures, connection errors, offline)
 // — see make_netsim below.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -163,15 +163,13 @@ static voxgig_value* pick_point(voxgig_value* points) {
 }
 
 // select marks each child it reads, and the point is the shared config's, so
-// it reads a copy, released here with what select chose from it.
+// it reads a copy.
 static voxgig_value* reqd_names(voxgig_value* point, const char* kind) {
   voxgig_value* args_copy = voxgig_clone(getpath2(point, "args", kind));
   voxgig_value* reqd_args = voxgig_select(args_copy, cmap(1, "reqd", v_bool(true)));
-  voxgig_release(args_copy);
   voxgig_value* reqd_spec =
       clist(3, v_str("`$EACH`"), v_str(""), v_str("`$KEY.name`"));
   voxgig_value* reqd = voxgig_transform(reqd_args, reqd_spec, NULL);
-  voxgig_release(reqd_args);
   if (!voxgig_is_list(reqd)) reqd = v_list();
   return reqd;
 }
@@ -450,6 +448,17 @@ typedef struct {
   size_t cap;
 } TestState;
 
+static void state_free(void* ptr) {
+  TestState* ts = (TestState*)ptr;
+  for (size_t i = 0; i < ts->nslots; i++) {
+    StoredSlot* s = &ts->slots[i];
+    void* held[] = { s->entity, s->id, s->slot, s->data, s->type, s->etag, s->digest };
+    for (size_t j = 0; j < sizeof(held) / sizeof(held[0]); j++) free(held[j]);
+  }
+  free(ts->slots);
+  free(ts);
+}
+
 static char* dup_n(const void* data, size_t n) {
   char* out = (char*)malloc(n + 1);
   if (0 < n) memcpy(out, data, n);
@@ -623,12 +632,16 @@ static uint8_t* body_bytes(voxgig_value* body, size_t* len) {
   uint8_t* out = (uint8_t*)malloc(1);
   if (!voxgig_is_func(body)) return out;
   for (;;) {
-    voxgig_value* chunk = call_vfn(body, voxgig_new_undef());
-    if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) break;
-    size_t n = voxgig_string_len(chunk);
-    out = (uint8_t*)realloc(out, *len + n + 1);
-    memcpy(out + *len, voxgig_as_string(chunk), n);
-    *len += n;
+    v_scope* step = scope_step();
+    voxgig_value* chunk = call_vfn(body, v_noval());
+    size_t n = voxgig_is_string(chunk) ? voxgig_string_len(chunk) : 0;
+    if (0 < n) {
+      out = (uint8_t*)realloc(out, *len + n + 1);
+      memcpy(out + *len, voxgig_as_string(chunk), n);
+      *len += n;
+    }
+    scope_close(step);
+    if (0 == n) break;
   }
   return out;
 }
@@ -781,6 +794,11 @@ static voxgig_value* slot_next(void* ud, voxgig_value* arg) {
   return out;
 }
 
+static void slot_stream_free(void* ud) {
+  free(((SlotStream*)ud)->data);
+  free(ud);
+}
+
 // An answer of bytes: a stream in chunks, as a streaming transport gives
 // one, and the whole as the body.
 static voxgig_value* bytes_answer(int64_t status, const char* text, voxgig_value* headers,
@@ -792,7 +810,7 @@ static voxgig_value* bytes_answer(int64_t status, const char* text, voxgig_value
     st->data = (uint8_t*)dup_n(data, len);
     st->len = len;
     setp(out, "body", voxgig_new_string_n((const char*)data, len));
-    setp(out, "stream", vfn(slot_next, st));
+    setp(out, "stream", v_closure(slot_next, st, slot_stream_free));
   }
   return out;
 }
@@ -1204,40 +1222,44 @@ static voxgig_value* test_netsim_fn(Fetcher* self, Context* ctx, const char* url
     *err = context_make_error(ctx, "request_aborted", "request aborted");
     return NULL;
   }
-  voxgig_value* res = st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  voxgig_value* res = fetcher_call(st->inner, ctx, url, fetchdef, err);
   return NULL == *err ? transfer_faults_apply(st->faults, ctx, res, fetchdef) : res;
 }
 
 // ---- fixture id normalisation (walk callback) -----------------------------
 
+static void fix_id(voxgig_value* key, voxgig_value* val, voxgig_value* path, voxgig_value* config) {
+  setp(val, "id", v_str(voxgig_as_string(key)));
+  voxgig_value* entname = voxgig_getelem(path, v_int(0), NULL);
+  if (!voxgig_is_string(entname)) return;
+  const char* declared = declared_id_field(config, voxgig_as_string(entname));
+  voxgig_list* own = voxgig_as_list(own_id_fields(config, voxgig_as_string(entname)));
+  for (size_t i = 0; i < own->len; i++) {
+    const char* id_field = voxgig_as_string(own->items[i]);
+    voxgig_value* had = getp(val, id_field);
+    // A seed that says what its route's parameter holds keeps it.
+    bool given = !v_is_noval(had) && !v_is_null(had);
+    if (given && (NULL == declared || 0 != strcmp(declared, id_field))) continue;
+    setp(val, id_field, v_str(voxgig_as_string(key)));
+  }
+}
+
 static voxgig_value* fix_ids(voxgig_value* key, voxgig_value* val, voxgig_value* parent,
                              voxgig_value* path, void* ud) {
   (void)parent;
-  if (voxgig_size(path) == 2) {
-    if (voxgig_is_map(val) && voxgig_is_string(key)) {
-      setp(val, "id", v_str(voxgig_as_string(key)));
-      voxgig_value* entname = voxgig_getelem(path, v_int(0), NULL);
-      if (!voxgig_is_string(entname)) return voxgig_retain(val);
-      const char* declared = declared_id_field((voxgig_value*)ud, voxgig_as_string(entname));
-      voxgig_list* own = voxgig_as_list(own_id_fields((voxgig_value*)ud, voxgig_as_string(entname)));
-      for (size_t i = 0; i < own->len; i++) {
-        const char* id_field = voxgig_as_string(own->items[i]);
-        voxgig_value* had = getp(val, id_field);
-        // A seed that says what its route's parameter holds keeps it.
-        bool given = !v_is_noval(had) && !v_is_null(had);
-        if (given && (NULL == declared || 0 != strcmp(declared, id_field))) continue;
-        setp(val, id_field, v_str(voxgig_as_string(key)));
-      }
-    }
+  if (2 == voxgig_size(path) && voxgig_is_map(val) && voxgig_is_string(key)) {
+    v_scope* step = scope_step();
+    fix_id(key, val, path, (voxgig_value*)ud);
+    scope_close(step);
   }
-  return voxgig_retain(val);
+  return v_keep(val);
 }
 
 // ---- feature vtable -------------------------------------------------------
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -1256,19 +1278,18 @@ static void test_init(Feature* f, Context* ctx, voxgig_value* options) {
   if (!voxgig_is_map(entity)) entity = v_map();
 
   if (ctx->client) {
+    free(ctx->client->mode);
     ctx->client->mode = strdup("test");
   }
 
   // Ensure entity ids are correct.
   voxgig_walk(entity, fix_ids, NULL, VOXGIG_MAXDEPTH, ctx->config);
 
-  TestState* ts = (TestState*)calloc(1, sizeof(TestState));
+  TestState* ts = (TestState*)v_defer(calloc(1, sizeof(TestState)), state_free);
   ts->entity = entity;
   seed_slots(ts, getp(options, "binary"));
   tf->state = ts;
-  Fetcher* test_fetcher = (Fetcher*)calloc(1, sizeof(Fetcher));
-  test_fetcher->fn = test_transport_fn;
-  test_fetcher->state = ts;
+  Fetcher* test_fetcher = fetcher_new(test_transport_fn, ts);
 
   // Optional network behaviour simulation over the mock transport. Enabled
   // per test via test_sdk({"net": ...}, ...). When `net` is absent the mock
@@ -1278,15 +1299,12 @@ static void test_init(Feature* f, Context* ctx, voxgig_value* options) {
   if (v_is_noval(net)) {
     util->fetcher = test_fetcher;
   } else {
-    TestNetsimState* ns = (TestNetsimState*)calloc(1, sizeof(TestNetsimState));
+    TestNetsimState* ns = (TestNetsimState*)v_defer(calloc(1, sizeof(TestNetsimState)), free);
     ns->net = net;
     ns->inner = test_fetcher;
     ns->calls = 0;
     ns->faults = transfer_faults_new(getp(net, "body"), net);
-    Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-    wrapped->fn = test_netsim_fn;
-    wrapped->state = ns;
-    util->fetcher = wrapped;
+    util->fetcher = fetcher_new(test_netsim_fn, ns);
   }
 }
 
@@ -1314,7 +1332,7 @@ static voxgig_value* test_track(Feature* f) {
     }
     setp(rec, '\0' == s->slot[0] ? "$body" : s->slot, describe_slot(s));
   }
-  return cmap(1, "slots", out);
+  return v_handed(cmap(1, "slots", out));
 }
 
 static TestFeature* test_feature_of(ProjectNameSDK* client) {
@@ -1327,12 +1345,17 @@ static TestFeature* test_feature_of(ProjectNameSDK* client) {
 
 voxgig_value* test_slots(ProjectNameSDK* client) {
   TestFeature* tf = test_feature_of(client);
-  return NULL == tf ? voxgig_new_undef() : getp(test_track((Feature*)tf), "slots");
+  v_scope* scope = scope_open();
+  return scope_out(scope, NULL == tf ? v_noval() : getp(feature_track((Feature*)tf), "slots"),
+    NULL);
 }
 
 void test_seed_slots(ProjectNameSDK* client, voxgig_value* seeds) {
   TestFeature* tf = test_feature_of(client);
-  if (NULL != tf && NULL != tf->state) seed_slots(tf->state, seeds);
+  if (NULL == tf || NULL == tf->state) return;
+  v_scope* scope = scope_open();
+  seed_slots(tf->state, seeds);
+  scope_close(scope);
 }
 
 static const FeatureVT TEST_VT = {
@@ -1340,9 +1363,9 @@ static const FeatureVT TEST_VT = {
 };
 
 Feature* feature_test_new(void) {
-  TestFeature* tf = (TestFeature*)calloc(1, sizeof(TestFeature));
+  TestFeature* tf = (TestFeature*)v_defer(calloc(1, sizeof(TestFeature)), free);
   tf->base.vt = &TEST_VT;
-  tf->name = strdup("test");
+  tf->name = "test";
   tf->active = true; // matches rust new()
   tf->add_opts = NULL;
   tf->options = voxgig_new_undef();

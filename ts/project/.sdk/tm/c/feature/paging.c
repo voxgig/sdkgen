@@ -9,7 +9,7 @@
 // (`pageParam`, `limitParam`, `cursorParam`), the page size (`limit`) and
 // the start page (`startPage`, default 1) are configurable.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdlib.h>
@@ -36,7 +36,7 @@ static const char* const PAGING_SIZES[] = {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -893,7 +893,7 @@ static void paging_read(PagingFeature* pf, Context* ctx, bool empty) {
   }
 
   ctx->result->paging = paging;
-  pf->last = paging;
+  v_hold(&pf->last, paging);
 
   if (ctx->ctrl) {
     // The Context shares the caller's paging map by pointer, so refill it in
@@ -931,12 +931,13 @@ static const FeatureVT PAGING_VT = {
 };
 
 Feature* feature_paging_new(void) {
-  PagingFeature* pf = (PagingFeature*)calloc(1, sizeof(PagingFeature));
+  PagingFeature* pf = (PagingFeature*)v_defer(calloc(1, sizeof(PagingFeature)), free);
   pf->base.vt = &PAGING_VT;
-  pf->name = strdup("paging");
+  pf->name = "paging";
   pf->active = true; // matches rust new() (overridden by init from options)
   pf->add_opts = NULL;
   pf->options = voxgig_new_undef();
-  pf->last = voxgig_new_undef();
+  pf->last = v_noval();
+  v_slot(&pf->last);
   return (Feature*)pf;
 }

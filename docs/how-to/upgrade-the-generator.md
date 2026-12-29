@@ -7015,8 +7015,9 @@ transport hands over values that its text does not give, as the mock of the
 `test` feature does, the entry keeps a copy of them, as
 [the `cache` reference](../reference/features.md#cache) describes.
 
-A C or Zig SDK never frees the values of a call. There, each answer from the
-cache now adds its parsed body to the memory the program holds.
+A Zig SDK never frees the values of a call, nor does a C SDK from before 5.9.0.
+There, each answer from the cache now adds its parsed body to the memory the
+program holds.
 
 ### Give a transport's answer a `body` only where it has one
 
@@ -7365,14 +7366,15 @@ program calls changes. For 40 entities of ten fields:
 | Target | The shared code | `entity/` before | `entity/` now |
 | --- | --- | --- | --- |
 | `go` | `entity/entity_base.go` | 754 KB | 345 KB |
-| `c` | `core/entity_base.h` and `core/entity_base.c` | 779 KB | 307 KB |
+| `c` | `core/entity_base.h` and `core/entity_base.c` | 779 KB | 323 KB |
 | `rust` | `core/entity_base.rs` | 818 KB | 366 KB |
 | `zig` | `core/entity_base.zig` | 707 KB | 371 KB |
 
 A project that keeps an edited copy of the entity fragment,
 `Entity.fragment.<ext>`, in its `.sdk/src/cmp/<target>/fragment/` moves an edit
 of the shared code to `EntityBase.fragment.<ext>`, beside it. A copy that holds
-the old code still generates and builds.
+the old code still generates and builds, except in C, where
+[a call now frees what it made](#expect-a-call-of-a-c-sdk-to-free-what-it-made).
 
 In Go, a file of your own in the `entity` package makes an entity with its
 constructor, since a struct literal no longer names the shared fields. In C, an
@@ -7393,14 +7395,14 @@ generation has nothing left to change.
 
 An operation copied the body of its answer two or three times on its way to the
 entity, in every target but TypeScript and JavaScript, so a long answer took
-several times its size in memory. A C or Zig SDK, which never frees the values
-of a call, kept each of those copies. Where the model gives a plain path to the
-record, such as `` `body` `` or `` `body.item` ``, a `load`, `create`, `update`,
-`patch` or `remove` now takes the record as it was read, and a `list` copies
-each record once. In Zig, each of them copies its record once. The data of a
-request is copied once as well, where it was copied twice. With the SDK's own
-transport, the `cache` feature no longer parses an answer a second time before
-it stores it.
+several times its size in memory. A Zig SDK, which never frees the values of a
+call, kept each of those copies, as a C SDK did before this version. Where the
+model gives a plain path to the record, such as `` `body` `` or
+`` `body.item` ``, a `load`, `create`, `update`, `patch` or `remove` now takes
+the record as it was read, and a `list` copies each record once. In Zig, each of
+them copies its record once. The data of a request is copied once as well, where
+it was copied twice. With the SDK's own transport, the `cache` feature no longer
+parses an answer a second time before it stores it.
 
 What a program gets is the same, and `data()` still gives it a copy. Two kinds
 of code of your own can tell the difference, as they could in TypeScript and
@@ -7452,6 +7454,66 @@ On Windows, the clock that a `py` SDK reads moves about 16 ms at once in Python
 reached it, and the call then failed without the code `timeout`. It now always
 has the code. If your program catches such an error by its message, `timed out`,
 it can look at `err.code` instead.
+
+### Expect a call of a C SDK to free what it made
+
+A function of yours that keeps a value it was given during a call, such as the
+fetch definition of a `system.fetch` or the record of a sink, could read it
+afterwards. It now reads freed memory, unless it takes a reference with
+`voxgig_retain`:
+
+```c
+voxgig_value* definition = voxgig_list_get(voxgig_as_list(args), 1);
+LAST = voxgig_retain(definition); // It was: LAST = definition;
+```
+
+A C SDK never freed the values of a call, and it now frees them when the call
+returns. Nothing reports a function that lacks the line, so look through those
+that your program gives the SDK. A build of both with `-fsanitize=address` stops
+at the first read of freed memory. In such a function:
+
+- The text that `get_str` or `voxgig_as_string` gives lives as long as its
+  value. Copy it to keep it.
+- The value that the function answers with becomes the SDK's. Retain it to keep
+  it too.
+- The `Context` that a feature's hook is given ends with the call, with the
+  spec, the response, and the result it points to. A hook can retain a value
+  they hold, such as `ctx->result->body`, but can't keep the structs.
+- Release only a reference that the function took. Before, one release too many
+  could do no harm.
+
+A program that frees nothing works as it did, and keeps only what it built and
+what it was handed. These functions, new in this version, free the rest:
+
+| What you hold | What frees it |
+| --- | --- |
+| An entity, which its own operations return again | `entity_free`, once |
+| What `list` returned, with its entities | `entity_list_free` |
+| An error | `pn_error_free` |
+| The client, before its entities or after them | `<name>_sdk_free` |
+
+If your program has a function of its own by one of these names, rename it, or
+the program no longer builds. A value that you built, or that `data` or
+`direct()` returned, goes with `voxgig_release`, as before. The README of the
+SDK shows a program that frees everything it holds. After 20,000 loads and
+lists, such a program took 5 MB of memory, where it took 527 MB before, and its
+calls took no longer.
+
+If your project keeps an edited copy of a C template or component in its `.sdk`,
+move the edit into the new text, and don't keep the old file whole. A source of
+the SDK now includes `scope.h` in place of `sdk.h`. What it is handed is then
+recorded, and released once, when the call ends:
+
+- `voxgig_release` doesn't compile there, so drop it from your edit.
+- A reference that `voxgig_retain` takes there ends with the call too. To keep a
+  value past it, set the field with `v_hold`, and name the field once with
+  `v_slot` where its struct is made, as the bundled features do.
+- The old copy of an entity's or an operation's fragment stops the build, and
+  so does the old copy of most utilities. The old copy of a bundled feature
+  builds and works, and never frees the values it always kept.
+
+A source or a feature of your own that includes `sdk.h` needs no such edit. It
+frees what it takes, as a program does.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

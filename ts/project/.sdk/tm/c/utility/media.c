@@ -2,7 +2,7 @@
 // (the model's `rs`) for the Accept header, and `body` (the model's `rb`)
 // for the request body.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdlib.h>
@@ -128,9 +128,7 @@ void media_headers(voxgig_value* point, voxgig_value* headers) {
       voxgig_value* val = hm->entries[j - 1].value;
       if (ieq_n(key, strlen(key), "content-type") && voxgig_is_string(val) &&
           media_is_json(voxgig_as_string(val))) {
-        voxgig_value* dk = voxgig_new_string(key);
-        voxgig_delprop(headers, dk);
-        voxgig_release(dk);
+        voxgig_delprop(headers, voxgig_new_string(key));
       }
     }
     if (!has_header(headers, "content-type")) setp(headers, "content-type", v_str(media));

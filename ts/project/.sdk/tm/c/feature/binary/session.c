@@ -4,8 +4,9 @@
 // goes on the wire. It reaches the feature only through BinarySessionHost.
 //
 // The record of a session lives on its entity instance (EntityVT
-// session_state): C has no weak map, and an entity is never freed.
+// session_state), as C has no weak map, and is freed with it.
 
+#include "scope.h"
 #include "BinaryFeature.h"
 #include "ascii.h"
 
@@ -42,6 +43,17 @@ static BinarySessionState* state_of(Entity* e) {
     (*slot)->offset = -1;
   }
   return *slot;
+}
+
+void binary_session_forget(Entity* e) {
+  BinarySessionState** slot = NULL == e->vt->session_state ? NULL : e->vt->session_state(e);
+  BinarySessionState* state = NULL == slot ? NULL : *slot;
+  if (NULL == state) return;
+  *slot = NULL;
+  free(state->location);
+  free(state->origin);
+  free(state->sha256);
+  free(state);
 }
 
 static void set_text(char** at, const char* value) {
@@ -369,12 +381,14 @@ static void run_named(Entity* e, const char* op, BinaryField* body, voxgig_value
                       PNError** err) {
   voxgig_value* data = voxgig_new_map();
   size_t n = NULL == body ? 0 : 1;
-  if (0 == strcmp(op, "load")) e->vt->load(e, data, ctrl, err);
-  else if (0 == strcmp(op, "update")) entity_update_with(e, data, body, n, ctrl, err);
-  else if (0 == strcmp(op, "patch")) entity_patch_with(e, data, body, n, ctrl, err);
-  else if (0 == strcmp(op, "create")) entity_create_with(e, data, body, n, ctrl, err);
-  else if (0 == strcmp(op, "remove")) e->vt->remove(e, data, ctrl, err);
-  else *err = unsupported_op(op, e->vt->get_name(e));
+  PNError* failed = NULL;
+  if (0 == strcmp(op, "load")) e->vt->load(e, data, ctrl, &failed);
+  else if (0 == strcmp(op, "update")) entity_update_with(e, data, body, n, ctrl, &failed);
+  else if (0 == strcmp(op, "patch")) entity_patch_with(e, data, body, n, ctrl, &failed);
+  else if (0 == strcmp(op, "create")) entity_create_with(e, data, body, n, ctrl, &failed);
+  else if (0 == strcmp(op, "remove")) e->vt->remove(e, data, ctrl, &failed);
+  else failed = unsupported_op(op, e->vt->get_name(e));
+  *err = pn_error_own(failed);
 }
 
 // The caller's ctrl, copied without its progress, with the transfer record.
@@ -384,7 +398,7 @@ static voxgig_value* run_ctrl(voxgig_value* ctrl, BinaryTransfer* t) {
     voxgig_map* m = voxgig_as_map(ctrl);
     for (size_t i = 0; i < m->len; i++) {
       if (0 != strcmp(m->entries[i].key, "progress")) {
-        setp(out, m->entries[i].key, voxgig_retain(m->entries[i].value));
+        setp(out, m->entries[i].key, m->entries[i].value);
       }
     }
   }
@@ -435,7 +449,7 @@ static PNError* read_offset(const BinarySessionHost* host, Entity* e, const Bina
     transfer_done(&t);
     return unfit(ctx);
   }
-  voxgig_value* record = e->vt->data(e, NULL);
+  voxgig_value* record = v_own(e->vt->data(e, NULL));
   int64_t n = 0;
   out->offset = TRANSFER_INT_VALUE == at ? told : whole(getp(record, "offset"), &n) ? n : 0;
   out->size = TRANSFER_INT_VALUE == sized ? stated : whole(getp(record, "size"), &n) ? n : -1;
@@ -539,6 +553,9 @@ typedef struct {
   int rewinds;
   bool signals;
   bool complete;
+  int64_t chunk;
+  int64_t failures;
+  Report report;
 } Loop;
 
 // An offset the server states: whole, within what was sent and the size;
@@ -589,6 +606,70 @@ static PNError* reread(Loop* l) {
 
 static bool cancelled(PNError* err, voxgig_value* ctrl) {
   return code_is(err, "request_aborted") || signal_cancelled(getp(ctrl, "signal"));
+}
+
+// One append, and what its answer says of the offset.
+static PNError* turn(Loop* l) {
+  Context* ctx = l->ctx;
+  int64_t size = l->size;
+  int64_t length = l->chunk < size - l->offset ? l->chunk : size - l->offset;
+  int64_t end = l->offset + length;
+  bool final = end == size;
+  if (l->sent < end) l->sent = end;
+  BinaryHeaders answer = { NULL, 0 };
+  PNError* err = append(l->host, l->e, l->def, l->dialect, l->c, l->offset, length, size, l->ctrl,
+    &answer);
+  if (NULL != err) {
+    if (cancelled(err, l->ctrl)) return err;
+    if (404 == err->status || 410 == err->status) return gone(ctx, err->status);
+    if (!replayable(l->c)) {
+      l->c->failed = true;
+      return code_is(err, "binary_source_spent") ? err : spent(ctx);
+    }
+    l->failures++;
+    l->report.attempt++;
+    return l->attempts <= l->failures ? err : reread(l);
+  }
+
+  int64_t moved = 0;
+  int told = l->dialect->offset_of(&answer, &moved);
+  int confirms = l->signals ? l->dialect->complete_of(&answer) : -1;
+  binary_headers_clear(&answer);
+  if (TRANSFER_INT_ABSENT == told) {
+    if (!(l->signals && final)) {
+      return conflict(ctx, "answered an append without the offset it reached");
+    }
+    if (1 != confirms) {
+      err = reread(l);
+      if (NULL != err) return err;
+      return l->complete ? NULL : conflict(ctx, "did not confirm the upload complete");
+    }
+    told = TRANSFER_INT_VALUE;
+    moved = size;
+  }
+  int64_t was = l->offset;
+  int64_t at = 0;
+  err = stated(l, told, moved, &at);
+  if (NULL == err) err = settle(l, at);
+  if (NULL != err) return err;
+  if (final && l->offset == size) {
+    if (!l->signals || 0 != confirms) {
+      l->complete = true;
+    } else {
+      err = reread(l);
+      if (NULL != err) return err;
+      if (!l->complete) return conflict(ctx, "did not confirm the upload complete");
+    }
+  } else if (l->offset <= was) {
+    l->failures++;
+    l->report.attempt++;
+    return l->failures < l->attempts ? NULL : conflict(ctx, "took no bytes of an append, more "
+      "often than the attempts option allows");
+  } else {
+    l->failures = 0;
+  }
+  report(&l->report, l->offset, size, false);
+  return NULL;
 }
 
 static PNError* loop(const BinarySessionHost* host, Entity* e, const BinarySessionDef* def,
@@ -645,78 +726,18 @@ static PNError* loop(const BinarySessionHost* host, Entity* e, const BinarySessi
   if (NULL != err) return err;
 
   Loop l = { host, e, def, dialect, state, c, ctrl, ctx, size, first.offset, first.offset,
-    first.offset, attempts, 0, NULL != dialect->complete_of, false };
+    first.offset, attempts, 0, NULL != dialect->complete_of, false, chunk, 0, rep };
   l.complete = l.offset == size && (!l.signals || 1 == first.complete);
-  int64_t failures = 0;
 
-  while (!l.complete) {
-    int64_t length = chunk < size - l.offset ? chunk : size - l.offset;
-    int64_t end = l.offset + length;
-    bool final = end == size;
-    if (l.sent < end) l.sent = end;
-    BinaryHeaders answer = { NULL, 0 };
-    err = append(host, e, def, dialect, c, l.offset, length, size, ctrl, &answer);
-    if (NULL != err) {
-      if (cancelled(err, ctrl)) return err;
-      if (404 == err->status || 410 == err->status) return gone(ctx, err->status);
-      if (!replayable(c)) {
-        c->failed = true;
-        return code_is(err, "binary_source_spent") ? err : spent(ctx);
-      }
-      failures++;
-      rep.attempt++;
-      if (attempts <= failures) return err;
-      PNError* again = reread(&l);
-      if (NULL != again) return again;
-      continue;
-    }
-
-    int64_t moved = 0;
-    int told = dialect->offset_of(&answer, &moved);
-    int confirms = l.signals ? dialect->complete_of(&answer) : -1;
-    binary_headers_clear(&answer);
-    if (TRANSFER_INT_ABSENT == told) {
-      if (!(l.signals && final)) {
-        return conflict(ctx, "answered an append without the offset it reached");
-      }
-      if (1 != confirms) {
-        err = reread(&l);
-        if (NULL != err) return err;
-        if (!l.complete) return conflict(ctx, "did not confirm the upload complete");
-        break;
-      }
-      told = TRANSFER_INT_VALUE;
-      moved = size;
-    }
-    int64_t was = l.offset;
-    int64_t at = 0;
-    err = stated(&l, told, moved, &at);
-    if (NULL == err) err = settle(&l, at);
-    if (NULL != err) return err;
-    if (final && l.offset == size) {
-      if (!l.signals || 0 != confirms) {
-        l.complete = true;
-      } else {
-        err = reread(&l);
-        if (NULL != err) return err;
-        if (!l.complete) return conflict(ctx, "did not confirm the upload complete");
-      }
-    } else if (l.offset <= was) {
-      failures++;
-      rep.attempt++;
-      if (attempts <= failures) {
-        return conflict(ctx, "took no bytes of an append, more often than the attempts option "
-          "allows");
-      }
-      continue;
-    } else {
-      failures = 0;
-    }
-    report(&rep, l.offset, size, false);
+  while (!l.complete && NULL == err) {
+    v_scope* step = scope_step();
+    err = turn(&l);
+    scope_out(step, NULL, &err);
+    pn_error_own(err);
   }
 
-  report(&rep, l.offset, size, true);
-  return NULL;
+  if (NULL == err) report(&l.report, l.offset, size, true);
+  return err;
 }
 
 static const char* plugin_name(const char* dialect) {
@@ -765,11 +786,11 @@ BinarySessionToken* binary_session_token(const BinarySessionHost* host, Entity* 
   (void)host;
   *err = NULL;
   BinarySessionState* state = state_of(e);
-  voxgig_value* record = e->vt->data(e, NULL);
+  voxgig_value* record = v_own(e->vt->data(e, NULL));
   voxgig_value* match = voxgig_new_map();
   voxgig_value* id = getp(record, "id");
   if (!v_is_noval(id) && !v_is_null(id)) setp(match, "id", id);
-  voxgig_value* own = e->vt->matchv(e, NULL);
+  voxgig_value* own = v_own(e->vt->matchv(e, NULL));
   if (voxgig_is_map(own)) {
     voxgig_map* m = voxgig_as_map(own);
     for (size_t i = 0; i < m->len; i++) {
@@ -856,8 +877,8 @@ Entity* binary_session_resume(const BinarySessionHost* host, Entity* e,
   capability(ctx, token->url, token->match);
 
   Entity* next = e->vt->make(e);
-  next->vt->matchv(next, match);
-  next->vt->data(next, match);
+  v_own(next->vt->matchv(next, match));
+  v_own(next->vt->data(next, match));
   BinarySessionState* state = state_of(next);
   state->offset = token->offset;
   state->size = token->size;

@@ -16,7 +16,7 @@
 //                         array under HTTP 200, so the status-driven path
 //                         in result_basic never sees them.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>

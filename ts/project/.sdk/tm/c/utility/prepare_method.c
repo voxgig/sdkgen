@@ -1,6 +1,6 @@
 // prepare_method utility (mirrors utility/prepare_method.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <string.h>

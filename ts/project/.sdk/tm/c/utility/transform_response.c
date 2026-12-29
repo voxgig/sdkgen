@@ -1,6 +1,6 @@
 // transform_response utility (mirrors utility/transform_response.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 // The path of a transform that is one plain path, else NULL: it reads a value
 // and shapes none, so its reader takes the value as it stands.

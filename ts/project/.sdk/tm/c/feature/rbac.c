@@ -8,7 +8,7 @@
 // allow when unspecified). Held permissions are the `permissions` list (a `*`
 // grants everything).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,7 +16,7 @@
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -65,7 +65,7 @@ static void rbac_track(RbacFeature* rf, Context* ctx, const char* required, bool
   setp(last, "op", v_str(opname));
   const char* action = op_action(ctx);
   if (action) setp(last, "action", v_str(action));
-  rf->last = clean_util(ctx, last);
+  v_hold(&rf->last, clean_util(ctx, last));
 }
 
 static void rbac_reject(RbacFeature* rf, Context* ctx, const char* required) {
@@ -136,8 +136,8 @@ static void rbac_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* rbac_track_snapshot(Feature* f) {
   RbacFeature* rf = (RbacFeature*)f;
-  return cmap(3, "allowed", v_num((double)rf->allowed),
-              "denied", v_num((double)rf->denied), "last", rf->last);
+  return v_handed(cmap(3, "allowed", v_num((double)rf->allowed),
+              "denied", v_num((double)rf->denied), "last", rf->last));
 }
 
 static const FeatureVT RBAC_VT = {
@@ -146,15 +146,16 @@ static const FeatureVT RBAC_VT = {
 };
 
 Feature* feature_rbac_new(void) {
-  RbacFeature* rf = (RbacFeature*)calloc(1, sizeof(RbacFeature));
+  RbacFeature* rf = (RbacFeature*)v_defer(calloc(1, sizeof(RbacFeature)), free);
   rf->base.vt = &RBAC_VT;
-  rf->name = strdup("rbac");
+  rf->name = "rbac";
   rf->active = true; // matches rust new() (overridden by init from options)
   rf->add_opts = NULL;
   rf->options = voxgig_new_undef();
   rf->granted = voxgig_new_map();
   rf->allowed = 0;
   rf->denied = 0;
-  rf->last = voxgig_new_undef();
+  rf->last = v_noval();
+  v_slot(&rf->last);
   return (Feature*)rf;
 }

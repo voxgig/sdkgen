@@ -263,6 +263,14 @@ function filesFor(out: Record<string, string>, target: string): [string, string]
 }
 
 
+// A c call that passes a map built above it, with the lines that build it.
+function withMap(call: string, lines: string[], at: number): string {
+  const map = call.match(/->vt->\w+\(\w+, (\w+), NULL/)?.[1]
+  const from = null == map ? -1 : lines.lastIndexOf(`    voxgig_value* ${map} = v_map();`, at)
+  return -1 === from ? call : call + ' ' + lines.slice(from, at).map((line) => line.trim()).join(' ')
+}
+
+
 // Every list call the docs of one target make on an entity, a call that breaks
 // after its open parenthesis read with its next line; comments and table rows
 // left out.
@@ -271,7 +279,7 @@ function listCalls(out: Record<string, string>, target: string, entity: RegExp):
     .filter((path: string) => path.startsWith(target + '/') && path.endsWith('.md'))
     .flatMap((path: string) => out[path].split('\n')
       .map((line: string, i: number, lines: string[]) =>
-        /\(\s*$/.test(line) ? line + ' ' + lines[i + 1] : line)
+        withMap(/\(\s*$/.test(line) ? line + ' ' + lines[i + 1] : line, lines, i))
       .filter((line: string) => /(\.|:|->|\/)(e_)?(list|List)\b/.test(line) && entity.test(line))
       .filter((line: string) => !/^\s*(\/\/|#|--|\||-|\*|;|\(\*)/.test(line) && !/Value::List\(/.test(line))
       .map((line: string) => path + ': ' + line.trim()))
@@ -289,7 +297,7 @@ function opCalls(out: Record<string, string>, target: string, op: string, entity
       .map((line: string, i: number, lines: string[]) => {
         let text = line
         for (let j = i + 1; j < lines.length && j < i + 12 && 0 < depth(text); j++) text += ' ' + lines[j].trim()
-        return text
+        return withMap(text, lines, i)
       })
       .filter((line: string) => call.test(line) && entity.test(line))
       .filter((line: string) => !/^\s*(\/\/|#|--|\||-|\*|;|\(\*|`)/.test(line))
@@ -2172,7 +2180,7 @@ main: kit: feature: station: {
     ['rb', /^rb\/config\.rb$/, /CONFIG_DATA = '/, /"main" => \{/],
     ['php', /config\.php$/, /const CONFIG_DATA = '/, /"main" => \[/],
     ['lua', /config\.lua$/, /local CONFIG_DATA = \[=*\[/, /^\s*main = \{$/m],
-    ['c', /core\/config\.c$/, /static const char CONFIG_DATA\[\] =/, /return cmap\(/],
+    ['c', /core\/config\.c$/, /static const char CONFIG_DATA\[\] =/, /voxgig_value\* config = cmap\(/],
     ['zig', /core\/config\.zig$/, /const CONFIG_DATA: \[\]const u8 =/, /return h\.jo\(&\./],
     ['elixir', /lib\/config\.ex$/, /@config_data "/, /Helpers\.deep\(%\{/],
     ['clojure', /src\/sdk\/config\.clj$/, /def \^:private config-data/, /formatCljValue|vs\/jm/],

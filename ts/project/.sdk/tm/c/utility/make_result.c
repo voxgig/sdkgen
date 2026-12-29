@@ -1,8 +1,10 @@
 // make_result utility (mirrors utility/make_result.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <string.h>
+
+static void end_entity(void* e) { entity_free((Entity*)e); }
 
 SdkResult* make_result_util(Context* ctx, PNError** err) {
   *err = NULL;
@@ -38,8 +40,8 @@ SdkResult* make_result_util(Context* ctx, PNError** err) {
         voxgig_value* entities = voxgig_new_list();
         for (size_t i = 0; i < list->len; i++) {
           voxgig_value* entry = list->items[i];
-          Entity* e = entity->vt->make(entity);
-          voxgig_value* out = e->vt->data(e, entry);
+          Entity* e = (Entity*)v_defer(entity->vt->make(entity), end_entity);
+          voxgig_value* out = v_own(e->vt->data(e, entry));
           voxgig_list_push(voxgig_as_list(entities), voxgig_retain(out));
         }
         result->resdata = entities;

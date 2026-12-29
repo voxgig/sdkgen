@@ -22,7 +22,7 @@
 // puts cache innermost and cost outside it, so activate them in list form
 // with cost first.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -65,7 +65,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -77,6 +77,23 @@ typedef struct {
   voxgig_value* options;
   CostTrack* track;
 } CostState;
+
+static void cost_map_clear(CostMap* m) {
+  for (size_t i = 0; i < m->len; i++) free(m->keys[i]);
+  m->len = 0;
+}
+
+static void cost_track_free(void* ptr) {
+  CostTrack* t = (CostTrack*)ptr;
+  CostMap* maps[] = { &t->ops, &t->actors };
+  for (size_t i = 0; i < 2; i++) {
+    cost_map_clear(maps[i]);
+    free(maps[i]->keys);
+    free(maps[i]->buckets);
+  }
+  free(t->currency);
+  free(t);
+}
 
 static CostBucket* cost_map_entry(CostMap* m, const char* key) {
   for (size_t i = 0; i < m->len; i++) {
@@ -184,7 +201,6 @@ static bool cost_rate(voxgig_value* options, Context* ctx, double* out) {
 static char* number_text(double d) {
   voxgig_value* val = v_num(d);
   char* text = voxgig_stringify(val, -1);
-  voxgig_release(val);
   return text;
 }
 
@@ -268,7 +284,7 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   voxgig_value* options = st->options;
   CostTrack* track = st->track;
 
-  voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  voxgig_value* out = fetcher_call(st->inner, ctx, url, fetchdef, err);
 
   const char* source = "none";
   double amount = cost_price(options, ctx, out, &source);
@@ -415,7 +431,7 @@ static void cost_commit(CostTrack* t, voxgig_value* options, Context* ctx,
            v_str(t->currency), "source", v_str(source), "attempts", v_num((double)attempts));
   if (call.action) setp(record, "action", v_str(call.action));
   record = clean_util(ctx, record);
-  t->last = record;
+  v_hold(&t->last, record);
 
   voxgig_value* sink = getp(options, "sink");
   if (voxgig_is_func(sink)) {
@@ -478,27 +494,24 @@ static void cost_init(Feature* f, Context* ctx, voxgig_value* options) {
   t->amount = 0.0;
   t->reported = 0.0;
   t->estimated = 0.0;
-  t->ops.len = 0;
-  t->actors.len = 0;
+  cost_map_clear(&t->ops);
+  cost_map_clear(&t->actors);
   t->limit = limit;
   t->spent = 0.0;
   t->remaining = limit;
   t->exceeded = false;
-  t->last = voxgig_new_undef();
+  v_hold(&t->last, v_noval());
   t->seq = 0;
 
   if (!cf->active) return;
 
   Utility* util = context_util(ctx);
-  CostState* st = (CostState*)calloc(1, sizeof(CostState));
+  CostState* st = (CostState*)v_defer(calloc(1, sizeof(CostState)), free);
   st->inner = util->fetcher;
   st->options = options;
   st->track = t;
 
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = through;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(through, st);
 }
 
 static void cost_hook(Feature* f, const char* name, Context* ctx) {
@@ -525,7 +538,7 @@ static voxgig_value* cost_map_value(const CostMap* m) {
 static voxgig_value* cost_track(Feature* f) {
   CostFeature* cf = (CostFeature*)f;
   CostTrack* t = cf->track;
-  return cmap(
+  return v_handed(cmap(
       6, "currency", v_str(t->currency), "total",
       cmap(5, "calls", v_num((double)t->calls), "attempts", v_num((double)t->attempts),
            "amount", v_num(t->amount), "reported", v_num(t->reported), "estimated",
@@ -533,7 +546,7 @@ static voxgig_value* cost_track(Feature* f) {
       "ops", cost_map_value(&t->ops), "actors", cost_map_value(&t->actors), "budget",
       cmap(4, "limit", v_num(t->limit), "spent", v_num(t->spent), "remaining",
            v_num(t->remaining), "exceeded", t->exceeded ? v_num(1) : v_num(0)),
-      "last", t->last);
+      "last", t->last));
 }
 
 static const FeatureVT COST_VT = {
@@ -541,14 +554,15 @@ static const FeatureVT COST_VT = {
 };
 
 Feature* feature_cost_new(void) {
-  CostFeature* cf = (CostFeature*)calloc(1, sizeof(CostFeature));
+  CostFeature* cf = (CostFeature*)v_defer(calloc(1, sizeof(CostFeature)), free);
   cf->base.vt = &COST_VT;
-  cf->name = strdup("cost");
+  cf->name = "cost";
   cf->active = true;
   cf->add_opts = NULL;
   cf->options = voxgig_new_undef();
-  cf->track = (CostTrack*)calloc(1, sizeof(CostTrack));
+  cf->track = (CostTrack*)v_defer(calloc(1, sizeof(CostTrack)), cost_track_free);
   cf->track->currency = strdup("USD");
-  cf->track->last = voxgig_new_undef();
+  cf->track->last = v_noval();
+  v_slot(&cf->track->last);
   return (Feature*)cf;
 }

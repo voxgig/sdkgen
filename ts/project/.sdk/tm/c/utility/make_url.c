@@ -1,6 +1,6 @@
 // make_url utility (mirrors utility/make_url.rs). Returns a malloc'd URL.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>   // snprintf
 #include <stdlib.h>
@@ -39,9 +39,7 @@ static char* placeholders(const char* text) {
 
 // A text escaped for a URL, malloc'd.
 static char* url_esc_text(const char* text) {
-  voxgig_value* v = v_str(text);
-  char* out = voxgig_escurl(v);
-  voxgig_release(v);
+  char* out = voxgig_escurl(v_str(text));
   return NULL == out ? strdup("") : out;
 }
 

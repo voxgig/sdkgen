@@ -1,6 +1,6 @@
 // transform_request utility (mirrors utility/transform_request.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdlib.h>
@@ -18,11 +18,8 @@ static bool field_arg(Context* ctx, const char* name) {
         voxgig_value* n = getp(dl->items[i], "name");
         voxgig_value* f = getp(dl->items[i], "field");
         found = v_str_eq(n, name) && voxgig_is_bool(f) && voxgig_as_bool(f);
-        voxgig_release(n);
-        voxgig_release(f);
       }
     }
-    voxgig_release(defs);
   }
   return found;
 }
@@ -41,7 +38,6 @@ static voxgig_value* routed_args(Context* ctx) {
       if (field_arg(ctx, voxgig_as_string(arg->items[0]))) continue;
       voxgig_list_push(voxgig_as_list(routed), v_share(ml->items[i]));
     }
-    voxgig_release(more);
   }
   return routed;
 }
@@ -154,8 +150,6 @@ static voxgig_value* canonical_data(voxgig_value* data, BodyField* fields, size_
       }
       setp(out, fields[i].canon, v_share(given));
     }
-    voxgig_release(given);
-    voxgig_release(canon);
   }
   return NULL == out ? data : out;
 }
@@ -171,11 +165,8 @@ static bool names_arg(voxgig_value* point, const char* key) {
         voxgig_value* name = getp(dl->items[i], "name");
         voxgig_value* orig = getp(dl->items[i], "orig");
         found = v_str_eq(name, key) || v_str_eq(orig, key);
-        voxgig_release(name);
-        voxgig_release(orig);
       }
     }
-    voxgig_release(defs);
   }
   return found;
 }
@@ -192,7 +183,6 @@ static bool point_name(voxgig_value* point, const char* key) {
       found = strcmp(am->entries[i].key, key) == 0 || v_str_eq(am->entries[i].value, key);
     }
   }
-  voxgig_release(alias);
   return found;
 }
 
@@ -220,7 +210,6 @@ voxgig_value* canonical_request(voxgig_value* point, voxgig_value* data) {
   BodyField* fields = body_fields(getp(transform, "req"), &n);
   if (NULL == fields) return data;
   voxgig_value* out = canonical_data(data, fields, n);
-  if (out != data) voxgig_release(data);
   for (size_t i = 0; i < n; i++) {
     if (!canon_name(fields, n, fields[i].orig)) voxgig_map_erase(voxgig_as_map(out), fields[i].orig);
   }
@@ -233,7 +222,6 @@ static voxgig_value* pass_through(voxgig_value* point, voxgig_value* data, voxgi
                                   BodyField* fields, size_t n) {
   voxgig_value* kind = getpath2(point, "body", "kind");
   bool coded = v_str_eq(kind, "form") || v_str_eq(kind, "multipart");
-  voxgig_release(kind);
   if (NULL == fields || coded || !voxgig_is_map(data) || !voxgig_is_map(body)) return body;
   voxgig_map* dm = voxgig_as_map(data);
   for (size_t i = 0; i < dm->len; i++) {
@@ -241,7 +229,6 @@ static voxgig_value* pass_through(voxgig_value* point, voxgig_value* data, voxgi
     if ('$' == key[0] || field_name(fields, n, key) || point_name(point, key)) continue;
     voxgig_value* have = getp(body, key);
     bool has = !v_is_noval(have);
-    voxgig_release(have);
     if (!has) setp(body, key, v_share(dm->entries[i].value));
   }
   return body;
@@ -255,7 +242,6 @@ voxgig_value* transform_request_util(Context* ctx) {
 
   voxgig_value* routed = NULL == point ? NULL : routed_args(ctx);
   voxgig_value* data = NULL == routed ? ctx->reqdata : omit_keys(ctx->reqdata, routed);
-  if (NULL != routed) voxgig_release(routed);
 
   voxgig_value* transform = to_map(getp(point, "transform"));
   if (v_is_noval(transform)) return strip_action(data);

@@ -6,7 +6,7 @@
 // sets within one store without holding a header value. It is not a
 // cryptographic commitment.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdint.h>
@@ -33,7 +33,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -398,7 +398,6 @@ static voxgig_value* snapshot(voxgig_value* res, voxgig_value** own) {
     setp(snap, "text", v_share(text));
     *own = unread ? given : body(snap);
     if (unread || same(*own, given)) return snap;
-    voxgig_release(*own);
   }
   // Past setp, which does not store an absent value.
   voxgig_map_set(voxgig_as_map(snap), "data", v_clone(given));
@@ -477,7 +476,7 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   if (!cacheable) {
     bool safe = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
     free(method);
-    voxgig_value* passed = st->inner->fn(st->inner, ctx, url, fetchdef, err);
+    voxgig_value* passed = fetcher_call(st->inner, ctx, url, fetchdef, err);
     if (!safe) invalidate(track, url);
     return passed;
   }
@@ -502,7 +501,7 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   drop_entry(track, key);
 
   PNError* e = NULL;
-  voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
+  voxgig_value* out = fetcher_call(st->inner, ctx, url, fetchdef, &e);
 
   // No text where the store may hold no entry.
   double size_max = fopt_int(options, "max", 256) < 1
@@ -550,16 +549,13 @@ static void cache_init(Feature* f, Context* ctx, voxgig_value* options) {
   if (!cf->active) return;
 
   Utility* util = context_util(ctx);
-  CacheState* st = (CacheState*)calloc(1, sizeof(CacheState));
+  CacheState* st = (CacheState*)v_defer(calloc(1, sizeof(CacheState)), free);
   st->inner = util->fetcher;
   st->options = options;
   st->track = cf->track;
   cache_secret(cf->track->secret);
 
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = through;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(through, st);
 }
 
 static void cache_hook(Feature* f, const char* name, Context* ctx) {
@@ -568,8 +564,8 @@ static void cache_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* cache_track(Feature* f) {
   CacheTrack* t = ((CacheFeature*)f)->track;
-  return cmap(4, "hit", v_num((double)t->hit), "miss", v_num((double)t->miss),
-              "bypass", v_num((double)t->bypass), "size", v_num((double)t->size));
+  return v_handed(cmap(4, "hit", v_num((double)t->hit), "miss", v_num((double)t->miss),
+              "bypass", v_num((double)t->bypass), "size", v_num((double)t->size)));
 }
 
 static const FeatureVT CACHE_VT = {
@@ -578,13 +574,13 @@ static const FeatureVT CACHE_VT = {
 };
 
 Feature* feature_cache_new(void) {
-  CacheFeature* cf = (CacheFeature*)calloc(1, sizeof(CacheFeature));
+  CacheFeature* cf = (CacheFeature*)v_defer(calloc(1, sizeof(CacheFeature)), free);
   cf->base.vt = &CACHE_VT;
-  cf->name = strdup("cache");
+  cf->name = "cache";
   cf->active = true; // matches rust default (overridden by init from options)
   cf->add_opts = NULL;
   cf->options = voxgig_new_undef();
-  cf->track = (CacheTrack*)calloc(1, sizeof(CacheTrack));
+  cf->track = (CacheTrack*)v_defer(calloc(1, sizeof(CacheTrack)), free);
   cf->track->store = voxgig_new_map();
   cf->track->order = voxgig_new_list();
   return (Feature*)cf;

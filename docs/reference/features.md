@@ -841,9 +841,9 @@ below nothing is stored, and each answer counts as a `bypass`.
 Response bodies are one-shot streams, so a hit cannot simply replay the
 original object. An entry keeps the text of the body, and each answer served
 from it is parsed from that text afresh. So a hit gives what the miss gave,
-and changing the value one call returned changes no other call's. In `c` and
-`zig`, where an SDK never frees the values of a call, each hit adds a parsed
-body to the memory the program holds.
+and changing the value one call returned changes no other call's. In `zig`,
+where an SDK never frees the values of a call, each hit adds a parsed body to
+the memory the program holds.
 
 A transport can also hand over values that its text does not give: the mock
 of the [`test`](#test) feature, a `system.fetch` whose answer has only a
@@ -2300,6 +2300,11 @@ credential becomes the deterministic `test-<response-field>`, the same answer
 `makeOptions` gives a required server variable, so offline suites need no
 token endpoint. `sdk.secrets()` returns the live `Sekreto` for arbitrary
 lookups and redaction.
+
+In `c`, sekreto frees what it looked up with the client, not with the call. With
+`cache` off, each call adds about 60 bytes to what the client holds. A client
+that had the feature leaves about 1.3 KB behind when it is freed, however many
+calls it made.
 
 ## `validate`
 

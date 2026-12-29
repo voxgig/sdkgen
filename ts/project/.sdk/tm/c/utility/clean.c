@@ -12,7 +12,7 @@
 // than in them. Nodes are shared by pointer, so a feature registering a value
 // later reaches the same list every context reads.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -105,7 +105,6 @@ voxgig_value* clean_defaults(void) {
     voxgig_value* val = NULL != entry && NULL != entry->dflt ? json_parse(entry->dflt)
       : option_walk(shared_optspec(), option_path(CLEAN_SETTINGS[i]));
     setp(out, CLEAN_SETTINGS[i] + strlen("clean."), val);
-    voxgig_release(val);
   }
   return out;
 }
@@ -551,8 +550,8 @@ void clean_error_util(Context* ctx, PNError* err) {
   err->code = code;
   BinaryBody found;
   const BinaryBody* bin = binary_body(ctx, &found) ? &found : NULL;
-  if (err->result) err->result = clean_with(&cfg, bin, err->result);
-  if (err->spec) err->spec = clean_with(&cfg, bin, err->spec);
+  if (err->result) v_hold(&err->result, clean_with(&cfg, bin, err->result));
+  if (err->spec) v_hold(&err->spec, clean_with(&cfg, bin, err->spec));
 }
 
 typedef struct {

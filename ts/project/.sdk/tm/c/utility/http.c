@@ -9,7 +9,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include "tls/tls.h"
@@ -1274,7 +1274,6 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
   } else if (!v_is_noval(body) && !v_is_null(body)) {
     voxgig_value* flags = cmap(1, "indent", v_int(0));
     encoded = voxgig_jsonify(body, flags);
-    voxgig_release(flags);
     bytes = NULL == encoded ? "" : encoded;
     blen = strlen(bytes);
   }
@@ -1320,25 +1319,32 @@ static const char* tunnel(HttpConn* c, const HttpUrl* u, const HttpUrl* proxy) {
     ? NULL : "the proxy refused the tunnel";
 }
 
+// The next chunk of a body function: how long it was, 0 at the end.
+static size_t send_chunk(HttpConn* c, voxgig_value* body, int chunked, const char** bad) {
+  voxgig_value* chunk = call_vfn(body, voxgig_new_undef());
+  if (voxgig_is_map(chunk)) *bad = "its body could not be read";
+  if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) return 0;
+  size_t n = voxgig_string_len(chunk);
+  if (chunked) {
+    char size[32];
+    snprintf(size, sizeof(size), "%zx\r\n", n);
+    *bad = send_all(c, size, strlen(size));
+  }
+  if (NULL == *bad) *bad = send_all(c, voxgig_as_string(chunk), n);
+  if (NULL == *bad && chunked) *bad = send_all(c, "\r\n", 2);
+  if (NULL == *bad) conn_moved(c);
+  return n;
+}
+
 // Sends a body function's chunks, framed as the head declared.
 static const char* send_body(HttpConn* c, voxgig_value* body, int chunked) {
-  for (;;) {
-    voxgig_value* chunk = call_vfn(body, voxgig_new_undef());
-    if (voxgig_is_map(chunk)) return "its body could not be read";
-    if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) break;
-    size_t n = voxgig_string_len(chunk);
-    const char* bad = NULL;
-    if (chunked) {
-      char size[32];
-      snprintf(size, sizeof(size), "%zx\r\n", n);
-      bad = send_all(c, size, strlen(size));
-    }
-    if (NULL == bad) bad = send_all(c, voxgig_as_string(chunk), n);
-    if (NULL == bad && chunked) bad = send_all(c, "\r\n", 2);
-    if (NULL != bad) return bad;
-    conn_moved(c);
+  const char* bad = NULL;
+  for (size_t n = 1; 0 < n && NULL == bad;) {
+    v_scope* step = scope_step();
+    n = send_chunk(c, body, chunked, &bad);
+    scope_close(step);
   }
-  return chunked ? send_all(c, "0\r\n\r\n", 5) : NULL;
+  return NULL != bad ? bad : chunked ? send_all(c, "0\r\n\r\n", 5) : NULL;
 }
 
 // A success body read as it arrives, for a transfer that copies it itself:
@@ -1364,6 +1370,13 @@ static void stream_close(HttpStream* st) {
   st->raw.len = 0;
 }
 
+static void stream_free(void* ud) {
+  HttpStream* st = (HttpStream*)ud;
+  stream_close(st);
+  v_own(st->failed);
+  free(st);
+}
+
 // At least `need` unread bytes, or a whole line when need is 0: 1, else 0
 // at the end of the connection, -1 on a failure.
 static int stream_fill(HttpStream* st, size_t need, const char** why) {
@@ -1385,22 +1398,24 @@ static int stream_fill(HttpStream* st, size_t need, const char** why) {
 // the end.
 static voxgig_value* stream_failed(HttpStream* st, const char* why) {
   if (NULL == st->failed) {
+    voxgig_value* failed;
     const char* kind = st->c.lapsed;
     if (st->c.aborted) {
-      st->failed = cmap(2, "error", v_str("request aborted"), "code", v_str("request_aborted"));
+      failed = cmap(2, "error", v_str("request aborted"), "code", v_str("request_aborted"));
     } else if (NULL != kind) {
       int64_t ms = 0 == strcmp(kind, "idle") ? st->c.idle_ms : st->c.connect_ms;
       char msg[160];
       snprintf(msg, sizeof(msg), "File transfer %s of %lldms", 0 == strcmp(kind, "connect")
         ? "did not start within its connect timeout" : "moved no byte within its idle timeout",
         (long long)ms);
-      st->failed = cmap(3, "error", v_str(msg), "code", v_str("timeout"),
+      failed = cmap(3, "error", v_str(msg), "code", v_str("timeout"),
         "timeout", cmap(2, "kind", v_str(kind), "ms", v_num((double)ms)));
     } else {
       char msg[192];
       snprintf(msg, sizeof(msg), "response: body could not be read (%s)", why);
-      st->failed = cmap(1, "error", v_str(msg));
+      failed = cmap(1, "error", v_str(msg));
     }
+    st->failed = v_keep(failed);
   }
   stream_close(st);
   return st->failed;
@@ -1608,7 +1623,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
       "statusText", v_str(r.reason),
       "headers", r.headers,
       "json", json_thunk(voxgig_new_undef()),
-      "stream", vfn(stream_next, st));
+      "stream", v_closure(stream_next, st, stream_free));
   }
   if (NULL != c.tls) http_tls_close(c.tls);
   if (0 <= c.fd) close(c.fd);
