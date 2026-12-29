@@ -127,12 +127,7 @@ defmodule ProjectName.Feature.Retry do
   defp refused?(_failure), do: false
 
   defp struct_list(v) do
-    if S.islist(v) do
-      n = S.size(v)
-      if n == 0, do: [], else: Enum.map(0..(n - 1), fn i -> S.getelem(v, i) end)
-    else
-      v
-    end
+    if S.islist(v), do: H.elements(v), else: v
   end
 
   defp backoff(opts, res, attempt, min_delay, max_delay, factor) do

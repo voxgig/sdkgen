@@ -35,12 +35,6 @@ defmodule ProjectName.PreparePath do
   def arg_names(nil, _path), do: []
 
   def arg_names(point, path) do
-    defs = S.getpath(point, path)
-
-    if S.islist(defs) and S.size(defs) > 0 do
-      Enum.map(0..(S.size(defs) - 1), fn i -> S.getprop(S.getelem(defs, i), "name") end)
-    else
-      []
-    end
+    Enum.map(H.elements(S.getpath(point, path)), &S.getprop(&1, "name"))
   end
 end

@@ -172,7 +172,7 @@ defmodule ProjectName.EntityBase do
         rd = if result != nil, do: S.getprop(result, "resdata"), else: nil
 
         cond do
-          S.islist(rd) -> Enum.map(0..(S.size(rd) - 1)//1, fn i -> S.getelem(rd, i) end)
+          S.islist(rd) -> H.elements(rd)
           rd == nil -> []
           true -> [rd]
         end
@@ -237,7 +237,7 @@ defmodule ProjectName.EntityBase do
     cond do
       S.ismap(item) and S.getprop(item, "_module") != nil -> data_get(item)
       is_list(item) -> Enum.map(item, &stream_unwrap/1)
-      S.islist(item) -> Enum.map(0..(S.size(item) - 1), fn i -> stream_unwrap(S.getelem(item, i)) end)
+      S.islist(item) -> Enum.map(H.elements(item), &stream_unwrap/1)
       true -> item
     end
   end

@@ -74,7 +74,7 @@ object Binary {
   }
 
   private def within(name: Any, path: String): String =
-    if (path.isEmpty) String.valueOf(name) else name + "." + path
+    if (path.isEmpty) "" + name else "" + name + "." + path
 
   // The dotted path of the first source anywhere in a value, or null.
   def sourceIn(value: Object): String = sourceAt(value, 0, new IdentityHashMap[Object, Object]())
@@ -114,8 +114,8 @@ object Binary {
       for (name <- names if reqdata.containsKey(name)) lifted.put(name, reqdata.remove(name))
     }
 
-    var stray = sourceAt(reqdata, "", 0, new IdentityHashMap[Object, Object]())
-    if (stray == null) stray = sourceAt(ctx.reqmatch, "", 0, new IdentityHashMap[Object, Object]())
+    var stray = sourceIn(reqdata)
+    if (stray == null) stray = sourceIn(ctx.reqmatch)
     if (stray != null) {
       throw ctx.makeError("binary_source_refused", "A binary source was passed in \"" + stray +
         "\", which is not a field the operation declares binary.")

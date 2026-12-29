@@ -361,18 +361,8 @@ defmodule ProjectName.Feature.Cache do
   defp values(v, {:map, pairs}),
     do: {:map, Enum.map(pairs, fn {k, x} -> {k, values(S.getprop(v, k), x)} end)}
 
-  defp values(v, {:list, items}), do: {:list, elements(v, items, length(items))}
+  defp values(v, {:list, items}), do: {:list, Enum.zip_with(H.elements(v), items, &values/2)}
   defp values(v, _), do: v
-
-  # Each read copies the whole list it reads from, so a long one is halved first.
-  defp elements(v, items, n) when n > 32 do
-    half = div(n, 2)
-    {first, rest} = Enum.split(items, half)
-    elements(S.slice(v, 0, half), first, half) ++ elements(S.slice(v, half, n), rest, n - half)
-  end
-
-  defp elements(v, items, _n),
-    do: items |> Enum.with_index() |> Enum.map(fn {x, i} -> values(S.getelem(v, i), x) end)
 
   # What jsonify cannot write, as a string of raw bytes, stays the leaf it is.
   defp compact(v) do
@@ -409,10 +399,6 @@ defmodule ProjectName.Feature.Cache do
 
   # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
-    cond do
-      S.islist(v) and S.isempty(v) -> []
-      S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
-      true -> default
-    end
+    if S.islist(v), do: H.elements(v), else: default
   end
 end

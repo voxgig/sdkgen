@@ -395,13 +395,7 @@ defmodule ProjectName.Feature.Secrets do
   defp entries(providers) do
     cond do
       S.islist(providers) ->
-        n = S.size(providers)
-
-        if n == 0 do
-          []
-        else
-          Enum.map(0..(n - 1), fn i -> entry(S.getelem(providers, i)) end)
-        end
+        Enum.map(H.elements(providers), &entry/1)
 
       is_list(providers) ->
         Enum.map(providers, &entry/1)
@@ -1211,9 +1205,7 @@ defmodule ProjectName.Feature.Secrets do
   defp statuses(v) do
     cond do
       S.islist(v) ->
-        n = S.size(v)
-        list = if n == 0, do: [], else: Enum.map(0..(n - 1), fn i -> S.getelem(v, i) end)
-        got = list |> Enum.filter(&is_number/1) |> Enum.map(&trunc/1)
+        got = for status <- H.elements(v), is_number(status), do: trunc(status)
         if got == [], do: [401], else: got
 
       is_list(v) and v != [] ->

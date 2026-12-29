@@ -2196,6 +2196,21 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
+  test "values: a long list is read without copying it for each element" do
+    for n <- [0, 1, 32, 33, 256, 257, 3000] do
+      assert H.elements(S.jt(Enum.to_list(1..n//1))) == Enum.to_list(1..n//1)
+    end
+
+    assert H.elements(S.jm(["a", 1])) == [] and H.elements(nil) == []
+    assert H.entries(S.jt(["a", nil])) == [{"0", "a"}, {"1", nil}]
+    assert H.entries(S.jm(["b", nil, "a", 1])) == [{"a", 1}, {"b", nil}]
+
+    records = S.jt(for i <- 1..20_000, do: S.jm(["id", i]))
+    start = System.monotonic_time(:millisecond)
+    assert Plain.plain(records) == records
+    assert System.monotonic_time(:millisecond) - start < 5000
+  end
+
   # Maps that each hold all of them.
   defp linked do
     all = for _ <- 1..12, do: S.jm([])

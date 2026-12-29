@@ -53,7 +53,7 @@ public static partial class SdkUtility
     // or a tuple as a list, a dictionary as a map, any other object as .NET's
     // JSON writer gives it. The same value where nothing in it changes, and one
     // JSON has no form for stays.
-    internal static object? Plain(object? value) => PlainIn(value, new Reading());
+    internal static object? Plain(object? value) => PlainIn(value, new Walk());
 
     // Stands where a value holds itself, so that no later walk runs on and on.
     private sealed class Circle
@@ -63,10 +63,10 @@ public static partial class SdkUtility
         public override string ToString() => "a circular reference";
     }
 
-    // One reading of a value. The forms hold what it has reached: the circle
-    // until a form is known, and from then on where that form holds a circle, so
-    // what a walk gives never outgrows what it was given.
-    private sealed class Reading
+    // The forms hold what a walk has reached: the circle until a form is known,
+    // and from then on where that form holds a circle, so what the walk gives
+    // never outgrows what it was given.
+    private sealed class Walk
     {
         internal readonly Dictionary<object, object?> Forms =
             new(ReferenceEqualityComparer.Instance) { [Circle.Mark] = Circle.Mark };
@@ -86,27 +86,27 @@ public static partial class SdkUtility
     private static bool IsContent(object? value) =>
         value is byte[] or ReadOnlyMemory<byte> or Memory<byte> or IEnumerable<byte[]> or Stream or HttpContent or BinarySourceBase;
 
-    private static object? PlainIn(object? value, Reading reading)
+    private static object? PlainIn(object? value, Walk walk)
     {
         if (IsSettled(value))
         {
             return value;
         }
-        if (reading.Forms.TryGetValue(value, out var met))
+        if (walk.Forms.TryGetValue(value, out var met))
         {
             if (ReferenceEquals(Circle.Mark, met))
             {
-                reading.Circles++;
-                reading.Formless = true;
+                walk.Circles++;
+                walk.Formless = true;
             }
             return met;
         }
-        reading.Forms[value] = Circle.Mark;
-        var before = reading.Circles;
-        var form = FormOf(value, reading);
-        if (before == reading.Circles)
+        walk.Forms[value] = Circle.Mark;
+        var before = walk.Circles;
+        var form = FormOf(value, walk);
+        if (before == walk.Circles)
         {
-            reading.Forms[value] = form;
+            walk.Forms[value] = form;
         }
         return form;
     }
@@ -140,19 +140,19 @@ public static partial class SdkUtility
         return IsJsonScalar(value);
     }
 
-    private static object? FormOf(object value, Reading reading)
+    private static object? FormOf(object value, Walk walk)
     {
         // The writer gives bytes within a body as base64 text.
         if (IsContent(value) || value is Delegate)
         {
-            return value is byte[] ? value : reading.Leave(value);
+            return value is byte[] ? value : walk.Leave(value);
         }
         switch (value)
         {
             case Dictionary<string, object?> map:
-                return PlainMap(map, reading);
+                return PlainMap(map, walk);
             case List<object?> list:
-                return PlainList(list, reading);
+                return PlainList(list, walk);
             case HttpMethod or StringBuilder:
                 return value.ToString();
             case BigInteger number:
@@ -162,24 +162,24 @@ public static partial class SdkUtility
             case NameValueCollection named:
                 return named.AllKeys.ToDictionary(name => name ?? "", name => OneOrAll(named.GetValues(name) ?? Array.Empty<string>()));
             case IEntity entity:
-                return PlainIn(entity.Data(), reading);
+                return PlainIn(entity.Data(), walk);
             case ITuple tuple:
-                return Enumerable.Range(0, tuple.Length).Select(i => PlainIn(tuple[i], reading)).ToList();
+                return Enumerable.Range(0, tuple.Length).Select(i => PlainIn(tuple[i], walk)).ToList();
             case IEnumerable items when !Attribute.IsDefined(value.GetType(), typeof(JsonConverterAttribute)):
-                return HoldsNames(value) ? PlainNamed(items, reading)
-                    : (object)items.Cast<object?>().Select(item => PlainIn(item, reading)).ToList();
+                return HoldsNames(value) ? PlainNamed(items, walk)
+                    : (object)items.Cast<object?>().Select(item => PlainIn(item, walk)).ToList();
             default:
-                return Written(value, reading);
+                return Written(value, walk);
         }
     }
 
-    private static object PlainMap(Dictionary<string, object?> map, Reading reading)
+    private static object PlainMap(Dictionary<string, object?> map, Walk walk)
     {
         Dictionary<string, object?>? changed = null;
         foreach (var kv in map)
         {
             // A list of a raw body's bytes would be one of numbers.
-            var item = RawBody == kv.Key && kv.Value is IEnumerable<byte> ? kv.Value : PlainIn(kv.Value, reading);
+            var item = RawBody == kv.Key && kv.Value is IEnumerable<byte> ? kv.Value : PlainIn(kv.Value, walk);
             if (!ReferenceEquals(item, kv.Value))
             {
                 changed ??= new Dictionary<string, object?>(map, map.Comparer);
@@ -189,12 +189,12 @@ public static partial class SdkUtility
         return changed ?? map;
     }
 
-    private static object PlainList(List<object?> list, Reading reading)
+    private static object PlainList(List<object?> list, Walk walk)
     {
         List<object?>? changed = null;
         for (var i = 0; i < list.Count; i++)
         {
-            var item = PlainIn(list[i], reading);
+            var item = PlainIn(list[i], walk);
             if (!ReferenceEquals(item, list[i]))
             {
                 changed ??= new List<object?>(list);
@@ -204,20 +204,20 @@ public static partial class SdkUtility
         return changed ?? list;
     }
 
-    private static Dictionary<string, object?> PlainNamed(IEnumerable entries, Reading reading)
+    private static Dictionary<string, object?> PlainNamed(IEnumerable entries, Walk walk)
     {
         var map = new Dictionary<string, object?>();
         foreach (var entry in entries)
         {
             if (PairOf(entry) is { } pair)
             {
-                map[NameOf(pair.Name)] = PlainIn(pair.Held, reading);
+                map[NameOf(pair.Name)] = PlainIn(pair.Held, walk);
             }
         }
         return map;
     }
 
-    private static object? Written(object value, Reading reading)
+    private static object? Written(object value, Walk walk)
     {
         try
         {
@@ -225,7 +225,7 @@ public static partial class SdkUtility
         }
         catch (Exception)
         {
-            return reading.Leave(value);
+            return walk.Leave(value);
         }
     }
 
@@ -377,9 +377,9 @@ public static partial class SdkUtility
     // ArgumentException names the first value JSON has no form for.
     internal static object JsonBody(object? body, bool declared)
     {
-        var reading = new Reading();
-        var value = PlainIn(body, reading);
-        if (reading.Formless)
+        var walk = new Walk();
+        var value = PlainIn(body, walk);
+        if (walk.Formless)
         {
             if (!declared && !HasForm(value) && value is not BinarySourceBase)
             {

@@ -59,10 +59,7 @@ defmodule ProjectName.Param do
     pl = if val == nil and point != nil, do: S.getpath(point, "args.params"), else: nil
 
     if S.islist(pl) and S.size(pl) > 0 do
-      pd = Enum.find_value(0..(S.size(pl) - 1), fn i ->
-        pd = S.getelem(pl, i)
-        if S.getprop(pd, "name") == key, do: pd
-      end)
+      pd = Enum.find(H.elements(pl), &(S.getprop(&1, "name") == key))
 
       if pd != nil, do: param_default(ctx, key, S.getprop(pd, "orig")), else: nil
     else
@@ -128,13 +125,12 @@ defmodule ProjectName.Param do
 
       _ ->
         values = fn node -> if S.ismap(node), do: Enum.map(H.entries(node), &elem(&1, 1)), else: [] end
-        elems = fn l -> if S.islist(l), do: Enum.map(0..(S.size(l) - 1)//1, &S.getelem(l, &1)), else: [] end
 
         pairs =
           for entity <- values.(S.getprop(config, "entity")),
               op <- values.(S.getprop(entity, "op")),
-              point <- elems.(S.getprop(op, "points")),
-              pd <- elems.(S.getpath(point, "args.params")),
+              point <- H.elements(S.getprop(op, "points")),
+              pd <- H.elements(S.getpath(point, "args.params")),
               do: {S.getprop(pd, "name"), S.getprop(pd, "orig")}
 
         names =

@@ -228,7 +228,7 @@ defmodule ProjectName.MakeOptions do
 
     variables =
       if is_binary(named) do
-        declared = Enum.filter(elems(S.getprop(config, "servers")), &(S.ismap(&1) and is_binary(S.getprop(&1, "name"))))
+        declared = Enum.filter(H.elements(S.getprop(config, "servers")), &(S.ismap(&1) and is_binary(S.getprop(&1, "name"))))
         found = Enum.find(declared, &(S.getprop(&1, "name") == named))
 
         if found == nil do
@@ -291,7 +291,7 @@ defmodule ProjectName.MakeOptions do
     generated = if S.ismap(cfgf), do: Enum.sort(S.keysof(cfgf)), else: []
 
     extended =
-      elems(read(opts, "extend"))
+      H.elements(read(opts, "extend"))
       |> Enum.filter(&S.ismap/1)
       |> Enum.map(&S.getprop(&1, "name"))
 
@@ -317,12 +317,12 @@ defmodule ProjectName.MakeOptions do
     # secrets or station feature supplies it later. With none chosen, every set
     # is named.
     required =
-      Enum.filter(elems(S.getprop(config, "sets")), &(S.ismap(&1) and ids(&1) != []))
+      Enum.filter(H.elements(S.getprop(config, "sets")), &(S.ismap(&1) and ids(&1) != []))
 
     credential =
       if set != nil,
         do: Enum.map(ids(set), &O.path/1),
-        else: Enum.filter(elems(S.getprop(config, "credential")), &is_binary/1)
+        else: Enum.filter(H.elements(S.getprop(config, "credential")), &is_binary/1)
 
     missing =
       Enum.filter(credential, fn path ->
@@ -530,12 +530,12 @@ defmodule ProjectName.MakeOptions do
   # The set the caller names, else the server in use's, else the first whose
   # every credential has a value, else the first.
   defp auth_set(cleanctx, config, given, opts, cfgopts, sdkname) do
-    sets = Enum.filter(elems(S.getprop(config, "sets")), &S.ismap/1)
+    sets = Enum.filter(H.elements(S.getprop(config, "sets")), &S.ismap/1)
 
     if false == read(given, "auth.active") or sets == [] do
       nil
     else
-      servers = Enum.filter(elems(S.getprop(config, "servers")), &S.ismap/1)
+      servers = Enum.filter(H.elements(S.getprop(config, "servers")), &S.ismap/1)
       gs = read(given, "server.name")
       gb = read(given, "base")
 
@@ -699,13 +699,7 @@ defmodule ProjectName.MakeOptions do
   end
 
   # The ids of the options a set's credential is read from.
-  defp ids(set), do: Enum.filter(elems(S.getprop(set, "credential")), &is_binary/1)
-
-  defp elems(v) do
-    if S.islist(v) and S.size(v) > 0,
-      do: Enum.map(0..(S.size(v) - 1), &S.getelem(v, &1)),
-      else: []
-  end
+  defp ids(set), do: Enum.filter(H.elements(S.getprop(set, "credential")), &is_binary/1)
 
   # The spec less the optional entries the options leave out, one per set:
   # validating their alternatives is the bulk of a client's construction.

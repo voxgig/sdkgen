@@ -11,6 +11,7 @@ end
 defmodule ProjectName.Plain do
   alias Voxgig.Struct, as: S
   alias ProjectName.{Binary, EntityBase, MakeUrl, Media, Transfer}
+  alias ProjectName.Helpers, as: H
   alias ProjectName.Plain.Loop
 
   @collections [MapSet, Range, Date.Range]
@@ -52,23 +53,29 @@ defmodule ProjectName.Plain do
 
   # A call's own raw body in pieces is no list of values, nor is a tagged one.
   defp form_of(node, forms) do
-    keys = S.keysof(node)
-    held = Enum.map(keys, &S.getprop(node, &1))
+    cond do
+      S.islist(node) ->
+        held = H.elements(node)
+        {found, forms} = Enum.map_reduce(held, forms, &plain_in/2)
+        {if(found === held, do: node, else: S.jt(found)), forms}
 
-    if S.ismap(node) and entity?(node) do
-      plain_in(EntityBase.data_get(node), forms)
-    else
-      {found, forms} =
-        Enum.map_reduce(Enum.zip(keys, held), forms, fn {key, value}, forms ->
-          raw = node == forms.call and key == Media.raw_body_key() and as_given?(value)
-          if raw, do: {value, forms}, else: plain_in(value, forms)
-        end)
+      entity?(node) ->
+        plain_in(EntityBase.data_get(node), forms)
 
-      cond do
-        found === held -> {node, forms}
-        S.islist(node) -> {S.jt(found), forms}
-        true -> {node_of(Enum.zip(keys, found)), forms}
-      end
+      true ->
+        held = H.entries(node)
+
+        {found, forms} =
+          Enum.map_reduce(held, forms, fn {key, value} = pair, forms ->
+            if node == forms.call and key == Media.raw_body_key() and as_given?(value) do
+              {pair, forms}
+            else
+              {form, forms} = plain_in(value, forms)
+              {{key, form}, forms}
+            end
+          end)
+
+        {if(found === held, do: node, else: node_of(found)), forms}
     end
   end
 
@@ -196,8 +203,7 @@ defmodule ProjectName.Plain do
 
   defp node_of(pairs), do: S.jm(Enum.flat_map(pairs, &Tuple.to_list/1))
 
-  defp items(list) when is_list(list), do: list
-  defp items(node), do: for(i <- 0..(S.size(node) - 1)//1, do: S.getelem(node, i))
+  defp items(value), do: if(is_list(value), do: value, else: H.elements(value))
 
   defp entity?(node) do
     module = S.getprop(node, "_module")

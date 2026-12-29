@@ -26,13 +26,9 @@ defmodule ProjectName.TransformRequest do
 
     point != nil and
       Enum.any?(["header", "cookie", "query"], fn kind ->
-        defs = S.getpath(point, "args." <> kind)
-
-        S.islist(defs) and S.size(defs) > 0 and
-          Enum.any?(0..(S.size(defs) - 1), fn i ->
-            ad = S.getelem(defs, i)
-            name == S.getprop(ad, "name") and true == S.getprop(ad, "field")
-          end)
+        Enum.any?(H.elements(S.getpath(point, "args." <> kind)), fn ad ->
+          name == S.getprop(ad, "name") and true == S.getprop(ad, "field")
+        end)
       end)
   end
 
@@ -163,14 +159,7 @@ defmodule ProjectName.TransformRequest do
       Enum.flat_map(["params", "header", "cookie", "query"], fn kind ->
         defs = if point != nil, do: S.getpath(point, "args." <> kind)
 
-        if S.islist(defs) and S.size(defs) > 0 do
-          Enum.flat_map(0..(S.size(defs) - 1), fn i ->
-            ad = S.getelem(defs, i)
-            [S.getprop(ad, "name"), S.getprop(ad, "orig")]
-          end)
-        else
-          []
-        end
+        Enum.flat_map(H.elements(defs), &[S.getprop(&1, "name"), S.getprop(&1, "orig")])
       end)
 
     alias_map = if point != nil, do: S.getprop(point, "alias")

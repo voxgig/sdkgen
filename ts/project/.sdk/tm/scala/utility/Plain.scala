@@ -23,9 +23,9 @@ object Plain {
   // Stands where a value holds itself, so that no later walk runs on and on.
   private object Loop { override def toString: String = "a circular reference" }
 
-  // One reading of a value. The forms hold what it has reached: the loop until a
-  // form is known, and from then on where that form holds a loop, so what a walk
-  // gives never outgrows what it was given.
+  // The forms hold what a walk has reached: the loop until a form is known, and
+  // from then on where that form holds a loop, so what the walk gives never
+  // outgrows what it was given.
   private class Walk {
     val forms = new IdentityHashMap[Object, Object]()
     forms.put(Loop, Loop)
