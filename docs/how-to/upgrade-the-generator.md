@@ -7692,6 +7692,55 @@ Under HTTP Basic, the feature now writes the header `prepareAuth` writes:
 `secret` option. Earlier releases wrote `Basic` and the bare value, which
 dropped the secret.
 
+## Upgrade to 5.10.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect a `remove` to send the body its `DELETE` declares
+
+Some definitions declare a JSON body for a `DELETE`. GitHub's
+`DELETE /applications/{client_id}/token` requires the token to delete in it. A
+`remove` sent the fields of such a body in the URL's query string, and no body.
+The endpoint could not be called through its entity where it requires one of
+them, and a secret among them stood in the URL. Every SDK now sends them as
+JSON, as it does for a `remove` that is a `POST`. A call that gives none of the
+fields sends no body, as before, and a `DELETE` whose definition declares no
+body stays as it is.
+
+The type of such a `remove` gains the names of the body, each optional. A Rust
+program that lists every field of the type, and a Go program that sets them by
+position, have more to give.
+
+If your server reads one of these fields from the query although its definition
+declares it in the body, declare it as a query parameter in the definition, or
+send the request with `direct()`.
+
+### Expect other examples of a `create`
+
+Where a `create` has both an endpoint of the list and one of a single record,
+the documents showed the one of the record. Petstore's
+`client.Pet().create({ id: 1 })` sent `POST /pet/1`, which updates a pet by a
+form, and no example showed how to add one. The example now takes the endpoint
+of the list, `POST /pet`. The note under it that says how the data is encoded
+names its endpoint where the others of the operation send theirs another way.
+
+In a Go SDK, the type of the data of such an operation, `PetCreateData` in
+Petstore's, holds the path parameter `Id` after the other fields, where it came
+first. Code that sets the fields by name is unaffected.
+
+### Move to apidef 11.4.0 for examples a server accepts
+
+apidef 11.4.0 records which fields the body of each endpoint requires, where
+earlier versions record it for an operation as a whole. With it, an example
+shows each field its endpoint requires, as `name` and `photoUrls` in Petstore's
+`create`, and the comments of the `c`, `cpp`, and `elixir` types name the
+endpoints that require a field. The types themselves ask for no more than
+before, so a program still compiles.
+
+A model that an earlier apidef wrote generates as before. Regenerate the project
+after the move, since the model is rewritten then.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

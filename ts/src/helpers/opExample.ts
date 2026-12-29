@@ -60,7 +60,7 @@ function requestExampleItems(ent: any, op: string): OpShapeItem[] {
   const required = new Set(needed.map((it: any) => it.name))
   const items = withMore(opRequestShape(ent, op).items
     .filter((it: OpShapeItem) => !it.assumed && !it.credential)
-    .map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried))
+    .map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) })), needed.filter(outside))
   const points = selectablePoints(ent?.op?.[op])
   const asked = new Set(points.flatMap((pt: any) => activeArgs(pt?.g).query || []).map((q: any) => q.n))
   const fields = ent?.fields ? each(ent.fields) : []
@@ -70,9 +70,9 @@ function requestExampleItems(ent: any, op: string): OpShapeItem[] {
 }
 
 
-// Sent as a header or a cookie, so no part of a record.
-function carried(it: OpShapeItem): boolean {
-  return null != it.wire
+// Sent as a header, a cookie or a match's body, so no part of a record.
+function outside(it: OpShapeItem): boolean {
+  return null != it.in
 }
 
 
@@ -88,7 +88,7 @@ function matchExampleItems(ent: any, op: string, idF: string | null): any[] {
   needed.forEach((it: any) => { required[it.name] = it })
   return withMore(opRequestShape(ent, op).items
     .filter((it: any) => null != required[it.name] || it.name === idF)
-    .map((it: any) => required[it.name] || it), needed.filter(carried))
+    .map((it: any) => required[it.name] || it), needed.filter(outside))
 }
 
 
@@ -181,7 +181,7 @@ function seededList(language: Language, ent: any, idF: string | null, key: strin
   const lit = (it: any): string =>
     litFor(language, it.type, it.name === idF || 'id' === it.name ? key : 'example')
   const record = new Map<string, string>(null == idF ? [] : [[idF, `"${key}"`]])
-  items.filter((it: any) => !carried(it))
+  items.filter((it: any) => !outside(it))
     .forEach((it: any) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)))
   return {
     call: items.map((it: any) => litPair(language, it.name, lit(it))),
@@ -196,12 +196,12 @@ function dataItems(ent: any, op: string, idF: string | null): any[] {
   const addresses = (it: any) => it.name === idF || it.name === 'id' || routed.has(it.name)
   const all = requestExampleItems(ent, op)
   const items = all
-    .filter((it: any) => !carried(it) &&
+    .filter((it: any) => !outside(it) &&
       ((it.name !== idF && it.name !== 'id') || !it.optional))
   const required = items.filter((it: any) => !it.optional)
   const changed = ('update' === op || 'patch' === op) && required.every(addresses) ?
     items.filter((it: any) => it.optional && !addresses(it)).slice(0, 1) : []
-  return [...(required.length ? [...required, ...changed] : items.slice(0, 3)), ...all.filter(carried)]
+  return [...(required.length ? [...required, ...changed] : items.slice(0, 3)), ...all.filter(outside)]
 }
 
 
@@ -306,7 +306,7 @@ function mockExample(
   }
   const idF = entityIdField(ent)
   const own = new Set([idF, 'id', ent?.id?.field, ownRouteParam(ent)])
-  const isKey = (it: any): boolean => own.has(it.name) && !carried(it)
+  const isKey = (it: any): boolean => own.has(it.name) && !outside(it)
   const isMatch = 'list' === op || 'load' === op || 'remove' === op
 
   const sent = [...('list' === op ? requiredItems(ent, op) :
@@ -315,9 +315,9 @@ function mockExample(
   const routed = new Set(selectablePoints(ent?.op?.[op]).map((pt: any) => activeArgs(pt?.g))
     .flatMap((g: any) => [...(g.params || []), ...(g.query || [])]).map((p: any) => p.n))
   const record = 'create' === op ? [] : withMore(
-    recordItems(ent, sent.filter((it: any) => !carried(it) &&
+    recordItems(ent, sent.filter((it: any) => !outside(it) &&
       (isMatch || isKey(it) || routed.has(it.name)))),
-    requestExampleItems(ent, 'create').filter((it) => !it.optional && !carried(it)).slice(0, more))
+    requestExampleItems(ent, 'create').filter((it) => !it.optional && !outside(it)).slice(0, more))
 
   const numeric = [...record, ...sent].some((it: any) => isKey(it) && isNumeric(it.type))
   const key = numeric ? '1' : 'test01'

@@ -3,9 +3,17 @@
 import { each } from 'jostraca'
 
 
-// A point's `rb` and `rs` reach the generated config as `body` and `response`.
-
 const RAW_BODY = '$body'
+
+
+// A point's `rb` and `rs` reach the generated config as `body` and `response`, less the
+// flag of a field the body requires, which only the documents and the types read.
+function configBody(body: any): any {
+  const less = (one: any) => !Array.isArray(one?.fields) ? one :
+    { ...one, fields: one.fields.map(({ required: _required, ...field }: any) => field) }
+  return !Array.isArray(body?.alternatives) ? less(body) :
+    { ...less(body), alternatives: body.alternatives.map(less) }
+}
 
 
 // The definition declares no request body for the point (`nb`). An absent `nb` says nothing.
@@ -154,6 +162,7 @@ function encodedNote(rb: any, target: { source?: string }, routes: string): stri
 export {
   RAW_BODY,
   bodyNote,
+  configBody,
   declaresNoBody,
   fieldsComment,
   opRawBody,

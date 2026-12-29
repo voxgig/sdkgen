@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.OP_SUFFIX = exports.CANON_OP_ORDER = void 0;
 exports.answersBytes = answersBytes;
 exports.bodyFieldNames = bodyFieldNames;
+exports.bodyIfGiven = bodyIfGiven;
 exports.matchBodyFields = matchBodyFields;
 exports.withMore = withMore;
 exports.carriedItems = carriedItems;
@@ -566,29 +567,38 @@ function declaredFields(pt, fields) {
     return new Map(names.map((name) => [name, own.get(name) ?? near(name)]));
 }
 // The names a list, load or remove sends as its body.
-const BODY_METHODS = ['POST', 'PUT', 'PATCH'];
+const BODY_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
 function matchBodyFields(opname, pt) {
     return 'Match' === OP_SUFFIX[opname] && BODY_METHODS.includes(String(pt?.m).toUpperCase()) &&
         Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined;
 }
-// None is required, for the model does not say. A record field types a list's answer,
-// not its body, unless it records a type for the list.
-function matchBodyItems(ent, opname) {
+// Most APIs take no body with a DELETE, so one goes out only where the call gives a field
+// of it, as on a point that declares none.
+function bodyIfGiven(opname, pt) {
+    return null == pt?.rb && 'DELETE' === String(pt?.m).toUpperCase() && null != matchBodyFields(opname, pt);
+}
+// A type requires none of them, as when the model did not say which a body does. A record
+// field types a list's answer, not its body, unless it records a type for the list.
+function matchBodyItems(ent, opname, points = selectablePoints(ent?.op?.[opname])) {
     const fields = new Map((ent?.fields ? (0, jostraca_1.each)(ent.fields) : []).map((f) => [f.n, f]));
-    const sent = new Set(selectablePoints(ent?.op?.[opname])
-        .flatMap((pt) => matchBodyFields(opname, pt) ?? []));
+    const sent = new Set(points.flatMap((pt) => matchBodyFields(opname, pt) ?? []));
     return [...sent].map((name) => ({ name, field: fields.get(name) }))
         .filter(({ field }) => null == field || (false !== field.a && fieldInOp(field, opname)))
-        .map(({ name, field }) => ({
+        .map(({ name, field }) => neededBy(points, {
         name,
         type: field?.op?.[opname]?.type ?? ('list' === opname ? null : field?.t) ?? ANY,
         optional: true,
         in: 'body',
     }));
 }
-// The shape of each action of an op with a plain route beside them. The model names an
-// action's body and says neither its types nor what it requires: a record field of the
-// same name types the record alone.
+// The item with the endpoints whose own body requires it.
+function neededBy(points, item) {
+    const by = points.filter((pt) => true === bodyNeeds(pt, item.name));
+    return 0 === by.length ? item : { ...item, requiredBy: by.map(pointRoute) };
+}
+// The shape of each action of an op with a plain route beside them. The model names what
+// an action's body holds and requires, not its types: a record field of the same name types
+// the record alone.
 function actionShapes(ent, opname) {
     const op = ent?.op?.[opname];
     if (opNeedsAction(op)) {
@@ -603,7 +613,7 @@ function actionShapes(ent, opname) {
             (matchBodyFields(opname, pt) ?? []).map((name) => [name, own.get(name)])));
         const sent = [...body]
             .filter(([_name, field]) => null == field || (false !== field.a && fieldInOp(field, opname)))
-            .map(([name]) => ({ name, type: ANY, optional: true, in: 'body' }));
+            .map(([name]) => neededBy(points, { name, type: ANY, optional: true, in: 'body' }));
         return {
             action,
             items: [sent, carriedItems(points)].reduce(withMore, mergeParams(points, true).map(paramItem)),
@@ -611,8 +621,13 @@ function actionShapes(ent, opname) {
         };
     });
 }
+// What a point's own body requires (`br`, or a form's own flags), where the model says it.
+function bodyNeeds(pt, name) {
+    return null != pt?.br ? [pt.br].flat().includes(name) :
+        (pt?.rb?.fields || []).some((part) => name === part.name && true === part.required) || undefined;
+}
 // A body the definition does not name assumes the record's fields, none of them
-// required. Nor does the model say what an action's body requires.
+// required. A name is `required` as every body of the operation has it, `needed` as this one.
 function bodyMembers(pt, opname, fields) {
     const named = declaredFields(pt, fields);
     const described = null != pt?.co || null != pt?.rb;
@@ -620,10 +635,9 @@ function bodyMembers(pt, opname, fields) {
     const out = new Map();
     (named ?? new Map(fields.map((f) => [f.n, f]))).forEach((field, name) => {
         if (null == field || (false !== field.a && true !== field.ro && fieldInOp(field, opname))) {
+            const required = says && null != field && !fieldOptional(field, opname, null);
             out.set(name, {
-                field,
-                required: says && null != field && !fieldOptional(field, opname, null),
-                assumed: null == named && described,
+                field, required, needed: bodyNeeds(pt, name) ?? required, assumed: null == named && described,
             });
         }
     });
@@ -640,7 +654,8 @@ function bodyType(name, field, points) {
     return 0 === files || 'STRING' !== (0, canonType_1.canonScalarKey)(field.t) ? field.t :
         files === points.length && !Array.isArray(field.t) ? BINARY : unionType(field.t, BINARY);
 }
-// In the record's order, each required only where every endpoint sends and requires it.
+// In the record's order, each required only where every endpoint sends and requires it. A
+// type goes by the operation's rule: a call that compiled before still does.
 function bodyItems(op, opname, fields, typed) {
     const selectable = selectablePoints(op);
     const points = 0 < selectable.length ? selectable : [{}];
@@ -652,9 +667,10 @@ function bodyItems(op, opname, fields, typed) {
     return [...found]
         .sort(([aname, a], [bname, b]) => at(a) - at(b) || (aname < bname ? -1 : 1))
         .map(([name, field]) => {
-        const by = points.filter((_pt, i) => true === bodies[i].get(name)?.required);
+        const having = (key) => points.filter((_pt, i) => true === bodies[i].get(name)?.[key]);
+        const by = having('needed');
         const item = {
-            name, optional: by.length < points.length,
+            name, optional: (typed ? having('required') : by).length < points.length,
             type: null == field ? ANY : !typed ? field.t :
                 bodyType(name, field, points.filter((_pt, i) => bodies[i].has(name))),
         };
@@ -770,7 +786,9 @@ function pointRequestShape(ent, opname, pt) {
 }
 function exampleRequired(ent, opname) {
     const { items, pt } = exampleReach(ent, opname);
-    return withMore(items, carriedItems([pt]).filter((it) => !it.optional));
+    const sent = matchBodyItems(ent, opname, [pt]).filter((it) => null != it.requiredBy)
+        .map(({ requiredBy: _by, ...it }) => ({ ...it, optional: false }));
+    return [sent, carriedItems([pt]).filter((it) => !it.optional)].reduce(withMore, items);
 }
 // The endpoint an example reaches, picked as selectPoint picks it; where none
 // is reached, the endpoint that needs fewest.
@@ -816,10 +834,8 @@ function entityIdField(ent) {
         opRequestShape(ent, 'remove').items.some((it) => it.name === idName)) {
         return idName;
     }
-    // NO fallback to entity.fields: this is the load-MATCH key. An entity whose
-    // DATA type has an `id` field but whose load match does NOT (a query-param
-    // load, e.g. playstation-store's StoreLoadMatch { age, country, ... }) must
-    // degrade to a no-arg load(); `.id` access is decided by entityDataIdField.
+    // No fallback to the record's fields: a record may hold an `id` its load does not
+    // take. entityDataIdField decides whether an example reads `.id`.
     return null;
 }
 // The endpoints a slot's handle or an upload session's send calls.
@@ -1137,11 +1153,9 @@ function pickExampleEntity(entity) {
         return 'list' === op || 'load' === op;
     });
     const withOp = actives.filter((e) => null != entityPrimaryOp(e));
-    // Prefer a readable entity, then any entity with an op, then anything at all.
-    // WITHIN the chosen tier pick an entity of MEDIAN "size" — median name length
-    // and median field count — so the generated README/examples showcase a
-    // representative entity, not the alphabetically-first one (often a degenerate
-    // stub with a terse name and no fields) nor an atypically sprawling one.
+    // Prefer a readable entity, then any entity with an op, then anything at all, and
+    // among those the one of median name length and field count: the first by name is often
+    // a stub without fields.
     const pool = readable.length ? readable : (withOp.length ? withOp : actives);
     let chosen = pickMedianEntity(pool);
     // A bare list example cannot fill a nested route: prefer a reachable call.

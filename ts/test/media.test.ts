@@ -330,16 +330,38 @@ function query(lang: string, pt: any, args: any): Record<string, any> {
   return PIPES[lang].prepareQuery({ point: pt, reqmatch: args, reqdata: {}, utility: { struct } })
 }
 
+test('the config leaves out which fields of a form its body requires', () => {
+  const form = (...fields: any[]) => ({ kind: 'form', media: 'application/x-www-form-urlencoded', fields })
+  const said = form({ name: 'code', required: true }, { name: 'scope', join: ' ' })
+  const kept = form({ name: 'code' }, { name: 'scope', join: ' ' })
+  const json = { kind: 'json', media: 'application/json' }
+  deepStrictEqual(point('create', { rb: said }).body, kept)
+  deepStrictEqual(point('create', { rb: { ...json, alternatives: [said] } }).body, { ...json, alternatives: [kept] })
+  deepStrictEqual(point('create', { rs: json }).response, json)
+  strictEqual('body' in point('create', {}), false)
+})
+
+
 const SEARCH = { m: 'POST', o: '/cat/search', s: [{ lit: 'cat' }, { lit: 'search' }] }
 const PAGE = { k: 'query', n: 'page', or: 'page', r: false, t: '`$STRING`' }
 
 
-describe('media: a list, load or remove routed to POST sends its body fields', () => {
+describe('media: a list, load or remove sends the fields its body declares', () => {
 
   test('the config gives such a point the fields its body declares', () => {
     deepStrictEqual(point('list', { ...SEARCH, bf: ['range', 'limit'] }).fields, ['range', 'limit'])
     deepStrictEqual(point('load', { m: 'POST', bf: ['detail'] }).fields, ['detail'])
     deepStrictEqual(point('remove', { m: 'POST', bf: ['id'] }).fields, ['id'])
+    deepStrictEqual(point('remove', { m: 'DELETE', bf: ['token'] }).fields, ['token'])
+  })
+
+  test('a DELETE sends a body only where the call gives a field of it', () => {
+    const body = (more: any) => point('remove', { m: 'DELETE', ...more }).body
+    deepStrictEqual(body({ bf: ['token'] }), { kind: 'none' })
+    deepStrictEqual(body({ bf: ['token'], rb: { kind: 'json', media: 'application/vnd.x+json' } }),
+      { kind: 'json', media: 'application/vnd.x+json' })
+    strictEqual(body({ bf: false }), undefined)
+    strictEqual(point('remove', { m: 'POST', bf: ['token'] }).body, undefined)
   })
 
   test('a GET, a create and a point that declares no body carry none', () => {

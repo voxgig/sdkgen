@@ -1,4 +1,5 @@
 declare const RAW_BODY = "$body";
+declare function configBody(body: any): any;
 declare function declaresNoBody(pt: any): boolean;
 declare function opRequestBody(op: any): any;
 declare function opRawBody(op: any): any;
@@ -11,4 +12,4 @@ declare function bodyNote(entop: any, target: {
     source?: string;
     feature?: boolean;
 }): string;
-export { RAW_BODY, bodyNote, declaresNoBody, fieldsComment, opRawBody, opRequestBody, };
+export { RAW_BODY, bodyNote, configBody, declaresNoBody, fieldsComment, opRawBody, opRequestBody, };

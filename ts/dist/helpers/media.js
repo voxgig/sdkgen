@@ -3,14 +3,22 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RAW_BODY = void 0;
 exports.bodyNote = bodyNote;
+exports.configBody = configBody;
 exports.declaresNoBody = declaresNoBody;
 exports.fieldsComment = fieldsComment;
 exports.opRawBody = opRawBody;
 exports.opRequestBody = opRequestBody;
 const jostraca_1 = require("jostraca");
-// A point's `rb` and `rs` reach the generated config as `body` and `response`.
 const RAW_BODY = '$body';
 exports.RAW_BODY = RAW_BODY;
+// A point's `rb` and `rs` reach the generated config as `body` and `response`, less the
+// flag of a field the body requires, which only the documents and the types read.
+function configBody(body) {
+    const less = (one) => !Array.isArray(one?.fields) ? one :
+        { ...one, fields: one.fields.map(({ required: _required, ...field }) => field) };
+    return !Array.isArray(body?.alternatives) ? less(body) :
+        { ...less(body), alternatives: body.alternatives.map(less) };
+}
 // The definition declares no request body for the point (`nb`). An absent `nb` says nothing.
 function declaresNoBody(pt) {
     return true === pt?.nb && 'graphql' !== pt.k;
