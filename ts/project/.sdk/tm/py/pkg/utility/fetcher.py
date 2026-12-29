@@ -21,7 +21,7 @@ from urllib.request import getproxies_environment, proxy_bypass_environment  # t
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.media import TextJson, json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
-from projectname_sdk.utility.plain import header_text
+from projectname_sdk.utility.plain import header_text, json_body
 from projectname_sdk.core.binary_source import join_pieces, read_once
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
@@ -660,15 +660,20 @@ def _headers_of(resp: http.client.HTTPResponse) -> dict[str, str]:
     return out
 
 
-# Text as UTF-8, a body in pieces as one, and bytes or a file object as they are.
+# Text as UTF-8, a body in pieces as one, bytes or a file object as they are, and
+# any other as JSON, or as the error that says what cannot be.
 def _request_data(body: Any) -> Any:
     if isinstance(body, str):
         return body.encode("utf-8")
     if isinstance(body, (bytearray, memoryview)):
         return bytes(body)
-    if isinstance(body, bytes) or hasattr(body, "read"):
+    if body is None or isinstance(body, bytes) or hasattr(body, "read"):
         return body
-    return join_pieces(body) if read_once(body) else None
+    if read_once(body):
+        return join_pieces(body)
+    text = json_body(body)
+    return ProjectNameError("request_body_encode", str(text)) if isinstance(text, ValueError) else \
+        text.encode("utf-8")
 
 
 _GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
@@ -750,6 +755,8 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
 
     headers = _request_headers(fetchdef)
     data = _request_data(fetchdef.get("body"))
+    if isinstance(data, ProjectNameError):
+        return None, data
     follow = fetchdef.get("redirect") != "manual"
 
     timeout = fetchdef.get("timeout")

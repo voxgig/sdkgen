@@ -21,6 +21,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from email.message import Message
 from enum import Enum
+from fractions import Fraction
 import gzip
 import http.server
 import importlib.util
@@ -48,6 +49,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.codec import CODEC
 from projectname_sdk.utility.fetcher import _request_data, _request_headers
+from projectname_sdk.utility.media import request_body
 from projectname_sdk.utility.option import DERIVED, OPTION, feature_option, option
 from projectname_sdk.utility.plain import plain
 from projectname_sdk.utility.result_body import read_text
@@ -815,10 +817,31 @@ class TestWhatACallPasses:
             ({"list": [file]}, 'the value of "list.0" has no JSON form (BinarySource)'),
             ({"file": io.BytesIO(b"hi")}, 'the value of "file" has no JSON form (BytesIO)'),
             (file, "the value has no JSON form (BinarySource)"),
-            (object(), "the value has no JSON form (object)"),
         ):
             code, text = self._body(body)
             assert "request_body_encode" == code and "request body: " + said in text, text
+
+    def test_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transports_refuse_it(self):
+        options = {"base": "http://127.0.0.1:1", "auth": {"active": False}}
+        for body in (object(), print, Fraction(1, 2)):
+            assert self._record({"$body": body}, "raw") is body
+            args = {"path": "x", "method": "PUT", "body": body}
+            given = []
+
+            def fetch(url, fetchdef):
+                given.append(fetchdef["body"])
+                return make_response(200, {}), None
+
+            client = ProjectNameSDK(at_path({**options, "system": {"fetch": fetch}}))
+            assert client.prepare(args)["body"] is body
+            client.direct(args)
+            assert len(given) == 1 and given[0] is body
+            for own in _transports():
+                err = ProjectNameSDK(at_path({**options, **own})).direct(args)["err"]
+                assert "request_body_encode" == err.code
+                assert "the value has no JSON form (" + type(body).__name__ + ")" in str(err)
+        refused = request_body({"body": {"kind": "json"}}, object())
+        assert "request body: the value has no JSON form (object)" == str(refused)
 
     @staticmethod
     def _record(data, kind="json"):

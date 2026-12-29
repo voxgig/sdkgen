@@ -346,6 +346,13 @@ def json_body(body: Any) -> str | ValueError:
         return _refusal(val, []) or ValueError("request body: " + str(err))
 
 
+# Whether JSON has no form for a whole body, whatever it holds. A file source
+# is the SDK's own, which no transport knows.
+def unknown_body(body: Any) -> bool:
+    form = body if isinstance(body, (dict, list)) else plain(body, json_number, True)
+    return not isinstance(form, (dict, list, *_JSON)) and not is_source(form)
+
+
 # A form's fields: a number of another type as its text, and a map as JSON has
 # it. A ValueError names the first value a field cannot hold.
 def form_data(data: Any) -> dict[str, Any] | ValueError:

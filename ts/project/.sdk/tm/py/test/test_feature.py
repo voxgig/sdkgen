@@ -322,7 +322,7 @@ class TestRetryFeature:
     @pytest.mark.parametrize("raised", [True, False])
     @pytest.mark.parametrize("code, want", [
         ("fetch_getonly_block", [1, 0, 0]), ("fetch_tls", [1, 0, 0]),
-        ("hmac_secret", [1, 0, 0]), ("request_aborted", [1, 0, 0]),
+        ("hmac_secret", [1, 0, 0]), ("request_aborted", [1, 0, 0]), ("request_body_encode", [1, 0, 0]),
         ("timeout", [3, 2, 3]), ("netsim_conn", [3, 2, 3]), (None, [3, 2, 3])])
     def test_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(self, code, want, raised):
         clock = make_clock()

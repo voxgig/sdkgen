@@ -17,7 +17,8 @@ from projectname_sdk.utility.transfer import cancel_body
 # The SDK's own refusals: another attempt would be refused the same way.
 _REFUSED = ("binary_redirect_refused", "binary_source_refused", "binary_source_spent",
             "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block",
-            "fetch_tls", "hmac_body", "hmac_credential", "hmac_secret", "request_aborted")
+            "fetch_tls", "hmac_body", "hmac_credential", "hmac_secret", "request_aborted",
+            "request_body_encode")
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
