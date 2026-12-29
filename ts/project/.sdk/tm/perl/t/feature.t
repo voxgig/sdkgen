@@ -612,7 +612,8 @@ if (has_feature('retry')) {
   }
 
   for (['fetch_getonly_block', 1, 0, 0], ['fetch_tls', 1, 0, 0], ['hmac_secret', 1, 0, 0],
-       ['request_aborted', 1, 0, 0], ['timeout', 3, 2, 3], ['netsim_conn', 3, 2, 3], ['', 3, 2, 3]) {
+       ['request_aborted', 1, 0, 0], ['request_body_encode', 1, 0, 0],
+       ['timeout', 3, 2, 3], ['netsim_conn', 3, 2, 3], ['', 3, 2, 3]) {
     my ($code, @want) = @$_;
     my $clock = HarnessClock->new;
     my ($server, $calls) = recording_server(sub {
@@ -1175,6 +1176,8 @@ if (has_feature('cache')) {
     is(scalar @$calls, 2, 'cache keys on the request headers');
     $h->op('path' => '/w/1', 'headers' => { 'x-tenant' => 'tenant-b' });
     is(scalar @$calls, 2, 'cache shares an entry between the same headers');
+    $h->op('path' => '/w/1', 'headers' => { 'x-tenant' => ['a', $_] }) for qw(b c c);
+    is(scalar @$calls, 4, 'cache tells a list in a header from another');
   }
 
   # A feature, the names it gives its headers, and a header of the caller's.

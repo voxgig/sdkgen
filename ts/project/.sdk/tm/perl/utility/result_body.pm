@@ -100,17 +100,19 @@ sub _read_events {
   my $parsed = sub {
     my ($read) = @_;
     my $data = eval { local $SIG{__WARN__} = sub { }; $read->() };
-    return Voxgig::Struct::is_jnull($data) ? undef : $data;
+    my $err = $@;
+    return (Voxgig::Struct::is_jnull($data) ? undef : $data, $err);
   };
-  my $text;
+  my ($text, $err);
   if (!defined $response->{stream} && $response->{json_func}) {
-    $result->{body} = $parsed->($response->{json_func});
+    ($result->{body}, $err) = $parsed->($response->{json_func});
+    return _read_error($ctx, @{$response}{qw(status headers)}, $err) if $err && !_is_json_error($err);
     $text = $response->{body} if defined $result->{body} && !ref $response->{body};
   }
   if (!defined $result->{body}) {
-    ($text, my $err) = read_text($ctx, $response);
+    ($text, $err) = read_text($ctx, $response);
     return $err if $err;
-    $result->{body} = $text =~ /\S/ ? $parsed->(sub { Voxgig::Struct::parse_json(json_text($text)) }) : undef;
+    ($result->{body}) = $parsed->(sub { Voxgig::Struct::parse_json(json_text($text)) }) if $text =~ /\S/;
     $result->{body} = { $ProjectNameUtilities::RAW_BODY => $text } unless defined $result->{body};
   }
   $result->{text} = $text;
@@ -275,9 +277,13 @@ sub unreadable_body {
 # (ProjectNameContext $ctx, Int $status, HashRef|undef $headers, Any $sent, Any $failed, Any $err) -> Any
 sub body_error {
   my ($ctx, $status, $headers, $sent, $failed, $err) = @_;
-  return unreadable_body($ctx, $status, $headers, undef, $sent, $failed)
-    if !ref $err && $err =~ /\bJSON\b|\bat character offset \d/;
+  return unreadable_body($ctx, $status, $headers, undef, $sent, $failed) if _is_json_error($err);
   return $failed // _read_error($ctx, $status, $headers, $err);
+}
+
+sub _is_json_error {
+  my ($err) = @_;
+  return !ref $err && $err =~ /\bJSON\b|\bat character offset \d/;
 }
 
 # A body that stopped before its end, named by the failure's kind alone: its
