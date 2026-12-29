@@ -19,6 +19,8 @@ public static partial class SdkUtility
             spec.Step = "reqform";
         }
 
+        // A hook may have set it.
+        ctx.Reqdata = Helpers.ToMapAny(Plain(ctx.Reqdata)) ?? new();
         var data = OmitKeys(ctx.Reqdata, RoutedArgNames(ctx));
 
         var transform = Helpers.ToMapAny(StructUtils.GetProp(point, "transform"));

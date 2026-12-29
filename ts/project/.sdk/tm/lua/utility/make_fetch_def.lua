@@ -4,6 +4,7 @@ local media = require("utility.media")
 local binary = require("utility.binary")
 local helpers = require("core.helpers")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 
 -- A body streamed from its sources, as the transport contract's request
@@ -31,7 +32,7 @@ end
 -- A server may refuse a content type without a body. None does for a GET or a
 -- HEAD, which keep the client's, and a call that passes a type itself keeps it.
 local function drop_unused_type(ctx, spec)
-  local bare = spec.body == nil and "GET" ~= spec.method and "HEAD" ~= spec.method
+  local bare = not plainmod.given(spec.body) and "GET" ~= spec.method and "HEAD" ~= spec.method
   if bare and not helpers.own_names(ctx)[helpers.placed("header", "content-type")] then
     helpers.drop_headers(spec.headers, { "content-type" })
   end
@@ -94,8 +95,14 @@ local function make_fetch_def_util(ctx)
         "one has been: build a new one to send it again.")
     end
     plan_body(ctx, spec.body, fetchdef)
-  elseif spec.body ~= nil then
-    fetchdef["body"] = media.request_body(ctx.point, spec.body)
+  elseif plainmod.given(spec.body) then
+    local body, refused = media.request_body(ctx.point, spec.body)
+    if refused ~= nil then
+      -- The error holds a copy of the body, which one that holds itself would never end.
+      spec.body = plainmod.plain(spec.body)
+      return nil, ctx:make_error("request_body_encode", refused)
+    end
+    fetchdef["body"] = body
   end
 
   return fetchdef, nil

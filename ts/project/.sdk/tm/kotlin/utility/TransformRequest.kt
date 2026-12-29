@@ -42,6 +42,8 @@ fun transformRequest(ctx: Context): Any? {
     ctx.spec!!.step = "reqform"
   }
 
+  // A hook may have set it.
+  ctx.reqdata = Helpers.toMapAny(plain(ctx.reqdata)) ?: linkedMapOf()
   val reqdata = omitKeys(ctx.reqdata, routedArgNames(ctx))
 
   val transform = Helpers.toMapAny(Struct.getprop(ctx.point, "transform"))

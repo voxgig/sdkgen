@@ -1786,6 +1786,7 @@ var plSingle = map[string]string{
 type plDriven struct {
 	client *sdk.ProjectNameSDK
 	sent   []any
+	asked  map[string]any
 	ctx    *sdk.Context
 	hook   func(ctx *sdk.Context, name string)
 }
@@ -1796,7 +1797,7 @@ func plDrive(res any, clean bool) *plDriven {
 		"base": "http://h", "auth": off(), "clean": map[string]any{"active": clean},
 		"feature": map[string]any{"retry": off(), "cache": off()},
 		"system": map[string]any{"fetch": func(_ string, fetchdef map[string]any) (map[string]any, error) {
-			d.sent = append(d.sent, fetchdef["body"])
+			d.sent, d.asked = append(d.sent, fetchdef["body"]), fetchdef
 			return map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
 				"json": func() any { return map[string]any{"items": plRecord()} }}, nil
 		}}}))

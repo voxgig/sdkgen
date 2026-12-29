@@ -2,6 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
+local plainmod = require("utility.plain")
 
 -- `$action` selects the point (see make_point_util); it is never an API
 -- field, so the body is a copy without it. The caller's table is left
@@ -189,6 +190,8 @@ local function transform_request_util(ctx)
   end
 
   local data = omit(ctx.reqdata, routed_arg_names(ctx))
+  -- A hook may have set it.
+  data = plainmod.record(data) or data
 
   local transform = helpers.to_map(vs.getprop(point, "transform"))
   if transform == nil then

@@ -12,6 +12,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 # The media types a point declares: `response` (the model's `rs`) for the
 # Accept header, and `body` (the model's `rb`) for the request body.
@@ -194,15 +195,17 @@ sub is_json_request {
   return defined $kind && 'json' eq $kind;
 }
 
-# A stream goes as given. A hash or an array is JSON, and so is a scalar on a
-# point that declares a JSON body.
-# (HashRef|undef $point, Any $body) -> Any
+# A stream goes as given. On a point that declares no JSON body so do text, an
+# object that is text among it, and a body of a type JSON has no form for: the
+# transport decides. Anything else is JSON; the second answer says what cannot be.
+# (HashRef|undef $point, Any $body) -> (Any, Str|undef)
 sub request_body {
   my ($point, $body) = @_;
-  return $body if ref $body eq 'GLOB' || (Scalar::Util::blessed($body) && $body->can('read'));
-  return Voxgig::Struct::jsonify($body, { indent => 0 })
-    if Voxgig::Struct::isnode($body) || is_json_request($point);
-  return $body;
+  return ($body, undef) if 'CODE' eq ref $body || is_stream_value($body);
+  my $form = 'HASH' eq ref $body || 'ARRAY' eq ref $body ? $body : plain($body, 1);
+  return json_body($form) if is_json_request($point);
+  return ($form, undef) if is_body_text($body, $form);
+  return unknown_body($form) ? ($body, undef) : json_body($form);
 }
 
 sub _has_header {
@@ -238,16 +241,22 @@ sub media_headers {
 sub raw_body {
   my ($values, $max) = @_;
   my $body = ref $values eq 'HASH' ? $values->{$RAW_BODY} : undef;
-  my $next;
+  my $next = chunk_reader($body);
+  return $next ? read_within($next, $max) : $body;
+}
+
+# A stream as a coderef that answers its next chunk, undef at the end; undef for
+# a value that is none.
+# (Any $body) -> CodeRef|undef
+sub chunk_reader {
+  my ($body) = @_;
+  return $body if ref $body eq 'CODE';
   if (ref $body && Scalar::Util::openhandle($body)) {
     binmode($body);
-    $next = sub { my $n = read($body, my $chunk, 65536); $n ? $chunk : undef };
+    return sub { my $n = read($body, my $chunk, 65536); $n ? $chunk : undef };
   }
-  elsif (ref $body eq 'CODE') {
-    $next = $body;
-  }
-  return $body unless $next;
-  return read_within($next, $max);
+  return undef unless Scalar::Util::blessed($body) && $body->can('read');
+  return sub { my $n = $body->read(my $chunk, 65536); $n ? $chunk : undef };
 }
 
 # A caller's bare stream, read whole, but undef once past `max` bytes, read no

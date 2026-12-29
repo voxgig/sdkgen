@@ -7575,7 +7575,8 @@ clear a field on the server that way. Such a value now goes out in its JSON form
 a date as its ISO 8601 text, a UUID as text, a set or an array as a list, and a
 map of any kind as an object. An entity of the SDK goes out as its data. The
 section "Values a call takes" in the `REFERENCE.md` of each target lists the types
-that it knows.
+that it knows. What a hook of your own puts into the record, the match, the query,
+the path parameters, or the headers of a call goes out the same way.
 
 Look for these in your program:
 
@@ -7586,6 +7587,21 @@ Look for these in your program:
 - A body with a value that has no JSON form, such as a map that holds itself, or
   in most targets a function. It is no longer sent: the call fails with the code
   `request_body_encode`, and the error names the place of the value.
+
+Four targets change in more than this:
+
+- In `rb`, `ctx.reqdata` and `ctx.reqmatch` hold their names as text, also where
+  the call gave symbols. A hook that reads `ctx.reqdata[:name]` has to read
+  `ctx.reqdata['name']`.
+- In `perl`, an object that overloads `""` goes out as that text, and one with a
+  `TO_JSON` method as what the method gives. Both went out as their own fields.
+- In `php`, an empty object goes out as `{}`, where it went out as `[]`.
+- In `lua`, the null of a JSON library goes out as `null`, where it went out as
+  `{}`.
+
+A fraction such as `1767225600.123456` keeps all its digits in a URL, a header and
+a form field of a `php` or `perl` SDK, where it had 14 or 15, and in a header of a
+`lua` SDK.
 
 ### Expect a raw request to read every kind of map
 

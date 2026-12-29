@@ -11,6 +11,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/param.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 package ProjectNameUtilities;
 
@@ -26,6 +27,9 @@ $REGISTRY{make_url} = sub {
     'Expected context spec property to be defined.')) unless $spec;
   return ('', $ctx->make_error('url_no_result',
     'Expected context result property to be defined.')) unless $result;
+
+  # A hook may have set these.
+  $spec->{$_} = plain($spec->{$_}) for qw(params query);
 
   # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
   my $path = defined $spec->{path} && !ref $spec->{path} ? $spec->{path} : '';
@@ -56,14 +60,15 @@ $REGISTRY{make_url} = sub {
   if ($param_items) {
     for my $item (@$param_items) {
       my ($key, $val) = @$item;
-      if (ProjectNameHelpers::given($val) && defined $key && !ref $key) {
+      my @sent = map { ProjectNameHelpers::wire_text($_) } simple_items($val);
+      if (@sent && defined $key && !ref $key) {
         my $placeholder = '{' . $key . '}';
-        my $text = ProjectNameHelpers::wire_text($val);
+        my $text = join(',', @sent);
         # A whole . or .. is a dot segment, which moves the request to another route.
         return ('', $ctx->make_error('url_param_invalid',
           'URL path parameter ' . $key . ' cannot be "' . $text . '".'))
           if '.' eq $text || '..' eq $text;
-        my $encoded = Voxgig::Struct::escurl($text);
+        my $encoded = join(',', map { Voxgig::Struct::escurl($_) } @sent);
         s/\Q$placeholder\E/$encoded/g for $url, $tail;
         $resmatch->{$key} = $val;
       }
@@ -115,7 +120,7 @@ sub _make_url_query_pairs {
   my ($ctx, $key, $val) = @_;
   my $islist = Voxgig::Struct::islist($val);
   my $ismap = Voxgig::Struct::ismap($val);
-  return (_make_url_esc($key) . '=' . _make_url_esc($val)) unless $islist || $ismap;
+  return (_make_url_esc($key) . '=' . _make_url_esc($val)) unless is_plain_node($val);
   my $ql = $ctx->{point} ? ProjectNameHelpers::gpath($ctx->{point}, 'args.query') : undef;
   my @args = Voxgig::Struct::islist($ql) ? @$ql : ();
   my $arg;

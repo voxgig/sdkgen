@@ -634,6 +634,7 @@ local function make_options_util(ctx)
   if type(options) ~= "table" then
     options = {}
   end
+  options = option.named_options(options)
   local given = options
 
   local opts = vs.clone(options)

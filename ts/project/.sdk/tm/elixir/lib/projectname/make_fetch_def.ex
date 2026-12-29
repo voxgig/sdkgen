@@ -16,6 +16,10 @@ defmodule ProjectName.MakeFetchDef do
       if S.getprop(ctx, "result") == nil, do: S.setprop(ctx, "result", Result.new(nil))
       S.setprop(spec, "step", "prepare")
 
+      # A hook may have set these.
+      for part <- ["params", "query"],
+          do: S.setprop(spec, part, Plain.name_map(S.getprop(spec, part)) || S.jm([]))
+
       {url, err} = Utility.make_url(ctx)
 
       if err != nil do

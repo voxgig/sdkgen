@@ -6,6 +6,7 @@ require_relative 'media'
 require_relative 'clean'
 require_relative 'option'
 require_relative 'make_url'
+require_relative 'plain'
 module ProjectNameUtilities
   # The form style of a cookie parameter: a list repeats the name, a map sends
   # its own keys, and every value is percent-encoded.
@@ -26,11 +27,9 @@ module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Hash]
   PrepareHeaders = ->(ctx) {
-    headers = ProjectNameUtilities.option(ctx, OPTION["headers"])
-    out = headers ? ProjectNameStruct.clone(headers) : {}
-    out = {} unless out.is_a?(Hash)
+    out = ProjectNameUtilities.header_map(ProjectNameUtilities.option(ctx, OPTION["headers"])) || {}
     # A call's own headers replace the client's of the same name, whatever its case.
-    call = ctx.ctrl.respond_to?(:headers) ? ctx.ctrl.headers : nil
+    call = ProjectNameUtilities.call_headers(ctx)
     if call.is_a?(Hash)
       CleanSupport.add_sensitive(ctx, { "headers" => call })
       call.each do |name, val|
@@ -43,7 +42,7 @@ module ProjectNameUtilities
     ProjectNameUtilities.carried_args(ctx, "header").each do |orig, val|
       wire = orig.downcase
       ProjectNameUtilities.drop_headers(out, [wire])
-      out[wire] = ProjectNameStruct.stringify(val)
+      out[wire] = ProjectNameUtilities.header_text(wire, val)
     end
     # A cookie argument travels in the cookie header, form serialized and
     # percent-encoded, replacing a same-named cookie the caller's headers send.
@@ -62,13 +61,20 @@ module ProjectNameUtilities
     out
   }
 
+  # The headers a call passes itself, each value as the text that goes out.
+  # @param ctx [ProjectNameContext]
+  # @return [Hash, nil]
+  def self.call_headers(ctx)
+    header_map(ctx.respond_to?(:ctrl) && ctx.ctrl.respond_to?(:headers) ? ctx.ctrl.headers : nil)
+  end
+
   # The arguments a call gives in its headers or cookies, each by its wire name.
   # One that the entity's match holds gives way to the call's own headers.
   # @param ctx [ProjectNameContext]
   # @param kind [String]
   # @return [Array<Array(String, Object)>]
   def self.carried_args(ctx, kind)
-    call = ctx.respond_to?(:ctrl) && ctx.ctrl.respond_to?(:headers) ? ctx.ctrl.headers : nil
+    call = call_headers(ctx)
     own = cookie_names(sent_cookies(call, []))
     own += call.keys.map { |name| placed("header", name) } if call.is_a?(Hash)
     call_args(ctx, kind)
@@ -112,13 +118,14 @@ module ProjectNameUtilities
   end
 
   # The control of a direct call, with the headers it passes beside it over the control's own.
-  # @param fetchargs [Hash, nil]
+  # @param fetchargs [Hash, ArgumentError]
   # @return [Hash]
   def self.direct_ctrl(fetchargs)
-    ctrl = (ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "ctrl")) || {}).dup
-    own = ProjectNameStruct.getprop(fetchargs, "headers")
+    return {} unless fetchargs.is_a?(Hash)
+    ctrl = (fetchargs["ctrl"] || {}).dup
+    own = fetchargs["headers"]
     if own.is_a?(Hash)
-      headers = (ProjectNameHelpers.to_map(ctrl["headers"]) || {}).dup
+      headers = header_map(ctrl["headers"]) || {}
       drop_headers(headers, own.keys.map { |name| name.to_s.downcase })
       ctrl["headers"] = headers.merge(own)
     end
@@ -185,10 +192,9 @@ module ProjectNameUtilities
   def self.own_names(ctx)
     cookies = carried_args(ctx, "cookie").map { |wire, val| cookie_pair(wire, val) }
     direct = (ctx.respond_to?(:out) && ctx.out.is_a?(Hash) ? ctx.out["direct"] : nil) || {}
-    call = ctx.respond_to?(:ctrl) && ctx.ctrl.respond_to?(:headers) ? ctx.ctrl.headers : nil
     carried_args(ctx, "header").map { |wire, _val| placed("header", wire) } +
       cookie_names(cookie_keep(cookies.join(";"), [])) +
-      names_in(call, direct["query"], direct["path"] || ProjectNameStruct.getprop(ctx.point, "orig"))
+      names_in(call_headers(ctx), direct["query"], direct["path"] || ProjectNameStruct.getprop(ctx.point, "orig"))
   end
 
   # @param ctx [ProjectNameContext]

@@ -18,6 +18,27 @@ def copy_value(val: Any) -> Any:
     return val
 
 
+_SCALARS = frozenset((str, int, float, bool, type(None)))
+_NAMES = frozenset((str,))
+
+
+# Whether JSON has a value as it is, a few levels of maps and lists included.
+# Most of a body is that, so a walk need not remember one.
+def settled(val: Any, levels: int = 4) -> bool:
+    kind = type(val)
+    if kind is not list and (kind is not dict or not _NAMES.issuperset(map(type, val))):
+        return kind in _SCALARS
+    items = val if kind is list else val.values()
+    if _SCALARS.issuperset(map(type, items)):
+        return True
+    if 1 == levels:
+        return False
+    for item in items:
+        if type(item) not in _SCALARS and not settled(item, levels - 1):
+            return False
+    return True
+
+
 def to_int(v: Any) -> int:
     return int(v) if isinstance(v, (int, float)) else -1
 

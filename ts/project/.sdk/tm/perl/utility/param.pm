@@ -11,6 +11,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 package ProjectNameUtilities;
 
@@ -72,7 +73,7 @@ sub param_value {
     }
   }
 
-  return $val;
+  return plain($val);
 }
 
 # The client's params option for a parameter, under the model's name for it,
@@ -196,10 +197,10 @@ sub _held_arg {
   return undef unless through_handle($ctx);
   my $val = ProjectNameHelpers::gp($ctx->{match}, ProjectNameHelpers::gp($arg, 'name'));
   my $orig = ProjectNameHelpers::gp($arg, 'orig');
-  return $val if defined $val || !defined $orig || ref $orig;
+  return plain($val) if defined $val || !defined $orig || ref $orig;
   my %named = map { (ProjectNameHelpers::gp($_, 'name') // '') => 1 }
     map { declared_args($point, $_) } qw(params query header cookie);
-  return $named{$orig} ? undef : ProjectNameHelpers::gp($ctx->{match}, $orig);
+  return $named{$orig} ? undef : plain(ProjectNameHelpers::gp($ctx->{match}, $orig));
 }
 
 # That or, for a query argument, what the client's params option gives.

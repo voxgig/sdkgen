@@ -3,6 +3,7 @@ package sdktest
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -190,6 +191,69 @@ func TestPlainRefusesABodyAHookSetsAtOnce(t *testing.T) {
 	}
 	if took := time.Since(start); 5*time.Second < took {
 		t.Errorf("took %v", took)
+	}
+}
+
+func TestPlainReadsWhatAHookSetsAsWhatACallPasses(t *testing.T) {
+	at, text := "2026-01-02T03:04:05Z", "2026-01-02T03%3A04%3A05Z"
+	for place, want := range map[string]string{
+		"reqdata": `{"v":"` + at + `","w":[1,2]}`, "reqmatch": "?v=" + text + "&w=1&w=2",
+		"query": "?v=" + text + "&w=1&w=2", "params": "/" + text + "/1,2", "headers": " " + at + " 1,2",
+	} {
+		t.Run(place, func(t *testing.T) {
+			op, stage := "load", "PreSpec"
+			if "reqdata" == place {
+				op = "create"
+			}
+			if "query" == place || "params" == place {
+				stage = "PreRequest"
+			}
+			day, _ := time.Parse(time.RFC3339, at)
+			held, d := map[string]any{"v": day, "w": [2]int{1, 2}}, plDrive("`body.items`", true)
+			d.hook = func(ctx *sdk.Context, name string) {
+				if stage != name {
+					return
+				}
+				switch val := maps.Clone(held); place {
+				case "reqdata":
+					ctx.Reqdata = val
+				case "reqmatch":
+					ctx.Reqmatch = val
+				case "headers":
+					ctx.Ctrl.Headers = val
+				case "query":
+					ctx.Spec.Query = val
+				default:
+					ctx.Spec.Params = val
+					ctx.Spec.Path += "/{v}/{w}"
+				}
+			}
+			d.run(t, op, map[string]any{}, nil)
+			headers := core.ToMapAny(d.asked["headers"])
+			sent := fmt.Sprintf("%v %v %v %v", d.asked["url"], d.asked["body"], headers["v"], headers["w"])
+			if !strings.Contains(sent, want) {
+				t.Fatalf("got %s, want %s", sent, want)
+			}
+
+			held["v"] = pnLinked()[0]
+			start := time.Now()
+			for _, ent := range plEntities(d.client) {
+				base, is := ent.(sdk.ProjectNameEntityBase)
+				if !is {
+					continue
+				}
+				d.ctx = nil
+				run := map[string]func(map[string]any, map[string]any) (any, error){"load": base.Load, "create": base.Create}
+				_, err := run[op](map[string]any{}, map[string]any{"explain": map[string]any{"on": true}})
+				refused := strings.Contains(fmt.Sprint(err), `"v.near.0" has no JSON form (a circular reference)`)
+				if nil != d.ctx && ("create" == op) != refused {
+					t.Errorf("%s gave %v", op, err)
+				}
+			}
+			if took := time.Since(start); 5*time.Second < took {
+				t.Errorf("took %v", took)
+			}
+		})
 	}
 }
 

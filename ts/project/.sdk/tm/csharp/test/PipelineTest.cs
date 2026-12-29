@@ -1420,6 +1420,7 @@ public class PipelineTest
     private sealed class Driven
     {
         public readonly List<string> Sent = new();
+        public Dictionary<string, object?> Asked = new();
         public Context? Ctx;
         public Action<Context, string> Hook = (_, _) => { };
         private readonly ProjectNameSDK _client;
@@ -1429,6 +1430,7 @@ public class PipelineTest
             static Dictionary<string, object?> Off() => new() { ["active"] = false };
             Func<string, Dictionary<string, object?>, object?> fetch = (_, fetchdef) =>
             {
+                Asked = fetchdef;
                 Sent.Add(fetchdef.GetValueOrDefault("body") as string ?? "");
                 return new Dictionary<string, object?>
                 {
@@ -2279,6 +2281,71 @@ public class PipelineTest
             }
         }
         Assert.True(DateTime.UtcNow - start < TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void PassedWhatAHookSetsIsReadAsWhatACallPasses()
+    {
+        const string at = "2026-01-02T03:04:05Z";
+        const string text = "2026-01-02T03%3A04%3A05Z";
+        foreach (var (place, wanted) in new[] { ("reqdata", "{\"v\":\"" + at + "\",\"w\":[1,2]}"),
+            ("reqmatch", "?v=" + text + "&w=1&w=2"), ("query", "?v=" + text + "&w=1&w=2"),
+            ("params", "/" + text + "/1,2"), ("headers", " " + at + " 1,2") })
+        {
+            var op = "reqdata" == place ? "create" : "load";
+            var stage = place is "query" or "params" ? "PreRequest" : "PreSpec";
+            var held = new Dictionary<string, object?> { ["v"] = Day, ["w"] = new[] { 1, 2 } };
+            var driven = new Driven("`body.items`", true);
+            driven.Hook = (ctx, name) =>
+            {
+                if (stage != name)
+                {
+                    return;
+                }
+                var set = new Dictionary<string, object?>(held);
+                switch (place)
+                {
+                    case "reqdata":
+                        ctx.Reqdata = set;
+                        break;
+                    case "reqmatch":
+                        ctx.Reqmatch = set;
+                        break;
+                    case "headers":
+                        ctx.Ctrl.Headers = set;
+                        break;
+                    case "query":
+                        ctx.Spec!.Query = set;
+                        break;
+                    default:
+                        ctx.Spec!.Params = set;
+                        ctx.Spec.Path += "/{v}/{w}";
+                        break;
+                }
+            };
+            if (null == driven.Run(op, new()))
+            {
+                continue;
+            }
+            var headers = driven.Asked.GetValueOrDefault("headers");
+            var sent = string.Join(" ", driven.Asked.GetValueOrDefault("url"), driven.Asked.GetValueOrDefault("body"),
+                StructUtils.GetProp(headers, "v"), StructUtils.GetProp(headers, "w"));
+            Assert.True(sent.Contains(wanted), place + ": " + sent);
+
+            held["v"] = Linked();
+            var start = DateTime.UtcNow;
+            try
+            {
+                driven.Run(op, new(), new() { ["explain"] = new Dictionary<string, object?> { ["on"] = true } });
+                Assert.Equal("load", op);
+            }
+            catch (ProjectNameError err)
+            {
+                Assert.True(err.Message.Contains("\"v.near.0\" has no JSON form (a circular reference)"),
+                    place + ": " + err.Message);
+            }
+            Assert.True(DateTime.UtcNow - start < TimeSpan.FromSeconds(5), place);
+        }
     }
 
     [Fact]

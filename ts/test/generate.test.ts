@@ -3190,7 +3190,8 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         new Function('exports', 'require', 'module', js)(mod.exports,
           (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } :
             path.endsWith('OptionUtility') ? optionUtility(lang) :
-              path.endsWith('PrepareHeadersUtility') ? load('PrepareHeadersUtility') : {}, mod)
+              path.endsWith('PlainUtility') ? { headerMap: (val: any) => val } :
+                path.endsWith('PrepareHeadersUtility') ? load('PrepareHeadersUtility') : {}, mod)
         return mod.exports
       }
       const { prepareAuth } = load('PrepareAuthUtility')

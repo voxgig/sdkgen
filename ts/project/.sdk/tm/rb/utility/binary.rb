@@ -386,10 +386,21 @@ module ProjectNameUtilities
     value.is_a?(String) && value.encoding == Encoding::BINARY
   end
 
+  # One whose read takes a length, since a record may have a member named read.
   # @param value [Object]
   # @return [Boolean]
   def self.stream?(value)
-    !value.is_a?(String) && value.respond_to?(:read)
+    return false if value.is_a?(String) || !value.respond_to?(:read)
+    0 != Kernel.instance_method(:method).bind_call(value, :read).arity
+  rescue NameError
+    true
+  end
+
+  # A Pathname reads its file from the start at each read, so it is opened once.
+  # @param value [Object]
+  # @return [Boolean]
+  def self.pathname?(value)
+    defined?(::Pathname) ? value.is_a?(::Pathname) : false
   end
 
   # @param value [Object]
@@ -425,20 +436,17 @@ module ProjectNameUtilities
   # @param value [Object]
   # @param path [String]
   # @param depth [Integer]
-  # @param seen [Array]
+  # @param seen [Hash] the hashes and arrays it has been through, by identity
   # @return [String, nil]
-  def self.source_at(value, path, depth, seen)
-    return nil if depth >= BINARY_MAXDEPTH || seen.any? { |s| s.equal?(value) }
+  def self.source_at(value, path = "", depth = 0, seen = {}.compare_by_identity)
+    return nil if settled?(value) || depth >= BINARY_MAXDEPTH || seen.key?(value)
     return path if source?(value)
-    pairs = if value.is_a?(Hash)
-              value.map { |k, v| [k.to_s, v] }
-            elsif value.is_a?(Array)
-              value.each_with_index.map { |v, i| [i.to_s, v] }
-            end
-    return nil if pairs.nil?
-    seen.push(value)
+    return nil unless value.is_a?(Hash) || value.is_a?(Array)
+    seen[value] = true
+    pairs = value.is_a?(Hash) ? value : value.each_with_index.map { |item, at| [at, item] }
     pairs.each do |key, item|
-      found = source_at(item, path.empty? ? key : path + "." + key, depth + 1, seen)
+      next if settled?(item)
+      found = source_at(item, path.empty? ? key.to_s : "#{path}.#{key}", depth + 1, seen)
       return found unless found.nil?
     end
     nil
@@ -478,7 +486,7 @@ module ProjectNameUtilities
       end
     end
 
-    stray = source_at(reqdata, "", 0, []) || source_at(ctx.reqmatch, "", 0, [])
+    stray = source_at(reqdata) || source_at(ctx.reqmatch)
     unless stray.nil?
       return ctx.make_error("binary_source_refused",
         "A binary source was passed in \"#{stray}\", which is not a field the operation declares binary.")

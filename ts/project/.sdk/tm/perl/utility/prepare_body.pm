@@ -14,6 +14,7 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 package ProjectNameUtilities;
 
@@ -56,6 +57,9 @@ my $encode_body = sub {
   my $encode = ref $codec eq 'HASH' ? $codec->{$kind} : undef;
   return $ctx->make_error('body_codec_missing',
     "This SDK was generated without a $kind encoder.") unless ref $encode eq 'CODE';
+
+  my $refused = form_refusal($data, $ctx->{sources});
+  return $ctx->make_error('request_body_encode', $refused) if defined $refused;
 
   my ($encoded, $err) = $encode->($ctx, $data, $ctx->{sources} || {});
   return $err if $err;

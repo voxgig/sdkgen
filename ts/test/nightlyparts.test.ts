@@ -4,7 +4,9 @@ import { test, describe } from 'node:test'
 import { ok, deepStrictEqual, strictEqual } from 'node:assert'
 
 import Fs from 'node:fs'
+import Os from 'node:os'
 import Path from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 
 const TS = Path.join(__dirname, '..')
@@ -102,6 +104,30 @@ describe('nightly parts', () => {
       else {
         ok(rest.some((s) => s.join(' ') === args.join(' ')), command)
       }
+    }
+  })
+
+  test('write each failure when it happens, for a job that a time limit ends', () => {
+    const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'failed-now-'))
+    try {
+      const file = Path.join(dir, 'one.test.js')
+      Fs.writeFileSync(file, `const { test, describe } = require('node:test')
+describe('a suite', () => {
+  test('passes', () => {})
+  test('fails', () => { require('node:assert').ok(false, 'what the lane said') })
+  test('throws', async () => { throw new Error('and why') })
+})
+`)
+      const flags = NIGHTLY.steps(NIGHTLY.REST).at(-1).args.filter((a: string) => /^--test-reporter/.test(a))
+      const ran = spawnSync(process.execPath, ['--test', ...flags, file],
+        { cwd: TS, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined } })
+      strictEqual(ran.status, 1)
+      deepStrictEqual(ran.stderr.split('\n').filter((line) => '' !== line),
+        ['FAILED NOW: fails', 'what the lane said', 'FAILED NOW: throws', 'and why'])
+      ok(/✖ failing tests/.test(ran.stdout), ran.stdout)
+    }
+    finally {
+      Fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 

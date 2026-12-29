@@ -1,6 +1,7 @@
 # ProjectName SDK context
 
 require_relative '../utility/struct/voxgig_struct'
+require_relative '../utility/plain'
 require_relative 'control'
 require_relative 'operation'
 require_relative 'spec'
@@ -56,7 +57,7 @@ class ProjectNameContext
     @utility = ProjectNameHelpers.get_ctx_prop(ctxmap, "utility") || basectx&.utility
 
     @ctrl = ProjectNameControl.new
-    ctrl_raw = ProjectNameHelpers.get_ctx_prop(ctxmap, "ctrl")
+    ctrl_raw = ProjectNameUtilities.text_keys(ProjectNameHelpers.get_ctx_prop(ctxmap, "ctrl"))
     if ctrl_raw.is_a?(Hash)
       @ctrl.throw_err = ctrl_raw["throw"] if ctrl_raw.key?("throw")
       @ctrl.explain = ctrl_raw["explain"] if ctrl_raw["explain"].is_a?(Hash)
@@ -66,7 +67,7 @@ class ProjectNameContext
       @ctrl.progress = ctrl_raw["progress"] if ctrl_raw["progress"].respond_to?(:call)
       @ctrl.signal = ctrl_raw["signal"] if ctrl_raw.key?("signal")
       @ctrl.accept = ctrl_raw["accept"] if ctrl_raw["accept"].is_a?(String)
-      @ctrl.headers = ctrl_raw["headers"] if ctrl_raw["headers"].is_a?(Hash)
+      @ctrl.headers = ProjectNameUtilities.header_map(ctrl_raw["headers"])
     elsif basectx&.ctrl && ProjectNameHelpers.get_ctx_prop(ctxmap, "opname").nil?
       @ctrl = basectx.ctrl
     end
@@ -99,10 +100,10 @@ class ProjectNameContext
     om = ProjectNameHelpers.get_ctx_prop(ctxmap, "opmap")
     @opmap = om.is_a?(Hash) ? om : (basectx&.opmap || {})
 
-    @data = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "data"))
-    @reqdata = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqdata"))
-    @match = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "match"))
-    @reqmatch = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqmatch"))
+    @data = ProjectNameUtilities.held_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "data"))
+    @reqdata = ProjectNameUtilities.record(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqdata"))
+    @match = ProjectNameUtilities.held_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "match"))
+    @reqmatch = ProjectNameUtilities.record(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqmatch"))
     # The values of the point's binary fields, lifted out of reqdata.
     @sources = nil
     # A binary handle's transfer: the control's own record, counted in place.

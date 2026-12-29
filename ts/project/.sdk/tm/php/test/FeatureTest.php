@@ -748,7 +748,7 @@ class FeatureTest extends TestCase
         $thrice = [3, 2, 3.0];
         foreach ([
             'fetch_getonly_block' => $once, 'fetch_tls' => $once, 'hmac_secret' => $once, 'request_aborted' => $once,
-            'timeout' => $thrice, 'netsim_conn' => $thrice, '' => $thrice,
+            'request_body_encode' => $once, 'timeout' => $thrice, 'netsim_conn' => $thrice, '' => $thrice,
         ] as $code => $want) {
             foreach ([true, false] as $thrown) {
                 $clock = new FtClock();
@@ -1267,6 +1267,12 @@ class FeatureTest extends TestCase
         $this->assertCount(2, $rec->calls);
         $h->op(['op' => 'load', 'path' => '/w/1', 'headers' => ['x-tenant' => 'tenant-b']]);
         $this->assertCount(2, $rec->calls);
+        // As the text that goes out: a hook may set another value.
+        foreach ([[['a', 'b'], 3], [['a', 'c'], 4], [['a', 'c'], 4], [['a' => 'c'], 4],
+            [["\xfe"], 5], [["\xff"], 6], [true, 7], [1, 8]] as [$val, $calls]) {
+            $h->op(['op' => 'load', 'path' => '/w/1', 'headers' => ['x-tenant' => $val]]);
+            $this->assertCount($calls, $rec->calls, bin2hex(serialize($val)));
+        }
     }
 
     public function test_cache_a_header_written_anew_for_each_call_stays_out_of_the_key(): void

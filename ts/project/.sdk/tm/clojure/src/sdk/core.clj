@@ -154,6 +154,12 @@
 (defn to-map [v] (when (vs/ismap v) v))
 (defn to-int [v] (if (number? v) (long v) -1))
 
+(defn- plain-map
+  "What a call or a hook gave as a map, in plain values. Empty for anything
+  else."
+  [val]
+  (or (to-map (plain/plain val)) (vs/jm)))
+
 ;; ---------------------------------------------------------------------------
 ;; SDK error. Represented as a plain map flowing through [value err] tuples;
 ;; raised (where the reference implementation raises) via ex-info carrying the
@@ -436,8 +442,8 @@
                    :config config :entopts entopts :options options :optable optable :cleancfg cleancfg
                    :entity entity
                    :shared shared :opmap opmap
-                   :data (dmap (cprop "data")) :reqdata (dmap (plain/plain (cprop "reqdata")))
-                   :match (dmap (cprop "match")) :reqmatch (dmap (plain/plain (cprop "reqmatch")))
+                   :data (dmap (cprop "data")) :reqdata (plain-map (cprop "reqdata"))
+                   :match (dmap (cprop "match")) :reqmatch (plain-map (cprop "reqmatch"))
                    :point point :spec spec :result result :response response
                    ;; A binary handle's transfer: the control's own record, counted in place.
                    :transfer (:transfer @ctrl)
@@ -2184,6 +2190,8 @@
       [nil (out-get ctx "spec")]
       (do (oset! ctx :spec (out-get ctx "spec")) [(oget ctx :spec) nil]))
     (let [point (oget ctx :point)
+          ;; A hook may have set these, as persistent maps too.
+          _ (doseq [part [:reqdata :reqmatch]] (oset! ctx part (plain-map (oget ctx part))))
           base (or (option ctx (OPTION "base")) "")
           prefix (or (option ctx (OPTION "path.prefix")) "")
           suffix (or (option ctx (OPTION "path.suffix")) "")
@@ -2385,6 +2393,8 @@
         (do
           (when (nil? (oget ctx :result)) (oset! ctx :result (make-result (vs/jm))))
           (oset! spec :step "prepare")
+          ;; A hook may have set these.
+          (doseq [part [:params :query]] (oset! spec part (plain-map (oget spec part))))
           (let [[url err] (ucall ctx :make-url)]
             (if err [nil err]
                 (do

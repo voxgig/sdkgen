@@ -7,6 +7,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import BodyPlan, in_memory, is_source
 from projectname_sdk.utility.binary import lift_sources
 from projectname_sdk.utility.media import RAW_BODY, is_raw_request, raw_body
+from projectname_sdk.utility.plain import form_data
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -57,7 +58,11 @@ def _encode_body(ctx: ProjectNameContext, kind: str, data: Any) -> Any:
         return ctx.utility.make_error(ctx, ctx.make_error(
             "body_codec_missing", "This SDK was generated without a " + kind + " encoder."))
 
-    encoded, err = encode(ctx, data, ctx.sources or {})
+    fields = form_data(data)
+    if isinstance(fields, ValueError):
+        return ctx.utility.make_error(ctx, ctx.make_error("request_body_encode", str(fields)))
+
+    encoded, err = encode(ctx, fields, ctx.sources or {})
     if err is not None:
         return ctx.utility.make_error(ctx, err)
 

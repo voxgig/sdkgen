@@ -3,6 +3,7 @@
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
+local plainmod = require("utility.plain")
 
 ---@class EntyClass
 local EntyClass = {}
@@ -16,7 +17,7 @@ EntyClass.__index = EntyClass
 function EntyClass.new(client, entarg)
   local entopts = {}
   local match = {}
-  for k, v in pairs(entarg or {}) do
+  for k, v in pairs(plainmod.record(entarg) or entarg or {}) do
     if k == "active" then
       entopts[k] = v
     else
@@ -115,7 +116,7 @@ function EntyClass:data_set(args)
         'data_set() in "' .. path .. '": a record never holds one. Send it with the operation ' ..
         "that declares the field, or with entity:binary(slot):put()."), 0)
     end
-    self._data = vs.clone(args)
+    self._data = vs.clone(plainmod.record(args) or args)
     self._utility.feature_hook(self._entctx, "SetData")
   end
 end
@@ -129,7 +130,7 @@ end
 
 function EntyClass:match_set(args)
   if args ~= nil then
-    self._match = helpers.to_map(vs.clone(args)) or {}
+    self._match = vs.clone(plainmod.record(args) or {})
     self._utility.feature_hook(self._entctx, "SetMatch")
   end
 end

@@ -1,6 +1,7 @@
 package KOTLINPACKAGE.utility
 
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Result
 import KOTLINPACKAGE.core.Spec
 
@@ -13,6 +14,10 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   }
 
   spec.step = "prepare"
+
+  // A hook may have set these.
+  spec.params = Helpers.toMapAny(plain(spec.params)) ?: linkedMapOf()
+  spec.query = Helpers.toMapAny(plain(spec.query)) ?: linkedMapOf()
 
   val url = ctx.utility!!.makeUrl(ctx)
 

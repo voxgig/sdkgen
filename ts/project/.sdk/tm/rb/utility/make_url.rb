@@ -11,6 +11,10 @@ module ProjectNameUtilities
     return "", ctx.make_error("url_no_spec", "Expected context spec property to be defined.") unless spec
     return "", ctx.make_error("url_no_result", "Expected context result property to be defined.") unless result
 
+    # A hook may have set these.
+    spec.params = ProjectNameUtilities.plain(spec.params)
+    spec.query = ProjectNameUtilities.plain(spec.query) if spec.respond_to?(:query=)
+
     # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
     path = spec.path.is_a?(String) ? spec.path : ""
     route = PartUrl.call(path)[0]
@@ -40,14 +44,15 @@ module ProjectNameUtilities
       param_items.each do |item|
         key = item[0]
         val = item[1]
-        if !val.nil? && key.is_a?(String)
+        sent = ProjectNameUtilities.simple_items(val).map(&:to_s)
+        if !sent.empty? && key.is_a?(String)
           placeholder = "{#{key}}"
-          val_str = val.is_a?(String) ? val : val.to_s
+          val_str = sent.join(",")
           # A whole . or .. is a dot segment, which moves the request to another route.
           if [".", ".."].include?(val_str)
             return "", ctx.make_error("url_param_invalid", "URL path parameter #{key} cannot be \"#{val_str}\".")
           end
-          encoded = ProjectNameStruct.escurl(val_str)
+          encoded = sent.map { |text| ProjectNameStruct.escurl(text) }.join(",")
           url = url.gsub(placeholder, encoded)
           tail = tail.gsub(placeholder, encoded)
           resmatch[key] = val

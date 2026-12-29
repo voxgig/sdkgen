@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeSpec do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, PrepareHeaders, Spec, Utility}
+  alias ProjectName.{Context, Media, Plain, PrepareHeaders, Spec, Utility}
   alias ProjectName.Option, as: O
 
   # Content type every GraphQL-over-HTTP request uses.
@@ -22,6 +22,10 @@ defmodule ProjectName.MakeSpec do
         {pre, nil}
       end
     else
+      # A hook may have set these, as native maps too.
+      for part <- ["reqdata", "reqmatch"],
+          do: S.setprop(ctx, part, Plain.name_map(S.getprop(ctx, part)) || S.jm([]))
+
       point = S.getprop(ctx, "point")
       base = H.strv(O.option(ctx, O.entry("base")))
       prefix = H.strv(O.option(ctx, O.entry("path.prefix")))
