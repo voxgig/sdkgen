@@ -3512,6 +3512,51 @@ int main(void) {
   })
 
 
+  test('c: a call keeps its method beside a call on another thread', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return t.skip('no C toolchain')
+    if (!cHasHeaders(cc, ['pthread.h'])) return t.skip('no pthread.h here')
+
+    const sdkroot = Path.join(tmp, 'c-threads')
+    await generateTo('c', sdkroot)
+    Fs.writeFileSync(Path.join(sdkroot, 'tests', 'method_probe.c'), `#include "ctest.h"
+
+#include <pthread.h>
+
+static Context* call(DemoSDK* client, const char* method) {
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "load";
+  cs.client = client;
+  cs.utility = sdk_get_utility(client);
+  Context* ctx = make_context_util(cs, sdk_get_root_ctx(client));
+  ctx->point = cmap(1, "method", v_str(method));
+  return ctx;
+}
+
+static void* other(void* ctx) { return (void*)prepare_method_util((Context*)ctx); }
+
+int main(void) {
+  DemoSDK* client = test_sdk(NULL, NULL);
+  const char* own = prepare_method_util(call(client, "get"));
+  pthread_t thread;
+  pthread_create(&thread, NULL, other, call(client, "delete"));
+  pthread_join(thread, NULL);
+  printf("method: %s\\n", own);
+  return 0 != strcmp("GET", own);
+}
+`)
+
+    const flags = Fs.readFileSync(Path.join(sdkroot, 'Makefile'), 'utf8')
+      .match(/^CFLAGS \?= (.+)$/m)![1] + ' -pthread'
+    const built = run(make, ['CC=' + cc, 'CFLAGS=' + flags, 'tests/method_probe.out'], sdkroot)
+    ok(built.ok, 'c: the program did not build:\n' + tail(built.out))
+    const ran = run(Path.join(sdkroot, 'tests', 'method_probe.out'), [], sdkroot)
+    strictEqual(ran.out.trim(), 'method: GET', 'c: another thread wrote the method of this call')
+  })
+
+
   test('c: the default transport verifies a TLS server, pinned or not', async (t) => {
     const make = toolchain('make')
     const cc = cCompiler()

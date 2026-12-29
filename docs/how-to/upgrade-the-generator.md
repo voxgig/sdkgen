@@ -7353,11 +7353,13 @@ nothing changes.
 
 ## Upgrade to 5.8.1
 
-If your SDK uses the `idempotency` feature in any language but PHP, Elixir, or
-Swift, regenerate it, then update the programs that use it. Other projects need
-do nothing beyond [the safe path](#the-safe-path).
+Regenerate your SDK, then update the programs that use it, in either of these
+cases. Other projects need do nothing beyond [the safe path](#the-safe-path):
 
-With that feature on, an SDK sends an `Idempotency-Key` with each write. A
+- It uses the `idempotency` feature, in any language but PHP, Elixir, or Swift.
+- It is a C SDK, and a program makes calls with it on more than one thread.
+
+With `idempotency` on, an SDK sends an `Idempotency-Key` with each write. A
 server that knows such keys answers a second write under a known key with the
 first one's answer. Before this release an SDK could send a key twice. A
 `create` then returned an earlier record, or that of another program: nothing
@@ -7379,6 +7381,13 @@ of your own is called as before.
 If you ran a C++, Zig, or OCaml program with `idempotency` on, check the records
 it was to create. A server keeps a key for some time, often a day, and the first
 writes of a program that started again within that time may be missing.
+
+In a C program that has a client for each thread, a request could go out with the
+method of another thread's request. A `load` sent as `DELETE` removed the record,
+and a `remove` sent as `GET` removed nothing, though the call succeeded. That
+happened in 20 of 120,000 calls on two threads that did nothing else. Each call
+now sends its own method. Make the clients one after the other, before the
+threads start, since two made at once can still stop the program.
 
 ## Upgrade to 5.9.0
 
