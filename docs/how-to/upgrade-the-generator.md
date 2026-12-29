@@ -7759,7 +7759,6 @@ These targets sent another text for some numbers:
 | `ocaml` | `5e-05`, and `1e+16` |
 | `rust`, `zig` | digits alone, however small or large the number |
 | `go` | digits for 0.0000005 in a form |
-| `js`, `ts` | the text `__STRINGIFY_FAILED__` for a `bigint` in a header or a cookie |
 
 In a form, `rust` and `scala` sent 9223372036854775807 in place of a larger number,
 and `clojure` threw an exception for a double of that size. Each now sends the
