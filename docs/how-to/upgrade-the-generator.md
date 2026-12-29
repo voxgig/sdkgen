@@ -7732,6 +7732,50 @@ If your server reads one of these fields from the query although its definition
 declares it in the body, declare it as a query parameter in the definition, or
 send the request with `direct()`.
 
+### Expect a number as JavaScript writes it in a URL, a header, and a form
+
+A number that a call passes in a path, a query, a header, a cookie, or a form went
+out in the notation of the SDK's own language. Java sent 12345678.9 as
+`1.23456789e7`, and Python sent 0.00005 as `5e-05`. A server that checks such a
+value against a pattern of digits refuses that text. Every SDK now sends the text
+that `String()` gives the number in JavaScript:
+
+- A number from 0.000001 up to, but not including, 10^21 goes out in digits, such
+  as `12345678.9`, `0.00005`, and `100000000000000000000`.
+- A smaller or a larger number has an exponent, such as `5e-7` and `1e+21`.
+- A whole number has no `.0`, and a negative zero goes out as `0`.
+
+These targets sent another text for some numbers:
+
+| Target | What it sent |
+| --- | --- |
+| `java`, `kotlin`, `scala` | `1.23456789e7` for 12345678.9, `5.0e-4` for 0.0005, and `2` for a `BigDecimal` of 2.00 |
+| `clojure` | `1.23456789E7`, `5.0E-4`, and `1.0E20` for 10^20 |
+| `py` | `5e-05` for 0.00005, `1e+16` for 10^16, and `2.0` for a `float` of 2 |
+| `rb` | `5.0e-05`, `1.0e+16`, `2.0`, and `0.25e1` for a `BigDecimal` of 2.5 |
+| `php` | `5.0e-5`, and `1.0e+18` for 10^18 |
+| `csharp` | `5E-05`, and `1E+18` |
+| `elixir` | `5.0e-5`, and `1.0e16` |
+| `ocaml` | `5e-05`, and `1e+16` |
+| `rust`, `zig` | digits alone, however small or large the number |
+| `go` | digits for 0.0000005 in a form |
+| `js`, `ts` | the text `__STRINGIFY_FAILED__` for a `bigint` in a header or a cookie |
+
+An integer goes out as its digits, however large it is, as before. A decimal type,
+such as `BigDecimal`, or `Decimal` in Python, keeps all its digits, and has an
+exponent only where any other number has one. In Elixir, a value of the `decimal`
+package goes out in the text the package gives it, as before. A JSON body is as it
+was, since JSON allows the exponent.
+
+The new text reads back as the same number, so most programs need no change. Look
+for code that compares the text:
+
+- A server, a proxy, or a test of your own that expects a URL, a header, or a form
+  in the old notation, and a recorded request that holds one.
+- A signature or a cache key that your program computes from the number itself.
+  Take the text from the request that goes out, as the `hmac` and the `cache`
+  feature do.
+
 ### Expect other examples of a `create`
 
 Where a `create` has both an endpoint of the list and one of a single record,
