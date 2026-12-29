@@ -29,36 +29,34 @@ module ProjectNameUtilities
   end
 
   # @param val [Object]
-  # @param above [Hash] the hashes and arrays around the value: one that holds itself stays
+  # @param met [Hash] each value the walk has met with its form: one that holds itself stays
   # @param body [Boolean]
   # @return [Object]
-  def self.plain_in(val, above, body)
+  def self.plain_in(val, met, body)
     case val
     when String, Integer, Float, nil, true, false then return val
     end
-    return val if above.key?(val)
-    above[val] = true
-    out = case val
-          when Hash then plain_hash(val, above, body)
-          when Array then plain_array(val, above, body)
-          else
-            form = plain_form(val, body)
-            form.equal?(val) ? val : plain_in(form, above, body)
-          end
-    above.delete(val)
-    out
+    return met[val] if met.key?(val)
+    met[val] = val
+    met[val] = case val
+               when Hash then plain_hash(val, met, body)
+               when Array then plain_array(val, met, body)
+               else
+                 form = plain_form(val, body)
+                 form.equal?(val) ? val : plain_in(form, met, body)
+               end
   end
 
   # A text key wins over a symbol of the same name.
   # @param val [Hash]
-  # @param above [Hash]
+  # @param met [Hash]
   # @param body [Boolean]
   # @return [Hash]
-  def self.plain_hash(val, above, body)
+  def self.plain_hash(val, met, body)
     news = {}
     renamed = false
     val.each do |key, item|
-      form = plain_in(item, above, body)
+      form = plain_in(item, met, body)
       news[key] = form unless form.equal?(item)
       renamed ||= !key.is_a?(String)
     end
@@ -70,13 +68,13 @@ module ProjectNameUtilities
   end
 
   # @param val [Array]
-  # @param above [Hash]
+  # @param met [Hash]
   # @param body [Boolean]
   # @return [Array]
-  def self.plain_array(val, above, body)
+  def self.plain_array(val, met, body)
     out = val
     val.each_with_index do |item, at|
-      form = plain_in(item, above, body)
+      form = plain_in(item, met, body)
       next if form.equal?(item)
       out = val.dup if out.equal?(val)
       out[at] = form

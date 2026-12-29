@@ -32,6 +32,7 @@ from pathlib import PurePosixPath
 import re
 import socket
 import threading
+from time import monotonic
 from types import MappingProxyType
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -41,6 +42,7 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.core.binary_source import source_at
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.operation import ProjectNameOperation
 from projectname_sdk.core.result import ProjectNameResult
@@ -820,6 +822,17 @@ class TestWhatACallPasses:
         ):
             code, text = self._body(body)
             assert "request_body_encode" == code and "request body: " + said in text, text
+
+    # Read once for each way to them, these take many seconds.
+    def test_values_that_hold_each_other_are_each_read_once(self):
+        linked = [{"n": at} for at in range(11)]
+        for one in linked:
+            one["all"] = list(linked)
+        began = monotonic()
+        _, text = self._body(linked[0])
+        assert 'the value of "all.0" has no JSON form (a circular reference)' in text
+        assert source_at(linked[0]) is None
+        assert monotonic() - began < 5
 
     def test_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transports_refuse_it(self):
         options = {"base": "http://127.0.0.1:1", "auth": {"active": False}}

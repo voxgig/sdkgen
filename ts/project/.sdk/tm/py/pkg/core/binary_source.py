@@ -115,7 +115,7 @@ _MAXDEPTH = 32
 
 
 # The path of the first source in a value, or None.
-def _source_at(value: Any, path: str, depth: int, seen: frozenset[int]) -> str | None:
+def _source_at(value: Any, path: str, depth: int, seen: set[int]) -> str | None:
     if value is None or _MAXDEPTH <= depth or id(value) in seen:
         return None
     if is_source(value):
@@ -129,7 +129,7 @@ def _source_at(value: Any, path: str, depth: int, seen: frozenset[int]) -> str |
         entries = [(str(i), v) for i, v in enumerate(value)]
     else:
         return None
-    seen = seen | {id(value)}
+    seen.add(id(value))
     for key, item in entries:
         found = _source_at(item, key if "" == path else path + "." + key, depth + 1, seen)
         if found is not None:
@@ -139,7 +139,7 @@ def _source_at(value: Any, path: str, depth: int, seen: frozenset[int]) -> str |
 
 # The dotted path of the first source anywhere in a value, or None.
 def source_at(value: Any) -> str | None:
-    return _source_at(value, "", 0, frozenset())
+    return _source_at(value, "", 0, set())
 
 
 # The one source core builds: bytes, or a string's UTF-8.

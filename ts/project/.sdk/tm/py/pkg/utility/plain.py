@@ -32,36 +32,41 @@ _TEXT = (UUID, IPv4Address, IPv4Network, IPv6Address, IPv6Network, ZoneInfo)
 # a body, where it is what it holds.
 def plain(val: Any, rest: Callable[[Any], Any] | None = None, body: bool = False) -> Any:
     try:
-        return _plain(val, set(), rest, body)
+        return _plain(val, {}, rest, body)
     except RecursionError:
         return val
 
 
-# above holds the ids of the maps and lists around the value: one that holds itself stays.
-def _plain(val: Any, above: set[int], rest: Callable[[Any], Any] | None, body: bool) -> Any:
+# What a walk has met, by id, each value with its form: one that holds itself stays.
+_Met = dict[int, tuple[Any, Any]]
+
+
+def _plain(val: Any, met: _Met, rest: Callable[[Any], Any] | None, body: bool) -> Any:
     kind = type(val)
-    if kind in _JSON or id(val) in above:
+    if kind in _JSON:
         return val
-    above.add(id(val))
+    if id(val) in met:
+        return met[id(val)][1]
+    met[id(val)] = (val, val)
     if issubclass(kind, dict):
-        out = _plain_map(val, above, rest, body)
+        out = _plain_map(val, met, rest, body)
     elif issubclass(kind, list):
-        out = _plain_list(val, above, rest, body)
+        out = _plain_list(val, met, rest, body)
     else:
         form = _form(val, body)
-        out = _plain(form, above, rest, body) if form is not val else \
+        out = _plain(form, met, rest, body) if form is not val else \
             val if rest is None or issubclass(kind, _JSON) else rest(val)
-    above.discard(id(val))
+    met[id(val)] = (val, out)
     return out
 
 
-def _plain_map(val: dict[Any, Any], above: set[int], rest: Callable[[Any], Any] | None,
+def _plain_map(val: dict[Any, Any], met: _Met, rest: Callable[[Any], Any] | None,
                body: bool) -> Any:
     news: dict[Any, Any] = {}
     renamed = False
     for key, item in val.items():
         if type(item) not in _JSON:
-            form = _plain(item, above, rest, body)
+            form = _plain(item, met, rest, body)
             if form is not item:
                 news[key] = form
         if type(key) is not str:
@@ -74,12 +79,12 @@ def _plain_map(val: dict[Any, Any], above: set[int], rest: Callable[[Any], Any] 
     return {_name(key): news.get(key, item) for key, item in val.items()}
 
 
-def _plain_list(val: list[Any], above: set[int], rest: Callable[[Any], Any] | None,
+def _plain_list(val: list[Any], met: _Met, rest: Callable[[Any], Any] | None,
                 body: bool) -> list[Any]:
     out = val
     for at, item in enumerate(val):
         if type(item) not in _JSON:
-            form = _plain(item, above, rest, body)
+            form = _plain(item, met, rest, body)
             if form is not item:
                 out = list(val) if out is val else out
                 out[at] = form

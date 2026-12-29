@@ -813,6 +813,15 @@ class PipelineTest < Minitest::Test
     ].each { |body, said| assert_unsendable(said, passed_body(body)) }
   end
 
+  # Read once for each way to them, these take many seconds.
+  def test_passed_values_that_hold_each_other_are_each_read_once
+    linked = Array.new(11) { |at| { "n" => at } }
+    linked.each { |one| one["all"] = linked.dup }
+    began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_unsendable 'of "all.0" has no JSON form (a circular reference)', passed_body(linked[0])
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - began, :<, 5
+  end
+
   def test_passed_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transport_refuses_it
     [Object.new, -> {}, 1r / 2].each do |body|
       assert_same body, passed_record({ "$body": body }, "raw")
