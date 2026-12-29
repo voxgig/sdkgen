@@ -7,16 +7,21 @@
 // `stdutil`, so this suite is API-agnostic.
 
 const { test, describe } = require('node:test')
-const { strictEqual, ok, deepStrictEqual } = require('node:assert')
+const { strictEqual, ok, deepStrictEqual, rejects } = require('node:assert')
 const { createServer } = require('node:net')
 
 const { ProjectNameSDK, config, stdutil } = require('..')
-const { DERIVED, featureOption, option } = require('../src/utility/OptionUtility')
+const { DERIVED, OPTION, featureOption, option } = require('../src/utility/OptionUtility')
+const { binary } = require('../src/utility/BinaryUtility')
+const { plain } = require('../src/utility/PlainUtility')
 const { hasFeature } = require('./feature/harness')
 const { atHome, atPath, credential, pathOf, place, walk } = require('./utility/index')
 
 
 const struct = stdutil.struct
+
+// The project takes no headers or no parameters from its caller.
+const SETTLED = ['headers', 'params'].some((id) => true !== OPTION[id]?.active)
 
 
 function err(code, msg) {
@@ -368,7 +373,8 @@ const SINGLE =
 // are the test's alone, so that no feature of the project takes a part.
 function driven(text, point, opts = {}) {
   const sent = []
-  const fetch = async (_url, fetchdef) => {
+  const fetch = async (url, fetchdef) => {
+    out.asked = [url, fetchdef]
     sent.push(fetchdef.body)
     return { status: 200, statusText: 'OK', headers: {}, text: async () => text }
   }
@@ -1253,6 +1259,224 @@ describe('pipeline:the method of a direct request', () => {
     const res = await asked('TRACE')
     deepStrictEqual([res.ok, res.err.code, res.err.message.includes('"HEAD,OPTIONS,PURGE"')],
       [false, 'spec_method_allow', true])
+  })
+})
+
+
+// A call's arguments may come in the types JavaScript has beyond JSON's own.
+describe('pipeline:what a call passes', () => {
+
+  const DAY = '2026-01-02T03:04:05.000Z'
+  const FORMS = 'function' === typeof Headers && 'function' === typeof URLSearchParams
+
+  test('a value is read as the one JSON has for it', () => {
+    const given = {
+      day: new Date(DAY), url: new URL('http://h/x'), tags: new Set(['a', 'b']), many: 7n,
+      rates: new Map([['EUR', 1], [2, new Set([3])]]), deep: [{ at: new Date(DAY) }],
+      text: Object('t'), record: { toJSON: () => ({ id: new Set([1]) }) },
+      entity: { toJSON: () => ({ id: 'e1', 'voxgig$entity': 'Planet' }) },
+    }
+    deepStrictEqual(plain(given), {
+      day: DAY, url: 'http://h/x', tags: ['a', 'b'], many: 7, rates: { EUR: 1, 2: [3] },
+      deep: [{ at: DAY }], text: 't', record: { id: [1] }, entity: { id: 'e1' },
+    })
+  })
+
+  test('a value that needs no change, bytes and a stream stay the same object', () => {
+    const bytes = new Uint8Array([1])
+    const stream = new ReadableStream()
+    const given = { a: 1, b: [{ c: null }], bytes, stream, none: undefined }
+    strictEqual(plain(given), given)
+    const changed = plain({ bytes, stream, at: new Date(DAY) })
+    deepStrictEqual([changed.bytes === bytes, changed.stream === stream, changed.at], [true, true, DAY])
+  })
+
+  test('a key of __proto__ stays a key', () => {
+    const out = plain(new Map([['__proto__', { x: 1 }], ['a', new Set([1])]]))
+    deepStrictEqual([Object.keys(out), ({}).x], [['__proto__', 'a'], undefined])
+  })
+
+  test('an operation reads its match and its data so', () => {
+    const ctx = stdutil.makeContext({
+      opname: 'update', reqdata: { due: new Date(DAY) }, reqmatch: { id: new Set(['a']) },
+    }, base())
+    deepStrictEqual([ctx.reqdata, ctx.reqmatch], [{ due: DAY }, { id: ['a'] }])
+  })
+
+  const sent = (body) => stdutil.makeFetchDef(base({
+    spec: { base: 'http://h', path: 'a', method: 'POST', body, headers: { 'content-type': 'application/json' } },
+  }))
+
+  test('a body of them is written as JSON, numbers as a list and every digit of a bigint', () => {
+    strictEqual(sent({ rates: new Map([['a', 1]]), nums: new Float32Array([1, 0.5]) }).body,
+      '{"rates":{"a":1},"nums":[1,0.5]}')
+    if ('function' === typeof JSON.rawJSON) {
+      strictEqual(sent({ id: 1234567890123456789n }).body, '{"id":1234567890123456789}')
+    }
+  })
+
+  test('a body with a value JSON has no form for is refused, and the error names the place', () => {
+    const loop = { n: 1 }
+    loop.self = loop
+    const file = binary.bytes('hi')
+    for (const [body, want] of [
+      [{ items: [{ v: loop }] }, 'the value of "items.0.v.self" has no JSON form (a circular reference)'],
+      [{ list: [file] }, 'the value of "list.0" has no JSON form (BinarySource)'],
+      [{ file: new Blob(['hi']) }, 'the value of "file" has no JSON form (Blob)'],
+      [file, 'the value has no JSON form (BinarySource)'],
+    ]) {
+      const refused = sent(body)
+      deepStrictEqual([refused.code, refused.message.includes(want)], ['request_body_encode', true], want)
+    }
+  })
+
+  test('each of many objects that hold each other is read once', async () => {
+    const linked = () => {
+      const all = Array.from({ length: 40 }, () => ({}))
+      all.forEach((one) => { one.near = all.slice() })
+      return all[0]
+    }
+    const want = 'the value of "near.0" has no JSON form (a circular reference)'
+    const start = Date.now()
+    ok(sent(linked()).message.includes(want))
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    // A hook can set such a body as well.
+    let set = false
+    sdk.hooks.PreRequest = (ctx) => { if (set) { ctx.spec.body = linked() } }
+    for (const op of sdk.ops.filter((name) => ['create', 'update', 'patch'].includes(name))) {
+      for (set of [false, true]) {
+        await rejects(sdk.run(op, set ? {} : linked()), (err) => {
+          deepStrictEqual([err.code, err.message.includes(want)], ['request_body_encode', true], op)
+          return true
+        })
+      }
+    }
+    ok(Date.now() - start < 5000)
+  })
+
+  test('what a hook sets is read as what a call passes', async (t) => {
+    const at = new Date(DAY)
+    const text = encodeURIComponent(DAY)
+    const linked = () => {
+      const all = Array.from({ length: 40 }, () => ({}))
+      all.forEach((one) => { one.near = all.slice() })
+      return all[0]
+    }
+    const places = [
+      ['create', 'PreSpec', (ctx, val) => { ctx.reqdata = val }, `{"v":"${DAY}","w":[1,2]}`],
+      ['load', 'PreSpec', (ctx, val) => { ctx.reqmatch = val }, `?v=${text}&w=1&w=2`],
+      ['load', 'PreRequest', (ctx, val) => { ctx.spec.query = val }, `?v=${text}&w=1&w=2`],
+      ['load', 'PreRequest', (ctx, val) => { ctx.spec.params = val; ctx.spec.path += '/{v}/{w}' }, `/${text}/1,2`],
+      ['load', 'PreSpec', (ctx, val) => { ctx.ctrl.headers = val }, ` ${DAY} 1,2`],
+      ['load', 'PreSpec', (ctx, val) => {
+        ctx.point.args = { header: [{ name: 'v' }], cookie: [{ name: 'w' }] }
+        ctx.reqmatch = val
+      }, ` ${DAY} undefined w=1; w=2`],
+    ]
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    const known = places.filter(([op]) => sdk.ops.includes(op))
+    if (0 === known.length) { return t.skip('this SDK has no such operation') }
+    for (const [op, stage, set, want] of known) {
+      let val = { v: at, w: new Set([1, 2]) }
+      sdk.hooks = { [stage]: (ctx) => set(ctx, val) }
+      await sdk.run(op, {})
+      const [url, { body, headers }] = sdk.asked
+      const sent = `${url} ${body} ${headers.v} ${headers.w} ${headers.cookie}`
+      ok(sent.includes(want), sent)
+
+      val = { v: linked(), w: 1 }
+      const start = Date.now()
+      const made = sdk.run(op, {}, { explain: { on: true } })
+      await ('create' === op ? rejects(made, /"v\.near\.0" has no JSON form \(a circular reference\)/) : made)
+      ok(Date.now() - start < 5000, `${op} ${set}`)
+    }
+  })
+
+  test('a form goes to the transport as it is, under the type the transport states', { skip: !FORMS }, () => {
+    const form = new URLSearchParams('a=1')
+    const def = sent(form)
+    deepStrictEqual([def.body === form, def.headers], [true, {}])
+  })
+
+  // What a direct call sends: the URL, a header and the error's code.
+  const asked = async (args, opts) => {
+    let out = undefined
+    const client = new ProjectNameSDK(atPath({
+      base: 'http://direct.test', auth: { active: false },
+      system: { fetch: async (url, def) => { out = [url, def.headers['x-a']]; return resp(200, {}) } },
+      feature: { cache: { active: false } }, ...opts,
+    }))
+    const res = await client.direct(args)
+    return res.err?.code ?? out
+  }
+
+  test('a direct call takes its headers, query and parameters in any form that holds names', { skip: !FORMS }, async () => {
+    const wanted = await asked({ path: 'x/{id}', headers: { 'x-a': 'one' }, query: { q: [1, 2] }, params: { id: 7 } })
+    deepStrictEqual([wanted[0].endsWith('x/7?q=1&q=2'), wanted[1]], [true, 'one'])
+    for (const [headers, query, params] of [
+      [new Headers({ 'X-A': 'one' }), new URLSearchParams('q=1&q=2'), new Map([['id', 7]])],
+      [new Map([['x-a', 'one']]), [['q', 1], ['q', 2]], [['id', 7]]],
+      [[['x-a', 'one']], 'q=1&q=2', new Map([['id', 7n]])],
+      [{ 'x-a': 'one' }, '?q=1&q=2', { id: 7 }],
+    ]) {
+      deepStrictEqual(await asked({ path: 'x/{id}', headers, query, params }), wanted)
+      deepStrictEqual(await asked({ path: 'x/{id}', ctrl: { headers }, query, params }), wanted)
+    }
+  })
+
+  test('a null in a list or a map of the query goes out empty, and a null alone is not sent', async () => {
+    const [url] = await asked({ path: 'x', query: { m: { a: 1, b: null }, q: ['a', null, 'b'], z: null } })
+    ok(url.endsWith('x?a=1&b=&q=a&q=&q=b'), url)
+  })
+
+  test('a list or a map in a path goes out in the simple style, and an empty one fills nothing', async () => {
+    /** @type {[any, string][]} */
+    const routes = [[['a', 'b c'], 'a,b%20c'], [new Set([1, 2]), '1,2'],
+      [{ r: 1, g: true, n: null }, 'g,true,r,1'], ['a,b', 'a%2Cb']]
+    for (const [id, route] of routes) {
+      const [url] = await asked({ path: 'x/{id}', params: { id } })
+      ok(url.endsWith('x/' + route), url)
+    }
+    strictEqual(await asked({ path: 'x/{id}', params: { id: [] } }), 'url_param_missing')
+  })
+
+  test('a header goes out as text, whatever the call gives', async () => {
+    /** @type {[any, string][]} */
+    const texts = [[5, '5'], [2.5, '2.5'], [false, 'false'], [['a', 1], 'a,1'],
+      [{ a: 1 }, 'a,1'], [new Date(DAY), DAY]]
+    for (const [given, text] of texts) {
+      strictEqual((await asked({ path: 'x', headers: { 'x-a': given } }))[1], text)
+    }
+    const headers = stdutil.prepareHeaders(base({
+      ctrl: { headers: { Cookie: ['a=1', 'b=2'] } }, reqmatch: { tags: ['a', 'b'] },
+      point: { args: { header: [{ name: 'tags', orig: 'X-Tags', kind: 'header' }] } },
+    }))
+    deepStrictEqual([headers.Cookie, headers['x-tags']], ['a=1; b=2', 'a,b'])
+  })
+
+  test('a query given as text follows the one in the path', async () => {
+    const [url] = await asked({ path: 'x?z=0#end', query: 'q=1' })
+    strictEqual(url.slice(url.indexOf('?')), '?z=0&q=1#end')
+  })
+
+  test('a direct call reads a null argument as one not given', async () => {
+    deepStrictEqual(await asked({ path: null, method: null, headers: null, query: null, params: null, body: null }),
+      await asked({}))
+  })
+
+  test('a direct call refuses an argument that holds no names', async () => {
+    for (const args of ['x', [1], { path: 'x', headers: 'X-A: 1' }, { path: 'x', query: 5 },
+      { path: 'x', params: ['id'] }]) {
+      strictEqual(await asked(args), 'request_args_invalid')
+    }
+  })
+
+  test('the headers and params options take the same forms', { skip: !FORMS || SETTLED }, async () => {
+    const wanted = await asked({ path: 'x/{id}' }, { headers: { 'x-a': 'one' }, params: { id: 7 } })
+    deepStrictEqual([wanted[0].endsWith('x/7'), wanted[1]], [true, 'one'])
+    deepStrictEqual(await asked({ path: 'x/{id}' },
+      { headers: new Headers({ 'x-a': 'one' }), params: new Map([['id', 7]]) }), wanted)
+    deepStrictEqual(await asked({ path: 'x/{id}' }, { headers: [['x-a', 'one']], params: [['id', 7]] }), wanted)
   })
 })
 

@@ -1,5 +1,6 @@
 
 import { Context } from '../types'
+import { islist, ismap, items as itemsOf } from './StructUtility'
 
 
 function makeUrl(ctx: Context): Error | string {
@@ -49,14 +50,15 @@ function makeUrl(ctx: Context): Error | string {
   const params = spec.params
 
   for (let [key, val] of items(params)) {
-    if (null != val) {
+    const sent = simpleItems(val)
+    if (0 < sent.length) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      const text = String(val)
+      const text = sent.map((item) => escurl(item)).join(',')
       if ('.' === text || '..' === text) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
-      url = url.replaceAll('{' + key + '}', escurl(val))
-      tail = tail.replaceAll('{' + key + '}', escurl(val))
+      url = url.replaceAll('{' + key + '}', text)
+      tail = tail.replaceAll('{' + key + '}', text)
       resmatch[key] = val
     }
   }
@@ -104,6 +106,14 @@ const QUERY_DELIMITER: Record<string, string> = {
 }
 
 
+// The simple style of a path or a header: a list's items, or a map's names and values in turn.
+function simpleItems(val: any): any[] {
+  const given = (item: any) => null != item
+  return ismap(val) ? itemsOf(val).filter(([, item]: [string, any]) => given(item)).flat() :
+    (islist(val) ? val : [val]).filter(given)
+}
+
+
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.
 function queryPairs(ctx: Context, key: string, val: any): string[] {
@@ -131,4 +141,5 @@ function queryPairs(ctx: Context, key: string, val: any): string[] {
 export {
   makeUrl,
   partUrl,
+  simpleItems,
 }

@@ -3,6 +3,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { headerValue, isJsonMedia, jsonText } = require('../../utility/MediaUtility')
 const { bareOf } = require('../../utility/OriginUtility')
+const { headerText } = require('../../utility/PlainUtility')
 const { copyValue, hasBody } = require('../../utility/ResultBodyUtility')
 const { jsonify } = require('../../utility/StructUtility')
 const { cancelBody } = require('../../utility/TransferUtility')
@@ -115,7 +116,7 @@ class CacheFeature extends BaseFeature {
   async _digest(ctx, headers) {
     const subtle = globalThis.crypto.subtle
     const mac = await subtle.sign('HMAC', await this._key,
-      new TextEncoder().encode(headerText(headers, ctx?.out?.percall || [])))
+      new TextEncoder().encode(headerLines(headers, ctx?.out?.percall || [])))
     return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join('')
   }
 
@@ -296,11 +297,11 @@ function cacheKey() {
 }
 
 
-function headerText(headers, percall) {
+function headerLines(headers, percall) {
   const pairs = []
   for (const name of Object.keys(headers || {})) {
     if (null != headers[name] && !percall.includes(name)) {
-      pairs.push([name.toLowerCase(), String(headers[name])])
+      pairs.push([name.toLowerCase(), headerText(name, headers[name])])
     }
   }
   pairs.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)

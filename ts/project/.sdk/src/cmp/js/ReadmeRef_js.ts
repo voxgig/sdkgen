@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -202,6 +203,23 @@ as \`callopts.signal\`, and ends when it aborts.
 
 
     ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `Date`', 'its ISO 8601 text'],
+        ['a `Map` or a `URLSearchParams`', 'an object'],
+        ['a `Set` or another iterable', 'a list'],
+        ['a `Float32Array` or another array of numbers, in a body', 'a list'],
+        ['a `bigint`', 'a number'],
+        ['an object with a `toJSON` method', 'what the method returns'],
+      ],
+      map: 'an object',
+      formless: 'an object that holds itself',
+      direct: '`direct()`',
+      names: 'an object, a `Map`, a `Headers`, a `URLSearchParams` or a list of pairs',
+      body: 'A\n`FormData` or a `URLSearchParams` as its body goes out as a form, not as JSON.',
+    })
 
 
     // Entity reference sections

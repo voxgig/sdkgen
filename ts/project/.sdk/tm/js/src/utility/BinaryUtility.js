@@ -413,11 +413,11 @@ class BodyPlan {
  * @param {any} value
  * @param {string} path
  * @param {number} depth
- * @param {any[]} seen
+ * @param {Set<any>} seen
  * @returns {string | undefined}
  */
 function sourceAt(value, path, depth, seen) {
-  if (null == value || 'object' !== typeof value || MAXDEPTH <= depth || seen.includes(value)) {
+  if (null == value || 'object' !== typeof value || MAXDEPTH <= depth || seen.has(value)) {
     return undefined
   }
   if (isSource(value)) {
@@ -426,7 +426,7 @@ function sourceAt(value, path, depth, seen) {
   if (isBytes(value) || isStream(value)) {
     return undefined
   }
-  seen.push(value)
+  seen.add(value)
   for (const key of Object.keys(value)) {
     const found = sourceAt(value[key], '' === path ? key : path + '.' + key, depth + 1, seen)
     if (null != found) {
@@ -443,7 +443,7 @@ function sourceAt(value, path, depth, seen) {
  * @returns {string | undefined}
  */
 function sourceIn(value) {
-  return sourceAt(value, '', 0, [])
+  return sourceAt(value, '', 0, new Set())
 }
 
 
@@ -494,7 +494,7 @@ function liftSources(ctx) {
     }
   }
 
-  const stray = sourceAt(reqdata, '', 0, []) ?? sourceAt(ctx.reqmatch, '', 0, [])
+  const stray = sourceIn(reqdata) ?? sourceIn(ctx.reqmatch)
   if (null != stray) {
     return ctx.error('binary_source_refused', 'A binary source was passed in "' + stray +
       '", which is not a field the operation declares binary.')

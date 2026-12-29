@@ -220,6 +220,13 @@ function isRawValue(value: any): boolean {
 }
 
 
+// The platform's own forms, whose encoding and content type are fetch's to state.
+function isForm(value: any): boolean {
+  return ('undefined' !== typeof FormData && value instanceof FormData) ||
+    ('undefined' !== typeof URLSearchParams && value instanceof URLSearchParams)
+}
+
+
 export {
   RAW_BODY,
   acceptOf,
@@ -229,6 +236,7 @@ export {
   headerValue,
   isBinaryResponse,
   isEventStream,
+  isForm,
   isJsonMedia,
   isJsonRequest,
   isRawRequest,

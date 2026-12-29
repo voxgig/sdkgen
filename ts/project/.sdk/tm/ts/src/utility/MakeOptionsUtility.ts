@@ -10,6 +10,7 @@ import {
   OPTION, allowSet, featureOption, featurePath, isMap, kindOf, makeOptionTable, refusedOption,
   secretsActive as secretsPlace,
 } from './OptionUtility'
+import { nameMap } from './PlainUtility'
 import { dropHeaders } from './PrepareHeadersUtility'
 
 
@@ -21,6 +22,9 @@ const SECRETS = Object.values(OPTION).filter((entry) => entry.active && entry.se
 
 // The options whose type the spec cannot default: lists and integers.
 const TYPED = Object.values(OPTION).filter((entry) => entry.active && undefined !== entry.default)
+
+// The options that hold the caller's own names.
+const NAMED = ['headers', 'params', 'server.variable']
 
 const CLEAN_DEFAULTS = cleanDefaults()
 
@@ -38,6 +42,12 @@ function makeOptions(ctx: Context): Record<string, any> {
   const validate = struct.validate
 
   let opts = struct.clone(options || {})
+  for (const id of NAMED) {
+    const map = nameMap(read(opts, id))
+    if (null != map) {
+      place(opts, OPTION[id]?.path ?? id, map)
+    }
+  }
 
   let config = ctx.config || {}
   let cfgopts = config.options || {}
@@ -181,7 +191,7 @@ function makeOptions(ctx: Context): Record<string, any> {
     if ('string' !== typeof givenbase || '' === givenbase) {
       place(opts, OPTION.base.path, found.url)
     }
-    variables = overlay(struct.clone(found.variables || {}), read(given, 'server.variable'))
+    variables = overlay(struct.clone(found.variables || {}), nameMap(read(given, 'server.variable')))
     place(opts, OPTION['server.variable'].path, variables)
   }
 
@@ -319,7 +329,8 @@ function schemeAuth(struct: any, cfgopts: any, auth: any): any {
 
 // The caller's own variables, else the option's own default; never the base URL's.
 function ownVariables(given: any): any {
-  const own = read(given, 'server.variable')
+  const raw = read(given, 'server.variable')
+  const own = nameMap(raw) ?? raw
   const entry = OPTION['server.variable']
   return undefined === own && true === entry?.active ? entry.default : own
 }
