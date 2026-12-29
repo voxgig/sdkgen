@@ -7761,6 +7761,10 @@ These targets sent another text for some numbers:
 | `go` | digits for 0.0000005 in a form |
 | `js`, `ts` | the text `__STRINGIFY_FAILED__` for a `bigint` in a header or a cookie |
 
+In a form, `rust` and `scala` sent 9223372036854775807 in place of a larger number,
+and `clojure` threw an exception for a double of that size. Each now sends the
+number.
+
 An integer goes out as its digits, however large it is, as before. A decimal type,
 such as `BigDecimal`, or `Decimal` in Python, keeps all its digits, and has an
 exponent only where any other number has one. In Elixir, a value of the `decimal`
