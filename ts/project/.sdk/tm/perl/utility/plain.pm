@@ -299,29 +299,19 @@ sub _pairs_map {
   return { map { ($_ => 1 == @{ $held{$_} } ? $held{$_}[0] : $held{$_}) } keys %held };
 }
 
-# The names and values of a call's own headers, a list or an object as the text
-# that goes out. An undef stays, since it drops the client's header of its name.
+# The names and values of a call's own headers, each as the text that goes out. An
+# undef stays, since it drops the client's header of its name.
 # (Any $val) -> HashRef|undef
 sub header_map {
   my $map = name_map($_[0]);
-  return $map unless defined $map && grep { ref } values %$map;
-  return { map {
-    my $val = $map->{$_};
-    ($_ => ref $val && !Voxgig::Struct::is_jnull($val) ? header_text($_, $val) : $val);
-  } keys %$map };
+  return $map unless defined $map && grep { defined && !_is_text($_) } values %$map;
+  return { map { $_ => ProjectNameHelpers::given($map->{$_}) ? header_text($_, $map->{$_}) : $map->{$_} } keys %$map };
 }
 
 # (Str $name, Any $val) -> Str
 sub header_text {
   my ($name, $val) = @_;
-  return join('cookie' eq lc $name ? '; ' : ',', map { item_wire($_) } simple_items($val));
-}
-
-# An item of a header or a cookie as its text, a number with each of its digits.
-# (Any $val) -> Str
-sub item_wire {
-  my ($val) = @_;
-  return ref $val || _is_text($val) ? ProjectNameHelpers::wire_text($val) : Voxgig::Struct::stringify($val);
+  return join('cookie' eq lc $name ? '; ' : ',', map { ProjectNameHelpers::wire_text($_) } simple_items($val));
 }
 
 # Names with their values as the program gave them, read from an object as from a

@@ -395,7 +395,7 @@ sub _send_once {
     my $v = $headers->{$k};
     next unless ProjectNameHelpers::given($v);
     $has_ua = 1 if lc("$k") eq 'user-agent';
-    $hdrs{$k} = ref $v ? header_text($k, $v) : "$v";
+    $hdrs{$k} = header_text($k, $v);
   }
   # Default User-Agent - some CDNs block library defaults. Use the project's
   # agent (main.kit.http.useragent, browser-shaped by default) unless the

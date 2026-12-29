@@ -527,6 +527,15 @@ sub asked {
 }
 
 {
+  my ($sum, $when) = (0.1 + 0.2, 1767225600.123456);
+  my $sent = asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $sum }, 'query' => { 'q' => $when },
+    'headers' => { 'x-a' => $when } }]);
+  is(join(' ', $sent->[1] =~ s{.*/x/}{}r, $sent->[2], ProjectNameUtilities::item_text($when)),
+    '0.30000000000000004?q=1767225600.123456 1767225600.123456 1767225600.123456',
+    'a call passes: a fraction keeps its digits in the URL, a header and a form');
+}
+
+{
   my $query = { 'm' => { 'a' => 1, 'b' => undef }, 'q' => ['a', undef, 'b'], 'z' => undef };
   like(asked([{ 'path' => 'x', 'query' => $query }])->[1], qr/x\?a=1&b=&q=a&q=&q=b\z/,
     'a call passes: a null in a list or a map of the query goes out empty, and a null alone is not sent');

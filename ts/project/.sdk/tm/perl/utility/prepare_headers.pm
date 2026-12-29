@@ -97,7 +97,7 @@ sub cookie_keep {
 # (Str $wire, Any $val) -> Str
 sub cookie_pair {
   my ($wire, $val) = @_;
-  my $esc = sub { Voxgig::Struct::escurl(item_wire($_[0])) };
+  my $esc = sub { Voxgig::Struct::escurl(ProjectNameHelpers::wire_text($_[0])) };
   my @pairs;
   if (!is_plain_node($val)) {
     @pairs = ($wire . '=' . $esc->($val));

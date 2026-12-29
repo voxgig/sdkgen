@@ -376,7 +376,7 @@ sub item_text {
   my ($value) = @_;
   return Voxgig::Struct::is_jbool($value) ? ($$value ? 'true' : 'false') : 'null'
     if Voxgig::Struct::is_jbool($value) || Voxgig::Struct::is_jnull($value);
-  return is_plain_node($value) ? (json_body($value))[0] : "$value";
+  return is_plain_node($value) ? (json_body($value))[0] : ProjectNameHelpers::wire_text($value);
 }
 
 # The values a form or multipart body carries, in wire order: the fields the
