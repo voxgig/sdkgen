@@ -156,6 +156,7 @@ def call_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, str, Any, b
         own = vs.getprop(ctx.reqmatch or {}, name)
         if own is None:
             own = vs.getprop(ctx.reqdata or {}, name)
+        own = plain(own)
         val = own if own is not None else _held_arg(ctx, ctx.point, ad)
         out.append((name, wire, val, own is None and val is not None))
     return out

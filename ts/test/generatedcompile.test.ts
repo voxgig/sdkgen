@@ -3403,7 +3403,9 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
 
 
   // SDKs of ONE model, so every entity, utility and vendored name is the same
-  // in each and only the SDK's own prefix can keep them apart.
+  // in each and only the SDK's own prefix can keep them apart. An entity named
+  // after the SDK of one meets a prefixed name of the shared code, and one
+  // named after it and another entity meets a prefixed name of that entity.
   test('c: two generated SDKs link into one program', async (t) => {
     const make = toolchain('make')
     const cc = cCompiler()
@@ -3417,7 +3419,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     const roots: Record<string, string> = {}
     for (const name of names) {
       roots[name] = Path.join(tmp, 'c-link-' + name, 'c')
-      await generateTo('c', roots[name], undefined, undefined, { name })
+      await generateTo('c', roots[name], namedEntity('alpha') + namedEntity('alpha_planet'), undefined, { name })
       const built = run(make, ['CC=' + cc, 'build'], roots[name])
       if (built.timedOut) return t.skip('c: ' + built.out)
       ok(built.ok, 'c: the ' + name + ' SDK did not build:\n' + tail(built.out))
@@ -3444,6 +3446,10 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       .split('\n').map((line) => /^#define (\w+) alpha_\1$/.exec(line)?.[1]).filter(Boolean))
     const all = mapped('core/prefix.h')
     const api = mapped('core/prefix_api.h')
+    for (const name of ['entity_new', 'planet_entity_new']) {
+      ok(!all.has(name) && alpha.includes('alpha_' + name) && alpha.includes('alpha_' + name + '_'),
+        'c: ' + name + ' and the function of an entity do not both have a name in the alpha archive')
+    }
     for (const name of ['http_tls_available', 'entity_run_op', 'v_own']) {
       ok(all.has(name) && !api.has(name),
         'c: core/prefix_api.h maps ' + name + ', which no header a program includes declares')
@@ -12940,8 +12946,6 @@ const CLEAN_LANES: CleanLane[] = [
     target: 'lua',
     runner: 'test/clean_test.lua',
     needs: 'lua 5.4 with busted and the dkjson rock',
-    // The vendored struct library reads a large map slowly.
-    timeoutMs: 2 * RUN_TIMEOUT_MS,
     command: () => {
       const lua = toolchain('lua5.4') || toolchain('lua')
       if (null == lua || !probeOk(lua, ['-e', 'require "dkjson"'])) return null

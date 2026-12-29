@@ -194,7 +194,7 @@ public final class Param {
       if (own == null) {
         own = Struct.getprop(ctx.reqdata, name, null);
       }
-      Object val = own == null ? Plain.plain(heldArg(ctx, ctx.point, ad)) : own;
+      Object val = Plain.plain(own == null ? heldArg(ctx, ctx.point, ad) : own);
       out.add(new CallArg(name, orig == null ? name : orig, val, own == null && val != null));
     }
     return out;

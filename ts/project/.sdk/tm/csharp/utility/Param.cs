@@ -204,7 +204,7 @@ public static partial class SdkUtility
                 continue;
             }
             var own = StructUtils.GetProp(ctx.Reqmatch, name) ?? StructUtils.GetProp(ctx.Reqdata, name);
-            var val = own ?? HeldArg(ctx, ctx.Point, ad);
+            var val = Plain(own ?? HeldArg(ctx, ctx.Point, ad));
             args.Add((name, ArgText(ad, "orig") ?? name, val, own == null && val != null));
         }
         return args;

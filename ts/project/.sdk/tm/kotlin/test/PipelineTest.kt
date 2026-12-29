@@ -1776,7 +1776,8 @@ class PipelineTest {
     val at = "2026-01-02T03:04:05Z"
     val text = "2026-01-02T03%3A04%3A05Z"
     for ((place, wanted) in mapOf("reqdata" to "{\"v\":\"$at\",\"w\":[1,2]}", "reqmatch" to "?v=$text&w=1&w=2",
-      "query" to "?v=$text&w=1&w=2", "params" to "/$text/1,2", "headers" to " $at 1,2")) {
+      "query" to "?v=$text&w=1&w=2", "params" to "/$text/1,2", "headers" to " $at 1,2",
+      "args" to " $at null w=1; w=2")) {
       val op = if ("reqdata" == place) "create" else "load"
       val stage = if (place in listOf("query", "params")) "PreRequest" else "PreSpec"
       val held = fhMap("v", Instant.parse(at), "w", intArrayOf(1, 2))
@@ -1787,6 +1788,10 @@ class PipelineTest {
             "reqdata" -> hooked.reqdata = held.toMutableMap()
             "reqmatch" -> hooked.reqmatch = held.toMutableMap()
             "headers" -> hooked.ctrl.headers = held.toMutableMap()
+            "args" -> {
+              hooked.point!!["args"] = fhMap("header", listOf(fhMap("name", "v")), "cookie", listOf(fhMap("name", "w")))
+              hooked.reqmatch = held.toMutableMap()
+            }
             "query" -> hooked.spec!!.query = held.toMutableMap()
             else -> {
               hooked.spec!!.params = held.toMutableMap()
@@ -1797,7 +1802,7 @@ class PipelineTest {
       }
       if (null == driven.run(op, fhMap())) continue
       val headers = driven.asked["headers"] as Map<*, *>
-      val sent = "${driven.asked["url"]} ${driven.asked["body"]} ${headers["v"]} ${headers["w"]}"
+      val sent = "${driven.asked["url"]} ${driven.asked["body"]} ${headers["v"]} ${headers["w"]} ${headers["cookie"]}"
       assertTrue(sent.contains(wanted), "$place: $sent")
 
       held["v"] = linked()

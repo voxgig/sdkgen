@@ -3068,7 +3068,8 @@ object SdkTestMain {
     val text = "2026-01-02T03%3A04%3A05Z"
     for ((place, wanted) <- Seq("reqdata" -> ("{\"v\":\"" + at + "\",\"w\":[1,2]}"),
       "reqmatch" -> ("?v=" + text + "&w=1&w=2"), "query" -> ("?v=" + text + "&w=1&w=2"),
-      "params" -> ("/" + text + "/1,2"), "headers" -> (" " + at + " 1,2"))) {
+      "params" -> ("/" + text + "/1,2"), "headers" -> (" " + at + " 1,2"),
+      "args" -> (" " + at + " null w=1; w=2"))) {
       val op = if ("reqdata" == place) "create" else "load"
       val stage = if (Seq("query", "params").contains(place)) "PreRequest" else "PreSpec"
       val held = om("v" -> java.time.Instant.parse(at), "w" -> Array(1, 2))
@@ -3079,6 +3080,9 @@ object SdkTestMain {
           case "reqdata" => hooked.reqdata = set
           case "reqmatch" => hooked.reqmatch = set
           case "headers" => hooked.ctrl.headers = set
+          case "args" =>
+            hooked.point.put("args", om("header" -> jl(om("name" -> "v")), "cookie" -> jl(om("name" -> "w"))))
+            hooked.reqmatch = set
           case "query" => hooked.spec.query = set
           case _ =>
             hooked.spec.params = set
@@ -3088,7 +3092,7 @@ object SdkTestMain {
       if (driven.run(op, om()) != null) {
         val headers = driven.asked.get("headers")
         val sent = Seq(driven.asked.get("url"), driven.asked.get("body"), Struct.getprop(headers, "v", null),
-          Struct.getprop(headers, "w", null)).mkString(" ")
+          Struct.getprop(headers, "w", null), Struct.getprop(headers, "cookie", null)).mkString(" ")
         check("passed.hooked." + place, sent.contains(wanted), sent)
 
         held.put("v", linked())

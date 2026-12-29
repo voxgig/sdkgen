@@ -1453,7 +1453,7 @@ public class PipelineTest {
     String text = "2026-01-02T03%3A04%3A05Z";
     Map<String, String> places = Map.of("reqdata", "{\"v\":\"" + at + "\",\"w\":[1,2]}",
         "reqmatch", "?v=" + text + "&w=1&w=2", "query", "?v=" + text + "&w=1&w=2",
-        "params", "/" + text + "/1,2", "headers", " " + at + " 1,2");
+        "params", "/" + text + "/1,2", "headers", " " + at + " 1,2", "args", " " + at + " null w=1; w=2");
     places.forEach((place, wanted) -> {
       String op = "reqdata".equals(place) ? "create" : "load";
       String stage = Set.of("query", "params").contains(place) ? "PreRequest" : "PreSpec";
@@ -1465,6 +1465,10 @@ public class PipelineTest {
             case "reqdata" -> hooked.reqdata = new LinkedHashMap<>(val);
             case "reqmatch" -> hooked.reqmatch = new LinkedHashMap<>(val);
             case "headers" -> hooked.ctrl.headers = new LinkedHashMap<>(val);
+            case "args" -> {
+              hooked.point.put("args", fhMap("header", List.of(fhMap("name", "v")), "cookie", List.of(fhMap("name", "w"))));
+              hooked.reqmatch = new LinkedHashMap<>(val);
+            }
             case "query" -> hooked.spec.query = new LinkedHashMap<>(val);
             default -> {
               hooked.spec.params = new LinkedHashMap<>(val);
@@ -1478,7 +1482,8 @@ public class PipelineTest {
       }
       Object headers = driven.asked.get("headers");
       String sent = driven.asked.get("url") + " " + driven.asked.get("body") + " "
-          + Struct.getprop(headers, "v", null) + " " + Struct.getprop(headers, "w", null);
+          + Struct.getprop(headers, "v", null) + " " + Struct.getprop(headers, "w", null) + " "
+          + Struct.getprop(headers, "cookie", null);
       assertTrue(sent.contains(wanted), place + ": " + sent);
 
       val.put("v", linked());
