@@ -725,75 +725,64 @@ const binaryMaxDepth = 32
 
 // The dotted path of the first source in a value, if one is there.
 func SourceAt(value any) (string, bool) {
-	return sourceAt(value, "", 0, nil)
+	at, found := sourceAt(value, 0, map[nodeKey]bool{})
+	return strings.Join(at, "."), found
 }
 
-func sourceAt(value any, path string, depth int, seen []uintptr) (string, bool) {
-	if nil == value || binaryMaxDepth <= depth {
-		return "", false
+func sourceAt(value any, depth int, seen map[nodeKey]bool) ([]string, bool) {
+	if settled(value) || binaryMaxDepth <= depth {
+		return nil, false
 	}
 	if _, ok := AsAnySource(value); ok {
-		return path, true
+		return nil, true
 	}
-	if IsBytes(value) || IsStream(value) {
-		return "", false
+	if IsStream(value) {
+		return nil, false
 	}
 	rv := reflect.ValueOf(value)
 	for reflect.Ptr == rv.Kind() || reflect.Interface == rv.Kind() {
 		if rv.IsNil() {
-			return "", false
+			return nil, false
 		}
 		rv = rv.Elem()
 	}
-	at := func(key string) string {
-		if "" == path {
-			return key
-		}
-		return path + "." + key
-	}
 	switch rv.Kind() {
 	case reflect.Map:
-		if rv.IsNil() {
-			return "", false
+		if rv.IsNil() || met(seen, rv) {
+			return nil, false
 		}
-		id := rv.Pointer()
-		for _, s := range seen {
-			if s == id {
-				return "", false
+		names := []string{}
+		byname := map[string]any{}
+		for iter := rv.MapRange(); iter.Next(); {
+			if item := iter.Value().Interface(); !settled(item) {
+				name := vs.Stringify(iter.Key().Interface())
+				names = append(names, name)
+				byname[name] = item
 			}
 		}
-		seen = append(seen, id)
-		keys := []string{}
-		byname := map[string]reflect.Value{}
-		for _, key := range rv.MapKeys() {
-			name := vs.Stringify(key.Interface())
-			keys = append(keys, name)
-			byname[name] = rv.MapIndex(key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			if found, ok := sourceAt(byname[key].Interface(), at(key), depth+1, seen); ok {
-				return found, true
+		sort.Strings(names)
+		for _, name := range names {
+			if at, found := sourceAt(byname[name], depth+1, seen); found {
+				return append([]string{name}, at...), true
 			}
 		}
 	case reflect.Slice, reflect.Array:
-		if reflect.Slice == rv.Kind() {
-			if rv.IsNil() {
-				return "", false
-			}
-			id := rv.Pointer()
-			for _, s := range seen {
-				if s == id {
-					return "", false
-				}
-			}
-			seen = append(seen, id)
+		if reflect.Slice == rv.Kind() && (rv.IsNil() || met(seen, rv)) {
+			return nil, false
 		}
 		for i := 0; i < rv.Len(); i++ {
-			if found, ok := sourceAt(rv.Index(i).Interface(), at(strconv.Itoa(i)), depth+1, seen); ok {
-				return found, true
+			if at, found := sourceAt(rv.Index(i).Interface(), depth+1, seen); found {
+				return append([]string{strconv.Itoa(i)}, at...), true
 			}
 		}
 	}
-	return "", false
+	return nil, false
+}
+
+// Whether a walk has read this map or list already. It has from now on.
+func met(seen map[nodeKey]bool, rv reflect.Value) bool {
+	key := nodeKey{rv.Type(), rv.Pointer(), rv.Len()}
+	again := seen[key]
+	seen[key] = true
+	return again
 }

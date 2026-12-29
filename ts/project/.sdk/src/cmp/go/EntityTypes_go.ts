@@ -218,27 +218,23 @@ type ${typeName} struct {
       // Kept unexported and package-local so the typed boundary stays a pure
       // wrapper over the untyped runtime.
       Content(`// asMap turns a typed request/data struct into the map[string]any the
-// runtime op pipeline consumes, honouring the json tags above.
+// runtime op pipeline consumes, honouring the json tags above. File content
+// stays as it was given: JSON would write it as text.
 func asMap(v any) map[string]any {
 	out := map[string]any{}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return out
-	}
-	_ = json.Unmarshal(b, &out)
-	return out
-}
-
-// asData is asMap for the data a call sends, with file content as it was given:
-// JSON would write it as text.
-func asData(v any) map[string]any {
-	out := asMap(v)
 	data := reflect.ValueOf(v)
 	for i := 0; i < data.NumField(); i++ {
-		held := reflect.Indirect(data.Field(i))
-		if held.IsValid() && holdsFile(held.Interface()) {
-			name, _, _ := strings.Cut(data.Type().Field(i).Tag.Get("json"), ",")
+		field := data.Field(i)
+		name, opts, _ := strings.Cut(data.Type().Field(i).Tag.Get("json"), ",")
+		if "omitempty" == opts && field.IsZero() {
+			continue
+		}
+		out[name] = nil
+		if held := reflect.Indirect(field); held.IsValid() {
 			out[name] = held.Interface()
+			if !holdsFile(out[name]) {
+				out[name] = core.JSONForm(out[name])
+			}
 		}
 	}
 	return out

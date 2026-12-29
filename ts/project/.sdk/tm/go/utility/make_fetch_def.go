@@ -22,6 +22,9 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 
 	spec.Step = "prepare"
 
+	// A hook may have set these.
+	spec.Params, spec.Query = core.NameMap(spec.Params), core.NameMap(spec.Query)
+
 	url, err := ctx.Utility.MakeUrl(ctx)
 	if err != nil {
 		return nil, err
@@ -64,7 +67,13 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 		}
 		planBody(ctx, plan, fetchdef)
 	} else if spec.Body != nil {
-		fetchdef["body"] = requestBody(ctx.Point, spec.Body)
+		body, err := requestBody(ctx.Point, spec.Body)
+		if err != nil {
+			// The error holds a copy of the body, which one that holds itself would never end.
+			spec.Body = core.Plain(spec.Body)
+			return nil, ctx.MakeError("request_body_encode", err.Error())
+		}
+		fetchdef["body"] = body
 	}
 
 	return fetchdef, nil

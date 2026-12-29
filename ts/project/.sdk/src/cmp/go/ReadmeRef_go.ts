@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -187,6 +188,25 @@ same parameters as \`Direct()\`.
       target,
       data: '`Data()`, since the model\nstruct that a `...Typed` variant returns need not name the key',
       direct: '`Direct()`',
+    })
+
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `time.Time`', 'its ISO 8601 text'],
+        ['a value of a named type, such as `type Status string`', 'the text, number or boolean it holds'],
+        ['a `url.URL`', 'its text'],
+        ['a slice or an array of any type but bytes', 'a list'],
+        ['a `[]byte` in a record', 'its base64 text'],
+        ['a map of any type', 'an object, with each key as text'],
+        ['a struct', 'an object, as `encoding/json` writes it'],
+        ['a type with a `MarshalJSON` or a `MarshalText` method', 'what the method returns'],
+        ['a pointer', 'the value it points to, or null'],
+      ],
+      formless: 'a function, a channel or an `io.Reader`',
+      direct: '`Direct()`',
+      names: 'a map, a struct, an `http.Header` or a `url.Values`',
     })
 
 

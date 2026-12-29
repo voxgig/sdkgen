@@ -104,7 +104,7 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 			if s, ok := cm["signal"].(context.Context); ok {
 				ctx.Ctrl.Signal = s
 			}
-			ctx.Ctrl.Headers = headersOf(cm["headers"])
+			ctx.Ctrl.Headers = HeaderMap(cm["headers"])
 		} else if ctrl, ok := c.(*Control); ok {
 			ctx.Ctrl = ctrl
 		} else {
@@ -211,7 +211,7 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	if ctx.Data == nil {
 		ctx.Data = map[string]any{}
 	}
-	ctx.Reqdata = ToMapAny(getCtxProp(ctxmap, "reqdata"))
+	ctx.Reqdata = NameMap(getCtxProp(ctxmap, "reqdata"))
 	if ctx.Reqdata == nil {
 		ctx.Reqdata = map[string]any{}
 	}
@@ -219,7 +219,7 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	if ctx.Match == nil {
 		ctx.Match = map[string]any{}
 	}
-	ctx.Reqmatch = ToMapAny(getCtxProp(ctxmap, "reqmatch"))
+	ctx.Reqmatch = NameMap(getCtxProp(ctxmap, "reqmatch"))
 	if ctx.Reqmatch == nil {
 		ctx.Reqmatch = map[string]any{}
 	}
@@ -271,20 +271,6 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	ctx.Transfer = ctx.Ctrl.Transfer
 
 	return ctx
-}
-
-func headersOf(val any) map[string]any {
-	switch hs := val.(type) {
-	case map[string]any:
-		return hs
-	case map[string]string:
-		out := make(map[string]any, len(hs))
-		for name, value := range hs {
-			out[name] = value
-		}
-		return out
-	}
-	return nil
 }
 
 func transferOf(val any) *Transfer {

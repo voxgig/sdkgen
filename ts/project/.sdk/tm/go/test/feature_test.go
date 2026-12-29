@@ -1485,6 +1485,12 @@ func TestFeatureCache(t *testing.T) {
 		if len(rec.calls) != 2 {
 			t.Errorf("the same headers did not share an entry: %d calls", len(rec.calls))
 		}
+		for _, list := range [][]any{{"a b"}, {"a", "b"}, {"a", "b"}} {
+			h.op(fhOpSpec{op: "load", path: "/w/1", headers: map[string]any{"x-tenant": list}})
+		}
+		if len(rec.calls) != 4 {
+			t.Errorf("expected an entry for each list, got %d calls", len(rec.calls))
+		}
 	})
 
 	t.Run("a-header-written-anew-for-each-call-stays-out-of-the-key", func(t *testing.T) {
