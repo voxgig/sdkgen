@@ -778,7 +778,7 @@ private func cleanAddSensitiveAt(
   case .int(let i):
     if under { cleanAddUtil(ctx, .string(String(i))) }
   case .double(let d):
-    if under { cleanAddUtil(ctx, .string(cleanNumberText(d))) }
+    if under { for text in [String(d), stringify(val)] { cleanAddUtil(ctx, .string(text)) } }
   case .list(let l):
     if seen.contains(ObjectIdentifier(l)) { return }
     seen.append(ObjectIdentifier(l))
@@ -796,14 +796,6 @@ private func cleanAddSensitiveAt(
   default:
     return
   }
-}
-
-// A number's decimal text as JavaScript's String() writes it, for whole values.
-private func cleanNumberText(_ d: Double) -> String {
-  if d.rounded() == d && abs(d) < 9.0e15 {
-    return String(Int64(d))
-  }
-  return String(d)
 }
 
 private func cleanMaskValue(_ cfg: Utility.CleanConfig, _ value: String) -> String {
