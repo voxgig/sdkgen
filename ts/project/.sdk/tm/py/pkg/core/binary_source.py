@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterable, Iterator
 from typing import Any, TypeGuard
 
-from projectname_sdk.core.helpers import settled
+from projectname_sdk.core.helpers import get_attr, settled
 
 
 # What every source answers: its size when known, whether it can be read
@@ -82,7 +82,7 @@ def is_bytes(value: Any) -> bool:
 
 
 def is_stream(value: Any) -> bool:
-    return not isinstance(value, type) and callable(getattr(value, "read", None))
+    return not isinstance(value, type) and callable(get_attr(value, "read"))
 
 
 # A body that can be sent once: a stream, or an iterator that gives it in pieces.

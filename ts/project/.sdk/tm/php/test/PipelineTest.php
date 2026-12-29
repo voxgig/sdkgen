@@ -1134,6 +1134,22 @@ class PipelineTest extends TestCase
         };
     }
 
+    // As the UUID or the text of a library, which has a JSON form as well.
+    private static function uuid(): object
+    {
+        return new class implements \JsonSerializable {
+            public function jsonSerialize(): string
+            {
+                return 'a-b';
+            }
+
+            public function __toString(): string
+            {
+                return 'a-b';
+            }
+        };
+    }
+
     private static function hidden(): object
     {
         return new class {
@@ -1222,8 +1238,8 @@ class PipelineTest extends TestCase
                 '{"at":"' . self::DAY_TEXT . '","kind":"open","days":[1,2,3]}'],
             [self::home(null), '{"street":"s","since":null}'], [new \ArrayObject([5]), '[5]'],
             [new \ArrayObject(), '{}'], [new \stdClass(), '{}'], [[], '[]'], [self::given([1, 2]), '[1,2]'],
-            [PlWord::Open, '"open"'], [self::label('a=1'), 'a=1'], [5, '5'], [2.5, '2.5'], [true, 'true'],
-            [0, '0'], [false, 'false'], ['a=1', 'a=1'], ["\xff", "\xff"], ['', ''], [null, null],
+            [PlWord::Open, '"open"'], [self::label('a=1'), 'a=1'], [self::uuid(), '"a-b"'], [5, '5'], [2.5, '2.5'],
+            [true, 'true'], [0, '0'], [false, 'false'], ['a=1', 'a=1'], ["\xff", "\xff"], ['', ''], [null, null],
         ] as $at => [$body, $want]) {
             $this->assertSame($want, self::passedBody($body), "body {$at}");
         }

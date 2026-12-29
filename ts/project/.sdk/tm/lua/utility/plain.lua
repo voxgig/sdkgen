@@ -85,12 +85,12 @@ end
 
 -- The text an object gives itself, or nil. One that holds an address, which
 -- Windows writes without the 0x, says nothing, and so does the {} of an empty
--- collection.
+-- collection. A locked metatable does not say whether it gives one.
 ---@param val any
 ---@return string?
 local function own_text(val)
   local meta = getmetatable(val)
-  if type(meta) ~= "table" or meta.__tostring == nil or io.type(val) ~= nil then
+  if meta == nil or (type(meta) == "table" and meta.__tostring == nil) or io.type(val) ~= nil then
     return nil
   end
   local ok, text = pcall(tostring, val)
@@ -164,7 +164,8 @@ local function step(val)
     return nil
   end
   if type(meta) ~= "table" then
-    return read_pairs(val)
+    local text = own_text(val)
+    return setmetatable(read_pairs(val), text and { __tostring = function() return text end })
   end
   if type(rawget(val, "_data")) == "table" and type(meta.data_get) == "function" then
     return val._data
@@ -669,7 +670,11 @@ function M.json_body(body, path)
       return nil, walk.refused
     end
   end
-  return vs.jsonify(val, { indent = 0 }), nil
+  local text = vs.jsonify(val, { indent = 0 })
+  if text == "__JSONIFY_FAILED__" then
+    return nil, "request body: the value has no JSON form"
+  end
+  return text, nil
 end
 
 

@@ -38,6 +38,15 @@ def settled(val: Any, levels: int = 4) -> bool:
     return True
 
 
+# An attribute of a value, or None. A class with a __getattr__ of its own may
+# raise any error for a name it does not know.
+def get_attr(val: Any, name: str) -> Any:
+    try:
+        return getattr(val, name, None)
+    except Exception:
+        return None
+
+
 def to_int(v: Any) -> int:
     return int(v) if isinstance(v, (int, float)) else -1
 
