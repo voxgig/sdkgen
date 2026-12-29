@@ -428,6 +428,23 @@ describe('media: the generator', () => {
     ok(!bodyNote(op(UPLOAD), { values: 'bytes' }).includes('other endpoints'))
   })
 
+  test('the note names the endpoint it holds for, and leaves an action out', () => {
+    const FORM = { kind: 'form', media: 'application/x-www-form-urlencoded' }
+    const PARTS = { kind: 'multipart', media: 'multipart/form-data' }
+    const JSON_BODY = { kind: 'json', media: 'application/json' }
+    const target = { values: 'text', tier: 'encoded' }
+    const note = (...points: any[]) => bodyNote({ points }, target)
+    const list = { o: '/pet', rb: JSON_BODY }
+
+    strictEqual(note(list, { o: '/pet/{petId}', rb: FORM }),
+      'Sends its data form-encoded, as `' + FORM.media + '`, to `/pet/{petId}`.\n\n')
+    ok(note(list, { o: '/pet/raw', rb: { kind: 'raw', media: 'text/plain' } })
+      .startsWith('Sends its body unencoded, as `text/plain`, to `/pet/raw`: pass it as `$body`, text.'))
+    strictEqual(note({ o: '/pet', rb: FORM }), 'Sends its data form-encoded, as `' + FORM.media + '`.\n\n')
+    strictEqual(note(list, { o: '/pet/import', rb: PARTS, q: { $action: 'import' } }), '')
+    ok(note({ o: '/pet/import', rb: PARTS, q: { $action: 'import' } }).includes('multipart'))
+  })
+
   test('the note says a stream is read in full, where a target accepts one', () => {
     const note = bodyNote(op(UPLOAD), { values: 'bytes or a stream', once: 'a stream' })
     ok(note.includes('bytes or a stream. A stream is read in full before the request is sent, so that a retry sends the same bytes.'), note)

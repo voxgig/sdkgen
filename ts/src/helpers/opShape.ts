@@ -273,7 +273,8 @@ function directRoute(model: any): DirectRoute {
 }
 
 
-function ownPoint(points: any[]): any {
+// The endpoint of one record goes first, or, for a create, the one of the list.
+function ownPoint(points: any[], creates = false): any {
   let best = points[0]
 
   for (const pt of points) {
@@ -285,7 +286,7 @@ function ownPoint(points: any[]): any {
     const bestterm = pointTerminalParam(best)
 
     if (ptterm !== bestterm ?
-      ptterm : pointSegments(pt).length < pointSegments(best).length) {
+      creates !== ptterm : pointSegments(pt).length < pointSegments(best).length) {
       best = pt
     }
   }
@@ -575,7 +576,7 @@ function opParams(op: any): any[] {
   const points = selectablePoints(op)
   const out = mergeParams(points, false)
   if (1 < points.length && !out.some((p: any) => p.r) && !samePath(points)) {
-    return mergeParams([ownPoint(points)], false)
+    return mergeParams([ownPoint(points, 'create' === op.name)], false)
   }
   return out
 }
@@ -1232,11 +1233,9 @@ function warnUngeneratedOps(
 }
 
 
-// The entity's primary/representative op for a single illustrative call —
-// prefer a read op (list, then load) so the snippet needs no fabricated match,
-// then fall back to create/update/remove. null when the entity exposes no op.
-// Doc generators MUST pick their "primary" op through this rather than
-// hardcoding `load`: a create-only entity has no `load` method.
+// The op a single example shows: a read first, which needs no made-up match, and
+// null where the entity has no op. Never write `load` in its place: an entity
+// that only creates has no such method.
 function entityPrimaryOp(ent: any): string | null {
   const ops = entityOps(ent)
   for (const o of CANON_OP_ORDER) {

@@ -3,7 +3,7 @@ declare function declaresNoBody(pt: any): boolean;
 declare function opRequestBody(op: any): any;
 declare function opRawBody(op: any): any;
 declare function fieldsComment(op: any, opname: string, open: string, close?: string): string;
-declare function bodyNote(op: any, target: {
+declare function bodyNote(entop: any, target: {
     values: string;
     once?: string;
     binary?: boolean;

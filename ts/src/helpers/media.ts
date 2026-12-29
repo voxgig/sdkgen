@@ -41,6 +41,23 @@ function opRawBody(op: any): any {
 }
 
 
+// What a call without an action reaches. An action is documented by itself.
+function plainPoints(op: any): any[] {
+  const points = activePoints(op)
+  const plain = points.filter((pt: any) => null == pt?.q?.['$action'])
+  return 0 < plain.length ? plain : points
+}
+
+
+// Where a note on a body holds, if not for each endpoint of the operation.
+function notedRoutes(points: any[], rb: any): string {
+  const same = (other: any) => rb.kind === other?.kind && rb.media === other?.media
+  const routes = points.filter((pt: any) => same(pt.rb)).map((pt: any) => pt.o)
+    .filter((route: any) => 'string' === typeof route)
+  return 0 === routes.length || points.every((pt: any) => same(pt.rb)) ? '' : ', to ' + codeList(routes)
+}
+
+
 function codeList(types: string[]): string {
   return types.map((t) => '`' + t + '`').join(', ')
 }
@@ -64,10 +81,11 @@ function fieldsComment(op: any, opname: string, open: string, close = ''): strin
 // the target accepts as `$body`, `once` the stream among them, `binary: false` a
 // target without bytes, `tier` its codec tier, `source` how a caller builds a
 // file part, and `feature: false` an SDK generated without the binary feature.
-function bodyNote(op: any, target: {
+function bodyNote(entop: any, target: {
   values: string, once?: string, binary?: boolean, tier?: string, source?: string,
   feature?: boolean
 }): string {
+  const op = { points: plainPoints(entop) }
   if (noneDeclared(op)) {
     return 'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
       'the operation\'s arguments.\n\n'
@@ -79,13 +97,14 @@ function bodyNote(op: any, target: {
   }
 
   const encodes = ENCODING_TIERS.includes(String(target.tier))
+  const routes = notedRoutes(op.points, rb)
 
   if ('raw' !== rb.kind) {
     if (!encodes) {
       return 'Declares a `' + rb.media + '` body, which this SDK does not encode yet: ' +
         'it sends the data as JSON.\n\n'
     }
-    return encodedNote(rb, target)
+    return encodedNote(rb, target, routes)
   }
 
   if (true === rb.binary && false === target.binary) {
@@ -102,7 +121,7 @@ function bodyNote(op: any, target: {
     ' With the `binary` feature, a stream or a file source is sent as it is read, at ' +
     'constant memory.' : ' This SDK sends it from memory: it does not stream a body yet.'
 
-  return 'Sends its body unencoded, as `' + rb.media + '`: pass it as `' + RAW_BODY +
+  return 'Sends its body unencoded, as `' + rb.media + '`' + routes + ': pass it as `' + RAW_BODY +
     '`, ' + target.values + '.' +
     (null == target.once ? '' : ' ' + target.once.charAt(0).toUpperCase() + target.once.slice(1) +
       ' is read in full before the request is sent, so that a retry sends the same bytes.') +
@@ -119,11 +138,11 @@ const ENCODING_TIERS = ['encoded', 'streamed', 'resumable']
 const STREAMING_TIERS = ['streamed', 'resumable']
 
 
-function encodedNote(rb: any, target: { source?: string }): string {
+function encodedNote(rb: any, target: { source?: string }, routes: string): string {
   const fields: any[] = Array.isArray(rb.fields) ? rb.fields : []
   const files = fields.filter((f: any) => true === f?.binary).map((f: any) => String(f.name))
   const how = 'form' === rb.kind ? 'form-encoded' : 'as multipart parts'
-  return 'Sends its data ' + how + ', as `' + rb.media + '`.' +
+  return 'Sends its data ' + how + ', as `' + rb.media + '`' + routes + '.' +
     (0 < files.length ? ' ' + (1 === files.length ? 'The field ' : 'The fields ') +
       codeList(files) + ' ' + (1 === files.length ? 'carries' : 'carry') +
       ' a file: pass ' + (target.source ?? 'a binary source') +

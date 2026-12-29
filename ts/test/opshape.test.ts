@@ -16,7 +16,7 @@ import {
   fileExampleText,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
-import { carriedUses, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
+import { carriedUses, exampleReach, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
 import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
@@ -2091,6 +2091,22 @@ describe('a header or a cookie argument', () => {
 
     // The one that leaves it out needs the fewest, so it is the one shown.
     deepStrictEqual(names(requestExampleItems(order('create', {}, { header: [key] }), 'create')), ['note?'])
+  })
+
+  // Petstore's: one endpoint adds a pet, and one changes the pet of an id by a form.
+  test('an example creates by the list, not by the endpoint of one record', () => {
+    const item = { m: 'POST', o: '/pet/{petId}', s: [{ lit: 'pet' }, { var: 'id' }],
+      g: { params: [{ ...id, or: 'petId' }] }, q: { exist: ['id'] } }
+    const list = { m: 'POST', o: '/pet', s: [{ lit: 'pet' }], bf: ['name'] }
+    const pet = (opname: string) => ({
+      name: 'pet',
+      fields: { id: { n: 'id', t: '`$INTEGER`', r: false }, name: { n: 'name', t: '`$STRING`', r: true } },
+      op: { [opname]: { name: opname, points: [item, list] } },
+    })
+    const example = (opname: string) => [exampleReach(pet(opname), opname).pt.o,
+      names(requestExampleItems(pet(opname), opname).filter((it: any) => !it.optional))]
+    deepStrictEqual(example('create'), ['/pet', ['name']])
+    deepStrictEqual(example('update'), ['/pet/{petId}', ['id']])
   })
 
   test('an example shows a field ahead of an argument no call need give', () => {

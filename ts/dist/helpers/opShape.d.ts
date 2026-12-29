@@ -50,7 +50,7 @@ type DirectRoute = {
     param: string;
 };
 declare function directRoute(model: any): DirectRoute;
-declare function ownPoint(points: any[]): any;
+declare function ownPoint(points: any[], creates?: boolean): any;
 declare function opReachable(op: any, given: string[]): boolean;
 declare function opPointAt(op: any, given: string[], action: string): any;
 declare function opReachableAt(op: any, given: string[], action: string): boolean;
