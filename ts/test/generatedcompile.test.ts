@@ -10582,7 +10582,7 @@ describe('prepareAuth compiles for a placement it does not recognise', () => {
     const files = await generateTo('go', sdkroot, PATH_AUTH)
     // prepareAuth reads each scheme's name and placement from the config.
     const config = files['core/config.go']
-    ok(config.includes('"in": "path"') && config.includes('"name": "token"'),
+    ok(/"in": +"path"/.test(config) && /"name": +"token"/.test(config),
       'the model did not reach the config')
 
     const built = run(go, ['build', './...'], sdkroot)
