@@ -395,8 +395,7 @@ turns the target's skill off with its guide.
 ### Building a target on Windows
 
 Windows is supported. A generated target builds and tests on Windows with the
-same commands as on Linux and macOS, but for two things in c and cpp that the
-end of this section names:
+same commands as on Linux and macOS:
 
 - The ts and js `package.json` scripts remove build output through `node`,
   so `npm run build`, `npm test` and `npm run clean` run under cmd.exe and
@@ -412,19 +411,15 @@ end of this section names:
   older `libstdc++` of its own first on `PATH`. Link a program of your own the
   same way, or put your compiler's folder first there. Otherwise it can end with
   exit code 127, and prints nothing.
+- A c or cpp SDK holds the four
+  [built-in provider kinds](./features.md#provider-kinds-the-built-ins-and-the-plugin-groups)
+  of `secrets` there and no other, whichever plugin groups the model switches
+  on. The HTTP client that asks the secret stores needs headers of a Unix
+  system, such as `netdb.h`.
 
 The `recipes` job in the build workflow generates ts, js, go, csharp, rust
 and java projects on Windows and Linux, and runs each one's `build`, `test`
 and `clean` recipes as plain commands, with no shell.
-
-Two things do not build on Windows:
-
-- A c or cpp SDK whose `secrets` feature has a
-  [plugin group](./features.md#provider-kinds-the-built-ins-and-the-plugin-groups)
-  switched on. The HTTP client that asks the secret stores needs headers of a
-  Unix system, such as `netdb.h`. With the built-in kinds alone, both build and
-  work.
-- The tests of a c SDK. Their runner needs `regex.h`. The SDK itself builds.
 
 ## Build outputs
 

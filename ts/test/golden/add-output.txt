@@ -8,7 +8,7 @@ model/sdk.aontu deb90c7d4659
 model/target/c.aontu 146e3ed6a05e
 model/target/target-index.aontu 221a8f331196
 src/cmp/c/CodecIndex_c.ts 7f2438f09c28
-src/cmp/c/Config_c.ts 21ac95452cd8
+src/cmp/c/Config_c.ts 0b817400783d
 src/cmp/c/EntityBase_c.ts 429a08c0d67a
 src/cmp/c/EntityOperation_c.ts 2f10c1394cb9
 src/cmp/c/EntityTypes_c.ts 7c0304b8a533
@@ -50,7 +50,7 @@ src/cmp/c/fragment/EntityUpdateOp.fragment.c 7e898625aa78
 src/cmp/c/fragment/Main.fragment.c 76fa34e1e9c7
 src/cmp/c/tsconfig.json 720a3f229019
 src/cmp/c/utility_c.ts fc71f72348f2
-tm/c/Makefile bb57b1d3b7fd
+tm/c/Makefile 19b1980821d6
 tm/c/core/ascii.h 43584bed44d4
 tm/c/core/context.c 91a1a177641f
 tm/c/core/control.c fb507fc93657
@@ -89,6 +89,8 @@ tm/c/tests/vendor/omni/json.c 2e258eb4bc4f
 tm/c/tests/vendor/omni/omni.h b420d2fd659c
 tm/c/tests/vendor/omni/runner.c eba7d8f2c7fc
 tm/c/tests/vendor/omni/util.c 51667cb63999
+tm/c/tests/windows/regex.c a507790090ef
+tm/c/tests/windows/regex.h dcd45b244562
 tm/c/utility/binary.c 5f51bc7e0e51
 tm/c/utility/clean.c f3df3a85da26
 tm/c/utility/codec/form.c 00e49855d17f
@@ -299,7 +301,7 @@ model/sdk.aontu deb90c7d4659
 model/target/cpp.aontu 70fd26847f91
 model/target/target-index.aontu cbd80772cfc1
 src/cmp/cpp/CodecIndex_cpp.ts ac66037e198a
-src/cmp/cpp/Config_cpp.ts eda7eb529aba
+src/cmp/cpp/Config_cpp.ts 40e0027db9dd
 src/cmp/cpp/EntityBase_cpp.ts 4f5cd505a0d3
 src/cmp/cpp/EntityOperation_cpp.ts 805c7dfa4fdf
 src/cmp/cpp/EntityTypes_cpp.ts 77569f68c33f

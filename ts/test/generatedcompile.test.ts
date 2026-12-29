@@ -1046,6 +1046,10 @@ const SECRETS_MODEL = 'main: kit: feature: secrets: { active: true plugin: vault
 
 const SECRETS_STARTED = 'main: kit: feature: secrets: config: options: active: true'
 
+// The kinds of SECRETS_MODEL's plugin group that a c or cpp build holds here:
+// one on Windows holds the built-in kinds alone.
+const PLUGIN_KINDS = 'win32' === process.platform ? 0 : 2
+
 
 // Vendored zig that zig fmt would change, by its path in a generated SDK. Each
 // is fixed upstream and arrives with the next checkpoint.
@@ -3297,7 +3301,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       '#include <openssl/ssl.h>\nint main(void) { return 0; }\n')
     const hdr = run(cc, ['-fsyntax-only', hdrprobe], tmp)
     if (hdr.timedOut) return t.skip('c: ' + hdr.out)
-    if (!hdr.ok) {
+    if (!hdr.ok && 0 < PLUGIN_KINDS) {
       return t.skip('c: a compiler is here but the OpenSSL ' +
         'development headers are not (libssl-dev):\n' +
         tail(hdr.out, 5))
@@ -3352,10 +3356,46 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     deepStrictEqual(otherSkips('c', out, sdkroot), [], 'c: secrets tests were SKIPPED with auth on:\n' +
       tail(out))
 
-    ok(/^secrets: 2 plugin definition\(s\) selected by the model$/m.test(out),
-      'c: feature_plugins("secrets") did not answer the vault group\'s two definitions:\n' +
+    ok(new RegExp(`^secrets: ${PLUGIN_KINDS} plugin definition\\(s\\) selected by the model$`, 'm').test(out),
+      `c: feature_plugins("secrets") did not answer ${PLUGIN_KINDS} definitions of the vault group:\n` +
       tail(out))
   })
+
+
+  // The sources a build compiles, read from make's plan as Windows makes it,
+  // and the wiring file compiled as it is there.
+  for (const [target, wiring, compiler] of [
+    ['c', 'kinds.c', cCompiler], ['cpp', 'kinds.cpp', cxxCompiler],
+  ] as [string, string, () => string | null][]) {
+    test(target + ': on Windows a plugin group adds no provider kind to the build', async (t) => {
+      const make = toolchain('make')
+      const cc = compiler()
+      if (null == make || null == cc) {
+        return t.skip('needs make and a compiler (make: ' + make + ', compiler: ' + cc + ')')
+      }
+      const sdkroot = Path.join(tmp, target + '-windows-kinds')
+      await generateTo(target, sdkroot, SECRETS_MODEL, ['test', 'log', 'secrets'])
+      const compiled = (...as: string[]): string[] => {
+        const plan = run(make, ['-n', ...as, 'libsdk.a'], sdkroot)
+        ok(plan.ok, target + ': make has no plan for libsdk.a:\n' + tail(plan.out))
+        return Array.from(plan.out.matchAll(/ -c (feature\/secrets\/\S+)/g), (m) => m[1])
+      }
+      const kinds = (files: string[]): string[] =>
+        files.filter((file) => file.startsWith('feature/secrets/plugins/'))
+
+      const there = compiled('OS=Windows_NT')
+      ok(there.some((file) => file.startsWith('feature/secrets/sekreto/')),
+        target + ': the plan compiles no secrets source at all')
+      deepStrictEqual(kinds(there), [], target + ': a build on Windows compiles these provider kinds')
+      ok(0 < kinds(compiled('OS=')).length, target + ': no build compiles a provider kind')
+
+      const include = ['core', 'utility/struct', 'feature', 'feature/secrets/sekreto', 'feature/secrets/plugin']
+      const built = run(cc, ['c' === target ? '-std=c11' : '-std=c++17', '-D_WIN32',
+        '-DDEMO_SDK_UNPREFIXED', '-fsyntax-only', ...('c' === target ? include : [])
+          .flatMap((dir) => ['-iquote', dir]), Path.join('feature', 'secrets', wiring)], sdkroot)
+      ok(built.ok, target + ': ' + wiring + ' does not compile as on Windows:\n' + tail(built.out))
+    })
+  }
 
 
   // SDKs of ONE model, so every entity, utility and vendored name is the same
@@ -4123,7 +4163,7 @@ func TestTypesProbe(t *testing.T) {
     Fs.writeFileSync(hdrprobe, '#include <openssl/ssl.h>\nint main() { return 0; }\n')
     const hdr = run(cxx, ['-fsyntax-only', hdrprobe], tmp)
     if (hdr.timedOut) return t.skip('cpp: ' + hdr.out)
-    if (!hdr.ok) {
+    if (!hdr.ok && 0 < PLUGIN_KINDS) {
       return t.skip('cpp: a compiler is here but the OpenSSL development ' +
         'headers are not (libssl-dev):\n' + tail(hdr.out, 5))
     }
@@ -4165,8 +4205,8 @@ func TestTypesProbe(t *testing.T) {
       ' checks across ' + (ran as RegExpExecArray)[1] +
       ' cases - cases are exiting before they assert:\n' + tail(out))
 
-    ok(/^secrets: 2 plugin definition\(s\) selected by the model$/m.test(out),
-      'cpp: featurePlugins("secrets") did not answer the vault group\'s two definitions:\n' +
+    ok(new RegExp(`^secrets: ${PLUGIN_KINDS} plugin definition\\(s\\) selected by the model$`, 'm').test(out),
+      `cpp: featurePlugins("secrets") did not answer ${PLUGIN_KINDS} definitions of the vault group:\n` +
       tail(out))
 
     // With auth on none may skip, but a set test whose set this SDK lacks,
@@ -5704,10 +5744,8 @@ type SecretsSuiteLane = Pick<SecretsSkipLane, 'target' | 'suite' | 'needs' | 'pr
 }
 
 // SECRETS_MODEL's plugin group compiles c's and cpp's vendored plugin layer,
-// whose HTTPS client and child-process launcher need POSIX headers and
-// OpenSSL's: mingw has neither.
-const SECRETS_PLUGIN_UNBUILDABLE =
-  /(netdb|poll|arpa\/inet|netinet\/\w+|sys\/(socket|wait)|openssl\/\w+)\.h(: No such file|' file not found)/
+// but on Windows, and its HTTPS client needs OpenSSL's headers.
+const SECRETS_PLUGIN_UNBUILDABLE = /openssl\/\w+\.h(: No such file|' file not found)/
 
 // The line of a failed build that names what this machine lacks.
 function missingHere(built: Run, unbuildable?: RegExp): string | undefined {

@@ -149,9 +149,13 @@ FEATURE_TEST_SRCS += $(wildcard test/feature/${fname}/*.cpp)
 # they call (the socket HTTPS client, its OpenSSL binding, the digests and
 # the child-process launcher), with the one external library they bring -
 # OpenSSL, for the vault kinds' TLS and for the token-exchange transport of
-# last resort in kinds.cpp, which rides on the same vendored client.
+# last resort in kinds.cpp, which rides on the same vendored client. All of
+# it needs the headers of a Unix system, so a build on Windows holds the four
+# built-in kinds alone.
+ifneq ($(OS),Windows_NT)
 FEATURE_SRCS += $(wildcard feature/${fname}/plugins/*.cpp)
 FEATURE_LIBS += -lssl -lcrypto
+endif
 `)
           }
         })
@@ -188,11 +192,17 @@ std::vector<std::shared_ptr<void>> ${fname}_plugins() {
 }
 ` :
 `// One factory call per selected kind, type-erased for config.hpp (the
-// feature casts each back to plugin::DefinitionPtr).
+// feature casts each back to plugin::DefinitionPtr). Windows builds none of
+// them (see kinds.mk): a chain there can name the four built-in kinds (env,
+// memory, dotenv, file) and a custom provider.
 std::vector<std::shared_ptr<void>> ${fname}_plugins() {
+#if defined(_WIN32)
+  return {};
+#else
   return {
 ${symnames.map((sym) => `    std::static_pointer_cast<void>(sekreto::${sym}()),
 `).join('')}  };
+#endif
 }
 `}`)
 
@@ -221,7 +231,7 @@ SecretsRawResponse secrets_rawfetch(
   out.ok = false;
   out.err = "secrets: the token exchange has no HTTP transport: this SDK selected "
     "no secrets plugin group, so the vendored HTTPS client is not compiled; "
-    "supply options." + util::optionPath("system.fetch") + " or activate a plugin group "
+    "supply options." + util::optionPath("system.fetch") + " or, but on Windows, activate a plugin group "
     "(URL was: \\"" + url + "\\")";
   return out;
 }
@@ -260,6 +270,13 @@ SecretsRawResponse secrets_rawfetch(
     const std::vector<std::pair<std::string, std::string>>& headers,
     const std::string& body) {
   SecretsRawResponse out;
+#if defined(_WIN32)
+  (void)method; (void)headers; (void)body;
+  out.ok = false;
+  out.err = "secrets: the token exchange has no HTTP transport: the vendored HTTPS client "
+    "is not built on Windows; supply options." + util::optionPath("system.fetch") +
+    " (URL was: \\"" + url + "\\")";
+#else
   try {
     sekreto::Ordered h;
     for (const auto& kv : headers) h.set(kv.first, kv.second);
@@ -274,6 +291,7 @@ SecretsRawResponse secrets_rawfetch(
     out.err = std::string("secrets: token exchange transport failed: ") + e.what() +
       " (URL was: \\"" + url + "\\")";
   }
+#endif
   return out;
 }
 

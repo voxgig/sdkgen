@@ -2213,7 +2213,10 @@ main: kit: feature: secrets: {
 says what the chain asks, in order; `plugin.<group>.active` says what the SDK
 carries. Name a kind in the chain whose group is not active and the SDK has
 no code for it — the failure is at run time, when the chain is built, not at
-generation.
+generation. A `c` or `cpp` SDK built on Windows has no plugin group's code
+either, since the HTTP client those kinds share needs a Unix system. So a chain
+that names one of them fails there the same way, and the error lists the kinds
+the SDK has.
 
 **Why not ship everything.** Before the split, one import reached every
 provider, so an SDK whose chain was `[dotenv, env]` still linked AWS request
