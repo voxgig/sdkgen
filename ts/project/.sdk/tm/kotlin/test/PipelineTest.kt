@@ -1342,7 +1342,8 @@ class PipelineTest {
   }
 
   internal fun live(sdkopts: Map<String, Any?>): ProjectNameSDK =
-    ProjectNameSDK(RunnerSupport.atPath((fhMap("auth", fhMap("active", false)) + sdkopts).toMutableMap()))
+    ProjectNameSDK(RunnerSupport.atPath(
+      (fhMap("base", "http://h", "auth", fhMap("active", false)) + sdkopts).toMutableMap()))
 
   // One operation through the pipeline's own steps and the SDK's own transport.
   private fun answered(opname: String, sdkopts: Map<String, Any?>, answer: HttpHandler): Context {

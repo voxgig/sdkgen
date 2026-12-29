@@ -597,7 +597,7 @@ class TestTimeoutBody:
         if fetch is not None:
             options["system"] = {"fetch": fetch}
         client = ProjectNameSDK(at_path({
-            "auth": {"active": False}, "feature": {
+            "base": base, "auth": {"active": False}, "feature": {
                 "timeout": {"active": True, "ms": ms}, "retry": {"active": False}}, **options}))
         utility = client.get_utility()
         ctx = utility.make_context({"opname": "load"}, client.get_root_ctx())

@@ -1599,7 +1599,7 @@ public class PipelineTest {
   }
 
   static ProjectNameSDK live(Map<String, Object> sdkopts) {
-    Map<String, Object> opts = fhMap("auth", fhMap("active", false));
+    Map<String, Object> opts = fhMap("base", "http://h", "auth", fhMap("active", false));
     opts.putAll(sdkopts);
     return new ProjectNameSDK(RunnerSupport.atPath(opts));
   }

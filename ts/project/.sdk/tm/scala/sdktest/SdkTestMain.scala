@@ -2041,6 +2041,7 @@ object SdkTestMain {
       case _ => (om("x-other" -> "1", other -> "stale"), om("x-other" -> "1", name -> key))
     }
     val opts = SdkTestSupport.credential("K", "P", scheme)
+    opts.put("base", "http://h")
     SdkTestSupport.place(opts, "auth.prefix", "")
     for ((reqmatch, want) <- Seq((om(), wanted), (om("own" -> "stale"), if ("query" == where) wanted else seeded))) {
       val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
@@ -2812,7 +2813,8 @@ object SdkTestMain {
   }
 
   private def esLive(sdkopts: JMap[String, Object]): ProjectNameSDK =
-    new ProjectNameSDK(SdkTestSupport.atPath(SdkTestSupport.merge(om("auth" -> om("active" -> B(false))), sdkopts)))
+    new ProjectNameSDK(SdkTestSupport.atPath(SdkTestSupport.merge(
+      om("base" -> "http://h", "auth" -> om("active" -> B(false))), sdkopts)))
 
   // One operation through the pipeline's own steps and the SDK's own transport.
   private def esAnswered(opname: String, sdkopts: JMap[String, Object],

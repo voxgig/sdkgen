@@ -912,7 +912,7 @@ public class FeatureTimeoutBodyTest
         public Result Read(int ms, string url, CancellationToken signal,
             params (string Name, object? Value)[] more)
         {
-            var opts = Map(("auth", Map(("active", false))),
+            var opts = Map(("base", url), ("auth", Map(("active", false))),
                 ("feature", Map(("retry", Map(("active", false))),
                     ("timeout", Map(("active", true), ("ms", ms))))));
             foreach (var (name, value) in more)
@@ -949,7 +949,8 @@ public class FeatureTimeoutBodyTest
     {
         using var server = new SlowServer(_ => (Json, 1, 0));
         Json.Read(20000, server.Url, default);
-        var codec = new ProjectNameSDK(TestRunner.AtPath(Map(("auth", Map(("active", false)))))).GetUtility().Codec;
+        var codec = new ProjectNameSDK(TestRunner.AtPath(Map(("base", server.Url), ("auth", Map(("active", false))))))
+            .GetUtility().Codec;
         return codec?.GetValueOrDefault("raw") == null ? new() { Json, Events, Failed }
             : new() { Json, Text, Events, Failed };
     }

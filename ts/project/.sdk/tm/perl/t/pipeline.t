@@ -1447,7 +1447,8 @@ sub serving {
 
 sub events_client {
   my (%options) = @_;
-  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => { 'active' => 0 }, %options }));
+  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'http://h',
+    'auth' => { 'active' => 0 }, %options }));
 }
 
 sub events_ran {

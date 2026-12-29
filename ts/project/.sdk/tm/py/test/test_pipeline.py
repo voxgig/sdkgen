@@ -1446,7 +1446,7 @@ class TestEventStream:
             self._http.server_close()
 
     def _ran(self, transport, opname, server, options=None):
-        client = ProjectNameSDK(at_path({**transport, **(options or {})}))
+        client = ProjectNameSDK(at_path({**transport, "base": server.base, **(options or {})}))
         utility = client._utility
         ctx = _ctx(client, opname=opname)
         ctx.point = {

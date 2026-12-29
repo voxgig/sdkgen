@@ -1499,7 +1499,9 @@ class ProjectNameEventStreamTest < Minitest::Test
   end
 
   def client(options)
-    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "auth" => { "active" => false } }.merge(options)))
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path(
+                         { "base" => "http://h", "auth" => { "active" => false } }.merge(options)
+                       ))
   end
 
   def ran(opname, status, ctype, text, options = {})

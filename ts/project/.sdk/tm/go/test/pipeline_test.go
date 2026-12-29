@@ -555,7 +555,7 @@ func plAnswered(t *testing.T, opname string, sdkopts map[string]any, answer http
 	t.Helper()
 	server := httptest.NewServer(answer)
 	defer server.Close()
-	client := newClient(atPath(sdkopts))
+	client := newClient(atPath(merged(map[string]any{"base": server.URL}, sdkopts)))
 	utility := client.GetUtility()
 	ctx := plCtx(client, utility, nil)
 	ctx.Op = sdk.NewOperation(map[string]any{"name": opname})

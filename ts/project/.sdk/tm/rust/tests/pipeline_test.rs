@@ -1492,9 +1492,10 @@ fn reply(status: u16, media: &str, text: &str) -> String {
     served(head, |_| {})
 }
 
-fn live(mut sdkopts: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
-    sdkopts.push(("auth", jo(vec![("active", Value::Bool(false))])));
-    ProjectNameSDK::new(at_path(&jo(sdkopts))).expect("a live client")
+fn live(sdkopts: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
+    let mut opts = vec![("base", Value::str("http://h")), ("auth", jo(vec![("active", Value::Bool(false))]))];
+    opts.extend(sdkopts);
+    ProjectNameSDK::new(at_path(&jo(opts))).expect("a live client")
 }
 
 // One operation through the pipeline's own steps and the SDK's own transport.

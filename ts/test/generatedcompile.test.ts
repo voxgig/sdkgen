@@ -7789,11 +7789,12 @@ main: kit: option: {
 `
 
 // What the project of the moved lanes requires as well: an option for each kind
-// of value, the choice of a scheme, and options of features; its credential is
-// the auth switch's to require. The model starts clienttrack, rbac and retry,
+// of value, the choice of a scheme, options of features, and a server variable
+// where a client names no base. Its model starts clienttrack, rbac and retry,
 // which a suite allows for wherever it counts requests or scripts an answer, and
 // gives options of its own an empty map as a default, at the top and in a map.
 const MOVED_REQUIRED = REQUIRED_OPTIONS + `
+main: kit: info: servers: [{ url: 'https://api.example.test/{tenant}', variables: { tenant: { default: '' } } }]
 main: kit: option: {
   'auth.scheme': required: true
   'feature.clienttrack.headers': required: true
