@@ -2,6 +2,7 @@
 require_relative 'struct/voxgig_struct'
 require_relative '../core/helpers'
 require_relative 'param'
+require_relative 'plain'
 require_relative 'transform_response'
 module ProjectNameUtilities
   # `$action` selects the point (see MakePoint); it is never an API field, so
@@ -126,6 +127,8 @@ module ProjectNameUtilities
     point = ctx.point
     spec.step = "reqform" if spec
     data = ProjectNameUtilities.omit_keys(ctx.reqdata, ProjectNameUtilities.routed_arg_names(ctx))
+    # A hook may have set it.
+    data = ProjectNameUtilities.record(data) || data
     transform = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(point, "transform"))
     return ProjectNameUtilities.strip_action(data) unless transform
     reqform = ProjectNameStruct.getprop(transform, "req")
