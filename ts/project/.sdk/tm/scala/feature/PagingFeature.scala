@@ -535,12 +535,12 @@ object PagingFeature {
   // What stands for a next page. A scan that is over holds 0 there.
   def next(value: Object): Object = {
     val one = mark(value)
-    if (one == null || Struct.stringify(one) == "0") null else one
+    if (one == null || Plain.wireText(one) == "0") null else one
   }
 
   // A whole number, or text of digits alone.
   def whole(value: Object): java.lang.Number = {
-    val text = if (mark(value) == null) "" else Struct.stringify(value)
+    val text = if (mark(value) == null) "" else Plain.wireText(value)
     if (!text.matches("[0-9]{1,18}")) return null
     val num = java.lang.Long.parseLong(text)
     if (num > Int.MaxValue) java.lang.Long.valueOf(num) else java.lang.Integer.valueOf(num.toInt)

@@ -212,11 +212,23 @@ object Plain {
     MakeUrl.simpleItems(value).map(wireText)
       .mkString(if ("cookie".equalsIgnoreCase(name)) "; " else ",")
 
-  /** The text that goes out. Struct's own takes a number through a double. */
+  /** The text that goes out. */
   def wireText(value: Object): String = value match {
-    case n: java.lang.Number if 1e15 <= math.abs(n.doubleValue) && math.abs(n.doubleValue) <= Double.MaxValue =>
-      Struct.jsonify(n)
+    case num: java.lang.Number => numberText(num)
     case _ => Struct.stringify(value)
+  }
+
+  /** A number as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on. */
+  def numberText(num: java.lang.Number): String = {
+    val text = num.toString.toLowerCase(java.util.Locale.ROOT)
+    num match {
+      case dec: java.math.BigDecimal =>
+        val point = dec.precision - dec.scale
+        if (0 == dec.signum || -6 < point && point <= 21) dec.toPlainString else text
+      case _ =>
+        val value = if (num.isInstanceOf[java.lang.Float]) num.toString.toDouble else num.doubleValue
+        if (text.matches("-?[0-9]+") || !java.lang.Double.isFinite(value)) text else Struct.jsonify(value)
+    }
   }
 
   /** A raw request's arguments as the pipeline reads them: its headers, query and

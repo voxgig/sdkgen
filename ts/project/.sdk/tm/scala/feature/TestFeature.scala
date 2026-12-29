@@ -7,7 +7,7 @@ import java.util.{Base64, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, Operation, SdkClient}
-import SCALAPACKAGE.utility.Param
+import SCALAPACKAGE.utility.{Param, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 // In-memory mock transport for offline testing. Serves entity fixtures
@@ -461,7 +461,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
           val value =
             if (kind == "query") Struct.getprop(args, name, null) else Param.paramValue(ctx, ctx.point, name)
           val reqd = java.lang.Boolean.TRUE == Struct.getprop(arg, "reqd", null)
-          if (reqd && name != "id" && value != null) List((name, Struct.stringify(value))) else Nil
+          if (reqd && name != "id" && value != null) List((name, Plain.wireText(value))) else Nil
         }
         case _ => Nil
       }
@@ -484,13 +484,13 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     }
     val texts = List(Struct.getprop(ent, name, null), nested)
       .filter(one => one != null && !(one eq Struct.UNDEF) && !Struct.isnode(one))
-      .map(one => Struct.stringify(one))
+      .map(one => Plain.wireText(one))
     texts.isEmpty || texts.contains(value)
   }
 
   // An id is compared as text: the call or the record may hold it as a number.
   private def idForms(value: Object): List[Object] = {
-    val text = Struct.stringify(value)
+    val text = Plain.wireText(value)
     if (text.matches("[0-9]+")) List(Struct.jm("`$LIKE`", "^" + text + "$"))
     else if (value.isInstanceOf[Number]) List(value, text)
     else List(value)

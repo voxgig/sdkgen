@@ -4,7 +4,8 @@
 (ns sdk.plain
   (:require [voxgig.struct :as vs]
             [clojure.string :as str])
-  (:import [java.time LocalDateTime LocalTime OffsetDateTime OffsetTime Year ZoneId ZonedDateTime]
+  (:import [java.math BigDecimal MathContext RoundingMode]
+           [java.time LocalDateTime LocalTime OffsetDateTime OffsetTime Year ZoneId ZonedDateTime]
            [java.time.format DateTimeFormatter]
            [java.time.temporal TemporalAccessor TemporalAmount]))
 
@@ -183,6 +184,36 @@
                                  [key (if (next vals) (apply vs/jt vals) (first vals))]))
                              (distinct (map first pairs))))))))
 
+;; The shortest digits that read back as the same double, which str gives from
+;; JDK 19 on. Above a power of two the next decimal up may, where the nearest misses.
+(defn- shortest ^BigDecimal [^double d]
+  (let [exact (BigDecimal. d)]
+    (some (fn [[digits mode]]
+            (let [near (.round exact (MathContext. digits mode))]
+              (when (== d (.doubleValue near)) (.stripTrailingZeros near))))
+          (for [digits (range 1 18) mode [RoundingMode/HALF_EVEN RoundingMode/UP]] [digits mode]))))
+
+(defn- endless? [n]
+  (and (float? n) (or (Double/isNaN (double n)) (Double/isInfinite (double n)))))
+
+(defn number-text
+  "A number as JavaScript writes it: an exponent only below 0.000001 and from
+  1e21 on."
+  [n]
+  (let [^BigDecimal dec (cond (decimal? n) n
+                              (endless? n) nil
+                              (instance? Float n) (shortest (Double/parseDouble (str n)))
+                              (or (float? n) (ratio? n)) (shortest (double n)))]
+    (cond
+      (nil? dec) (str n)
+      (or (zero? (.signum dec)) (< -6 (- (.precision dec) (.scale dec)) 22)) (.toPlainString dec)
+      :else (.toLowerCase (str dec) java.util.Locale/ROOT))))
+
+(defn wire-text
+  "The text that goes out."
+  [val]
+  (if (and (number? val) (not (endless? val))) (number-text val) (vs/stringify val)))
+
 (defn simple-items
   "What the simple style of a path or a header sends of a value, a sequence: a
   list's items, or a map's names and values in turn, without the nil ones."
@@ -194,7 +225,7 @@
 (defn header-text
   "The text a header's value goes out as. name: the header's, a string."
   [name val]
-  (str/join (if (.equalsIgnoreCase "cookie" (str name)) "; " ",") (map vs/stringify (simple-items val))))
+  (str/join (if (.equalsIgnoreCase "cookie" (str name)) "; " ",") (map wire-text (simple-items val))))
 
 (defn header-map
   "The names and values of a call's own headers, each value as the text that

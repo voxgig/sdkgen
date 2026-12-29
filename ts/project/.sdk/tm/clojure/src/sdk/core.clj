@@ -687,11 +687,6 @@
     (let [^String nk (normkey key)]
       (boolean (some (fn [^String k] (.contains nk k)) (vec (or (mget cfg "keys") [])))))))
 
-(defn- number-text [n]
-  (if (and (float? n) (== (double n) (Math/floor (double n))) (< (Math/abs (double n)) 9.0E15))
-    (str (long n))
-    (str n)))
-
 ;; Every scalar under a sensitive name, at any depth and of any shape: a
 ;; credential mistyped as a map or a number is still a credential, and the
 ;; validation error that rejects it quotes it.
@@ -705,7 +700,8 @@
    (cond
      (or (nil? val) (<= CLEAN-MAXDEPTH depth)) nil
      (string? val) (when under (u-clean-add ctx val))
-     (number? val) (when under (u-clean-add ctx (number-text val)))
+     (number? val) (when under
+                     (doseq [text [(str val) (vs/stringify val) (plain/wire-text val)]] (u-clean-add ctx text)))
      (some #(identical? % val) seen) nil
      (instance? java.util.Map val)
      (let [seen (conj seen val)]
@@ -1163,7 +1159,7 @@
 ;; The form style of a cookie parameter: a list repeats the name, a map sends
 ;; its own keys, and every value is percent-encoded.
 (defn- cookie-pair [wire v]
-  (let [esc (fn [x] (vs/escurl (vs/stringify x)))]
+  (let [esc (fn [x] (vs/escurl (plain/wire-text x)))]
     (str/join "; "
               (cond
                 (vs/islist v) (map (fn [item] (str wire "=" (esc item))) v)
@@ -1351,7 +1347,7 @@
 
 (defn- register-named! [ctx names where name & values]
   (when (contains? names (placed where name))
-    (doseq [v values :when (some? v)] (ucall ctx :clean-add (vs/stringify v)))))
+    (doseq [v values :when (some? v)] (ucall ctx :clean-add (plain/wire-text v)))))
 
 (defn register-query!
   "Registers what the query of a URL or a path carries under a scheme's name."
@@ -2264,7 +2260,7 @@
 ;; What a path parameter sends, percent-encoded: nil where it holds nothing.
 (defn- param-text [v]
   (when-let [sent (seq (plain/simple-items v))]
-    (str/join "," (map #(vs/escurl (vs/stringify %)) sent))))
+    (str/join "," (map #(vs/escurl (plain/wire-text %)) sent))))
 
 ;; A whole . or .. is a dot segment, which moves the request to another
 ;; route: the first such [key value], or nil.
@@ -2280,7 +2276,7 @@
 ;; A query value as its parameter's style and explode send it, where OpenAPI's
 ;; default is form and exploded. An empty list or map sends nothing.
 (defn- query-pairs [point k v]
-  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (if (string? x) x (vs/stringify x)))))]
+  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (plain/wire-text x))))]
     (if-not (or (vs/islist v) (vs/ismap v))
       [(str (vs/escurl k) "=" (esc v))]
       (let [args (when point (vs/getprop point "args"))
