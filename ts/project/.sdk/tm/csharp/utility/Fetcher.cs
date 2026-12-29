@@ -555,8 +555,9 @@ public static partial class SdkUtility
         {
             foreach (var kv in headers)
             {
-                if (kv.Value is string sv)
+                if (kv.Value != null)
                 {
+                    var sv = HeaderText(kv.Key, kv.Value);
                     if (string.Equals(kv.Key, "user-agent", StringComparison.OrdinalIgnoreCase))
                     {
                         hasUA = true;

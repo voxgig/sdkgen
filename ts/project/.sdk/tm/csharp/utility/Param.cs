@@ -45,7 +45,7 @@ public static partial class SdkUtility
 
         var val = StructUtils.GetProp(ctx.Reqmatch, key);
 
-        val ??= StructUtils.GetProp(ctx.Match, key);
+        val ??= Plain(StructUtils.GetProp(ctx.Match, key));
 
         if (val == null && akey != "")
         {
@@ -54,12 +54,12 @@ public static partial class SdkUtility
 
         val ??= StructUtils.GetProp(ctx.Reqdata, key);
 
-        val ??= StructUtils.GetProp(ctx.Data, key);
+        val ??= Plain(StructUtils.GetProp(ctx.Data, key));
 
         if (val == null && akey != "")
         {
             val = StructUtils.GetProp(ctx.Reqdata, akey);
-            val ??= StructUtils.GetProp(ctx.Data, akey);
+            val ??= Plain(StructUtils.GetProp(ctx.Data, akey));
         }
 
         if (val == null)
@@ -231,14 +231,14 @@ public static partial class SdkUtility
             return null;
         }
         var orig = ArgText(arg, "orig");
-        var val = StructUtils.GetProp(ctx.Match, ArgText(arg, "name"));
+        var val = Plain(StructUtils.GetProp(ctx.Match, ArgText(arg, "name")));
         if (val != null || orig == null ||
             new[] { "params", "query", "header", "cookie" }.Any(kind =>
                 DeclaredArgs(point, kind).Any(one => orig == ArgText(one, "name"))))
         {
             return val;
         }
-        return StructUtils.GetProp(ctx.Match, orig);
+        return Plain(StructUtils.GetProp(ctx.Match, orig));
     }
 
     // That or, for a query argument, what the client's params option gives.

@@ -1766,6 +1766,8 @@ class PipelineTest {
       assertEquals(wanted, asked((args + ("headers" to headers)).toMutableMap()))
       assertEquals(wanted, asked((args + ("ctrl" to fhMap("headers", headers))).toMutableMap()))
     }
+    val once = listOf("q" to 1, "q" to 2).iterator().asSequence()
+    assertEquals("x?q=1&q=2", (asked(fhMap("path", "x", "query", once)) as List<Any?>)[1].toString().substringAfterLast("/"))
   }
 
   @Test

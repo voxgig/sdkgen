@@ -9,7 +9,7 @@ import java.util.function.{BiFunction, Consumer, Function => JFunction, IntConsu
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.{Json, Media, OptionUtility}
+import SCALAPACKAGE.utility.{Json, Media, OptionUtility, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 object SdkTestMain {
@@ -2874,6 +2874,19 @@ object SdkTestMain {
       eq("eventStream.handedOver.record", record, result.resdata)
     }
 
+  // Only a JSON failure of a transport falls back to the text.
+  private def testEventStreamTransportFails(): Unit =
+    for ((failure, code) <- Seq[(RuntimeException, String)](new IllegalArgumentException("json: unexpected d") -> "",
+        new java.io.UncheckedIOException(new java.io.IOException("reset")) -> "response_body_read",
+        new SdkError("caller_refused", "refused", null) -> "caller_refused")) {
+      val json: Supplier[Object] = () => throw failure
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) =>
+        om("status" -> I(200), "headers" -> om("content-type" -> EVENTS), "body" -> STREAM, "json" -> json)
+      val result = esAnswered("create", om("system" -> om("fetch" -> fetch)), esReply(500, "text/html", "")).result
+      eq("eventStream.fails.code", code, if (result.err == null) "" else fhErrCode(result.err))
+      eq("eventStream.fails.record", if (code.isEmpty) om("$body" -> STREAM) else null, result.resdata)
+    }
+
   private def testEventStreamKeepsErrors(): Unit =
     for ((opname, status, ctype, code) <- Seq(("list", 200, EVENTS, "response_content_type"),
         ("load", 200, "text/html", "response_content_type"), ("load", 200, "text/plain", "response_content_type"),
@@ -2937,6 +2950,151 @@ object SdkTestMain {
       })
     }
   }
+
+  // ---- what a call passes --------------------------------------------------
+
+  private enum Shape { case Dot; case Ring(size: Int) }
+  private object Mode extends Enumeration { val Fast: Value = Value("fast") }
+  private case object Open
+  private final case class Home(street: String, since: List[java.time.LocalDate])
+
+  private val DAY = java.time.Instant.parse("2026-01-02T03:04:05Z")
+  private val ISO = "2026-01-02T03:04:05Z"
+
+  private def testPassedForms(): Unit = {
+    val id = java.util.UUID.randomUUID()
+    val cases = Seq[(Any, Object)](DAY -> ISO, java.util.Date.from(DAY) -> ISO,
+      java.time.LocalDate.of(2026, 1, 2) -> "2026-01-02",
+      java.time.LocalDateTime.of(2026, 1, 2, 3, 0) -> "2026-01-02T03:00:00",
+      DAY.atZone(java.time.ZoneId.of("Asia/Tokyo")) -> "2026-01-02T12:04:05+09:00",
+      java.time.Year.of(2026) -> I(2026), scala.concurrent.duration.Duration(90, "seconds") -> "PT1M30S",
+      id -> id.toString, java.util.concurrent.TimeUnit.DAYS -> "DAYS", Shape.Dot -> "Dot", Mode.Fast -> "fast",
+      Open -> "Open", 'c' -> "c", Symbol("name") -> "name", new StringBuilder("text") -> "text",
+      List(1, "a", null) -> jl(I(1), "a", null), Vector(1) -> jl(I(1)), Set(DAY) -> jl(ISO), (1 to 2) -> jl(I(1), I(2)),
+      Array(1, 2) -> jl(I(1), I(2)), java.util.Set.of(DAY) -> jl(ISO), ("a", 1) -> jl("a", I(1)), Nil -> jl(),
+      Some(DAY) -> ISO, None -> null, java.util.Optional.of(DAY) -> ISO, BigInt(5) -> java.math.BigInteger.valueOf(5L),
+      BigDecimal("1.10") -> new java.math.BigDecimal("1.10"), Map(Shape.Dot -> Some(1)) -> om("Dot" -> I(1)),
+      Shape.Ring(2) -> om("size" -> I(2)),
+      Home("s", List(java.time.LocalDate.of(2026, 1, 2))) -> om("street" -> "s", "since" -> jl("2026-01-02")))
+    for ((value, wanted) <- cases) {
+      eq("passed." + value, wanted, Plain.plain(value))
+      eq("passed.deep." + value, om("deep" -> jl(wanted, null)),
+        Plain.plain(om("deep" -> jl(value.asInstanceOf[Object], null))))
+    }
+    check("passed.sameNumber", Plain.plain(BigInt(5)).getClass == classOf[java.math.BigInteger], "a Scala number stayed")
+  }
+
+  private def testPassedStays(): Unit = {
+    val bytes = Array[Byte](1)
+    val same = om("a" -> I(1), "b" -> jl(om("c" -> java.lang.Double.valueOf(2.5))), "bytes" -> bytes,
+      "stream" -> new java.io.ByteArrayInputStream(bytes), "none" -> null)
+    same.put("self", same)
+    check("passed.same", Plain.plain(same) eq same, "a value that needs no change was copied")
+    val changed = Plain.plain(om("bytes" -> bytes, "at" -> DAY)).asInstanceOf[JMap[String, Object]]
+    check("passed.bytes", changed.get("bytes") eq bytes, "the bytes were copied")
+    eq("passed.at", ISO, changed.get("at"))
+  }
+
+  private def testPassedToAnOperation(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val ctx = client.getUtility().makeContext(om("opname" -> "update", "reqdata" -> om("due" -> DAY, "tags" -> List("a")),
+      "reqmatch" -> om("id" -> Shape.Dot)), client.getRootCtx())
+    eq("passed.reqdata", om("due" -> ISO, "tags" -> jl("a")), ctx.reqdata)
+    eq("passed.reqmatch", om("id" -> "Dot"), ctx.reqmatch)
+  }
+
+  // The body a request goes out with, or the error's code and message.
+  private def passedBody(body: Any): Object = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "create"), client.getRootCtx())
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "POST",
+      "headers" -> om("content-type" -> "application/json"), "body" -> body.asInstanceOf[Object]))
+    try utility.makeFetchDef(ctx).get("body")
+    catch { case err: SdkError => err.code + " " + err.getMessage }
+  }
+
+  private def testPassedBody(): Unit = {
+    for ((body, wanted) <- Seq[(Any, String)](
+        Map("at" -> DAY, "nums" -> Array(1.0, 0.5)) -> "{\"at\":\"2026-01-02T03:04:05Z\",\"nums\":[1,0.5]}",
+        Set(5) -> "[5]", Home("s", Nil) -> "{\"street\":\"s\",\"since\":[]}", 5 -> "5", false -> "false", "a=1" -> "a=1")) {
+      eq("passed.body." + body, wanted, passedBody(body))
+    }
+    val loop = om("n" -> I(1))
+    loop.put("self", loop)
+    for ((body, wanted) <- Seq[(Any, String)](
+        Map("items" -> List(Map("v" -> new Object()))) -> "the value of \"items.0.v\" has no JSON form (java.lang.Object)",
+        om("file" -> Array[Byte](1)) -> "the value of \"file\" has no JSON form (byte[])",
+        loop -> "the value of \"self\" has no JSON form (a circular reference)",
+        new Object() -> "the value has no JSON form (java.lang.Object)")) {
+      val said = String.valueOf(passedBody(body))
+      check("passed.refused", said.startsWith("request_body_encode ") && said.contains("request body: " + wanted), said)
+    }
+  }
+
+  // What a direct call sends, its method, URL and one header, or the error's code.
+  private def asked(args: JMap[String, Object], sdkopts: JMap[String, Object] = om()): Object = {
+    val out = jl()
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) => {
+      out.add(fetchdef.get("method")); out.add(url); out.add(Struct.getprop(fetchdef.get("headers"), "x-a", null))
+      fhResponse(200, om(), null)
+    }
+    val res = esLive(SdkTestSupport.merge(om("system" -> om("fetch" -> fetch),
+      "feature" -> om("cache" -> om("active" -> B(false)))), sdkopts)).direct(args)
+    res.get("err") match { case null => out; case err: RuntimeException => fhErrCode(err); case other => other }
+  }
+
+  private def sent(res: Object, at: Int): String = String.valueOf(Struct.getelem(res, I(at)))
+
+  private def testPassedToDirect(): Unit = {
+    def args(headers: Any, query: Any, params: Any): JMap[String, Object] = om("path" -> "x/{id}", "method" -> "POST",
+      "headers" -> headers.asInstanceOf[Object], "query" -> query.asInstanceOf[Object], "params" -> params.asInstanceOf[Object])
+    val wanted = asked(args(om("x-a" -> "one"), om("q" -> jl(I(1), I(2))), om("id" -> I(7))))
+    check("passed.direct", sent(wanted, 1).endsWith("x/7?q=1&q=2") && "one" == sent(wanted, 2), String.valueOf(wanted))
+    val http = java.net.http.HttpHeaders.of(java.util.Map.of("x-a", java.util.List.of("one")), (_, _) => true)
+    for (each <- Seq(args(http, List("q" -> 1, "q" -> 2), List("id" -> 7)), args(Map("x-a" -> "one"), "q=1&q=2", Map("id" -> 7L)),
+        args(Array("x-a" -> "one"), "?q=1&q=2", java.util.Map.of("id", "7")), args(Iterator("x-a" -> "one"), Map("q" -> Seq(1, 2)), Map("id" -> Some(7))))) {
+      eq("passed.direct.form", wanted, asked(each))
+    }
+    val inctrl = args(null, "q=1&q=2", Map("id" -> 7))
+    inctrl.put("ctrl", om("headers" -> Map("x-a" -> "one")))
+    eq("passed.direct.ctrl", wanted, asked(inctrl))
+    check("passed.direct.query", sent(asked(om("path" -> "x?z=0#end", "query" -> "q=1")), 1).endsWith("?z=0&q=1#end"), "no")
+
+    for ((id, text) <- Seq[(Any, String)](List("a", "b c") -> "a,b%20c", Array(1, 2) -> "1,2",
+        Map("r" -> 1, "g" -> true) -> "g,true,r,1", "a,b" -> "a%2Cb")) {
+      val url = sent(asked(om("path" -> "x/{id}", "params" -> om("id" -> id.asInstanceOf[Object]))), 1)
+      check("passed.path." + text, url.endsWith("x/" + text), url)
+    }
+    eq("passed.path.empty", "url_param_missing", asked(om("path" -> "x/{id}", "params" -> om("id" -> Nil))))
+    for ((name, value) <- Seq[(String, Any)]("headers" -> "X-A: 1", "query" -> 5, "params" -> List("id"))) {
+      eq("passed.direct.refused." + name, "request_args_invalid",
+        asked(om("path" -> "x", name -> value.asInstanceOf[Object])))
+    }
+  }
+
+  private def testPassedHeaders(): Unit = {
+    for ((value, text) <- Seq[(Any, String)](5 -> "5", 2.5 -> "2.5", false -> "false", List("a", 1) -> "a,1",
+        Map("a" -> 1) -> "a,1", DAY -> ISO)) {
+      eq("passed.header." + text, text, sent(asked(om("path" -> "x", "headers" -> om("x-a" -> value.asInstanceOf[Object]))), 2))
+    }
+    val client = ProjectNameSDK.testSDK()
+    val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
+    ctx.ctrl.headers = om("Cookie" -> List("a=1", "b=2"))
+    ctx.reqmatch = om("tags" -> jl("a", "b"))
+    ctx.point = om("args" -> om("header" -> jl(om("name" -> "tags", "orig" -> "X-Tags", "kind" -> "header"))))
+    val headers = client.getUtility().prepareHeaders(ctx)
+    eq("passed.cookie", "a=1; b=2", headers.get("Cookie"))
+    eq("passed.headerArg", "a,b", headers.get("x-tags"))
+  }
+
+  private def testPassedAsOptions(): Unit =
+    if (Seq("headers", "params").forall(id => OptionUtility.OPTION.get(id).active)) {
+      val wanted = asked(om("path" -> "x/{id}"), om("headers" -> om("x-a" -> "one"), "params" -> om("id" -> I(7))))
+      check("passed.options", sent(wanted, 1).endsWith("x/7") && "one" == sent(wanted, 2), String.valueOf(wanted))
+      eq("passed.options.scala", wanted,
+        asked(om("path" -> "x/{id}"), om("headers" -> Map("x-a" -> "one"), "params" -> List("id" -> 7))))
+    }
 
   // ---- an answer that breaks off -------------------------------------------
 
@@ -3283,6 +3441,10 @@ object SdkTestMain {
       "unusedContentType" -> testUnusedContentType,
       "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer,
       "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
+      "eventStreamTransportFails" -> testEventStreamTransportFails,
+      "passedForms" -> testPassedForms, "passedStays" -> testPassedStays, "passedToAnOperation" -> testPassedToAnOperation,
+      "passedBody" -> testPassedBody, "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
+      "passedAsOptions" -> testPassedAsOptions,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
       "anAnswerThatBreaksOff" -> testAnAnswerThatBreaksOff, "aTextWhoseReadFails" -> testATextWhoseReadFails,

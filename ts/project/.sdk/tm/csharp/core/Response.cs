@@ -128,7 +128,7 @@ public class Response
     }
 
     // Each JSON library's failure is of a type named for JSON.
-    private static bool IsJsonFailure(Exception err)
+    internal static bool IsJsonFailure(Exception err)
     {
         for (var e = err; e != null && e is not ProjectNameError; e = e.InnerException)
         {

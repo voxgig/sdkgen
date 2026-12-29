@@ -102,7 +102,7 @@ object Response {
 
   // Scala has no JSON parser of its own: each library names its failure for
   // JSON, in the class or, as this SDK's, in the message.
-  private def isJsonFailure(err: Throwable): Boolean =
+  def isJsonFailure(err: Throwable): Boolean =
     Iterator.iterate(err)(_.getCause).takeWhile(e => e != null && !e.isInstanceOf[SdkError]).exists { e =>
       val name = e.getClass.getName.toLowerCase(java.util.Locale.ROOT)
       Seq("json", "jackson", "circe").exists(name.contains) || String.valueOf(e.getMessage).startsWith("json: ")

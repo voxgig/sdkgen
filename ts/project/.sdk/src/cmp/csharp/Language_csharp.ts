@@ -52,7 +52,8 @@ const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RE
 const SDK_MEMBERS = new Set<string>([
   'CleanErr', 'Direct', 'Equals', 'Features', 'GetHashCode', 'GetRootCtx',
   'GetType', 'GetUtility', 'Graphql', 'Mode', 'OpAllowed', 'OpDenied',
-  'Options', 'Prepare', 'RawRequest', 'Signer', 'TestSDK', 'ToString',
+  'Options', 'Prepare', 'RawRequest', 'ReadArgs', 'Signer', 'TestSDK',
+  'ToString',
 ])
 
 

@@ -585,13 +585,13 @@ object Param {
     val akey = alias(point, key)
 
     var v = Struct.getprop(ctx.reqmatch, key, null)
-    if (v == null) v = Struct.getprop(ctx.matchData, key, null)
+    if (v == null) v = Plain.plain(Struct.getprop(ctx.matchData, key, null))
     if (v == null && "" != akey) v = Struct.getprop(ctx.reqmatch, akey, null)
     if (v == null) v = Struct.getprop(ctx.reqdata, key, null)
-    if (v == null) v = Struct.getprop(ctx.data, key, null)
+    if (v == null) v = Plain.plain(Struct.getprop(ctx.data, key, null))
     if (v == null && "" != akey) {
       v = Struct.getprop(ctx.reqdata, akey, null)
-      if (v == null) v = Struct.getprop(ctx.data, akey, null)
+      if (v == null) v = Plain.plain(Struct.getprop(ctx.data, akey, null))
     }
     if (v == null) {
       ParamDef.list(point).find(pd => key == pd.name).foreach { pd =>
@@ -711,10 +711,10 @@ object Param {
   private def heldArg(ctx: Context, point: Object, arg: Object): Object = {
     if (!throughHandle(ctx)) return null
     val orig = argText(arg, "orig")
-    val v = Struct.getprop(ctx.matchData, argText(arg, "name"), null)
+    val v = Plain.plain(Struct.getprop(ctx.matchData, argText(arg, "name"), null))
     if (v != null || orig == null || Seq("params", "query", "header", "cookie").exists(kind =>
       declaredArgs(point, kind).exists(one => orig == argText(one, "name")))) v
-    else Struct.getprop(ctx.matchData, orig, null)
+    else Plain.plain(Struct.getprop(ctx.matchData, orig, null))
   }
 
   // That or, for a query argument, what the client's params option gives.

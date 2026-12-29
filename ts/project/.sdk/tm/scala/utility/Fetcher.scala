@@ -389,10 +389,10 @@ object Fetcher {
           e.getValue match {
             // The JDK client sets the length itself, from the body publisher.
             case _ if "content-length".equalsIgnoreCase(e.getKey) =>
-            case v: String =>
+            case null =>
+            case v =>
               if ("user-agent".equalsIgnoreCase(e.getKey)) hasUA = true
-              reqb.setHeader(e.getKey, v)
-            case _ =>
+              reqb.setHeader(e.getKey, Plain.headerText(e.getKey, v))
           }
         }
       case _ =>

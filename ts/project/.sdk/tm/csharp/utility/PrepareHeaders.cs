@@ -14,7 +14,7 @@ public static partial class SdkUtility
         var headers = SdkOption.Option(ctx, SdkOption.OPTION["headers"]);
         var own = (headers == null ? null : StructUtils.Clone(headers) as Dictionary<string, object?>)
             ?? new Dictionary<string, object?>();
-        var call = ctx.Ctrl?.Headers;
+        var call = HeaderMap(ctx.Ctrl?.Headers);
         if (call != null)
         {
             CleanAddSensitive(ctx, new Dictionary<string, object?> { ["headers"] = call });
@@ -35,7 +35,7 @@ public static partial class SdkUtility
         foreach (var arg in CarriedArgs(ctx, "header"))
         {
             DropHeaders(result, new[] { arg.Wire });
-            result[arg.Wire.ToLowerInvariant()] = StructUtils.Stringify(arg.Val);
+            result[arg.Wire.ToLowerInvariant()] = HeaderText(arg.Wire, arg.Val);
         }
 
         // A cookie argument travels in the cookie header, form serialized and
@@ -58,7 +58,7 @@ public static partial class SdkUtility
     // entity's match holds gives way to the call's own headers.
     private static List<(string Name, string Wire, object? Val, bool Held)> CarriedArgs(Context ctx, string kind)
     {
-        var headers = ctx.Ctrl?.Headers ?? new Dictionary<string, object?>();
+        var headers = HeaderMap(ctx.Ctrl?.Headers) ?? new();
         var own = headers.Keys.Select(name => Placed("header", name))
             .Concat(SentCookies(headers, new List<string>()).Select(cookie => Placed("cookie", Parted(cookie).Name)))
             .ToList();
@@ -112,7 +112,7 @@ public static partial class SdkUtility
         var ctrl = Copied(StructUtils.GetProp(fetchargs, "ctrl"));
         if (Helpers.ToMapAny(StructUtils.GetProp(fetchargs, "headers")) is { } own)
         {
-            var headers = Copied(StructUtils.GetProp(ctrl, "headers"));
+            var headers = HeaderMap(StructUtils.GetProp(ctrl, "headers")) ?? new();
             DropHeaders(headers, own.Keys);
             foreach (var kv in own)
             {
@@ -162,7 +162,7 @@ public static partial class SdkUtility
     internal static List<string> OwnNames(Context ctx)
     {
         ctx.Out.TryGetValue("direct", out var direct);
-        var own = NamesIn(ctx.Ctrl?.Headers ?? new Dictionary<string, object?>(),
+        var own = NamesIn(HeaderMap(ctx.Ctrl?.Headers) ?? new(),
             Copied(StructUtils.GetProp(direct, "query")),
             StructUtils.GetProp(direct, "path") ?? StructUtils.GetProp(ctx.Point, "orig"));
         foreach (var place in new[] { "header", "cookie" })

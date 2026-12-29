@@ -57,18 +57,19 @@ public static partial class SdkUtility
         {
             var key = item[0] as string ?? "";
             var val = item[1];
-            if (val != null)
+            var sent = SimpleItems(val);
+            if (0 < sent.Count)
             {
                 // A whole . or .. is a dot segment, which moves the request to another route.
-                var text = StructUtils.Stringify(val);
+                var text = string.Join(",", sent.Select(EscText));
                 if (text == "." || text == "..")
                 {
                     throw ctx.MakeError("url_param_invalid",
                         "URL path parameter " + key + " cannot be \"" + text + "\".");
                 }
                 var re = new Regex("\\{" + StructUtils.EscRe(key) + "\\}");
-                url = re.Replace(url, StructUtils.EscUrl(text));
-                tail = re.Replace(tail, StructUtils.EscUrl(text));
+                url = re.Replace(url, text);
+                tail = re.Replace(tail, text);
                 resmatch[key] = val;
             }
         }
@@ -125,7 +126,19 @@ public static partial class SdkUtility
         ["spaceDelimited"] = "%20", ["pipeDelimited"] = "%7C", ["tabDelimited"] = "%09",
     };
 
-    private static string EscQuery(object? val) =>
+    // The simple style of a path or a header: a list's items, or a map's names and values in turn.
+    internal static List<object?> SimpleItems(object? val)
+    {
+        var items = val switch
+        {
+            List<object?> list => list,
+            Dictionary<string, object?> => StructUtils.Items(val).SelectMany(item => item),
+            _ => new List<object?> { val },
+        };
+        return items.Where(item => item != null).ToList();
+    }
+
+    private static string EscText(object? val) =>
         StructUtils.EscUrl(StructUtils.Stringify(val));
 
     // A query value as its parameter's style and explode send it, where
@@ -136,7 +149,7 @@ public static partial class SdkUtility
         var isMap = StructUtils.IsMap(val);
         if (!isList && !isMap)
         {
-            return new List<string> { EscQuery(key) + "=" + EscQuery(val) };
+            return new List<string> { EscText(key) + "=" + EscText(val) };
         }
         object? arg = null;
         if (ctx.Point != null &&
@@ -163,25 +176,25 @@ public static partial class SdkUtility
             var v = item[1];
             if (isMap && "deepObject" == style)
             {
-                pairs.Add(EscQuery(key + "[" + k + "]") + "=" + EscQuery(v));
+                pairs.Add(EscText(key + "[" + k + "]") + "=" + EscText(v));
             }
             else if (explode)
             {
-                pairs.Add(EscQuery(isList ? key : k) + "=" + EscQuery(v));
+                pairs.Add(EscText(isList ? key : k) + "=" + EscText(v));
             }
             else if (isList)
             {
-                parts.Add(EscQuery(v));
+                parts.Add(EscText(v));
             }
             else
             {
-                parts.Add(EscQuery(k));
-                parts.Add(EscQuery(v));
+                parts.Add(EscText(k));
+                parts.Add(EscText(v));
             }
         }
         if (0 < parts.Count)
         {
-            pairs.Add(EscQuery(key) + "=" +
+            pairs.Add(EscText(key) + "=" +
                 string.Join(QueryDelimiter.TryGetValue(style, out var delim) ? delim : ",", parts));
         }
         return pairs;

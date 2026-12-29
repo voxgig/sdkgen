@@ -2058,4 +2058,292 @@ public class PipelineTest
             Assert.Equal(code, Fh.ErrCode(res["err"] as Exception));
         }
     }
+
+    // Only a JSON failure of a transport falls back to the text.
+    [Theory]
+    [InlineData("json", "")]
+    [InlineData("reset", "response_body_read")]
+    [InlineData("coded", "caller_refused")]
+    public void EventStreamATransportsFailureIsTheResults(string failure, string code)
+    {
+        Exception thrown = failure switch
+        {
+            "json" => new System.Text.Json.JsonException("unexpected d"),
+            "reset" => new IOException("reset"),
+            _ => new ProjectNameError("caller_refused", "refused", null),
+        };
+        var answer = Answer(200, EventType, EventText);
+        answer["json"] = (Func<object?>)(() => throw thrown);
+        var result = Answered("load", answer).Result!;
+        Assert.Equal(code, Fh.ErrCode(result.Err));
+        if ("" == code)
+        {
+            HasTextRecord(EventText, result.Resdata);
+        }
+        else
+        {
+            Assert.Null(result.Resdata);
+        }
+    }
+
+    // --- what a call passes ---------------------------------------------------
+
+    private enum Level { Low, High }
+
+    [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+    private enum Named { Low, High }
+
+    private sealed record Home(string Street, DateOnly Since, (int, string) Pair, byte[] Key);
+
+    private static readonly DateTime Day = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+
+    [Fact]
+    public void PassedAValueIsReadAsTheOneJsonHasForIt()
+    {
+        var id = Guid.NewGuid();
+        var named = new System.Collections.Specialized.NameValueCollection { { "a", "1" }, { "a", "2" }, { "b", "3" } };
+        foreach (var (value, wanted) in new (object? Value, string Wanted)[]
+        {
+            (Day, "\"2026-01-02T03:04:05Z\""),
+            (new DateTimeOffset(Day).ToOffset(TimeSpan.FromHours(9)), "\"2026-01-02T12:04:05+09:00\""),
+            (new DateOnly(2026, 1, 2), "\"2026-01-02\""), (new TimeOnly(3, 0), "\"03:00:00\""),
+            (TimeSpan.FromSeconds(90), "\"00:01:30\""), (id, "\"" + id + "\""), (new Uri("http://h/a"), "\"http://h/a\""),
+            ('c', "\"c\""), (new System.Text.StringBuilder("text"), "\"text\""), (HttpMethod.Post, "\"POST\""),
+            (Level.High, "1"), (Named.High, "\"High\""), (1.10m, "1.10"),
+            (System.Numerics.BigInteger.Parse("123456789012345678901234567890"), "123456789012345678901234567890"),
+            (new[] { 1, 2 }, "[1,2]"), (new HashSet<string> { "a" }, "[\"a\"]"), (Enumerable.Range(1, 2), "[1,2]"),
+            (new List<string> { "a" }, "[\"a\"]"), ((1, "a"), "[1,\"a\"]"), (Tuple.Create(1, Day), "[1,\"2026-01-02T03:04:05Z\"]"),
+            (new Dictionary<int, string> { [5] = "a" }, "{\"5\":\"a\"}"),
+            (new Dictionary<Level, DateTime> { [Level.High] = Day }, "{\"High\":\"2026-01-02T03:04:05Z\"}"),
+            (new System.Collections.Hashtable { ["a"] = new[] { true } }, "{\"a\":[true]}"),
+            (named, "{\"a\":[\"1\",\"2\"],\"b\":\"3\"}"), (new { a = 1, at = Day }, "{\"a\":1,\"at\":\"2026-01-02T03:04:05Z\"}"),
+            (new Home("s", new DateOnly(2026, 1, 2), (1, "a"), new byte[] { 1 }),
+                "{\"Key\":\"AQ==\",\"Pair\":[1,\"a\"],\"Since\":\"2026-01-02\",\"Street\":\"s\"}"),
+            (System.Text.Json.Nodes.JsonNode.Parse("{\"n\":[1,2.5]}"), "{\"n\":[1,2.5]}"),
+        })
+        {
+            var plain = SdkUtility.Plain(value);
+            Assert.True(plain is string or int or long or decimal or System.Text.Json.JsonElement
+                or List<object?> or Dictionary<string, object?>, value + ": " + plain?.GetType());
+            Assert.Equal(wanted, Shown(plain));
+            var deep = SdkUtility.Plain(new Dictionary<string, object?> { ["deep"] = new List<object?> { value, null } });
+            Assert.Equal("{\"deep\":[" + wanted + ",null]}", Shown(deep));
+        }
+    }
+
+    [Fact]
+    public void PassedAValueThatNeedsNoChangeBytesAndAStreamStayTheSameObject()
+    {
+        var bytes = new byte[] { 1 };
+        var given = new Dictionary<string, object?>
+        {
+            ["a"] = 1,
+            ["b"] = new List<object?> { new Dictionary<string, object?> { ["c"] = 2.5 } },
+            ["bytes"] = bytes,
+            ["stream"] = new MemoryStream(bytes),
+            ["none"] = null,
+        };
+        given["self"] = given;
+        Assert.Same(given, SdkUtility.Plain(given));
+        var changed = Assert.IsType<Dictionary<string, object?>>(
+            SdkUtility.Plain(new Dictionary<string, object?> { ["bytes"] = bytes, ["at"] = Day }));
+        Assert.Same(bytes, changed["bytes"]);
+        Assert.Equal("2026-01-02T03:04:05Z", changed["at"]);
+    }
+
+    [Fact]
+    public void PassedAnOperationReadsItsMatchAndItsDataSo()
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = utility.MakeContext(new Dictionary<string, object?>
+        {
+            ["opname"] = "update",
+            ["reqdata"] = new Dictionary<string, object?> { ["due"] = Day, ["tags"] = new[] { "a" } },
+            ["reqmatch"] = new Dictionary<string, object?> { ["id"] = Named.High },
+        }, client.GetRootCtx());
+        Assert.Equal("{\"due\":\"2026-01-02T03:04:05Z\",\"tags\":[\"a\"]}", Shown(ctx.Reqdata));
+        Assert.Equal("High", ctx.Reqmatch["id"]);
+    }
+
+    // The body a request goes out with, or the error's code and message.
+    private static object? SentBody(object? body)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Spec = new Spec(new Dictionary<string, object?>
+        {
+            ["base"] = "http://h",
+            ["path"] = "a",
+            ["method"] = "POST",
+            ["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/json" },
+            ["body"] = body,
+        });
+        try
+        {
+            return utility.MakeFetchDef(ctx)["body"];
+        }
+        catch (ProjectNameError err)
+        {
+            return err.Code + " " + err.Message;
+        }
+    }
+
+    [Fact]
+    public void PassedABodyOfThemIsWrittenAsJsonAndATextGoesAsItIs()
+    {
+        foreach (var (body, wanted) in new (object? Body, string Wanted)[]
+        {
+            (new { at = Day, nums = new[] { 1, 0.5 } }, "{\"at\":\"2026-01-02T03:04:05Z\",\"nums\":[1,0.5]}"),
+            (new HashSet<int> { 5 }, "[5]"), (5, "5"), (false, "false"), ("a=1", "a=1"),
+            (new System.Text.StringBuilder("a=1"), "a=1"),
+            (new Dictionary<string, object?> { ["key"] = new byte[] { 1 } }, "{\"key\":\"AQ==\"}"),
+        })
+        {
+            Assert.Equal(wanted, SentBody(body));
+        }
+    }
+
+    [Fact]
+    public void PassedABodyWithAValueJsonHasNoFormForIsRefusedAndTheErrorNamesThePlace()
+    {
+        var loop = new Dictionary<string, object?> { ["n"] = 1 };
+        loop["self"] = loop;
+        foreach (var (body, wanted) in new (object? Body, string Wanted)[]
+        {
+            (new Dictionary<string, object?> { ["items"] = new List<object?> { new Dictionary<string, object?> { ["v"] = (Action)(() => { }) } } },
+                "the value of \"items.0.v\" has no JSON form (System.Action)"),
+            (new Dictionary<string, object?> { ["n"] = double.NaN }, "the value of \"n\" has no JSON form (System.Double)"),
+            (new Dictionary<string, object?> { ["file"] = Stream.Null }, "the value of \"file\" has no JSON form"),
+            (loop, "the value of \"self\" has no JSON form (a circular reference)"),
+            (typeof(string), "the value has no JSON form"),
+        })
+        {
+            var said = Assert.IsType<string>(SentBody(body));
+            Assert.StartsWith("request_body_encode ", said);
+            Assert.Contains("request body: " + wanted, said);
+        }
+    }
+
+    // What a direct call sends, its method, path and one header, or the error's code.
+    private static string Asked(Dictionary<string, object?> args, params (string Key, object? Value)[] sdkopts)
+    {
+        var sent = new List<object?>();
+        Func<string, Dictionary<string, object?>, object?> fetch = (url, fetchdef) =>
+        {
+            var path = url[url.LastIndexOf("/x", StringComparison.Ordinal)..];
+            sent.AddRange(new[] { fetchdef["method"], path, StructUtils.GetProp(fetchdef["headers"], "x-a") });
+            return Fh.Response(200, new Dictionary<string, object?>(), null);
+        };
+        var client = Plain("http://h", sdkopts.Append<(string Key, object? Value)>(
+            ("system", new Dictionary<string, object?> { ["fetch"] = fetch })).ToArray());
+        var res = client.Direct(args);
+        return res.GetValueOrDefault("err") is Exception err ? Fh.ErrCode(err) : Shown(sent);
+    }
+
+    private static Dictionary<string, object?> Args(object? headers, object? query, object? ids) => new()
+    {
+        ["path"] = "x/{id}",
+        ["method"] = "POST",
+        ["headers"] = headers,
+        ["query"] = query,
+        ["params"] = ids,
+    };
+
+    [Fact]
+    public void PassedADirectCallTakesItsArgumentsInAnyFormThatHoldsNames()
+    {
+        const string wanted = "[\"POST\",\"/x/7?q=1&q=2\",\"one\"]";
+        Assert.Equal(wanted, Asked(Args(new Dictionary<string, object?> { ["x-a"] = "one" },
+            new Dictionary<string, object?> { ["q"] = new List<object?> { 1, 2 } }, new Dictionary<string, object?> { ["id"] = 7 })));
+        using var asked = new HttpRequestMessage();
+        asked.Headers.Add("x-a", "one");
+        foreach (var args in new[]
+        {
+            Args(asked.Headers, new[] { ("q", 1), ("q", 2) }, new { id = 7 }),
+            Args(new Dictionary<string, string> { ["x-a"] = "one" }, "q=1&q=2", new[] { KeyValuePair.Create("id", 7L) }),
+            Args(new System.Collections.Specialized.NameValueCollection { { "x-a", "one" } }, "?q=1&q=2",
+                new Dictionary<string, int> { ["id"] = 7 }),
+            Args(new[] { new[] { "x-a", "one" } }, new { q = new[] { 1, 2 } }, new System.Collections.Hashtable { ["id"] = "7" }),
+        })
+        {
+            Assert.Equal(wanted, Asked(args));
+            var inctrl = new Dictionary<string, object?>(args) { ["ctrl"] = new Dictionary<string, object?> { ["headers"] = args["headers"] } };
+            inctrl.Remove("headers");
+            inctrl["method"] = HttpMethod.Post;
+            Assert.Equal(wanted, Asked(inctrl));
+        }
+        Assert.Equal("[\"GET\",\"/x?z=0&q=1#end\",null]",
+            Asked(new Dictionary<string, object?> { ["path"] = "x?z=0#end", ["query"] = "q=1" }));
+    }
+
+    [Fact]
+    public void PassedAListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing()
+    {
+        foreach (var (id, wanted) in new (object? Id, string Wanted)[]
+        {
+            (new[] { "a", "b c" }, "a,b%20c"), (new[] { 1, 2 }, "1,2"), (new { r = 1, g = true }, "g,true,r,1"), ("a,b", "a%2Cb"),
+        })
+        {
+            Assert.Contains("x/" + wanted + "\"", Asked(Args(null, null, new Dictionary<string, object?> { ["id"] = id })));
+        }
+        Assert.Equal("url_param_missing", Asked(Args(null, null, new Dictionary<string, object?> { ["id"] = Array.Empty<int>() })));
+    }
+
+    [Fact]
+    public void PassedAHeaderGoesOutAsTextWhateverTheCallGives()
+    {
+        foreach (var (value, wanted) in new (object? Value, string Wanted)[]
+        {
+            (5, "5"), (2.5, "2.5"), (false, "false"), (new object[] { "a", 1 }, "a,1"), (new { a = 1 }, "a,1"),
+            (Day, "2026-01-02T03:04:05Z"),
+        })
+        {
+            Assert.EndsWith(",\"" + wanted + "\"]", Asked(Args(new Dictionary<string, object?> { ["x-a"] = value }, null, new { id = 7 })));
+        }
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Ctrl.Headers = new Dictionary<string, object?> { ["Cookie"] = new[] { "a=1", "b=2" } };
+        ctx.Reqmatch = new Dictionary<string, object?> { ["tags"] = new List<object?> { "a", "b" } };
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["args"] = new Dictionary<string, object?>
+            {
+                ["header"] = new List<object?>
+                {
+                    new Dictionary<string, object?> { ["name"] = "tags", ["orig"] = "X-Tags", ["kind"] = "header" },
+                },
+            },
+        };
+        var headers = utility.PrepareHeaders(ctx);
+        Assert.Equal("a=1; b=2", headers["Cookie"]);
+        Assert.Equal("a,b", headers["x-tags"]);
+    }
+
+    [Theory]
+    [InlineData("headers", "X-A: 1")]
+    [InlineData("query", 5)]
+    [InlineData("params", new[] { "id" })]
+    public void PassedADirectCallRefusesAnArgumentThatHoldsNoNames(string name, object value)
+    {
+        Assert.Equal("request_args_invalid", Asked(new Dictionary<string, object?> { ["path"] = "x", [name] = value }));
+    }
+
+    [Fact]
+    public void PassedTheHeadersAndParamsOptionsTakeTheSameForms()
+    {
+        if (new[] { "headers", "params" }.Any(id => true != SdkOption.OPTION[id]?.Active))
+        {
+            Console.WriteLine("skip: this SDK settles one of the options itself");
+            return;
+        }
+        foreach (var (headers, ids) in new (object?, object?)[]
+        {
+            (new Dictionary<string, object?> { ["x-a"] = "one" }, new Dictionary<string, object?> { ["id"] = 7 }),
+            (new Dictionary<string, string> { ["x-a"] = "one" }, new { id = 7 }), (new[] { ("x-a", "one") }, new[] { ("id", 7) }),
+        })
+        {
+            Assert.Equal("[\"GET\",\"/x/7\",\"one\"]", Asked(new Dictionary<string, object?> { ["path"] = "x/{id}" },
+                ("headers", headers), ("params", ids)));
+        }
+    }
 }

@@ -58,7 +58,14 @@ public static partial class SdkUtility
         }
         else if (spec.Body != null)
         {
-            fetchdef["body"] = RequestBody(ctx.Point, spec.Body);
+            try
+            {
+                fetchdef["body"] = RequestBody(ctx.Point, spec.Body);
+            }
+            catch (ArgumentException err)
+            {
+                throw ctx.MakeError("request_body_encode", err.Message);
+            }
         }
 
         return fetchdef;

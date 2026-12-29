@@ -140,12 +140,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   fun prepare(fetchargsIn: MutableMap<String, Any?>?): MutableMap<String, Any?> {
     val utility = this.util
 
-    val fetchargs = try {
-      directArgs(fetchargsIn)
-    } catch (err: IllegalArgumentException) {
-      throw utility.makeContext(linkedMapOf("opname" to "prepare"), this.rootctx)
-        .makeError("request_args_invalid", err.message ?: "")
-    }
+    val fetchargs = readArgs(fetchargsIn)
 
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "prepare"
@@ -280,6 +275,14 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     return res
   }
 
+  // A raw request's arguments, or the error that names one it cannot read.
+  private fun readArgs(given: MutableMap<String, Any?>?): MutableMap<String, Any?> = try {
+    directArgs(given)
+  } catch (err: IllegalArgumentException) {
+    throw this.util.makeContext(linkedMapOf("opname" to "prepare"), this.rootctx)
+      .makeError("request_args_invalid", err.message ?: "")
+  }
+
   // Ungated request path shared by direct and graphql, each of which checks
   // its own allow.op token first. Private, rather than a flag on fetchargs: a
   // caller-supplied marker would let anyone opt straight back out of the gate
@@ -293,16 +296,17 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
 
     // A raw request returns its failure rather than passing it through
     // makeError, so it is cleaned here.
+    val fetchargs: MutableMap<String, Any?>
     val fetchdef: MutableMap<String, Any?>
     try {
-      fetchdef = this.prepare(fetchargsIn)
+      fetchargs = readArgs(fetchargsIn)
+      fetchdef = this.prepare(fetchargs)
     } catch (err: RuntimeException) {
       out["ok"] = false
       out["err"] = utility.clean(this.rootctx, err)
       return out
     }
 
-    val fetchargs = directArgs(fetchargsIn)
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "direct"
     ctxmap["ctrl"] = directCtrl(fetchargs)
