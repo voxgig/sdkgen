@@ -53,7 +53,7 @@ sub init {
   $self->{store} = {};
   $self->{order} = [];
   $self->{size} = 0;
-  $self->{secret} = _cache_secret();
+  $self->{secret} = ProjectNameHelpers::random_bytes(32);
 
   my $feature = $self;
   my $utility = $ctx->{utility};
@@ -191,18 +191,6 @@ sub _size_max {
   my $size = $self->{options}{size};
   my $max = Voxgig::Struct::ismap($size) ? $size->{max} : undef;
   return defined $max ? $max : 33554432;
-}
-
-# The system's random source where it has one; otherwise Perl's own rand,
-# which is not a cryptographic generator.
-sub _cache_secret {
-  my $bytes = '';
-  if (open(my $fh, '<:raw', '/dev/urandom')) {
-    read($fh, $bytes, 32);
-    close($fh);
-  }
-  $bytes .= pack('N', int(rand(4294967296))) while length($bytes) < 32;
-  return $bytes;
 }
 
 # The configured ttl capped by the response's Cache-Control; zero when the

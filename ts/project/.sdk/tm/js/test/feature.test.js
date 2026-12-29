@@ -1918,7 +1918,39 @@ describe('feature', () => {
       const rec = recordingServer()
       const h = makeClient({ features: [{ name: 'idempotency' }], server: rec.server })
       await h.op({ op: 'create', path: '/w' })
-      ok(/^[0-9a-f]+$/.test(rec.calls[0].fetchdef.headers['Idempotency-Key']))
+      ok(/^[0-9a-f]{24}$/.test(rec.calls[0].fetchdef.headers['Idempotency-Key']))
+    })
+
+    // One client under each generator, with and without a platform source.
+    const sent = async (random, platform) => {
+      const was = { random: Math.random, crypto: Object.getOwnPropertyDescriptor(globalThis, 'crypto') }
+      Math.random = random
+      if (!platform) Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true })
+      try {
+        const rec = recordingServer()
+        const h = makeClient({ features: [{ name: 'idempotency' }, { name: 'clienttrack' }], server: rec.server })
+        await h.op({ op: 'create', path: '/w' })
+        const headers = rec.calls[0].fetchdef.headers
+        return ['Idempotency-Key', 'X-Client-Id', 'X-Request-Id'].map((name) => headers[name])
+      }
+      finally {
+        Math.random = was.random
+        if (!platform) Object.defineProperty(globalThis, 'crypto', was.crypto)
+      }
+    }
+    const skip = hasFeature('clienttrack') ? false : 'feature "clienttrack" not present in this SDK'
+
+    test('keys and ids do not follow a seeded Math.random', { skip }, async () => {
+      const seen = [...await sent(() => 0.5, true), ...await sent(() => 0.5, true)]
+      strictEqual(new Set(seen).size, 6, seen.join(' '))
+      ok(/^[0-9a-f]{24}$/.test(seen[0]) && /^s-[0-9a-f]{18}$/.test(seen[1]) &&
+        /^r-[0-9a-f]{18}$/.test(seen[2]), seen.join(' '))
+    })
+
+    test('keys and ids are random where the platform has no source', { skip }, async () => {
+      const seen = [...await sent(Math.random, false), ...await sent(Math.random, false)]
+      strictEqual(new Set(seen).size, 6, seen.join(' '))
+      ok(/^[0-9a-f]{24}$/.test(seen[0]), seen[0])
     })
   })
 

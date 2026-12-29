@@ -2,6 +2,8 @@ package feature
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"reflect"
 	"strconv"
@@ -341,4 +343,20 @@ func fparseInt(s string, def int) int {
 		return def
 	}
 	return n
+}
+
+// frandomHex returns n bytes of the system's random source as hex digits,
+// never all zeros. math/rand repeats in a program that seeds it.
+func frandomHex(n int) string {
+	buf := make([]byte, n)
+	for {
+		if _, err := rand.Read(buf); err != nil {
+			panic(err)
+		}
+		for _, b := range buf {
+			if b != 0 {
+				return hex.EncodeToString(buf)
+			}
+		}
+	}
 }

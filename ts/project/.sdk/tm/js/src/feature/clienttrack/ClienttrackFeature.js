@@ -1,6 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
+const { randomHex } = require('../../utility/RandomUtility')
 
 
 // Client tracking. Establishes a stable per-client session id at
@@ -95,8 +96,7 @@ class ClienttrackFeature extends BaseFeature {
     if ('function' === typeof idgen) {
       return idgen(kind)
     }
-    const h = () => (1e7 * Math.random() | 0).toString(16)
-    return (kind.charAt(0) + '-' + h() + h() + h()).slice(0, 20)
+    return kind.charAt(0) + '-' + randomHex(9)
   }
 }
 

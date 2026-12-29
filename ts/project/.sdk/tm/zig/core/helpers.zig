@@ -335,12 +335,14 @@ pub fn sleep_ms(ms: i64) void {
     if (ms > 0) IO().sleep(.fromMilliseconds(ms), .awake) catch {};
 }
 
-var rand_seed: i64 = 123456789;
-
+// The system's random source: a seed of the SDK's own would start every program
+// with the same values.
 pub fn rand_int(n: i64) i64 {
     if (n <= 0) return 0;
-    rand_seed = (rand_seed *% 1103515245 +% 12345) & 0x7fffffff;
-    return @mod(rand_seed, n);
+    var bits: u64 = undefined;
+    const bytes = std.mem.asBytes(&bits);
+    IO().randomSecure(bytes) catch IO().random(bytes);
+    return @intCast(bits % @as(u64, @intCast(n)));
 }
 
 // ---- callables ---------------------------------------------------------

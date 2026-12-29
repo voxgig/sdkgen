@@ -6,9 +6,13 @@
 #ifndef SDK_FEATURE_OPTIONS_HPP
 #define SDK_FEATURE_OPTIONS_HPP
 
+#include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdio>
 #include <functional>
 #include <initializer_list>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -179,6 +183,29 @@ inline int fparseInt(const std::string& s, int def) {
   } catch (...) {
     return def;
   }
+}
+
+// The system's random source, as hex digits, never all zeros: a seed of the
+// SDK's own would start every client with the same ids. The clocks and a count
+// are mixed in, since with an old MinGW each random_device repeats the last.
+inline std::string frandomHex(std::size_t bytes) {
+  static std::atomic<unsigned> drawn{0};
+  const long long wall = std::chrono::system_clock::now().time_since_epoch().count();
+  const long long tick = std::chrono::steady_clock::now().time_since_epoch().count();
+  std::seed_seq apart{++drawn, static_cast<unsigned>(wall), static_cast<unsigned>(wall >> 32),
+                      static_cast<unsigned>(tick), static_cast<unsigned>(tick >> 32)};
+  std::mt19937 mix(apart);
+  std::random_device rd;
+  std::string out;
+  while (out.empty() || std::string::npos == out.find_first_not_of('0')) {
+    out.clear();
+    for (std::size_t i = 0; i < bytes; i++) {
+      char buf[3];
+      std::snprintf(buf, sizeof(buf), "%02x", static_cast<unsigned>((rd() ^ mix()) & 0xff));
+      out += buf;
+    }
+  }
+  return out;
 }
 
 } // namespace fopt

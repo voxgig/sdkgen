@@ -1684,6 +1684,29 @@ fn feature_idempotency_injected_keygen() {
     assert_eq!(f.borrow().issued, 1);
 }
 
+// A generator that carries its state from one draw to the next is given away
+// by the draws of one key.
+#[test]
+fn feature_idempotency_key_draws_do_not_follow_from_each_other() {
+    if !fh_present(&["idempotency"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(None);
+    let f = Rc::new(RefCell::new(IdempotencyFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), Value::Noval)]);
+    h.op(FhOpSpec {
+        op: "create".to_string(),
+        path: "/w".to_string(),
+        ..Default::default()
+    });
+    let key = f.borrow().last.clone();
+    assert_eq!(key.len(), 24, "{}", key);
+    assert_eq!(getp(&rec_headers(&calls, 0), "Idempotency-Key"), Value::str(&key));
+    let part = |i: usize| u32::from_str_radix(&key[i * 6..i * 6 + 6], 16).unwrap();
+    let after = |draw: u32| draw.wrapping_mul(1103515245).wrapping_add(12345) & 0xffffff;
+    assert!((0..3).all(|i| part(i + 1) != after(part(i))), "{}", key);
+}
+
 #[test]
 fn feature_idempotency_inactive_is_noop() {
     if !fh_present(&["idempotency"]) {

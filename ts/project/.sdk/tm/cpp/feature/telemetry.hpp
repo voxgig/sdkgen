@@ -13,7 +13,6 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
-#include <random>
 #include <string>
 
 #include "../core/types.hpp"
@@ -150,22 +149,7 @@ private:
       Value r = idgen.as_injector()(inj, vlist({Value(kind)}), std::string(""), Value::undef());
       return r.is_string() ? r.as_string() : Struct::stringify(r);
     }
-    return randomHex(kind == "trace" ? 16 : 8);
-  }
-
-  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
-  static std::string randomHex(size_t bytes) {
-    static std::random_device rd;
-    std::string out;
-    while (out.empty() || out.find_first_not_of('0') == std::string::npos) {
-      out.clear();
-      for (size_t i = 0; i < bytes; i++) {
-        char buf[3];
-        std::snprintf(buf, sizeof(buf), "%02x", (unsigned) (rd() & 0xff));
-        out += buf;
-      }
-    }
-    return out;
+    return fopt::frandomHex(kind == "trace" ? 16 : 8);
   }
 };
 

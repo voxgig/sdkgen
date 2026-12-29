@@ -120,9 +120,7 @@ sub _genid {
   my ($self, $kind) = @_;
   my $idgen = $self->{options}{idgen};
   return $idgen->($kind) if ref $idgen eq 'CODE';
-  my $h = sub { sprintf('%x', int(rand(0x10000000))) };
-  my $id = substr($kind, 0, 1) . '-' . $h->() . $h->() . $h->();
-  return substr($id, 0, 20);
+  return substr($kind, 0, 1) . '-' . ProjectNameHelpers::random_hex(9);
 }
 
 1;

@@ -142,23 +142,7 @@ sub _id {
   my ($self, $kind) = @_;
   my $idgen = $self->{options}{idgen};
   return $idgen->($kind) if ref $idgen eq 'CODE';
-  return _random_hex('trace' eq $kind ? 16 : 8);
-}
-
-# W3C trace context: lowercase hex from the platform's random source, never all
-# zeros. Where the system has no /dev/urandom, perl's own rand stands in.
-sub _random_hex {
-  my ($nbytes) = @_;
-  while (1) {
-    my $buf = '';
-    if (open(my $fh, '<:raw', '/dev/urandom')) {
-      read($fh, $buf, $nbytes);
-      close $fh;
-    }
-    $buf = join('', map { chr(int(rand(256))) } 1 .. $nbytes) if $nbytes != length $buf;
-    my $hex = unpack('H*', $buf);
-    return $hex if $hex =~ /[^0]/;
-  }
+  return ProjectNameHelpers::random_hex('trace' eq $kind ? 16 : 8);
 }
 
 sub _now {

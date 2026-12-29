@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1620,6 +1621,29 @@ func TestFeatureIdempotency(t *testing.T) {
 		}
 		if f.Last != "K1" || f.Issued != 1 {
 			t.Errorf("expected tracking issued=1 last=K1, got %d %q", f.Issued, f.Last)
+		}
+	})
+
+	t.Run("keys-and-client-ids-do-not-follow-a-seed", func(t *testing.T) {
+		fhSkipWithout(t, "clienttrack")
+		seen := map[string]bool{}
+		for i := 0; i < 2; i++ {
+			rand.Seed(42)
+			rec := &fhRecorder{}
+			h := fhMake(rec.fetch, fhF(feat.NewIdempotencyFeature(), nil),
+				fhF(feat.NewClienttrackFeature(), nil))
+			h.op(fhOpSpec{op: "create", path: "/w"})
+			for name, form := range map[string]string{
+				"Idempotency-Key": "^[0-9a-f]{24}$",
+				"X-Client-Id":     "^s-[0-9a-f]{18}$",
+				"X-Request-Id":    "^r-[0-9a-f]{18}$",
+			} {
+				id, _ := rec.headers(0)[name].(string)
+				if !regexp.MustCompile(form).MatchString(id) || seen[id] {
+					t.Errorf("%s: malformed or sent before: %q", name, id)
+				}
+				seen[id] = true
+			}
 		}
 	})
 

@@ -1,7 +1,6 @@
 package SCALAPACKAGE.feature
 
 import java.util.{LinkedHashMap, Map => JMap}
-import java.util.concurrent.ThreadLocalRandom
 import SCALAPACKAGE.core.{Context, SdkClient}
 
 // Idempotency keys for mutating operations. Adds an `Idempotency-Key`
@@ -100,10 +99,6 @@ class IdempotencyFeature extends BaseFeature("idempotency", "0.0.1", true) {
         return String.valueOf(s.asInstanceOf[java.util.function.Supplier[Object]].get())
       case _ =>
     }
-    val r = ThreadLocalRandom.current()
-    val key = String.format("%06x%06x%06x%06x",
-      java.lang.Integer.valueOf(r.nextInt(0x1000000)), java.lang.Integer.valueOf(r.nextInt(0x1000000)),
-      java.lang.Integer.valueOf(r.nextInt(0x1000000)), java.lang.Integer.valueOf(r.nextInt(0x1000000)))
-    key.substring(0, 24)
+    FeatureOptions.frandomHex(12)
   }
 }

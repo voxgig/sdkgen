@@ -11,6 +11,7 @@
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local media = require("utility.media")
 local ascii = require("utility.ascii")
 local transfer = require("utility.transfer")
@@ -78,22 +79,7 @@ local function siphash24(key, data)
 end
 
 
--- The system's random source where it has one; otherwise math.random, which
--- is not a cryptographic generator.
 CacheFeature._siphash24 = siphash24
-
-
-local function cache_secret()
-  local f = io.open("/dev/urandom", "rb")
-  local bytes = f and f:read(16) or ""
-  if f then
-    f:close()
-  end
-  while #bytes < 16 do
-    bytes = bytes .. string.char(math.random(0, 255))
-  end
-  return bytes
-end
 
 
 local function header_text(v)
@@ -255,7 +241,7 @@ function CacheFeature:init(ctx, options)
   self.store = {}
   self.order = {}
   self.size = 0
-  self.secret = cache_secret()
+  self.secret = helpers.random_bytes(16)
 
   local cache_self = self
   local utility = ctx.utility

@@ -93,9 +93,6 @@ public class IdempotencyFeature : BaseFeature
         {
             return keygen();
         }
-        var key = string.Format("{0:x6}{1:x6}{2:x6}{3:x6}",
-            Random.Shared.Next(0x1000000), Random.Shared.Next(0x1000000),
-            Random.Shared.Next(0x1000000), Random.Shared.Next(0x1000000));
-        return key[..24];
+        return FrandomHex(12);
     }
 }

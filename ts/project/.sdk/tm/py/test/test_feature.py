@@ -9,6 +9,7 @@ import http.server
 import importlib.util
 import io
 import json
+import random
 import re
 import threading
 import time
@@ -1107,12 +1108,27 @@ class TestIdempotencyFeature:
         assert h.client._idempotency["issued"] == 1
         assert h.client._idempotency["last"] == "fixed-key"
 
-    def test_default_key_generation_is_hex(self):
-        server, calls = recording_server()
-        h = make_client([{"name": "idempotency"}], server=server)
-        h.op(op="create", path="/w")
-        assert re.match(r"^[0-9a-f]+$",
-                        calls[0]["fetchdef"]["headers"]["Idempotency-Key"])
+    @pytest.mark.skipif(not has_feature("clienttrack"),
+                        reason="clienttrack not in this SDK")
+    def test_keys_and_ids_do_not_follow_a_seed(self):
+        before = random.getstate()
+        seen = []
+        try:
+            for _ in range(2):
+                random.seed(42)
+                server, calls = recording_server()
+                h = make_client([{"name": "idempotency"}, {"name": "clienttrack"}],
+                                server=server)
+                h.op(op="create", path="/w")
+                headers = calls[0]["fetchdef"]["headers"]
+                seen += [headers[name] for name in
+                         ("Idempotency-Key", "X-Client-Id", "X-Request-Id")]
+        finally:
+            random.setstate(before)
+        assert len(set(seen)) == 6, seen
+        assert re.fullmatch(r"[0-9a-f]{24}", seen[0])
+        assert re.fullmatch(r"s-[0-9a-f]{18}", seen[1])
+        assert re.fullmatch(r"r-[0-9a-f]{18}", seen[2])
 
     def test_inactive_idempotency_is_a_no_op(self):
         server, calls = recording_server()

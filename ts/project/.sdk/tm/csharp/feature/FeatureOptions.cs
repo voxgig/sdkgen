@@ -255,6 +255,19 @@ internal static class FeatureOptions
         return int.TryParse(s.Trim(), out var n) ? n : def;
     }
 
+    // The system's random source as lowercase hex digits, never all zeros.
+    // Random.Shared repeats in processes restored from one snapshot.
+    internal static string FrandomHex(int bytes)
+    {
+        var buf = new byte[bytes];
+        do
+        {
+            System.Security.Cryptography.RandomNumberGenerator.Fill(buf);
+        }
+        while (Array.TrueForAll(buf, (b) => b == 0));
+        return Convert.ToHexString(buf).ToLowerInvariant();
+    }
+
     // Fclean passes a record a feature is about to emit through the SDK's
     // clean utility: every sink, buffer and logger receives the masked copy.
     internal static Dictionary<string, object?> Fclean(Context ctx, Dictionary<string, object?> record)

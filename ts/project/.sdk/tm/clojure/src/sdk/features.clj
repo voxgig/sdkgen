@@ -37,6 +37,17 @@
 (defn- active? [fa] (true? (:active @fa)))
 (defn- opts-active? [options] (= true (mget options "active")))
 
+;; The system's random source as lowercase hex digits, never all zeros. The
+;; ordinary generators repeat in processes restored from one snapshot.
+(def ^:private secure-random (java.security.SecureRandom.))
+
+(defn- random-hex [nbytes]
+  (let [buf (byte-array nbytes)]
+    (loop []
+      (.nextBytes ^java.security.SecureRandom secure-random buf)
+      (if (every? zero? buf) (recur)
+          (apply str (map #(format "%02x" (bit-and (long %) 0xff)) buf))))))
+
 (defn- now-ms [fa]
   (let [n (opt fa "now")] (if (fn? n) (n) (System/currentTimeMillis))))
 
@@ -1193,9 +1204,7 @@
                      @v))
         genkey (fn []
                  (let [kg (opt fa "keygen")]
-                   (if (fn? kg) (kg)
-                       (let [h (fn [] (Long/toHexString (long (rand-int 0x10000000))))]
-                         (subs (apply str (take 24 (concat (str (h) (h) (h) (h)) (repeat "0")))) 0 24)))))]
+                   (if (fn? kg) (kg) (random-hex 12))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
@@ -1985,16 +1994,6 @@
 ;; telemetry
 ;; ---------------------------------------------------------------------------
 
-;; W3C trace context: lowercase hex from the platform's random source, never all zeros.
-(def ^:private secure-random (java.security.SecureRandom.))
-
-(defn- random-hex [nbytes]
-  (let [buf (byte-array nbytes)]
-    (loop []
-      (.nextBytes ^java.security.SecureRandom secure-random buf)
-      (if (every? zero? buf) (recur)
-          (apply str (map #(format "%02x" (bit-and (long %) 0xff)) buf))))))
-
 (defn telemetry-feature []
   (let [fa (new-feature "telemetry" false "0.0.1")
         telem (fn [] (track-get fa "_telemetry"))
@@ -2312,9 +2311,7 @@
         gen-id (fn [kind]
                  (let [idgen (opt fa "idgen")]
                    (if (fn? idgen) (idgen kind)
-                       (let [h (fn [] (Long/toHexString (long (rand-int 0x10000000))))
-                             s (str (subs kind 0 1) "-" (h) (h) (h))]
-                         (subs s 0 (min 20 (count s)))))))
+                       (str (subs kind 0 1) "-" (random-hex 9)))))
         setk (fn [headers name value]
                (let [lower (core/lower name)]
                  (when-not (some (fn [k] (= (core/lower (str k)) lower)) (or (vs/keysof headers) []))
