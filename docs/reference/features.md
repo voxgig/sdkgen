@@ -2301,6 +2301,11 @@ credential becomes the deterministic `test-<response-field>`, the same answer
 token endpoint. `sdk.secrets()` returns the live `Sekreto` for arbitrary
 lookups and redaction.
 
+In `c`, sekreto frees what it looked up with the client, not with the call. With
+`cache` off, each call adds about 60 bytes to what the client holds. A client
+that had the feature leaves about 1.3 KB behind when it is freed, however many
+calls it made.
+
 ## `validate`
 
 > Payload validation against the model's own field types

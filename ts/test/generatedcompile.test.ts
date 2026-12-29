@@ -10628,10 +10628,12 @@ describe('a c SDK frees what a call makes when the call ends', () => {
   }
 
   const freesEveryCase = (path: string, cases: string[], cwd: string) => {
-    for (const name of cases) freesAll(path, [name], cwd, new RegExp('^memory-probe: ' + name + ' ran 1$', 'm'))
+    for (const name of cases) {
+      freesAll(path, [name], cwd, new RegExp('^memory-probe: ' + name + ' ran 1, and again held 0 more bytes$', 'm'))
+    }
     const lost = run(path, ['lost'], cwd, asanEnv(true))
-    ok(!lost.ok && /77 byte\(s\) leaked in 1 allocation/.test(lost.out),
-      'c: 77 lost bytes were not reported alone:\n' + report(lost))
+    ok(!lost.ok && /again held 77 more bytes/.test(lost.out) && /154 byte\(s\) leaked in 2 allocation/.test(lost.out),
+      'c: 77 bytes lost twice were not reported alone:\n' + report(lost))
     const stale = run(path, ['stale'], cwd, asanEnv(false))
     ok(!stale.ok && /heap-use-after-free/.test(stale.out),
       'c: a value read past its call was not reported:\n' + report(stale))

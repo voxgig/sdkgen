@@ -1,5 +1,6 @@
 // Programs beside a generated c SDK that free all they are handed, so that what
-// LeakSanitizer reports of them is the SDK's own.
+// LeakSanitizer reports of them, and what a second run of a case leaves held, is
+// the SDK's own.
 
 // The cases of an SDK with a planet, and those of one with every feature, every
 // plugin of the binary feature and both upload sessions. Two more are wrong:
@@ -664,6 +665,11 @@ static void t_partial(void) {
 static voxgig_value* KEPT = NULL;
 static voxgig_value* SAME = NULL;
 
+// What a function is given with it stays at one address, as the SDK keeps one
+// record for each pair of the two.
+static int COUNTED = 0;
+static DemoSDK* OTHER = NULL;
+
 static voxgig_value* keeps(void* ud, voxgig_value* record) {
   (*(int*)ud)++;
   voxgig_release(KEPT);
@@ -673,7 +679,7 @@ static voxgig_value* keeps(void* ud, voxgig_value* record) {
 
 static voxgig_value* calls(void* ud, voxgig_value* record) {
   (void)record;
-  load_one((DemoSDK*)ud, NULL);
+  load_one(*(DemoSDK**)ud, NULL);
   return v_undef();
 }
 
@@ -683,19 +689,19 @@ static voxgig_value* same_answer(void* ud, voxgig_value* args) {
 }
 
 static void t_callbacks(void) {
-  int count = 0;
-  DemoSDK* client = client_of("", on("audit", one("sink", vfn(keeps, &count))));
+  COUNTED = 0;
+  DemoSDK* client = client_of("", on("audit", one("sink", vfn(keeps, &COUNTED))));
   load_one(client, NULL);
   demo_sdk_free(client);
-  CHECK(1 == count && NULL != get_str(KEPT, "outcome"), "the record the sink kept");
+  CHECK(1 == COUNTED && NULL != get_str(KEPT, "outcome"), "the record the sink kept");
   voxgig_release(KEPT);
   KEPT = NULL;
 
-  DemoSDK* other = client_of("", NULL);
-  client = client_of("", on("audit", one("sink", vfn(calls, other))));
+  OTHER = client_of("", NULL);
+  client = client_of("", on("audit", one("sink", vfn(calls, &OTHER))));
   load_one(client, NULL);
   demo_sdk_free(client);
-  demo_sdk_free(other);
+  demo_sdk_free(OTHER);
 
   SAME = json(200, "{\"id\":\"p01\",\"title\":\"one\"}");
   voxgig_value* opts = one("system", one("fetch", vfn(same_answer, NULL)));
@@ -714,27 +720,27 @@ static voxgig_value* breaks(void* ud, voxgig_value* arg) {
 }
 
 static void t_failing_callbacks(void) {
-  int count = 0;
-  DemoSDK* client = client_of("", on("audit", one("sink", vfn(breaks, &count))));
+  COUNTED = 0;
+  DemoSDK* client = client_of("", on("audit", one("sink", vfn(breaks, &COUNTED))));
   load_one(client, NULL);
-  CHECK(1 == count, "a sink that fails");
+  CHECK(1 == COUNTED, "a sink that fails");
   demo_sdk_free(client);
 
   voxgig_value* providers = v_list();
-  voxgig_list_push(voxgig_as_list(providers), vfn(breaks, &count));
+  voxgig_list_push(voxgig_as_list(providers), vfn(breaks, &COUNTED));
   client = client_with("", on("secrets", one("providers", providers)), NULL);
   load_one(client, "secrets_resolve");
-  CHECK(2 == count && 0 == ASKED, "a provider that fails");
+  CHECK(2 == COUNTED && 0 == ASKED, "a provider that fails");
   demo_sdk_free(client);
 
   client = files_client("");
   Entity* episode = episode_of(client);
   BinaryHandle audio = episode_binary(episode, "audio");
-  voxgig_value* ctrl = one("progress", vfn(breaks, &count));
+  voxgig_value* ctrl = one("progress", vfn(breaks, &COUNTED));
   PNError* err = NULL;
   size_t len = 0;
   uint8_t* all = binary_handle_bytes(&audio, NULL, ctrl, &len, &err);
-  CHECK(NULL != all && 2 < count, NULL == err ? "a progress that fails" : err->msg);
+  CHECK(NULL != all && 2 < COUNTED, NULL == err ? "a progress that fails" : err->msg);
   free(all);
   voxgig_release(ctrl);
   entity_free(episode);
@@ -802,13 +808,24 @@ static int run(const Case* cases, size_t n, const char* want) {
   return ran;
 }
 
-// The case named, else every one the sanitizer must pass.
+static int run_all(const char* want) {
+  int ran = run(CASES, sizeof(CASES) / sizeof(CASES[0]), want);
+  return ran + (NULL == want ? 0 : run(WRONG, sizeof(WRONG) / sizeof(WRONG[0]), want));
+}
+
+// The sanitizer's count of the bytes not yet freed, those still held as well.
+size_t __sanitizer_get_current_allocated_bytes(void);
+
+// The case named, else every one the sanitizer must pass, and what is held once
+// it has run again: the first run makes what lives as long as the process.
 int main(int argc, char** argv) {
   const char* want = 1 < argc ? argv[1] : NULL;
   setvbuf(stdout, NULL, _IONBF, 0);
-  int ran = run(CASES, sizeof(CASES) / sizeof(CASES[0]), want);
-  if (NULL != want) ran += run(WRONG, sizeof(WRONG) / sizeof(WRONG[0]), want);
-  printf("memory-probe: %s ran %d\n", NULL == want ? "all" : want, ran);
+  int ran = run_all(want);
+  long before = (long)__sanitizer_get_current_allocated_bytes();
+  run_all(want);
+  long after = (long)__sanitizer_get_current_allocated_bytes();
+  printf("memory-probe: %s ran %d, and again held %ld more bytes\n", NULL == want ? "all" : want, ran, after - before);
   return 0;
 }
 `
