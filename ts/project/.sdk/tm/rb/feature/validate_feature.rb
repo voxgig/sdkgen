@@ -178,7 +178,8 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
     # Nor is `$body`, the raw request body.
     out.delete("$body")
 
-    body ? ProjectNameUtilities.canonical_request(ctx.point, out) : out
+    return ProjectNameUtilities.sent_form(out) unless body
+    ProjectNameUtilities.canonical_request(ctx.point, ProjectNameUtilities.plain(out, true))
   end
 
   # A call through a handle takes its arguments from the entity's match, which

@@ -386,10 +386,14 @@ module ProjectNameUtilities
     value.is_a?(String) && value.encoding == Encoding::BINARY
   end
 
+  # One whose read takes a length, since a record may have a member named read.
   # @param value [Object]
   # @return [Boolean]
   def self.stream?(value)
-    !value.is_a?(String) && value.respond_to?(:read)
+    return false if value.is_a?(String) || !value.respond_to?(:read)
+    0 != Kernel.instance_method(:method).bind_call(value, :read).arity
+  rescue NameError
+    true
   end
 
   # @param value [Object]

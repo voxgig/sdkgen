@@ -40,14 +40,15 @@ module ProjectNameUtilities
       param_items.each do |item|
         key = item[0]
         val = item[1]
-        if !val.nil? && key.is_a?(String)
+        sent = ProjectNameUtilities.simple_items(val).map(&:to_s)
+        if !sent.empty? && key.is_a?(String)
           placeholder = "{#{key}}"
-          val_str = val.is_a?(String) ? val : val.to_s
+          val_str = sent.join(",")
           # A whole . or .. is a dot segment, which moves the request to another route.
           if [".", ".."].include?(val_str)
             return "", ctx.make_error("url_param_invalid", "URL path parameter #{key} cannot be \"#{val_str}\".")
           end
-          encoded = ProjectNameStruct.escurl(val_str)
+          encoded = sent.map { |text| ProjectNameStruct.escurl(text) }.join(",")
           url = url.gsub(placeholder, encoded)
           tail = tail.gsub(placeholder, encoded)
           resmatch[key] = val

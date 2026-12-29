@@ -28,7 +28,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # wire carries.
   def self.record(reqdata)
     return reqdata unless reqdata.is_a?(Hash)
-    reqdata.reject { |k, _v| k == "$body" }
+    ProjectNameUtilities.plain(reqdata.reject { |k, _v| k == "$body" }, true)
   end
 
   # The entity's declared identity field (`entity.id.field`), where it names
@@ -91,7 +91,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     @bytes = {}
     seed_slots(own["binary"])
 
-    entity = own["entity"]
+    entity = ProjectNameUtilities.plain(own["entity"], true)
     entity = {} unless entity.is_a?(Hash)
 
     @client.mode = "test"
@@ -594,6 +594,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
   # An id is compared as text: the call or the record may hold it as a number.
   def self.id_forms(val)
+    val = ProjectNameUtilities.sent_form(val)
     text = ProjectNameStruct.stringify(val)
     return [{ "`$LIKE`" => "^#{text}$" }] if /\A[0-9]+\z/.match?(text)
     val.is_a?(Numeric) ? [val, text] : [val]

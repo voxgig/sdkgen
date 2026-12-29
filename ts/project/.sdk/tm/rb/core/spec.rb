@@ -17,7 +17,7 @@ class ProjectNameSpec
     @query = specmap["query"] || specmap[:query] || {}
     @step = specmap["step"] || specmap[:step] || ""
     @method = specmap["method"] || specmap[:method] || "GET"
-    @body = specmap["body"] || specmap[:body]
+    @body = specmap.key?("body") ? specmap["body"] : specmap[:body]
     @url = specmap["url"] || specmap[:url] || ""
     @path = specmap["path"] || specmap[:path] || ""
     # The query parameters prepare_auth placed: the credential, which the

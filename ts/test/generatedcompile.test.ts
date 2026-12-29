@@ -15056,6 +15056,13 @@ const PASSED_LANES: FeatureSuiteLane[] = [
     command: () => pytest(['test/test_pipeline.py', '-k', 'WhatACallPasses', '-q']),
     passed: (out) => counted(out, /^(\d+) passed, \d+ deselected in /m),
   },
+  {
+    target: 'rb',
+    runner: 'test/pipeline_test.rb',
+    needs: 'ruby with minitest',
+    command: () => minitest(['test/pipeline_test.rb', '-n', '/test_passed_/']),
+    passed: (out) => counted(out, /^(\d+) runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m),
+  },
 ]
 
 describe('the values a call passes in its own types, from a generated SDK', () => {

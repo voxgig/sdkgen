@@ -40,7 +40,9 @@ module ProjectNameUtilities
       end
       ProjectNameUtilities.plan_body(ctx, spec.body, fetchdef)
     elsif !spec.body.nil?
-      fetchdef["body"] = ProjectNameUtilities.request_body(ctx.point, spec.body)
+      body = ProjectNameUtilities.request_body(ctx.point, spec.body)
+      return nil, ctx.make_error("request_body_encode", body.message) if body.is_a?(ArgumentError)
+      fetchdef["body"] = body
     end
 
     return fetchdef, nil

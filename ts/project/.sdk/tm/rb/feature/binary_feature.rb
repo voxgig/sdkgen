@@ -472,7 +472,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       value = opt(opts, key)
       transfer[key] = value if value.is_a?(String)
     end
-    progress = ctrl.is_a?(Hash) ? ctrl["progress"] : nil
+    progress = ProjectNameUtilities.binary_opt(ctrl, "progress")
     last = nil
     transfer["tick"] = lambda do |final = false|
       now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
