@@ -1240,6 +1240,37 @@ let () =
       let res = Sdk_client.direct client (jo [("path", Str "x"); ("headers", Str "X-A: 1")]) in
       check_str "direct" (vstring (getp (getp res "err") "code")) "request_args_invalid");
 
+  (* A double holds 2**53 and the number after it as one. *)
+  test "raw_request.a_number_goes_out_as_javascript_writes_it" (fun () ->
+      let client = event_client Noval (event_answer "") in
+      List.iter (fun (n, text) ->
+          let sent = escurl_s text in
+          let def = Sdk_client.prepare client
+              (jo [("path", Str "x/{id}"); ("params", jo [("id", Num n)]);
+                   ("query", jo [("q", lst [Num n; Num 1.])]); ("headers", jo [("X-A", Num n)])]) in
+          let url = vstring (getp def "url") in
+          check url (String.ends_with ~suffix:("/x/" ^ sent ^ "?q=" ^ sent ^ "&q=1") url);
+          check_event "header" (getp (getp def "headers") "X-A") (Str text);
+          let ctx = mk_ctx client "load" in
+          let sid = jo [("name", Str "sid"); ("orig", Str "sid"); ("kind", Str "cookie")] in
+          ctx.c_point <- jo [("args", jo [("cookie", lst [sid])])];
+          ctx.c_reqmatch <- jo [("sid", Num n)];
+          check_event "cookie" (getp (client.cl_utility.u_prepare_headers ctx) "cookie") (Str ("sid=" ^ sent));
+          check_str "form" (Sdk_binary.item_text (Num n)) text)
+        [(12345678.9, "12345678.9"); (0.0005, "0.0005"); (0.00005, "0.00005"); (0.000001, "0.000001");
+         (0.0000005, "5e-7"); (-0.0000000015, "-1.5e-9"); (1767225600.123456, "1767225600.123456");
+         (0.1 +. 0.2, "0.30000000000000004"); (2.0, "2"); (-0.0, "0"); (1e20, "100000000000000000000");
+         (123456789012345683968.0, "123456789012345680000"); (1e21, "1e+21"); (1.5e300, "1.5e+300");
+         (9007199254740992.0, "9007199254740992"); (2.98023223876953125e-8, "2.9802322387695312e-8")]);
+
+  test "clean.a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts" (fun () ->
+      let ctx = mk_ctx (client ()) "load" in
+      ctx.c_cleancfg <- make_clean_config (jo [("keys", lst [Str "apikey"])]);
+      Sdk_clean.clean_add_sensitive ctx (jo [("apikey", Num 0.00005)]);
+      List.iter (fun text ->
+          check_event text ((cu ctx).u_clean ctx (Str ("q=" ^ text))) (Str "q=[redacted]"))
+        [stringify (Num 0.00005); "0.00005"]);
+
   test "event_stream.direct_answers_its_text_as_the_data" (fun () ->
       let answered answer =
         Sdk_client.direct (event_client Noval answer)

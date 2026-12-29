@@ -121,7 +121,7 @@ let clean_add_sensitive ?(under = false) (ctx : ctx) (v : value) : unit =
     if depth < clean_maxdepth then begin
       match v with
       | Str s -> if under then clean_add_util ctx s
-      | Num n -> if under then clean_add_util ctx (num_to_string n)
+      | Num n -> if under then List.iter (clean_add_util ctx) [stringify v; number_text n]
       | Map m when not (List.memq v seen) ->
         List.iter (fun (k, x) ->
             walk x (under || sensitive_key cfg (Some k)) (depth + 1) (v :: seen)) m.entries
