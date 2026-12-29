@@ -5896,7 +5896,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const plain = findFile(await generate(['go']), 'core/config.go')
     ok(!/feature\/secrets\/plugins/.test(plain!),
       'go: an inactive model still emitted plugin imports')
-    ok(/var featurePlugins = map\[string\]\[\]any\{\n\}/.test(plain!),
+    ok(/var featurePlugins = map\[string\]\[\]any\{\}\n/.test(plain!),
       'go: an inactive model must emit an EMPTY featurePlugins map')
   })
 
