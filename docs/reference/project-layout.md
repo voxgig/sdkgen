@@ -419,8 +419,11 @@ and `clean` recipes as plain commands, with no shell.
 
 Two things do not build on Windows:
 
-- A c or cpp SDK with the `secrets` feature. The HTTP client that asks the
-  secret stores needs headers of a Unix system, such as `netdb.h`.
+- A c or cpp SDK whose `secrets` feature has a
+  [plugin group](./features.md#provider-kinds-the-built-ins-and-the-plugin-groups)
+  switched on. The HTTP client that asks the secret stores needs headers of a
+  Unix system, such as `netdb.h`. With the built-in kinds alone, both build and
+  work.
 - The tests of a c SDK. Their runner needs `regex.h`. The SDK itself builds.
 
 ## Build outputs
