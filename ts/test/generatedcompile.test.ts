@@ -15070,6 +15070,18 @@ const PASSED_LANES: FeatureSuiteLane[] = [
     command: () => phpunitViaComposer(['--filter', 'test_passed', 'test/PipelineTest.php']),
     passed: (out) => counted(out, /^OK \((\d+) tests?, \d+ assertions?\)$/m),
   },
+  {
+    target: 'perl',
+    runner: 't/pipeline.t',
+    needs: 'perl',
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl ? null : { bin: perl, args: ['-Ilib', 't/pipeline.t'] }
+    },
+    // A test file of perl runs whole, and tests outside the group may skip.
+    passed: (out) => /^ok \d+ # skip a call passes/m.test(out) ? null
+      : (out.match(/^ok \d+ - a call passes: /gm) || []).length,
+  },
 ]
 
 describe('the values a call passes in its own types, from a generated SDK', () => {

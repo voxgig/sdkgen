@@ -15,6 +15,7 @@ require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/clean.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
 require(Cwd::abs_path("$__dir/make_url.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 package ProjectNameUtilities;
 
@@ -44,7 +45,7 @@ $REGISTRY{prepare_headers} = sub {
     my ($orig, $val) = @$arg;
     my $wire = lc $orig;
     drop_headers($out, $wire);
-    $out->{$wire} = Voxgig::Struct::stringify($val);
+    $out->{$wire} = header_text($wire, $val);
   }
   # A cookie argument travels in the cookie header, form serialized and
   # percent-encoded, replacing a same-named cookie the caller's headers send.
@@ -95,16 +96,16 @@ sub cookie_keep {
 # (Str $wire, Any $val) -> Str
 sub cookie_pair {
   my ($wire, $val) = @_;
-  my $esc = sub { Voxgig::Struct::escurl(Voxgig::Struct::stringify($_[0])) };
+  my $esc = sub { Voxgig::Struct::escurl(item_wire($_[0])) };
   my @pairs;
-  if (Voxgig::Struct::islist($val)) {
+  if (!is_plain_node($val)) {
+    @pairs = ($wire . '=' . $esc->($val));
+  }
+  elsif (Voxgig::Struct::islist($val)) {
     @pairs = map { $wire . '=' . $esc->($_) } @$val;
   }
-  elsif (Voxgig::Struct::ismap($val)) {
-    @pairs = map { Voxgig::Struct::escurl($_) . '=' . $esc->($val->{$_}) } @{ Voxgig::Struct::keysof($val) };
-  }
   else {
-    @pairs = ($wire . '=' . $esc->($val));
+    @pairs = map { Voxgig::Struct::escurl($_) . '=' . $esc->($val->{$_}) } @{ Voxgig::Struct::keysof($val) };
   }
   return join('; ', @pairs);
 }
@@ -143,7 +144,7 @@ sub direct_ctrl {
   my %ctrl = %{ ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'ctrl')) || {} };
   my $own = ProjectNameHelpers::gp($fetchargs, 'headers');
   if (Voxgig::Struct::ismap($own)) {
-    my %headers = %{ ProjectNameHelpers::to_map($ctrl{'headers'}) || {} };
+    my %headers = %{ name_map($ctrl{'headers'}) || {} };
     drop_headers(\%headers, keys %$own);
     $ctrl{'headers'} = { %headers, %$own };
   }

@@ -17,6 +17,7 @@ require(Cwd::abs_path("$__dir/spec.pm"));
 require(Cwd::abs_path("$__dir/result.pm"));
 require(Cwd::abs_path("$__dir/response.pm"));
 require(Cwd::abs_path("$__dir/error.pm"));
+require(Cwd::abs_path("$__dir/../utility/plain.pm"));
 
 package ProjectNameContext;
 
@@ -54,7 +55,8 @@ sub new {
     $self->{ctrl}{signal} = $ctrl_raw->{signal} if ref $ctrl_raw->{signal} eq 'CODE';
     $self->{ctrl}{accept} = $ctrl_raw->{accept}
       if defined $ctrl_raw->{accept} && !ref $ctrl_raw->{accept};
-    $self->{ctrl}{headers} = $ctrl_raw->{headers} if Voxgig::Struct::ismap($ctrl_raw->{headers});
+    my $headers = ProjectNameUtilities::header_map($ctrl_raw->{headers});
+    $self->{ctrl}{headers} = $headers if defined $headers;
   }
   elsif ($basectx && $basectx->{ctrl}
       && !defined ProjectNameHelpers::get_ctx_prop($ctxmap, 'opname')) {
@@ -89,10 +91,10 @@ sub new {
   my $om = $gcp->($ctxmap, 'opmap');
   $self->{opmap} = Voxgig::Struct::ismap($om) ? $om : (($basectx && $basectx->{opmap}) || {});
 
-  $self->{data} = ProjectNameHelpers::to_map($gcp->($ctxmap, 'data')) || {};
-  $self->{reqdata} = ProjectNameHelpers::to_map($gcp->($ctxmap, 'reqdata')) || {};
-  $self->{match} = ProjectNameHelpers::to_map($gcp->($ctxmap, 'match')) || {};
-  $self->{reqmatch} = ProjectNameHelpers::to_map($gcp->($ctxmap, 'reqmatch')) || {};
+  $self->{data} = ProjectNameUtilities::held_map($gcp->($ctxmap, 'data')) || {};
+  $self->{reqdata} = ProjectNameUtilities::record($gcp->($ctxmap, 'reqdata')) || {};
+  $self->{match} = ProjectNameUtilities::held_map($gcp->($ctxmap, 'match')) || {};
+  $self->{reqmatch} = ProjectNameUtilities::record($gcp->($ctxmap, 'reqmatch')) || {};
 
   # The values of the point's binary fields, lifted out of reqdata.
   my $src = $gcp->($ctxmap, 'sources');

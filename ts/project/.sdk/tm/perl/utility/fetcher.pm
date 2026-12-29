@@ -17,6 +17,7 @@ require(Cwd::abs_path("$__dir/../core/error.pm"));
 require(Cwd::abs_path("$__dir/transfer.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 package ProjectNameUtilities;
 
@@ -244,6 +245,11 @@ sub _signer {
 our $DefaultHttpFetch = sub {
   my ($fullurl, $fetchdef, $ctx) = @_;
   $fetchdef = {} unless defined $fetchdef;
+  if (ref $fetchdef->{body}) {
+    my ($body, $refused) = sent_body($fetchdef->{body});
+    return (undef, ProjectNameError->new('request_body_encode', $refused, $ctx)) if defined $refused;
+    $fetchdef = { %$fetchdef, body => $body };
+  }
   my ($trust, $untrusted) = _tls_trust($ctx);
   return (undef, $ctx->make_error('fetch_tls', $untrusted)) if defined $untrusted;
 
@@ -387,9 +393,9 @@ sub _send_once {
   my $has_ua = 0;
   for my $k (keys %$headers) {
     my $v = $headers->{$k};
-    next unless defined $v && !ref $v;
+    next unless ProjectNameHelpers::given($v);
     $has_ua = 1 if lc("$k") eq 'user-agent';
-    $hdrs{$k} = "$v";
+    $hdrs{$k} = ref $v ? header_text($k, $v) : "$v";
   }
   # Default User-Agent - some CDNs block library defaults. Use the project's
   # agent (main.kit.http.useragent, browser-shaped by default) unless the
@@ -401,7 +407,7 @@ sub _send_once {
 
   # HTTP::Tiny sends bytes: a character string goes out as UTF-8, and a
   # filehandle is read.
-  if (ref $body eq 'GLOB' || (Scalar::Util::blessed($body) && $body->can('read'))) {
+  if (is_stream_value($body)) {
     local $/;
     my $fh = $body;
     $body = <$fh>;
