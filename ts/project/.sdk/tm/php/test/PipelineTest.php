@@ -1550,6 +1550,12 @@ class PipelineTest extends TestCase
         $this->assertStringEndsWith('x/a?8=c&d=2', $url);
     }
 
+    public function test_passed_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty_and_a_null_alone_is_not_sent(): void
+    {
+        $query = ['m' => ['a' => 1, 'b' => null], 'q' => ['a', null, 'b'], 'z' => null];
+        $this->assertStringEndsWith('x?a=1&b=&q=a&q=&q=b', self::asked(['path' => 'x', 'query' => $query])[1]);
+    }
+
     public function test_passed_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(): void
     {
         $asked = fn (mixed $id): mixed => self::asked(['path' => 'x/{id}', 'params' => ['id' => $id]]);

@@ -1029,6 +1029,10 @@ class TestWhatACallPasses:
         url = self._asked({"path": "x?z=0#end", "query": "q=1"})[1]
         assert url[url.index("?"):] == "?z=0&q=1#end"
 
+    def test_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty_and_a_null_alone_is_not_sent(self):
+        url = self._asked({"path": "x", "query": {"m": {"a": 1, "b": None}, "q": ["a", None, "b"], "z": None}})[1]
+        assert url.endswith("x?a=1&b=&q=a&q=&q=b"), url
+
     def test_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(self):
         for id, route in ((["a", "b c"], "a,b%20c"), ((1, None, 2.5), "1,2.5"),
                           ({"r": 1, "g": True, "n": None}, "g,true,r,1"), ("a,b", "a%2Cb"), (_Own(), "own")):

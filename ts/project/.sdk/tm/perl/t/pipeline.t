@@ -526,6 +526,12 @@ sub asked {
     'a call passes: a query given as text follows the one in the path');
 }
 
+{
+  my $query = { 'm' => { 'a' => 1, 'b' => undef }, 'q' => ['a', undef, 'b'], 'z' => undef };
+  like(asked([{ 'path' => 'x', 'query' => $query }])->[1], qr/x\?a=1&b=&q=a&q=&q=b\z/,
+    'a call passes: a null in a list or a map of the query goes out empty, and a null alone is not sent');
+}
+
 for my $case (
   [['a', 'b c'], 'a,b%20c'], [[\1, undef, 2.5], 'true,2.5'], ['a,b', 'a%2Cb'],
   [{ 'r' => 1, 'g' => JSON::PP::true(), 'n' => undef }, 'g,true,r,1'], [9007199254740993, '9007199254740993'],

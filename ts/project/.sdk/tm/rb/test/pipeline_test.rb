@@ -1016,6 +1016,11 @@ class PipelineTest < Minitest::Test
     assert_equal "?z=0&q=1#end", url[url.index("?")..]
   end
 
+  def test_passed_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty_and_a_null_alone_is_not_sent
+    url = asked({ path: "x", query: { m: { a: 1, b: nil }, q: ["a", nil, "b"], z: nil } })[1]
+    assert url.end_with?("x?a=1&b=&q=a&q=&q=b"), url
+  end
+
   def test_passed_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing
     [[["a", "b c"], "a,b%20c"], [Set[1, nil, 2.5], "1,2.5"], [{ r: 1, g: true, n: nil }, "g,true,r,1"],
      ["a,b", "a%2Cb"], [1..2, "1..2"]].each do |id, route|

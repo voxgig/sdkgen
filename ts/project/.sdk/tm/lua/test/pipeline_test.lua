@@ -1896,6 +1896,11 @@ describe("pipeline", function()
       end
     end)
 
+    it("a null in a list or a map of the query goes out empty, and a null alone is not sent", function()
+      local query = { m = { a = 1, b = json.null }, q = { "a", json.null, "b" }, z = json.null }
+      assert.are.equal("x?a=1&b=&q=a&q=&q=b", string.match(asked({ path = "x", query = query })[2], "[^/]*$"))
+    end)
+
     it("a list or a map in a path goes out in the simple style, and an empty one fills nothing", function()
       for _, case in ipairs({
         { { "a", "b c" }, "a,b%20c" }, { { r = 1, g = true, n = json.null }, "g,true,r,1" }, { "a,b", "a%2Cb" },
