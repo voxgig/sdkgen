@@ -12,6 +12,8 @@ using System.Text.RegularExpressions;
 
 using Voxgig.Struct;
 
+using ProjectNameSdk.Util;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -411,7 +413,7 @@ public class PagingFeature : BaseFeature
             return Repeats(ctx, link);
         }
         var asked = Asked(ctx, part);
-        return asked != null && val != null && StructUtils.Stringify(asked) == StructUtils.Stringify(val);
+        return asked != null && val != null && SdkUtility.WireText(asked) == SdkUtility.WireText(val);
     }
 
     private object? Asked(Context ctx, string part)
@@ -529,12 +531,12 @@ public class PagingFeature : BaseFeature
         (val is string or int or long or double or decimal) && !None(val) ? val : null;
 
     // What stands for a next page. A scan that is over holds 0 there.
-    private static object? Next(object? val) => "0" == StructUtils.Stringify(Mark(val)) ? null : Mark(val);
+    private static object? Next(object? val) => "0" == SdkUtility.WireText(Mark(val)) ? null : Mark(val);
 
     // A whole number, or text of digits alone.
     private static long? Whole(object? val)
     {
-        var text = Mark(val) == null ? "" : StructUtils.Stringify(val);
+        var text = Mark(val) == null ? "" : SdkUtility.WireText(val);
         return text.Length is > 0 and <= 18 && text.All(char.IsAsciiDigit)
             ? long.Parse(text, System.Globalization.CultureInfo.InvariantCulture) : null;
     }
