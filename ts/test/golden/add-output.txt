@@ -1711,7 +1711,7 @@ tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php d54fd5448cd3
 tm/php/test/ConstructionTest.php 84351407c465
 tm/php/test/FeatureCorpusTest.php 4950f0c38814
-tm/php/test/FeatureTest.php bce4917f9107
+tm/php/test/FeatureTest.php 36967b140a1e
 tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
