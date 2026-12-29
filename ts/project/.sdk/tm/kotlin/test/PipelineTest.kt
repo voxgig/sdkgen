@@ -1953,11 +1953,13 @@ class PipelineTest {
     val plain = ProjectNameSDK.testSDK(null, null)
     val name = plEntities(plain).map { it.name }.firstOrNull { name ->
       val points = Struct.getpath(plain.getRootCtx().config, listOf("entity", name, "op", "load", "points"))
-      val args = Struct.getprop(Struct.getelem(points, 0, null), "args", null)
+      val point = Struct.getelem(points, 0, null)
+      val args = Struct.getprop(point, "args", null)
       1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
-        "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null)
+        "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null) &&
+        true != Struct.getpath(point, "response.binary")
     }
-    Assumptions.assumeTrue(name != null, "this SDK has no entity loaded by its id alone")
+    Assumptions.assumeTrue(name != null, "this SDK has no record loaded by its id alone")
     val client = ProjectNameSDK.testSDK(
       fhMap("entity", fhMap(name!!, fhMap("r1", fhMap("id", "r1"), "r2", fhMap("id", "r2")))), null)
     val held = plEntities(client).first { name == it.name } as SdkEntity
