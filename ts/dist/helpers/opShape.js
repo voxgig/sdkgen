@@ -510,7 +510,8 @@ function actionUses(ent) {
     })
         .sort((a, b) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
 }
-// The names that the endpoint's own body requires, where the model says it.
+// The names that the endpoint's own body requires (`br`, or a form's flags), where the model
+// says it.
 function bodyRequires(pt) {
     const parts = (pt.rb?.fields || []).filter((part) => true === part.required)
         .map((part) => part.name);
@@ -639,7 +640,7 @@ function matchBodyItems(ent, opname, points = selectablePoints(ent?.op?.[opname]
 }
 // The item with the endpoints whose own body requires it.
 function neededBy(points, item) {
-    const by = points.filter((pt) => true === bodyNeeds(pt, item.name));
+    const by = points.filter((pt) => bodyRequires(pt)?.includes(item.name));
     return 0 === by.length ? item : { ...item, requiredBy: by.map(pointRoute) };
 }
 // The shape of each action of an op with a plain route beside them. The model names what
@@ -667,11 +668,6 @@ function actionShapes(ent, opname) {
         };
     });
 }
-// What a point's own body requires (`br`, or a form's own flags), where the model says it.
-function bodyNeeds(pt, name) {
-    return null != pt?.br ? [pt.br].flat().includes(name) :
-        (pt?.rb?.fields || []).some((part) => name === part.name && true === part.required) || undefined;
-}
 // A body the definition does not name assumes the record's fields, none of them
 // required. A name is `required` as every body of the operation has it, `needed` as this one.
 function bodyMembers(pt, opname, fields) {
@@ -683,7 +679,8 @@ function bodyMembers(pt, opname, fields) {
         if (null == field || (false !== field.a && true !== field.ro && fieldInOp(field, opname))) {
             const required = says && null != field && !fieldOptional(field, opname, null);
             out.set(name, {
-                field, required, needed: bodyNeeds(pt, name) ?? required, assumed: null == named && described,
+                field, required, needed: bodyRequires(pt)?.includes(name) ?? required,
+                assumed: null == named && described,
             });
         }
     });

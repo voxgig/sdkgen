@@ -7822,6 +7822,15 @@ before, so a program still compiles.
 A model that an earlier apidef wrote generates as before. Regenerate the project
 after the move, since the model is rewritten then.
 
+### Find the custom actions of an entity in every reference
+
+An endpoint that is no plain operation of its entity, such as
+`GET /pet/findByStatus` for a pet, is a custom action. A call selects it with
+`$action`. Only the `REFERENCE.md` of a TypeScript SDK listed the actions, so
+no document of the other languages named them. Each `REFERENCE.md` now lists
+them under their entity: the operation, the endpoint, and the arguments that
+each action requires, with one example. There is nothing to do.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

@@ -599,7 +599,8 @@ function actionUses(ent: any): ActionUse[] {
 }
 
 
-// The names that the endpoint's own body requires, where the model says it.
+// The names that the endpoint's own body requires (`br`, or a form's flags), where the model
+// says it.
 function bodyRequires(pt: any): string[] | undefined {
   const parts: string[] = (pt.rb?.fields || []).filter((part: any) => true === part.required)
     .map((part: any) => part.name)
@@ -759,7 +760,7 @@ function matchBodyItems(ent: any, opname: string,
 
 // The item with the endpoints whose own body requires it.
 function neededBy(points: any[], item: OpShapeItem): OpShapeItem {
-  const by = points.filter((pt: any) => true === bodyNeeds(pt, item.name))
+  const by = points.filter((pt: any) => bodyRequires(pt)?.includes(item.name))
   return 0 === by.length ? item : { ...item, requiredBy: by.map(pointRoute) }
 }
 
@@ -798,13 +799,6 @@ function actionShapes(ent: any, opname: string): ActionShape[] {
 type BodyMember = { field?: any, required: boolean, needed: boolean, assumed: boolean }
 
 
-// What a point's own body requires (`br`, or a form's own flags), where the model says it.
-function bodyNeeds(pt: any, name: string): boolean | undefined {
-  return null != pt?.br ? [pt.br].flat().includes(name) :
-    (pt?.rb?.fields || []).some((part: any) => name === part.name && true === part.required) || undefined
-}
-
-
 // A body the definition does not name assumes the record's fields, none of them
 // required. A name is `required` as every body of the operation has it, `needed` as this one.
 function bodyMembers(pt: any, opname: string, fields: any[]): Map<string, BodyMember> {
@@ -816,7 +810,8 @@ function bodyMembers(pt: any, opname: string, fields: any[]): Map<string, BodyMe
     if (null == field || (false !== field.a && true !== field.ro && fieldInOp(field, opname))) {
       const required = says && null != field && !fieldOptional(field, opname, null)
       out.set(name, {
-        field, required, needed: bodyNeeds(pt, name) ?? required, assumed: null == named && described,
+        field, required, needed: bodyRequires(pt)?.includes(name) ?? required,
+        assumed: null == named && described,
       })
     }
   })
