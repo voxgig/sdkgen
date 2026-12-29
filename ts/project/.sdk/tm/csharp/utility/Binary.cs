@@ -58,17 +58,15 @@ public static partial class SdkUtility
         };
     }
 
-    // The path of the first source in a value, or null.
     // The path of the first source anywhere in a value, or null.
     internal static string? SourceIn(object? value)
     {
-        return SourceAt(value, "", 0, new List<object>());
+        return SourceAt(value, "", 0, new HashSet<object>(ReferenceEqualityComparer.Instance));
     }
 
-    private static string? SourceAt(object? value, string path, int depth, List<object> seen)
+    private static string? SourceAt(object? value, string path, int depth, HashSet<object> seen)
     {
-        if (value == null || value is string || BinaryMaxDepth <= depth ||
-            seen.Exists(o => ReferenceEquals(o, value)))
+        if (value == null || value is string || BinaryMaxDepth <= depth)
         {
             return null;
         }
@@ -76,11 +74,10 @@ public static partial class SdkUtility
         {
             return path;
         }
-        if (IsBytes(value) || value is Stream)
+        if (IsBytes(value) || value is not (IDictionary or IList) || !seen.Add(value))
         {
             return null;
         }
-        seen.Add(value);
         if (value is IDictionary dict)
         {
             foreach (DictionaryEntry kv in dict)
@@ -155,8 +152,7 @@ public static partial class SdkUtility
             }
         }
 
-        var stray = SourceAt(reqdata, "", 0, new List<object>()) ??
-            SourceAt(ctx.Reqmatch, "", 0, new List<object>());
+        var stray = SourceIn(reqdata) ?? SourceIn(ctx.Reqmatch);
         if (stray != null)
         {
             throw ctx.MakeError("binary_source_refused", "A binary source was passed in \"" + stray +

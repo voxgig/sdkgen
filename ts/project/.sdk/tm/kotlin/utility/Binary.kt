@@ -3,6 +3,7 @@ package KOTLINPACKAGE.utility
 import java.io.InputStream
 import java.io.Reader
 import java.nio.ByteBuffer
+import java.util.IdentityHashMap
 
 import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Context
@@ -49,14 +50,14 @@ object Sources {
   }
 
   /** The dotted path of the first source in a value, or null. */
-  fun sourceIn(value: Any?): String? = sourceAt(value, "", 0, mutableListOf())
+  fun sourceIn(value: Any?): String? = sourceAt(value, "", 0, IdentityHashMap())
 
   // The path of the first source in a value, or null.
-  private fun sourceAt(value: Any?, path: String, depth: Int, seen: MutableList<Any>): String? {
-    if (value == null || MAXDEPTH <= depth || seen.any { it === value }) return null
+  private fun sourceAt(value: Any?, path: String, depth: Int, seen: IdentityHashMap<Any, Any>): String? {
+    if (value == null || MAXDEPTH <= depth || seen.containsKey(value)) return null
     if (value is BinarySourceBase) return path
     if (value !is Map<*, *> && value !is List<*>) return null
-    seen.add(value)
+    seen[value] = value
     val entries: List<Pair<String, Any?>> = if (value is Map<*, *>) {
       value.entries.map { it.key.toString() to it.value }
     } else {
@@ -99,8 +100,7 @@ object Sources {
       }
     }
 
-    val stray = sourceAt(reqdata, "", 0, mutableListOf())
-      ?: sourceAt(ctx.reqmatch, "", 0, mutableListOf())
+    val stray = sourceIn(reqdata) ?: sourceIn(ctx.reqmatch)
     if (stray != null) {
       throw ctx.makeError("binary_source_refused", "A binary source was passed in \"" + stray +
         "\", which is not a field the operation declares binary.")

@@ -34,14 +34,13 @@ func itemText(_ value: Value) -> String {
   }
 }
 
-// The path of the first source in a value, or nil.
 // The path of the first source anywhere in a value, or nil.
 func sourceIn(_ value: Value) -> String? {
-  var seen: [ObjectIdentifier] = []
+  var seen: Set<ObjectIdentifier> = []
   return sourceAt(value, "", 0, &seen)
 }
 
-private func sourceAt(_ value: Value, _ path: String, _ depth: Int, _ seen: inout [ObjectIdentifier])
+private func sourceAt(_ value: Value, _ path: String, _ depth: Int, _ seen: inout Set<ObjectIdentifier>)
   -> String?
 {
   if binaryMaxDepth <= depth { return nil }
@@ -49,8 +48,7 @@ private func sourceAt(_ value: Value, _ path: String, _ depth: Int, _ seen: inou
   case .native(let ref):
     return ref.value is BinarySourceBase ? path : nil
   case .map(let m):
-    if seen.contains(ObjectIdentifier(m)) { return nil }
-    seen.append(ObjectIdentifier(m))
+    if !seen.insert(ObjectIdentifier(m)).inserted { return nil }
     for (key, item) in m.entries {
       if let found = sourceAt(item, path.isEmpty ? key : path + "." + key, depth + 1, &seen) {
         return found
@@ -58,8 +56,7 @@ private func sourceAt(_ value: Value, _ path: String, _ depth: Int, _ seen: inou
     }
     return nil
   case .list(let l):
-    if seen.contains(ObjectIdentifier(l)) { return nil }
-    seen.append(ObjectIdentifier(l))
+    if !seen.insert(ObjectIdentifier(l)).inserted { return nil }
     for (i, item) in l.items.enumerated() {
       let key = String(i)
       if let found = sourceAt(item, path.isEmpty ? key : path + "." + key, depth + 1, &seen) {
@@ -106,13 +103,7 @@ func liftSources(_ ctx: Context) throws {
     }
   }
 
-  var seen: [ObjectIdentifier] = []
-  var stray = sourceAt(.map(reqdata), "", 0, &seen)
-  if stray == nil {
-    seen = []
-    stray = sourceAt(.map(ctx.reqmatch), "", 0, &seen)
-  }
-  if let stray = stray {
+  if let stray = sourceIn(.map(reqdata)) ?? sourceIn(.map(ctx.reqmatch)) {
     throw ctx.makeError("binary_source_refused", "A binary source was passed in \"" + stray +
       "\", which is not a field the operation declares binary.")
   }
