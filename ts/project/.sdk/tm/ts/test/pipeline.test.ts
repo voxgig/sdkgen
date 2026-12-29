@@ -6,7 +6,7 @@ import { createServer } from 'node:net'
 
 import { ProjectNameSDK, config, stdutil } from '..'
 import { DERIVED, OPTION, featureOption, option } from '../dist/utility/OptionUtility'
-import { binary } from '../dist/utility/BinaryUtility'
+import { binary, itemText } from '../dist/utility/BinaryUtility'
 import { plain } from '../dist/utility/PlainUtility'
 import { hasFeature } from './feature/harness'
 import { atHome, atPath, credential, pathOf, place, walk } from './utility/index'
@@ -1268,6 +1268,12 @@ describe('pipeline:what a call passes', () => {
     })
   })
 
+  test('a toJSON is given the name its value stands under', () => {
+    const own = { toJSON: (name: string) => 'at ' + name }
+    const given = { a: own, b: [own, own], c: { a: own } }
+    deepStrictEqual(plain(given), JSON.parse(JSON.stringify(given)))
+  })
+
   test('a value that needs no change, bytes and a stream stay the same object', () => {
     const bytes = new Uint8Array([1])
     const stream = new ReadableStream()
@@ -1423,6 +1429,69 @@ describe('pipeline:what a call passes', () => {
       ok(url.endsWith('x/' + route), url)
     }
     strictEqual(await asked({ path: 'x/{id}', params: { id: [] } }), 'url_param_missing')
+  })
+
+  // A double holds 2 ** 53 and the number after it as one.
+  test('a number goes out as JavaScript writes it', async () => {
+    const texts: [any, string][] = [[12345678.9, '12345678.9'], [0.0005, '0.0005'], [0.00005, '0.00005'],
+      [0.000001, '0.000001'], [0.0000005, '5e-7'], [-0.0000000015, '-1.5e-9'],
+      [1767225600.123456, '1767225600.123456'], [0.1 + 0.2, '0.30000000000000004'], [2.0, '2'], [-0, '0'],
+      [1e20, '100000000000000000000'], [123456789012345680000, '123456789012345680000'], [1e21, '1e+21'],
+      [1.5e300, '1.5e+300'], [BigInt('9007199254740993'), '9007199254740993']]
+    for (const [given, text] of texts) {
+      const sent = encodeURIComponent(text)
+      const [url, header] = await asked({ path: 'x/{id}', params: { id: given }, query: { q: [given, 1] }, headers: { 'x-a': given } })
+      const { cookie } = (stdutil as any).prepareHeaders(base({
+        reqmatch: { sid: given }, point: { args: { cookie: [{ name: 'sid', orig: 'sid', kind: 'cookie' }] } },
+      }))
+      deepStrictEqual([url.slice(url.indexOf('x/')), header, cookie, itemText(given)],
+        [`x/${sent}?q=${sent}&q=1`, text, `sid=${sent}`, text])
+    }
+  })
+
+  // Such are the numbers of other libraries, whose JSON may be hex or a map.
+  class Own { constructor(readonly low: number | bigint) { } toString() { return String(this.low) } }
+  class Hexed extends Own { toJSON() { return this.low.toString(16) } }
+  class Typed extends Own { toJSON() { return { hex: this.low.toString(16) } } }
+  class Digits extends Array { toString() { return [...this].join('') } }
+  class Day { toISOString() { return DAY } toJSON() { return DAY } toString() { return 'the day' } }
+
+  test('an object with a text of its own is that text in a path and a header, not in a body', async () => {
+    const forms: [any, string, string, string][] = [
+      [new Own(123), '123', 'low=123', '{"low":123}'], [new Hexed(123), '123', 'q=123', '"7b"'],
+      [new Typed(123), '123', 'hex=7b', '{"hex":"7b"}'], [Digits.from([1, 2, 3]), '123', 'q=1&q=2&q=3', '[1,2,3]'],
+      [new Own(7n), '7', 'low=7', '{"low":7}'],
+      [new Day(), DAY, 'q=' + encodeURIComponent(DAY), '"' + DAY + '"'],
+      [Buffer.from('ab'), 'ab', '0=97&1=98', '{"type":"Buffer","data":[97,98]}'],
+      [new URLSearchParams('a=1&b=2'), 'a=1&b=2', 'a=1&b=2', '{"a":"1","b":"2"}'],
+    ]
+    for (const [given, text, query, body] of forms) {
+      const [url, header] = await asked({
+        path: 'x/{id}', params: { id: given }, query: { q: given }, headers: { 'x-a': [given, 1] },
+      })
+      deepStrictEqual([url.slice(url.indexOf('x/')), header, sent({ v: given }).body],
+        [`x/${encodeURIComponent(text)}?${query}`, text + ',1', `{"v":${body}}`])
+    }
+  })
+
+  test('an operation puts that text in its path, and what such an object holds in its body', async (t) => {
+    const point = {
+      parts: ['a', '{id}'], args: { params: [{ name: 'id', orig: 'id', reqd: true }] }, transform: { req: '`reqdata`' },
+    }
+    const sdk = driven('{}', point, { params: { id: new Own(9) } })
+    if (0 === sdk.ops.length) { return t.skip('this SDK has no such operation') }
+    for (const op of sdk.ops) {
+      const writes = ['create', 'update', 'patch'].includes(op)
+      await sdk.run(op, { id: new Hexed(123), n: new Hexed(10) })
+      deepStrictEqual([sdk.asked[0], sdk.asked[1].body],
+        writes ? ['http://h/a/123', '{"id":"7b","n":"a"}'] : ['http://h/a/123?n=10', undefined], op)
+      await sdk.run(op, {})
+      strictEqual(sdk.asked[0], 'http://h/a/9', op)
+      const ent = anEntity(sdk.client, op)
+      ent.match({ id: new Hexed(5) })
+      await ent[op]({})
+      strictEqual(sdk.asked[0], 'http://h/a/5', op + ' with an entity\'s own match')
+    }
   })
 
   test('a header goes out as text, whatever the call gives', async () => {

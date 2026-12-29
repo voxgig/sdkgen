@@ -6,8 +6,8 @@ import java.security.MessageDigest
 import java.util.{Base64, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
 import java.util.function.Supplier
-import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, Operation, SdkClient}
-import SCALAPACKAGE.utility.Param
+import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, Operation, ParamDef, SdkClient}
+import SCALAPACKAGE.utility.{Param, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 // In-memory mock transport for offline testing. Serves entity fixtures
@@ -84,10 +84,13 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
   // bare payload means the transform unwraps a property that is not there and
   // the caller gets nothing. Mirrors the go/ts/lua/php mocks.
   // The record the mock keeps: the request data without `$body`, which only the
-  // wire carries.
-  private def record(reqdata: JMap[String, Object]): JMap[String, Object] = {
-    if (reqdata == null) return null
-    val out = new LinkedHashMap[String, Object](reqdata)
+  // wire carries. What the path names is the text it has there.
+  private def record(ctx: Context): JMap[String, Object] = {
+    if (ctx.reqdata == null) return null
+    val out = new LinkedHashMap[String, Object](Helpers.toMapAny(Plain.bodyForm(ctx.reqdata)))
+    for (param <- ParamDef.list(ctx.point) if out.get(param.name) != null) {
+      out.put(param.name, Plain.sentForm(ctx.reqdata.get(param.name)))
+    }
     out.remove("$body")
     out
   }
@@ -188,11 +191,11 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       val out = Struct.clone(found)
       respond(ctx, 200, out, null)
     } else if ("update" == op.name || "patch" == op.name) {
-      val found = matching(ctx, op, entmap, record(ctx.reqdata))
+      val found = matching(ctx, op, entmap, record(ctx))
       val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
       // update miss: 404, never another record
       if (ent == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
-      ent match { case _: JMap[_, _] if ctx.reqdata != null => Struct.merge(Struct.jt(ent, record(ctx.reqdata))); case _ => }
+      ent match { case _: JMap[_, _] if ctx.reqdata != null => Struct.merge(Struct.jt(ent, record(ctx))); case _ => }
       Struct.delprop(ent, "$KEY")
       val out = Struct.clone(ent)
       if ("parts" == slotkind) partsAnswer(ctx, op.entity, Struct.getprop(ent, "id"), fetchdef, respond(ctx, 200, out, null))
@@ -209,7 +212,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       respond(ctx, 200, null, null)
     } else if ("create" == op.name) {
       buildArgs(ctx, op, ctx.reqdata)
-      var id = Param.paramValue(ctx, ctx.point, "id")
+      var id = Plain.sentForm(Param.paramValue(ctx, ctx.point, "id"))
       if (id == null) {
         val r = ThreadLocalRandom.current()
         id = String.format("%04x%04x%04x%04x",
@@ -217,7 +220,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
           java.lang.Integer.valueOf(r.nextInt(0x10000)), java.lang.Integer.valueOf(r.nextInt(0x10000)))
       }
 
-      val ent = Struct.clone(record(ctx.reqdata))
+      val ent = Struct.clone(record(ctx))
       ent match {
         case entm0: JMap[_, _] =>
           val entm = entm0.asInstanceOf[JMap[String, Object]]
@@ -461,7 +464,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
           val value =
             if (kind == "query") Struct.getprop(args, name, null) else Param.paramValue(ctx, ctx.point, name)
           val reqd = java.lang.Boolean.TRUE == Struct.getprop(arg, "reqd", null)
-          if (reqd && name != "id" && value != null) List((name, Struct.stringify(value))) else Nil
+          if (reqd && name != "id" && value != null) List((name, Plain.wireText(value))) else Nil
         }
         case _ => Nil
       }
@@ -484,16 +487,16 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     }
     val texts = List(Struct.getprop(ent, name, null), nested)
       .filter(one => one != null && !(one eq Struct.UNDEF) && !Struct.isnode(one))
-      .map(one => Struct.stringify(one))
+      .map(one => Plain.wireText(one))
     texts.isEmpty || texts.contains(value)
   }
 
   // An id is compared as text: the call or the record may hold it as a number.
   private def idForms(value: Object): List[Object] = {
-    val text = Struct.stringify(value)
+    val text = Plain.wireText(value)
     if (text.matches("[0-9]+")) List(Struct.jm("`$LIKE`", "^" + text + "$"))
     else if (value.isInstanceOf[Number]) List(value, text)
-    else List(value)
+    else List(Plain.sentForm(value))
   }
 
   private def buildArgs(ctx: Context, op: Operation, args: JMap[String, Object]): Object = {

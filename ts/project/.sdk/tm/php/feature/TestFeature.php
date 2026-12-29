@@ -20,14 +20,27 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     private const OCTET = 'application/octet-stream';
 
     // The record the mock keeps: the request data without `$body`, which only the
-    // wire carries.
-    private static function record(mixed $reqdata): array
+    // wire carries. What the path names is the text it has there.
+    private static function record(ProjectNameContext $ctx): array
     {
-        if (!is_array($reqdata)) {
+        if (!is_array($ctx->reqdata)) {
             return [];
         }
-        unset($reqdata['$body']);
-        return $reqdata;
+        $data = $ctx->reqdata;
+        unset($data['$body']);
+        $out = ProjectNamePlain::bodyForm($data);
+        foreach (self::pathParams($ctx->point) as $name) {
+            if (isset($out[$name])) {
+                $out[$name] = ProjectNamePlain::sentForm($data[$name]);
+            }
+        }
+        return $out;
+    }
+
+    // What the call or its entity gives a parameter, as the server gets it.
+    private static function sent(ProjectNameContext $ctx, mixed $point, string $name): mixed
+    {
+        return ProjectNamePlain::sentForm(ProjectNameParam::value($ctx, $point, $name));
     }
 
     // The key a list's response transform
@@ -223,7 +236,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             }
 
             if ($op->name === 'load') {
-                $ent = $this->matching($fctx, $op, $entmap, $fctx->reqmatch)[0] ?? null;
+                $ent = $this->matching($fctx, $op, $entmap, ProjectNamePlain::sentForm($fctx->reqmatch))[0] ?? null;
                 if ($ent === null) {
                     return $respond(404, null, ['statusText' => 'Not found']);
                 }
@@ -233,7 +246,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
 
             } elseif ($op->name === 'list') {
                 $cleaned = [];
-                foreach ($this->matching($fctx, $op, $entmap, $fctx->reqmatch) as $e) {
+                foreach ($this->matching($fctx, $op, $entmap, ProjectNamePlain::sentForm($fctx->reqmatch)) as $e) {
                     if (is_array($e)) unset($e['$KEY']);
                     $cleaned[] = $e;
                 }
@@ -241,13 +254,13 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $respond(200, $out);
 
             } elseif ($op->name === 'update' || $op->name === 'patch') {
-                $ent = $this->matching($fctx, $op, $entmap, self::record($fctx->reqdata))[0] ?? null;
+                $ent = $this->matching($fctx, $op, $entmap, self::record($fctx))[0] ?? null;
                 if ($ent === null) {
                     // update miss: 404, never another record
                     return $respond(404, null, ['statusText' => 'Not found']);
                 }
                 if (is_array($fctx->reqdata)) {
-                    $ent = \Voxgig\Struct\Struct::merge([$ent, self::record($fctx->reqdata)]);
+                    $ent = \Voxgig\Struct\Struct::merge([$ent, self::record($fctx)]);
                 }
                 $id = is_array($ent) ? ($ent['id'] ?? null) : null;
                 if ($id !== null) {
@@ -262,7 +275,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $respond(200, $out);
 
             } elseif ($op->name === 'remove') {
-                $ent = $this->matching($fctx, $op, $entmap, $fctx->reqmatch)[0] ?? null;
+                $ent = $this->matching($fctx, $op, $entmap, ProjectNamePlain::sentForm($fctx->reqmatch))[0] ?? null;
                 // Remove only the first matched entity. If nothing matches,
                 // succeed as a no-op rather than erroring.
                 $id = is_array($ent) ? ($ent['id'] ?? null) : null;
@@ -273,14 +286,14 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $respond(200, null);
 
             } elseif ($op->name === 'create') {
-                $id = ProjectNameParam::value($fctx, $fctx->point, 'id');
+                $id = self::sent($fctx, $fctx->point, 'id');
                 if ($id === null || $id === '__UNDEFINED__') {
                     $id = sprintf('%04x%04x%04x%04x',
                         random_int(0, 0xFFFF), random_int(0, 0xFFFF),
                         random_int(0, 0xFFFF), random_int(0, 0xFFFF));
                 }
 
-                $ent = self::record($fctx->reqdata);
+                $ent = self::record($fctx);
                 $ent['id'] = $id;
                 foreach (self::ownIdFields($fctx->config, $entname) as $idField) {
                     $ent[$idField] ??= $id;
@@ -530,7 +543,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     {
         $args = [];
         foreach (self::pathParams($ctx->point) as $name) {
-            $args[$name] = ProjectNameParam::value($ctx, $ctx->point, $name);
+            $args[$name] = self::sent($ctx, $ctx->point, $name);
         }
         if (0 === count($args)) {
             $keys = array_map('strval', array_keys($entmap));
@@ -772,7 +785,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             foreach ($point['args'][$kind] ?? [] as $arg) {
                 $name = $arg['name'] ?? 'id';
                 $val = 'query' === $kind ? (is_array($args) ? ($args[$name] ?? null) : null)
-                    : ProjectNameParam::value($ctx, $point, $name);
+                    : self::sent($ctx, $point, $name);
                 if (true === ($arg['reqd'] ?? null) && 'id' !== $name
                     && null !== $val && '__UNDEFINED__' !== $val) {
                     $needs[$name] = \Voxgig\Struct\Struct::stringify(self::text($val));
@@ -890,7 +903,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             $is_id = ($k === 'id');
             $in_reqd = in_array($k, $reqd_names, true);
             if ($is_id || $in_reqd) {
-                $v = ProjectNameParam::value($ctx, $ctx->point, (string)$k);
+                $v = self::sent($ctx, $ctx->point, (string)$k);
                 $ka = \Voxgig\Struct\Struct::getprop($alias, $k);
 
                 $qor = [[$k => $v]];

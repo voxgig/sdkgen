@@ -187,6 +187,7 @@ same parameters as \`direct()\`.
         ['a date of LuaDate, or another date object whose text is ISO 8601', 'its ISO 8601 text'],
         ['an object with a `__tojson` metamethod', 'what that metamethod returns'],
         ['an object with a `__tostring` metamethod and no fields', 'its text'],
+        ['any object with a `__tostring` metamethod, in a path or a header', 'its text'],
         ['any other table or object', 'an object that holds its fields, except for functions'],
       ],
       map: 'a table of names',

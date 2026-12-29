@@ -380,6 +380,17 @@ function M.plain(val)
 end
 
 
+-- A value as a path or a header sends it: an object with a text of its own is
+-- that text, where a query and a body send its fields.
+---@param val any
+---@return any
+function M.sent_form(val)
+  local form = M.plain(val)
+  local whole = type(form) ~= "table" or M.is_null(form) or vs.islist(form)
+  return not whole and own_text(form) or form
+end
+
+
 -- A call's match or data, or nil for a value that holds no names. An object that
 -- is a text is read by its fields.
 ---@param val any
@@ -457,8 +468,8 @@ end
 ---@param val any
 ---@return any[]
 function M.simple_items(val)
-  local form = M.plain(val)
-  if type(form) ~= "table" or M.is_null(form) or (own_text(form) ~= nil and not vs.islist(form)) then
+  local form = M.sent_form(val)
+  if type(form) ~= "table" or M.is_null(form) then
     return M.given(form) and { form } or {}
   end
   local out = {}

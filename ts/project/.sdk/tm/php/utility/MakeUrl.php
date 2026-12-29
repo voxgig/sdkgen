@@ -25,8 +25,8 @@ class ProjectNameMakeUrl
         }
 
         // A hook may have set these.
-        $spec->params = ProjectNamePlain::plain($spec->params);
-        $spec->query = ProjectNamePlain::plain($spec->query ?? []);
+        $spec->params = ProjectNamePlain::sentForm($spec->params);
+        $spec->query = ProjectNamePlain::queryForm($spec->query ?? []);
 
         // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
         $path = is_string($spec->path) ? $spec->path : '';

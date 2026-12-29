@@ -1226,21 +1226,25 @@ class PipelineTest {
     fun run(op: String, arg: MutableMap<String, Any?>?, ctrl: MutableMap<String, Any?>? = null): Entity? {
       for (ent in plEntities(client)) {
         ctx = null
-        val all = ent as SdkEntity
         try {
-          when (op) {
-            "load" -> all.load(arg, ctrl)
-            "create" -> all.create(arg, ctrl)
-            "update" -> all.update(arg, ctrl)
-            "patch" -> all.patch(arg, ctrl)
-            else -> all.remove(arg, ctrl)
-          }
+          call(ent, op, arg, ctrl)
         } catch (e: RuntimeException) {
           if (ctx != null) throw e
         }
         if (ctx != null) return ent
       }
       return null
+    }
+
+    fun call(ent: Entity, op: String, arg: MutableMap<String, Any?>?, ctrl: MutableMap<String, Any?>? = null) {
+      val all = ent as SdkEntity
+      when (op) {
+        "load" -> all.load(arg, ctrl)
+        "create" -> all.create(arg, ctrl)
+        "update" -> all.update(arg, ctrl)
+        "patch" -> all.patch(arg, ctrl)
+        else -> all.remove(arg, ctrl)
+      }
     }
   }
 
@@ -1898,6 +1902,69 @@ class PipelineTest {
     ctx.point = fhMap("args", fhMap("header", listOf(fhMap("name", "tags", "orig", "X-Tags", "kind", "header"))))
     val headers = client.getUtility().prepareHeaders(ctx)
     assertEquals(listOf("a=1; b=2", "a,b"), listOf(headers["Cookie"], headers["x-tags"]))
+  }
+
+  // Ids of a program's own types, of which JSON has a form for the first.
+  @JvmRecord
+  data class Id(val value: String) {
+    override fun toString() = value
+  }
+
+  private class Key(val value: String) {
+    override fun toString() = value
+  }
+
+  @Test
+  fun passed_aValueWithATextOfItsOwnIsThatTextInAUrlAndAHeaderButNotInABody() {
+    for (id in listOf(Id("a 1"), Key("a 1"))) {
+      val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", id), "query", fhMap("q", id),
+        "headers", fhMap("x-a", id))) as List<Any?>
+      assertTrue(sent[1].toString().endsWith("x/a%201?q=a%201"), sent.toString())
+      assertEquals("a 1", sent[2])
+    }
+    assertEquals("""{"v":{"value":"a 1"}}""", sentBody(fhMap("v", Id("a 1"))))
+    assertTrue(sentBody(fhMap("v", Key("a 1"))).toString().contains("the value of \"v\" has no JSON form"))
+  }
+
+  @Test
+  fun passed_anOperationPutsThatTextInItsPathAndWhatARecordHoldsInItsBody() {
+    for (op in single.keys) {
+      val driven = Driven("`body.items`")
+      driven.hook = { hooked, name ->
+        if ("PrePoint" == name) {
+          (hooked.out["point"] as MutableMap<String, Any?>).putAll(fhMap("parts", listOf("a", "{id}"),
+            "args", fhMap("params", listOf(fhMap("name", "id", "orig", "id", "reqd", true)))))
+        }
+      }
+      val ent = driven.run(op, fhMap("id", Id("r1"), "n", Id("n1"))) ?: continue
+      val writes = op in listOf("create", "update", "patch")
+      assertEquals("http://h/a/r1" + (if (writes) "" else "?n=n1"), driven.asked["url"], op)
+      assertEquals(if (writes) """{"id":{"value":"r1"},"n":{"value":"n1"}}""" else null, driven.asked["body"], op)
+      for (id in listOf(Id("r2"), Key("r3"))) {
+        ent.match(fhMap("id", id))
+        driven.call(ent, op, fhMap())
+        assertEquals("http://h/a/$id", driven.asked["url"], "$op with the entity's own match")
+      }
+    }
+  }
+
+  @Test
+  fun passed_testModeFindsTheRecordSuchAnIdNames() {
+    val plain = ProjectNameSDK.testSDK(null, null)
+    val name = plEntities(plain).map { it.name }.firstOrNull { name ->
+      val points = Struct.getpath(plain.getRootCtx().config, listOf("entity", name, "op", "load", "points"))
+      val args = Struct.getprop(Struct.getelem(points, 0, null), "args", null)
+      1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
+        "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null)
+    }
+    Assumptions.assumeTrue(name != null, "this SDK has no entity loaded by its id alone")
+    val client = ProjectNameSDK.testSDK(
+      fhMap("entity", fhMap(name!!, fhMap("r1", fhMap("id", "r1"), "r2", fhMap("id", "r2")))), null)
+    val held = plEntities(client).first { name == it.name } as SdkEntity
+    for (id in listOf(Id("r2"), Key("r2"))) {
+      val found = (held.load(fhMap("id", id), null) as Entity).data() as Map<String, Any?>
+      assertEquals("r2", found["id"])
+    }
   }
 
   // A double holds 2^53 and the number after it as one.

@@ -1029,6 +1029,26 @@ class TestWhatACallPasses:
         assert res["json"]() == {
             "id": "e1", "cost": 1.5, "own": {"at": DAY_TEXT, "cost": 1.5}, "tags": ["low"]}
 
+    def test_test_mode_knows_a_record_by_the_text_its_id_has(self):
+        name = TestListedRecords._entity(_client()).get_name()
+        client = ProjectNameSDK.test({"entity": {name: {}}}, None)
+
+        def ran(opname, arg):
+            ctx = _ctx(client, opname=opname)
+            ctx.entity = TestListedRecords._entity(client)
+            ctx.op = ProjectNameOperation({"name": opname, "entity": name, "input": "data"})
+            ctx.point = {"args": {"params": [{"name": "id", "reqd": True}]}}
+            ctx.reqdata = ctx.reqmatch = arg
+            res, err = ctx.utility.fetcher(ctx, "", {})
+            assert err is None
+            return res["status"], res["json"]()
+
+        assert (200, {"id": "own"}) == ran("create", {"id": _Own()})
+        assert (200, {"id": "own", "n": 1}) == ran("update", {"id": _Own(), "n": 1})
+        assert (200, {"id": "own", "n": 1}) == ran("load", {"id": "own"})
+        assert 200 == ran("remove", {"id": _Own()})[0]
+        assert 404 == ran("load", {"id": "own"})[0]
+
     def test_an_entity_keeps_its_data_and_its_match_so(self):
         ent = TestListedRecords._entity(_client())
         ent.data_set({"at": DAY, "cost": Decimal("1.50")})

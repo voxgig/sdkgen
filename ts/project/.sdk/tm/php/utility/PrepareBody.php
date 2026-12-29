@@ -29,7 +29,8 @@ class ProjectNamePrepareBody
             }
             $body = ($ctx->utility->transform_request)($ctx);
             if ('form' === $kind || 'multipart' === $kind) {
-                return self::encode($ctx, $kind, \Voxgig\Struct\Struct::undef() === $body ? null : $body);
+                return self::encode($ctx, $kind,
+                    \Voxgig\Struct\Struct::undef() === $body ? null : ProjectNamePlain::bodyForm($body));
             }
             // A reference that resolves to nothing transforms to struct's
             // no-value sentinel, and an empty array is no body either: php

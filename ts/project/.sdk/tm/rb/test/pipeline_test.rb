@@ -963,6 +963,27 @@ class PipelineTest < Minitest::Test
     assert_equal({ "id" => "e1", "at" => DAY_TEXT, "cost" => { "amount" => 5 }, "tags" => ["low"] }, res["json"].call)
   end
 
+  def test_passed_test_mode_knows_a_record_by_the_text_its_id_has
+    name = an_entity(@client).get_name
+    client = ProjectNameSDK.test({ "entity" => { name => {} } })
+    ran = lambda do |opname, arg|
+      ctx = make_ctx(opname: opname, client: client, utility: client.get_utility)
+      ctx.entity = an_entity(client)
+      ctx.op = ProjectNameOperation.new({ "name" => opname, "entity" => name, "input" => "data" })
+      ctx.point = { "args" => { "params" => [{ "name" => "id", "reqd" => true }] } }
+      ctx.reqdata = ctx.reqmatch = arg
+      res, err = ctx.utility.fetcher.call(ctx, "", {})
+      assert_nil err
+      [res["status"], res["json"].call]
+    end
+
+    assert_equal [200, { "id" => "5 EUR" }], ran.call("create", { "id" => Money.new })
+    assert_equal [200, { "id" => "5 EUR", "n" => 1 }], ran.call("update", { "id" => Money.new, "n" => 1 })
+    assert_equal [200, { "id" => "5 EUR", "n" => 1 }], ran.call("load", { "id" => "5 EUR" })
+    assert_equal 200, ran.call("remove", { "id" => Money.new })[0]
+    assert_equal 404, ran.call("load", { "id" => "5 EUR" })[0]
+  end
+
   def test_passed_an_entity_in_a_record_goes_out_as_its_data
     ent = an_entity(@client)
     ent.data_set({ "id" => "e1", at: DAY })

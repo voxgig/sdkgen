@@ -23,7 +23,7 @@ fun prepareBody(ctx: Context): Any? {
     body = ctx.utility!!.transformRequest(ctx)
 
     if ("form" == kind || "multipart" == kind) {
-      return encodeBody(ctx, kind as String, body)
+      return encodeBody(ctx, kind as String, bodyForm(body))
     }
   } else {
     val fields = Struct.getprop(ctx.point, "fields")

@@ -16,9 +16,22 @@ object Plain {
   /** A value as the one JSON has for it: a date as ISO 8601 text, an enum case
     * or a UUID as its text, an array, a collection or a tuple as a list, a case
     * class as a map of its members, an Option as its value. The same value where
-    * nothing in it changes, and one JSON has no form for stays.
+    * nothing in it changes, and one JSON has no form for stays. So does a case
+    * class with a text of its own, which a URL and a header send. In a body it is
+    * its members.
     */
-  def plain(value: Any): Object = plainIn(value.asInstanceOf[Object], new Walk)
+  def plain(value: Any): Object = plainIn(value.asInstanceOf[Object], new Walk(own => own))
+
+  /** The same for a whole match or record, which is read for its names. */
+  def plainRecord(value: Any): Object = {
+    val root = value.asInstanceOf[Object]
+    plainIn(root, new Walk(own => own, root))
+  }
+
+  /** A value as the server that gets it in a URL reads it. */
+  def sentForm(value: Any): Object = plainIn(value.asInstanceOf[Object], new Walk(own => own.toString))
+
+  def bodyForm(value: Any): Object = plainIn(value.asInstanceOf[Object], new Walk(null))
 
   // Stands where a value holds itself, so that no later walk runs on and on.
   private object Loop { override def toString: String = "a circular reference" }
@@ -26,14 +39,39 @@ object Plain {
   // The forms hold what a walk has reached: the loop until a form is known, and
   // from then on where that form holds a loop, so what the walk gives never
   // outgrows what it was given.
-  private class Walk {
+  private class Walk(own: Object => Object, root: Object = null) {
     val forms = new IdentityHashMap[Object, Object]()
     forms.put(Loop, Loop)
     var loops = 0
     var formless = false
 
+    // Whether a value goes out as the text it has, and not as what it holds.
+    def isOwn(value: Object): Boolean = own != null && !(value eq root) && hasText(value)
+    def ownForm(value: Object): Object = own(value)
+
     // JSON has no form for this one, which stays.
     def leave(value: Object): Object = { formless = true; value }
+  }
+
+  // The toString that Object has says nothing of a value, nor does the one the
+  // compiler gives a case class, its name with its members.
+  private def hasText(value: Object): Boolean = value match {
+    case parts: Product =>
+      isSmall(parts) && value.toString != parts.productIterator.mkString(parts.productPrefix + "(", ",", ")")
+    case _ => value.getClass.getMethod("toString").getDeclaringClass != classOf[Object]
+  }
+
+  // Whether a text of every member ends, and soon.
+  private def isSmall(value: Any, levels: Int = 4): Boolean = {
+    def all(items: IterableOnce[Any]): Boolean = 0 < levels &&
+      items.iterator.zipWithIndex.forall { case (item, i) => i < 20 && isSmall(item, levels - 1) }
+    value match {
+      case map: JMap[_, _] => all(map.asInstanceOf[JMap[Any, Any]].asScala)
+      case items: java.util.Collection[_] => all(items.asInstanceOf[java.util.Collection[Any]].asScala)
+      case items: Iterable[_] => all(items)
+      case parts: Product => all(parts.productIterator)
+      case _ => true
+    }
   }
 
   private def plainIn(value: Object, walk: Walk): Object = value match {
@@ -90,6 +128,7 @@ object Plain {
     case _ if value.getClass.isArray =>
       plainList(listOf(Iterator.tabulate(java.lang.reflect.Array.getLength(value))(java.lang.reflect.Array.get(value, _))), walk)
     case named: Product if nameless(named) => named.toString
+    case _ if walk.isOwn(value) => walk.ownForm(value)
     case record: Product => plainMap(mapOf(record.productElementNames.zip(record.productIterator)), walk)
     case _ => walk.leave(value)
   }
@@ -177,7 +216,7 @@ object Plain {
       val out = new LinkedHashMap[String, Object]()
       headers.map().forEach((name, values) => out.put(name, String.join(", ", values)))
       out
-    case _ => plain(value) match {
+    case _ => plainRecord(value) match {
       case map: JMap[_, _] => map.asInstanceOf[JMap[String, Object]]
       case list: JList[_] => pairMap(list.asScala.toList)
       case _ => null
@@ -267,7 +306,7 @@ object Plain {
     * IllegalArgumentException names the first value JSON has no form for.
     */
   def jsonBody(body: Object, declared: Boolean): Object = {
-    val walk = new Walk
+    val walk = new Walk(null)
     val value = plainIn(body, walk)
     if (walk.formless) {
       if (!declared && !hasForm(value) && !value.isInstanceOf[BinarySource]) return value

@@ -12,6 +12,7 @@ import JAVAPACKAGE.core.ParamDef;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.utility.Param;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.TransformRequest;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -289,7 +290,8 @@ public class ValidateFeature extends BaseFeature {
     // Nor is `$body`, the raw request body.
     out.remove("$body");
 
-    return body ? TransformRequest.canonicalRequest(ctx.point, out) : out;
+    return body ? TransformRequest.canonicalRequest(ctx.point, Helpers.toMapAny(Plain.bodyForm(out)))
+        : Helpers.toMapAny(Plain.sentForm(out));
   }
 
   // A call through a handle takes its arguments from the entity's match, which

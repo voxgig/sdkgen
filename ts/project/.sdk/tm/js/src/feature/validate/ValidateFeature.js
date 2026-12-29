@@ -2,6 +2,7 @@
 const { ENTITYSPEC } = require('../../Schema')
 
 const { handleArg, paramValue } = require('../../utility/ParamUtility')
+const { bodyForm, queryForm, sentForm } = require('../../utility/PlainUtility')
 const { canonicalRequest } = require('../../utility/TransformRequestUtility')
 
 const { BaseFeature } = require('../base/BaseFeature')
@@ -207,7 +208,19 @@ class ValidateFeature extends BaseFeature {
     // Nor is `$body`, the raw request body.
     delete out.$body
 
-    return body ? canonicalRequest(ctx.point, out) : out
+    if (body) {
+      return canonicalRequest(ctx.point, bodyForm(out))
+    }
+
+    // An object with a text of its own is that text, but in a query what it holds.
+    const sent = queryForm(out)
+    const args = ctx.point?.args || {}
+    for (const { name } of ['params', 'header', 'cookie'].flatMap((kind) => args[kind] || [])) {
+      if (undefined !== out[name]) {
+        sent[name] = sentForm(out[name])
+      }
+    }
+    return sent
   }
 
 

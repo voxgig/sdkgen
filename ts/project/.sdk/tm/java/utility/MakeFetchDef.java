@@ -76,7 +76,7 @@ final class MakeFetchDef {
       }
       catch (IllegalArgumentException err) {
         // The error holds a copy of the body, which one that holds itself would never end.
-        spec.body = Plain.plain(spec.body);
+        spec.body = Plain.bodyForm(spec.body);
         throw ctx.makeError("request_body_encode", err.getMessage());
       }
     }

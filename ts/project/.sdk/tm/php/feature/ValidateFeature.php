@@ -226,7 +226,20 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
         // Nor is `$body`, the raw request body.
         unset($out['$body']);
 
-        return $body ? ProjectNameTransformRequest::canonical_request($ctx->point ?? null, $out) : $out;
+        if ($body) {
+            return ProjectNameTransformRequest::canonical_request($ctx->point ?? null, ProjectNamePlain::bodyForm($out));
+        }
+
+        // An object with a text of its own is that text, but in a query what it holds.
+        $sent = ProjectNamePlain::queryForm($out);
+        foreach (['params', 'header', 'cookie'] as $kind) {
+            foreach ($ctx->point['args'][$kind] ?? [] as ['name' => $name]) {
+                if (isset($out[$name])) {
+                    $sent[$name] = ProjectNamePlain::sentForm($out[$name]);
+                }
+            }
+        }
+        return $sent;
     }
 
     // A call through a handle takes its arguments from the entity's match,

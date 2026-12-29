@@ -46,7 +46,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
 
   var opts = Struct.clone(options) as MutableMap<String, Any?>
   for (id in NAMED) {
-    nameMap(read(opts, id))?.let { place(opts, Option.path(id), it) }
+    nameMap(read(opts, id))?.let { place(opts, Option.path(id), sentForm(it)) }
   }
 
   var config: Map<String, Any?> = ctx.config ?: linkedMapOf()
@@ -230,7 +230,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
       place(opts, Option.path("base"), found["url"])
     }
     variables = overlay(Struct.clone(found["variables"] ?: linkedMapOf<String, Any?>()),
-      nameMap(read(options, "server.variable")))
+      sentForm(nameMap(read(options, "server.variable"))))
     place(opts, Option.path("server.variable"), variables)
   }
 

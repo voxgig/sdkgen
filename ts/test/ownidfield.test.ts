@@ -49,6 +49,7 @@ const { ownIdField, ownIdFields } = loadTemplate('ts/src/feature/test/TestFeatur
   '../../utility/MediaUtility': {},
   '../../utility/TransferUtility': {},
   '../../utility/ParamUtility': paramUtility,
+  '../../utility/PlainUtility': {},
 })
 
 

@@ -442,7 +442,8 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 	ran := 0
 	for _, ent := range plEntities(client) {
 		for _, op := range []string{"Load", "Create", "Update", "Patch", "Remove"} {
-			call := reflect.ValueOf(ent).MethodByName(op + "Typed")
+			// A new entity, as an id that one has loaded comes before a write's own.
+			call := reflect.ValueOf(ent.Make()).MethodByName(op + "Typed")
 			if !call.IsValid() {
 				continue
 			}

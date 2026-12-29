@@ -1597,6 +1597,81 @@ public class PipelineTest {
     assertEquals("a,b", headers.get("x-tags"));
   }
 
+  // An id of a program's own type.
+  record Id(String value) {
+    public String toString() {
+      return value;
+    }
+  }
+
+  static final class Key {
+    public String toString() {
+      return "r2";
+    }
+  }
+
+  record Span(int from, int to) {
+  }
+
+  @Test
+  public void passed_aRecordWithATextOfItsOwnIsThatTextInAUrlAndAHeaderAndItsPartsInABody() {
+    Object[][] cases = {{new Id("a 1"), "a%201", "q=a%201", "a 1", "{\"value\":\"a 1\"}"},
+        {new Span(1, 2), "from,1,to,2", "from=1&to=2", "from,1,to,2", "{\"from\":1,\"to\":2}"}};
+    for (Object[] each : cases) {
+      List<?> sent = (List<?>) asked(fhMap("path", "x/{id}", "params", fhMap("id", each[0]),
+          "query", fhMap("q", each[0]), "headers", fhMap("x-a", each[0])), fhMap());
+      assertTrue(sent.get(1).toString().endsWith("x/" + each[1] + "?" + each[2]), sent.toString());
+      assertEquals(each[3], sent.get(2));
+      assertEquals("{\"v\":" + each[4] + "}", sentBody(fhMap("v", each[0])));
+    }
+  }
+
+  @Test
+  public void passed_anOperationPutsThatTextInItsPathAndTheRecordsPartsInItsBody() {
+    for (String op : SINGLE.keySet()) {
+      Driven driven = new Driven("`body.items`", true);
+      driven.hook = (hooked, name) -> {
+        if ("PrePoint".equals(name)) {
+          Map<String, Object> point = (Map<String, Object>) hooked.out.get("point");
+          point.put("parts", List.of("a", "{id}"));
+          point.put("args", fhMap("params", List.of(fhMap("name", "id", "orig", "id", "reqd", true))));
+        }
+      };
+      Entity ent = driven.run(op, fhMap("id", new Id("r1"), "n", new Id("n1")), null);
+      if (null == ent) {
+        continue;
+      }
+      boolean writes = Set.of("create", "update", "patch").contains(op);
+      assertEquals("http://h/a/r1" + (writes ? "" : "?n=n1"), driven.asked.get("url"), op);
+      assertEquals(writes ? "{\"id\":{\"value\":\"r1\"},\"n\":{\"value\":\"n1\"}}" : null, driven.asked.get("body"), op);
+      ent.match(fhMap("id", new Id("r2")));
+      driven.call(ent, op, fhMap(), null);
+      assertEquals("http://h/a/r2", driven.asked.get("url"), op + " with the entity's own match");
+    }
+  }
+
+  @Test
+  public void passed_testModeFindsTheRecordSuchAnIdNames() {
+    ProjectNameSDK plain = ProjectNameSDK.testSDK(null, null);
+    for (Entity ent : plEntities(plain)) {
+      Object points = Struct.getpath(plain.getRootCtx().config,
+          List.of("entity", ent.getName(), "op", "load", "points"));
+      Object args = Struct.getprop(Struct.getelem(points, 0, null), "args", null);
+      if (1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null))
+          && "id".equals(Struct.getpath(args, "params.0.name")) && null == Struct.getprop(args, "query", null)) {
+        ProjectNameSDK client = ProjectNameSDK.testSDK(
+            fhMap("entity", fhMap(ent.getName(), fhMap("r1", fhMap("id", "r1"), "r2", fhMap("id", "r2")))), null);
+        Entity held = plEntities(client).stream().filter((one) -> ent.getName().equals(one.getName())).findFirst().get();
+        for (Object id : List.of(new Id("r2"), new Key())) {
+          Entity found = (Entity) ((SdkEntity) held).load(fhMap("id", id), null);
+          assertEquals("r2", ((Map<String, Object>) found.data()).get("id"));
+        }
+        return;
+      }
+    }
+    Assumptions.abort("this SDK has no entity loaded by its id alone");
+  }
+
   // A double holds 2^53 and the number after it as one.
   @Test
   public void passed_aLargeWholeNumberGoesOutAsItself() {
@@ -1791,15 +1866,8 @@ public class PipelineTest {
     Entity run(String op, Map<String, Object> arg, Map<String, Object> ctrl) {
       for (Entity ent : plEntities(this.client)) {
         this.ctx = null;
-        SdkEntity all = (SdkEntity) ent;
         try {
-          switch (op) {
-            case "load" -> all.load(arg, ctrl);
-            case "create" -> all.create(arg, ctrl);
-            case "update" -> all.update(arg, ctrl);
-            case "patch" -> all.patch(arg, ctrl);
-            default -> all.remove(arg, ctrl);
-          }
+          this.call(ent, op, arg, ctrl);
         }
         catch (RuntimeException e) {
           if (null != this.ctx) {
@@ -1811,6 +1879,17 @@ public class PipelineTest {
         }
       }
       return null;
+    }
+
+    void call(Entity ent, String op, Map<String, Object> arg, Map<String, Object> ctrl) {
+      SdkEntity all = (SdkEntity) ent;
+      switch (op) {
+        case "load" -> all.load(arg, ctrl);
+        case "create" -> all.create(arg, ctrl);
+        case "update" -> all.update(arg, ctrl);
+        case "patch" -> all.patch(arg, ctrl);
+        default -> all.remove(arg, ctrl);
+      }
     }
   }
 
