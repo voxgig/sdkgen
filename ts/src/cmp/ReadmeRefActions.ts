@@ -22,6 +22,7 @@ const ReadmeRefActions = cmp(function ReadmeRefActions(props: any) {
   const shared = uses.some((use, i) =>
     use.op === uses[i - 1]?.op && use.action === uses[i - 1].action)
   const raw = uses.some((use) => use.needs.some((it) => RAW_BODY === it.name))
+  const bodies = uses.map((use) => use.body).filter((body) => null != body)
 
   Content(`### Actions
 
@@ -29,25 +30,30 @@ An action is an endpoint of this entity that a call uses only when it asks for
 it by name. Pass the name as \`$action\` to the action's operation, beside the
 arguments that the action requires.${shared ? `
 Where several endpoints share a name, the arguments of the call choose one.` : ''}${raw ? `
-\`${RAW_BODY}\` is the whole body of the request.` : ''}
+\`${RAW_BODY}\` is the whole body of the request.` : ''}${0 < bodies.length ? `
+The fields of ${bodies.includes('') ? 'a body' : 'an input type'} are arguments too, and the API definition says
+which ones are required.` : ''}
 
 | Action | Operation | Endpoint | Required arguments |
 | --- | --- | --- | --- |
 `)
 
   for (const use of uses) {
-    Content(`| ${code(use.action)} | ${code(use.op)} | ${code(use.route)} | ${
-      use.needs.map((it) => code(it.name)).join(', ') || 'none'} |
+    const needs = use.needs.map((it) => code(it.name))
+      .concat(null == use.body ? [] : `what ${'' === use.body ? 'the body' : code(use.body)} requires`)
+    Content(`| ${code(use.action)} | ${code(use.op)} | ${code(use.route)} | ${needs.join(', ') || 'none'} |
 `)
   }
 
-  // An action without a file shows best, and one that is a whole file is shown by its slot.
-  const shown = uses.find((use) => null == use.file) ?? uses.find((use) => 'part' === use.file)
+  // An action that the table says all of shows best, and one that is a whole file is shown by its slot.
+  const unfiled = uses.filter((use) => null == use.file)
+  const shown = unfiled.find((use) => null == use.body) ?? unfiled[0] ?? uses.find((use) => 'part' === use.file)
   if (null != shown) {
     const args = shown.needs.map((it) =>
       ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }))
     Content(`
-Call ${code(shown.action)}:
+Call ${code(shown.action)}${null == shown.body ? '' :
+      `, and add what ${'' === shown.body ? 'its body' : code(shown.body)} requires`}:
 
 \`\`\`${targetLanguage(ctx$, target).fence ?? ''}
 ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ...args])}

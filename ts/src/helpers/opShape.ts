@@ -6,7 +6,7 @@ import { pointSegments, pointPlaceholders, pointTerminalParam, pointPathKey } fr
 import { canonKey, canonScalarKey } from './canonType'
 import { RAW_BODY, declaresNoBody, opRawBody } from './media'
 import { isCallerArg, isCredentialArg, pointSelect } from './sentArg'
-import { pointIsGraphql } from './graphqlPoint'
+import { graphqlNeeds, pointIsGraphql } from './graphqlPoint'
 
 import type { TargetOrigins } from '../action/resolve'
 import type { Language } from './language'
@@ -570,10 +570,11 @@ function carriedUses(ent: any): CarriedUse[] {
 }
 
 
-// One endpoint of an action, with what a call of it must give. `file` says how it moves a
-// file: as its whole body or answer, or as a part of its body.
+// One endpoint of an action, with what a call of it must give. `body` names one whose needs
+// the model does not say: an input type, or '' for the request's own. `file` says how it
+// moves a file: as its whole body or answer, or as a part of its body.
 type ActionUse = {
-  op: string, action: string, route: string, needs: OpShapeItem[], file?: 'whole' | 'part',
+  op: string, action: string, route: string, needs: OpShapeItem[], body?: string, file?: 'whole' | 'part',
 }
 
 
@@ -581,30 +582,41 @@ function actionUses(ent: any): ActionUse[] {
   return CANON_OP_ORDER.flatMap((op) => (false === ent?.op?.[op]?.active ? [] :
     each(ent?.op?.[op]?.points || []))
     .filter((pt: any) => false !== pt?.a && '' !== pointAction(pt))
-    .map((pt: any): ActionUse => ({
-      op,
-      action: pointAction(pt),
-      route: pointIsGraphql(pt) ? String(pt.o ?? '') : pointRoute(pt),
-      needs: actionNeeds(ent, op, pt),
-      file: answersBytes(pt) || true === pt.rb?.binary ? 'whole' :
-        (pt.rb?.fields || []).some((part: any) => true === part.binary) ? 'part' : undefined,
-    }))
+    .map((pt: any): ActionUse => {
+      const needs = actionNeeds(ent, op, pt)
+      return {
+        op,
+        action: pointAction(pt),
+        route: pointIsGraphql(pt) ? String(pt.o ?? '') : pointRoute(pt),
+        needs,
+        body: graphqlNeeds(pt).find((v) => '' === v.from)?.type ?? (leavesBody(pt, needs) ? '' : undefined),
+        file: answersBytes(pt) || true === pt.rb?.binary ? 'whole' :
+          (pt.rb?.fields || []).some((part: any) => true === part.binary) ? 'part' : undefined,
+      }
+    })
     .sort((a: ActionUse, b: ActionUse) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0))
+}
+
+
+function leavesBody(pt: any, needs: OpShapeItem[]): boolean {
+  const names: string[] = Array.isArray(pt.bf) ? pt.bf : (pt.rb?.fields || []).map((part: any) => part.name)
+  return false === pt.bf || names.some((name) => !needs.some((it) => name === it.name))
 }
 
 
 // What the endpoint requires, each name that chooses it, and the content of a raw body.
 function actionNeeds(ent: any, opname: string, pt: any): OpShapeItem[] {
   const own = onlyPoint(ent, opname, pt)
-  const exist: string[] = pointSelect(pt)?.exist ?? []
+  const named: string[] = [...new Set([
+    ...pointSelect(pt)?.exist ?? [], ...graphqlNeeds(pt).map((v) => v.from).filter((from) => '' !== from)])]
   // A body that is one name of the data is an array.
   const list = /^`reqdata\.(\w+)`$/.exec(String(pt.t?.req))?.[1]
   return [
     carriedItems([pt]),
     rawItems(own, opname).map((it) => ({ ...it, optional: false })),
-    exist.map((name): OpShapeItem => ({ name, type: ANY, optional: false })),
+    named.map((name): OpShapeItem => ({ name, type: ANY, optional: false })),
   ].reduce(withMore, opRequestShape(own, opname).items)
-    .filter((it) => exist.includes(it.name) || (!it.optional && !it.credential))
+    .filter((it) => named.includes(it.name) || (!it.optional && !it.credential))
     .map((it) => list === it.name && ANY === it.type ? { ...it, type: '`$ARRAY`' } : it)
 }
 

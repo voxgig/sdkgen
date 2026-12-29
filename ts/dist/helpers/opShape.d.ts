@@ -84,6 +84,7 @@ type ActionUse = {
     action: string;
     route: string;
     needs: OpShapeItem[];
+    body?: string;
     file?: 'whole' | 'part';
 };
 declare function actionUses(ent: any): ActionUse[];

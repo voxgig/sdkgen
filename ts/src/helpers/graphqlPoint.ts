@@ -40,6 +40,15 @@ function ownField(point: any, entityName: string, opname: string): boolean {
 }
 
 
+// The type of each variable that a field requires, and the argument it is filled from: ''
+// where that is all of them, as the fields of an input object.
+function graphqlNeeds(point: any): { from: string, type: string }[] {
+  return (point?.gq?.vars || [])
+    .filter((v: any) => String(v.gqltype).endsWith('!'))
+    .map((v: any) => ({ from: v.from ?? '', type: String(v.gqltype).replace(/\W/g, '') }))
+}
+
+
 function pointExist(point: any): string[] {
   const exist = pointSelect(point)?.exist
   return Array.isArray(exist) ? exist.map(String) : []
@@ -109,4 +118,5 @@ export {
   ownPointFirst,
   primaryPoint,
   graphqlDirectSkip,
+  graphqlNeeds,
 }

@@ -494,28 +494,38 @@ function actionUses(ent) {
     return CANON_OP_ORDER.flatMap((op) => (false === ent?.op?.[op]?.active ? [] :
         (0, jostraca_1.each)(ent?.op?.[op]?.points || []))
         .filter((pt) => false !== pt?.a && '' !== pointAction(pt))
-        .map((pt) => ({
-        op,
-        action: pointAction(pt),
-        route: (0, graphqlPoint_1.pointIsGraphql)(pt) ? String(pt.o ?? '') : pointRoute(pt),
-        needs: actionNeeds(ent, op, pt),
-        file: answersBytes(pt) || true === pt.rb?.binary ? 'whole' :
-            (pt.rb?.fields || []).some((part) => true === part.binary) ? 'part' : undefined,
-    }))
+        .map((pt) => {
+        const needs = actionNeeds(ent, op, pt);
+        return {
+            op,
+            action: pointAction(pt),
+            route: (0, graphqlPoint_1.pointIsGraphql)(pt) ? String(pt.o ?? '') : pointRoute(pt),
+            needs,
+            body: (0, graphqlPoint_1.graphqlNeeds)(pt).find((v) => '' === v.from)?.type ?? (leavesBody(pt, needs) ? '' : undefined),
+            file: answersBytes(pt) || true === pt.rb?.binary ? 'whole' :
+                (pt.rb?.fields || []).some((part) => true === part.binary) ? 'part' : undefined,
+        };
+    })
         .sort((a, b) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
+}
+function leavesBody(pt, needs) {
+    const names = Array.isArray(pt.bf) ? pt.bf : (pt.rb?.fields || []).map((part) => part.name);
+    return false === pt.bf || names.some((name) => !needs.some((it) => name === it.name));
 }
 // What the endpoint requires, each name that chooses it, and the content of a raw body.
 function actionNeeds(ent, opname, pt) {
     const own = onlyPoint(ent, opname, pt);
-    const exist = (0, sentArg_1.pointSelect)(pt)?.exist ?? [];
+    const named = [...new Set([
+            ...(0, sentArg_1.pointSelect)(pt)?.exist ?? [], ...(0, graphqlPoint_1.graphqlNeeds)(pt).map((v) => v.from).filter((from) => '' !== from)
+        ])];
     // A body that is one name of the data is an array.
     const list = /^`reqdata\.(\w+)`$/.exec(String(pt.t?.req))?.[1];
     return [
         carriedItems([pt]),
         rawItems(own, opname).map((it) => ({ ...it, optional: false })),
-        exist.map((name) => ({ name, type: ANY, optional: false })),
+        named.map((name) => ({ name, type: ANY, optional: false })),
     ].reduce(withMore, opRequestShape(own, opname).items)
-        .filter((it) => exist.includes(it.name) || (!it.optional && !it.credential))
+        .filter((it) => named.includes(it.name) || (!it.optional && !it.credential))
         .map((it) => list === it.name && ANY === it.type ? { ...it, type: '`$ARRAY`' } : it);
 }
 // Where no parameter is required on every point and the paths differ, the

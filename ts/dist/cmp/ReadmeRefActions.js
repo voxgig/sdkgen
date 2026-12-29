@@ -19,27 +19,34 @@ const ReadmeRefActions = (0, component_1.cmp)(function ReadmeRefActions(props) {
     const code = (text) => '`' + text.replace(/\|/g, '\\|') + '`';
     const shared = uses.some((use, i) => use.op === uses[i - 1]?.op && use.action === uses[i - 1].action);
     const raw = uses.some((use) => use.needs.some((it) => media_1.RAW_BODY === it.name));
+    const bodies = uses.map((use) => use.body).filter((body) => null != body);
     (0, jostraca_1.Content)(`### Actions
 
 An action is an endpoint of this entity that a call uses only when it asks for
 it by name. Pass the name as \`$action\` to the action's operation, beside the
 arguments that the action requires.${shared ? `
 Where several endpoints share a name, the arguments of the call choose one.` : ''}${raw ? `
-\`${media_1.RAW_BODY}\` is the whole body of the request.` : ''}
+\`${media_1.RAW_BODY}\` is the whole body of the request.` : ''}${0 < bodies.length ? `
+The fields of ${bodies.includes('') ? 'a body' : 'an input type'} are arguments too, and the API definition says
+which ones are required.` : ''}
 
 | Action | Operation | Endpoint | Required arguments |
 | --- | --- | --- | --- |
 `);
     for (const use of uses) {
-        (0, jostraca_1.Content)(`| ${code(use.action)} | ${code(use.op)} | ${code(use.route)} | ${use.needs.map((it) => code(it.name)).join(', ') || 'none'} |
+        const needs = use.needs.map((it) => code(it.name))
+            .concat(null == use.body ? [] : `what ${'' === use.body ? 'the body' : code(use.body)} requires`);
+        (0, jostraca_1.Content)(`| ${code(use.action)} | ${code(use.op)} | ${code(use.route)} | ${needs.join(', ') || 'none'} |
 `);
     }
-    // An action without a file shows best, and one that is a whole file is shown by its slot.
-    const shown = uses.find((use) => null == use.file) ?? uses.find((use) => 'part' === use.file);
+    // An action that the table says all of shows best, and one that is a whole file is shown by its slot.
+    const unfiled = uses.filter((use) => null == use.file);
+    const shown = unfiled.find((use) => null == use.body) ?? unfiled[0] ?? uses.find((use) => 'part' === use.file);
     if (null != shown) {
         const args = shown.needs.map((it) => ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }));
         (0, jostraca_1.Content)(`
-Call ${code(shown.action)}:
+Call ${code(shown.action)}${null == shown.body ? '' :
+            `, and add what ${'' === shown.body ? 'its body' : code(shown.body)} requires`}:
 
 \`\`\`${(0, targetLanguage_1.targetLanguage)(ctx$, target).fence ?? ''}
 ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ...args])}

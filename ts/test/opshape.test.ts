@@ -2287,6 +2287,18 @@ describe('an action beside a plain route', () => {
     ['whole', 'whole', 'part', undefined, undefined])
   })
 
+  test('names a body with a field that it does not say it needs', () => {
+    const body = (more: any) => actionUses(job('create', act('a', { params: [box] }, more)))[0].body
+    const form = (name: string) => ({ rb: { kind: 'form', fields: [{ name }] } })
+    deepStrictEqual([{ bf: ['note'] }, { bf: ['box_id', 'note'] }, { bf: false }, form('note')].map(body), ['', '', '', ''])
+    deepStrictEqual([{}, { nb: true }, { bf: ['box_id'] }, form('box_id'), { rb: { kind: 'raw', media: 'text/plain' } }].map(body),
+      [undefined, undefined, undefined, undefined, undefined])
+
+    const input = (gqltype: string, from = '') => body({ k: 'graphql', gq: { vars: [{ name: 'input', from, gqltype }] } })
+    deepStrictEqual([input('NoteInput!'), input('[LineInput!]!')], ['NoteInput', 'LineInput'])
+    deepStrictEqual([input('NoteInput'), input('[LineInput!]'), input('ID!', 'id')], [undefined, undefined, undefined])
+  })
+
   test('needs nothing that the client sends by itself', () => {
     const ent = job('create', plain, act('launch', { params: [box], header: [
       { n: 'x_api_key', or: 'X-API-Key', t: '`$STRING`', r: true }, { n: 'x_client', or: 'X-Client', t: '`$STRING`', r: true },
@@ -2300,8 +2312,11 @@ describe('an action beside a plain route', () => {
     }, { 'x-client': 'c1' }))[0][3], 'box_id')
   })
 
-  test('of a GraphQL operation is named by its field', () => {
-    const point = { k: 'graphql', m: 'POST', o: 'jobLaunch', gq: { field: 'jobLaunch' }, q: { $action: 'launch' } }
-    deepStrictEqual(uses(job('update', point)), [['update', 'launch', 'jobLaunch', '']])
+  test('of a GraphQL operation is named by its field, and needs what fills its variables', () => {
+    const vars = [{ name: 'jobId', from: 'job_id', gqltype: 'ID!' }, { name: 'note', from: 'note', gqltype: 'String' }]
+    const point = {
+      k: 'graphql', m: 'POST', o: 'jobLaunch', gq: { field: 'jobLaunch', vars }, q: { $action: 'launch', exist: ['job_id'] },
+    }
+    deepStrictEqual(uses(job('update', point)), [['update', 'launch', 'jobLaunch', 'job_id']])
   })
 })

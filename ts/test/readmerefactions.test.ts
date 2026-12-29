@@ -11,7 +11,7 @@ const KIT = 'kit'
 // What the table holds of each entity of actionEntities: a row is an action,
 // its operation, its endpoint and what it requires.
 const ROWS: Record<string, string[][]> = {
-  Badge: [['rename', 'update', 'PUT /badge/{id}/name', 'id, X-Reason']],
+  Badge: [['rename', 'update', 'PUT /badge/{id}/name', 'id, X-Reason, what the body requires']],
   Crew: [['create_with_list', 'create', 'POST /crew/createWithList', 'members']],
   Depot: [['inventory', 'load', 'GET /depot/inventory', 'none']],
   Lease: [['release', 'remove', 'DELETE /lease/{id}/hold', 'id']],
@@ -23,7 +23,7 @@ const ROWS: Record<string, string[][]> = {
   ],
   Scan: [
     ['image', 'load', 'GET /scan/{id}/image', 'id'],
-    ['upload', 'create', 'POST /scan/{id}/upload', 'id'],
+    ['upload', 'create', 'POST /scan/{id}/upload', 'id, what the body requires'],
   ],
 }
 
@@ -85,7 +85,7 @@ describe('the actions section of each REFERENCE', () => {
         const here = target + ' ' + name
         strictEqual(fence, bundledLanguage(target).fence, here)
         ok(new RegExp('(?:\\b|_)' + op + '\\b', 'i').test(shown), here + ' calls no ' + op + ':\n' + code)
-        for (const word of ['$action', action, ...('none' === needs ? [] : needs.split(', '))]) {
+        for (const word of ['$action', action, ...needs.split(', ').filter((need) => !/^(none|what .*)$/.test(need))]) {
           ok(shown.includes(word), here + ' passes no ' + word + ':\n' + code)
         }
       }
@@ -102,6 +102,38 @@ describe('the actions section of each REFERENCE', () => {
     const { Scan, Crew } = (await written(actionEntities())).ts
     ok(Scan.text.includes('To move the file of `image`,'), Scan.text)
     ok(!Crew.text.includes('To move the file'), Crew.text)
+  })
+
+
+  // The model names the fields of an action's body, and of a GraphQL input its type alone.
+  test('says where the API definition holds what a body requires', async () => {
+    const call = (action: string, vars: any[], exist: string[] = []) => ({
+      k: 'graphql', m: 'POST', o: action + 'Suite', q: { $action: action, exist },
+      gq: { optype: 'mutation', field: action + 'Suite', doc: '', vars }, t: { req: '`reqdata`', res: '`body.data`' },
+    })
+    const id = { name: 'id', from: 'id', gqltype: 'ID!' }
+    const suite = (name: string, ...points: any[]) => `main: kit: entity: ${name}: ${JSON.stringify({
+      alias: { field: {} }, name, fields: {}, op: { create: { name: 'create', points } },
+    })}\n`
+    const source = suite('suite', call('hold', [id, { name: 'input', from: '', gqltype: '[HoldInput!]!' }], ['id'])) +
+      suite('check', call('audit', [{ name: 'input', from: '', gqltype: 'AuditInput!' }]),
+        call('close', [id, { name: 'input', from: '', gqltype: 'CloseInput' }], ['id']))
+
+    const said = 'are arguments too, and the API definition says which ones are required.'
+    const text = (section: Section) => section.text.replace(/\s+/g, ' ')
+    for (const [target, sections] of Object.entries(await written(actionEntities() + source))) {
+      deepStrictEqual(Object.entries(sections).filter(([, section]) => text(section).includes(said))
+        .map(([name, section]) => [name, /The fields of (.*?) are/.exec(text(section))![1], /Call (.*?):/.exec(text(section))![1]]), [
+        ['Badge', 'a body', '`rename`, and add what its body requires'],
+        ['Check', 'an input type', '`close`'],
+        ['Scan', 'a body', '`upload`, and add what its body requires'],
+        ['Suite', 'an input type', '`hold`, and add what `HoldInput` requires'],
+      ], target)
+      deepStrictEqual([sections.Suite.rows, sections.Check.rows], [
+        [['hold', 'create', 'holdSuite', 'id, what HoldInput requires']],
+        [['audit', 'create', 'auditSuite', 'what AuditInput requires'], ['close', 'create', 'closeSuite', 'id']],
+      ], target)
+    }
   })
 
 
