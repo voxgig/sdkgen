@@ -2504,8 +2504,9 @@ main: kit: feature: station: {
   function testFiles(out: Record<string, string>, target: string): [string, string][] {
     return filesFor(out, target)
       .filter(([n]) => !['ts', 'js'].includes(target) || /\.test\.(ts|js)$/.test(n))
-      // rust's crate root of the entity tests holds module lines alone.
-      .filter(([n]) => 'rust/tests/entity/main.rs' !== n)
+      // rust's crate of entity tests also holds its root, module lines alone, and
+      // a test that never goes live.
+      .filter(([n]) => !/^rust\/tests\/entity\/(main|answer_test)\.rs$/.test(n))
       .filter(([n]) => /(entity|direct)/i.test(n) &&
         (/test/i.test(n) || /\.t$/.test(n)) &&
         !/\.(json|md|txt|ya?ml)$/i.test(n))
@@ -8193,7 +8194,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       .filter((m) => 'common' !== m).sort()
     deepStrictEqual(declared, written, 'rust: the crate root and the files it builds differ')
     for (const [path, src] of modules) {
-      ok(/^use crate::common::\*;$/m.test(src) && !/^mod common;$/m.test(src),
+      ok(/^use crate::common::(\*|\w+);$/m.test(src) && !/^mod common;$/m.test(src),
         'rust: ' + path + ' does not reach the shared helpers through the crate root')
     }
   })
@@ -8205,7 +8206,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const model = makeModel(['rust'])
     const retired = supersededPaths(model, model.main[KIT].target.rust)
     const moved = filesFor(await generate(['rust']), 'rust').map(([p]) => p.slice('rust/'.length))
-      .filter((p) => /^tests\/entity\/[^/]+\.rs$/.test(p) && !p.endsWith('/main.rs'))
+      .filter((p) => /^tests\/entity\/[^/]+_(entity|direct)_test\.rs$/.test(p))
       .map((p) => p.replace(/^tests\/entity\//, 'tests/'))
     ok(0 < moved.length, 'rust: no entity or direct test under tests/entity/')
     deepStrictEqual(moved.filter((p) => !retired.includes(p)), [],
