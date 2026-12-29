@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -224,6 +225,20 @@ ${eVar} = client.${pyAccessor(ent.Name)}()
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const arg = `{
+${args.map((it) => `    ${litString(LANG, it.name)}: ${pyLit(it.type, it.text)},\n`).join('')}}`
+          return 'list' === op ? `results = client.${pyAccessor(ent.Name)}().list(${arg})
+for ${eVar} in results:
+    print(${eVar}.data_get())` :
+            `result = client.${pyAccessor(ent.Name)}().${op}(${arg})`
+        },
+      })
 
 
       if (opnames.length > 0) {

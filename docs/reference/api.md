@@ -186,6 +186,24 @@ model does not record that. An entity gets the table where one of its fields
 has a type or a need of its own in some operation, and where some operation
 takes a field.
 
+#### `ReadmeRefActions` and `ReadmeEntityActions`
+
+```ts
+ReadmeRefActions({ target, entity, call: (op, args) => rubyCall(op, args) })
+```
+
+An entity's actions in a target's documents: the endpoints that a call uses
+only when it names one with `$action`. Each bundled `ReadmeRef` calls
+`ReadmeRefActions` inside the entity's section of `REFERENCE.md`, after the
+tables of its fields. The section lists each action with its operation, its
+endpoint, and the arguments that the endpoint requires, then shows one call.
+`call` writes that call in the target's language, from the operation's name
+and the arguments to pass, each as `{ name, type, text }`: its name, its
+canonical type, and the text to show where its type holds a text. Each bundled
+`ReadmeEntity` calls `ReadmeEntityActions({ entity })` after the table of
+operations, to say that the entity has actions and to link to `REFERENCE.md`.
+Both write nothing for an entity without an action.
+
 #### `ReadmeRefServers`
 
 The servers section of a target's `REFERENCE.md`, which each per-language

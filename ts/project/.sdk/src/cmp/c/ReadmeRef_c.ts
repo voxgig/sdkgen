@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -223,6 +224,24 @@ Entity* ${evar} = ${acc}(client, NULL);
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const list = 'list' === op
+          return `Entity* ${evar} = ${acc}(client, NULL);
+${list ? 'Entity** results' : 'Entity* result'} = ${evar}->vt->${op}(${evar}, cmap(${args.length},
+${args.map((it) => `    ${cString(it.name)}, ${cLit(it.type, it.text)}`).join(',\n')}
+), NULL, &err);
+${list ? `for (size_t i = 0; results && results[i]; i++) {
+    printf("%s\\n", voxgig_to_json(results[i]->vt->data(results[i], NULL)));
+}` : `if (result) {
+    printf("%s\\n", voxgig_to_json(result->vt->data(result, NULL)));
+}`}`
+        },
+      })
 
 
       // Operation details

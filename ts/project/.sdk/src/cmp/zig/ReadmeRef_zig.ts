@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -240,6 +241,24 @@ const ${eVar} = client.${method}(h.vnull());
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const print = 'std.debug.print("{s}\\n", .{h.stringify(result.asEntity().data(null))})'
+          return `switch (client.${method}(h.vnull()).${op}(h.jo(&.{
+${args.map((it) => `    .{ ${JSON.stringify(it.name)}, ${zigLit(it.type, it.text)} },\n`).join('')}}), h.vnull())) {
+${'list' === op ? `    .ok => |results| {
+        for (results) |result| {
+            ${print};
+        }
+    },` : `    .ok => |result| ${print},`}
+    .err => |e| std.debug.print("${op} failed: {s}\\n", .{e.msg}),
+}`
+        },
+      })
 
 
       // Operation details

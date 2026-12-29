@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -249,6 +249,22 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const list = 'list' === op
+          return `(def ${list ? 'results' : 'result'}
+  (e-${eLow}/${op} (api/${clojureAccessor(eLow)} client nil)
+    (vs/jm
+${args.map((it) => `      ${cljString(it.name)} ${cljLit(it.type, it.text)}`).join('\n')})
+    nil))${list ? `
+(doseq [${eLow} results]
+  (println ((:data-get ${eLow}))))` : ''}`
+        },
+      })
 
 
       // Operation details

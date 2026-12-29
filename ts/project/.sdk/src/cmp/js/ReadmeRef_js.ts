@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -10,7 +10,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue, quickOptions } from './utility_js'
+import { exampleLiteral, exampleValue, quickOptions } from './utility_js'
 import { fileLang } from './fileexample_js'
 
 import { LANG, jsKey, jsObject } from './Language_js'
@@ -269,6 +269,15 @@ const ${eVar} = client.${ent.Name}()
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) =>
+          `const ${'list' === op ? 'results' : 'result'} = await client.${ent.Name}().${op}({
+${args.map((it) => `  ${jsKey(it.name)}: ${exampleLiteral(it.type, it.text)},\n`).join('')}})`,
+      })
 
 
       // Operation details

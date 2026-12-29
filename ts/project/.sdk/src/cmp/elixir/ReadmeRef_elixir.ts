@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -211,6 +211,15 @@ ${eVar} = ${Name}.${eCall}(sdk)
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) =>
+          `${'list' === op ? entityListVar(eVar, LANG) : eVar} = ${Name}.Entity.${EName}.${op}(${eVar}, ${Name}.Helpers.deep(%{
+${args.map((it) => `  ${elixirString(it.name)} => ${elixirLit(it.type, it.text)},\n`).join('')}}))`,
+      })
 
 
       // Operation details

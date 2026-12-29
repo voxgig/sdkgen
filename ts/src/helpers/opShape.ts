@@ -5,7 +5,8 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 import { pointSegments, pointPlaceholders, pointTerminalParam, pointPathKey } from './pointPath'
 import { canonKey, canonScalarKey } from './canonType'
 import { RAW_BODY, declaresNoBody, opRawBody } from './media'
-import { isCallerArg, isCredentialArg } from './sentArg'
+import { isCallerArg, isCredentialArg, pointSelect } from './sentArg'
+import { pointIsGraphql } from './graphqlPoint'
 
 import type { TargetOrigins } from '../action/resolve'
 import type { Language } from './language'
@@ -569,6 +570,45 @@ function carriedUses(ent: any): CarriedUse[] {
 }
 
 
+// One endpoint of an action, with what a call of it must give. `file` says how it moves a
+// file: as its whole body or answer, or as a part of its body.
+type ActionUse = {
+  op: string, action: string, route: string, needs: OpShapeItem[], file?: 'whole' | 'part',
+}
+
+
+function actionUses(ent: any): ActionUse[] {
+  return CANON_OP_ORDER.flatMap((op) => (false === ent?.op?.[op]?.active ? [] :
+    each(ent?.op?.[op]?.points || []))
+    .filter((pt: any) => false !== pt?.a && '' !== pointAction(pt))
+    .map((pt: any): ActionUse => ({
+      op,
+      action: pointAction(pt),
+      route: pointIsGraphql(pt) ? String(pt.o ?? '') : pointRoute(pt),
+      needs: actionNeeds(ent, op, pt),
+      file: answersBytes(pt) || true === pt.rb?.binary ? 'whole' :
+        (pt.rb?.fields || []).some((part: any) => true === part.binary) ? 'part' : undefined,
+    }))
+    .sort((a: ActionUse, b: ActionUse) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0))
+}
+
+
+// What the endpoint requires, each name that chooses it, and the content of a raw body.
+function actionNeeds(ent: any, opname: string, pt: any): OpShapeItem[] {
+  const own = onlyPoint(ent, opname, pt)
+  const exist: string[] = pointSelect(pt)?.exist ?? []
+  // A body that is one name of the data is an array.
+  const list = /^`reqdata\.(\w+)`$/.exec(String(pt.t?.req))?.[1]
+  return [
+    carriedItems([pt]),
+    rawItems(own, opname).map((it) => ({ ...it, optional: false })),
+    exist.map((name): OpShapeItem => ({ name, type: ANY, optional: false })),
+  ].reduce(withMore, opRequestShape(own, opname).items)
+    .filter((it) => exist.includes(it.name) || (!it.optional && !it.credential))
+    .map((it) => list === it.name && ANY === it.type ? { ...it, type: '`$ARRAY`' } : it)
+}
+
+
 // Where no parameter is required on every point and the paths differ, the
 // entity's own route alone, so that an example reaches a route.
 function opParams(op: any): any[] {
@@ -918,10 +958,14 @@ function requestShape(ent: any, opname: string, typed: boolean):
 }
 
 
+function onlyPoint(ent: any, opname: string, pt: any): any {
+  return { ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } }
+}
+
+
 function pointRequestShape(ent: any, opname: string, pt: any):
   { items: OpShapeItem[], fromParams: boolean } {
-  return opRequestShape({ ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } },
-    opname)
+  return opRequestShape(onlyPoint(ent, opname, pt), opname)
 }
 
 
@@ -1465,6 +1509,7 @@ export {
   withMore,
   carriedItems,
   carriedUses,
+  actionUses,
   deriveEntityNames,
   entityCollection,
   opTypeName,
@@ -1517,6 +1562,7 @@ export {
 }
 
 export type {
+  ActionUse,
   BinarySlot,
   DirectRoute,
   OpShapeItem,

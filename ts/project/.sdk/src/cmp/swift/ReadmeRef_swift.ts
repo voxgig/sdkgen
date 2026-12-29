@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityClassName, entityCollection, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -233,6 +234,23 @@ let ${eVar} = client.${accessor}()
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const arg = `VMap([
+${args.map((it) => `    (${swiftString(it.name)}, ${swiftLit(it.type, it.text)})`).join(',\n')}
+])`
+          return 'list' === op ? `let results = try client.${accessor}().list(${arg}, nil)
+for item in results.asList?.items ?? [] {
+    if let entity = item.asNative as? Entity {
+        print(entity.data())
+    }
+}` : `let result = try client.${accessor}().${op}(${arg}, nil)`
+        },
+      })
 
 
       // Operation details

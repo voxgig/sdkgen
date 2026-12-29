@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -235,6 +236,20 @@ let ${fn} = Sdk_client.${fn} client Noval
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const call = `(Sdk_client.${fn} client Noval).e_${op} (jo [
+${args.map((it) => `    ("${ocamlString(it.name)}", ${ocamlLit(it.type, it.text)});\n`).join('')}]) Noval`
+          return 'list' === op ? `let results = ${call} in
+List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) results` :
+            `let result = ${call}
+let result_data = result.e_data_get ()`
+        },
+      })
 
 
       // Operation details

@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -10,7 +10,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue, goOptionRef, goVarName, goObject, quickOptions } from './utility_go'
+import { exampleLiteral, exampleValue, goOptionRef, goVarName, goObject, quickOptions } from './utility_go'
 import { fileLang } from './fileexample_go'
 
 import { LANG, goModule, goAccessor } from './Language_go'
@@ -259,6 +259,23 @@ fmt.Println(${eVar}.GetName()) // "${ent.name}"
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const list = 'list' === op
+          return `${list ? 'results' : 'result'}, err := client.${goAccessor(ent.Name)}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(map[string]any{
+${args.map((it) => `    ${litString(LANG, it.name)}: ${exampleLiteral(it.type, it.text)},\n`).join('')}}, nil)
+if err != nil {
+    panic(err)
+}
+${list ? `for _, item := range results.([]any) {
+    fmt.Println(item.(sdk.Entity).Data())
+}` : 'fmt.Println(result.(sdk.Entity).Data())'}`
+        },
+      })
 
 
       if (opnames.length > 0) {

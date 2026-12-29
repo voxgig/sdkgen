@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -228,6 +229,21 @@ auto ${acc} = client->${acc}();
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const arg = `vmap({
+${args.map((it) => `    {"${cppEscape(it.name)}", ${cppLit(it.type, it.text)}},\n`).join('')}})`
+          return 'list' === op ? `std::vector<SdkEntityPtr> results = client->${acc}()->list(${arg}, Value::undef());
+for (const auto& ${acc} : results) {
+  std::cout << Struct::jsonify(${acc}->data()) << std::endl;
+}` : `SdkEntityPtr result = client->${acc}()->${op}(${arg}, Value::undef());
+std::cout << Struct::jsonify(result->data()) << std::endl;`
+        },
+      })
 
 
       // Operation details

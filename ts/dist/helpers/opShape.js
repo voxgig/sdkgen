@@ -7,6 +7,7 @@ exports.matchBodyFields = matchBodyFields;
 exports.withMore = withMore;
 exports.carriedItems = carriedItems;
 exports.carriedUses = carriedUses;
+exports.actionUses = actionUses;
 exports.deriveEntityNames = deriveEntityNames;
 exports.entityCollection = entityCollection;
 exports.opTypeName = opTypeName;
@@ -62,6 +63,7 @@ const pointPath_1 = require("./pointPath");
 const canonType_1 = require("./canonType");
 const media_1 = require("./media");
 const sentArg_1 = require("./sentArg");
+const graphqlPoint_1 = require("./graphqlPoint");
 const _entityCollCache = new WeakMap();
 function entityCollection(model) {
     if (null == model || 'object' !== typeof model) {
@@ -488,6 +490,34 @@ function carriedUses(ent) {
     }
     return [...found.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
+function actionUses(ent) {
+    return CANON_OP_ORDER.flatMap((op) => (false === ent?.op?.[op]?.active ? [] :
+        (0, jostraca_1.each)(ent?.op?.[op]?.points || []))
+        .filter((pt) => false !== pt?.a && '' !== pointAction(pt))
+        .map((pt) => ({
+        op,
+        action: pointAction(pt),
+        route: (0, graphqlPoint_1.pointIsGraphql)(pt) ? String(pt.o ?? '') : pointRoute(pt),
+        needs: actionNeeds(ent, op, pt),
+        file: answersBytes(pt) || true === pt.rb?.binary ? 'whole' :
+            (pt.rb?.fields || []).some((part) => true === part.binary) ? 'part' : undefined,
+    }))
+        .sort((a, b) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
+}
+// What the endpoint requires, each name that chooses it, and the content of a raw body.
+function actionNeeds(ent, opname, pt) {
+    const own = onlyPoint(ent, opname, pt);
+    const exist = (0, sentArg_1.pointSelect)(pt)?.exist ?? [];
+    // A body that is one name of the data is an array.
+    const list = /^`reqdata\.(\w+)`$/.exec(String(pt.t?.req))?.[1];
+    return [
+        carriedItems([pt]),
+        rawItems(own, opname).map((it) => ({ ...it, optional: false })),
+        exist.map((name) => ({ name, type: ANY, optional: false })),
+    ].reduce(withMore, opRequestShape(own, opname).items)
+        .filter((it) => exist.includes(it.name) || (!it.optional && !it.credential))
+        .map((it) => list === it.name && ANY === it.type ? { ...it, type: '`$ARRAY`' } : it);
+}
 // Where no parameter is required on every point and the paths differ, the
 // entity's own route alone, so that an example reaches a route.
 function opParams(op) {
@@ -764,8 +794,11 @@ function requestShape(ent, opname, typed) {
         fromParams: false,
     };
 }
+function onlyPoint(ent, opname, pt) {
+    return { ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } };
+}
 function pointRequestShape(ent, opname, pt) {
-    return opRequestShape({ ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } }, opname);
+    return opRequestShape(onlyPoint(ent, opname, pt), opname);
 }
 function exampleRequired(ent, opname) {
     const { items, pt } = exampleReach(ent, opname);

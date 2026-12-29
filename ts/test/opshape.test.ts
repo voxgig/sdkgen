@@ -16,7 +16,7 @@ import {
   fileExampleText,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
-import { carriedUses, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
+import { actionUses, carriedUses, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
 import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
@@ -2241,5 +2241,67 @@ describe('an action beside a plain route', () => {
     deepStrictEqual(opTypeShape(job('create', act('launch', { params: [box] })), 'create').actions, [])
     deepStrictEqual(opTypeShape(job('create', plain), 'create').actions, [])
     deepStrictEqual(opTypeShape(job('create'), 'load').actions, [])
+  })
+
+
+  const uses = (ent: any) => actionUses(ent).map((use: any) =>
+    [use.op, use.action, use.route, use.needs.map((it: any) => it.name).join(' ')])
+
+  test('is listed by operation and name, a row for each route, with what the route requires', () => {
+    const ent = job('create', plain, act('launch', { params: [box, param('zone', false)] }),
+      act('attach', { params: [box], header: [{ n: 'reason', or: 'X-Reason', t: '`$STRING`', r: true }] }),
+      act('launch', { params: [box, param('id')] }))
+    ent.op.load = job('load', act('schema', {}, { m: 'GET' })).op.load
+    deepStrictEqual(uses(ent), [
+      ['load', 'schema', 'GET /boxes/{box_id}/jobs/schema', ''],
+      ['create', 'attach', 'POST /boxes/{box_id}/jobs/attach', 'box_id reason'],
+      ['create', 'launch', 'POST /boxes/{box_id}/jobs/launch', 'box_id'],
+      ['create', 'launch', 'POST /boxes/{box_id}/jobs/launch', 'box_id id'],
+    ])
+    deepStrictEqual(uses(job('create', plain)), [])
+    deepStrictEqual(uses({ name: 'job' }), [])
+  })
+
+  test('is not listed where it, or its operation, is switched off', () => {
+    const ent = job('create', plain, act('launch', {}, { a: false }), act('attach'))
+    deepStrictEqual(uses(ent).map((use) => use[1]), ['attach'])
+    ent.op.create.active = false
+    deepStrictEqual(uses(ent), [])
+  })
+
+  test('needs a name that chooses it, typed as an array where that name is the whole body', () => {
+    const needs = (more: any) => actionUses(job('create', act('import', {}, more)))[0].needs
+      .map((it: any) => [it.name, it.type])
+    deepStrictEqual(needs({ q: { $action: 'import', exist: ['jobs'] }, bf: ['jobs'], t: { req: '`reqdata.jobs`' } }),
+      [['jobs', '`$ARRAY`']])
+    deepStrictEqual(needs({ q: { $action: 'import', exist: ['jobs'] }, bf: ['jobs'], t: { req: '`reqdata`' } }),
+      [['jobs', '`$ANY`']])
+    deepStrictEqual(needs({ rb: { kind: 'raw', media: 'text/plain' } }), [['$body', '`$STRING`']])
+  })
+
+  test('says how it moves a file', () => {
+    const image = { kind: 'raw', media: 'image/png', binary: true }
+    const parts = (binary: boolean) => ({ rb: { kind: 'multipart', fields: [{ name: 'note' }, { name: 'file', binary }] } })
+    deepStrictEqual(actionUses(job('create', act('a', {}, { rb: image }), act('b', {}, { rs: image }),
+      act('c', {}, parts(true)), act('d', {}, parts(false)), act('e'))).map((use: any) => use.file),
+    ['whole', 'whole', 'part', undefined, undefined])
+  })
+
+  test('needs nothing that the client sends by itself', () => {
+    const ent = job('create', plain, act('launch', { params: [box], header: [
+      { n: 'x_api_key', or: 'X-API-Key', t: '`$STRING`', r: true }, { n: 'x_client', or: 'X-Client', t: '`$STRING`', r: true },
+    ] }, { q: { $action: 'launch', exist: ['box_id', 'x_api_key', 'x_client'] } }))
+    const model = (info: any, headers: any) => applyFacts({
+      name: 'shop', main: { kit: { info, config: { headers }, entity: { job: JSON.parse(JSON.stringify(ent)) } } },
+    }).main.kit.entity.job
+    deepStrictEqual(uses(model({}, {}))[0][3], 'box_id x_api_key x_client')
+    deepStrictEqual(uses(model({
+      auth: true, scheme: { key: { type: 'apiKey', in: 'header', name: 'X-API-Key' } }, requirement: [['key']],
+    }, { 'x-client': 'c1' }))[0][3], 'box_id')
+  })
+
+  test('of a GraphQL operation is named by its field', () => {
+    const point = { k: 'graphql', m: 'POST', o: 'jobLaunch', gq: { field: 'jobLaunch' }, q: { $action: 'launch' } }
+    deepStrictEqual(uses(job('update', point)), [['update', 'launch', 'jobLaunch', '']])
   })
 })

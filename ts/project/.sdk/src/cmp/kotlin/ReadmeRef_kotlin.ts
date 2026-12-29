@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -248,6 +248,21 @@ val ${eVar} = client.${accessor}(null)
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const arg = `mutableMapOf<String, Any?>(
+${args.map((it) => `    ${kotlinString(it.name)} to ${kotlinLit(it.type, it.text)}`).join(',\n')}
+)`
+          return 'list' === op ? `val results = client.${accessor}(null).list(${arg}, null) as List<*>
+for (item in results) {
+    println((item as SdkEntity).data())
+}` : `val result = client.${accessor}(null).${op}(${arg}, null)`
+        },
+      })
 
 
       // Operation details

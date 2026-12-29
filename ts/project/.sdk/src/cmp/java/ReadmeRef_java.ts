@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -238,6 +238,23 @@ SdkEntity ${eVar} = client.${accessor}(null);
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) => {
+          const items = javaMapItems(args)
+          const map = javaMap(items.length)
+          const arg = `${map.open}
+${items.map((it: any) => '    ' + map.pair(`${JSON.stringify(it.name)}, ${javaLit(it.type, it.text)}`)).join(',\n')}
+)`
+          return 'list' === op ? `List<?> results = (List<?>) client.${accessor}(null).list(${arg}, null);
+for (Object item : results) {
+    System.out.println(((SdkEntity) item).data());
+}` : `Object result = client.${accessor}(null).${op}(${arg}, null);`
+        },
+      })
 
 
       // Operation details

@@ -3479,6 +3479,68 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
     entity('vault', 'STRING', [['vault', 'id']], 'backup', '_id')
 }
 
+// Entities whose endpoints are actions, each entity's first of another
+// operation. They take an argument of every type, names that are no
+// identifiers, a header, a body that is an array or a text, and a file, and
+// two of them share a name.
+function actionEntities(): string {
+  const arg = (k: string, n: string, type = 'STRING') => ({ k, n, or: n, r: true, t: '`$' + type + '`' })
+  const id = arg('param', 'id')
+  const point = (route: string, action: string, args: any[] = [], more: any = {}, exist: string[] = []) => {
+    const [m, o] = route.split(' ')
+    const placed = (k: string) => args.filter((a) => k === a.k)
+    return {
+      g: { params: placed('param'), query: placed('query'), header: placed('header') }, m, o,
+      s: o.slice(1).split('/').map((seg) => seg.startsWith('{') ? { var: seg.slice(1, -1) } : { lit: seg }),
+      q: { ...('' === action ? {} : { $action: action }), exist: [...args.map((a) => a.n), ...exist] },
+      t: { req: '`reqdata`', res: '`body`' },
+      ...more,
+    }
+  }
+  const entities: Record<string, Record<string, any[]>> = {
+    badge: { update: [point('PUT /badge/{id}/name', 'rename', [id, arg('header', 'X-Reason')], { bf: ['title'] })] },
+    crew: {
+      create: [point('POST /crew/createWithList', 'create_with_list', [],
+        { bf: ['members'], t: { req: '`reqdata.members`', res: '`body`' } }, ['members'])],
+    },
+    depot: { load: [point('GET /depot/inventory', 'inventory')] },
+    lease: { remove: [point('DELETE /lease/{id}/hold', 'release', [id])] },
+    note: {
+      patch: [point('PATCH /note/{id}/text', 'append', [id], { rb: { kind: 'raw', media: 'text/plain' } })],
+    },
+    parcel: {
+      list: [point('GET /parcel/track', 'track', [
+        arg('query', 'codes', 'ARRAY'), arg('query', 'area', 'OBJECT'), arg('query', 'limit', 'INTEGER'),
+        arg('query', 'weight', 'NUMBER'), arg('query', 'open', 'BOOLEAN'), arg('query', '$filter'),
+        arg('query', 'page[size]', 'ANY')])],
+      load: [point('GET /parcel/{id}', '', [id])],
+    },
+    roster: {
+      create: [point('POST /roster/{id}/clone', 'clone', [id]),
+        point('POST /league/{league_id}/roster/{id}/clone', 'clone', [arg('param', 'league_id'), id])],
+    },
+    scan: {
+      load: [point('GET /scan/{id}/image', 'image', [id],
+        { rs: { kind: 'raw', media: 'image/png', binary: true } })],
+      create: [point('POST /scan/{id}/upload', 'upload', [id],
+        { rb: { kind: 'multipart', fields: [{ name: 'title' }, { name: 'file', binary: true }] } })],
+    },
+  }
+  const field = (n: string) => ({ h: n, n, r: false, t: '`$STRING`' })
+  return Object.entries(entities).map(([name, ops]) => {
+    const flow = 'Basic' + name.charAt(0).toUpperCase() + name.slice(1) + 'Flow'
+    return `
+main: kit: entity: ${name}: ${JSON.stringify({
+      alias: { field: {} }, name, id: { field: 'id', name: 'id' },
+      fields: { id: field('id'), title: field('title') },
+      op: Object.fromEntries(Object.entries(ops).map(([op, points]) => [op, { name: op, points }])),
+    })}
+main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
+`
+  }).join('')
+}
+
+
 const TS_CONFIG_LITERAL = /^\s*entity: Record<string, any> = \{/m
 
 
@@ -3495,6 +3557,7 @@ export {
   wideModel,
   WIDE_WIDTHS,
   matchSlotModel,
+  actionEntities,
   STAGE,
   SCAFFOLD,
   toolchain,

@@ -1,0 +1,72 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.ReadmeEntityActions = exports.ReadmeRefActions = void 0;
+const jostraca_1 = require("jostraca");
+const component_1 = require("../helpers/component");
+const codec_1 = require("../helpers/codec");
+const media_1 = require("../helpers/media");
+const opShape_1 = require("../helpers/opShape");
+const targetLanguage_1 = require("../helpers/targetLanguage");
+// An entity's actions, inside its REFERENCE entry, with a call of one. `call` writes that
+// call in the target's words, from its operation and its arguments: each has a name, a type
+// and the `text` that a value of a text type holds.
+const ReadmeRefActions = (0, component_1.cmp)(function ReadmeRefActions(props) {
+    const { ctx$, target, entity, call } = props;
+    const uses = (0, opShape_1.actionUses)(entity);
+    if (0 === uses.length) {
+        return;
+    }
+    const code = (text) => '`' + text.replace(/\|/g, '\\|') + '`';
+    const shared = uses.some((use, i) => use.op === uses[i - 1]?.op && use.action === uses[i - 1].action);
+    const raw = uses.some((use) => use.needs.some((it) => media_1.RAW_BODY === it.name));
+    (0, jostraca_1.Content)(`### Actions
+
+An action is an endpoint of this entity that a call uses only when it asks for
+it by name. Pass the name as \`$action\` to the action's operation, beside the
+arguments that the action requires.${shared ? `
+Where several endpoints share a name, the arguments of the call choose one.` : ''}${raw ? `
+\`${media_1.RAW_BODY}\` is the whole body of the request.` : ''}
+
+| Action | Operation | Endpoint | Required arguments |
+| --- | --- | --- | --- |
+`);
+    for (const use of uses) {
+        (0, jostraca_1.Content)(`| ${code(use.action)} | ${code(use.op)} | ${code(use.route)} | ${use.needs.map((it) => code(it.name)).join(', ') || 'none'} |
+`);
+    }
+    // An action without a file shows best, and one that is a whole file is shown by its slot.
+    const shown = uses.find((use) => null == use.file) ?? uses.find((use) => 'part' === use.file);
+    if (null != shown) {
+        const args = shown.needs.map((it) => ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }));
+        (0, jostraca_1.Content)(`
+Call ${code(shown.action)}:
+
+\`\`\`${(0, targetLanguage_1.targetLanguage)(ctx$, target).fence ?? ''}
+${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ...args])}
+\`\`\`
+`);
+    }
+    const slots = (0, codec_1.atTier)(target, 'encoded') ?
+        (0, opShape_1.entitySlots)(entity).filter((slot) => '' !== slot.action).map((slot) => code(slot.action)) : [];
+    (0, jostraca_1.Content)(`${0 === slots.length ? '' : `
+To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.
+`}
+The API definition says what else an action takes and what it answers, which
+need not be a record of this entity.
+
+`);
+});
+exports.ReadmeRefActions = ReadmeRefActions;
+// The README's word on an entity's actions.
+const ReadmeEntityActions = (0, component_1.cmp)(function ReadmeEntityActions(props) {
+    const { entity } = props;
+    if (0 === (0, opShape_1.actionUses)(entity).length) {
+        return;
+    }
+    (0, jostraca_1.Content)(`\`${entity.Name}\` has actions: endpoints that a call uses only when it asks for
+them by name. [REFERENCE.md](REFERENCE.md) lists them.
+
+`);
+});
+exports.ReadmeEntityActions = ReadmeEntityActions;
+//# sourceMappingURL=ReadmeRefActions.js.map

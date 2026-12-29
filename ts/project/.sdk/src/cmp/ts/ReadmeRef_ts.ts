@@ -1,8 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityActions, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -10,7 +10,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue, quickOptions } from './utility_ts'
+import { exampleLiteral, exampleValue, quickOptions } from './utility_ts'
 import { fileLang } from './fileexample_ts'
 
 import { LANG, jsKey, jsObject } from './Language_ts'
@@ -276,35 +276,13 @@ const ${eVar} = client.${ent.Name}()
       }
 
 
-      const actions = entityActions(ent)
-      if (0 < actions.length) {
-        Content(`### Actions
-
-This entity exposes custom API actions in addition to the standard
-operations. Select one with \`$action\` in the call's argument; the
-remaining keys are sent as that action's payload.
-
-| Action | Route | Call |
-| --- | --- | --- |
-`)
-        actions.forEach((a: any) => {
-          Content(`| \`${a.action}\` | \`${a.path}\` | \`client.${ent.Name}().${a.op}({ $action: '${a.action}', ... })\` |
-`)
-        })
-
-        Content(`
-An action returns that action's OWN response, which is not necessarily a
-${ent.Name} record — check the API definition for its shape.
-
-\`\`\`ts
-const result = await client.${ent.Name}().${actions[0].op}({
-  $action: '${actions[0].action}',
-  /* ...the action's own arguments */
-})
-\`\`\`
-
-`)
-      }
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        call: (op: string, args: any[]) =>
+          `const ${'list' === op ? 'results' : 'result'} = await client.${ent.Name}().${op}({
+${args.map((it) => `  ${jsKey(it.name)}: ${exampleLiteral(it.type, it.text)},\n`).join('')}})`,
+      })
 
       // Operation details
       if (opnames.length > 0) {
