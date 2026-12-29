@@ -61,8 +61,8 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
     (0, jostraca_1.Content)(`${0 === slots.length ? '' : `
 To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.
 `}
-The API definition says what else an action takes and what it answers, which
-need not be a record of this entity.
+The API definition gives the type of each argument and says what else an action
+takes. An action's answer need not be a record of this entity.
 
 `);
 });
