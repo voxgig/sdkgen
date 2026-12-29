@@ -2290,7 +2290,8 @@ public class PipelineTest
         const string text = "2026-01-02T03%3A04%3A05Z";
         foreach (var (place, wanted) in new[] { ("reqdata", "{\"v\":\"" + at + "\",\"w\":[1,2]}"),
             ("reqmatch", "?v=" + text + "&w=1&w=2"), ("query", "?v=" + text + "&w=1&w=2"),
-            ("params", "/" + text + "/1,2"), ("headers", " " + at + " 1,2") })
+            ("params", "/" + text + "/1,2"), ("headers", " " + at + " 1,2"),
+            ("args", " " + at + "  w=1; w=2") })
         {
             var op = "reqdata" == place ? "create" : "load";
             var stage = place is "query" or "params" ? "PreRequest" : "PreSpec";
@@ -2314,6 +2315,14 @@ public class PipelineTest
                     case "headers":
                         ctx.Ctrl.Headers = set;
                         break;
+                    case "args":
+                        ctx.Point!["args"] = new Dictionary<string, object?>
+                        {
+                            ["header"] = new List<object?> { new Dictionary<string, object?> { ["name"] = "v" } },
+                            ["cookie"] = new List<object?> { new Dictionary<string, object?> { ["name"] = "w" } },
+                        };
+                        ctx.Reqmatch = set;
+                        break;
                     case "query":
                         ctx.Spec!.Query = set;
                         break;
@@ -2329,7 +2338,7 @@ public class PipelineTest
             }
             var headers = driven.Asked.GetValueOrDefault("headers");
             var sent = string.Join(" ", driven.Asked.GetValueOrDefault("url"), driven.Asked.GetValueOrDefault("body"),
-                StructUtils.GetProp(headers, "v"), StructUtils.GetProp(headers, "w"));
+                StructUtils.GetProp(headers, "v"), StructUtils.GetProp(headers, "w"), StructUtils.GetProp(headers, "cookie"));
             Assert.True(sent.Contains(wanted), place + ": " + sent);
 
             held["v"] = Linked();

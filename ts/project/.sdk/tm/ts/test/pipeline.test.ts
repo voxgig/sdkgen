@@ -1354,6 +1354,10 @@ describe('pipeline:what a call passes', () => {
       ['load', 'PreRequest', (ctx, val) => { ctx.spec.query = val }, `?v=${text}&w=1&w=2`],
       ['load', 'PreRequest', (ctx, val) => { ctx.spec.params = val; ctx.spec.path += '/{v}/{w}' }, `/${text}/1,2`],
       ['load', 'PreSpec', (ctx, val) => { ctx.ctrl.headers = val }, ` ${DAY} 1,2`],
+      ['load', 'PreSpec', (ctx, val) => {
+        ctx.point.args = { header: [{ name: 'v' }], cookie: [{ name: 'w' }] }
+        ctx.reqmatch = val
+      }, ` ${DAY} undefined w=1; w=2`],
     ]
     const sdk = driven('{}', { transform: { req: '`reqdata`' } })
     const known = places.filter(([op]) => sdk.ops.includes(op))
@@ -1363,7 +1367,7 @@ describe('pipeline:what a call passes', () => {
       sdk.hooks = { [stage]: (ctx: any) => set(ctx, val) }
       await sdk.run(op, {})
       const [url, { body, headers }] = sdk.asked
-      const sent = `${url} ${body} ${headers.v} ${headers.w}`
+      const sent = `${url} ${body} ${headers.v} ${headers.w} ${headers.cookie}`
       ok(sent.includes(want), sent)
 
       val = { v: linked(), w: 1 }

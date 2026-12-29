@@ -12940,8 +12940,6 @@ const CLEAN_LANES: CleanLane[] = [
     target: 'lua',
     runner: 'test/clean_test.lua',
     needs: 'lua 5.4 with busted and the dkjson rock',
-    // The vendored struct library reads a large map slowly.
-    timeoutMs: 2 * RUN_TIMEOUT_MS,
     command: () => {
       const lua = toolchain('lua5.4') || toolchain('lua')
       if (null == lua || !probeOk(lua, ['-e', 'require "dkjson"'])) return null

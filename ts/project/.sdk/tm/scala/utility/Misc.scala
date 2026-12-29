@@ -690,7 +690,7 @@ object Param {
       val orig = argText(ad, "orig")
       var own = Struct.getprop(ctx.reqmatch, name, null)
       if (own == null) own = Struct.getprop(ctx.reqdata, name, null)
-      val v = if (own == null) heldArg(ctx, ctx.point, ad) else own
+      val v = Plain.plain(if (own == null) heldArg(ctx, ctx.point, ad) else own)
       (name, if (orig == null) name else orig, v, own == null && v != null)
     }
 

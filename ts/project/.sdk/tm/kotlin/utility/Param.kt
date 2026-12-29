@@ -172,7 +172,7 @@ internal fun callArgs(ctx: Context, kind: String): List<CallArg> {
   for (ad in declaredArgs(ctx.point, kind)) {
     val name = argText(ad, "name") ?: continue
     val own = Struct.getprop(ctx.reqmatch, name, null) ?: Struct.getprop(ctx.reqdata, name, null)
-    val v = own ?: heldArg(ctx, ctx.point, ad)
+    val v = plain(own ?: heldArg(ctx, ctx.point, ad))
     out.add(CallArg(name, argText(ad, "orig") ?: name, v, own == null && v != null))
   }
   return out

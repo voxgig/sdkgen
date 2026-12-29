@@ -203,7 +203,7 @@ function callArgs(ctx, kind) {
   for (const arg of ctx.point?.args?.[kind] || []) {
     if (null == arg || 'string' !== typeof arg.name || '' === arg.name) continue
     const own = getprop(ctx.reqmatch, arg.name) ?? getprop(ctx.reqdata, arg.name)
-    const val = own ?? heldArg(ctx, ctx.point, arg)
+    const val = plain(own ?? heldArg(ctx, ctx.point, arg))
     out.push({
       name: arg.name,
       wire: String(arg.orig || arg.name),
