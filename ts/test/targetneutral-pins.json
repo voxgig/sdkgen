@@ -33,7 +33,7 @@
       "file": "src/helpers/media.ts",
       "reason": "not a target: `rb` is a point's request body",
       "names": {
-        "rb": 5
+        "rb": 8
       }
     },
     {
@@ -47,7 +47,7 @@
       "file": "src/helpers/opShape.ts",
       "reason": "not a target: `rb` and `rs` are a point's request body and response",
       "names": {
-        "rb": 13
+        "rb": 15
       }
     },
     {

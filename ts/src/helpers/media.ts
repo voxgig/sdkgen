@@ -57,12 +57,13 @@ function plainPoints(op: any): any[] {
 }
 
 
-// Where a note on a body holds, if not for each endpoint of the operation.
-function notedRoutes(points: any[], rb: any): string {
+// How a note on a body begins: with the endpoints it holds for, if not for each of the operation.
+function noteSends(points: any[], rb: any): string {
   const same = (other: any) => rb.kind === other?.kind && rb.media === other?.media
   const routes = points.filter((pt: any) => same(pt.rb)).map((pt: any) => pt.o)
     .filter((route: any) => 'string' === typeof route)
-  return 0 === routes.length || points.every((pt: any) => same(pt.rb)) ? '' : ', to ' + codeList(routes)
+  return 0 === routes.length || points.every((pt: any) => same(pt.rb)) ? 'Sends' :
+    'A call to ' + routes.map((route: string) => '`' + route + '`').join(' or ') + ' sends'
 }
 
 
@@ -105,14 +106,14 @@ function bodyNote(entop: any, target: {
   }
 
   const encodes = ENCODING_TIERS.includes(String(target.tier))
-  const routes = notedRoutes(op.points, rb)
+  const sends = noteSends(op.points, rb)
 
   if ('raw' !== rb.kind) {
     if (!encodes) {
       return 'Declares a `' + rb.media + '` body, which this SDK does not encode yet: ' +
         'it sends the data as JSON.\n\n'
     }
-    return encodedNote(rb, target, routes)
+    return encodedNote(rb, target, sends)
   }
 
   if (true === rb.binary && false === target.binary) {
@@ -129,7 +130,7 @@ function bodyNote(entop: any, target: {
     ' With the `binary` feature, a stream or a file source is sent as it is read, at ' +
     'constant memory.' : ' This SDK sends it from memory: it does not stream a body yet.'
 
-  return 'Sends its body unencoded, as `' + rb.media + '`' + routes + ': pass it as `' + RAW_BODY +
+  return sends + ' its body unencoded, as `' + rb.media + '`: pass it as `' + RAW_BODY +
     '`, ' + target.values + '.' +
     (null == target.once ? '' : ' ' + target.once.charAt(0).toUpperCase() + target.once.slice(1) +
       ' is read in full before the request is sent, so that a retry sends the same bytes.') +
@@ -146,11 +147,11 @@ const ENCODING_TIERS = ['encoded', 'streamed', 'resumable']
 const STREAMING_TIERS = ['streamed', 'resumable']
 
 
-function encodedNote(rb: any, target: { source?: string }, routes: string): string {
+function encodedNote(rb: any, target: { source?: string }, sends: string): string {
   const fields: any[] = Array.isArray(rb.fields) ? rb.fields : []
   const files = fields.filter((f: any) => true === f?.binary).map((f: any) => String(f.name))
   const how = 'form' === rb.kind ? 'form-encoded' : 'as multipart parts'
-  return 'Sends its data ' + how + ', as `' + rb.media + '`' + routes + '.' +
+  return sends + ' its data ' + how + ', as `' + rb.media + '`.' +
     (0 < files.length ? ' ' + (1 === files.length ? 'The field ' : 'The fields ') +
       codeList(files) + ' ' + (1 === files.length ? 'carries' : 'carry') +
       ' a file: pass ' + (target.source ?? 'a binary source') +

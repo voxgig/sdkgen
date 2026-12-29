@@ -459,9 +459,11 @@ describe('media: the generator', () => {
     const list = { o: '/pet', rb: JSON_BODY }
 
     strictEqual(note(list, { o: '/pet/{petId}', rb: FORM }),
-      'Sends its data form-encoded, as `' + FORM.media + '`, to `/pet/{petId}`.\n\n')
+      'A call to `/pet/{petId}` sends its data form-encoded, as `' + FORM.media + '`.\n\n')
+    strictEqual(note(list, { o: '/pet/{petId}', rb: FORM }, { o: '/pet/form', rb: FORM }),
+      'A call to `/pet/{petId}` or `/pet/form` sends its data form-encoded, as `' + FORM.media + '`.\n\n')
     ok(note(list, { o: '/pet/raw', rb: { kind: 'raw', media: 'text/plain' } })
-      .startsWith('Sends its body unencoded, as `text/plain`, to `/pet/raw`: pass it as `$body`, text.'))
+      .startsWith('A call to `/pet/raw` sends its body unencoded, as `text/plain`: pass it as `$body`, text.'))
     strictEqual(note({ o: '/pet', rb: FORM }), 'Sends its data form-encoded, as `' + FORM.media + '`.\n\n')
     strictEqual(note(list, { o: '/pet/import', rb: PARTS, q: { $action: 'import' } }), '')
     ok(note({ o: '/pet/import', rb: PARTS, q: { $action: 'import' } }).includes('multipart'))
