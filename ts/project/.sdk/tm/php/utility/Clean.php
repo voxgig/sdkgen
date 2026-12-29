@@ -103,6 +103,7 @@ class ProjectNameClean
         if (is_string($val) || is_int($val) || is_float($val)) {
             if ($under) {
                 self::add($ctx, (string)$val);
+                self::add($ctx, ProjectNamePlain::wireText($val));
             }
             return;
         }

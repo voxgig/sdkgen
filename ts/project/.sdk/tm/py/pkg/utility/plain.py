@@ -15,7 +15,7 @@ from urllib.parse import ParseResult, SplitResult
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream
+from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, number_text
 from projectname_sdk.core.helpers import settled
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -322,6 +322,8 @@ def wire_text(val: Any) -> str:
         return "true" if val else "false"
     if is_bytes(val):
         return bytes(val).decode("latin-1")
+    if isinstance(val, Number) and not (isinstance(val, float) and _own_text(val)):
+        return number_text(val)
     return str(vs.stringify(plain(val, wire_text)) if isinstance(val, (dict, list)) else val)
 
 
@@ -396,7 +398,7 @@ def form_data(data: Any) -> dict[str, Any] | ValueError:
     out: dict[str, Any] = {}
     for name, val in data.items() if isinstance(data, dict) else ():
         listed = isinstance(val, list)
-        items = [str(item) if isinstance(item, Number) and not isinstance(item, _JSON) else
+        items = [wire_text(item) if isinstance(item, Number) and not isinstance(item, _JSON) else
                  plain(item, json_number, True) for item in (val if listed else [val])]
         for at, item in enumerate(items):
             refused = None if _is_content(item) else _refusal(item, [name, str(at)] if listed else [name])

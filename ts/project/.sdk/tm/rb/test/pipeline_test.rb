@@ -15,6 +15,11 @@ require "pathname"
 require "set"
 require "socket"
 require "stringio"
+begin
+  require "bigdecimal"
+rescue LoadError
+  nil
+end
 require_relative "../ProjectName_sdk"
 require_relative "runner"
 
@@ -1065,6 +1070,31 @@ class PipelineTest < Minitest::Test
       ctx.point = { "args" => { "cookie" => [{ "name" => "sid", "orig" => "sid", "kind" => "cookie" }] } }
       sent = @utility.prepare_headers.call(ctx)["cookie"]
       text.nil? ? assert_nil(sent) : assert_equal(text, sent)
+    end
+  end
+
+  # A double holds 2**53 and the number after it as one.
+  def test_passed_a_number_goes_out_as_javascript_writes_it
+    numbers = [
+      [12345678.9, "12345678.9"], [0.0005, "0.0005"], [0.00005, "0.00005"], [0.000001, "0.000001"],
+      [0.0000005, "5e-7"], [-0.0000000015, "-1.5e-9"], [1767225600.123456, "1767225600.123456"],
+      [0.1 + 0.2, "0.30000000000000004"], [2.0, "2"], [-0.0, "0"], [1e20, "100000000000000000000"],
+      [123456789012345683968.0, "123456789012345680000"], [1e21, "1e+21"], [1.5e300, "1.5e+300"],
+      [9007199254740993, "9007199254740993"], [10**30, "1" + "0" * 30], [Rational(1, 3), "1/3"]
+    ]
+    if defined?(BigDecimal)
+      numbers += [["0.00005", "0.00005"], ["5E-7", "5e-7"], ["1E+3", "1000"], ["1E+30", "1e+30"],
+                  ["12345678901234567890.5", "12345678901234567890.5"]].map { |given, text| [BigDecimal(given), text] }
+    end
+    numbers.each do |given, text|
+      sent = URI.encode_www_form_component(text)
+      _, url, header = asked({ path: "x/{id}", params: { id: given }, query: { q: [given, 1] }, headers: { "x-a" => given } })
+      assert_equal ["x/#{sent}?q=#{sent}&q=1", text], [url[/x\/.*/], header]
+      ctx = make_ctx
+      ctx.reqmatch = { "sid" => given }
+      ctx.point = { "args" => { "cookie" => [{ "name" => "sid", "orig" => "sid", "kind" => "cookie" }] } }
+      assert_equal "sid=#{sent}", @utility.prepare_headers.call(ctx)["cookie"]
+      assert_equal text, ProjectNameUtilities.item_text(given), "a form"
     end
   end
 

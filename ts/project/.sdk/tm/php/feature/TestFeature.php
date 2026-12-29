@@ -716,7 +716,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     // PHP holds an array key such as '8' as an integer, so a number is compared as text.
     private static function text(mixed $val): mixed
     {
-        return is_int($val) || is_float($val) ? (string)$val : $val;
+        return is_int($val) || is_float($val) ? ProjectNamePlain::wireText($val) : $val;
     }
 
     // The stored records a call means: those that hold what buildArgs asks

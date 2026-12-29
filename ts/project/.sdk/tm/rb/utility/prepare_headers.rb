@@ -14,7 +14,7 @@ module ProjectNameUtilities
   # @param val [Object]
   # @return [String]
   def self.cookie_pair(wire, val)
-    esc = ->(v) { ProjectNameStruct.escurl(ProjectNameStruct.stringify(v)) }
+    esc = ->(v) { ProjectNameStruct.escurl(ProjectNameUtilities.wire_text(v)) }
     pairs = if ProjectNameStruct.islist(val)
       val.map { |item| "#{wire}=#{esc.call(item)}" }
     elsif ProjectNameStruct.ismap(val)
@@ -275,7 +275,7 @@ module ProjectNameUtilities
   # @param values [Array<Object>]
   def self.register_named(ctx, names, where, name, *values)
     return unless names.include?(placed(where, name))
-    values.compact.each { |val| ctx.utility.clean_add.call(ctx, ProjectNameStruct.stringify(val)) }
+    values.compact.each { |val| ctx.utility.clean_add.call(ctx, ProjectNameUtilities.wire_text(val)) }
   end
 
   # A value the caller sends under a scheme's name is a credential: a redirect

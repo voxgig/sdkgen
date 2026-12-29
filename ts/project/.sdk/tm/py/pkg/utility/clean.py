@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 import base64
 import json
+from numbers import Number
 import threading
 from urllib.parse import quote
 
@@ -11,6 +12,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.schema import OPTION, OPTSPEC
 from projectname_sdk.utility.media import RAW_BODY, header_value, is_binary_response
+from projectname_sdk.utility.plain import wire_text
 
 
 # Everything that leaves the pipeline passes through clean: the error, the
@@ -138,10 +140,10 @@ def clean_add_sensitive(ctx: Any, val: Any, under: bool = False, depth: int = 0,
                         seen: list[int] | None = None) -> None:
     if val is None or _MAXDEPTH <= depth or isinstance(val, bool):
         return
-    if isinstance(val, (str, int, float)):
+    if isinstance(val, (str, Number)):
         if under:
-            text = str(int(val)) if isinstance(val, float) and val.is_integer() else str(val)
-            clean_add_util(ctx, text)
+            clean_add_util(ctx, str(val))
+            clean_add_util(ctx, wire_text(val))
         return
     if not isinstance(val, (dict, list, tuple)):
         return

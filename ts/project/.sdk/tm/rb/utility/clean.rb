@@ -456,8 +456,8 @@ module ProjectNameUtilities
     # @return [void]
     def self.add_sensitive(ctx, val, under = false, depth = 0, seen = [])
       return if val.nil? || depth >= MAXDEPTH
-      if val.is_a?(String) || val.is_a?(Integer) || val.is_a?(Float)
-        add(ctx, val.to_s) if under
+      if val.is_a?(String) || val.is_a?(Numeric)
+        [val.to_s, ProjectNameUtilities.scalar_text(val)].each { |text| add(ctx, text) } if under
         return
       end
       return unless val.is_a?(Hash) || val.is_a?(Array)

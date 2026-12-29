@@ -85,7 +85,7 @@ def _seed_id(config, key, val, path):
 # An id is compared as text: the call or the record may hold it as a number.
 def _id_forms(val):
     val = plain(val, wire_text)
-    text = vs.stringify(val)
+    text = wire_text(val)
     if re.fullmatch("[0-9]+", text):
         return [{"`$LIKE`": "^" + text + "$"}]
     numeric = isinstance(val, (int, float)) and not isinstance(val, bool)
@@ -518,13 +518,13 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 name = vs.getprop(arg, "name")
                 val = vs.getprop(args, name) if "query" == kind else param_value(ctx, point, name)
                 if vs.getprop(arg, "reqd") is True and "id" != name and val is not None:
-                    needs.append((name, vs.stringify(plain(val, wire_text))))
+                    needs.append((name, wire_text(val)))
 
         idfrom = vs.getpath(ctx.config, ["entity", op.entity, "id", "from"])
 
         def means(ent):
             for name, val in needs:
-                held = [vs.stringify(one) for one in (
+                held = [wire_text(one) for one in (
                     vs.getprop(ent, name), vs.getpath(ent, vs.getprop(idfrom, name)))
                     if one is not None and not vs.isnode(one)]
                 if held and val not in held:
