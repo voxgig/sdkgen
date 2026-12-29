@@ -7575,7 +7575,8 @@ clear a field on the server that way. Such a value now goes out in its JSON form
 a date as its ISO 8601 text, a UUID as text, a set or an array as a list, and a
 map of any kind as an object. An entity of the SDK goes out as its data. The
 section "Values a call takes" in the `REFERENCE.md` of each target lists the types
-that it knows.
+that it knows. What a hook of your own puts into the record, the match, the query,
+the path parameters, or the headers of a call goes out the same way.
 
 Look for these in your program:
 
