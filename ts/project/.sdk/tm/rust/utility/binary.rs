@@ -648,10 +648,15 @@ pub fn bytes_refused(ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
     ))
 }
 
-// A number as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on.
+// A number as JavaScript writes it: an exponent only below 0.000001 and from
+// 1e21 on, and an even last digit where its shortest texts lie equally near.
 fn number_text(n: f64) -> String {
     let plain = !n.is_finite() || 0.0 == n || (1e-6..1e21).contains(&n.abs());
-    if plain { (n + 0.0).to_string() } else { format!("{n:e}").replace('e', "e+").replace("+-", "-") }
+    let short = if plain { (n + 0.0).to_string() } else { format!("{n:e}") };
+    let places = short.split('e').next().and_then(|text| text.split_once('.')).map_or(0, |(_, part)| part.len());
+    let near = if plain { format!("{n:.places$}") } else { format!("{n:.places$e}") };
+    let text = if 0 < places && near.parse() == Ok(n) { near } else { short };
+    if plain { text } else { text.replace('e', "e+").replace("+-", "-") }
 }
 
 /// The text a value goes out as in a URL, a header or a cookie.
