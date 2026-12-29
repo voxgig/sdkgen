@@ -1900,7 +1900,7 @@
 ;;
 ;; Variables come from the op's own arguments: a named variable binds to the
 ;; like-named argument (`from`), and the input-object variable (empty `from`)
-;; takes the request data as a whole — which is what makes a generated
+;; takes the rest of the request data — which is what makes a generated
 ;; create/update call look exactly like its REST equivalent.
 (defn u-graphql-body
   "The GraphQL request body, a java.util.Map with query and variables. ctx:
@@ -1919,20 +1919,21 @@
             datasrc (let [d (if datainput (oget ctx :data) (oget ctx :match))]
                       (if (vs/ismap d) d (vs/jm)))
             variables (vs/jm)
-            varlist (let [v (vs/getprop gql "vars")] (if (vs/islist v) v (vs/jt)))]
+            varlist (let [v (vs/getprop gql "vars")] (if (vs/islist v) v (vs/jt)))
+            taken (into #{"$action"} (map (fn [spec] (vs/getprop spec "from"))) (vec varlist))]
         (doseq [spec (vec varlist)]
           (when (vs/ismap spec)
             (let [name (vs/getprop spec "name")
                   from (vs/getprop spec "from")]
               (when (and (string? name) (seq name))
                 (if (or (nil? from) (not (string? from)) (empty? from))
-                  ;; The input object IS the request body. Strip the action
-                  ;; selector, which is an SDK-side point discriminator, not
-                  ;; an API field.
+                  ;; The input object IS the request body, less the action
+                  ;; selector, an SDK-side point discriminator, and each name
+                  ;; another variable takes.
                   (let [body (vs/jm)]
                     (doseq [item (or (vs/items reqsrc) [])]
                       (let [k (vs/getprop item 0) v (vs/getprop item 1)]
-                        (when (not= "$action" k) (.put ^java.util.Map body k v))))
+                        (when-not (contains? taken k) (.put ^java.util.Map body k v))))
                     (.put ^java.util.Map variables name body))
                   ;; Only send variables the caller actually supplied: sending
                   ;; an explicit null would clear a field on many APIs.

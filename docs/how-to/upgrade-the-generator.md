@@ -7822,6 +7822,25 @@ before, so a program still compiles.
 A model that an earlier apidef wrote generates as before. Regenerate the project
 after the move, since the model is rewritten then.
 
+### Expect a GraphQL input object without the names that other variables take
+
+A GraphQL mutation often takes the record's id beside the input object that
+holds its fields, as `issueUpdate(id:, input:)` does in the Linear API. A call
+such as `client.Issue().update({ id: 'i1', title: 'New' })` sent the id twice:
+as the variable `id`, and inside `input`. A server refuses an input object with
+a field that its type doesn't declare, so the update failed, except on an entity
+that held its id from an earlier call. Each name that another variable takes now
+goes out as that variable alone.
+
+Some input objects do declare a field of such a name. In the Linear API
+`customerNeedUpdate(id:, input:)` has an `id` in its `input` too. There the `id`
+of a call names the record, and `graphql()` sends a request that sets the field.
+
+If your project reads a GraphQL schema, move to apidef 11.4.1 and regenerate it.
+An earlier apidef writes documents that a server refuses where a type has no
+`id`, where a field returns a union, and where a mutation takes a list of input
+objects, such as `cartLinesAdd(lines:)` of the Shopify Storefront API.
+
 ### Find the custom actions of an entity in every reference
 
 An endpoint that is no plain operation of its entity, such as

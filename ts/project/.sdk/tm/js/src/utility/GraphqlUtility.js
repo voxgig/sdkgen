@@ -53,7 +53,7 @@ function graphqlErrorCode(gqlerr) {
 //
 // Variables come from the op's own arguments: a named variable binds to the
 // like-named argument (`from`), and the input-object variable (empty `from`)
-// takes the request data as a whole — which is what makes a generated
+// takes the rest of the request data — which is what makes a generated
 // create/update call look exactly like its REST equivalent.
 /**
  * @param {Context} ctx
@@ -81,14 +81,18 @@ function graphqlBody(ctx) {
   /** @type {Record<string, any>} */
   const variables = {}
 
-  for (const spec of (gql.vars || [])) {
+  /** @type {any[]} */
+  const vars = gql.vars || []
+  const taken = ['$action', ...vars.map((spec) => spec.from)]
+
+  for (const spec of vars) {
     if ('' === spec.from || null == spec.from) {
-      // The input object IS the request body. Strip the action selector,
-      // which is an SDK-side point discriminator, not an API field.
+      // The input object IS the request body, less the action selector, an
+      // SDK-side point discriminator, and each name another variable takes.
       /** @type {Record<string, any>} */
       const body = {}
       for (const key of Object.keys(reqsrc)) {
-        if ('$action' !== key) {
+        if (!taken.includes(key)) {
           body[key] = reqsrc[key]
         }
       }

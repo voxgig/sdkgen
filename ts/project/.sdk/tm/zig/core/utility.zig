@@ -2635,8 +2635,19 @@ pub fn graphql_error_code(gqlerr: Value) []const u8 {
 //
 // Variables come from the op's own arguments: a named variable binds to the
 // like-named argument (`from`), and the input-object variable (empty `from`)
-// takes the request data as a whole — which is what makes a generated
+// takes the rest of the request data — which is what makes a generated
 // create/update call look exactly like its REST equivalent.
+// Whether another variable of the document takes this name of the call.
+fn graphql_taken(varlist: Value, key: []const u8) bool {
+    for (varlist.array.data.items) |spec| {
+        switch (h.getp(spec, "from")) {
+            .string => |s| if (std.mem.eql(u8, s, key)) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
 pub fn graphql_body_util(ctx: *Context) Value {
     const gql = h.getp(ctx.point, "graphql");
     if (gql != .object) return h.vnull();
@@ -2671,14 +2682,14 @@ pub fn graphql_body_util(ctx: *Context) Value {
             };
 
             if (from.len == 0) {
-                // The input object IS the request body. Strip the action
-                // selector, which is an SDK-side point discriminator, not
-                // an API field.
+                // The input object IS the request body, less the action
+                // selector, an SDK-side point discriminator, and each name
+                // another variable takes.
                 const body = h.omap();
                 var it = reqsrc.object.iterator();
                 while (it.next()) |kv| {
                     const key = kv.key_ptr.*;
-                    if (!std.mem.eql(u8, key, "$action")) {
+                    if (!std.mem.eql(u8, key, "$action") and !graphql_taken(varlist, key)) {
                         h.setp(body, key, kv.value_ptr.*);
                     }
                 }

@@ -1,10 +1,12 @@
 package JAVAPACKAGE.utility;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Result;
@@ -70,7 +72,7 @@ final class Graphql {
    *
    * <p>Variables come from the op's own arguments: a named variable binds to
    * the like-named argument ({@code from}), and the input-object variable
-   * (empty {@code from}) takes the request data as a whole — which is what
+   * (empty {@code from}) takes the rest of the request data — which is what
    * makes a generated create/update call look exactly like its REST
    * equivalent.
    */
@@ -104,6 +106,11 @@ final class Graphql {
     Object rawvars = Struct.getprop(gql, "vars", null);
     List<Object> varlist =
         (rawvars instanceof List) ? (List<Object>) rawvars : new ArrayList<>();
+    Set<Object> taken = new HashSet<>();
+    taken.add("$action");
+    for (Object spec : varlist) {
+      taken.add(Struct.getprop(spec, "from", null));
+    }
 
     for (Object spec : varlist) {
       if (!(spec instanceof Map)) {
@@ -117,11 +124,11 @@ final class Graphql {
       String from = (fromval instanceof String) ? (String) fromval : "";
 
       if ("".equals(from)) {
-        // The input object IS the request body. Strip the action selector,
-        // which is an SDK-side point discriminator, not an API field.
+        // The input object IS the request body, less the action selector, an
+        // SDK-side point discriminator, and each name another variable takes.
         Map<String, Object> body = new LinkedHashMap<>();
         for (Map.Entry<String, Object> e : reqsrc.entrySet()) {
-          if (!"$action".equals(e.getKey())) {
+          if (!taken.contains(e.getKey())) {
             body.put(e.getKey(), e.getValue());
           }
         }

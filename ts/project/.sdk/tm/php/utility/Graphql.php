@@ -64,7 +64,7 @@ class ProjectNameGraphql
     //
     // Variables come from the op's own arguments: a named variable binds
     // to the like-named argument (`from`), and the input-object variable
-    // (empty `from`) takes the request data as a whole — which is what
+    // (empty `from`) takes the rest of the request data — which is what
     // makes a generated create/update call look exactly like its REST
     // equivalent.
     /**
@@ -102,6 +102,10 @@ class ProjectNameGraphql
         if (!is_array($varlist)) {
             $varlist = [];
         }
+        $taken = ['$action'];
+        foreach ($varlist as $spec) {
+            $taken[] = \Voxgig\Struct\Struct::getprop($spec, 'from');
+        }
 
         foreach ($varlist as $spec) {
             if (!is_array($spec)) {
@@ -112,12 +116,12 @@ class ProjectNameGraphql
             $from = \Voxgig\Struct\Struct::getprop($spec, 'from');
 
             if (null === $from || '' === $from) {
-                // The input object IS the request body. Strip the action
-                // selector, which is an SDK-side point discriminator, not
-                // an API field.
+                // The input object IS the request body, less the action
+                // selector, an SDK-side point discriminator, and each name
+                // another variable takes.
                 $body = [];
                 foreach ($reqsrc as $k => $v) {
-                    if ('$action' !== $k) {
+                    if (!in_array($k, $taken, true)) {
                         $body[$k] = $v;
                     }
                 }

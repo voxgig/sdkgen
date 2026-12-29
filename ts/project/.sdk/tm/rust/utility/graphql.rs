@@ -78,15 +78,16 @@ pub fn graphql_body_util(ctx: &Rc<Context>) -> Value {
 
     if let Value::List(varlist) = getp(&gql, "vars") {
         let specs: Vec<Value> = varlist.borrow().iter().cloned().collect();
+        let taken: Vec<String> = specs.iter().map(|spec| as_str(&getp(spec, "from"))).collect();
 
         for spec in specs {
             let name = as_str(&getp(&spec, "name"));
             let from = as_str(&getp(&spec, "from"));
 
             if from.is_empty() {
-                // The input object IS the request body. Strip the action
-                // selector, which is an SDK-side point discriminator, not
-                // an API field.
+                // The input object IS the request body, less the action
+                // selector, an SDK-side point discriminator, and each name
+                // another variable takes.
                 let body = Value::empty_map();
                 if let Value::Map(src) = &reqsrc {
                     let entries: Vec<(String, Value)> = src
@@ -95,7 +96,7 @@ pub fn graphql_body_util(ctx: &Rc<Context>) -> Value {
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
                     for (k, v) in entries {
-                        if "$action" != k {
+                        if "$action" != k && !taken.contains(&k) {
                             setp(&body, &k, v);
                         }
                     }

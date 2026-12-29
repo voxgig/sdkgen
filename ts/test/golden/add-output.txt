@@ -106,7 +106,7 @@ tm/c/utility/feature_add.c 510917b7427f
 tm/c/utility/feature_hook.c cfcb3dae375e
 tm/c/utility/feature_init.c a09beb54a91a
 tm/c/utility/fetcher.c d356a0fe38a5
-tm/c/utility/graphql.c 5e2b95f2e25e
+tm/c/utility/graphql.c a35eafa53de6
 tm/c/utility/http.c ecb9a3e65201
 tm/c/utility/jsonparse.c b5c6184ff6be
 tm/c/utility/make_context.c 1ab52f590bf9
@@ -273,7 +273,7 @@ tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
-tm/clojure/src/sdk/core.clj 10b28da5bd93
+tm/clojure/src/sdk/core.clj 9071778e7633
 tm/clojure/src/sdk/features.clj d228a8d5a574
 tm/clojure/src/sdk/make_options.clj 5f5993f3c905
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
@@ -398,7 +398,7 @@ tm/cpp/utility/feature_init.cpp 6d932d96c1dd
 tm/cpp/utility/feature_init.hpp 5a6452b552e1
 tm/cpp/utility/fetcher.cpp a8fce63fb288
 tm/cpp/utility/fetcher.hpp 387d2becc748
-tm/cpp/utility/graphql.cpp 0d7de8935267
+tm/cpp/utility/graphql.cpp e17485b00a25
 tm/cpp/utility/graphql.hpp 4317e6a59ec8
 tm/cpp/utility/make_context.cpp cdc6f1bbddc7
 tm/cpp/utility/make_context.hpp bfaaa370b591
@@ -554,7 +554,7 @@ tm/csharp/utility/FeatureAdd.cs 5a5f0fd34beb
 tm/csharp/utility/FeatureHook.cs 923e6654ee06
 tm/csharp/utility/FeatureInit.cs 1f1b0ba696f8
 tm/csharp/utility/Fetcher.cs d90e40d32199
-tm/csharp/utility/Graphql.cs 6b8bdb457f11
+tm/csharp/utility/Graphql.cs 935baee03a6b
 tm/csharp/utility/MakeContext.cs d3279f4ed96d
 tm/csharp/utility/MakeError.cs fa4b230a859c
 tm/csharp/utility/MakeFetchDef.cs c847a83383aa
@@ -656,7 +656,7 @@ tm/elixir/lib/projectname/feature_add.ex 5bba88fe2cee
 tm/elixir/lib/projectname/feature_hook.ex b18c4beead0c
 tm/elixir/lib/projectname/feature_init.ex 746826cceb1a
 tm/elixir/lib/projectname/fetcher.ex ad45bb215f56
-tm/elixir/lib/projectname/graphql.ex 6a28fd04af5c
+tm/elixir/lib/projectname/graphql.ex 95bdf7247fb6
 tm/elixir/lib/projectname/helpers.ex 337d2770c38a
 tm/elixir/lib/projectname/json.ex 805a7bf46f60
 tm/elixir/lib/projectname/make_context.ex bccc11ec52a6
@@ -815,7 +815,7 @@ tm/go/utility/feature_add.go 0b62e5d1c8db
 tm/go/utility/feature_hook.go 7efab96be0c6
 tm/go/utility/feature_init.go 0d383f1d688b
 tm/go/utility/fetcher.go 47895a451428
-tm/go/utility/graphql.go fc97d90ca808
+tm/go/utility/graphql.go ca123b2a6b14
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 783b316515f4
 tm/go/utility/make_fetch_def.go c7c5351ccb15
@@ -982,7 +982,7 @@ tm/java/utility/FeatureAdd.java 77fd1ce39d5a
 tm/java/utility/FeatureHook.java 8cb7ddb1fd87
 tm/java/utility/FeatureInit.java 7e848b99fff1
 tm/java/utility/Fetcher.java a59ff7ad6b7d
-tm/java/utility/Graphql.java ee4d4af063d5
+tm/java/utility/Graphql.java 37dac20ae704
 tm/java/utility/Json.java 713096c771da
 tm/java/utility/MakeContext.java c7789b287936
 tm/java/utility/MakeError.java 5698aa3b3249
@@ -1095,7 +1095,7 @@ tm/js/src/utility/FeatureAddUtility.js b55ddd4b1dbd
 tm/js/src/utility/FeatureHookUtility.js 7244239757cd
 tm/js/src/utility/FeatureInitUtility.js 410995651a29
 tm/js/src/utility/FetcherUtility.js 013d1b43f615
-tm/js/src/utility/GraphqlUtility.js b09988a208ce
+tm/js/src/utility/GraphqlUtility.js d225a77607dd
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
 tm/js/src/utility/MakeFetchDefUtility.js 05f8639e88e9
@@ -1264,7 +1264,7 @@ tm/kotlin/utility/FeatureAdd.kt a38599ce50f1
 tm/kotlin/utility/FeatureHook.kt 74232ed33401
 tm/kotlin/utility/FeatureInit.kt 82a7e46e8652
 tm/kotlin/utility/Fetcher.kt f80d285a4338
-tm/kotlin/utility/Graphql.kt a11645f053e2
+tm/kotlin/utility/Graphql.kt fb8692325899
 tm/kotlin/utility/Json.kt b9e11470b265
 tm/kotlin/utility/MakeContext.kt 9427aebf13c1
 tm/kotlin/utility/MakeError.kt 36ca236ed01e
@@ -1393,7 +1393,7 @@ tm/lua/utility/feature_hook.lua 89800afb15a7
 tm/lua/utility/feature_init.lua 4778c7ccb8bf
 tm/lua/utility/fetcher.lua b8515f65389c
 tm/lua/utility/getonly.lua d6109bd6e738
-tm/lua/utility/graphql.lua a463d1e589d6
+tm/lua/utility/graphql.lua 326c51c25a9d
 tm/lua/utility/make_context.lua 453357de18e8
 tm/lua/utility/make_error.lua ee99c13d1324
 tm/lua/utility/make_fetch_def.lua d4931a20dba6
@@ -1482,7 +1482,7 @@ tm/ocaml/sdk_feature_hook.ml 3a741046d383
 tm/ocaml/sdk_feature_init.ml e749fecb2504
 tm/ocaml/sdk_features.ml a0d8f355dd1b
 tm/ocaml/sdk_fetcher.ml e633e55023a2
-tm/ocaml/sdk_graphql.ml ff025ecbd88c
+tm/ocaml/sdk_graphql.ml 44c75091516f
 tm/ocaml/sdk_helpers.ml c327fa45a094
 tm/ocaml/sdk_json.ml 80177e21e341
 tm/ocaml/sdk_make_context.ml 14db3c7479fe
@@ -1629,7 +1629,7 @@ tm/perl/utility/feature_add.pm 92734ba5a343
 tm/perl/utility/feature_hook.pm 1aa1d34b7656
 tm/perl/utility/feature_init.pm ce60d84069c4
 tm/perl/utility/fetcher.pm 78c930f970d1
-tm/perl/utility/graphql.pm b36a79acd986
+tm/perl/utility/graphql.pm 8c2fd39d13b8
 tm/perl/utility/make_context.pm ac110e01d837
 tm/perl/utility/make_error.pm 8c42cee541e7
 tm/perl/utility/make_fetch_def.pm 1c663b753cd4
@@ -1744,7 +1744,7 @@ tm/php/utility/FeatureAdd.php 56fa1de6b948
 tm/php/utility/FeatureHook.php f1202f793bd9
 tm/php/utility/FeatureInit.php c656d852ef4c
 tm/php/utility/Fetcher.php 9617ecd6d921
-tm/php/utility/Graphql.php 384b5f1e1b59
+tm/php/utility/Graphql.php d329a9830c43
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
 tm/php/utility/MakeFetchDef.php 65200ecff562
@@ -1855,7 +1855,7 @@ tm/py/pkg/utility/feature_add.py 57b992e90246
 tm/py/pkg/utility/feature_hook.py d3a83e401f90
 tm/py/pkg/utility/feature_init.py 855c429407ca
 tm/py/pkg/utility/fetcher.py 7420e6de1f7f
-tm/py/pkg/utility/graphql.py db6ad0f162f0
+tm/py/pkg/utility/graphql.py a3ae421d3958
 tm/py/pkg/utility/make_context.py 05aa638d104a
 tm/py/pkg/utility/make_error.py 4b1382bc6a50
 tm/py/pkg/utility/make_fetch_def.py c31d225c72d5
@@ -2028,7 +2028,7 @@ tm/rb/utility/feature_add.rb e47bc76b2e97
 tm/rb/utility/feature_hook.rb 7e4ac0c1d5c1
 tm/rb/utility/feature_init.rb 26ccfa7f93dc
 tm/rb/utility/fetcher.rb 8e450af16776
-tm/rb/utility/graphql.rb 8a405ca79083
+tm/rb/utility/graphql.rb 7a92be2a23be
 tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb c6355085dd54
 tm/rb/utility/make_fetch_def.rb 5513b14db625
@@ -2159,7 +2159,7 @@ tm/rust/utility/feature_add.rs 8c1b1a9d77c7
 tm/rust/utility/feature_hook.rs 12f5054a0db2
 tm/rust/utility/feature_init.rs 7f5228c2e6ef
 tm/rust/utility/fetcher.rs f51edc31a7de
-tm/rust/utility/graphql.rs 5115a012964e
+tm/rust/utility/graphql.rs 88d5b72c8852
 tm/rust/utility/jsonparse.rs 17f7ee7b908a
 tm/rust/utility/make_context.rs 04f34b592c9c
 tm/rust/utility/make_error.rs ed9f553cc69c
@@ -2370,7 +2370,7 @@ tm/scala/src/feature/validate/.gitkeep e3b0c44298fc
 tm/scala/utility/Binary.scala c57bb8c56f5d
 tm/scala/utility/FeatureUtils.scala a0bcdd4c33c4
 tm/scala/utility/Fetcher.scala 33b68ec47e52
-tm/scala/utility/Graphql.scala be39f9134d5d
+tm/scala/utility/Graphql.scala 46d4a8ce2c2c
 tm/scala/utility/Json.java dd5c2c0f42a2
 tm/scala/utility/Make.scala eab30221f59d
 tm/scala/utility/MakeOptions.scala 84237ec9d9b5
@@ -2475,7 +2475,7 @@ tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 5dffef273589
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift 10f8962eb19a
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift b290c82208fb
-tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 7a1b53755d05
+tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 0e3c4bdf03b7
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
 tm/swift/Sources/ProjectNameSDK/utility/Make.swift bea94e417d36
 tm/swift/Sources/ProjectNameSDK/utility/MakeError.swift f89a13ab705a
@@ -2593,7 +2593,7 @@ tm/ts/src/utility/FeatureAddUtility.ts 24de716a8fcf
 tm/ts/src/utility/FeatureHookUtility.ts b344060023d3
 tm/ts/src/utility/FeatureInitUtility.ts 16fb4a0f427e
 tm/ts/src/utility/FetcherUtility.ts 4f1ef25a96ac
-tm/ts/src/utility/GraphqlUtility.ts 21387434c5d4
+tm/ts/src/utility/GraphqlUtility.ts bc0ed7483b72
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts a46aae6ee4a4
@@ -2724,7 +2724,7 @@ tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 361b857bf854
 tm/zig/core/transfer.zig 491b5d807ad6
 tm/zig/core/types.zig 1fcfc70b4645
-tm/zig/core/utility.zig 6521da94ad7c
+tm/zig/core/utility.zig 654d89897e3b
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/binary.zig 1a13f4df4357

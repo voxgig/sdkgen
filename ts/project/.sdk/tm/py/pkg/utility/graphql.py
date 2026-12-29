@@ -52,7 +52,7 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
 
     Variables come from the op's own arguments: a named variable binds to
     the like-named argument (`from`), and the input-object variable (empty
-    `from`) takes the request data as a whole — which is what makes a
+    `from`) takes the rest of the request data — which is what makes a
     generated create/update call look exactly like its REST equivalent."""
     point = ctx.point
     gql = vs.getprop(point, "graphql")
@@ -78,6 +78,7 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
     varlist = vs.getprop(gql, "vars")
     if not isinstance(varlist, list):
         varlist = []
+    taken = {"$action"} | {vs.getprop(spec, "from") for spec in varlist}
 
     for spec in varlist:
         if not isinstance(spec, dict):
@@ -87,11 +88,11 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
         frm = vs.getprop(spec, "from")
 
         if frm is None or frm == "":
-            # The input object IS the request body. Strip the action
-            # selector, which is an SDK-side point discriminator, not an
-            # API field.
+            # The input object IS the request body, less the action
+            # selector, an SDK-side point discriminator, and each name
+            # another variable takes.
             variables[name] = {
-                k: v for k, v in reqsrc.items() if k != "$action"
+                k: v for k, v in reqsrc.items() if k not in taken
             }
             continue
 

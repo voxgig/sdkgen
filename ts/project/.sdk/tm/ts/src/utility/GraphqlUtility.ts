@@ -53,13 +53,16 @@ function graphqlBody(ctx: Context): any {
 
   const variables: Record<string, any> = {}
 
-  for (const spec of (gql.vars || [])) {
+  const vars: any[] = gql.vars || []
+  const taken = ['$action', ...vars.map((spec) => spec.from)]
+
+  for (const spec of vars) {
     if ('' === spec.from || null == spec.from) {
-      // The input object IS the request body. Strip the action selector,
-      // which is an SDK-side point discriminator, not an API field.
+      // The input object IS the request body, less the action selector, an
+      // SDK-side point discriminator, and each name another variable takes.
       const body: Record<string, any> = {}
       for (const key of Object.keys(reqsrc)) {
-        if ('$action' !== key) {
+        if (!taken.includes(key)) {
           body[key] = reqsrc[key]
         }
       }

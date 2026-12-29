@@ -58,7 +58,7 @@ fun graphqlErrorCode(gqlerr: Any?): String {
 //
 // Variables come from the op's own arguments: a named variable binds to the
 // like-named argument (`from`), and the input-object variable (empty
-// `from`) takes the request data as a whole — which is what makes a
+// `from`) takes the rest of the request data — which is what makes a
 // generated create/update call look exactly like its REST equivalent.
 @Suppress("UNCHECKED_CAST")
 fun graphqlBody(ctx: Context): Any? {
@@ -77,6 +77,7 @@ fun graphqlBody(ctx: Context): Any? {
   val variables = mutableMapOf<String, Any?>()
 
   val varlist = Struct.getprop(gql, "vars") as? List<Any?> ?: emptyList()
+  val taken = setOf("\$action") + varlist.map { Struct.getprop(it, "from") as? String ?: "" }
 
   for (entry in varlist) {
     val spec = entry as? Map<String, Any?> ?: continue
@@ -85,11 +86,11 @@ fun graphqlBody(ctx: Context): Any? {
     val from = Struct.getprop(spec, "from") as? String
 
     if (from.isNullOrEmpty()) {
-      // The input object IS the request body. Strip the action selector,
-      // which is an SDK-side point discriminator, not an API field.
+      // The input object IS the request body, less the action selector, an
+      // SDK-side point discriminator, and each name another variable takes.
       val body = mutableMapOf<String, Any?>()
       for ((k, v) in src) {
-        if ("\$action" != k) {
+        if (k !in taken) {
           body[k] = v
         }
       }

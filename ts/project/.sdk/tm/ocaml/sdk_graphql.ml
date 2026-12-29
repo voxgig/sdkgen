@@ -46,7 +46,7 @@ let graphql_error_code (gqlerr : value) : string =
  *
  * Variables come from the op's own arguments: a named variable binds to the
  * like-named argument (`from`), and the input-object variable (empty `from`)
- * takes the request data as a whole — which is what makes a generated
+ * takes the rest of the request data — which is what makes a generated
  * create/update call look exactly like its REST equivalent. *)
 let graphql_body_util (ctx : ctx) : value =
   match getp ctx.c_point "graphql" with
@@ -63,6 +63,7 @@ let graphql_body_util (ctx : ctx) : value =
     let datasrc = match datasrc with Map _ as m -> m | _ -> empty_map () in
     let variables = empty_map () in
     let varlist = match getp gql "vars" with List r -> !r | _ -> [] in
+    let taken = "$action" :: List.map (fun spec -> get_str_d spec "from" "") varlist in
     List.iter (fun spec ->
         match spec with
         | Map _ ->
@@ -70,12 +71,12 @@ let graphql_body_util (ctx : ctx) : value =
           let from = get_str_d spec "from" "" in
           if name <> "" then begin
             if from = "" then begin
-              (* The input object IS the request body. Strip the action
-               * selector, which is an SDK-side point discriminator, not an
-               * API field. *)
+              (* The input object IS the request body, less the action
+               * selector, an SDK-side point discriminator, and each name
+               * another variable takes. *)
               let body = empty_map () in
               List.iter (fun k ->
-                  if k <> "$action" then setp body k (getp reqsrc k))
+                  if not (List.mem k taken) then setp body k (getp reqsrc k))
                 (keysof reqsrc);
               setp variables name body
             end
