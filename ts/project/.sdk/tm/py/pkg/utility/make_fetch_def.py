@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from projectname_sdk.core.binary_source import BodyPlan
 from projectname_sdk.utility.media import request_body
+from projectname_sdk.utility.plain import plain
 from projectname_sdk.utility.prepare_headers import drop_headers, own_names, placed
 
 if TYPE_CHECKING:
@@ -58,7 +59,12 @@ def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None,
                                         "this one has been: build a new one to send it again.")
         _plan_body(ctx, spec.body, fetchdef)
     elif spec.body is not None:
-        fetchdef["body"] = request_body(ctx.point, spec.body)
+        body = request_body(ctx.point, spec.body)
+        if isinstance(body, ValueError):
+            # The error holds a copy of the body, which one that holds itself would never end.
+            spec.body = plain(spec.body)
+            return None, ctx.make_error("request_body_encode", str(body))
+        fetchdef["body"] = body
 
     return fetchdef, None
 

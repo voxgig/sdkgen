@@ -6,6 +6,7 @@ import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.option import OPTION, option
+from projectname_sdk.utility.plain import plain
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -65,7 +66,7 @@ def param_value(ctx: ProjectNameContext, point: dict[str, Any] | None, key: str)
                 val = param_default(ctx, key, vs.getprop(pd, "orig"))
                 break
 
-    return val
+    return plain(val)
 
 
 # The client's params option for a parameter, under the model's name for it,
@@ -155,6 +156,7 @@ def call_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, str, Any, b
         own = vs.getprop(ctx.reqmatch or {}, name)
         if own is None:
             own = vs.getprop(ctx.reqdata or {}, name)
+        own = plain(own)
         val = own if own is not None else _held_arg(ctx, ctx.point, ad)
         out.append((name, wire, val, own is None and val is not None))
     return out
@@ -175,14 +177,14 @@ def through_handle(ctx: ProjectNameContext) -> bool:
 def _held_arg(ctx: ProjectNameContext, point: dict[str, Any] | None, arg: Any) -> Any:
     if not through_handle(ctx):
         return None
-    val = vs.getprop(ctx.match, vs.getprop(arg, "name"))
+    val = plain(vs.getprop(ctx.match, vs.getprop(arg, "name")))
     orig = vs.getprop(arg, "orig")
     if val is not None or orig is None:
         return val
     other = any(orig == vs.getprop(one, "name")
                 for kind in ("params", "query", "header", "cookie")
                 for one in declared_args(point, kind))
-    return None if other else vs.getprop(ctx.match, orig)
+    return None if other else plain(vs.getprop(ctx.match, orig))
 
 
 # That or, for a query argument, what the client's params option gives.

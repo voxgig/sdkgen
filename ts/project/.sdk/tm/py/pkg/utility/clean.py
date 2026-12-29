@@ -8,6 +8,7 @@ import threading
 from urllib.parse import quote
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.schema import OPTION, OPTSPEC
 from projectname_sdk.utility.media import RAW_BODY, header_value, is_binary_response
 
@@ -185,11 +186,6 @@ def _is_function(val: Any) -> bool:
     return callable(val) and not isinstance(val, type)
 
 
-# A file object, as media reads one. It reads once, so it is never read here.
-def _is_stream(val: Any) -> bool:
-    return not isinstance(val, type) and callable(getattr(val, "read", None))
-
-
 # The request body of a point the model marks binary, and a response body
 # that is bytes, each with its type. A response read as text does not say
 # how many bytes it was, so it is not sized. A string shorter than the
@@ -250,7 +246,8 @@ def _describe_binary(val: Any, bodies: list[dict[str, Any]]) -> dict[str, Any] |
         desc = {_BINARY: "bytes", "size": len(val)}
     elif isinstance(val, memoryview):
         desc = {_BINARY: "bytes", "size": val.nbytes}
-    elif _is_stream(val):
+    elif read_once(val):
+        # Never read here, since the transport has yet to send it.
         desc = {_BINARY: "stream"}
 
     if desc is not None and binary is not None and binary["type"] is not None:

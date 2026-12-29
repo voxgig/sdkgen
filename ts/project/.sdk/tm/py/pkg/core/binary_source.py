@@ -3,7 +3,10 @@
 from __future__ import annotations
 import json
 import math
-from typing import Any, Iterator, TypeGuard
+from collections.abc import Iterable, Iterator
+from typing import Any, TypeGuard
+
+from projectname_sdk.core.helpers import get_attr, settled
 
 
 # What every source answers: its size when known, whether it can be read
@@ -79,7 +82,16 @@ def is_bytes(value: Any) -> bool:
 
 
 def is_stream(value: Any) -> bool:
-    return not isinstance(value, type) and callable(getattr(value, "read", None))
+    return not isinstance(value, type) and callable(get_attr(value, "read"))
+
+
+# A body that can be sent once: a stream, or an iterator that gives it in pieces.
+def read_once(value: Any) -> bool:
+    return is_stream(value) or isinstance(value, Iterator)
+
+
+def join_pieces(pieces: Iterable[Any]) -> bytes:
+    return b"".join(map(to_bytes, pieces))
 
 
 def is_source(value: Any) -> TypeGuard[BinarySourceBase]:
@@ -105,31 +117,27 @@ _MAXDEPTH = 32
 
 
 # The path of the first source in a value, or None.
-def _source_at(value: Any, path: str, depth: int, seen: frozenset[int]) -> str | None:
-    if value is None or _MAXDEPTH <= depth or id(value) in seen:
+def _source_at(value: Any, path: str, depth: int, seen: set[int]) -> str | None:
+    if settled(value) or _MAXDEPTH <= depth or id(value) in seen:
         return None
     if is_source(value):
         return path
     if is_bytes(value) or is_stream(value) or isinstance(value, str):
         return None
-    entries: list[tuple[str, Any]]
-    if isinstance(value, dict):
-        entries = [(str(k), v) for k, v in value.items()]
-    elif isinstance(value, (list, tuple)):
-        entries = [(str(i), v) for i, v in enumerate(value)]
-    else:
+    if not isinstance(value, (dict, list, tuple)):
         return None
-    seen = seen | {id(value)}
-    for key, item in entries:
-        found = _source_at(item, key if "" == path else path + "." + key, depth + 1, seen)
-        if found is not None:
-            return found
+    seen.add(id(value))
+    for key, item in value.items() if isinstance(value, dict) else enumerate(value):
+        if not settled(item):
+            found = _source_at(item, str(key) if "" == path else path + "." + str(key), depth + 1, seen)
+            if found is not None:
+                return found
     return None
 
 
 # The dotted path of the first source anywhere in a value, or None.
 def source_at(value: Any) -> str | None:
-    return _source_at(value, "", 0, frozenset())
+    return _source_at(value, "", 0, set())
 
 
 # The one source core builds: bytes, or a string's UTF-8.
