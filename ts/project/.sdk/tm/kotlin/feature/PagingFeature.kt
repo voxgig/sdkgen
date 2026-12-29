@@ -8,6 +8,7 @@ import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
+import KOTLINPACKAGE.utility.wireText
 
 // Pagination support for list operations. On the way out (PreRequest) it
 // stamps page/limit (or a cursor) into the request query; on the way back
@@ -301,7 +302,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       return repeats(ctx, value)
     }
     val sent = asked(ctx, part)
-    return sent != null && value != null && Struct.stringify(sent) == Struct.stringify(value)
+    return sent != null && value != null && wireText(sent) == wireText(value)
   }
 
   private fun asked(ctx: Context, part: String): Any? {

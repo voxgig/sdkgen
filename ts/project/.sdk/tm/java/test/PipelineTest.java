@@ -1485,6 +1485,25 @@ public class PipelineTest {
     assertEquals("a,b", headers.get("x-tags"));
   }
 
+  // A double holds 2^53 and the number after it as one.
+  @Test
+  public void passed_aLargeWholeNumberGoesOutAsItself() {
+    Object[][] cases = {{9007199254740993L, "9007199254740993"}, {-9007199254740993L, "-9007199254740993"},
+        {new BigInteger("18446744073709551615"), "18446744073709551615"}, {1e19, "10000000000000000000"}};
+    for (Object[] each : cases) {
+      List<?> sent = (List<?>) asked(fhMap("path", "x/{id}", "params", fhMap("id", each[0]),
+          "query", fhMap("q", List.of(each[0], 1)), "headers", fhMap("x-a", each[0])), fhMap());
+      assertTrue(sent.get(1).toString().endsWith("x/" + each[1] + "?q=" + each[1] + "&q=1"), sent.toString());
+      assertEquals(each[1], sent.get(2));
+      ProjectNameSDK client = plClient(null);
+      Context ctx = plCtx(client, client.getUtility(), null);
+      ctx.reqmatch = fhMap("sid", each[0]);
+      ctx.point = fhMap("args", fhMap("cookie", List.of(fhMap("name", "sid", "orig", "sid", "kind", "cookie"))));
+      Map<String, Object> headers = client.getUtility().prepareHeaders.apply(ctx);
+      assertTrue(headers.containsValue("sid=" + each[1]), headers.toString());
+    }
+  }
+
   @Test
   public void passed_aDirectCallRefusesAnArgumentThatHoldsNoNames() {
     for (Map<String, Object> args : List.of(fhMap("path", "x", "headers", "X-A: 1"),

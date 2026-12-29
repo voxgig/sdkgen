@@ -1808,6 +1808,24 @@ class PipelineTest {
     assertEquals(listOf("a=1; b=2", "a,b"), listOf(headers["Cookie"], headers["x-tags"]))
   }
 
+  // A double holds 2^53 and the number after it as one.
+  @Test
+  fun passed_aLargeWholeNumberGoesOutAsItself() {
+    for ((value, wanted) in listOf(9007199254740993L to "9007199254740993", -9007199254740993L to "-9007199254740993",
+      BigInteger("18446744073709551615") to "18446744073709551615", ULong.MAX_VALUE to "18446744073709551615",
+      1e19 to "10000000000000000000")) {
+      val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", value),
+        "query", fhMap("q", listOf(value, 1)), "headers", fhMap("x-a", value))) as List<Any?>
+      assertTrue(sent[1].toString().endsWith("x/$wanted?q=$wanted&q=1"), sent.toString())
+      assertEquals(wanted, sent[2])
+      val client = plClient(null)
+      val ctx = plCtx(client, client.getUtility(), null)
+      ctx.reqmatch = fhMap("sid", plain(value))
+      ctx.point = fhMap("args", fhMap("cookie", listOf(fhMap("name", "sid", "orig", "sid", "kind", "cookie"))))
+      assertTrue("sid=$wanted" in client.getUtility().prepareHeaders(ctx).values, wanted)
+    }
+  }
+
   @Test
   fun passed_aDirectCallRefusesAnArgumentThatHoldsNoNames() {
     for ((name, value) in listOf("headers" to "X-A: 1", "query" to 5, "params" to listOf("id"))) {

@@ -3,7 +3,7 @@ package SCALAPACKAGE.feature
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.regex.{Matcher, Pattern}
 import SCALAPACKAGE.core.{Context, Result, SdkClient, Spec}
-import SCALAPACKAGE.utility.OptionUtility
+import SCALAPACKAGE.utility.{OptionUtility, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -346,7 +346,7 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     case link: String if part == "next" => repeats(ctx, link)
     case _ =>
       val sent = asked(ctx, part)
-      sent != null && value != null && Struct.stringify(sent) == Struct.stringify(value)
+      sent != null && value != null && Plain.wireText(sent) == Plain.wireText(value)
   }
 
   private def asked(ctx: Context, part: String): Object = {

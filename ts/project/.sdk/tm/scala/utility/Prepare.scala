@@ -321,7 +321,7 @@ object PrepareHeaders {
 
   private def registerNamed(ctx: Context, names: List[String], where: String, name: String, values: Object*): Unit =
     if (names.contains(placed(where, name)) && ctx.utility != null && ctx.utility.cleanAdd != null) {
-      for (value <- values if value != null) ctx.utility.cleanAdd(ctx, Struct.stringify(value))
+      for (value <- values if value != null) ctx.utility.cleanAdd(ctx, Plain.wireText(value))
     }
 
   // A value the caller sends under a scheme's name is a credential: a redirect
@@ -361,7 +361,7 @@ object PrepareHeaders {
   // The form style of a cookie parameter: a list repeats the name, a map sends
   // its own keys, and every value is percent-encoded.
   private def cookiePair(wire: String, v: Object): String = {
-    def esc(x: Object): String = Struct.escurl(Struct.stringify(x))
+    def esc(x: Object): String = Struct.escurl(Plain.wireText(x))
     val pairs = scala.collection.mutable.ArrayBuffer[String]()
     v match {
       case l: JList[_] =>

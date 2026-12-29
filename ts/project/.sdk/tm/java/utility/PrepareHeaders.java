@@ -90,14 +90,14 @@ public final class PrepareHeaders {
     List<String> pairs = new ArrayList<>();
     if (val instanceof List<?> items) {
       for (Object item : items) {
-        pairs.add(wire + "=" + Struct.escurl(Struct.stringify(item)));
+        pairs.add(wire + "=" + Struct.escurl(Plain.wireText(item)));
       }
     } else if (val instanceof Map<?, ?> map) {
       for (String key : Struct.keysof(map)) {
-        pairs.add(Struct.escurl(key) + "=" + Struct.escurl(Struct.stringify(map.get(key))));
+        pairs.add(Struct.escurl(key) + "=" + Struct.escurl(Plain.wireText(map.get(key))));
       }
     } else {
-      pairs.add(wire + "=" + Struct.escurl(Struct.stringify(val)));
+      pairs.add(wire + "=" + Struct.escurl(Plain.wireText(val)));
     }
     return String.join("; ", pairs);
   }
@@ -289,7 +289,7 @@ public final class PrepareHeaders {
   private static void registerNamed(Context ctx, List<String> names, String name, Object... values) {
     for (Object val : values) {
       if (val != null && names.contains(name)) {
-        ctx.utility.cleanAdd.apply(ctx, Struct.stringify(val));
+        ctx.utility.cleanAdd.apply(ctx, Plain.wireText(val));
       }
     }
   }

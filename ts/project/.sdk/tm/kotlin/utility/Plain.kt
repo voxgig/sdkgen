@@ -166,9 +166,13 @@ fun headerMap(value: Any?): MutableMap<String, Any?>? =
   nameMap(value)?.mapValuesTo(linkedMapOf()) { (name, item) -> item?.let { headerText(name, it) } }
 
 fun headerText(name: String, value: Any?): String =
-  simpleItems(value).joinToString(if (name.equals("cookie", ignoreCase = true)) "; " else ",") {
-    Struct.stringify(it)
-  }
+  simpleItems(value).joinToString(if (name.equals("cookie", ignoreCase = true)) "; " else ",") { wireText(it) }
+
+/** The text that goes out. Struct's own takes a number through a double. */
+fun wireText(value: Any?): String {
+  val num = (value as? Number)?.toDouble() ?: 0.0
+  return if (Math.abs(num) in 1e15..Double.MAX_VALUE) Struct.jsonify(value) else Struct.stringify(value)
+}
 
 /**
  * A raw request's arguments as the pipeline reads them: its headers, query and

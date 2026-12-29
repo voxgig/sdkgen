@@ -3085,6 +3085,14 @@ object SdkTestMain {
         Map("a" -> 1) -> "a,1", DAY -> ISO)) {
       eq("passed.header." + text, text, sent(asked(om("path" -> "x", "headers" -> om("x-a" -> value.asInstanceOf[Object]))), 2))
     }
+    // A double holds 2^53 and the number after it as one.
+    for ((value, text) <- Seq[(Any, String)](9007199254740993L -> "9007199254740993",
+        BigInt("18446744073709551615") -> "18446744073709551615", 1e19 -> "10000000000000000000")) {
+      val large = asked(om("path" -> "x/{id}", "params" -> om("id" -> value.asInstanceOf[Object]),
+        "query" -> om("q" -> List(value, 1)), "headers" -> om("x-a" -> value.asInstanceOf[Object])))
+      check("passed.large." + text, sent(large, 1).endsWith("x/" + text + "?q=" + text + "&q=1") && text == sent(large, 2),
+        String.valueOf(large))
+    }
     val client = ProjectNameSDK.testSDK()
     val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
     ctx.ctrl.headers = om("Cookie" -> List("a=1", "b=2"))

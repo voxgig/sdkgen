@@ -53,7 +53,7 @@ private fun carriedArgs(ctx: Context, kind: String): List<CallArg> {
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 private fun cookiePair(wire: String, v: Any?): String {
-  val esc = { x: Any? -> Struct.escurl(Struct.stringify(x)) }
+  val esc = { x: Any? -> Struct.escurl(wireText(x)) }
   val pairs = when (v) {
     is List<*> -> v.map { wire + "=" + esc(it) }
     is Map<*, *> -> Struct.keysof(v).map { Struct.escurl(it) + "=" + esc(Struct.getprop(v, it)) }
@@ -175,7 +175,7 @@ internal fun dropCaller(ctx: Context?, headers: MutableMap<String, Any?>, own: L
 }
 
 private fun registerNamed(ctx: Context, names: List<String>, name: String, vararg values: Any?) {
-  if (name in names) for (value in values.filterNotNull()) ctx.utility!!.cleanAdd(ctx, Struct.stringify(value))
+  if (name in names) for (value in values.filterNotNull()) ctx.utility!!.cleanAdd(ctx, wireText(value))
 }
 
 // A value the caller sends under a scheme's name is a credential: a redirect to

@@ -17,6 +17,7 @@ import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -394,7 +395,7 @@ public class PagingFeature extends BaseFeature {
       return repeats(ctx, link);
     }
     Object asked = asked(ctx, part);
-    return asked != null && val != null && Struct.stringify(asked).equals(Struct.stringify(val));
+    return asked != null && val != null && Plain.wireText(asked).equals(Plain.wireText(val));
   }
 
   private Object asked(Context ctx, String part) {

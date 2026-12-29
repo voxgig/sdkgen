@@ -159,8 +159,15 @@ object Plain {
   }
 
   def headerText(name: String, value: Object): String =
-    MakeUrl.simpleItems(value).map(item => Struct.stringify(item))
+    MakeUrl.simpleItems(value).map(wireText)
       .mkString(if ("cookie".equalsIgnoreCase(name)) "; " else ",")
+
+  /** The text that goes out. Struct's own takes a number through a double. */
+  def wireText(value: Object): String = value match {
+    case n: java.lang.Number if 1e15 <= math.abs(n.doubleValue) && math.abs(n.doubleValue) <= Double.MaxValue =>
+      Struct.jsonify(n)
+    case _ => Struct.stringify(value)
+  }
 
   /** A raw request's arguments as the pipeline reads them: its headers, query and
     * params as maps, and its path and method as text. The path takes a query

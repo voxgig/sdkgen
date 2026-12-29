@@ -662,7 +662,7 @@ object MakeUrl {
     case _ => Seq(v)
   }).filter(_ != null)
 
-  private def escText(v: Object): String = Struct.escurl(Struct.stringify(v))
+  private def escText(v: Object): String = Struct.escurl(Plain.wireText(v))
 
   // A query value as its parameter's style and explode send it, where OpenAPI's
   // default is form and exploded. An empty list or map sends nothing.

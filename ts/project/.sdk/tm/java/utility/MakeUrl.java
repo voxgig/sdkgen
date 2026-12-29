@@ -149,7 +149,7 @@ public final class MakeUrl {
   }
 
   private static String escText(Object val) {
-    return Struct.escurl(Struct.stringify(val));
+    return Struct.escurl(Plain.wireText(val));
   }
 
   // A query value as its parameter's style and explode send it, where OpenAPI's

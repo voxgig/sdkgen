@@ -112,7 +112,7 @@ internal fun simpleItems(value: Any?): List<Any> = when (value) {
   else -> listOf(value)
 }.filterNotNull()
 
-private fun escText(value: Any?): String = Struct.escurl(Struct.stringify(value))
+private fun escText(value: Any?): String = Struct.escurl(wireText(value))
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.

@@ -258,8 +258,14 @@ public final class Plain {
   }
 
   public static String headerText(String name, Object val) {
-    return MakeUrl.simpleItems(val).stream().map(Struct::stringify)
+    return MakeUrl.simpleItems(val).stream().map(Plain::wireText)
         .collect(Collectors.joining("cookie".equalsIgnoreCase(name) ? "; " : ","));
+  }
+
+  /** The text that goes out. Struct's own takes a number through a double. */
+  public static String wireText(Object val) {
+    double num = val instanceof Number n ? Math.abs(n.doubleValue()) : 0;
+    return 1e15 <= num && num <= Double.MAX_VALUE ? Struct.jsonify(val) : Struct.stringify(val);
   }
 
   /**
