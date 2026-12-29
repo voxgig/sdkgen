@@ -182,8 +182,9 @@ func (sdk *ProjectNameSDK) GetRootCtx() *Context {
 func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, error) {
 	utility := sdk.utility
 
-	if fetchargs == nil {
-		fetchargs = map[string]any{}
+	fetchargs, err := DirectArgs(fetchargs)
+	if err != nil {
+		return nil, sdk.rootctx.MakeError("request_args_invalid", err.Error())
 	}
 
 	ctx := utility.MakeContext(map[string]any{
@@ -242,8 +243,7 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		ctx.Spec.Headers["accept"] = "application/json"
 	}
 
-	_, err := utility.PrepareAuth(ctx)
-	if err != nil {
+	if _, err := utility.PrepareAuth(ctx); err != nil {
 		return nil, err
 	}
 
@@ -281,6 +281,14 @@ func (sdk *ProjectNameSDK) opDenied(op string) map[string]any {
 // gate by passing it.
 func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any, error) {
 	utility := sdk.utility
+
+	fetchargs, err := DirectArgs(fetchargs)
+	if err != nil {
+		return map[string]any{
+			"ok":  false,
+			"err": sdk.rootctx.MakeError("request_args_invalid", err.Error()),
+		}, nil
+	}
 
 	fetchdef, err := sdk.Prepare(fetchargs)
 	if err != nil {

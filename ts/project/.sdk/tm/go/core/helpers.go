@@ -43,9 +43,9 @@ func DropHeaders(headers map[string]any, names ...string) {
 func DirectCtrl(fetchargs map[string]any) map[string]any {
 	ctrl := map[string]any{}
 	maps.Copy(ctrl, ToMapAny(fetchargs["ctrl"]))
-	if own := headersOf(fetchargs["headers"]); nil != own {
+	if own := HeaderMap(fetchargs["headers"]); nil != own {
 		headers := map[string]any{}
-		maps.Copy(headers, headersOf(ctrl["headers"]))
+		maps.Copy(headers, HeaderMap(ctrl["headers"]))
 		for name := range own {
 			DropHeaders(headers, strings.ToLower(name))
 		}

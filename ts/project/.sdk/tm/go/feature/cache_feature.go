@@ -164,7 +164,7 @@ func (f *CacheFeature) digest(ctx *core.Context, headers any) string {
 	if hm, ok := headers.(map[string]any); ok {
 		for k, v := range hm {
 			if v != nil && !slices.Contains(percall, k) {
-				pairs = append(pairs, [2]string{strings.ToLower(k), fmt.Sprint(v)})
+				pairs = append(pairs, [2]string{strings.ToLower(k), core.HeaderText(k, v)})
 			}
 		}
 	} else if hm, ok := headers.(map[string]string); ok {

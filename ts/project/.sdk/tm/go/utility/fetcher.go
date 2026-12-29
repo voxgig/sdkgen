@@ -529,6 +529,13 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		bodyReader = bytes.NewReader(body)
 	case io.Reader:
 		bodyReader = body
+	case nil:
+	default:
+		text, err := core.BodyText(body, true)
+		if err != nil {
+			return nil, core.NewProjectNameError("request_body_encode", err.Error(), ctx)
+		}
+		bodyReader = strings.NewReader(text)
 	}
 
 	signal, _ := fetchdef["signal"].(context.Context)
@@ -561,11 +568,11 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	hasUA := false
 	if headers, ok := fetchdef["headers"].(map[string]any); ok {
 		for k, v := range headers {
-			if sv, ok := v.(string); ok {
+			if nil != v {
 				if strings.EqualFold(k, "user-agent") {
 					hasUA = true
 				}
-				req.Header.Set(k, sv)
+				req.Header.Set(k, core.HeaderText(k, v))
 			}
 		}
 	}

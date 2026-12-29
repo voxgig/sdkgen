@@ -64,7 +64,11 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 		}
 		planBody(ctx, plan, fetchdef)
 	} else if spec.Body != nil {
-		fetchdef["body"] = requestBody(ctx.Point, spec.Body)
+		body, err := requestBody(ctx.Point, spec.Body)
+		if err != nil {
+			return nil, ctx.MakeError("request_body_encode", err.Error())
+		}
+		fetchdef["body"] = body
 	}
 
 	return fetchdef, nil
