@@ -7,6 +7,7 @@
             [sdk.client :as client]
             [sdk.features :as features]
             [sdk.config :as config]
+            [sdk.plain :as values]
             [sdk.testutil :as t]
             [voxgig.struct :as vs]))
 
@@ -33,8 +34,8 @@
 (defn- fake-client-opts [opts] {:options (atom (t/at-path opts)) :mode (atom "test") :features (atom []) :store (atom {})})
 
 ;; The first entity the client makes, whatever this API names it.
-(defn- an-entity [sdk]
-  (some (fn [ename] (when-let [accessor (t/accessor ename)] (accessor sdk nil)))
+(defn- an-entity [sdk & [arg]]
+  (some (fn [ename] (when-let [accessor (t/accessor ename)] (accessor sdk arg)))
         (vs/keysof (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "entity"))))
 
 ;; A POST, then a GET, to a closed port: the guard's code and message, or
@@ -477,6 +478,13 @@
                                     (vs/jm "clean" (vs/jm "values" (vs/jt secret) "mask" "[redacted]")))]
                 (t/is-deep ((core/uget ctx :clean) ctx (event-result ctx :body))
                            (event-record "data: [redacted]\n\n") "the copy"))))
+  (chk "event-stream-only-a-json-failure-of-a-transport-falls-back-to-the-text"
+       (fn [] (doseq [[fails want] [[#(throw (ex-info "json: unexpected input at 0" {})) (event-record "")]
+                                    [#(throw (java.io.IOException. "reset")) "response_body_read"]
+                                    [#(core/sdk-throw (core/make-error-obj "boom" "boom")) "boom"]]]
+                (let [ctx (event-call "load" (doto (event-answer "") (.put "json" fails)))
+                      err (event-result ctx :err)]
+                  (t/is-deep (if err (:code err) (event-result ctx :resdata)) want (str want))))))
   (chk "event-stream-direct-answers-its-text-as-the-data"
        (fn [] (let [direct (fn [answer]
                              (client/direct (event-client answer nil)
@@ -612,6 +620,147 @@
                  (t/is-deep ((mget res "json")) (vs/jm "id" "r1") "the value")
                  (t/is-false (core/unread-text? res) "a value that was taken may have changed"))
                (finally (.stop server 0))))))))
+
+;; ---- what a call passes ----
+
+(defrecord Home [street])
+
+(def ^:private day (java.time.Instant/parse "2026-01-02T03:04:05Z"))
+
+;; The body a request goes out with, or its error's code and message.
+(defn- sent-body [body]
+  (let [ctx (make-ctx (plain "http://h") "load")]
+    (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a" "method" "POST" "body" body
+                                   "headers" (vs/jm "content-type" "application/json")))
+    (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
+      (if err (str (:code err) " " (:msg err)) (mget fetchdef "body")))))
+
+;; What a direct call sends, its method, its URL and one header, or its
+;; error's code.
+(defn- asked [args & options]
+  (let [sent (atom nil)
+        fetch (fn [url fetchdef]
+                (reset! sent [(mget fetchdef "method") url (mget (mget fetchdef "headers") "x-a")])
+                [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm))) nil])
+        res (client/direct (apply plain "http://h" "system" (vs/jm "fetch" fetch) options) args)]
+    (if-let [err (mget res "err")] (:code err) @sent)))
+
+(defn- passed-checks [chk]
+  (chk "passed-a-value-is-read-as-the-one-json-has-for-it"
+       (fn []
+         (let [id (java.util.UUID/randomUUID)]
+           (doseq [[value want]
+                   [[day "2026-01-02T03:04:05Z"] [(java.util.Date/from day) "2026-01-02T03:04:05Z"]
+                    [(java.time.LocalDate/of 2026 1 2) "2026-01-02"]
+                    [(java.time.LocalDateTime/of 2026 1 2 3 0) "2026-01-02T03:00:00"]
+                    [(.atZone ^java.time.Instant day (java.time.ZoneId/of "Asia/Tokyo")) "2026-01-02T12:04:05+09:00"]
+                    [(java.time.Year/of 2026) 2026] [(java.time.Duration/ofSeconds 90) "PT1M30S"]
+                    [id (str id)] [:open "open"] [:a/b "a/b"] ['sym "sym"] [\c "c"] [(StringBuilder. "text") "text"]
+                    [(char-array "hi") "hi"] [java.util.concurrent.TimeUnit/DAYS "DAYS"] [1/2 0.5]
+                    [(int-array [1 2]) [1 2]] [(into-array String ["a"]) ["a"]] [#{day} ["2026-01-02T03:04:05Z"]]
+                    [[:a 1] ["a" 1]] [(map inc [1 2]) [2 3]] [(eduction (map inc) [1 2]) [2 3]]
+                    [(->Home :s) {"street" "s"}] [{:a {:b 1}} {"a" {"b" 1}}] [{1 nil} {"1" nil}]
+                    [(java.util.Optional/of :a) "a"] [(java.util.Optional/empty) nil]]]
+             (t/is-deep (values/plain value) want (pr-str value))
+             (t/is-deep (values/plain (vs/jm "deep" (vs/jt value nil))) {"deep" [want nil]} "within a list in a map")))))
+  (chk "passed-a-value-that-needs-no-change-bytes-and-a-stream-stay-the-same-object"
+       (fn []
+         (let [data (byte-array [1])
+               given (vs/jm "a" 1 "b" (vs/jt (vs/jm "c" 2.5)) "bytes" data
+                            "stream" (java.io.ByteArrayInputStream. data) "none" nil)
+               changed (values/plain (vs/jm "bytes" data "at" day))]
+           (.put ^java.util.Map given "self" given)
+           (t/is-true (identical? given (values/plain given)) "the whole value")
+           (t/is-true (identical? data (mget changed "bytes")) "the bytes beside a date")
+           (t/is-eq (mget changed "at") "2026-01-02T03:04:05Z" "the date"))))
+  (chk "passed-an-operation-reads-its-match-its-data-and-its-control-so"
+       (fn []
+         (let [ctx (core/make-context (vs/jm "opname" "update" "reqdata" {:due day :tags #{:a}} "reqmatch" {:id :e1}
+                                             "ctrl" {:throw false :headers {:x-a 1}})
+                                      (core/client-root-ctx (plain "http://h")))
+               ctrl (core/oget ctx :ctrl)]
+           (t/is-deep (core/oget ctx :reqdata) {"due" "2026-01-02T03:04:05Z" "tags" ["a"]} "the data")
+           (t/is-deep (core/oget ctx :reqmatch) {"id" "e1"} "the match")
+           (t/is-eq (core/oget ctrl :throw) false "a control value")
+           (t/is-deep (core/oget ctrl :headers) {"x-a" 1} "the headers"))))
+  (chk "passed-an-entity-holds-what-it-is-given-under-text-names"
+       (fn []
+         (if-let [ent (an-entity (plain "http://h") {:parent_id "p1"})]
+           (do (t/is-deep ((:match-get ent)) {"parent_id" "p1"} "the match it starts with")
+               ((:match-set ent) {:id "e1"})
+               ((:data-set ent) {:name "one"})
+               (t/is-deep ((:match-get ent)) {"id" "e1"} "its match")
+               (t/is-deep ((:data-get ent)) {"name" "one"} "its data"))
+           (do (println "pipeline: an entity's names skipped, this SDK has no entity") :skipped))))
+  (chk "passed-a-body-of-them-is-written-as-json-and-a-text-goes-as-it-is"
+       (fn []
+         (doseq [[body want] [[{:at day :nums (double-array [1 0.5])} "{\"at\":\"2026-01-02T03:04:05Z\",\"nums\":[1,0.5]}"]
+                              [#{5} "[5]"] [5 "5"] [false "false"] ["a=1" "a=1"] [(StringBuilder. "a=1") "a=1"]
+                              [:a "\"a\""]]]
+           (t/is-eq (sent-body body) want (pr-str body)))))
+  (chk "passed-a-body-with-a-value-json-has-no-form-for-is-refused-and-the-error-names-the-place"
+       (fn []
+         (let [again (vs/jm "n" 1)]
+           (.put ^java.util.Map again "self" again)
+           (doseq [[body want] [[{:items [{:v (atom 1)}]} "the value of \"items.0.v\" has no JSON form (clojure.lang.Atom)"]
+                                [{:file (byte-array [1])} "the value of \"file\" has no JSON form (byte[])"]
+                                [{:f inc} "the value of \"f\" has no JSON form ("]
+                                [again "the value of \"self\" has no JSON form (a circular reference)"]
+                                [(Object.) "the value has no JSON form (java.lang.Object)"]]
+                   :let [said (str (sent-body body))]]
+             (t/is-true (and (clojure.string/starts-with? said "request_body_encode ")
+                             (clojure.string/includes? said (str "request body: " want)))
+                        said)))))
+  (chk "passed-a-direct-call-takes-its-arguments-in-any-form-that-holds-names"
+       (fn []
+         (let [answered (java.net.http.HttpHeaders/of {"x-a" ["one"]}
+                                                      (reify java.util.function.BiPredicate (test [_ _ _] true)))
+               want (asked (vs/jm "path" "x/{id}" "method" "POST" "headers" (vs/jm "x-a" "one")
+                                  "query" (vs/jm "q" (vs/jt 1 2)) "params" (vs/jm "id" 7)))]
+           (t/is-true (and (clojure.string/ends-with? (str (second want)) "x/7?q=1&q=2") (= "one" (last want)))
+                      (pr-str want))
+           (doseq [[headers query params] [[answered [[:q 1] [:q 2]] [[:id 7]]]
+                                           [{:x-a "one"} "q=1&q=2" {:id 7}]
+                                           [[["x-a" :one]] "?q=1&q=2" {"id" "7"}]]
+                   :let [args {:path "x/{id}" :method :post :query query :params params}]]
+             (t/is-eq (asked (assoc args :headers headers)) want (pr-str headers))
+             (t/is-eq (asked (assoc args :ctrl {:headers headers})) want "in its control")))))
+  (chk "passed-a-query-given-as-text-follows-the-one-in-the-path"
+       (fn []
+         (let [url (str (second (asked {:path "x?z=0#end" :query "q=1"})))]
+           (t/is-true (clojure.string/ends-with? url "?z=0&q=1#end") url))))
+  (chk "passed-a-list-or-a-map-in-a-path-goes-out-in-the-simple-style-and-an-empty-one-fills-nothing"
+       (fn []
+         (doseq [[id want] [[["a" "b c"] "a,b%20c"] [(int-array [1 2]) "1,2"] [{:r 1 :g true} "g,true,r,1"]
+                            ["a,b" "a%2Cb"]]
+                 :let [url (str (second (asked {:path "x/{id}" :params {:id id}})))]]
+           (t/is-true (clojure.string/includes? url (str "x/" want)) url))
+         (t/is-eq (asked {:path "x/{id}" :params {:id []}}) "url_param_missing" "an empty list")
+         (t/is-eq (asked {:path "x/{id}" :params {:id [".."]}}) "url_param_invalid" "a dot segment")))
+  (chk "passed-a-header-goes-out-as-text-whatever-the-call-gives"
+       (fn []
+         (doseq [[value want] [[5 "5"] [2.5 "2.5"] [false "false"] [["a" 1] "a,1"] [{:a 1} "a,1"]
+                               [day "2026-01-02T03:04:05Z"] [:on "on"]]]
+           (t/is-eq (last (asked {:path "x" :headers {:x-a value}})) want (pr-str value)))
+         (let [ctx (make-ctx (plain "http://h") "load")]
+           (core/oset! (core/oget ctx :ctrl) :headers {:Cookie ["a=1" "b=2"]})
+           (core/oset! ctx :reqmatch (vs/jm "tags" (vs/jt "a" "b")))
+           (core/oset! ctx :point (vs/jm "args" (vs/jm "header" (vs/jt (vs/jm "name" "tags" "orig" "X-Tags"
+                                                                              "kind" "header")))))
+           (let [headers ((core/uget ctx :prepare-headers) ctx)]
+             (t/is-eq (mget headers "Cookie") "a=1; b=2" "cookies")
+             (t/is-eq (mget headers "x-tags") "a,b" "an argument")))))
+  (chk "passed-a-direct-call-refuses-an-argument-that-holds-no-names"
+       (fn [] (doseq [[k value] {:headers "X-A: 1" :query 5 :params ["id"]}]
+                (t/is-eq (asked {:path "x" k value}) "request_args_invalid" (str k)))))
+  (chk "passed-the-headers-and-params-options-take-the-same-forms"
+       (fn []
+         (if-not (every? #(:active (core/OPTION %)) ["headers" "params"])
+           (do (println "pipeline: the forms of an option skipped, this SDK settles one of the two") :skipped)
+           (let [want (asked {:path "x/{id}"} "headers" (vs/jm "x-a" "one") "params" (vs/jm "id" 7))]
+             (t/is-true (and (clojure.string/ends-with? (str (second want)) "x/7") (= "one" (last want))) (pr-str want))
+             (doseq [[headers params] [[{:x-a "one"} {:id 7}] [[["x-a" "one"]] [[:id 7]]]]]
+               (t/is-eq (asked {:path "x/{id}"} "headers" headers "params" params) want (pr-str headers))))))))
 
 (defn run [rec]
   (let [sdk (client/test-sdk nil nil)
@@ -1297,4 +1446,5 @@
       (event-checks chk)
       (text-checks chk)
       (path-checks chk)
+      (passed-checks chk)
       nil)))
