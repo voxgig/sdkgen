@@ -372,15 +372,16 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
   for item in items(.map(spec.params)) {
     let key = item[0].asString ?? ""
     let val = item[1]
-    if !isNil(val) {
+    let sent = simpleItems(val)
+    if !sent.isEmpty {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      let text = stringify(val)
+      let text = sent.map(escKey).joined(separator: ",")
       if text == "." || text == ".." {
         throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
       }
       let pattern = "\\{" + escre(.string(key)) + "\\}"
-      url = regexReplace(url, pattern, escurl(.string(text)))
-      tail = regexReplace(tail, pattern, escurl(.string(text)))
+      url = regexReplace(url, pattern, text)
+      tail = regexReplace(tail, pattern, text)
       resmatch.entries[key] = val
     }
   }
@@ -422,6 +423,13 @@ func partUrl(_ url: String) -> (route: String, query: String, fragment: String) 
   let hash = url.firstIndex(of: "#") ?? url.endIndex
   let mark = url[..<hash].firstIndex(of: "?") ?? hash
   return (String(url[..<mark]), String(url[mark..<hash]), String(url[hash...]))
+}
+
+// What the simple style of a path or a header sends: a list's items, or a map's
+// names and values in turn, without a null one.
+func simpleItems(_ val: Value) -> [String] {
+  let all = ismap(val) ? items(val).filter { !isNil($0[1]) }.flatMap { $0 } : val.asList?.items ?? [val]
+  return all.filter { !isNil($0) }.map { stringify($0) }
 }
 
 private let queryDelimiter: [String: String] = [

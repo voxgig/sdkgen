@@ -675,6 +675,46 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(asked("/x?user={name}", VMap()), "url_param_missing")
   }
 
+  func testMakeUrlAListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+    let (client, utility) = plClient(nil)
+    func asked(_ id: Value) -> String {
+      let ctx = plCtx(client, utility, nil)
+      ctx.spec = Spec(vm(("base", .string("http://h")), ("path", .string("/x/{id}")),
+        ("params", .map(vm(("id", id))))))
+      ctx.result = Result(nil)
+      var url = ""
+      let code = errCode { url = try utility.makeUrl(ctx) }
+      return "" == code ? url : code
+    }
+    let map = vm(("r", .int(1)), ("g", .bool(true)), ("n", .null))
+    XCTAssertEqual(asked(.list([.string("a"), .string("b c")])), "http://h/x/a,b%20c")
+    XCTAssertEqual(asked(.map(map)), "http://h/x/g,true,r,1")
+    XCTAssertEqual(asked(.string("a,b")), "http://h/x/a%2Cb")
+    XCTAssertEqual(asked(.list([])), "url_param_missing")
+  }
+
+  func testPrepareHeadersAHeaderGoesOutAsTextWhateverTheCallGives() {
+    let (client, utility) = plClient(nil)
+    func sent(_ call: VMap) -> VMap {
+      let ctx = plCtx(client, utility, nil)
+      let tags = vm(("name", .string("tags")), ("orig", .string("X-Tags")), ("kind", .string("header")))
+      ctx.point = vm(("args", .map(vm(("header", .list([.map(tags)]))))))
+      ctx.reqmatch = vm(("tags", .list([.string("a"), .int(1)])))
+      ctx.ctrl.headers = call
+      return utility.prepareHeaders(ctx)
+    }
+    let texts: [(Value, String)] = [
+      (.int(5), "5"), (.double(2.5), "2.5"), (.bool(false), "false"), (.list([.string("a"), .int(1)]), "a,1"),
+      (.map(vm(("a", .int(1)))), "a,1"),
+    ]
+    for (given, text) in texts {
+      XCTAssertEqual(sent(vm(("X-A", given))).entries["X-A"]?.asString, text)
+    }
+    let out = sent(vm(("Cookie", .list([.string("a=1"), .string("b=2")]))))
+    XCTAssertEqual(out.entries["Cookie"]?.asString, "a=1; b=2")
+    XCTAssertEqual(out.entries["x-tags"]?.asString, "a,1")
+  }
+
   func testDoneCleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     let field = "CANARY-PW-j4k8m2n6p0"
     var sent = ""

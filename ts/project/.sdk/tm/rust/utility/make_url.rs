@@ -104,9 +104,10 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (key, val) in entries {
-            if !val.is_noval() && !val.is_null() {
+            let sent = simple_items(&val);
+            if !sent.is_empty() {
                 // A whole . or .. is a dot segment, which moves the request to another route.
-                let text = vs::stringify(&val, None, false);
+                let text = sent.join(",");
                 if text == "." || text == ".." {
                     return Err(ctx.make_error(
                         "url_param_invalid",
@@ -114,7 +115,7 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
                     ));
                 }
                 let pat = format!("\\{{{}\\}}", vs::esc_re(&Value::str(key.clone())));
-                let sub = vs::esc_url(&Value::str(text));
+                let sub = sent.iter().map(|item| esc_key(item)).collect::<Vec<String>>().join(",");
                 url = vs::re_replace(&pat, &url, &sub);
                 tail = vs::re_replace(&pat, &tail, &sub);
                 setp(&resmatch, &key, val);
@@ -168,6 +169,25 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
 
     url.push_str(fragment);
     Ok(url)
+}
+
+// What the simple style of a path or a header sends: a list's items, or a map's
+// names and values in turn, without a null one.
+pub(crate) fn simple_items(val: &Value) -> Vec<String> {
+    let given = |item: &Value| !item.is_noval() && !item.is_null();
+    let text = |item: &Value| vs::stringify(item, None, false);
+    match val {
+        Value::List(list) => list.borrow().iter().filter(|item| given(item)).map(text).collect(),
+        Value::Map(map) => vs::keysof_vec(val)
+            .into_iter()
+            .filter_map(|name| {
+                let item = map.borrow().get(&name).filter(|item| given(item)).map(text)?;
+                Some([name, item])
+            })
+            .flatten()
+            .collect(),
+        _ => Some(val).filter(|item| given(item)).map(text).into_iter().collect(),
+    }
 }
 
 fn query_delimiter(style: &str) -> &'static str {

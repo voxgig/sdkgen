@@ -560,6 +560,56 @@ fn pipeline_make_url_the_parameters_follow_the_query_a_path_holds() {
 }
 
 #[test]
+fn pipeline_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing() {
+    let (client, utility) = pl_client(Value::Noval);
+    let asked = |id: Value| -> String {
+        let ctx = pl_ctx(&client, &utility, None);
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
+            ("base", Value::str("http://h")),
+            ("path", Value::str("/x/{id}")),
+            ("params", jo(vec![("id", id)])),
+        ])))));
+        *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&jo(vec![])))));
+        utility.make_url(&ctx).unwrap_or_else(|e| e.code)
+    };
+    let map = jo(vec![("r", Value::Num(1.0)), ("g", Value::Bool(true)), ("n", Value::Null)]);
+    assert_eq!(asked(ja(vec![Value::str("a"), Value::str("b c")])), "http://h/x/a,b%20c");
+    assert_eq!(asked(map), "http://h/x/g,true,r,1");
+    assert_eq!(asked(Value::str("a,b")), "http://h/x/a%2Cb");
+    assert_eq!(asked(ja(vec![])), "url_param_missing");
+}
+
+#[test]
+fn pipeline_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives() {
+    let (client, utility) = pl_client(Value::Noval);
+    let sent = |call: Value| -> Value {
+        let ctx = pl_ctx(&client, &utility, None);
+        let tags = jo(vec![
+            ("name", Value::str("tags")),
+            ("orig", Value::str("X-Tags")),
+            ("kind", Value::str("header")),
+        ]);
+        *ctx.point.borrow_mut() = jo(vec![("args", jo(vec![("header", ja(vec![tags]))]))]);
+        *ctx.reqmatch.borrow_mut() = jo(vec![("tags", ja(vec![Value::str("a"), Value::Num(1.0)]))]);
+        let control = ctx.ctrl.borrow().clone();
+        control.borrow_mut().headers = call;
+        utility.prepare_headers(&ctx)
+    };
+    for (given, text) in [
+        (Value::Num(5.0), "5"),
+        (Value::Num(2.5), "2.5"),
+        (Value::Bool(false), "false"),
+        (ja(vec![Value::str("a"), Value::Num(1.0)]), "a,1"),
+        (jo(vec![("a", Value::Num(1.0))]), "a,1"),
+    ] {
+        assert_eq!(getp(&sent(jo(vec![("X-A", given)])), "X-A").as_str(), Some(text));
+    }
+    let out = sent(jo(vec![("Cookie", ja(vec![Value::str("a=1"), Value::str("b=2")]))]));
+    assert_eq!(getp(&out, "Cookie").as_str(), Some("a=1; b=2"));
+    assert_eq!(getp(&out, "x-tags").as_str(), Some("a,1"));
+}
+
+#[test]
 fn pipeline_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field() {
     let field = "CANARY-PW-j4k8m2n6p0";
     let (client, _) = pl_client(Value::Noval);

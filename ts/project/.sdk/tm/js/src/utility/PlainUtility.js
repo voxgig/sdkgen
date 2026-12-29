@@ -40,7 +40,7 @@ function plainIn(val, above) {
     return plainIn(val.valueOf(), within)
   }
   if ('function' === typeof val.toJSON) {
-    const json = val.toJSON('')
+    const json = jsonOf(val)
     if (val !== json) {
       return plainIn(json, within)
     }
@@ -62,6 +62,21 @@ function plainIn(val, above) {
     }
   }
   return out ?? val
+}
+
+
+/**
+ * An entity's own JSON names the entity too, which no API declares.
+ * @param {any} val
+ * @returns {any}
+ */
+function jsonOf(val) {
+  const json = val.toJSON('')
+  if (null == json?.['voxgig$entity']) {
+    return json
+  }
+  const { 'voxgig$entity': _name, ...data } = json
+  return data
 }
 
 

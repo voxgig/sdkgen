@@ -108,13 +108,14 @@ std::string makeUrl(CtxPtr ctx) {
   for (const auto& item : Struct::items(spec->params)) {
     std::string key = as_str(pair_key(item));
     Value val = pair_val(item);
-    if (!is_nullish(val)) {
+    const std::vector<std::string> sent = simpleItems(val);
+    if (!sent.empty()) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      std::string text = Struct::stringify(val);
-      if ("." == text || ".." == text) {
-        throw ctx->makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".");
+      std::string fill;
+      for (size_t i = 0; i < sent.size(); i++) fill += (0 == i ? "" : ",") + escKey(sent[i]);
+      if ("." == fill || ".." == fill) {
+        throw ctx->makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + fill + "\".");
       }
-      const std::string fill = Struct::escurl(Value(text));
       url = replace_all(url, "{" + key + "}", fill);
       tail = replace_all(tail, "{" + key + "}", fill);
       map_put(resmatch, key, val);
@@ -158,6 +159,23 @@ std::string makeUrl(CtxPtr ctx) {
 
   result->resmatch = resmatch;
   return url + fragment;
+}
+
+std::vector<std::string> simpleItems(const Value& val) {
+  std::vector<std::string> out;
+  if (val.is_map()) {
+    for (const Value& item : Struct::items(val)) {
+      if (is_nullish(pair_val(item))) continue;
+      out.push_back(as_str(pair_key(item)));
+      out.push_back(Struct::stringify(pair_val(item)));
+    }
+    return out;
+  }
+  const std::vector<Value> items = val.is_list() ? *val.as_list() : std::vector<Value>{val};
+  for (const Value& item : items) {
+    if (!is_nullish(item)) out.push_back(Struct::stringify(item));
+  }
+  return out;
 }
 
 std::array<std::string, 3> partUrl(const std::string& url) {

@@ -259,7 +259,7 @@ public class PipelineTest
             {
                 Made.Add(data);
             }
-            return null;
+            return 0 == Made.Count ? null : Made[^1];
         }
 
         public object? Match(object? match = null) => null;
@@ -2120,6 +2120,8 @@ public class PipelineTest
             (new Home("s", new DateOnly(2026, 1, 2), (1, "a"), new byte[] { 1 }),
                 "{\"Key\":\"AQ==\",\"Pair\":[1,\"a\"],\"Since\":\"2026-01-02\",\"Street\":\"s\"}"),
             (System.Text.Json.Nodes.JsonNode.Parse("{\"n\":[1,2.5]}"), "{\"n\":[1,2.5]}"),
+            (new PlEntity("e", new List<object?> { new Dictionary<string, object?> { ["at"] = Day } }),
+                "{\"at\":\"2026-01-02T03:04:05Z\"}"),
         })
         {
             var plain = SdkUtility.Plain(value);
@@ -2285,7 +2287,7 @@ public class PipelineTest
     {
         foreach (var (id, wanted) in new (object? Id, string Wanted)[]
         {
-            (new[] { "a", "b c" }, "a,b%20c"), (new[] { 1, 2 }, "1,2"), (new { r = 1, g = true }, "g,true,r,1"), ("a,b", "a%2Cb"),
+            (new[] { "a", "b c" }, "a,b%20c"), (new[] { 1, 2 }, "1,2"), (new { r = 1, g = true, n = (object?)null }, "g,true,r,1"), ("a,b", "a%2Cb"),
         })
         {
             Assert.Contains("x/" + wanted + "\"", Asked(Args(null, null, new Dictionary<string, object?> { ["id"] = id })));

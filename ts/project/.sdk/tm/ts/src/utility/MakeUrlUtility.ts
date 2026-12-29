@@ -108,8 +108,9 @@ const QUERY_DELIMITER: Record<string, string> = {
 
 // The simple style of a path or a header: a list's items, or a map's names and values in turn.
 function simpleItems(val: any): any[] {
-  const all = islist(val) ? val : ismap(val) ? itemsOf(val).flat() : [val]
-  return all.filter((item: any) => null != item)
+  const given = (item: any) => null != item
+  return ismap(val) ? itemsOf(val).filter(([, item]: [string, any]) => given(item)).flat() :
+    (islist(val) ? val : [val]).filter(given)
 }
 
 

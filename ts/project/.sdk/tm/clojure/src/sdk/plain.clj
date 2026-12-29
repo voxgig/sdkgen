@@ -141,7 +141,7 @@
   "What the simple style of a path or a header sends of a value, a sequence: a
   list's items, or a map's names and values in turn, without the nil ones."
   [val]
-  (remove nil? (cond (vs/ismap val) (mapcat identity (vs/items val))
+  (remove nil? (cond (vs/ismap val) (mapcat identity (remove #(nil? (second %)) (vs/items val)))
                      (vs/islist val) val
                      :else [val])))
 

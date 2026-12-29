@@ -2982,6 +2982,10 @@ object SdkTestMain {
         Plain.plain(om("deep" -> jl(value.asInstanceOf[Object], null))))
     }
     check("passed.sameNumber", Plain.plain(BigInt(5)).getClass == classOf[java.math.BigInteger], "a Scala number stayed")
+    for (entity <- plEntities(ProjectNameSDK.testSDK()).headOption) {
+      entity.data(om("due" -> DAY))
+      eq("passed.entity", om("near" -> om("due" -> ISO)), Plain.plain(om("near" -> entity)))
+    }
   }
 
   private def testPassedStays(): Unit = {
@@ -3065,7 +3069,7 @@ object SdkTestMain {
       "params" -> null, "body" -> null)))
 
     for ((id, text) <- Seq[(Any, String)](List("a", "b c") -> "a,b%20c", Array(1, 2) -> "1,2",
-        Map("r" -> 1, "g" -> true) -> "g,true,r,1", "a,b" -> "a%2Cb")) {
+        Map("r" -> 1, "g" -> true, "n" -> null) -> "g,true,r,1", "a,b" -> "a%2Cb")) {
       val url = sent(asked(om("path" -> "x/{id}", "params" -> om("id" -> id.asInstanceOf[Object]))), 1)
       check("passed.path." + text, url.endsWith("x/" + text), url)
     }

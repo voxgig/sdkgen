@@ -682,6 +682,50 @@ test "pipeline make_url: the parameters follow the query a path holds" {
     }
 }
 
+test "pipeline make_url: a list or a map in a path goes out in the simple style, and an empty one fills nothing" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { id: Value, want: []const u8 }{
+        .{ .id = h.ja(&.{ h.vstr("a"), h.vstr("b c") }), .want = "http://h/x/a,b%20c" },
+        .{ .id = h.jo(&.{ .{ "r", h.vnum(1) }, .{ "g", h.vbool(true) }, .{ "n", vnull() } }), .want = "http://h/x/g,true,r,1" },
+        .{ .id = h.vstr("a,b"), .want = "http://h/x/a%2Cb" },
+        .{ .id = h.ja(&.{}), .want = "url_param_missing" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        ctx.spec = sdk.Spec.make(h.jo(&.{
+            .{ "base", h.vstr("http://h") },
+            .{ "path", h.vstr("/x/{id}") },
+            .{ "params", h.jo(&.{.{ "id", case.id }}) },
+        }));
+        ctx.result = sdk.SdkResult.make(h.omap());
+        const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
+        try testing.expectEqualStrings(case.want, url);
+    }
+}
+
+test "pipeline prepare_headers: a header goes out as text, whatever the call gives" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { name: []const u8, val: Value, want: []const u8 }{
+        .{ .name = "X-A", .val = h.vnum(5), .want = "5" },
+        .{ .name = "X-A", .val = h.vfloat(2.5), .want = "2.5" },
+        .{ .name = "X-A", .val = h.vbool(false), .want = "false" },
+        .{ .name = "X-A", .val = h.ja(&.{ h.vstr("a"), h.vnum(1) }), .want = "a,1" },
+        .{ .name = "X-A", .val = h.jo(&.{.{ "a", h.vnum(1) }}), .want = "a,1" },
+        .{ .name = "Cookie", .val = h.ja(&.{ h.vstr("a=1"), h.vstr("b=2") }), .want = "a=1; b=2" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        ctx.point = h.jo(&.{.{ "args", h.jo(&.{.{ "header", oneArg("header", "tags", "X-Tags") }}) }});
+        ctx.reqmatch = h.jo(&.{.{ "tags", h.ja(&.{ h.vstr("a"), h.vnum(1) }) }});
+        ctx.ctrl.headers = h.jo(&.{.{ case.name, case.val }});
+        const headers = utility.prepare_headers(ctx);
+        try testing.expectEqualStrings(case.want, h.get_str(headers, case.name) orelse "none");
+        try testing.expectEqualStrings("a,1", h.get_str(headers, "x-tags") orelse "none");
+    }
+}
+
 test "pipeline done: the cleaned explain record keeps the body size, never a sensitive field" {
     const field = "CANARY-PW-j4k8m2n6p0";
     const client = sdk.test_sdk(vnull(), vnull());

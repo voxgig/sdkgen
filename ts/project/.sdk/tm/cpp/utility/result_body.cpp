@@ -68,6 +68,18 @@ void errorPreview(CtxPtr ctx, const ResponsePtr& response) {
   response->jsonFunc = [parsed]() { return parsed; };
 }
 
+// Whether a transport's json failed at its text. C++ has no JSON parser of its
+// own, and each library names JSON in what it throws.
+bool isJsonError(std::exception_ptr raised) {
+  try {
+    std::rethrow_exception(raised);
+  } catch (const std::exception& err) {
+    return lowerOf(err.what()).find("json") != std::string::npos;
+  } catch (...) {
+    return false;
+  }
+}
+
 // An event stream's text as the record. JSON sent under this type is read as JSON.
 void readEvents(CtxPtr ctx) {
   ResponsePtr response = ctx->response;
@@ -75,7 +87,11 @@ void readEvents(CtxPtr ctx) {
   Value given = Value::undef();
   try {
     if (response->jsonFunc) given = response->jsonFunc();
-  } catch (const std::exception&) {
+  } catch (...) {
+    std::exception_ptr raised = std::current_exception();
+    if (!isJsonError(raised)) {
+      throw bodyError(ctx, result->status, result->headers, Value::undef(), nullptr, raised);
+    }
   }
   if (!is_nullish(given)) {
     result->body = given;
@@ -211,22 +227,18 @@ SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const V
     "response: expected JSON, got " + type + " (" + detail + ")");
 }
 
-// What a transport's json threw, as a call reports it. C++ has no JSON parser
-// of its own, and each library names JSON in what it throws. Any other failure
-// is a body that stopped before its end, whose message can carry a value.
+// What a transport's json threw, as a call reports it. A failure that is not
+// JSON's is a body that stopped before its end, whose message can carry a value.
 SdkErrorPtr bodyError(CtxPtr ctx, int status, const Value& headers, const Value& sent,
                       SdkErrorPtr failed, std::exception_ptr raised) {
+  if (isJsonError(raised)) return unreadableBody(ctx, status, headers, Value::undef(), sent, failed);
+  if (failed) return failed;
   try {
     std::rethrow_exception(raised);
   } catch (const SdkErrorPtr& err) {
-    return failed ? failed : err;
-  } catch (const std::exception& err) {
-    if (lowerOf(err.what()).find("json") != std::string::npos) {
-      return unreadableBody(ctx, status, headers, Value::undef(), sent, failed);
-    }
+    return err;
   } catch (...) {
   }
-  if (failed) return failed;
   std::string type = headerValue(headers, "content-type");
   return ctx->makeError("response_body_read", "response: body could not be read (HTTP " +
     std::to_string(status) + ", content-type " + (type.empty() ? std::string("none") : type) + ")");

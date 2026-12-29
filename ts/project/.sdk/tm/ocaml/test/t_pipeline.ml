@@ -535,6 +535,37 @@ let () =
          ("/x/{id}?user={id}", [], "http://h/x/u1?user=u1");
          ("/x?user={name}", [], "url_param_missing")]);
 
+  test "make_url.a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing" (fun () ->
+      let cl = client () in
+      List.iter (fun (id, want) ->
+          let ctx = mk_ctx cl "load" in
+          ctx.c_spec <- Some (new_spec (jo [("base", Str "http://h"); ("path", Str "/x/{id}");
+                                            ("params", jo [("id", id)])]));
+          ctx.c_result <- Some (new_result (empty_map ()));
+          match cl.cl_utility.u_make_url ctx with
+          | (url, None) -> check_str want url want
+          | (_, Some e) -> check_str want e.err_code want)
+        [(ja [Str "a"; Str "b c"], "http://h/x/a,b%20c");
+         (jo [("r", Num 1.0); ("g", Bool true); ("n", Null)], "http://h/x/g,true,r,1");
+         (Str "a,b", "http://h/x/a%2Cb");
+         (ja [], "url_param_missing")]);
+
+  test "prepare_headers.a_header_goes_out_as_text_whatever_the_call_gives" (fun () ->
+      let cl = client () in
+      let sent call =
+        let ctx = mk_ctx cl "load" in
+        let tags = jo [("name", Str "tags"); ("orig", Str "X-Tags"); ("kind", Str "header")] in
+        ctx.c_point <- jo [("args", jo [("header", ja [tags])])];
+        ctx.c_reqmatch <- jo [("tags", ja [Str "a"; Num 1.0])];
+        ctx.c_ctrl.ctrl_headers <- jo call;
+        cl.cl_utility.u_prepare_headers ctx in
+      List.iter (fun (given, text) -> check text (veq (getp (sent [("X-A", given)]) "X-A") (Str text)))
+        [(Num 5.0, "5"); (Num 2.5, "2.5"); (Bool false, "false"); (ja [Str "a"; Num 1.0], "a,1");
+         (jo [("a", Num 1.0)], "a,1")];
+      let out = sent [("Cookie", ja [Str "a=1"; Str "b=2"])] in
+      check "cookies" (veq (getp out "Cookie") (Str "a=1; b=2"));
+      check "a declared header" (veq (getp out "x-tags") (Str "a,1")));
+
   test "json_read.surrogates" (fun () ->
       match Sdk_json.json_read {|"\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603"|} with
       | Str s -> check_str "a pair is one character, a lone half U+FFFD" s
@@ -1148,6 +1179,17 @@ let () =
           check (code ^ " failed") (not result.rt_ok);
           check_str code (event_code result) code)
         [(false, "response_body_read"); (true, "request_aborted")]);
+
+  test "event_stream.a_json_that_fails_leaves_the_text_only_where_it_failed_at_the_text" (fun () ->
+      List.iter (fun (raised, code) ->
+          let answer =
+            jo [("status", Num 200.); ("headers", jo [("content-type", Str event_type)]);
+                ("json", vfunc0 (fun () -> raise raised)); ("body", Str event_text)] in
+          let (_, result) = event_call "load" answer in
+          check_str code (event_code result) code;
+          check_event code result.rt_resdata (if code = "none" then event_record event_text else Noval))
+        [(Parse_json_error "no json", "none"); (End_of_file, "response_body_read");
+         (Sdk_error_exc (mk_error "boom" "boom"), "boom")]);
 
   test "event_stream.a_list_another_type_and_a_failed_status_keep_their_errors" (fun () ->
       List.iter (fun (opname, status, media, code) ->

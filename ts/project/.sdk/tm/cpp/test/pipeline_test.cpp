@@ -427,6 +427,48 @@ static void makeUrl_theParametersFollowTheQueryAPathHolds() {
   ASSERT_EQ(asked("/x?user={name}", vmap()), "url_param_missing", "a placeholder left in the query");
 }
 
+static void makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto asked = [&](const Value& id) -> std::string {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value("/x/{id}")},
+      {"params", fhMap({{"id", id}})}}));
+    ctx->result = std::make_shared<Result>(vmap());
+    std::string url;
+    std::string code = errCodeOf([&] { url = utility->makeUrl(ctx); });
+    return code.empty() ? url : code;
+  };
+  Value map = fhMap({{"r", Value(1)}, {"g", Value(true)}, {"n", Value(nullptr)}});
+  ASSERT_EQ(asked(vlist({Value("a"), Value("b c")})), "http://h/x/a,b%20c", "a list's items");
+  ASSERT_EQ(asked(map), "http://h/x/g,true,r,1", "a map's names and values, without a null one");
+  ASSERT_EQ(asked(Value("a,b")), "http://h/x/a%2Cb", "a text's own comma is escaped");
+  ASSERT_EQ(asked(vlist({})), "url_param_missing", "an empty list fills nothing");
+}
+
+static void prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto sent = [&](const Value& call) -> Value {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    Value tags = vmap({{"name", Value("tags")}, {"orig", Value("X-Tags")}, {"kind", Value("header")}});
+    ctx->point = vmap({{"args", vmap({{"header", vlist({tags})}})}});
+    ctx->reqmatch = vmap({{"tags", vlist({Value("a"), Value(1)})}});
+    ctx->ctrl->headers = call;
+    return utility->prepareHeaders(ctx);
+  };
+  const std::vector<std::pair<Value, std::string>> texts = {
+    {Value(5), "5"}, {Value(2.5), "2.5"}, {Value(false), "false"}, {vlist({Value("a"), Value(1)}), "a,1"},
+    {vmap({{"a", Value(1)}}), "a,1"},
+  };
+  for (const auto& [given, text] : texts) {
+    ASSERT_EQ_VAL(getp(sent(vmap({{"X-A", given}})), "X-A"), Value(text), "a header sent as " + text);
+  }
+  Value out = sent(vmap({{"Cookie", vlist({Value("a=1"), Value("b=2")})}}));
+  ASSERT_EQ_VAL(getp(out, "Cookie"), Value("a=1; b=2"), "the cookies of a list");
+  ASSERT_EQ_VAL(getp(out, "x-tags"), Value("a,1"), "a declared header's list");
+}
+
 static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
   const std::string field = "CANARY-PW-j4k8m2n6p0";
   auto client = plClient(Value::undef());
@@ -1133,6 +1175,23 @@ static void eventStream_aJsonReaderThatThrowsOnItLeavesTheText() {
   ASSERT_EQ_VAL(getp(evDirect(throwing), "data"), Value(STREAM), "direct");
 }
 
+static void eventStream_aJsonReaderCutOffIsTheCallsError() {
+  auto failing = [](std::function<Value()> json) {
+    return errCodeOf([&] {
+      evCall("load", [=](CtxPtr ctx, const std::string& url, const Value& fetchdef) -> Value {
+        Value res = evAnswers(200, EVENTS, STREAM)(ctx, url, fetchdef);
+        map_put(res, "json", Value(vs::Injector([json](vs::Injection&, const Value&, const std::string&,
+          const Value&) -> Value { return json(); })));
+        return res;
+      });
+    });
+  };
+  ASSERT_EQ(failing([]() -> Value { throw std::runtime_error("cut off"); }), std::string("response_body_read"),
+            "a failure of the connection");
+  ASSERT_EQ(failing([]() -> Value { throw std::make_shared<SdkError>("boom", "boom", nullptr); }), std::string("boom"),
+            "an error of the SDK's own");
+}
+
 static void eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors() {
   struct Case { const char* opname; int status; std::string media; std::string code; };
   for (const Case& c : std::vector<Case>{
@@ -1277,6 +1336,8 @@ int main() {
   T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
+  T_RUN(makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing);
+  T_RUN(prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);
@@ -1298,6 +1359,7 @@ int main() {
   T_RUN(eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone);
   T_RUN(eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText);
   T_RUN(eventStream_aJsonReaderThatThrowsOnItLeavesTheText);
+  T_RUN(eventStream_aJsonReaderCutOffIsTheCallsError);
   T_RUN(eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors);
   T_RUN(eventStream_itIsHeldToLimitBuffer);
   T_RUN(eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile);

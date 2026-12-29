@@ -177,12 +177,15 @@ defmodule ProjectName.Plain do
     found =
       cond do
         S.islist(value) -> items(value)
-        S.ismap(value) -> Enum.flat_map(S.keysof(value), &[&1, S.getprop(value, &1)])
+        S.ismap(value) -> value |> S.keysof() |> Enum.flat_map(&pair(&1, S.getprop(value, &1)))
         true -> [value]
       end
 
     Enum.reject(found, &is_nil/1)
   end
+
+  defp pair(_name, nil), do: []
+  defp pair(name, value), do: [name, value]
 
   @spec header_text(binary(), term()) :: binary()
   def header_text(name, value) do

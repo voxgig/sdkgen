@@ -1179,16 +1179,17 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
         while (it.next()) |kv| {
             const key = kv.key_ptr.*;
             const val = kv.value_ptr.*;
-            if (!h.is_noval(val)) {
+            const items = simple_items(val);
+            if (0 < items.len) {
                 // A whole . or .. is a dot segment, which moves the request to another route.
-                const text = h.scalar_str(val);
+                for (items) |*item| item.* = h.esc_url(item.*);
+                const text = std.mem.join(h.A(), ",", items) catch "";
                 if (std.mem.eql(u8, text, ".") or std.mem.eql(u8, text, "..")) {
                     return ctx.fail("url_param_invalid", fmt("URL path parameter {s} cannot be \"{s}\".", .{ key, text }));
                 }
                 const needle = fmt("{{{s}}}", .{key});
-                const sub = h.esc_url(text);
-                url = std.mem.replaceOwned(u8, h.A(), url, needle, sub) catch url;
-                tail = std.mem.replaceOwned(u8, h.A(), tail, needle, sub) catch tail;
+                url = std.mem.replaceOwned(u8, h.A(), url, needle, text) catch url;
+                tail = std.mem.replaceOwned(u8, h.A(), tail, needle, text) catch tail;
                 h.setp(resmatch, key, val);
             }
         }
@@ -1246,6 +1247,24 @@ fn query_arg(point: Value, key: []const u8) Value {
         }
     }
     return h.vnull();
+}
+
+// What the simple style of a path or a header sends: a list's items, or a map's
+// names and values in turn, without a null one.
+fn simple_items(val: Value) [][]const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (val != .array and val != .object) {
+        if (!h.is_noval(val)) out.append(h.A(), h.scalar_str(val)) catch {};
+        return out.items;
+    }
+    const entries = vs.items(h.A(), val) catch h.ja(&.{});
+    for (entries.array.data.items) |entry| {
+        const item = entry.array.data.items[1];
+        if (h.is_noval(item)) continue;
+        if (val == .object) out.append(h.A(), entry.array.data.items[0].string) catch {};
+        out.append(h.A(), h.scalar_str(item)) catch {};
+    }
+    return out.items;
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
@@ -1830,12 +1849,29 @@ pub fn handle_arg(ctx: *Context, point: Value, kind: []const u8, arg: Value) Val
     return param_default(ctx, h.get_str(arg, "name") orelse "", h.get_str(arg, "orig") orelse "");
 }
 
+// A header's value as the text that goes out.
+fn header_text(name: []const u8, val: Value) []const u8 {
+    const between = if (std.ascii.eqlIgnoreCase(name, "cookie")) "; " else ",";
+    return std.mem.join(h.A(), between, simple_items(val)) catch "";
+}
+
+// A call's own headers, each value as the text that goes out. A null stays,
+// since it drops the client's header of its name.
+fn call_headers(ctx: *Context) Value {
+    const out = h.omap();
+    for (h.items_vec(ctx.ctrl.headers)) |kv| {
+        h.setp(out, kv.k, if (h.is_noval(kv.v)) kv.v else h.vstr(header_text(kv.k, kv.v)));
+    }
+    return out;
+}
+
 // The arguments a call gives in its headers or cookies. One that the entity's
 // match holds gives way to the call's own headers.
 fn carried_args(ctx: *Context, kind: []const u8) []const CallArg {
+    const headers = call_headers(ctx);
     var own: std.ArrayList([]const u8) = .empty;
-    for (h.keysof_vec(ctx.ctrl.headers)) |key| own.append(h.A(), placed("header", key)) catch {};
-    for (parted(sent_cookies(ctx.ctrl.headers, &.{}))) |kv| own.append(h.A(), placed("cookie", kv.k)) catch {};
+    for (h.keysof_vec(headers)) |key| own.append(h.A(), placed("header", key)) catch {};
+    for (parted(sent_cookies(headers, &.{}))) |kv| own.append(h.A(), placed("cookie", kv.k)) catch {};
     var out: std.ArrayList(CallArg) = .empty;
     for (call_args(ctx, kind)) |arg| {
         if (h.is_noval(arg.val) or (arg.held and among(placed(kind, arg.wire), own.items))) continue;
@@ -2009,21 +2045,18 @@ pub fn prepare_headers_util(ctx: *Context) Value {
     // A call's own headers replace the client's of the same name, whatever its case.
     const own = option.option(ctx, option.entry("headers"));
     const out: Value = if (own == .object) own else h.omap();
-    const call = ctx.ctrl.headers;
-    if (call == .object) {
-        clean_add_sensitive_util(ctx, h.jo(&.{.{ "headers", call }}));
-        var cit = call.object.iterator();
-        while (cit.next()) |kv| {
-            drop_headers(out, &.{kv.key_ptr.*});
-            if (kv.value_ptr.* != .null) h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
-        }
+    const call = call_headers(ctx);
+    clean_add_sensitive_util(ctx, h.jo(&.{.{ "headers", call }}));
+    for (h.items_vec(call)) |kv| {
+        drop_headers(out, &.{kv.k});
+        if (!h.is_noval(kv.v)) h.setp(out, kv.k, kv.v);
     }
     media_headers(ctx.point, out);
 
     // A header argument replaces a default of the same name, whatever its case.
     for (carried_args(ctx, "header")) |arg| {
         drop_headers(out, &.{arg.wire});
-        h.setp(out, fold(arg.wire), h.vstr(h.stringify(arg.val)));
+        h.setp(out, fold(arg.wire), h.vstr(header_text(arg.wire, arg.val)));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
@@ -2174,7 +2207,7 @@ pub fn own_names(ctx: *Context) []const []const u8 {
     }
     const direct = ctx.out_val("direct");
     const path = h.get_str(direct, "path") orelse h.get_str(ctx.point, "orig") orelse "";
-    own.appendSlice(h.A(), names_in(ctx.ctrl.headers, h.getp(direct, "query"), path)) catch {};
+    own.appendSlice(h.A(), names_in(call_headers(ctx), h.getp(direct, "query"), path)) catch {};
     return own.items;
 }
 

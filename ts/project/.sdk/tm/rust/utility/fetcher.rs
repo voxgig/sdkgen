@@ -13,6 +13,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_vfn, get_str, getp, ja, jo, json_thunk, setp};
 use crate::core::response::header_value;
 use crate::utility::option::{entry, feature_option, option, path};
+use crate::utility::prepare_headers::header_text;
 use crate::utility::transfer::{next_hop, redirect_refused, Hop, HopAsk};
 use crate::utility::voxgigstruct::Value;
 
@@ -343,8 +344,8 @@ fn default_http_fetch(
     let sent_headers = getp(fetchdef, "headers");
     if let Value::Map(m) = &sent_headers {
         for (k, v) in m.borrow().iter() {
-            if let Value::Str(sv) = v {
-                headers.push((k.clone(), sv.clone()));
+            if !v.is_noval() && !v.is_null() {
+                headers.push((k.clone(), header_text(k, v)));
             }
         }
     }

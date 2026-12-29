@@ -1273,10 +1273,11 @@ describe('pipeline:what a call passes', () => {
       day: new Date(DAY), url: new URL('http://h/x'), tags: new Set(['a', 'b']), many: 7n,
       rates: new Map([['EUR', 1], [2, new Set([3])]]), deep: [{ at: new Date(DAY) }],
       text: Object('t'), record: { toJSON: () => ({ id: new Set([1]) }) },
+      entity: { toJSON: () => ({ id: 'e1', 'voxgig$entity': 'Planet' }) },
     }
     deepStrictEqual(plain(given), {
       day: DAY, url: 'http://h/x', tags: ['a', 'b'], many: 7, rates: { EUR: 1, 2: [3] },
-      deep: [{ at: DAY }], text: 't', record: { id: [1] },
+      deep: [{ at: DAY }], text: 't', record: { id: [1] }, entity: { id: 'e1' },
     })
   })
 
@@ -1363,7 +1364,7 @@ describe('pipeline:what a call passes', () => {
   test('a list or a map in a path goes out in the simple style, and an empty one fills nothing', async () => {
     /** @type {[any, string][]} */
     const routes = [[['a', 'b c'], 'a,b%20c'], [new Set([1, 2]), '1,2'],
-      [{ r: 1, g: true }, 'g,true,r,1'], ['a,b', 'a%2Cb']]
+      [{ r: 1, g: true, n: null }, 'g,true,r,1'], ['a,b', 'a%2Cb']]
     for (const [id, route] of routes) {
       const [url] = await asked({ path: 'x/{id}', params: { id } })
       ok(url.endsWith('x/' + route), url)

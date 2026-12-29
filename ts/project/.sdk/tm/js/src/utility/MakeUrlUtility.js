@@ -116,8 +116,9 @@ const QUERY_DELIMITER = {
  * @returns {any[]}
  */
 function simpleItems(val) {
-  const all = islist(val) ? val : ismap(val) ? itemsOf(val).flat() : [val]
-  return all.filter((/** @type {any} */ item) => null != item)
+  const given = (/** @type {any} */ item) => null != item
+  return ismap(val) ? itemsOf(val).filter((/** @type {any[]} */ [, item]) => given(item)).flat() :
+    (islist(val) ? val : [val]).filter(given)
 }
 
 

@@ -1523,6 +1523,20 @@ describe("pipeline", function()
       end
     end)
 
+    it("a json that fails leaves the text only where it failed at the text", function()
+      for _, case in ipairs({
+        { function() error("no valid JSON value at line 1, column 1", 0) end },
+        { function() error("cut off", 0) end, "response_body_read" },
+        { function() error(ProjectNameError.new("boom", "boom"), 0) end, "boom" },
+      }) do
+        local result = ran("load", 200, EVENTS, TEXT, { system = { fetch = function()
+          return { status = 200, headers = { ["content-type"] = EVENTS }, json = case[1], body = TEXT }, nil
+        end } }).result
+        assert.are.equal(case[2], result.err and result.err.code)
+        assert.are.same(case[2] == nil and { ["$body"] = TEXT } or nil, result.resdata)
+      end
+    end)
+
     it("its type counts in any case, and with parameters", function()
       for _, ctype in ipairs({ EVENTS .. "; charset=utf-8", "TEXT/Event-Stream", EVENTS .. " ;x=y" }) do
         assert.are.same({ ["$body"] = TEXT }, ran("create", 200, ctype, TEXT).result.resdata)

@@ -132,7 +132,8 @@ public static partial class SdkUtility
         var items = val switch
         {
             List<object?> list => list,
-            Dictionary<string, object?> => StructUtils.Items(val).SelectMany(item => item),
+            Dictionary<string, object?> =>
+                StructUtils.Items(val).Where(pair => pair[1] != null).SelectMany(pair => pair),
             _ => new List<object?> { val },
         };
         return items.Where(item => item != null).ToList();

@@ -690,7 +690,8 @@
                ((:match-set ent) {:id "e1"})
                ((:data-set ent) {:name "one"})
                (t/is-deep ((:match-get ent)) {"id" "e1"} "its match")
-               (t/is-deep ((:data-get ent)) {"name" "one"} "its data"))
+               (t/is-deep ((:data-get ent)) {"name" "one"} "its data")
+               (t/is-deep (values/plain {:near [ent]}) {"near" [{"name" "one"}]} "an entity in a record"))
            (do (println "pipeline: an entity's names skipped, this SDK has no entity") :skipped))))
   (chk "passed-a-body-of-them-is-written-as-json-and-a-text-goes-as-it-is"
        (fn []
@@ -735,7 +736,7 @@
                   "each argument nil")))
   (chk "passed-a-list-or-a-map-in-a-path-goes-out-in-the-simple-style-and-an-empty-one-fills-nothing"
        (fn []
-         (doseq [[id want] [[["a" "b c"] "a,b%20c"] [(int-array [1 2]) "1,2"] [{:r 1 :g true} "g,true,r,1"]
+         (doseq [[id want] [[["a" "b c"] "a,b%20c"] [(int-array [1 2]) "1,2"] [{:r 1 :g true :n nil} "g,true,r,1"]
                             ["a,b" "a%2Cb"]]
                  :let [url (str (second (asked {:path "x/{id}" :params {:id id}})))]]
            (t/is-true (clojure.string/includes? url (str "x/" want)) url))

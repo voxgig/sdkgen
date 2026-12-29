@@ -174,7 +174,7 @@ class PipelineTest {
       if (args.isNotEmpty() && args[0] != null) {
         made.add(args[0])
       }
-      return null
+      return made.lastOrNull()
     }
 
     override fun match(vararg args: Any?): Any? = null
@@ -1676,7 +1676,8 @@ class PipelineTest {
       setOf(day) to listOf("2026-01-02T03:04:05Z"), sequenceOf(1, 2) to listOf(1, 2), ("a" to 1) to listOf("a", 1),
       Triple("a", 1, null) to listOf("a", 1, null), 5u to 5L, ULong.MAX_VALUE to BigInteger("18446744073709551615"),
       Optional.of(Level.HIGH) to "high", Optional.empty<Any>() to null,
-      mapOf(Level.HIGH to OptionalInt.of(1)) to fhMap("high", 1))
+      mapOf(Level.HIGH to OptionalInt.of(1)) to fhMap("high", 1),
+      PlEntity("e", mutableListOf(fhMap("at", day))) to fhMap("at", "2026-01-02T03:04:05Z"))
     for ((value, wanted) in cases) {
       assertEquals(wanted, plain(value), value.toString())
       assertEquals(fhMap("deep", listOf(wanted, null)), plain(fhMap("deep", listOf(value, null))),
@@ -1785,7 +1786,7 @@ class PipelineTest {
   @Test
   fun passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
     for ((id, wanted) in listOf(listOf("a", "b c") to "a,b%20c", intArrayOf(1, 2) to "1,2",
-      fhMap("r", 1, "g", true) to "g,true,r,1", "a,b" to "a%2Cb")) {
+      fhMap("r", 1, "g", true, "n", null) to "g,true,r,1", "a,b" to "a%2Cb")) {
       val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", id))).toString()
       assertTrue(sent.contains("x/$wanted"), sent)
     }

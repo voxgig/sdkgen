@@ -1475,6 +1475,24 @@ for my $opname (qw(load create update patch remove)) {
     "event stream: its text is the record of a $opname, which no response transform reads");
 }
 
+for my $case (
+  [sub { die "malformed JSON string, neither tag, array\n" }, undef],
+  [sub { die "cut off\n" }, 'response_body_read'],
+  [sub { die ProjectNameError->new('boom', 'boom') }, 'boom'],
+) {
+  my ($json, $code) = @$case;
+  my $sdk = events_client('system' => { 'fetch' => sub {
+    return ({ 'status' => 200, 'headers' => { 'content-type' => $EVENTS }, 'json' => $json, 'body' => $TEXT }, undef);
+  } });
+  my $u = $sdk->get_utility;
+  my $ctx = $u->{make_context}->({ 'opname' => 'load', 'client' => $sdk, 'utility' => $u }, $sdk->get_root_ctx);
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'thing');
+  $u->{$_}->($ctx) for qw(make_request make_response make_result);
+  my $result = $ctx->{result};
+  is_deeply([$result->{err} && $result->{err}{code}, $result->{resdata}], [$code, $code ? undef : { '$body' => $TEXT }],
+    'event stream: a json that fails leaves the text only where it failed at the text (' . ($code // 'JSON') . ')');
+}
+
 for my $type ("$EVENTS; charset=utf-8", 'TEXT/Event-Stream', "$EVENTS;x=y") {
   is_deeply(events_ran('create', 200, $type, $TEXT)->{result}{resdata}, { '$body' => $TEXT },
     "event stream: $type is one");

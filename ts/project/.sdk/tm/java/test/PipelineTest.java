@@ -236,7 +236,7 @@ public class PipelineTest {
       if (args.length > 0 && args[0] != null) {
         made.add(args[0]);
       }
-      return null;
+      return made.isEmpty() ? null : made.get(made.size() - 1);
     }
 
     @Override
@@ -1334,6 +1334,7 @@ public class PipelineTest {
         {new String[] {"a"}, List.of("a")}, {Set.of(DAY), List.of("2026-01-02T03:04:05Z")},
         {Optional.of(Level.HIGH), "high"}, {Optional.empty(), null},
         {Map.of(Level.HIGH, OptionalInt.of(1)), fhMap("high", 1)},
+        {new PlEntity("e", List.of(fhMap("at", DAY))), fhMap("at", "2026-01-02T03:04:05Z")},
         {new Home("s", List.of(LocalDate.of(2026, 1, 2))),
             fhMap("street", "s", "since", List.of("2026-01-02"))}};
     for (Object[] each : cases) {
@@ -1458,7 +1459,7 @@ public class PipelineTest {
   @Test
   public void passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
     Object[][] cases = {{List.of("a", "b c"), "a,b%20c"}, {new int[] {1, 2}, "1,2"},
-        {fhMap("r", 1, "g", true), "g,true,r,1"}, {"a,b", "a%2Cb"}};
+        {fhMap("r", 1, "g", true, "n", null), "g,true,r,1"}, {"a,b", "a%2Cb"}};
     for (Object[] each : cases) {
       Object sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", each[0])), fhMap());
       assertTrue(sent.toString().contains("x/" + each[1]), sent.toString());

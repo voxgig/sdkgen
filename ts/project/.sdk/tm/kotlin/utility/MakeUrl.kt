@@ -108,7 +108,7 @@ private val QUERY_DELIMITER = mapOf(
 // The simple style of a path or a header: a list's items, or a map's names and values in turn.
 internal fun simpleItems(value: Any?): List<Any> = when (value) {
   is List<*> -> value
-  is Map<*, *> -> Struct.items(value).flatten()
+  is Map<*, *> -> Struct.items(value).filter { it[1] != null }.flatten()
   else -> listOf(value)
 }.filterNotNull()
 

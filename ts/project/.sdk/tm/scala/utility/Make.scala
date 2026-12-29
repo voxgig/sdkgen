@@ -657,7 +657,8 @@ object MakeUrl {
   // The simple style of a path or a header: a list's items, or a map's names and values in turn.
   def simpleItems(v: Object): Seq[Object] = (v match {
     case list: JList[_] => list.toArray.toSeq
-    case map: JMap[_, _] => Struct.items(map).toArray(Array.empty[JList[Object]]).toSeq.flatMap(item => item.toArray.toSeq)
+    case map: JMap[_, _] => Struct.items(map).toArray(Array.empty[JList[Object]]).toSeq
+      .filter(pair => pair.get(1) != null).flatMap(pair => pair.toArray.toSeq)
     case _ => Seq(v)
   }).filter(_ != null)
 

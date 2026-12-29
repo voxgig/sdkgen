@@ -139,7 +139,7 @@ public final class MakeUrl {
   static List<Object> simpleItems(Object val) {
     List<Object> items = new ArrayList<>();
     if (val instanceof Map<?, ?>) {
-      Struct.items(val).forEach(items::addAll);
+      Struct.items(val).stream().filter((pair) -> pair.get(1) != null).forEach(items::addAll);
     }
     else {
       items.addAll(val instanceof List<?> list ? list : Arrays.asList(val));
