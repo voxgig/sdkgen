@@ -15063,6 +15063,13 @@ const PASSED_LANES: FeatureSuiteLane[] = [
     command: () => minitest(['test/pipeline_test.rb', '-n', '/test_passed_/']),
     passed: (out) => counted(out, /^(\d+) runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m),
   },
+  {
+    target: 'php',
+    runner: 'test/PipelineTest.php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['--filter', 'test_passed', 'test/PipelineTest.php']),
+    passed: (out) => counted(out, /^OK \((\d+) tests?, \d+ assertions?\)$/m),
+  },
 ]
 
 describe('the values a call passes in its own types, from a generated SDK', () => {

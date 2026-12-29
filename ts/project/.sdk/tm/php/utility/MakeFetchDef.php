@@ -64,7 +64,11 @@ class ProjectNameMakeFetchDef
             }
             self::planBody($ctx, $spec->body, $fetchdef);
         } elseif ($spec->body !== null) {
-            $fetchdef['body'] = ProjectNameMedia::requestBody($ctx->point, $spec->body);
+            $body = ProjectNameMedia::requestBody($ctx->point, $spec->body);
+            if ($body instanceof \InvalidArgumentException) {
+                return [null, $ctx->make_error('request_body_encode', $body->getMessage())];
+            }
+            $fetchdef['body'] = $body;
         }
 
         return [$fetchdef, null];

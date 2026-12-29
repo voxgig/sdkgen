@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: make_url
 
 require_once __DIR__ . '/Param.php';
+require_once __DIR__ . '/Plain.php';
 
 class ProjectNameMakeUrl
 {
@@ -51,24 +52,20 @@ class ProjectNameMakeUrl
             $url .= '/';
         }
 
-        $param_items = \Voxgig\Struct\Struct::items($spec->params);
-        if ($param_items) {
-            foreach ($param_items as $item) {
-                $key = $item[0];
-                $val = $item[1];
-                if ($val !== null && is_string($key)) {
-                    $placeholder = '{' . $key . '}';
-                    $val_str = self::text($val);
-                    // A whole . or .. is a dot segment, which moves the request to another route.
-                    if ('.' === $val_str || '..' === $val_str) {
-                        return ['', $ctx->make_error('url_param_invalid',
-                            'URL path parameter ' . $key . ' cannot be "' . $val_str . '".')];
-                    }
-                    $encoded = \Voxgig\Struct\Struct::escurl($val_str);
-                    $url = str_replace($placeholder, $encoded, $url);
-                    $tail = str_replace($placeholder, $encoded, $tail);
-                    $resmatch[$key] = $val;
+        foreach (\Voxgig\Struct\Struct::items($spec->params) as [$key, $val]) {
+            $sent = array_map([ProjectNamePlain::class, 'wireText'], ProjectNamePlain::simpleItems($val));
+            if ([] !== $sent) {
+                $placeholder = '{' . $key . '}';
+                $val_str = implode(',', $sent);
+                // A whole . or .. is a dot segment, which moves the request to another route.
+                if ('.' === $val_str || '..' === $val_str) {
+                    return ['', $ctx->make_error('url_param_invalid',
+                        'URL path parameter ' . $key . ' cannot be "' . $val_str . '".')];
                 }
+                $encoded = implode(',', array_map([self::class, 'esc'], $sent));
+                $url = str_replace($placeholder, $encoded, $url);
+                $tail = str_replace($placeholder, $encoded, $tail);
+                $resmatch[$key] = $val;
             }
         }
 
@@ -86,19 +83,14 @@ class ProjectNameMakeUrl
         [, $own, $fragment] = self::partUrl($tail);
         $url .= $own;
         $qsep = '' === $own ? '?' : (in_array($own[-1], ['?', '&'], true) ? '' : '&');
-        $query_items = \Voxgig\Struct\Struct::items($spec->query ?? null);
-        if ($query_items) {
-            foreach ($query_items as $item) {
-                $key = $item[0];
-                $val = $item[1];
-                if ($val !== null && is_string($key)) {
-                    foreach (self::query_pairs($ctx, $key, $val) as $pair) {
-                        $url .= $qsep . $pair;
-                        $qsep = '&';
-                    }
-                    if (!$handled && !in_array($key, $authquery, true)) {
-                        $resmatch[$key] = $val;
-                    }
+        foreach (\Voxgig\Struct\Struct::items($spec->query ?? null) as [$key, $val]) {
+            if (null !== $val) {
+                foreach (self::query_pairs($ctx, (string)$key, $val) as $pair) {
+                    $url .= $qsep . $pair;
+                    $qsep = '&';
+                }
+                if (!$handled && !in_array($key, $authquery, true)) {
+                    $resmatch[$key] = $val;
                 }
             }
         }
@@ -123,16 +115,9 @@ class ProjectNameMakeUrl
         'spaceDelimited' => '%20', 'pipeDelimited' => '%7C', 'tabDelimited' => '%09',
     ];
 
-    // A value as its text in a URL. PHP's own text for a boolean is 1 or nothing.
-    private static function text(mixed $val): string
-    {
-        return is_bool($val) ? ($val ? 'true' : 'false')
-            : (is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify($val));
-    }
-
     private static function esc(mixed $val): string
     {
-        return \Voxgig\Struct\Struct::escurl(self::text($val));
+        return \Voxgig\Struct\Struct::escurl(ProjectNamePlain::wireText($val));
     }
 
     /**
@@ -144,7 +129,7 @@ class ProjectNameMakeUrl
     private static function query_pairs(ProjectNameContext $ctx, string $key, mixed $val): array
     {
         $islist = \Voxgig\Struct\Struct::islist($val);
-        $ismap = \Voxgig\Struct\Struct::ismap($val);
+        $ismap = \Voxgig\Struct\Struct::ismap($val) && !($val instanceof \SplFileInfo);
         if (!$islist && !$ismap) {
             return [self::esc($key) . '=' . self::esc($val)];
         }

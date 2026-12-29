@@ -67,6 +67,18 @@ class PlEntity
     }
 }
 
+// The types a program holds its values in.
+enum PlWord: string
+{
+    case Open = 'open';
+    case Post = 'post';
+}
+
+enum PlLevel
+{
+    case Low;
+}
+
 class PipelineTest extends TestCase
 {
     private static function utility(): ProjectNameUtility
@@ -153,9 +165,8 @@ class PipelineTest extends TestCase
     // featureorder slot of the client's option table.
 
     // The config declares each feature named here, and the server the options
-    // name: make_options refuses any other. The order is of the active ones, as
-    // the constructor reads it: an option filled in names its feature too.
-    private static function resolve_order(mixed $feature): string
+    // name: make_options refuses any other.
+    private static function made(mixed $feature): ProjectNameContext
     {
         $utility = self::utility();
         $client = new PlClient([]);
@@ -168,6 +179,14 @@ class PipelineTest extends TestCase
         $ctx->config = ['options' => [], 'servers' => [['name' => $named, 'url' => 'https://order.example.test']],
             'feature' => ['cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
         ($utility->make_options)($ctx);
+        return $ctx;
+    }
+
+    // The order is of the active ones, as the constructor reads it: an option
+    // filled in names its feature too.
+    private static function resolve_order(mixed $feature): string
+    {
+        $ctx = self::made($feature);
         $order = ProjectNameOption::option($ctx, ProjectNameOption::derived('featureorder')) ?? [];
         return implode(',', array_filter($order, static fn(string $name): bool =>
             true === ProjectNameOption::featureOption($ctx, $name, 'active')));
@@ -1061,6 +1080,442 @@ class PipelineTest extends TestCase
             unset($sentinel->pipelinetest);
         }
     }
+
+    // --- what a call passes ------------------------------------------------------
+    // The values of a program's own types, and what goes out for them.
+
+    private const DAY_TEXT = '2026-01-02T03:04:05+09:00';
+
+    private static function day(): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable(self::DAY_TEXT);
+    }
+
+    // Each of these once.
+    private static function given(array $items): \Generator
+    {
+        yield from $items;
+    }
+
+    // Objects that hold members, a text, what JSON makes of them, and a state of
+    // their own alone.
+    private static function home(mixed $since): object
+    {
+        return new class ($since) {
+            public string $street = 's';
+
+            public function __construct(public mixed $since, private int $own = 1)
+            {
+            }
+        };
+    }
+
+    private static function label(string $text): object
+    {
+        return new class ($text) {
+            public function __construct(private string $text)
+            {
+            }
+
+            public function __toString(): string
+            {
+                return $this->text;
+            }
+        };
+    }
+
+    private static function shown(): object
+    {
+        return new class implements \JsonSerializable {
+            public function jsonSerialize(): mixed
+            {
+                return ['shown' => PlWord::Open];
+            }
+        };
+    }
+
+    private static function hidden(): object
+    {
+        return new class {
+            private int $own = 1;
+        };
+    }
+
+    // Whether this SDK's model settles one of the options that hold names.
+    private static function settled(): bool
+    {
+        return true !== (ProjectNameOption::entry('headers')['active'] ?? null) ||
+            true !== (ProjectNameOption::entry('params')['active'] ?? null);
+    }
+
+    public function test_passed_a_value_is_read_as_the_one_json_has_for_it(): void
+    {
+        $heap = new \SplMinHeap();
+        $heap->insert(2);
+        $heap->insert(1);
+        $set = new \SplObjectStorage();
+        $set->attach(PlWord::Open);
+        foreach ([
+            [PlWord::Open, 'open'], [PlLevel::Low, 'Low'], [self::day(), self::DAY_TEXT],
+            [new \DateTime('2026-01-02T00:00:00.25Z'), '2026-01-02T00:00:00.250+00:00'],
+            [new \DateTimeZone('Asia/Tokyo'), 'Asia/Tokyo'], [self::label('5 EUR'), '5 EUR'],
+            [self::shown(), ['shown' => 'open']], [$heap, [1, 2]], [$set, ['open']],
+            [new \ArrayObject([3, PlWord::Open]), [3, 'open']], [new \ArrayObject(['a' => [1]]), ['a' => [1]]],
+            [new \ArrayObject(), new \stdClass()], [self::given([1, self::day()]), [1, self::DAY_TEXT]],
+            [self::given(['a' => PlLevel::Low, 2 => 'x']), ['a' => 'Low', 2 => 'x']], [self::given([]), []],
+            [self::home([self::day()]), ['since' => [self::DAY_TEXT], 'street' => 's']],
+        ] as $at => [$given, $want]) {
+            $this->assertEquals(json_decode((string)json_encode(['deep' => [$want, null]])),
+                json_decode((string)json_encode(ProjectNamePlain::plain(['deep' => [$given, null]]))), "value {$at}");
+        }
+        $this->assertCount(2, $heap, 'the heap was emptied');
+    }
+
+    public function test_passed_a_value_that_needs_no_change_a_function_a_stream_and_a_file_stay_the_same_object(): void
+    {
+        $around = new \stdClass();
+        $around->self = $around;
+        $given = ['a' => 1, 'b' => [(object)['c' => null]], 'bytes' => "\xff", 'call' => fn (): int => 1,
+            'stream' => fopen('php://memory', 'r'), 'path' => new \SplFileInfo('/a'), 'around' => $around,
+            'file' => ProjectNameBinary::bytes('hi'), 'empty' => new \stdClass()];
+        $this->assertSame($given, ProjectNamePlain::plain($given));
+        unset($given['around']);
+        $day = self::day();
+        $given['at'] = &$day;
+        $changed = ProjectNamePlain::plain($given);
+        $this->assertSame(self::DAY_TEXT, $changed['at']);
+        $this->assertSame(array_diff_key($given, ['at' => 1]), array_diff_key($changed, ['at' => 1]));
+        $this->assertInstanceOf(\DateTimeInterface::class, $day, 'a member the caller holds by reference changed');
+    }
+
+    public function test_passed_an_operation_reads_its_match_and_its_data_so(): void
+    {
+        $read = function (mixed $reqdata, mixed $reqmatch): array {
+            $ctx = new ProjectNameContext(['client' => new PlClient([]), 'utility' => self::utility(),
+                'opname' => 'update', 'reqdata' => $reqdata, 'reqmatch' => $reqmatch], null);
+            return [$ctx->reqdata, $ctx->reqmatch];
+        };
+        $want = [['due' => self::DAY_TEXT], ['id' => [1, 2]]];
+        $this->assertSame($want, $read(['due' => self::day()], ['id' => new \ArrayObject([1, 2])]));
+        $this->assertSame($want, $read((object)['due' => self::day()], self::given(['id' => self::given([1, 2])])));
+        $pieces = self::given(['a', 'b']);
+        $this->assertSame($pieces, $read(['$body' => $pieces], null)[0]['$body']);
+    }
+
+    // The body a request goes out with, or the code and the text of its error.
+    private static function passedBody(mixed $body): mixed
+    {
+        $ctx = self::ctx(['spec' => new ProjectNameSpec([
+            'base' => 'http://h', 'path' => 'a', 'method' => 'POST', 'body' => $body,
+        ])]);
+        [$fetchdef, $err] = ProjectNameMakeFetchDef::call($ctx);
+        return null === $err ? ($fetchdef['body'] ?? null) : [$err->sdk_code, $err->getMessage()];
+    }
+
+    private function assertUnsendable(string $said, mixed $sent): void
+    {
+        $this->assertSame('request_body_encode', $sent[0] ?? null, $said);
+        $this->assertStringContainsString("request body: the value {$said}", $sent[1]);
+    }
+
+    public function test_passed_a_body_of_them_is_written_as_json_and_a_text_goes_as_it_is(): void
+    {
+        foreach ([
+            [['at' => self::day(), 'kind' => PlWord::Open, 'days' => self::given([1, 2, 3])],
+                '{"at":"' . self::DAY_TEXT . '","kind":"open","days":[1,2,3]}'],
+            [self::home(null), '{"street":"s","since":null}'], [new \ArrayObject([5]), '[5]'],
+            [new \ArrayObject(), '{}'], [new \stdClass(), '{}'], [[], '[]'], [self::given([1, 2]), '[1,2]'],
+            [PlWord::Open, '"open"'], [self::label('a=1'), 'a=1'], [5, '5'], [2.5, '2.5'], [true, 'true'],
+            [0, '0'], [false, 'false'], ['a=1', 'a=1'], ["\xff", "\xff"], ['', ''], [null, null],
+        ] as $at => [$body, $want]) {
+            $this->assertSame($want, self::passedBody($body), "body {$at}");
+        }
+    }
+
+    public function test_passed_a_body_in_pieces_goes_on_unread_and_an_operation_reads_it_whole(): void
+    {
+        $read = 0;
+        $pieces = (function () use (&$read): \Generator {
+            foreach (['a', 'b'] as $text) {
+                yield $text;
+                $read++;
+            }
+        })();
+        $this->assertSame($pieces, self::passedBody($pieces));
+        $this->assertSame(0, $read);
+        $this->assertSame('ab', self::passedRecord(['$body' => $pieces], 'raw'));
+        $this->assertSame('ab', implode('', iterator_to_array(self::passedBody(self::given(['a', 'b'])), false)));
+    }
+
+    public function test_passed_a_body_with_a_value_json_has_no_form_for_is_refused_and_the_error_names_the_place(): void
+    {
+        $around = new \stdClass();
+        $around->self = $around;
+        $file = ProjectNameBinary::bytes('hi');
+        foreach ([
+            [['items' => [['v' => self::hidden()]]], 'of "items.0.v" has no JSON form (class@anonymous)'],
+            [['path' => new \SplFileInfo('/a')], 'of "path" has no JSON form (SplFileInfo)'],
+            [['call' => fn (): int => 1], 'of "call" has no JSON form (Closure)'],
+            [['part' => [1, INF]], 'of "part.1" has no JSON form (float INF)'],
+            [['text' => "\xff"], 'of "text" has no JSON form (binary string)'],
+            [$around, 'of "self" has no JSON form (a circular reference)'],
+            [['list' => [$file]], 'of "list.0" has no JSON form (BinarySource)'],
+            [['file' => fopen('php://memory', 'r')], 'of "file" has no JSON form (resource (stream))'],
+            [$file, 'has no JSON form (BinarySource)'],
+        ] as [$body, $said]) {
+            $this->assertUnsendable($said, self::passedBody($body));
+        }
+    }
+
+    public function test_passed_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transport_refuses_it(): void
+    {
+        foreach ([self::hidden(), fn (): int => 1, new \SplFileInfo('/a')] as $body) {
+            $this->assertSame($body, self::passedRecord(['$body' => $body], 'raw'));
+            $args = ['path' => 'x', 'method' => 'PUT', 'body' => $body];
+            $given = null;
+            $client = self::askable(['system' => ['fetch' => function (string $_url, array $init) use (&$given): array {
+                $given = $init['body'];
+                return [self::resp(200, []), null];
+            }]]);
+            $this->assertSame($body, $client->prepare($args)['body']);
+            $client->direct($args);
+            $this->assertSame($body, $given);
+            $err = self::askable(['base' => 'http://127.0.0.1:1'])->direct($args)['err'];
+            $this->assertUnsendable('has no JSON form (' . get_debug_type($body) . ')',
+                [self::code($err), $err->getMessage()]);
+        }
+        $refused = ProjectNameMedia::requestBody(['body' => ['kind' => 'json']], self::hidden());
+        $this->assertSame('request body: the value has no JSON form (class@anonymous)', $refused->getMessage());
+    }
+
+    // What an operation sends for a record: the body, or the code and the text of its error.
+    private static function passedRecord(mixed $data, string $kind = 'json', mixed $req = '`reqdata`'): mixed
+    {
+        $ctx = self::ctx([
+            'op' => new ProjectNameOperation(['name' => 'create', 'entity' => 'x', 'input' => 'data']),
+            'point' => ['method' => 'POST', 'parts' => ['x'], 'body' => ['kind' => $kind, 'field' => []],
+                'transform' => ['req' => $req, 'res' => '`body`']],
+            'reqdata' => ProjectNamePlain::record($data),
+            'spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => 'x', 'method' => 'POST']),
+        ]);
+        $body = ProjectNamePrepareBody::call($ctx);
+        if ($body instanceof ProjectNameError) {
+            return [$body->sdk_code, $body->getMessage()];
+        }
+        $ctx->spec->body = $body;
+        [$fetchdef, $err] = ProjectNameMakeFetchDef::call($ctx);
+        return null === $err ? ($fetchdef['body'] ?? null) : [$err->sdk_code, $err->getMessage()];
+    }
+
+    public function test_passed_a_record_sends_what_an_object_holds_and_refuses_what_has_no_json_form(): void
+    {
+        $form = ['home' => '`reqdata.home`', 'none' => '`reqdata.none`', 'list' => '`reqdata.list`'];
+        foreach (['`reqdata`', $form] as $req) {
+            $this->assertSame('{"home":{"street":"s","since":"' . self::DAY_TEXT . '"},"none":{},"list":[]}',
+                self::passedRecord(['home' => self::home(self::day()), 'none' => new \stdClass(), 'list' => []],
+                    'json', $req));
+            $this->assertUnsendable('of "list.0.v" has no JSON form (class@anonymous)',
+                self::passedRecord(['list' => [['v' => self::hidden()]]], 'json', $req));
+        }
+    }
+
+    public function test_passed_a_form_field_keeps_a_values_text_and_refuses_what_has_none(): void
+    {
+        if (!isset(self::utility()->codec['form'])) {
+            $this->markTestSkipped('this SDK sends no form');
+        }
+        $sent = self::passedRecord(['at' => self::day(), 'cost' => self::label('5 EUR')], 'form');
+        $this->assertSame('at=2026-01-02T03%3A04%3A05%2B09%3A00&cost=5%20EUR', str_replace('+', '%20', $sent));
+        $this->assertUnsendable('of "v.1" has no JSON form (class@anonymous)',
+            self::passedRecord(['v' => [1, self::hidden()]], 'form'));
+    }
+
+    public function test_passed_test_mode_keeps_a_record_as_a_server_reads_it(): void
+    {
+        $ran = function (object $ent, string $op, array $given): mixed {
+            $client = $ent->get_client();
+            $ctx = self::ctx(['client' => $client, 'utility' => $client->get_utility(), 'entity' => $ent] + $given);
+            $ctx->op = new ProjectNameOperation(['name' => $op, 'entity' => $ent->get_name(), 'input' => 'data']);
+            [$res, $err] = ($ctx->utility->fetcher)($ctx, '', []);
+            $this->assertNull($err);
+            return ($res['json'])();
+        };
+        $name = $this->an_entity(ProjectNameSDK::test())->get_name();
+        $seed = ['e1' => ['at' => self::day(), 'home' => self::home(PlWord::Open), 'tags' => self::given([1])]];
+        $want = ['at' => self::DAY_TEXT, 'home' => ['since' => 'open', 'street' => 's'], 'tags' => [1]];
+        $ent = $this->an_entity(ProjectNameSDK::test(['entity' => [$name => $seed]]));
+        $read = json_decode((string)json_encode($ran($ent, 'load', ['reqmatch' => ['id' => 'e1']])), true);
+        ksort($read['home']);
+        $this->assertEquals(['id' => 'e1'] + $want, $read);
+        $kept = $ran($ent, 'create', ['reqdata' => ProjectNamePlain::record(['id' => 'e2', 'at' => self::day()])]);
+        $this->assertEquals(['id' => 'e2', 'at' => self::DAY_TEXT], (array)$kept);
+
+        $seeded = self::made([['name' => 'test', 'active' => true, 'entity' => ['x' => ['e1' => ['at' => self::day()]]]]]);
+        $this->assertSame(self::DAY_TEXT, ProjectNameOption::featureOption($seeded, 'test', 'entity')['x']['e1']['at']);
+    }
+
+    public function test_passed_an_entity_in_a_record_goes_out_as_its_data(): void
+    {
+        $ent = $this->an_entity(ProjectNameSDK::test());
+        $ent->data_set(['id' => 'e1', 'at' => self::day()]);
+        $text = '{"id":"e1","at":"' . self::DAY_TEXT . '"}';
+        $this->assertSame($text, self::passedBody($ent));
+        $this->assertSame('{"held":' . $text . ',"list":[' . $text . ']}',
+            self::passedRecord(['held' => $ent, 'list' => [$ent]]));
+    }
+
+    private static function askable(array $options): ProjectNameSDK
+    {
+        return new ProjectNameSDK(Runner::atPath($options + ['base' => 'http://direct.test',
+            'auth' => ['active' => false], 'feature' => ['cache' => ['active' => false]]]));
+    }
+
+    // What a direct call sends: its method, URL and x-a header, or its error's code.
+    private static function asked(array $args, array $options = []): mixed
+    {
+        $sent = null;
+        $fetch = function (string $url, array $init) use (&$sent): array {
+            $sent = [$init['method'], $url, array_change_key_case($init['headers'])['x-a'] ?? null];
+            return [self::resp(200, []), null];
+        };
+        $res = self::askable($options + ['system' => ['fetch' => $fetch]])->direct($args);
+        return null === ($res['err'] ?? null) ? $sent : self::code($res['err']);
+    }
+
+    public function test_passed_a_direct_call_takes_its_arguments_in_any_form_that_holds_names(): void
+    {
+        $wanted = self::asked(['path' => 'x/{id}', 'method' => 'POST', 'headers' => ['x-a' => 'one'],
+            'query' => ['q' => [1, 2]], 'params' => ['id' => 7]]);
+        $this->assertSame('POST', $wanted[0]);
+        $this->assertStringEndsWith('x/7?q=1&q=2', $wanted[1]);
+        $this->assertSame('one', $wanted[2]);
+        foreach ([
+            fn (): array => [new \ArrayObject(['x-a' => 'one']), [['q', 1], ['q', 2]], (object)['id' => 7]],
+            fn (): array => [(object)['x-a' => 'one'], 'q=1&q=2', [['id', 7]]],
+            fn (): array => [[['x-a', 'one']], '?q=1&q=2', self::given(['id' => '7'])],
+            fn (): array => [self::given(['x-a' => self::label('one')]), ['q' => new \ArrayObject([1, 2])], ['id' => 7]],
+        ] as $at => $form) {
+            foreach (['given', 'in the control'] as $where) {
+                [$headers, $query, $params] = $form();
+                $held = 'given' === $where ? ['headers' => $headers] : ['ctrl' => ['headers' => $headers]];
+                $this->assertSame($wanted, self::asked($held + ['path' => self::label('x/{id}'),
+                    'method' => PlWord::Post, 'query' => $query, 'params' => $params]), "form {$at}, {$where}");
+            }
+        }
+    }
+
+    public function test_passed_a_direct_call_reads_a_generator_once_and_keeps_what_it_gave(): void
+    {
+        $seen = [];
+        $client = self::askable(['utility' => ['fetcher' =>
+            function (ProjectNameContext $ctx, string $url, array $init) use (&$seen): array {
+                $seen[] = [$ctx->ctrl->headers, $ctx->out['direct']['query'], $init['headers']['x-a'] ?? null, $url];
+                return [self::resp(200, []), null];
+            }]]);
+        foreach ([fn (mixed $one): array => ['headers' => $one], fn (mixed $one): array => ['ctrl' => ['headers' => $one]]]
+            as $held) {
+            $client->direct($held(self::given(['x-a' => 'one'])) + ['path' => 'x/{id}',
+                'query' => self::given(['q' => 1]), 'params' => self::given(['id' => 7])]);
+            [$headers, $query, $sent, $url] = array_pop($seen);
+            $this->assertSame([['x-a' => 'one'], ['q' => 1], 'one'], [$headers, $query, $sent]);
+            $this->assertStringEndsWith('x/7?q=1', $url);
+        }
+    }
+
+    public function test_passed_a_direct_call_reads_a_null_argument_as_one_not_given(): void
+    {
+        $given = array_fill_keys(['path', 'method', 'headers', 'query', 'params', 'body', 'ctrl'], null);
+        $this->assertIsArray(self::asked([]));
+        $this->assertSame(self::asked([]), self::asked($given));
+    }
+
+    public function test_passed_a_query_given_as_text_follows_the_one_in_the_path(): void
+    {
+        $url = self::asked(['path' => 'x?z=0#end', 'query' => 'q=1'])[1];
+        $this->assertSame('?z=0&q=1#end', strstr($url, '?'));
+    }
+
+    public function test_passed_a_name_that_is_a_number_goes_out_as_any_other(): void
+    {
+        $url = self::asked(['path' => 'x/{0}', 'params' => ['0' => 'a', 'b' => 1], 'query' => ['8' => 'c', 'd' => 2]])[1];
+        $this->assertStringEndsWith('x/a?8=c&d=2', $url);
+    }
+
+    public function test_passed_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(): void
+    {
+        $asked = fn (mixed $id): mixed => self::asked(['path' => 'x/{id}', 'params' => ['id' => $id]]);
+        foreach ([[['a', 'b c'], 'a,b%20c'], [self::given([true, null, 2.5]), 'true,2.5'], ['a,b', 'a%2Cb'],
+            [['r' => 1, 'g' => true, 'n' => null], 'g,true,r,1'], [9007199254740993, '9007199254740993'],
+            [PlWord::Open, 'open'], [new \SplFileInfo('/a'), '%2Fa']] as [$id, $route]) {
+            $this->assertStringEndsWith("x/{$route}", $asked($id)[1]);
+        }
+        foreach ([[], [null], new \stdClass(), null] as $id) {
+            $this->assertSame('url_param_missing', $asked($id));
+        }
+    }
+
+    public function test_passed_a_header_goes_out_as_text_whatever_the_call_gives(): void
+    {
+        foreach ([[5, '5'], [2.5, '2.5'], [1767225600.123456, '1767225600.123456'], [false, 'false'],
+            [['a', 1], 'a,1'], [['b' => 2, 'a' => 1], 'a,1,b,2'], [self::day(), self::DAY_TEXT],
+            [PlLevel::Low, 'Low'], [self::label('5 EUR'), '5 EUR']] as [$given, $text]) {
+            $this->assertSame($text, self::asked(['path' => 'x', 'headers' => ['x-a' => $given]])[2]);
+        }
+        $utility = self::utility();
+        $ctx = new ProjectNameContext(['client' => new PlClient([]), 'utility' => $utility, 'opname' => 'load',
+            'ctrl' => ['headers' => new \ArrayObject(['Cookie' => ['a=1', 'b=2']])],
+            'reqmatch' => ['tags' => ['a', 'b']],
+            'point' => ['args' => ['header' => [['name' => 'tags', 'orig' => 'X-Tags', 'kind' => 'header']]]]], null);
+        $headers = ($utility->prepare_headers)($ctx);
+        $this->assertSame(['a=1; b=2', 'a,b'], [$headers['Cookie'] ?? null, $headers['x-tags'] ?? null]);
+    }
+
+    // What a hook left is still in the types it chose.
+    public function test_passed_the_sdks_own_transport_writes_a_header_as_text_and_a_body_in_pieces_whole(): void
+    {
+        $this->with_redirect_origins([], function (callable $fetch): void {
+            foreach ([[self::given(['a', "\u{e9}"]), "a\u{e9}"], [self::given([1, PlWord::Open]), '[1,"open"]'],
+                [self::given([]), '']] as [$body, $want]) {
+                [, $err, $arrived] = $fetch('/x', ['method' => 'POST', 'body' => $body,
+                    'headers' => ['x-a' => ['a', 1], 'x-b' => true, 'x-c' => null]]);
+                $this->assertNull($err);
+                $this->assertSame([$want], array_column($arrived, 'body'));
+                $this->assertSame(['x-a' => 'a,1', 'x-b' => 'true'],
+                    array_intersect_key($arrived[0]['headers'], ['x-a' => 1, 'x-b' => 1, 'x-c' => 1]));
+            }
+        });
+    }
+
+    public function test_passed_a_direct_call_refuses_an_argument_that_holds_no_names(): void
+    {
+        foreach ([[1], ['path' => 'x', 'headers' => 'X-A: 1'], ['path' => 'x', 'query' => 5],
+            ['path' => 'x', 'params' => ['id']], ['path' => 'x', 'headers' => self::hidden()]] as $args) {
+            $this->assertSame('request_args_invalid', self::asked($args), (string)json_encode($args));
+        }
+    }
+
+    public function test_passed_a_direct_call_answers_a_refusal_whatever_its_control_says_of_throwing(): void
+    {
+        foreach (['request_args_invalid' => ['query' => 5], 'url_param_missing' => ['path' => 'x/{id}'],
+            'spec_method_allow' => ['method' => 'NOPE']] as $code => $args) {
+            $this->assertSame($code, self::asked($args + ['ctrl' => ['throw' => false]]));
+        }
+    }
+
+    public function test_passed_the_headers_and_params_options_take_the_same_forms(): void
+    {
+        if (self::settled()) {
+            $this->markTestSkipped('this SDK settles one of the options itself');
+        }
+        $wanted = self::asked(['path' => 'x/{id}'], ['headers' => ['x-a' => 'one'], 'params' => ['id' => 7]]);
+        $this->assertSame('one', $wanted[2]);
+        $this->assertStringEndsWith('x/7', $wanted[1]);
+        foreach ([[new \ArrayObject(['x-a' => 'one']), [['id', 7]]], [[['x-a', 'one']], new \ArrayObject(['id' => 7])],
+            [self::given(['x-a' => self::label('one')]), (object)['id' => 7]]] as [$headers, $params]) {
+            $this->assertSame($wanted, self::asked(['path' => 'x/{id}'], ['headers' => $headers, 'params' => $params]));
+        }
+    }
+
 
     // --- prepare_body ------------------------------------------------------------
 

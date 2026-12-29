@@ -111,7 +111,7 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
     private const REFUSED = [
         'binary_redirect_refused', 'binary_source_refused', 'binary_source_spent',
         'fetch_getonly_block', 'fetch_invalid', 'fetch_mode_block', 'fetch_test_block', 'fetch_tls',
-        'hmac_body', 'hmac_credential', 'hmac_secret', 'request_aborted',
+        'hmac_body', 'hmac_credential', 'hmac_secret', 'request_aborted', 'request_body_encode',
     ];
 
     private function _retryable(mixed $res, mixed $err): bool

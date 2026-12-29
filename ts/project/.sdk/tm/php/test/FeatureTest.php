@@ -748,7 +748,7 @@ class FeatureTest extends TestCase
         $thrice = [3, 2, 3.0];
         foreach ([
             'fetch_getonly_block' => $once, 'fetch_tls' => $once, 'hmac_secret' => $once, 'request_aborted' => $once,
-            'timeout' => $thrice, 'netsim_conn' => $thrice, '' => $thrice,
+            'request_body_encode' => $once, 'timeout' => $thrice, 'netsim_conn' => $thrice, '' => $thrice,
         ] as $code => $want) {
             foreach ([true, false] as $thrown) {
                 $clock = new FtClock();
