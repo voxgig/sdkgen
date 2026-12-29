@@ -74,6 +74,9 @@ class ProjectNameBinaryStreamSource < ProjectNameBinarySourceBase
         out << (skip.zero? ? bytes : bytes.byteslice(skip..)) if offset.zero? || skip < bytes.bytesize
       end
       begin
+        opened = ProjectNameUtilities.pathname?(stream)
+        # Kept as the source's own stream, so that release closes it.
+        stream = @stream = stream.open("rb") if opened
         if stream.respond_to?(:read) && !stream.is_a?(Enumerator)
           while (piece = stream.read(CHUNK)) && !piece.empty?
             take.call(piece)
@@ -81,6 +84,7 @@ class ProjectNameBinaryStreamSource < ProjectNameBinarySourceBase
         else
           stream.each { |chunk| take.call(chunk) }
         end
+        stream.close if opened
       rescue ProjectNameError
         raise
       rescue StandardError => e

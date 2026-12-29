@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/Param.php';
+require_once __DIR__ . '/Plain.php';
 require_once __DIR__ . '/TransformResponse.php';
 
 class ProjectNameTransformRequest
@@ -20,7 +21,9 @@ class ProjectNameTransformRequest
         if ($spec) {
             $spec->step = 'reqform';
         }
-        $data = self::omit($ctx->reqdata, self::routed_arg_names($ctx));
+        // A copy, which holds none of the caller's references: a step or a
+        // hook may write into the body.
+        $data = ProjectNamePlain::copied(self::omit($ctx->reqdata, self::routed_arg_names($ctx)));
         $transform = ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($point, 'transform'));
         if (!$transform) {
             return self::strip_action($data);
@@ -31,10 +34,7 @@ class ProjectNameTransformRequest
         }
         $path = ProjectNameTransformResponse::form_path($reqform);
         if (null !== $path) {
-            // A copy, which holds none of the caller's references: a step or a
-            // hook may write into the body.
-            return self::strip_action(\Voxgig\Struct\Struct::clone(
-                ProjectNameTransformResponse::read(['reqdata' => $data], $path)));
+            return self::strip_action(\Voxgig\Struct\Struct::getpath(['reqdata' => $data], $path));
         }
         $fields = self::body_fields($reqform);
         $body = \Voxgig\Struct\Struct::transform(['reqdata' => self::canonical($data, $fields)], $reqform);

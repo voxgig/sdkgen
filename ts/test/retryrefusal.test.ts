@@ -26,7 +26,7 @@ const EVERYWHERE = [
 // What another attempt may not meet, and the one the constructor answers.
 const NOT_LISTED = ['fetch_body', 'fetch_system', 'fetch_transport', 'hmac_inactive']
 
-const LIST = /The SDK's own refusals: another attempt would be refused the same way\.([\s\S]*?request_aborted)/
+const LIST = /The SDK's own refusals: another attempt would be refused the same way\.([\s\S]*?request_aborted[^)\]}]*)/
 
 
 function sdkTargets(): string[] {

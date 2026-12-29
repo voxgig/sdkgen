@@ -26,7 +26,7 @@ local REFUSED = {
   binary_redirect_refused = true, binary_source_refused = true, binary_source_spent = true,
   fetch_getonly_block = true, fetch_invalid = true, fetch_mode_block = true,
   fetch_test_block = true, fetch_tls = true, hmac_body = true, hmac_credential = true,
-  hmac_digest = true, hmac_secret = true, request_aborted = true,
+  hmac_digest = true, hmac_secret = true, request_aborted = true, request_body_encode = true,
 }
 
 

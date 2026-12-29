@@ -86,8 +86,14 @@ $REGISTRY{make_fetch_def} = sub {
       . 'this one has been: build a new one to send it again.')) if $body->spent;
     _plan_body($ctx, $body, $fetchdef);
   }
-  elsif (defined $body && !Voxgig::Struct::is_none($body) && !Voxgig::Struct::is_jnull($body)) {
-    $fetchdef->{body} = request_body($ctx->{point}, $body);
+  elsif (ProjectNameHelpers::given($body)) {
+    my ($sent, $refused) = request_body($ctx->{point}, $body);
+    if (defined $refused) {
+      # The error holds a copy of the body, which one that holds itself would never end.
+      $spec->{body} = plain($body);
+      return (undef, $ctx->make_error('request_body_encode', $refused));
+    }
+    $fetchdef->{body} = $sent;
   }
 
   return ($fetchdef, undef);

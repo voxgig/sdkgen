@@ -19,9 +19,13 @@ use Compress::Zlib ();
 use IO::Select ();
 use IO::Socket::INET ();
 use JSON::PP ();
+use Math::BigFloat ();
+use Math::BigInt ();
 use MIME::Base64 ();
 use POSIX ();
+use Tie::Hash ();
 use Time::HiRes ();
+use Time::Piece ();
 use Cwd ();
 
 use ProjectNameSDK;
@@ -211,6 +215,407 @@ sub is_sdk_error {
   my ($out, $err) = $utility->{make_spec}->($ctx);
   ok(!defined $err, 'make_spec preset: no error');
   is($out, $preset, 'make_spec short-circuits a feature-supplied spec');
+}
+
+
+# === what a call passes ===
+
+# Objects that hold fields, a text, what JSON makes of them, a set, a stream, a
+# date as DateTime has it, and names as HTTP::Headers and Hash::MultiValue do.
+{
+  package PipelineHome;
+  sub new { my ($class, %held) = @_; return bless { %held }, $class }
+
+  package PipelineLabel;
+  use overload '""' => sub { $_[0]{text} }, 'fallback' => 1;
+  our @ISA = ('PipelineHome');
+
+  package PipelineShown;
+  our @ISA = ('PipelineHome');
+  sub TO_JSON { return { 'shown' => JSON::PP::true() } }
+
+  package PipelineEndless;
+  our @ISA = ('PipelineHome');
+  sub TO_JSON { return { 'more' => PipelineEndless->new } }
+
+  package PipelineSet;
+  our @ISA = ('PipelineHome');
+  sub isa { return 'Set::Object' eq $_[1] || UNIVERSAL::isa(@_) }
+  sub members { return @{ $_[0]{members} } }
+
+  package PipelineReader;
+  our @ISA = ('PipelineHome');
+  sub read { $_[1] = shift(@{ $_[0]{left} }) // ''; return length $_[1] }
+
+  package PipelineDay;
+  our @ISA = ('PipelineHome');
+  sub isa { return 'DateTime' eq $_[1] || UNIVERSAL::isa(@_) }
+  sub ymd { return '2026-01-02' }
+  sub hms { return '03:04:05' }
+  sub nanosecond { return $_[0]{nanosecond} // 0 }
+  sub offset { return $_[0]{offset} // 0 }
+  sub time_zone { return $_[0] }
+  sub is_floating { return $_[0]{floating} }
+
+  package PipelineHeaders;
+  our @ISA = ('PipelineHome');
+  sub scan { my ($self, $each) = @_; $each->('x-a', $_) for @{ $self->{'x-a'} }; return }
+
+  package PipelineParams;
+  our @ISA = ('PipelineHome');
+  sub as_hashref_mixed { return { %{ $_[0]{names} } } }
+}
+
+my $DAY = '2026-01-02T03:04:05+09:00';
+sub day { return PipelineDay->new('offset' => 32400) }
+sub midnight { return scalar(Time::Piece->strptime('2026-01-02', '%Y-%m-%d')) }
+sub label { return PipelineLabel->new('text' => $_[0]) }
+sub jsoned { return Voxgig::Struct::jsonify($_[0], { 'indent' => 0 }) }
+sub coded { my ($err) = @_; return "$err->{code}: $err->{msg}" }
+
+for my $case (
+  [day(), $DAY], [PipelineDay->new('nanosecond' => 250_000_000), '2026-01-02T03:04:05.250Z'],
+  [PipelineDay->new('floating' => 1), '2026-01-02T03:04:05'], [midnight(), '2026-01-02T00:00:00Z'],
+  [JSON::PP::true(), Voxgig::Struct::JTRUE()], [\0, Voxgig::Struct::JFALSE()],
+  [Math::BigInt->new(5), 5], [Math::BigFloat->new('1.5'), 1.5], [label('5 EUR'), '5 EUR'],
+  [PipelineShown->new, { 'shown' => Voxgig::Struct::JTRUE() }], [PipelineSet->new('members' => ['b', 'a']), ['a', 'b']],
+  [PipelineHome->new('since' => [day()]), { 'since' => [$DAY] }],
+  (map { tie my %held, 'Tie::StdHash'; $held{at} = $_; [\%held, { 'at' => ref $_ ? $DAY : $_ }] } day(), 'noon'),
+) {
+  my ($given, $want) = @$case;
+  is(jsoned(ProjectNameUtilities::plain({ 'deep' => [$given, undef] })), jsoned({ 'deep' => [$want, undef] }),
+    'a call passes: ' . (ref $given) . ' is read as ' . jsoned($want));
+}
+
+{
+  my $given = { 'n' => 1, 'b' => [{ 'c' => undef }], 'call' => sub { 1 }, 'stream' => \*STDIN, 'ref' => \'text',
+    'reader' => PipelineReader->new, 'file' => ProjectNameBinary->bytes('hi') };
+  is(ProjectNameUtilities::plain($given), $given, 'a call passes: a value that needs no change is the same reference');
+  my $changed = ProjectNameUtilities::plain({ %$given, 'at' => day() });
+  is_deeply([map { "$changed->{$_}" } sort keys %$given], [map { "$given->{$_}" } sort keys %$given],
+    'a call passes: and so is each beside one that changes');
+  is($changed->{at}, $DAY, 'a call passes: which goes out in its JSON form');
+
+  my $own = { 'at' => day(), 'days' => [day()] };
+  ProjectNameUtilities::plain($own);
+  is_deeply([ref $own->{at}, ref $own->{days}[0]], [('PipelineDay') x 2],
+    'a call passes: a hash and a list of the program keep what they hold');
+}
+
+for my $form ([{ 'due' => day() }, { 'id' => PipelineSet->new('members' => [1, 2]) }],
+  [PipelineHome->new('due' => day()), PipelineHome->new('id' => [1, 2])]) {
+  my $ctx = $utility->{make_context}->({ 'opname' => 'update', 'client' => $client, 'utility' => $utility,
+    'reqdata' => $form->[0], 'reqmatch' => $form->[1] }, undef);
+  is_deeply([$ctx->{reqdata}, $ctx->{reqmatch}], [{ 'due' => $DAY }, { 'id' => [1, 2] }],
+    'a call passes: an operation reads the match and the data of a ' . ref($form->[0]) . ' so');
+}
+
+# The body a request goes out with, or the code and the text of its error.
+sub passed_body {
+  my ($body) = @_;
+  my $ctx = make_ctx();
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a', 'method' => 'POST', 'body' => $body);
+  my ($fetchdef, $err) = $utility->{make_fetch_def}->($ctx);
+  return defined $err ? coded($err) : $fetchdef->{body};
+}
+
+for my $case (
+  [{ 'at' => day(), 'on' => [JSON::PP::true(), \0], 'big' => Math::BigInt->new('12345678901234567890123') },
+    qq({"at":"$DAY","big":12345678901234567890123,"on":[true,false]})],
+  [PipelineHome->new('none' => undef, 'street' => 's'), '{"none":null,"street":"s"}'],
+  [PipelineHome->new, '{}'], [[], '[]'], [day(), qq("$DAY")], [midnight(), '"2026-01-02T00:00:00Z"'],
+  [label('a=1'), 'a=1'], [Math::BigInt->new('12345678901234567890123'), '12345678901234567890123'], [5, '5'], [2.5, '2.5'],
+  [JSON::PP::true(), 'true'], [0, '0'], [\0, 'false'], ['a=1', 'a=1'], ["\xff", "\xff"], ['', ''], [undef, undef],
+) {
+  my ($body, $want) = @$case;
+  is(passed_body($body), $want, 'a call passes: the body ' . ($want // 'undef') . ' for ' . (ref $body || 'a scalar'));
+}
+
+{
+  my @left = ('a', 'b');
+  my $pieces = sub { return shift @left };
+  is(passed_body($pieces), $pieces, 'a call passes: a body in pieces goes on');
+  is(scalar @left, 2, 'a call passes: and unread');
+  is(passed_record({ '$body' => $pieces }, 'raw'), 'ab', 'a call passes: an operation reads one whole');
+  is(passed_record({ '$body' => PipelineReader->new('left' => ['a', 'b']) }, 'raw'), 'ab',
+    'a call passes: and an object with a read method');
+}
+
+# The first of forty maps that each hold them all. Read once for each way to
+# them, these would take days.
+sub linked {
+  my @maps = map { { 'id' => $_ } } 0 .. 39;
+  $_->{near} = [@maps] for @maps;
+  return $maps[0];
+}
+
+{
+  my $around = {};
+  $around->{self} = $around;
+  my $linked = linked();
+  my %named = map { (sprintf('m%02d', $_->{id}) => $_) } @{ linked()->{near} };
+  my $file = ProjectNameBinary->bytes('hi');
+  my $start = time;
+  for my $case (
+    [{ 'items' => [{ 'v' => \'text' }] }, 'of "items.0.v" has no JSON form (SCALAR)'],
+    [{ 'call' => sub { 1 } }, 'of "call" has no JSON form (CODE)'],
+    [{ 'n' => [1, Math::BigInt->bnan] }, 'of "n.1" has no JSON form (Math::BigInt)'],
+    [{ 'word' => qr/a/ }, 'of "word" has no JSON form (Regexp)'],
+    [$around, 'of "self" has no JSON form (a circular reference)'],
+    [$linked, 'of "near.0" has no JSON form (a circular reference)'],
+    [\%named, 'of "m00.near.0" has no JSON form (a circular reference)'],
+    [{ 'list' => [$file] }, 'of "list.0" has no JSON form (BinarySource)'],
+    [{ 'file' => \*STDIN }, 'of "file" has no JSON form (GLOB)'],
+    [$file, 'has no JSON form (BinarySource)'],
+  ) {
+    my ($body, $said) = @$case;
+    is(passed_body($body), "request_body_encode: request body: the value $said",
+      "a call passes: a body is refused where the value $said");
+  }
+  like(passed_body({ 'v' => PipelineEndless->new }),
+    qr/\Arequest_body_encode: .*"v\.more\.more\..*has no JSON form \(a circular reference\)\z/,
+    'a call passes: a body is refused where an object gives a new one of its kind each time');
+  is(ProjectNameUtilities::source_in($linked), undef, 'a call passes: values that hold each other hold no file source');
+  cmp_ok(time - $start, '<', 5, 'a call passes: each of many values that hold each other is read once');
+  my @list = (1);
+  push @list, \@list;
+  is(ProjectNameUtilities::header_text('x', \@list), '1,a circular reference',
+    'a call passes: a list that holds itself, as a header');
+}
+
+{
+  my $body = bless \(my $held = 'text'), 'PipelineHome';
+  my $said = 'request body: the value has no JSON form (PipelineHome)';
+  is(passed_record({ '$body' => $body }, 'raw'), $body, 'a call passes: a whole body JSON has no form for goes on');
+  my $given;
+  my $sdk = askable('system' => { 'fetch' => sub { $given = $_[1]{body}; return (answered(), undef) } });
+  my $args = { 'path' => 'x', 'method' => 'PUT', 'body' => $body };
+  is($sdk->prepare($args)->{body}, $body, 'a call passes: prepare answers it');
+  $sdk->direct($args);
+  is($given, $body, 'a call passes: a supplied transport receives it');
+  is(coded(askable('base' => 'http://127.0.0.1:1')->direct($args)->{err}), "request_body_encode: $said",
+    'a call passes: the SDK\'s own transport refuses it');
+  is((ProjectNameUtilities::request_body({ 'body' => { 'kind' => 'json' } }, $body))[1], $said,
+    'a call passes: and so does a request whose body is declared JSON');
+}
+
+# What an operation sends for a record: the body, or the code and the text of its error.
+sub passed_record {
+  my ($data, $kind, $req) = @_;
+  my $ctx = make_ctx(opname => 'create');
+  $ctx->{op} = ProjectNameOperation->new({ 'name' => 'create', 'entity' => 'x', 'input' => 'data' });
+  $ctx->{point} = { 'method' => 'POST', 'parts' => ['x'], 'body' => { 'kind' => $kind // 'json', 'field' => [] },
+    'transform' => { 'req' => $req // '`reqdata`', 'res' => '`body`' } };
+  $ctx->{reqdata} = ProjectNameUtilities::record($data);
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'x', 'method' => 'POST');
+  my $body = $utility->{prepare_body}->($ctx);
+  return coded($body) if is_sdk_error($body);
+  $ctx->{spec}{body} = $body;
+  my ($fetchdef, $err) = $utility->{make_fetch_def}->($ctx);
+  return defined $err ? coded($err) : $fetchdef->{body};
+}
+
+for my $req ('`reqdata`', { 'home' => '`reqdata.home`', 'list' => '`reqdata.list`', 'on' => '`reqdata.on`' }) {
+  my $how = ref $req ? 'shaped' : 'as it is';
+  is(passed_record({ 'home' => PipelineHome->new('since' => day()), 'list' => [], 'on' => \1 }, 'json', $req),
+    qq({"home":{"since":"$DAY"},"list":[],"on":true}), "a call passes: a record $how sends what an object holds");
+  is(passed_record({ 'list' => [{ 'v' => \'text' }] }, 'json', $req),
+    'request_body_encode: request body: the value of "list.0.v" has no JSON form (SCALAR)',
+    "a call passes: a record $how refuses what has no JSON form");
+}
+
+SKIP: {
+  skip 'a call passes: this SDK sends no form', 2 unless ref $utility->{codec}{form} eq 'CODE';
+  is(passed_record({ 'at' => day(), 'cost' => label('5 EUR'), 'n' => Math::BigInt->new('12345678901234567890123'),
+    'on' => \1 }, 'form') =~ s/\+/%20/gr,
+    'at=2026-01-02T03%3A04%3A05%2B09%3A00&cost=5%20EUR&n=12345678901234567890123&on=true',
+    'a call passes: a form field keeps a value\'s text');
+  is(passed_record({ 'v' => [1, \'text'] }, 'form'),
+    'request_body_encode: request body: the value of "v.1" has no JSON form (SCALAR)',
+    'a call passes: a form field refuses a value without one');
+}
+
+SKIP: {
+  my $ran = sub {
+    my ($ent, $op, %given) = @_;
+    my $sdk = $ent->{_client};
+    my $ctx = $sdk->get_utility->{make_context}->({ 'opname' => $op, 'client' => $sdk, 'utility' => $sdk->get_utility,
+      'entity' => $ent, %given }, undef);
+    $ctx->{op} = ProjectNameOperation->new({ 'name' => $op, 'entity' => $ent->get_name, 'input' => 'data' });
+    my ($res, $err) = $sdk->get_root_ctx->{utility}{fetcher}->($ctx, '', {});
+    return defined $err ? coded($err) : $res->{json}->();
+  };
+  my $first = an_entity(ProjectNameSDK->test);
+  skip 'a call passes: this SDK has no entity', 4 unless defined $first;
+  my $seed = { 'e1' => { 'at' => day(), 'from' => midnight(), 'home' => PipelineHome->new('on' => \0), 'tags' => [label('t')] } };
+  my $ent = an_entity(ProjectNameSDK->test({ 'entity' => { $first->get_name => $seed } }));
+  is_deeply($ran->($ent, 'load', 'reqmatch' => { 'id' => 'e1' }), { 'id' => 'e1', 'at' => $DAY, 'from' => '2026-01-02T00:00:00Z',
+    'home' => { 'on' => Voxgig::Struct::JFALSE() }, 'tags' => ['t'] }, 'a call passes: test mode seeds a record so');
+  is_deeply($ran->($ent, 'create', 'reqdata' => { 'id' => 'e2', 'at' => day() }), { 'id' => 'e2', 'at' => $DAY },
+    'a call passes: and keeps the one of a create');
+  my %mock = ('active' => JSON::PP::true(), 'entity' => { $first->get_name => $seed });
+  for my $form (['map', { 'test' => { %mock } }], ['list', [{ 'name' => 'test', %mock }]]) {
+    my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'feature' => $form->[1] }));
+    is(jsoned($ran->(an_entity($sdk), 'load', 'reqmatch' => { 'id' => 'e1' })->{at}), qq("$DAY"),
+      "a call passes: and so where the features are a $form->[0]");
+  }
+}
+
+SKIP: {
+  my $ent = an_entity(ProjectNameSDK->test);
+  skip 'a call passes: this SDK has no entity', 2 unless defined $ent;
+  $ent->data_set(PipelineHome->new('id' => 'e1', 'at' => day()));
+  my $record = { 'id' => 'e1', 'at' => $DAY };
+  is_deeply(Voxgig::Struct::parse_json(passed_body($ent)), $record, 'a call passes: an entity goes out as its data');
+  is_deeply(Voxgig::Struct::parse_json(passed_record({ 'held' => $ent, 'list' => [$ent] })),
+    { 'held' => $record, 'list' => [$record] }, 'a call passes: and so does one inside a record');
+}
+
+sub answered { return { 'status' => 200, 'statusText' => 'OK', 'headers' => {}, 'body' => '{}', 'json' => sub { {} } } }
+
+sub askable {
+  my (%options) = @_;
+  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'http://direct.test',
+    'auth' => { 'active' => 0 }, 'feature' => { 'cache' => { 'active' => 0 } }, %options }));
+}
+
+# What a direct call sends: its method, URL and x-a header, or its error's code.
+my ($ASKING, $ASKED);
+sub asked {
+  my ($args, %options) = @_;
+  my %seam = ('system' => { 'fetch' => sub {
+    my ($url, $init) = @_;
+    my %head = map { (lc $_ => $init->{headers}{$_}) } keys %{ $init->{headers} };
+    $ASKED = [$init->{method}, $url, $head{'x-a'}];
+    return (answered(), undef);
+  } });
+  my $sdk = %options ? askable(%seam, %options) : ($ASKING //= askable(%seam));
+  my $res = $sdk->direct(@$args);
+  return defined $res->{err} ? $res->{err}{code} : $ASKED;
+}
+
+{
+  my $wanted = asked([{ 'path' => 'x/{id}', 'method' => 'POST', 'headers' => { 'x-a' => 'one' },
+    'query' => { 'q' => [1, 2] }, 'params' => { 'id' => 7 } }]);
+  like(join(' ', @$wanted), qr{\APOST \S+x/7\?q=1&q=2 one\z}, 'a call passes: hashes hold the names of a direct call');
+  my @forms = (
+    ['objects', PipelineHome->new('x-a' => 'one'), PipelineHome->new('q' => [1, 2]), PipelineHome->new('id' => 7)],
+    ['lists', ['x-a' => 'one'], ['q' => 1, 'q' => 2], ['id' => 7]],
+    ['lists of pairs', [['x-a', label('one')]], [['q', 1], ['q', 2]], [['id', '7']]],
+    ['the objects of a web library', PipelineHeaders->new('x-a' => ['one']),
+      PipelineParams->new('names' => { 'q' => [1, 2] }), { 'id' => Math::BigInt->new(7) }],
+    ['a query as text', { 'x-a' => 'one' }, 'q=1&q=2', { 'id' => 7 }],
+    ['a query after its mark', { 'x-a' => 'one' }, '?q=1&q=2', { 'id' => 7 }],
+  );
+  for my $form (@forms) {
+    my ($name, $headers, $query, $params) = @$form;
+    my %args = ('path' => label('x/{id}'), 'method' => label('post'), 'query' => $query, 'params' => $params);
+    my %given = ('a hash' => [{ %args, 'headers' => $headers }], 'a list' => [%args, 'headers' => $headers],
+      'an object' => [PipelineHome->new(%args, 'headers' => $headers)],
+      'the control' => [{ %args, 'ctrl' => { 'headers' => $headers } }]);
+    is_deeply(asked($given{$_}), $wanted, "a call passes: $name hold them too, given in $_") for sort keys %given;
+  }
+}
+
+{
+  my $none = asked([]);
+  my %null = map { ($_ => undef) } qw(path method headers query params body ctrl);
+  is_deeply([asked([undef]), asked([\%null])], [$none, $none],
+    'a call passes: a direct call reads a null argument as one not given');
+  like(asked([{ 'path' => 'x?z=0#end', 'query' => 'q=1' }])->[1], qr/x\?z=0&q=1#end\z/,
+    'a call passes: a query given as text follows the one in the path');
+}
+
+{
+  my $query = { 'm' => { 'a' => 1, 'b' => undef }, 'q' => ['a', undef, 'b'], 'z' => undef };
+  like(asked([{ 'path' => 'x', 'query' => $query }])->[1], qr/x\?a=1&b=&q=a&q=&q=b\z/,
+    'a call passes: a null in a list or a map of the query goes out empty, and a null alone is not sent');
+}
+
+for my $case (
+  [['a', 'b c'], 'a,b%20c'], [[\1, undef, 2.5], 'true,2.5'], ['a,b', 'a%2Cb'],
+  [{ 'r' => 1, 'g' => JSON::PP::true(), 'n' => undef }, 'g,true,r,1'], [9007199254740993, '9007199254740993'],
+  [Math::BigInt->new('12345678901234567890123'), '12345678901234567890123'], [label('a/b'), 'a%2Fb'],
+  [[], undef], [[undef], undef], [{}, undef], [undef, undef],
+) {
+  my ($id, $route) = @$case;
+  my $sent = asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $id } }]);
+  is(ref $sent ? $sent->[1] =~ s{.*/x/}{}r : $sent, $route // 'url_param_missing',
+    'a call passes: a path takes ' . ($route // 'no value from ' . jsoned($id)));
+}
+
+for my $case (
+  [5, '5'], [2.5, '2.5'], [JSON::PP::false(), 'false'], [['a', 1, undef], 'a,1'], [{ 'b' => 2, 'a' => 1 }, 'a,1,b,2'],
+  [day(), $DAY], [label('5 EUR'), '5 EUR'], [undef, undef],
+) {
+  my ($given, $text) = @$case;
+  is(asked([{ 'path' => 'x', 'headers' => { 'x-a' => $given } }])->[2], $text,
+    'a call passes: a header goes out as ' . ($text // 'nothing'));
+}
+
+{
+  my $ctx = $utility->{make_context}->({ 'opname' => 'load', 'client' => $client, 'utility' => $utility,
+    'ctrl' => { 'headers' => PipelineHome->new('Cookie' => ['a=1', 'b=2']) }, 'reqmatch' => { 'tags' => ['a', 'b'] },
+    'point' => { 'args' => { 'header' => [{ 'name' => 'tags', 'orig' => 'X-Tags', 'kind' => 'header' }] } } }, undef);
+  my $headers = $utility->{prepare_headers}->($ctx);
+  is_deeply([@{$headers}{qw(Cookie x-tags)}], ['a=1; b=2', 'a,b'],
+    'a call passes: a list of cookies and one of a declared header go out as text');
+}
+
+# What a hook left is still in the types it chose.
+{
+  my @arrived;
+  no warnings qw(once redefine);
+  local *ProjectNameHTTP::request = sub {
+    push @arrived, $_[3];
+    return { 'status' => 200, 'success' => 1, 'reason' => 'OK', 'headers' => {}, 'content' => '{}' };
+  };
+  my $sdk = askable();
+  my $ctx = $sdk->get_utility->{make_context}->({ 'opname' => 'load', 'client' => $sdk,
+    'utility' => $sdk->get_utility }, $sdk->get_root_ctx);
+  my (undef, $err) = $sdk->get_root_ctx->{utility}{fetcher}->($ctx, 'http://h/x', { 'method' => 'POST',
+    'body' => PipelineReader->new('left' => ['a', "\x{263a}"]),
+    'headers' => { 'x-a' => ['a', 1], 'x-b' => \1, 'x-c' => undef } });
+  is(defined $err ? "$err" : undef, undef, 'a call passes: the SDK\'s own transport takes what a hook left');
+  is_deeply([$arrived[0]{content}, map { $arrived[0]{headers}{$_} } qw(x-a x-b x-c)], ["a\xe2\x98\xba", 'a,1', 'true', undef],
+    'a call passes: it writes a header as text and reads a body in pieces whole');
+}
+
+for my $case (
+  [1, 'takes a map of arguments, got number'], ['path', 'takes a map of arguments, got string'],
+  [['path', 'x'], 'takes a map of arguments, got ARRAY'],
+  (map { [{ 'headers' => $_->[0] }, qq("headers" takes names with their values, got $_->[1])] } ['X-A: 1', 'string'],
+    [\'X-A', 'SCALAR'], [['X-A'], 'ARRAY'], [[['X-A', 1, 2]], 'ARRAY'], [PipelineReader->new, 'PipelineReader']),
+  [{ 'query' => 5 }, '"query" takes names with their values, got number'],
+  [{ 'params' => 'id' }, '"params" takes names with their values, got string'],
+) {
+  my ($args, $said) = @$case;
+  $ASKED = undef;
+  is(coded($ASKING->direct($args)->{err}), "request_args_invalid: raw request: $said", "a call passes: a raw request $said");
+  is($ASKED, undef, 'a call passes: and is not sent');
+  eval { $ASKING->prepare($args) };
+  is(coded($@), "request_args_invalid: raw request: $said", 'a call passes: and so does prepare');
+}
+
+for my $no (JSON::PP::false(), Voxgig::Struct::JFALSE(), 0) {
+  my $sdk = eval { ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'http://h', 'auth' => { 'active' => $no },
+    'feature' => { 'cache' => { 'active' => $no } } })) };
+  is($@ || jsoned(ProjectNameTestRunner::walk($sdk->options, ProjectNameTestRunner::path_of('feature.cache.active'))),
+    'false', 'a call passes: an option takes a ' . (ref $no || 'number') . ' as false');
+}
+
+SKIP: {
+  skip 'a call passes: this SDK settles an option of names itself', 5
+    if grep { !$ProjectNameOption::OPTION{$_}{active} } qw(headers params);
+  my $wanted = asked([{ 'path' => 'x/{id}' }], 'headers' => { 'x-a' => 'one' }, 'params' => { 'id' => 7 });
+  like(join(' ', @$wanted), qr{x/7 one\z}, 'a call passes: hashes hold the names of an option');
+  for my $form ([PipelineHome->new('x-a' => 'one'), ['id' => 7]], [['x-a' => 'one'], PipelineHome->new('id' => 7)],
+    [PipelineHeaders->new('x-a' => ['one']), [['id', label(7)]]]) {
+    is_deeply(asked([{ 'path' => 'x/{id}' }], 'headers' => $form->[0], 'params' => $form->[1]), $wanted,
+      'a call passes: an option takes them from a ' . join(' and a ', map { ref } @$form));
+  }
+  my $sdk = ProjectNameSDK->test({}, ProjectNameTestRunner::at_path({ 'params' => ['id' => midnight()] }));
+  like($sdk->prepare({ 'path' => 'x/{id}' })->{url}, qr{x/2026-01-02T00%3A00%3A00Z\z}, 'a call passes: and so in test mode');
 }
 
 
@@ -1271,6 +1676,7 @@ sub driven {
   my $sdk = { 'sent' => [], 'hooks' => {} };
   my $answer = sub {
     push @{ $sdk->{sent} }, $_[1]{body};
+    $sdk->{asked} = [@_];
     return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {}, 'body' => $RECORD_TEXT,
       'json' => sub { Voxgig::Struct::parse_json($RECORD_TEXT) } }, undef);
   };
@@ -1355,6 +1761,55 @@ for my $op (qw(create update patch)) {
       '{"list":[{"n":"hook"}],"name":"hook","none":null}'], "one path, $op: the body, and what a hook writes into it");
     is_deeply($data, $made->(), "one path, $op: a hook leaves the data of the caller as it was");
     is(scalar @$shaped, 0, "one path, $op: the body calls no transform");
+  }
+}
+
+for my $op (sort keys %SINGLE) {
+  for my $hooked (0, 1) {
+    SKIP: {
+      my $sdk = driven(\%ONE_PATH);
+      my $ent = an_entity($sdk->{client}, $op);
+      skip "this SDK has no entity with a $op", 2 unless defined $ent;
+      $sdk->{hooks}{PreRequest} = sub { $_[0]{spec}{body} = linked() } if $hooked;
+      my $label = "a $op of values that hold each other" . ($hooked ? ', which a hook gives it' : '');
+      my $start = time;
+      my $said = eval { $ent->$op($hooked ? {} : linked()); 1 } ? 'sent' : coded($@);
+      like(@{ $sdk->{sent} } . " $said", !$hooked && $op =~ /load|remove/ ? qr/\A1 sent\z/
+          : qr/\A0 request_body_encode: .*the value of "near\.0" has no JSON form \(a circular reference\)/,
+        "a call passes: $label");
+      cmp_ok(time - $start, '<', 5, "a call passes: $label, comes back at once");
+    }
+  }
+}
+
+for my $case (
+  ['create', 'PreSpec', sub { $_[0]{reqdata} = $_[1] }, '{"v":"2026-01-02T03:04:05Z","w":[1,true]}'],
+  ['load', 'PreSpec', sub { $_[0]{reqmatch} = $_[1] }, '?v=2026-01-02T03%3A04%3A05Z&w=1&w=true'],
+  ['load', 'PreRequest', sub { $_[0]{spec}{query} = $_[1] }, '?v=2026-01-02T03%3A04%3A05Z&w=1&w=true'],
+  ['load', 'PreRequest', sub { $_[0]{spec}{params} = $_[1]; $_[0]{spec}{path} .= '/{v}/{w}' },
+    '/2026-01-02T03%3A04%3A05Z/1,true'],
+  ['load', 'PreSpec', sub { $_[0]{ctrl}{headers} = $_[1] }, 'headers: 2026-01-02T03:04:05Z 1,true'],
+) {
+  SKIP: {
+    my ($op, $stage, $put, $sent) = @$case;
+    my $sdk = driven(\%ONE_PATH);
+    my $ent = an_entity($sdk->{client}, $op);
+    skip "this SDK has no entity with a $op", 3 unless defined $ent;
+    my $held = { 'v' => scalar Time::Piece::gmtime(1767323045), 'w' => [1, JSON::PP::true()] };
+    $sdk->{hooks}{$stage} = sub { $put->($_[0], $held) };
+    $ent->$op({});
+    my ($url, $def) = @{ $sdk->{asked} };
+    my $went = join ' ', $url, $def->{body} // '', 'headers:', map { $_ // '' } @{ $def->{headers} }{qw(v w)};
+    ok(0 <= index($went, $sent), "a call passes: what a hook sets for a $op at $stage is read as what a call passes")
+      or diag($went);
+
+    $held = { 'v' => linked(), 'w' => 1 };
+    my $start = time;
+    my $said = eval { $ent->$op({}, { 'explain' => { 'on' => 1 } }); 1 } ? 'sent' : coded($@);
+    my $refused = qr/\Arequest_body_encode: .*"v\.near\.0" has no JSON form \(a circular reference\)/;
+    like($said, 'create' eq $op ? $refused : qr/\Asent\z/,
+      "a call passes: values that hold each other, which a hook sets for a $op at $stage");
+    cmp_ok(time - $start, '<', 5, "a call passes: they come back at once");
   }
 }
 

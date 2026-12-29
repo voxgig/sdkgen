@@ -40,7 +40,13 @@ module ProjectNameUtilities
       end
       ProjectNameUtilities.plan_body(ctx, spec.body, fetchdef)
     elsif !spec.body.nil?
-      fetchdef["body"] = ProjectNameUtilities.request_body(ctx.point, spec.body)
+      body = ProjectNameUtilities.request_body(ctx.point, spec.body)
+      if body.is_a?(ArgumentError)
+        # The error holds a copy of the body, which one that holds itself would never end.
+        spec.body = ProjectNameUtilities.plain(spec.body)
+        return nil, ctx.make_error("request_body_encode", body.message)
+      end
+      fetchdef["body"] = body
     end
 
     return fetchdef, nil

@@ -20,9 +20,10 @@ package EntyClass;
 # argument starts the match, so `$client->Moon({ planet_id => ... })` names the parent.
 sub new {
   my ($class, $client, $entarg) = @_;
+  $entarg = ProjectNameUtilities::record($entarg) // $entarg // {};
   my $entopts = {};
   my $match = {};
-  for my $k (keys %{ $entarg || {} }) {
+  for my $k (keys %$entarg) {
     if ('active' eq $k) {
       $entopts->{$k} = $entarg->{$k};
     }
@@ -106,6 +107,7 @@ sub deleted {
 sub data_set {
   my ($self, $args) = @_;
   if (defined $args) {
+    $args = ProjectNameUtilities::record($args) // ProjectNameUtilities::plain($args);
     # A record never holds bytes or a source: they move with an operation.
     my $stray = ProjectNameUtilities::source_in($args);
     die $self->{_entctx}->make_error('binary_source_refused', 'A binary source was passed to '
@@ -127,7 +129,7 @@ sub data_get {
 sub match_set {
   my ($self, $args) = @_;
   if ($args) {
-    $self->{_match} = ProjectNameHelpers::to_map(Voxgig::Struct::clone($args)) || {};
+    $self->{_match} = Voxgig::Struct::clone(ProjectNameUtilities::record($args) || {});
     $self->{_utility}{feature_hook}->($self->{_entctx}, 'SetMatch');
   }
   return;

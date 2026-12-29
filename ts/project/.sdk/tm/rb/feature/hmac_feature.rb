@@ -146,7 +146,7 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
   def body_bytes(ctx, fetchdef)
     body = fetchdef["body"]
     specbody = ctx.spec.respond_to?(:body) ? ctx.spec.body : nil
-    return :stream if ProjectNameUtilities.stream?(body) || ProjectNameUtilities.stream?(specbody)
+    return :stream if ProjectNameUtilities.stream_body?(body) || ProjectNameUtilities.stream?(specbody)
     if "multipart" == ProjectNameStruct.getpath(ctx.point, "body.kind") ||
        ProjectNameUtilities.header_value(fetchdef["headers"], "content-type").match?(/\Amultipart\//i)
       return :multipart

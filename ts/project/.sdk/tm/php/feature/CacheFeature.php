@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Media.php';
+require_once __DIR__ . '/../utility/Plain.php';
 require_once __DIR__ . '/../utility/Transfer.php';
 
 // Response caching for safe (read) requests, per client: see the features
@@ -129,7 +130,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         if (is_array($headers)) {
             foreach ($headers as $name => $val) {
                 if ($val !== null && !in_array((string)$name, $percall, true)) {
-                    $pairs[] = [strtolower((string)$name), is_scalar($val) ? (string)$val : json_encode($val)];
+                    $pairs[] = [strtolower((string)$name), ProjectNamePlain::headerText($name, $val)];
                 }
             }
         }

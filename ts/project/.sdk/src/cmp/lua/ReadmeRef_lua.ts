@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -176,6 +177,23 @@ same parameters as \`direct()\`.
 
 
     ReadmeRefEvents({ target, data: '`data_get()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['the `null` of `dkjson` or of `lua-cjson`', '`null`'],
+        ['a table whose keys count up from 1', 'a list'],
+        ['what `table.pack` returns', 'a list, with `null` for a `nil` between two values'],
+        ['a date of LuaDate, or another date object whose text is ISO 8601', 'its ISO 8601 text'],
+        ['an object with a `__tojson` metamethod', 'what that metamethod returns'],
+        ['an object with a `__tostring` metamethod and no fields', 'its text'],
+        ['any other table or object', 'an object that holds its fields, except for functions'],
+      ],
+      map: 'a table of names',
+      formless: 'a coroutine, an open file or a table with names beside a list',
+      direct: '`direct()`',
+      names: 'a table of names or a list of pairs',
+    })
 
 
     publishedEntities.map((ent: any) => {

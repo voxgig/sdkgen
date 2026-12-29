@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 import re
 
 from projectname_sdk.utility.param import through_handle
+from projectname_sdk.utility.plain import plain, simple_items, wire_text
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 if TYPE_CHECKING:
@@ -24,6 +25,10 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
     if result is None:
         return "", ctx.make_error("url_no_result",
             "Expected context result property to be defined.")
+
+    # A hook may have set these.
+    spec.params = plain(spec.params)
+    spec.query = plain(getattr(spec, "query", None))
 
     # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
     path = spec.path if isinstance(spec.path, str) else ""
@@ -55,16 +60,16 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
         for item in param_items:
             key = item[0]
             val = item[1]
-            if val is not None and isinstance(key, str):
-                val_str = _text(val)
+            sent = simple_items(val)
+            if 0 < len(sent) and isinstance(key, str):
+                text = ",".join(map(escaped, sent))
                 # A whole . or .. is a dot segment, which moves the request to another route.
-                if val_str in (".", ".."):
+                if text in (".", ".."):
                     return "", ctx.make_error("url_param_invalid",
-                        "URL path parameter " + key + " cannot be \"" + val_str + "\".")
-                encoded = vs.escurl(val_str)
-                url = url.replace("{" + key + "}", encoded)
-                tail = tail.replace("{" + key + "}", encoded)
-                resmatch[key] = val
+                        "URL path parameter " + key + " cannot be \"" + text + "\".")
+                url = url.replace("{" + key + "}", text)
+                tail = tail.replace("{" + key + "}", text)
+                resmatch[key] = plain(val, wire_text)
 
     # A placeholder left in the route would send the request to the wrong route.
     # The base's own placeholders are server variables, resolved with the options.
@@ -78,7 +83,7 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
     _, own, fragment = part_url(tail)
     url += own
     qsep = "?" if "" == own else "" if own[-1] in "?&" else "&"
-    query_items = vs.items(getattr(spec, "query", None))
+    query_items = vs.items(spec.query)
     if query_items is not None:
         for item in query_items:
             key = item[0]
@@ -88,7 +93,7 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
                     url += qsep + pair
                     qsep = "&"
                 if not handled and key not in authquery:
-                    resmatch[key] = val
+                    resmatch[key] = plain(val, wire_text)
 
     result.resmatch = resmatch
 
@@ -107,20 +112,16 @@ _QUERY_DELIMITER = {
 }
 
 
-# A value as its text in a URL, where a boolean is JSON's word and not Python's.
-def _text(val: Any) -> str:
-    return ("true" if val else "false") if isinstance(val, bool) else str(val)
-
-
-def _esc(val: Any) -> str:
-    return str(vs.escurl(_text(val)))
+# A value percent-encoded, where a list or a map inside another is as Python writes it.
+def escaped(val: Any) -> str:
+    return str(vs.escurl(val if isinstance(val, bytes) else str(val) if vs.isnode(val) else wire_text(val)))
 
 
 # A query value as its parameter's style and explode send it, where OpenAPI's
 # default is form and exploded. An empty list or map sends nothing.
 def _query_pairs(ctx: ProjectNameContext, key: str, val: Any) -> list[str]:
     if not vs.islist(val) and not vs.ismap(val):
-        return [_esc(key) + "=" + _esc(val)]
+        return [escaped(key) + "=" + escaped(val)]
     args = vs.getpath(ctx.point, "args.query") if ctx.point is not None else None
     args = args if isinstance(args, list) else []
     arg = next((a for a in args if isinstance(a, dict) and key == a.get("orig")), None) or \
@@ -130,8 +131,8 @@ def _query_pairs(ctx: ProjectNameContext, key: str, val: Any) -> list[str]:
     explode = arg.get("explode") if isinstance(arg.get("explode"), bool) else "form" == style
     entries = vs.items(val) or []
     if vs.ismap(val) and "deepObject" == style:
-        return [_esc(key + "[" + k + "]") + "=" + _esc(v) for k, v in entries]
+        return [escaped(key + "[" + k + "]") + "=" + escaped(v) for k, v in entries]
     if explode:
-        return [_esc(key if vs.islist(val) else k) + "=" + _esc(v) for k, v in entries]
-    parts = [p for k, v in entries for p in ([_esc(v)] if vs.islist(val) else [_esc(k), _esc(v)])]
-    return [_esc(key) + "=" + _QUERY_DELIMITER.get(style, ",").join(parts)] if parts else []
+        return [escaped(key if vs.islist(val) else k) + "=" + escaped(v) for k, v in entries]
+    parts = [p for k, v in entries for p in ([escaped(v)] if vs.islist(val) else [escaped(k), escaped(v)])]
+    return [escaped(key) + "=" + _QUERY_DELIMITER.get(style, ",").join(parts)] if parts else []

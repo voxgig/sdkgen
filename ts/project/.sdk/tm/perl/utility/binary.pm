@@ -13,6 +13,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/../core/context.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 
 # What every source answers: its size when known, whether it can be read
@@ -279,7 +280,7 @@ sub is_stream_value {
 # The path of the first source in a value, or undef.
 sub _source_at {
   my ($value, $path, $depth, $seen) = @_;
-  return undef unless ref $value;
+  return undef if settled($value);
   return $path if is_source($value);
   return undef if $MAXDEPTH <= $depth || is_stream_value($value);
   my $type = Scalar::Util::reftype($value) // '';
@@ -375,8 +376,7 @@ sub item_text {
   my ($value) = @_;
   return Voxgig::Struct::is_jbool($value) ? ($$value ? 'true' : 'false') : 'null'
     if Voxgig::Struct::is_jbool($value) || Voxgig::Struct::is_jnull($value);
-  return "$value" unless ref $value;
-  return Voxgig::Struct::jsonify($value, { indent => 0 });
+  return is_plain_node($value) ? (json_body($value))[0] : "$value";
 }
 
 # The values a form or multipart body carries, in wire order: the fields the

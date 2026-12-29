@@ -256,7 +256,7 @@ module ProjectNameUtilities
           desc = { BINARY => "bytes" }
           desc["size"] = val.bytesize if bin["sized"]
         end
-      elsif val.respond_to?(:read)
+      elsif ProjectNameUtilities.stream?(val) || val.is_a?(Enumerator)
         desc = { BINARY => "stream" }
       end
       desc["type"] = bin["type"] if !desc.nil? && !bin.nil? && !bin["type"].nil?

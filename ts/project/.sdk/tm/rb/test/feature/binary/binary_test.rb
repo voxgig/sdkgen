@@ -9,6 +9,7 @@ require "minitest/autorun"
 require "socket"
 require "json"
 require "digest"
+require "pathname"
 require "zlib"
 require "stringio"
 require "tmpdir"
@@ -2303,6 +2304,24 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         sdk = via(fetch)
         t.assert_equal 413, refused { handle(sdk, WRITE).put(sdk.binary.stream(caller_stream)) }.status
         t.assert closed, "the caller's stream was not closed"
+      end
+
+      add("a Pathname as a stream source sends its file once, and lets it go") do |t|
+        whole = File.binread(__FILE__)
+        [nil, 10].each do |most|
+          files = []
+          path = Pathname.new(__FILE__)
+          path.define_singleton_method(:open) { |*args| super(*args).tap { |file| files << file } }
+          got = nil
+          sdk = via(lambda do |_url, fetchdef|
+            got = fetchdef["body"].read(most)
+            [answer(most.nil? ? 200 : 413, { "content-type" => "application/json" }, "{}"), nil]
+          end)
+          put = -> { handle(sdk, WRITE).put(sdk.binary.stream(path, { "size" => whole.bytesize })) }
+          most.nil? ? put.call : refused(&put)
+          t.assert_equal whole.byteslice(0, most || whole.bytesize), got
+          t.assert_equal [true], files.map(&:closed?)
+        end
       end
 
       add("H19: a slow transport holds the upload back") do |t|

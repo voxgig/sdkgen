@@ -323,7 +323,7 @@ class TestRetryFeature:
     @pytest.mark.parametrize("raised", [True, False])
     @pytest.mark.parametrize("code, want", [
         ("fetch_getonly_block", [1, 0, 0]), ("fetch_tls", [1, 0, 0]),
-        ("hmac_secret", [1, 0, 0]), ("request_aborted", [1, 0, 0]),
+        ("hmac_secret", [1, 0, 0]), ("request_aborted", [1, 0, 0]), ("request_body_encode", [1, 0, 0]),
         ("timeout", [3, 2, 3]), ("netsim_conn", [3, 2, 3]), (None, [3, 2, 3])])
     def test_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(self, code, want, raised):
         clock = make_clock()
@@ -2243,13 +2243,13 @@ class TestRetryStream:
 
     def test_d2_a_stream_with_no_reopen_is_spent(self):
         import io
-        server, _sent_, defs = _statuses(503)
-        res = make_client([_retry()], server=server).op(
-            op="update", method="PUT", body=io.BytesIO(b"STREAM"))
-        err = res["error"]
-        assert 1 == len(defs) and "binary_source_spent" == getattr(err, "code", None), err
-        assert "status 503" in str(err) and "cannot be sent again" in str(err)
-        assert 503 == getattr(err.__cause__, "status", None)
+        for body in (io.BytesIO(b"STREAM"), iter([b"STREAM"])):
+            server, _sent_, defs = _statuses(503)
+            res = make_client([_retry()], server=server).op(op="update", method="PUT", body=body)
+            err = res["error"]
+            assert 1 == len(defs) and "binary_source_spent" == getattr(err, "code", None), err
+            assert "status 503" in str(err) and "cannot be sent again" in str(err)
+            assert 503 == getattr(err.__cause__, "status", None)
 
     def test_d3_a_stream_on_a_method_that_may_not_repeat_is_not_retried(self):
         import io
@@ -2396,6 +2396,13 @@ class TestValidateContent:
                 assert [count] == [len(r["errs"]) for r in seen], (mode, seen)
                 assert "audio to be file content" in seen[0]["errs"][0]
                 assert "[redacted]" == seen[0]["data"]["password"]
+
+    def test_f7_a_decimal_is_the_number_its_body_sends(self, monkeypatch):
+        import projectname_sdk.feature.validate_feature as validate
+        monkeypatch.setattr(validate, "ENTITYSPEC", {"episode": {"op": {"create": {
+            "cost": chr(96) + "$NUMBER" + chr(96)}}}})
+        res = self._create(None, None, {"cost": Decimal("1.50")})
+        assert res["ok"] is True, res["error"]
 
 
 @pytest.mark.skipif(not has_feature("timeout"), reason="timeout not in this SDK")

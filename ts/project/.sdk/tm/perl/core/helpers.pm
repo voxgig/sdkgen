@@ -8,6 +8,7 @@ use Cwd ();
 use Digest::SHA ();
 use Scalar::Util ();
 use Time::HiRes ();
+use overload ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -69,6 +70,9 @@ sub given {
 # A value as its text in a URL. A JSON library's own boolean reads as 1 or 0.
 sub wire_text {
   my ($v) = @_;
+  return '' unless given($v);
+  return Voxgig::Struct::stringify($v)
+    if Voxgig::Struct::is_sentinel($v) || (Voxgig::Struct::isnode($v) && !overload::Method($v, '""'));
   return '' . $v unless Voxgig::Struct::is_jbool($v)
     || (Scalar::Util::blessed($v) // '') =~ /\A(?:JSON::PP|Types::Serialiser)::Boolean\z/;
   return $v ? 'true' : 'false';

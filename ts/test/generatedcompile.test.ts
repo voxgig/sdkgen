@@ -15389,6 +15389,93 @@ describe('the feature suite runs from a generated SDK', () => {
 })
 
 
+// The group of a pipeline suite on the values a program passes in its language's
+// own types. The SDK has a form point, without which the group's form test skips.
+const PASSED_LANES: FeatureSuiteLane[] = [
+  {
+    target: 'py',
+    runner: 'test/test_pipeline.py',
+    needs: 'python3 with pytest',
+    command: () => pytest(['test/test_pipeline.py', '-k', 'WhatACallPasses', '-q']),
+    passed: (out) => counted(out, /^(\d+) passed, \d+ deselected in /m),
+  },
+  {
+    target: 'rb',
+    runner: 'test/pipeline_test.rb',
+    needs: 'ruby with minitest',
+    command: () => minitest(['test/pipeline_test.rb', '-n', '/test_passed_/']),
+    passed: (out) => counted(out, /^(\d+) runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m),
+  },
+  {
+    target: 'php',
+    runner: 'test/PipelineTest.php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['--filter', 'test_passed', 'test/PipelineTest.php']),
+    passed: (out) => counted(out, /^OK \((\d+) tests?, \d+ assertions?\)$/m),
+  },
+  {
+    target: 'perl',
+    runner: 't/pipeline.t',
+    needs: 'perl',
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl ? null : { bin: perl, args: ['-Ilib', 't/pipeline.t'] }
+    },
+    // A test file of perl runs whole, and tests outside the group may skip.
+    passed: (out) => /^ok \d+ # skip a call passes/m.test(out) ? null
+      : (out.match(/^ok \d+ - a call passes: /gm) || []).length,
+  },
+  {
+    target: 'lua',
+    runner: 'test/pipeline_test.lua',
+    needs: 'lua 5.4 with busted and the dkjson and luasocket rocks',
+    command: () => {
+      const lua = toolchain('lua5.4') || toolchain('lua')
+      if (null == lua || !probeOk(lua, ['-e', 'require "dkjson" require "socket.http"'])) return null
+      return busted(['-o', 'TAP', '--filter', 'pipeline what a call passes', 'test/pipeline_test.lua'])
+    },
+    // The form test is not there, rather than skipped, in an SDK without a form.
+    passed: (out) => /^ok \d+ - .*a form field keeps/m.test(out) ? tapPassed(out) : null,
+  },
+]
+
+describe('the values a call passes in its own types, from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-passed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of PASSED_LANES) {
+    test(lane.target + ': what a call passes goes out as the value JSON has for it', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL)
+      ok(null != files[lane.runner], lane.target + ': no ' + lane.runner + ' was generated')
+
+      const cmd = lane.command(files[lane.runner])
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, 'the generated ' + lane.target + ' pipeline suite FAILED:\n' + failedTail(ran.out))
+      const passed = lane.passed(ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, ''))
+      ok(null != passed && 0 < passed, lane.target + ': the suite did not report tests run with none ' +
+        'failed or skipped:\n' + tail(ran.out))
+    })
+  }
+})
+
+
 // The secrets suite of each target that has no secrets lane of its own above.
 type SecretsLane = {
   target: string,
