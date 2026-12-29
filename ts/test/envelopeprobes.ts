@@ -108,7 +108,7 @@ const RB_PROBE = String.raw`
 require 'json'
 require_relative 'Demo_sdk'
 
-cases = JSON.parse(File.read(ENV['ENVELOPE_CASES']))
+cases = JSON.parse(File.read(ENV['ENVELOPE_CASES'], encoding: 'UTF-8'))
 cases.each_with_index do |c, i|
   client = DemoSDK.new({ 'base' => "#{ENV['ENVELOPE_BASE']}/c#{i}" })
   begin

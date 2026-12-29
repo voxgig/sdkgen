@@ -351,6 +351,7 @@ and reports nothing to the SDK:
 | --- | --- |
 | Data in `gzip` or `deflate` that states no length and ends with the connection | `ts`, `js`, `csharp`, `swift`, `php` with cURL, and the `requests` transport of `py` |
 | One that ends inside a chunk | `rust` |
+| One that ends between two chunks | `swift` on Apple's systems |
 
 JSON that ends so is not JSON, and fails with the code `response_json_invalid`.
 A text ends early, without an error.

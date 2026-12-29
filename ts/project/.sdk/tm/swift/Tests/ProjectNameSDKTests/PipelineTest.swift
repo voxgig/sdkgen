@@ -1384,13 +1384,19 @@ final class PipelineTest: XCTestCase {
   func testATextPastLimitBufferIsLetGoBeforeItsServerEndsIt() throws {
     let text = String(repeating: "x", count: 65)
     let packed = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAC/6uooBAAAGe1X39BAAAA"))
+    let answers: [(String, [UInt8])] = [
+      ("", Array(text.utf8)),
+      ("Transfer-Encoding: chunked\r\n", Array("41\r\n\(text)\r\n".utf8)),
+      ("Content-Encoding: gzip\r\nContent-Length: \(packed.count + 1)\r\n", Array(packed)),
+    ]
+    #if canImport(FoundationNetworking)
+    let stated: [(String, [UInt8])] = [("Content-Length: 65\r\n", [])]
+    #else
+    // Apple's loader hands over no headers before it has some of the body.
+    let stated: [(String, [UInt8])] = []
+    #endif
     for (type, kind) in try texts() {
-      for (head, sent) in [
-        ("", Array(text.utf8)),
-        ("Transfer-Encoding: chunked\r\n", Array("41\r\n\(text)\r\n".utf8)),
-        ("Content-Length: 65\r\n", []),
-        ("Content-Encoding: gzip\r\nContent-Length: \(packed.count + 1)\r\n", Array(packed)),
-      ] {
+      for (head, sent) in answers + stated {
         let server = heldOpen("Content-Type: \(type)\r\n\(head)", sent)
         let result = try textRead(server.base, kind)
         XCTAssertEqual("response_too_large", SdkRunner.errCode(result.err), "\(type) \(head)")
@@ -1441,6 +1447,10 @@ final class PipelineTest: XCTestCase {
       for ending in endings {
         // A compressed body that states no length and breaks off: URLSession gives what came, without an error.
         if "application/json" != type && ending.form.hasPrefix("inside its") { continue }
+        #if !canImport(FoundationNetworking)
+        // Apple's loader takes an answer that ends here for a whole one.
+        if "between two chunks" == ending.form { continue }
+        #endif
         let at = "\(type) that ends \(ending.form)"
         let served = {
           self.heldOpen("Content-Type: \(type)\r\n\(ending.head)\r\nConnection: close\r\n", ending.sent, closes: true)

@@ -8741,7 +8741,7 @@ def live(v)
   v
 end
 
-JSON.parse(File.read("migration-cases.json")).each do |c|
+JSON.parse(File.read("migration-cases.json", encoding: "UTF-8")).each do |c|
   out = begin
     DemoSDK.new(live(c["opts"]))
     { "name" => c["name"], "made" => true }
