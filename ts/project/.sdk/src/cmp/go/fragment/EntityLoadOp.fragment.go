@@ -3,7 +3,6 @@ package entity
 type entityLoadOp struct{}
 
 // EJECT-START
-
 func (e *EntyClass) Load(reqmatch map[string]any, ctrl map[string]any) (any, error) {
 	utility := e.utility
 	ctx := utility.MakeContext(map[string]any{
@@ -30,5 +29,4 @@ func (e *EntyClass) LoadTyped(reqmatch EntityNameLoadMatch, ctrl map[string]any)
 	}
 	return typedFrom[EntityName](res), nil
 }
-
 // EJECT-END

@@ -169,6 +169,35 @@ func codecParams(point map[string]any) map[string]any {
 	return out
 }
 
+// The endpoints the cases leave out, each named by one line.
+var codecLeft int
+
+// The transfer header a call must give to reach an endpoint. The suite has no value for
+// one, so it leaves the endpoint out and says so. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+func codecTransferHeader(entcfg any, opname string, point map[string]any) string {
+	rivals := 0
+	for _, one := range codecPoints(entcfg, opname) {
+		if "" != codecAction(point) || "" == codecAction(one) {
+			rivals++
+		}
+	}
+	exist, _ := vsPath(point, "select", "exist").([]any)
+	headers, _ := vsPath(point, "args", "header").([]any)
+	for _, arg := range headers {
+		name, _ := vsPath(arg, "name").(string)
+		wire, _ := vsPath(arg, "orig").(string)
+		if "" == wire {
+			wire = name
+		}
+		if 1 < rivals && slices.Contains(exist, any(name)) &&
+			slices.Contains(codecTransferHeaders, strings.ToLower(wire)) {
+			return wire
+		}
+	}
+	return ""
+}
+
 func codecRawBinary(side any) bool {
 	return "raw" == vsPath(side, "kind") && true == vsPath(side, "binary")
 }
@@ -203,7 +232,16 @@ func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[s
 			}
 			if _, unnamed := reads[""]; "" != action || unnamed {
 				writes[action] = point
+				// One left out keeps its slot's place: Put sends to no other.
+				if "" != codecTransferHeader(entcfg, opname, point) {
+					writes[action] = nil
+				}
 			}
+		}
+	}
+	for action, point := range reads {
+		if "" != codecTransferHeader(entcfg, "load", point) {
+			delete(reads, action)
 		}
 	}
 	return
@@ -213,7 +251,8 @@ func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[s
 // rather than bytes.
 func codecPlainLoad(entcfg any) map[string]any {
 	for _, point := range codecPoints(entcfg, "load") {
-		if "" == codecAction(point) && !codecRawBinary(point["response"]) {
+		if "" == codecAction(point) && !codecRawBinary(point["response"]) &&
+			"" == codecTransferHeader(entcfg, "load", point) {
 			return point
 		}
 	}
@@ -394,6 +433,14 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 				rb, _ := point["body"].(map[string]any)
 				rs, _ := point["response"].(map[string]any)
 				writes := "create" == opname || "update" == opname || "patch" == opname
+
+				if header := codecTransferHeader(entcfg, opname, point); "" != header {
+					if slices.Contains([]any{"form", "multipart", "raw"}, rb["kind"]) || "raw" == rs["kind"] {
+						codecLeft++
+						fmt.Println("codec: " + label + " left out, its endpoint requires " + header)
+					}
+					continue
+				}
 
 				if kind, _ := rb["kind"].(string); writes && ("form" == kind || "multipart" == kind) {
 					point, opname := point, opname
@@ -627,7 +674,7 @@ func TestCodec(t *testing.T) {
 	}()
 
 	t.Run("this SDK has a point to drive", func(t *testing.T) {
-		if 0 == len(cases) {
+		if 0 == len(cases)+codecLeft {
 			t.Fatal("no form, multipart or raw point was found")
 		}
 	})
@@ -785,6 +832,9 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 			points, _ := opcfg["points"].([]any)
 			for _, p := range points {
 				point, _ := p.(map[string]any)
+				if "" != codecTransferHeader(entcfg, opname, point) {
+					continue
+				}
 				rb, _ := point["body"].(map[string]any)
 				slot := codecAction(point)
 				if nil != reads[slot] && nil != writes[slot] &&
@@ -1741,11 +1791,8 @@ func codecCoreRead(t *testing.T) {
 		if _, ok := acc[ename]; !ok || nil != point || codecSession(probe, acc[ename]) {
 			continue
 		}
-		points, _ := vsPath(entities[ename], "op", "load", "points").([]any)
-		for _, p := range points {
-			pm, _ := p.(map[string]any)
-			rs, _ := pm["response"].(map[string]any)
-			if "raw" == rs["kind"] && true == rs["binary"] && nil == point {
+		for _, pm := range codecPoints(entities[ename], "load") {
+			if codecRawBinary(pm["response"]) && nil == point && "" == codecTransferHeader(entities[ename], "load", pm) {
 				accessor, point = acc[ename], pm
 			}
 		}

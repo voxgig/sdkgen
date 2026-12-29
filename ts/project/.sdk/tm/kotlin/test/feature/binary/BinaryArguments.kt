@@ -16,10 +16,14 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
 
+// Headers that state a transfer's length, range or condition.
+private val TRANSFER_HEADERS = listOf("accept-encoding", "content-length", "if-match", "if-none-match",
+  "if-range", "range")
+
 // Headers that a transfer, or a feature that is on, sends by itself.
-private val SENT_HEADERS = listOf("accept", "accept-encoding", "content-digest", "content-length",
-  "content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
-  "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id")
+private val SENT_HEADERS = TRANSFER_HEADERS + listOf("accept", "content-digest", "content-type", "cookie",
+  "idempotency-key", "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
+  "x-span-id", "x-trace-id")
 
 private val KINDS = listOf("query", "header", "cookie")
 
@@ -62,13 +66,28 @@ internal class BinaryArguments(private val t: BinaryTest, private val harden: Bi
   private fun wireOf(arg: Map<String, Any?>): String =
     arg["orig"]?.toString()?.ifEmpty { null } ?: nameOf(arg)
 
-  // What a slot's entity holds: what the endpoint requires, less each header a
-  // transfer sets where it is the operation's only one, taken whatever the match lacks.
+  // The endpoints left out, each named by one line.
+  val left = sortedSetOf<String>()
+
+  // Whether a call reaches a slot's endpoint without a transfer header, for which the
+  // suite has no value: else it is left out, by name. A call reaches its operation's
+  // only endpoint, and the only one without an action, whatever it lacks.
+  fun reached(slot: BinaryTest.Slot): Boolean {
+    val rivals = t.points(slot.entity, slot.op).count { "" != slot.slot || "" == t.slotName(it) }
+    val header = declared(slot.point, "header").firstOrNull {
+      1 < rivals && nameOf(it) in exist(slot.point) && wireOf(it).lowercase() in TRANSFER_HEADERS
+    } ?: return true
+    left.add("binary: ${slot.entity}.${slot.op}" + (if ("" == slot.slot) "" else ":" + slot.slot) +
+      " left out, its endpoint requires " + wireOf(header))
+    return false
+  }
+
+  // What a slot's entity holds: what the endpoint requires, less each transfer header, and
+  // less any other header sent by itself where the endpoint is its operation's only one.
   fun held(slot: BinaryTest.Slot): Map<String, Any?> {
-    val out = t.params(slot.point)
-    if (1 < t.points(slot.entity, slot.op).size) return out
-    return out - declared(slot.point, "header").filter { wireOf(it).lowercase() in setHeaders }
-      .map { nameOf(it) }.toSet()
+    val sent = if (1 == t.points(slot.entity, slot.op).size) setHeaders else TRANSFER_HEADERS
+    return t.params(slot.point) - declared(slot.point, "header")
+      .filter { wireOf(it).lowercase() in sent }.map { nameOf(it) }.toSet()
   }
 
   // A value of its own for the nth argument, where its type is a plain one.

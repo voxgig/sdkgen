@@ -807,7 +807,7 @@ final class BinaryTest: XCTestCase {
         }
       }
     }
-    return (read: read, write: write, multipart: multipart)
+    return (read: read.filter(reached), write: write.filter(reached), multipart: multipart.filter(reached))
   }
 
   // A client that sends nothing: it makes the entities whose marker says
@@ -4242,13 +4242,16 @@ final class BinaryTest: XCTestCase {
 
   static let kinds = ["query", "header", "cookie"]
 
+  // Headers that state a transfer's length, range or condition.
+  static let transferHeaders: Set<String> =
+    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+
   // Headers that the client, a transfer, or a feature that is on, sends by itself.
   static let setHeaders: Set<String> = {
     let own = gpath(SdkConfig.sharedConfig(), "options", "headers").asMap ?? VMap()
-    return Set(own.entries.keys.map { $0.lowercased() }).union([
-      "accept", "accept-encoding", "content-digest", "content-length", "content-type", "cookie",
-      "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest", "traceparent",
-      "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id",
+    return Set(own.entries.keys.map { $0.lowercased() }).union(BinaryTest.transferHeaders).union([
+      "accept", "content-digest", "content-type", "cookie", "idempotency-key", "repr-digest",
+      "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id",
     ])
   }()
 
@@ -4300,14 +4303,37 @@ final class BinaryTest: XCTestCase {
     return orig.isEmpty ? nameOf(arg) : orig
   }
 
-  // What a slot's entity holds: what the endpoint requires, less each header a
-  // transfer sets where it is the operation's only one, taken whatever the match lacks.
+  // The endpoints left out, each named by one line.
+  static var leftOut: Set<String> = []
+
+  // Whether a call reaches a slot's endpoint without a transfer header, for which the
+  // suite has no value: else it is left out, by name. A call reaches its operation's
+  // only endpoint, and the only one without an action, whatever it lacks.
+  static func reached(_ slot: Slot) -> Bool {
+    let rivals = entityPoints(slot.entity, slot.op).filter {
+      !slot.name.isEmpty || gpath($0, "select", "$action").asString == nil
+    }
+    let needed = existOf(slot.point)
+    let header = declaredOf(slot.point, "header").first(where: {
+      needed.contains(nameOf($0)) && transferHeaders.contains(wireOf($0).lowercased())
+    })
+    guard 1 < rivals.count, let arg = header else {
+      return true
+    }
+    let label = slot.entity + "." + slot.op + (slot.name.isEmpty ? "" : ":" + slot.name)
+    if leftOut.insert(label).inserted {
+      print("binary: \(label) left out, its endpoint requires \(wireOf(arg))")
+    }
+    return false
+  }
+
+  // What a slot's entity holds: what the endpoint requires, less each transfer header, and
+  // less any other header sent by itself where the endpoint is its operation's only one.
   static func heldBy(_ slot: Slot) -> VMap {
     let out = needs(slot.point)
-    if 1 == entityPoints(slot.entity, slot.op).count {
-      for arg in declaredOf(slot.point, "header") where setHeaders.contains(wireOf(arg).lowercased()) {
-        out.entries.removeValue(forKey: nameOf(arg))
-      }
+    let sent = 1 == entityPoints(slot.entity, slot.op).count ? setHeaders : transferHeaders
+    for arg in declaredOf(slot.point, "header") where sent.contains(wireOf(arg).lowercased()) {
+      out.entries.removeValue(forKey: nameOf(arg))
     }
     return out
   }

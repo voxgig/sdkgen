@@ -1275,8 +1275,10 @@ sub driven {
       'json' => sub { Voxgig::Struct::parse_json($RECORD_TEXT) } }, undef);
   };
   my %feature = ('retry' => { 'active' => 0 }, 'cache' => { 'active' => 0 }, %{ delete $options{feature} || {} });
-  $sdk->{client} = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'http://h',
-    'auth' => { 'active' => 0 }, 'system' => { 'fetch' => $answer }, 'feature' => \%feature, %options }));
+  my %given = ('base' => 'http://h', 'auth' => { 'active' => 0 }, 'system' => { 'fetch' => $answer },
+    'feature' => \%feature, %options);
+  delete @given{ grep { !defined $given{$_} } keys %given };
+  $sdk->{client} = ProjectNameSDK->new(ProjectNameTestRunner::at_path(\%given));
   $sdk->{client}->get_root_ctx->{utility}{feature_hook} = sub {
     my ($ctx, $name) = @_;
     if ('PrePoint' eq $name) {
@@ -1385,7 +1387,7 @@ for my $active (1, 0) {
           if 'load' eq $name && !defined an_entity(driven(\%ONE_PATH)->{client}, 'load');
         # The server answers one request, so the cache gives every later answer.
         my @seen = @{ serving(200, 'application/json', $RECORD_TEXT, sub {
-          my $sdk = driven(\%ONE_PATH, 'base' => $_[0], 'system' => {}, 'feature' => \%feature);
+          my $sdk = driven(\%ONE_PATH, 'base' => $_[0], 'system' => undef, 'feature' => \%feature);
           return [map {
             my $record;
             my $texts = struct_calls('parse_json', sub { $record = $reads{$name}->($sdk->{client}) });
@@ -1415,12 +1417,12 @@ my $TEXT = "event: ping\ndata: {\"id\": \"\x{e9}1\"}\n\ndata: [DONE]\n\n";
 sub serving {
   my ($status, $type, $text, $run, $more) = @_;
   my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
-    Listen => 1, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+    Listen => 1, Proto => 'tcp', ReuseAddr => 1, Timeout => 30) or die "listen: $!";
   my $base = 'http://127.0.0.1:' . $listen->sockport;
   my $pid = fork();
   die "fork: $!" unless defined $pid;
   if (0 == $pid) {
-    my $conn = $listen->accept;
+    my $conn = $listen->accept or POSIX::_exit(1);
     my ($asked, $length) = ('', 0);
     while (defined(my $line = <$conn>)) {
       last if $line eq "\r\n";
@@ -1445,7 +1447,8 @@ sub serving {
 
 sub events_client {
   my (%options) = @_;
-  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => { 'active' => 0 }, %options }));
+  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'http://h',
+    'auth' => { 'active' => 0 }, %options }));
 }
 
 sub events_ran {

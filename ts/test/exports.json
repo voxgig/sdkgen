@@ -168,6 +168,7 @@
     "fieldsComment",
     "fileCallItems",
     "fileContentDigest",
+    "fileExampleText",
     "fileExampleVarName",
     "fileMethods",
     "findFeatureSources",

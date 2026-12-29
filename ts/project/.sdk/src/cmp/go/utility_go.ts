@@ -101,6 +101,55 @@ function goVarName(name: string): string {
 }
 
 
+type GoEntry = [key: string, value: string]
+
+
+// Where gofmt's exprList ends its columns: at a longer key whose length is this
+// far from the mean of those before it.
+const SMALL_KEY = 40
+const FAR_KEY = 2.5
+
+
+// The entries of a literal, a line each, in columns as gofmt puts them. A value of
+// several lines stands alone.
+function goEntries(entries: GoEntry[], pad: string): string {
+  const runs: GoEntry[][] = []
+  let last = 0
+  let sum = 0
+
+  for (const entry of entries) {
+    const size = entry[1].includes('\n') ? 0 : Buffer.byteLength(entry[0])
+    const run = runs[runs.length - 1]
+    const near = () => {
+      const ratio = size / Math.exp(sum / run.length)
+      return 1 < FAR_KEY * ratio && ratio < FAR_KEY
+    }
+    if (0 < last && 0 < size && ((last <= SMALL_KEY && size <= SMALL_KEY) || near())) {
+      run.push(entry)
+    }
+    else {
+      runs.push([entry])
+      sum = 0
+    }
+    sum += 0 < size ? Math.log(size) : 0
+    last = size
+  }
+
+  return runs.map((run) => {
+    const width = Math.max(...run.map(([key]) => [...key].length))
+    return run.map(([key, value]) =>
+      `${pad}${key}: ${' '.repeat(width - [...key].length)}${value},\n`).join('')
+  }).join('')
+}
+
+
+function goMap(entries: GoEntry[], indent: number = 0): string {
+  const pad = '\t'.repeat(indent)
+  return 0 === entries.length ? 'map[string]any{}' :
+    `map[string]any{\n${goEntries(entries, pad + '\t')}${pad}}`
+}
+
+
 function formatGoMap(obj: any, indent: number = 0): string {
   if (obj == null) {
     return 'nil'
@@ -118,14 +167,8 @@ function formatGoMap(obj: any, indent: number = 0): string {
   }
 
   if (typeof obj === 'object') {
-    const entries = Object.entries(obj)
-    if (entries.length === 0) {
-      return 'map[string]any{}'
-    }
-    const items = entries
-      .map(([k, v]) => `${padInner}${formatGoString(k)}: ${formatGoValue(v, indent + 1)}`)
-      .join(',\n')
-    return `map[string]any{\n${items},\n${pad}}`
+    return goMap(Object.entries(obj)
+      .map(([k, v]): GoEntry => [formatGoString(k), formatGoValue(v, indent + 1)]), indent)
   }
 
   return formatGoValue(obj, indent)
@@ -290,6 +333,8 @@ export {
   formatGoMap,
   formatGoString,
   formatGoValue,
+  goEntries,
+  goMap,
   goObject,
   goOptionRef,
   goVarName,
@@ -299,3 +344,5 @@ export {
   testCall,
   testExample,
 }
+
+export type { GoEntry }

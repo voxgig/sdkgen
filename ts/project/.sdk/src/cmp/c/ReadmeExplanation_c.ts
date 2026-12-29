@@ -227,7 +227,7 @@ Always initialise \`PNError* err = NULL;\` and branch on it after each call.
 
 \`\`\`
 ${target.name}/
-├── core/          -- Pipeline types, config, client (client.c), api.h + sdk.h
+├── core/          -- Pipeline types, config, entity base, client (client.c), api.h + sdk.h
 ├── entity/        -- Per-entity implementations (one .c each)
 ├── feature/       -- Feature implementations
 ├── utility/       -- Utilities + the vendored voxgig struct port (utility/struct)

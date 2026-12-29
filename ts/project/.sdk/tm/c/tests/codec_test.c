@@ -361,6 +361,7 @@ static bool parts_match(const Parts* got, const Parts* expect, const char* label
 // ---- the cases ------------------------------------------------------------------
 
 static int RAN = 0;
+static int LEFT = 0;
 static int FAILED = 0;
 static ProjectNameSDK* CLIENT = NULL;
 
@@ -369,10 +370,10 @@ static const char* str_of(voxgig_value* m, const char* k) {
   return NULL == s ? "" : s;
 }
 
-// Whether a header the point declares by this name states a transfer's length,
-// range or condition. A value of a test's own there would spoil it, so a point
-// that requires one goes without.
-static bool states_transfer(voxgig_value* point, const char* name) {
+// The wire name of a header the point declares by this name, where it states a
+// transfer's length, range or condition. A value of a test's own there would
+// spoil it, so a point that requires one goes without.
+static const char* transfer_wire(voxgig_value* point, const char* name) {
   static const char* const HEADERS[] = { "accept-encoding", "content-length", "if-match",
     "if-none-match", "if-range", "range", NULL };
   voxgig_value* args = getp(getp(point, "args"), "header");
@@ -380,11 +381,12 @@ static bool states_transfer(voxgig_value* point, const char* name) {
   for (size_t i = 0; NULL != al && i < al->len; i++) {
     const char* wire = get_str(al->items[i], "orig");
     if (!v_str_eq(getp(al->items[i], "name"), name)) continue;
+    if (NULL == wire) wire = name;
     for (size_t h = 0; NULL != HEADERS[h]; h++) {
-      if (0 == ascii_casecmp(HEADERS[h], NULL == wire ? name : wire)) return true;
+      if (0 == ascii_casecmp(HEADERS[h], wire)) return wire;
     }
   }
-  return false;
+  return NULL;
 }
 
 // What a call on the point must carry: its path parameters, and the fields
@@ -407,7 +409,7 @@ static voxgig_value* params(voxgig_value* point) {
   voxgig_list* xl = voxgig_is_list(exist) ? voxgig_as_list(exist) : NULL;
   for (size_t i = 0; NULL != xl && i < xl->len; i++) {
     if (voxgig_is_string(xl->items[i]) && v_is_noval(getp(out, voxgig_as_string(xl->items[i]))) &&
-        !states_transfer(point, voxgig_as_string(xl->items[i]))) {
+        NULL == transfer_wire(point, voxgig_as_string(xl->items[i]))) {
       setp(out, voxgig_as_string(xl->items[i]), v_str("p1"));
     }
   }
@@ -416,6 +418,25 @@ static voxgig_value* params(voxgig_value* point) {
 
 static const char* action_of(voxgig_value* point) {
   return get_str(getp(point, "select"), "$action");
+}
+
+// The transfer header a call must give to reach an endpoint. The suite has no value for
+// one, so it leaves the endpoint out and says so. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+static const char* transfer_header(voxgig_value* ops, const char* op, voxgig_value* point) {
+  voxgig_value* points = getp(getp(ops, op), "points");
+  voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
+  size_t rivals = 0;
+  for (size_t i = 0; NULL != pl && i < pl->len; i++) {
+    if (NULL != action_of(point) || NULL == action_of(pl->items[i])) rivals++;
+  }
+  voxgig_value* exist = getp(getp(point, "select"), "exist");
+  voxgig_list* xl = voxgig_is_list(exist) ? voxgig_as_list(exist) : NULL;
+  const char* wire = NULL;
+  for (size_t i = 0; 1 < rivals && NULL != xl && NULL == wire && i < xl->len; i++) {
+    if (voxgig_is_string(xl->items[i])) wire = transfer_wire(point, voxgig_as_string(xl->items[i]));
+  }
+  return wire;
 }
 
 static bool raw_binary(voxgig_value* side) {
@@ -718,7 +739,10 @@ static void plain_cases(const char* ename, voxgig_value* ops) {
     for (size_t i = 0; NULL != pl && i < pl->len; i++) {
       voxgig_value* point = pl->items[i];
       voxgig_value* rb = getp(point, "body");
-      if (!raw_binary(rb) || is_slot(probe, writes[w], point)) continue;
+      if (!raw_binary(rb) || is_slot(probe, writes[w], point) ||
+          NULL != transfer_header(ops, writes[w], point)) {
+        continue;
+      }
       char label[200];
       snprintf(label, sizeof(label), "%s.%s: a plain raw binary body answers a record offline", ename,
         writes[w]);
@@ -752,7 +776,7 @@ static void store_cases(const char* ename, voxgig_value* ops) {
   for (size_t i = 0; NULL != ll && i < ll->len; i++) {
     voxgig_value* point = ll->items[i];
     voxgig_value* rs = getp(point, "response");
-    if (!is_slot(probe, "load", point)) continue;
+    if (!is_slot(probe, "load", point) || NULL != transfer_header(ops, "load", point)) continue;
     const char* slot = action_of(point);
     const char* key = NULL == slot ? "$body" : slot;
     char label[200];
@@ -790,6 +814,7 @@ static void store_cases(const char* ename, voxgig_value* ops) {
     voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
     for (size_t i = 0; NULL != pl && i < pl->len; i++) {
       voxgig_value* point = pl->items[i];
+      if (NULL != transfer_header(ops, writes[w], point)) continue;
       voxgig_value* rb = getp(point, "body");
       const char* slot = action_of(point);
       bool binary = false;
@@ -800,7 +825,8 @@ static void store_cases(const char* ename, voxgig_value* ops) {
         bool same = (NULL == rslot && NULL == slot) ||
           (NULL != rslot && NULL != slot && 0 == strcmp(rslot, slot));
         bool rbin = false;
-        if (same && get_bool(getp(ll->items[j], "response"), "binary", &rbin) && rbin) {
+        if (same && get_bool(getp(ll->items[j], "response"), "binary", &rbin) && rbin &&
+            NULL == transfer_header(ops, "load", ll->items[j])) {
           read = ll->items[j];
         }
       }
@@ -840,7 +866,8 @@ static void store_cases(const char* ename, voxgig_value* ops) {
         bool readable = false;
         for (size_t j = 0; NULL != ll && j < ll->len; j++) {
           const char* rslot = action_of(ll->items[j]);
-          readable = readable || (NULL != rslot && 0 == strcmp(rslot, name));
+          readable = readable || (NULL != rslot && 0 == strcmp(rslot, name) &&
+            NULL == transfer_header(ops, "load", ll->items[j]));
         }
         if (!get_bool(fl->items[f], "binary", &fbin) || !fbin || !readable) continue;
         char label[200];
@@ -1225,6 +1252,15 @@ int main(void) {
         snprintf(label, sizeof(label), "%s.%s%s%s", ename, op, NULL == action ? "" : ":",
           NULL == action ? "" : action);
         const char* rbk = str_of(getp(point, "body"), "kind");
+        const char* header = transfer_header(ops, op, point);
+        if (NULL != header) {
+          if (0 == strcmp(rbk, "form") || 0 == strcmp(rbk, "multipart") || 0 == strcmp(rbk, "raw") ||
+              v_str_eq(getp(getp(point, "response"), "kind"), "raw")) {
+            LEFT++;
+            printf("codec: %s left out, its endpoint requires %s\n", label, header);
+          }
+          continue;
+        }
         if (writes && (0 == strcmp(rbk, "form") || 0 == strcmp(rbk, "multipart"))) {
           encoded_case(ename, op, point, label);
         }
@@ -1269,7 +1305,7 @@ int main(void) {
       for (size_t k = 0; NULL != pl && k < pl->len; k++) {
         voxgig_value* point = pl->items[k];
         if (load || 0 == strcmp(op, "update") || 0 == strcmp(op, "patch") || 0 == strcmp(op, "create")) {
-          if (is_slot(probe, op, point)) {
+          if (is_slot(probe, op, point) && NULL == transfer_header(ops, op, point)) {
             const char* action = action_of(point);
             char label[200];
             snprintf(label, sizeof(label), "%s.%s%s%s: %s", ename, op, NULL == action ? "" : ":",
@@ -1300,7 +1336,7 @@ int main(void) {
   }
 
   printf("codec: ran %d case(s), %d failed\n", RAN, FAILED);
-  CHECK(0 < RAN, "this SDK has a point to drive");
+  CHECK(0 < RAN + LEFT, "this SDK has a point to drive");
   CHECK(0 == FAILED, "every case passes");
   TEST_SUMMARY("codec_test");
 }

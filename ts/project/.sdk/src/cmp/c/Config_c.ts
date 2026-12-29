@@ -144,9 +144,12 @@ FEATURE_TEST_SRCS += $(wildcard tests/feature/${fname}/*.c)
 # A plugin group is active: the selected kinds and the five shared helpers
 # they call (the socket HTTP client and its OpenSSL binding, the encoders,
 # the clock and the child-process launcher), with the external library they
-# bring - OpenSSL for the vault kinds' TLS.
+# bring - OpenSSL for the vault kinds' TLS. All of it needs the headers of a
+# Unix system, so a build on Windows holds the four built-in kinds alone.
+ifneq ($(OS),Windows_NT)
 FEATURE_SRCS += $(wildcard feature/${fname}/plugins/*.c)
 LDLIBS += -lssl -lcrypto
+endif
 `)
           }
         })
@@ -180,13 +183,22 @@ void** ${fname}_plugins(size_t* n) {
   return NULL;
 }
 ` :
-`static void* ${fname.toUpperCase()}_KINDS[${syms.length}];
+`#if defined(_WIN32)
+// Windows builds none of them (see kinds.mk): a chain there can name the four
+// built-in kinds (env, memory, dotenv, file) and a custom provider.
+void** ${fname}_plugins(size_t* n) {
+  *n = 0;
+  return NULL;
+}
+#else
+static void* ${fname.toUpperCase()}_KINDS[${syms.length}];
 
 void** ${fname}_plugins(size_t* n) {
 ${syms.map((sym: string, i: number) => `  ${fname.toUpperCase()}_KINDS[${i}] = ${sym}();
 `).join('')}  *n = ${syms.length};
   return ${fname.toUpperCase()}_KINDS;
 }
+#endif
 `}`)
         })
       })

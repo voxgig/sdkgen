@@ -426,8 +426,17 @@ let usable_op () : target option =
           try ignore (c.c_run plain (args ps) (empty_map ()) (ref Noval)); Some { t_cand = c; t_params = ps }
           with _ -> None) [[]; c.c_params]) candidates
 
+(* What a call on a point needs: each path parameter, and each field its
+ * selector requires. *)
+let point_args (point : value) : string list =
+  let named l = match l with
+    | List ps -> List.filter_map (fun p -> match p with
+        | Str n -> Some n | _ -> (match getp p "name" with Str n -> Some n | _ -> None)) !ps
+    | _ -> [] in
+  List.sort_uniq compare (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist"))
+
 (* The first operation with a point that sends a raw body the model marks
- * binary, with every path parameter of that point filled in; with it, the
+ * binary, with all that a call on that point needs filled in; with it, the
  * action that selects the point and the media type it declares. *)
 let binary_op () : (target * value * value) option =
   let plain = construct (credential (empty_map ())) in
@@ -441,10 +450,7 @@ let binary_op () : (target * value * value) option =
           let body = getp point "body" in
           match getp body "kind", getp body "binary" with
           | Str "raw", Bool true ->
-            let params = match getp (getp point "args") "params" with
-              | List r -> List.filter_map (fun p -> match getp p "name" with Str n -> Some n | _ -> None) !r
-              | _ -> [] in
-            Some ({ t_cand = c; t_params = params }, getp (getp point "select") "$action", getp body "media")
+            Some ({ t_cand = c; t_params = point_args point }, getp (getp point "select") "$action", getp body "media")
           | _ -> None)
         (match points with List r -> !r | _ -> [])) candidates
 
@@ -861,15 +867,8 @@ let binary_slots () : slot list =
                 match slot_way op point with
                 | None -> None
                 | Some way ->
-                  (* Each path parameter, and each field the point's selector requires. *)
-                  let named l = match l with
-                    | List ps -> List.filter_map (fun p -> match p with
-                        | Str n -> Some n | _ -> (match getp p "name" with Str n -> Some n | _ -> None)) !ps
-                    | _ -> [] in
-                  let params = List.sort_uniq compare
-                      (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist")) in
                   let name = match getp (getp point "select") "$action" with Str a -> a | _ -> "" in
-                  Some { sl_entity = entname; sl_name = name; sl_way = way; sl_params = params;
+                  Some { sl_entity = entname; sl_name = name; sl_way = way; sl_params = point_args point;
                          sl_media = getp (getp point (if way = "read" then "response" else "body")) "media" })
               !r
           | _ -> []) ["load"; "update"; "patch"; "create"]) (List.sort compare (keysof entities)) in

@@ -3482,9 +3482,15 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
 const TS_CONFIG_LITERAL = /^\s*entity: Record<string, any> = \{/m
 
 
+function withoutGoColumns(text: string): string {
+  return text.replace(/(\S) {2,}/g, '$1 ')
+}
+
+
 export {
   KIT,
   TS_CONFIG_LITERAL,
+  withoutGoColumns,
   largeModel,
   wideModel,
   WIDE_WIDTHS,

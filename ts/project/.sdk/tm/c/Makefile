@@ -138,6 +138,10 @@ TEST_SRCS := $(sort $(wildcard tests/*.c tests/feature/*/*.c) $(FEATURE_TEST_SRC
 TEST_BINS := $(TEST_SRCS:.c=.out)
 
 OMNI_SRCS := $(wildcard tests/vendor/omni/*.c)
+ifeq ($(OS),Windows_NT)
+OMNI_REGEX := -I tests/windows
+OMNI_SRCS += tests/windows/regex.c
+endif
 OMNI_OBJS := $(OMNI_SRCS:.c=.o)
 
 .PHONY: all build lib test clean publish ldlibs check-tls FORCE
@@ -162,7 +166,7 @@ ldlibs:
 # so the same flag that exposes the header on glibc hides it on macOS. Each
 # platform ignores the other's macro.
 tests/vendor/omni/%.o: tests/vendor/omni/%.c
-	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -c $< -o $@
+	$(CC) $(CFLAGS) $(OMNI_REGEX) -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -c $< -o $@
 
 # Also before the generic rule, for the same reason.
 build/plain/%.o: %.c
@@ -224,16 +228,14 @@ libomni.a: $(OMNI_OBJS)
 	@rm -f $@
 	ar rcs $@ $(OMNI_OBJS)
 
-# Only the corpus drivers and the smoke test reach for omni, and the generic
-# rule must stay free of it: omni's util.c needs POSIX <regex.h>, which
-# Windows does not have at all. Linking it into EVERY test binary broke the
-# auth-null probe the generator's own suite builds on windows and macos,
-# neither of which runs a corpus.
+# Only the corpus drivers and the smoke test reach for omni, so the generic
+# rule stays free of it. The runner comes before libsdk.a, since on Windows
+# its regex.c calls the struct library's.
 OMNI_TESTS := tests/struct_corpus_test.out tests/primary_corpus_test.out \
   tests/omni_smoke_test.out
 
 $(OMNI_TESTS): tests/%.out: tests/%.c libsdk.a libomni.a
-	$(CC) $(CFLAGS) $(INC) $(TEST_INC) $(OMNI_INC) $(PREFIXED) $< libsdk.a libomni.a -o $@ $(LDLIBS)
+	$(CC) $(CFLAGS) $(INC) $(TEST_INC) $(OMNI_INC) $(PREFIXED) $< libomni.a libsdk.a -o $@ $(LDLIBS)
 
 tests/%.out: tests/%.c libsdk.a
 	$(CC) $(CFLAGS) $(INC) $(TEST_INC) $(PREFIXED) $< libsdk.a -o $@ $(LDLIBS)
@@ -262,7 +264,7 @@ test: libsdk.a libomni.a check-tls
 	for src in $(TEST_SRCS); do \
 	  bin=$${src%.c}.out; \
 	  case " $(OMNI_TESTS) " in *" $$bin "*) omni="libomni.a"; oinc="$(OMNI_INC)";; *) omni=""; oinc="";; esac; \
-	  $(CC) $(CFLAGS) $(INC) $(TEST_INC) $$oinc $(PREFIXED) $$src libsdk.a $$omni -o $$bin $(LDLIBS) || { echo "BUILD FAIL: $$src"; fail=1; continue; }; \
+	  $(CC) $(CFLAGS) $(INC) $(TEST_INC) $$oinc $(PREFIXED) $$src $$omni libsdk.a -o $$bin $(LDLIBS) || { echo "BUILD FAIL: $$src"; fail=1; continue; }; \
 	  total=$$((total+1)); \
 	  if ./$$bin; then :; else echo "TEST FAIL: $$bin"; fail=1; fi; \
 	done; \

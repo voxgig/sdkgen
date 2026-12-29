@@ -46,8 +46,6 @@ def is_json_media(media: Any) -> bool:
     return m == "application/json" or m == "text/json" or m.endswith("+json")
 
 
-# The declared JSON type alone, else every declared type in the model's
-# order; None when no success response declares a body.
 # Every response type a point declares, in model order.
 def declared_media(point: dict[str, Any] | None) -> list[str]:
     res = vs.getprop(point, "response")
@@ -73,6 +71,8 @@ def chosen_media(point: dict[str, Any] | None, accept: Any) -> str | None:
     return None
 
 
+# The declared JSON type alone, else every declared type in the model's
+# order; None when no success response declares a body.
 def accept_of(point: dict[str, Any] | None) -> str | None:
     res = vs.getprop(point, "response")
     media = vs.getprop(res, "media")

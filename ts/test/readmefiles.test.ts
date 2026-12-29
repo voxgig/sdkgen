@@ -226,6 +226,28 @@ describe('readme files', () => {
   })
 
 
+  test('an example that gives If-Match `*` is followed by what that asks', async () => {
+    const note = 'With `*` for `if_match`, the request succeeds only where a file is there\n' +
+      'already; with that file\'s ETag, only while the file is unchanged.\n\n'
+    const model = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log'])
+    const target = model.main.kit.target.ts
+    const episode = entity(model, 'episode')
+    const point = episode.op.update.points.find((pt: any) => 'audio' === pt.q?.$action)
+    point.g = { ...point.g, header: [{ k: 'header', n: 'if_match', or: 'If-Match', r: true, t: '`$STRING`' }] }
+    point.q = { ...point.q, exist: [...point.q.exist, 'if_match'] }
+
+    const out = await render(model, () => ReadmeRefFiles({ target, entity: episode, lang: LANG }))
+    ok(out.includes('```zz\nWRITE-EXAMPLE\n```\n\n' + note), out)
+    strictEqual(out.split('With `*`').length, 2, out)
+
+    const read = await render(model, () => ReadmeEntityFiles({ target, entity: episode, lang: LANG }))
+    ok(read.includes('READ-EXAMPLE') && !read.includes('With `*`'), read)
+    const written = await render(model, () =>
+      ReadmeEntityFiles({ target, entity: episode, lang: { ...LANG, read: undefined } }))
+    ok(written.includes('```zz\nWRITE-EXAMPLE\n```\n\n' + note + '[REFERENCE.md]'), written)
+  })
+
+
   test('the features section names the entities with files, only with the feature', async () => {
     const on = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log', 'binary'])
     const target = on.main.kit.target.ts

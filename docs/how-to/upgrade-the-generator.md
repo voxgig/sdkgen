@@ -7381,6 +7381,14 @@ entity's own name, such as `entyvar_data`, calls it by the shared one,
 `entity_data`. One that calls an operation the file defines further down calls it
 through `e->vt`.
 
+### Expect another layout in a Go SDK
+
+Every Go file of a generated SDK is now as `gofmt` writes it. In three real
+projects it would have changed 30% to 56% of them before. So the first
+regeneration changes white space and line breaks in many files, and `git diff -w`
+leaves most of those lines out. A step of your own that runs `gofmt` after a
+generation has nothing left to change.
+
 ### Expect an entity to hold its answer's own record
 
 An operation copied the body of its answer two or three times on its way to the

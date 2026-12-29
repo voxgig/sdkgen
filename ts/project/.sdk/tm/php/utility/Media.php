@@ -130,8 +130,6 @@ class ProjectNameMedia
             'text/event-stream' === strtolower(trim(explode(';', self::headerValue($headers, 'content-type'), 2)[0]));
     }
 
-    // The declared JSON type alone, else every declared type in the model's
-    // order; null when no success response declares a body.
     // Every response type a point declares, in model order.
     /**
      * @param array<string, mixed>|null $point
@@ -169,6 +167,8 @@ class ProjectNameMedia
         return null;
     }
 
+    // The declared JSON type alone, else every declared type in the model's
+    // order; null when no success response declares a body.
     /**
      * @param array<string, mixed>|null $point
      * @return ?string

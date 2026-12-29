@@ -3,7 +3,6 @@ package entity
 type entityListOp struct{}
 
 // EJECT-START
-
 func (e *EntyClass) List(reqmatch map[string]any, ctrl map[string]any) (any, error) {
 	utility := e.utility
 	ctx := utility.MakeContext(map[string]any{
@@ -27,5 +26,4 @@ func (e *EntyClass) ListTyped(reqmatch EntityNameListMatch, ctrl map[string]any)
 	}
 	return typedSliceFrom[EntityName](res), nil
 }
-
 // EJECT-END

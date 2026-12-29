@@ -3,7 +3,6 @@ package entity
 type entityPatchOp struct{}
 
 // EJECT-START
-
 func (e *EntyClass) Patch(reqdata map[string]any, ctrl map[string]any) (any, error) {
 	utility := e.utility
 	ctx := utility.MakeContext(map[string]any{
@@ -30,5 +29,4 @@ func (e *EntyClass) PatchTyped(reqdata EntityNamePatchData, ctrl map[string]any)
 	}
 	return typedFrom[EntityName](res), nil
 }
-
 // EJECT-END

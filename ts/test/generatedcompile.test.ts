@@ -45,7 +45,7 @@ import {
 } from './migration'
 import type { MigrationCase } from './migration'
 import { test, describe } from './lanepart'
-import { heldLines } from './heldwords'
+import { LEFT_OUT_ENDPOINT, heldLines } from './heldwords'
 import { unusable } from './unusable'
 import {
   PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_MODEL_9, PAYCONEX_POST, PAYCONEX_SECURITY,
@@ -1047,6 +1047,10 @@ const SECRETS_MODEL = 'main: kit: feature: secrets: { active: true plugin: vault
 
 const SECRETS_STARTED = 'main: kit: feature: secrets: config: options: active: true'
 
+// The kinds of SECRETS_MODEL's plugin group that a c or cpp build holds here:
+// one on Windows holds the built-in kinds alone.
+const PLUGIN_KINDS = 'win32' === process.platform ? 0 : 2
+
 
 // Vendored zig that zig fmt would change, by its path in a generated SDK. Each
 // is fixed upstream and arrives with the next checkpoint.
@@ -1891,6 +1895,31 @@ pub fn main() void {
     const checked = run(zig, ['fmt', '--check', ...exclude, '.'], sdkroot)
     ok(checked.ok, 'zig fmt --check names files the generated SDK holds unformatted:\n' +
       tail(checked.out))
+  })
+
+
+  // Shapes that differ in what gofmt sets in columns: a config small enough to be
+  // a literal, a field or a map key of another length, a slot that is empty.
+  test('go: the generated SDK is as gofmt writes it', async (t) => {
+    const gofmt = toolchain('gofmt')
+    if (null == gofmt) return t.skip('no gofmt here (gofmt)')
+
+    const slots = binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true) + mixed('go')
+    const shapes: [string, string, string, string[]][] = [
+      ['small', 'demo', '', ['test']],
+      ['slots', 'a', slots, FULLSET_FEATURES],
+      ['patches', 'a-long-name-of-an-api', FOLD_ENTITY + CRUD_MODEL, ['test', 'log', 'retry']],
+      ['quoted', 'demo', quotedRoute(), ['test', 'secrets']],
+    ]
+    for (const [shape, name, extra, features] of shapes) {
+      const sdkroot = Path.join(tmp, 'go-fmt-' + shape)
+      await generateTo('go', sdkroot, extra, features, { name })
+      const listed = run(gofmt, ['-l', '.'], sdkroot)
+      ok(listed.ok && '' === listed.out.trim(), shape + ': gofmt would change\n' + tail(listed.out))
+
+      Fs.writeFileSync(Path.join(sdkroot, 'control.go'), 'package sdk\n\n\nvar control  = 1\n')
+      strictEqual(run(gofmt, ['-l', '.'], sdkroot).out.trim(), 'control.go', shape + ': gofmt misses the control')
+    }
   })
 
 
@@ -3273,7 +3302,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       '#include <openssl/ssl.h>\nint main(void) { return 0; }\n')
     const hdr = run(cc, ['-fsyntax-only', hdrprobe], tmp)
     if (hdr.timedOut) return t.skip('c: ' + hdr.out)
-    if (!hdr.ok) {
+    if (!hdr.ok && 0 < PLUGIN_KINDS) {
       return t.skip('c: a compiler is here but the OpenSSL ' +
         'development headers are not (libssl-dev):\n' +
         tail(hdr.out, 5))
@@ -3328,10 +3357,46 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     deepStrictEqual(otherSkips('c', out, sdkroot), [], 'c: secrets tests were SKIPPED with auth on:\n' +
       tail(out))
 
-    ok(/^secrets: 2 plugin definition\(s\) selected by the model$/m.test(out),
-      'c: feature_plugins("secrets") did not answer the vault group\'s two definitions:\n' +
+    ok(new RegExp(`^secrets: ${PLUGIN_KINDS} plugin definition\\(s\\) selected by the model$`, 'm').test(out),
+      `c: feature_plugins("secrets") did not answer ${PLUGIN_KINDS} definitions of the vault group:\n` +
       tail(out))
   })
+
+
+  // The sources a build compiles, read from make's plan as Windows makes it,
+  // and the wiring file compiled as it is there.
+  for (const [target, wiring, compiler] of [
+    ['c', 'kinds.c', cCompiler], ['cpp', 'kinds.cpp', cxxCompiler],
+  ] as [string, string, () => string | null][]) {
+    test(target + ': on Windows a plugin group adds no provider kind to the build', async (t) => {
+      const make = toolchain('make')
+      const cc = compiler()
+      if (null == make || null == cc) {
+        return t.skip('needs make and a compiler (make: ' + make + ', compiler: ' + cc + ')')
+      }
+      const sdkroot = Path.join(tmp, target + '-windows-kinds')
+      await generateTo(target, sdkroot, SECRETS_MODEL, ['test', 'log', 'secrets'])
+      const compiled = (...as: string[]): string[] => {
+        const plan = run(make, ['-n', ...as, 'libsdk.a'], sdkroot)
+        ok(plan.ok, target + ': make has no plan for libsdk.a:\n' + tail(plan.out))
+        return Array.from(plan.out.matchAll(/ -c (feature\/secrets\/\S+)/g), (m) => m[1])
+      }
+      const kinds = (files: string[]): string[] =>
+        files.filter((file) => file.startsWith('feature/secrets/plugins/'))
+
+      const there = compiled('OS=Windows_NT')
+      ok(there.some((file) => file.startsWith('feature/secrets/sekreto/')),
+        target + ': the plan compiles no secrets source at all')
+      deepStrictEqual(kinds(there), [], target + ': a build on Windows compiles these provider kinds')
+      ok(0 < kinds(compiled('OS=')).length, target + ': no build compiles a provider kind')
+
+      const include = ['core', 'utility/struct', 'feature', 'feature/secrets/sekreto', 'feature/secrets/plugin']
+      const built = run(cc, ['c' === target ? '-std=c11' : '-std=c++17', '-D_WIN32',
+        '-DDEMO_SDK_UNPREFIXED', '-fsyntax-only', ...('c' === target ? include : [])
+          .flatMap((dir) => ['-iquote', dir]), Path.join('feature', 'secrets', wiring)], sdkroot)
+      ok(built.ok, target + ': ' + wiring + ' does not compile as on Windows:\n' + tail(built.out))
+    })
+  }
 
 
   // SDKs of ONE model, so every entity, utility and vendored name is the same
@@ -4099,7 +4164,7 @@ func TestTypesProbe(t *testing.T) {
     Fs.writeFileSync(hdrprobe, '#include <openssl/ssl.h>\nint main() { return 0; }\n')
     const hdr = run(cxx, ['-fsyntax-only', hdrprobe], tmp)
     if (hdr.timedOut) return t.skip('cpp: ' + hdr.out)
-    if (!hdr.ok) {
+    if (!hdr.ok && 0 < PLUGIN_KINDS) {
       return t.skip('cpp: a compiler is here but the OpenSSL development ' +
         'headers are not (libssl-dev):\n' + tail(hdr.out, 5))
     }
@@ -4141,8 +4206,8 @@ func TestTypesProbe(t *testing.T) {
       ' checks across ' + (ran as RegExpExecArray)[1] +
       ' cases - cases are exiting before they assert:\n' + tail(out))
 
-    ok(/^secrets: 2 plugin definition\(s\) selected by the model$/m.test(out),
-      'cpp: featurePlugins("secrets") did not answer the vault group\'s two definitions:\n' +
+    ok(new RegExp(`^secrets: ${PLUGIN_KINDS} plugin definition\\(s\\) selected by the model$`, 'm').test(out),
+      `cpp: featurePlugins("secrets") did not answer ${PLUGIN_KINDS} definitions of the vault group:\n` +
       tail(out))
 
     // With auth on none may skip, but a set test whose set this SDK lacks,
@@ -5680,10 +5745,8 @@ type SecretsSuiteLane = Pick<SecretsSkipLane, 'target' | 'suite' | 'needs' | 'pr
 }
 
 // SECRETS_MODEL's plugin group compiles c's and cpp's vendored plugin layer,
-// whose HTTPS client and child-process launcher need POSIX headers and
-// OpenSSL's: mingw has neither.
-const SECRETS_PLUGIN_UNBUILDABLE =
-  /(netdb|poll|arpa\/inet|netinet\/\w+|sys\/(socket|wait)|openssl\/\w+)\.h(: No such file|' file not found)/
+// but on Windows, and its HTTPS client needs OpenSSL's headers.
+const SECRETS_PLUGIN_UNBUILDABLE = /openssl\/\w+\.h(: No such file|' file not found)/
 
 // The line of a failed build that names what this machine lacks.
 function missingHere(built: Run, unbuildable?: RegExp): string | undefined {
@@ -7723,15 +7786,18 @@ main: kit: option: {
   'feature.retry.active': { path: 'repeat', was: ['feature.retry.active'] }
   'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
+  # A project's list may leave out the key that the feature's source reads.
+  'feature.retry.delay.max': { path: 'retry.delay.max', was: ['feature.retry.delay.max'] }
 }
 `
 
 // What the project of the moved lanes requires as well: an option for each kind
-// of value, the choice of a scheme, and options of features; its credential is
-// the auth switch's to require. The model starts clienttrack, rbac and retry,
+// of value, the choice of a scheme, options of features, and a server variable
+// where a client names no base. Its model starts clienttrack, rbac and retry,
 // which a suite allows for wherever it counts requests or scripts an answer, and
 // gives options of its own an empty map as a default, at the top and in a map.
 const MOVED_REQUIRED = REQUIRED_OPTIONS + `
+main: kit: info: servers: [{ url: 'https://api.example.test/{tenant}', variables: { tenant: { default: '' } } }]
 main: kit: option: {
   'auth.scheme': required: true
   'feature.clienttrack.headers': required: true
@@ -10684,7 +10750,7 @@ describe('prepareAuth compiles for a placement it does not recognise', () => {
     const files = await generateTo('go', sdkroot, PATH_AUTH)
     // prepareAuth reads each scheme's name and placement from the config.
     const config = files['core/config.go']
-    ok(config.includes('"in": "path"') && config.includes('"name": "token"'),
+    ok(/"in": +"path"/.test(config) && /"name": +"token"/.test(config),
       'the model did not reach the config')
 
     const built = run(go, ['build', './...'], sdkroot)
@@ -25624,6 +25690,40 @@ main: kit: config: headers: { "X-Api-Version": "v1" }
     }`)
 
 
+// A point at an item's route, or by its action at one below it, that requires
+// `header`, with a file's bytes as its request (`rb`) or its response (`rs`).
+const shapePoint = (name: string, method: string, action: string, header: string, bytes = '') => `
+        {
+          g: { params: [ ${shapeId('a01')} ]${header && `, header: [ ${shapeArg('header', header, true)} ]`} }
+          m: "${method}", o: "/${name}/{id}${action && '/' + action}"
+          s: [{ lit: "${name}" }, { var: "id" }${action && `, { lit: "${action}" }`}]
+          q: { ${action && `"$action": "${action}", `}exist: [${header && `"${header}", `}"id"] }
+          ${bytes && `${bytes}: { kind: "raw", media: "image/png", binary: true }`}
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }`
+
+const shapePoints = (op: string, ...points: string[]) => `
+    ${op}: { name: "${op}", points: [${points.join('')}
+    ] }`
+
+// Slots that require a header their transfer sends. A call reaches those of
+// `annex` only by giving it, as each stands beside a plain endpoint, and those
+// of `seal` without it, as no other endpoint there lacks an action.
+const SHAPE_ANNEX = shapeEntity('annex',
+  shapePoints('load', shapePoint('annex', 'GET', '', ''), shapePoint('annex', 'GET', 'scan', 'Range', 'rs')) +
+  shapePoints('update', shapePoint('annex', 'PATCH', '', ''),
+    shapePoint('annex', 'PUT', 'scan', 'If-Match', 'rb'))) +
+  shapeEntity('seal',
+    shapePoints('load', shapePoint('seal', 'GET', '', 'If-Range', 'rs'), shapePoint('seal', 'GET', 'meta', '')) +
+    shapePoints('update', shapePoint('seal', 'PUT', '', 'Content-Length', 'rb'),
+      shapePoint('seal', 'PUT', 'meta', '')))
+
+const ANNEX_LEFT = [
+  'annex.load:scan left out, its endpoint requires Range',
+  'annex.update:scan left out, its endpoint requires If-Match',
+]
+
+
 // The entity is its bytes, at a route with no path parameter: read, and
 // written beside the read.
 const SHAPE_BADGE = shapeEntity('badge', `
@@ -25683,6 +25783,8 @@ type Shape = {
   slot: boolean
   // The suites the nightly runs this shape for; the others wait for SDKGEN_SHAPES.
   nightly: string[]
+  // The endpoints the binary and codec suites leave out, as each names them.
+  left?: string[]
 }
 
 const SHAPES: Shape[] = [
@@ -25702,12 +25804,14 @@ const SHAPES: Shape[] = [
     model: () => apidefShape('shape-request-body.json'), codec: true, slot: true,
     nightly: ['codec'] },
   { key: 'argued', holds: 'only a slot whose endpoints take arguments outside their path',
-    model: () => LEDGER_MODEL + '\n' + SHAPE_SCROLL, codec: true, slot: true, nightly: [] },
+    model: () => LEDGER_MODEL + '\n' + SHAPE_SCROLL + SHAPE_ANNEX, codec: true, slot: true,
+    nightly: [], left: ANNEX_LEFT },
   // A client with no credential is refused, so every client a suite builds
   // carries one or says it needs none.
   { key: 'credential', holds: 'a credential every call needs',
-    model: () => [LEDGER_MODEL, SHAPE_SCROLL, SHAPE_POSTER, SHAPE_DOC, CODEC_AUTH[0][1]].join('\n'),
-    codec: true, slot: true, nightly: ['binary', 'codec'] },
+    model: () => [LEDGER_MODEL, SHAPE_SCROLL, SHAPE_ANNEX, SHAPE_POSTER, SHAPE_DOC,
+      CODEC_AUTH[0][1]].join('\n'),
+    codec: true, slot: true, nightly: ['binary', 'codec'], left: ANNEX_LEFT },
 ]
 
 // The codec model's episode beside an `artwork` that is its bytes at a route
@@ -25795,6 +25899,13 @@ function heldToWords(t: any, target: string, out: string): void {
     'that are not the reference\'s')
 }
 
+function heldToEndpoints(target: string, suite: string, out: string, shape: Shape): void {
+  const left = new Set(heldLines(target, out).lines.filter((line) =>
+    line.startsWith(suite + ': ') && LEFT_OUT_ENDPOINT.test(line)))
+  deepStrictEqual([...left].map((line) => line.slice(suite.length + 2)).sort(), shape.left ?? [],
+    'the ' + target + ' ' + suite + ' suite left out other endpoints than those no call reaches')
+}
+
 const shapePlugins = (names: string[]) =>
   names.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
 
@@ -25804,7 +25915,7 @@ const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC].jo
 
 const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''
 
-const CLEAN_MIXED = '\n' + [SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SESSION_MODEL].join('\n') +
+const CLEAN_MIXED = '\n' + [SHAPE_ANNEX, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SESSION_MODEL].join('\n') +
   '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
 
 
@@ -25854,6 +25965,7 @@ describe('a generated suite passes whatever its API holds', () => {
           ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
         strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
         heldToWords(t, lane.target, ran.out)
+        heldToEndpoints(lane.target, 'binary', ran.out, shape)
         // A suite whose client could not be built would say the API has no slot.
         ok(!shape.slot || 0 < Number(line?.[1] ?? 0), 'the ' + lane.target +
           ' binary suite ran no case for an API with a slot:\n' + tail(ran.out))
@@ -25891,6 +26003,7 @@ describe('a generated suite passes whatever its API holds', () => {
           tail(ran.out))
         strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
         heldToWords(t, lane.target, ran.out)
+        heldToEndpoints(lane.target, 'codec', ran.out, shape)
       })
     }
 

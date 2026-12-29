@@ -13,6 +13,8 @@ declare function matchExampleItems(ent: any, op: string, idF: string | null): an
 declare function fileCallItems(ent: any, op: string, idF?: string | null): OpShapeItem[];
 declare function slotMatchItems(ent: any, slot: BinarySlot, way: 'read' | 'write'): OpShapeItem[];
 declare function sessionMatchItems(ent: any): OpShapeItem[];
+declare function isIfMatch(it: OpShapeItem): boolean;
+declare function fileExampleText(ent: any, it: OpShapeItem): string;
 declare function matchArg(language: Language, ent: any, op: string, idF: string | null, idLit: string): string;
 declare function heldMatch(language: Language, ent: any, op: string, idF: string | null, idLit: string): string | null;
 declare function listMatchArg(language: Language, ent: any): string;
@@ -44,5 +46,5 @@ type PrimaryCall = {
 };
 declare function primaryOpCall(language: Language, eName: string, eLower: string, op: string, idF: string | null, ent: any): PrimaryCall;
 declare function introCall(language: Language, x: IntroExample): PrimaryCall | null;
-export { primaryOpCall, introCall, idLiteral, requiredItems, requestExampleItems, sendsId, matchExampleItems, fileCallItems, slotMatchItems, sessionMatchItems, matchArg, heldMatch, listMatchArg, seededList, dataArg, dataItems, exampleArgItems, mockExample, litFor, litPair, litString, };
+export { primaryOpCall, introCall, idLiteral, requiredItems, requestExampleItems, sendsId, matchExampleItems, fileCallItems, slotMatchItems, sessionMatchItems, fileExampleText, isIfMatch, matchArg, heldMatch, listMatchArg, seededList, dataArg, dataItems, exampleArgItems, mockExample, litFor, litPair, litString, };
 export type { ArgItem, MockExample, MockItem, PrimaryCall, };

@@ -474,8 +474,8 @@ def _usable_op():
 
 
 # The first operation with a point that sends a raw body the model marks
-# binary, with that point's path parameters filled in and its action named;
-# and the media type the point declares.
+# binary, with all that a call on that point needs filled in and its action
+# named; and the media type the point declares.
 def _binary_op():
     client = _construct(credential(CANARY["credential"]))
     entities = (client.get_root_ctx().config or {}).get("entity") or {}
@@ -490,10 +490,7 @@ def _binary_op():
                 body = (point or {}).get("body") or {}
                 if "raw" != body.get("kind") or body.get("binary") is not True:
                     continue
-                match = {}
-                for p in ((point or {}).get("args") or {}).get("params") or []:
-                    if isinstance((p or {}).get("name"), str):
-                        match[p["name"]] = "p1"
+                match = _call_args(point)
                 action = ((point or {}).get("select") or {}).get("$action")
                 if action is not None:
                     match["$action"] = action

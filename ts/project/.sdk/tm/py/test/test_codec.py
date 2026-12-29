@@ -58,6 +58,23 @@ def _session(accessor):
 # test's own there would spoil it, so a point that requires one goes without.
 TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
 
+LEFT = []
+
+
+# The transfer header a call must give to reach an endpoint. The suite has no value for
+# one, so it leaves the endpoint out and says so. A call reaches its operation's only
+# endpoint, and the only one without an action, whatever it lacks.
+def _transfer_header(points, point):
+    named = _action(point) is not None
+    if 2 > len([one for one in points if named or _action(one) is None]):
+        return None
+    for arg in (point.get("args") or {}).get("header") or []:
+        wire = str(arg.get("orig") or arg["name"])
+        if wire.lower() in TRANSFER_HEADERS and \
+                arg["name"] in ((point.get("select") or {}).get("exist") or []):
+            return wire
+    return None
+
 
 # A value for each path parameter a point names, and each field its
 # selector requires.
@@ -82,6 +99,10 @@ def _points(ops, opname):
     return [p for p in (ops.get(opname) or {}).get("points") or [] if p.get("active") is not False]
 
 
+def _left_out(ops, opname, point):
+    return _transfer_header(_points(ops, opname), point) is not None
+
+
 def _raw_binary(side):
     return "raw" == (side or {}).get("kind") and (side or {}).get("binary") is True
 
@@ -100,14 +121,16 @@ def _entity_slots(ops):
             slot = _action(point) or ""
             if _raw_binary(point.get("body")) and slot not in writes and ("" != slot or "" in reads):
                 writes[slot] = (opname, point)
-    return reads, writes
+    return ({slot: point for slot, point in reads.items() if not _left_out(ops, "load", point)},
+            {slot: write for slot, write in writes.items() if not _left_out(ops, *write)})
 
 
 # The load a created record is read back by: no action, and a record rather
 # than bytes.
 def _plain_load(ops):
     for point in _points(ops, "load"):
-        if _action(point) is None and not _raw_binary(point.get("response")):
+        if _action(point) is None and not _raw_binary(point.get("response")) and \
+                not _left_out(ops, "load", point):
             return point
     return None
 
@@ -218,6 +241,13 @@ def _cases():
                 rb = point.get("body") or {}
                 rs = point.get("response") or {}
                 writes = opname in ("create", "update", "patch")
+
+                header = _transfer_header(_points(ops, opname), point)
+                if header is not None:
+                    if rb.get("kind") in ("form", "multipart", "raw") or "raw" == rs.get("kind"):
+                        LEFT.append(label)
+                        _say("codec: " + label + " left out, its endpoint requires " + header)
+                    continue
 
                 if rb.get("kind") in ("form", "multipart") and writes:
                     def run(client, net, accessor=accessor, opname=opname, point=point, rb=rb):
@@ -400,7 +430,8 @@ def _store_cases(acc, entities):
         # mode the operation answers its record, and no bytes are kept.
         for opname in ("create", "update", "patch"):
             for point in _points(ops, opname):
-                if not _raw_binary(point.get("body")) or _is_slot(writes, point) or _session(accessor):
+                if not _raw_binary(point.get("body")) or _is_slot(writes, point) or \
+                        _session(accessor) or _left_out(ops, opname, point):
                     continue
 
                 def run(client, net, ename=ename, accessor=accessor, opname=opname, point=point):
@@ -420,7 +451,7 @@ def _store_cases(acc, entities):
 
         for point in (ops.get("create") or {}).get("points") or []:
             rb = point.get("body") or {}
-            if "multipart" != rb.get("kind"):
+            if "multipart" != rb.get("kind") or _left_out(ops, "create", point):
                 continue
 
             def run(client, net, ename=ename, accessor=accessor, point=point):
@@ -597,7 +628,7 @@ def base():
 
 
 def test_this_sdk_has_a_point_to_drive():
-    assert 0 < len(CASES), "no form, multipart or raw point was found"
+    assert 0 < len(CASES + LEFT), "no form, multipart or raw point was found"
 
 
 @pytest.mark.parametrize("name,run", CASES, ids=[c[0] for c in CASES])
@@ -1036,9 +1067,9 @@ def _core_read():
     for ename in sorted(CONFIG.get("entity") or {}):
         if acc.get(ename) is None or _session(acc[ename]):
             continue
-        for point in ((CONFIG["entity"][ename].get("op") or {}).get("load") or {}).get("points") or []:
-            res = point.get("response") or {}
-            if "raw" == res.get("kind") and res.get("binary") is True:
+        ops = CONFIG["entity"][ename].get("op") or {}
+        for point in _points(ops, "load"):
+            if _raw_binary(point.get("response")) and not _left_out(ops, "load", point):
                 return acc[ename], point
     return None, None
 

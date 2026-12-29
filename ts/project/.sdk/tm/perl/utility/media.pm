@@ -134,8 +134,6 @@ sub header_integer {
   return safe_digits($text) ? (0 + $text, 0) : (undef, 1);
 }
 
-# The declared JSON type alone, else every declared type in the model's
-# order; undef when no success response declares a body.
 # Every response type a point declares, in model order.
 # (HashRef|undef $point) -> ArrayRef[Str]
 sub declared_media {
@@ -163,6 +161,8 @@ sub chosen_media {
   return undef;
 }
 
+# The declared JSON type alone, else every declared type in the model's
+# order; undef when no success response declares a body.
 # (HashRef|undef $point) -> Str|undef
 sub accept_of {
   my ($point) = @_;

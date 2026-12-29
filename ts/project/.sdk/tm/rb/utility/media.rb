@@ -97,8 +97,6 @@ module ProjectNameUtilities
       "text/event-stream" == header_value(headers, "content-type").split(";").first.to_s.strip.downcase
   end
 
-  # The declared JSON type alone, else every declared type in the model's
-  # order; nil when no success response declares a body.
   # Every response type a point declares, in model order.
   # @param point [Hash, nil]
   # @return [Array<String>]
@@ -123,6 +121,8 @@ module ProjectNameUtilities
     declared_media(point).find { |media| want == media.downcase }
   end
 
+  # The declared JSON type alone, else every declared type in the model's
+  # order; nil when no success response declares a body.
   # @param point [Hash, nil]
   # @return [String, nil]
   def self.accept_of(point)

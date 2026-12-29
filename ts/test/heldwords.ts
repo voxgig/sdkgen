@@ -19,6 +19,10 @@ const LEFT_OUT_LINES = [
   'clean: capability skipped, this SDK declares no binary slot',
 ]
 
+// The line for an endpoint that a call reaches only by giving a header of its transfer.
+const LEFT_OUT_ENDPOINT = new RegExp('^(binary|codec): \\w+\\.\\w+(:\\S+)? left out, its endpoint requires ' +
+  '(accept-encoding|content-length|if-match|if-none-match|if-range|range)$', 'i')
+
 // The lines a suite prints that say how much it ran, and one per case.
 const TALLY_LINES = [
   /^(binary|codec|clean): ([a-z]+ ){0,2}ran \d+ case\(s\), \d+ failed$/,
@@ -144,7 +148,7 @@ function heldLines(target: string, out: string): { lines: string[], strange: str
     if (named || !/^(binary|codec|clean): /.test(line)) continue
     lines.push(line)
     if (TALLY_LINES.some((re) => re.test(line)) || LEFT_OUT_LINES.includes(line) ||
-      platformLine(target, line)) continue
+      LEFT_OUT_ENDPOINT.test(line) || platformLine(target, line)) continue
     strange.push(line)
   }
   return { lines, strange }
@@ -155,6 +159,7 @@ export type { PlatformLine }
 
 export {
   LEFT_OUT_LINES,
+  LEFT_OUT_ENDPOINT,
   TALLY_LINES,
   PLATFORM_LINES,
   platformLine,

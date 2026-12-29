@@ -458,7 +458,7 @@ class ${Name}CleanTest < Minitest::Test
   end
 
   # The first operation with a point that sends a raw body the model marks
-  # binary, with every path parameter of that point filled in.
+  # binary, with all that a call on that point needs filled in.
   def binary_op
     plain = construct(credential(CANARY["credential"]))
     found = accessors(plain)
@@ -471,11 +471,7 @@ class ${Name}CleanTest < Minitest::Test
         (points.is_a?(Array) ? points : []).each do |point|
           body = point.is_a?(Hash) ? point["body"] : nil
           next unless body.is_a?(Hash) && body["kind"] == "raw" && body["binary"] == true
-          match = {}
-          params = point.dig("args", "params")
-          (params.is_a?(Array) ? params : []).each do |p|
-            match[p["name"]] = "p1" if p.is_a?(Hash) && p["name"].is_a?(String)
-          end
+          match = call_args(point)
           action = point.dig("select", "$action")
           match["$action"] = action unless action.nil?
           return { "accessor" => found[entname], "op" => op, "match" => match, "media" => body["media"] }

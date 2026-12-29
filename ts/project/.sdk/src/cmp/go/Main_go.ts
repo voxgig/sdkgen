@@ -109,10 +109,12 @@ s.utility.FeatureHook(s.rootctx, "${name}")
         },
 
         () => {
+          let first = true
           each(entity, (entity: ModelEntity) => {
             const entitySDK = getModelPath(model, `main.${KIT}.entity.${entity.name}`)
-            const entprops = { target, entity, entitySDK, gomodule }
+            const entprops = { target, entity, entitySDK, gomodule, first }
             MainEntity(entprops)
+            first = false
           })
         })
     })
@@ -127,20 +129,19 @@ s.utility.FeatureHook(s.rootctx, "${name}")
 var UtilityRegistrar func(u *Utility)
 
 var NewBaseFeatureFunc func() Feature
-
 `)
       each(feature, (feat: any) => {
         if (feat.name !== 'base') {
           const fname = goFeatureName(feat)
-          Content(`var New${fname}FeatureFunc func() Feature
-
+          Content(`
+var New${fname}FeatureFunc func() Feature
 `)
         }
       })
 
       each(entity, (ent: any) => {
-        Content(`var New${ent.Name}EntityFunc func(client *${model.const.Name}SDK, entopts map[string]any) ${model.const.Name}EntityBase
-
+        Content(`
+var New${ent.Name}EntityFunc func(client *${model.const.Name}SDK, entopts map[string]any) ${model.const.Name}EntityBase
 `)
       })
     })
@@ -228,8 +229,14 @@ var Binary = core.BinaryMaker{}
 // so these aliases let callers write \`sdk.New()\` / \`sdk.Test()\`
 // instead of \`sdk.New${model.const.Name}SDK(nil)\` / \`sdk.TestSDK(nil, nil)\`
 // for the common no-options case.
-func New() (*${model.const.Name}SDK, error) { return New${model.const.Name}SDK(nil) }
-func Test() *${model.const.Name}SDK          { return TestSDK(nil, nil) }
+func New() (*${model.const.Name}SDK, error) {
+	return New${model.const.Name}SDK(nil)
+}
+
+func Test() *${model.const.Name}SDK {
+	return TestSDK(nil, nil)
+}
+
 `)
 
     // Feature constructor re-exports - base is always present

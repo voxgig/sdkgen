@@ -25,7 +25,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -155,6 +157,56 @@ public class CodecTest {
       }
     }
     return out;
+  }
+
+  // The endpoints left out, each named by one line.
+  private static final Set<String> LEFT = new TreeSet<>();
+
+  // An operation's endpoints that a call reaches without a transfer header, for which the
+  // suite has no value: another one is left out, by name. A call reaches its operation's
+  // only endpoint, and the only one without an action, whatever it lacks.
+  private static List<Map<String, Object>> reachable(String ename, Map<String, Object> ops,
+      String opname) {
+    Object points = ((Map<String, Object>) ops.getOrDefault(opname, Map.of())).get("points");
+    List<Map<String, Object>> all = points instanceof List
+        ? (List<Map<String, Object>>) points : List.of();
+    long unnamed = all.stream().filter((point) -> action(point) == null).count();
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (Map<String, Object> point : all) {
+      long rivals = action(point) == null ? unnamed : all.size();
+      String header = 1 < rivals ? transferHeader(point) : null;
+      if (header == null) {
+        out.add(point);
+      }
+      else if (List.of("form", "multipart", "raw").contains(kind(point.get("body")))
+          || "raw".equals(kind(point.get("response")))) {
+        LEFT.add("codec: " + ename + "." + opname
+            + (action(point) == null ? "" : ":" + action(point))
+            + " left out, its endpoint requires " + header);
+      }
+    }
+    return out;
+  }
+
+  private static String kind(Object side) {
+    return side instanceof Map ? String.valueOf(((Map<String, Object>) side).get("kind")) : "";
+  }
+
+  // The first transfer header the point's selector requires.
+  private static String transferHeader(Map<String, Object> point) {
+    Object select = point.get("select");
+    Object exist = select instanceof Map ? ((Map<String, Object>) select).get("exist") : null;
+    Object args = point.get("args");
+    Object headers = args instanceof Map ? ((Map<String, Object>) args).get("header") : null;
+    for (Object one : headers instanceof List ? (List<Object>) headers : List.of()) {
+      Map<String, Object> arg = (Map<String, Object>) one;
+      String wire = String.valueOf(arg.get("orig") == null ? arg.get("name") : arg.get("orig"));
+      if (exist instanceof List && ((List<Object>) exist).contains(arg.get("name"))
+          && TRANSFER_HEADERS.contains(wire.toLowerCase(Locale.ROOT))) {
+        return wire;
+      }
+    }
+    return null;
   }
 
   private static boolean rawBinary(Object part) {
@@ -373,9 +425,7 @@ public class CodecTest {
 
       for (Map.Entry<String, Object> oe : ops.entrySet()) {
         String opname = oe.getKey();
-        Object pointsraw = ((Map<String, Object>) oe.getValue()).get("points");
-        for (Object p : pointsraw instanceof List ? (List<Object>) pointsraw : List.of()) {
-          Map<String, Object> point = (Map<String, Object>) p;
+        for (Map<String, Object> point : reachable(ename, ops, opname)) {
           String label = ename + "." + opname
               + (null == action(point) ? "" : ":" + action(point));
           Map<String, Object> rb = point.get("body") instanceof Map
@@ -576,12 +626,8 @@ public class CodecTest {
       Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) entities.get(ename))
           .getOrDefault("op", Map.of());
       Map<String, Map<String, Object>> reads = new TreeMap<>();
-      Object loads = ((Map<String, Object>) ops.getOrDefault("load", Map.of())).get("points");
-      for (Object p : loads instanceof List ? (List<Object>) loads : List.of()) {
-        Map<String, Object> point = (Map<String, Object>) p;
-        Object rs = point.get("response");
-        if (rs instanceof Map && "raw".equals(((Map<String, Object>) rs).get("kind"))
-            && Boolean.TRUE.equals(((Map<String, Object>) rs).get("binary"))) {
+      for (Map<String, Object> point : reachable(ename, ops, "load")) {
+        if (rawBinary(point.get("response"))) {
           reads.put(action(point) == null ? "" : action(point), point);
         }
       }
@@ -640,9 +686,7 @@ public class CodecTest {
       }
 
       for (String opname : WRITES) {
-        Object pts = ((Map<String, Object>) ops.getOrDefault(opname, Map.of())).get("points");
-        for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
-          Map<String, Object> point = (Map<String, Object>) p;
+        for (Map<String, Object> point : reachable(ename, ops, opname)) {
           Map<String, Object> rb = point.get("body") instanceof Map
               ? (Map<String, Object>) point.get("body") : Map.of();
           String slot = action(point) == null ? "" : action(point);
@@ -756,6 +800,7 @@ public class CodecTest {
 
   @AfterAll
   public static void report() {
+    LEFT.forEach(System.out::println);
     System.out.println("codec: ran " + ran + " case(s), " + failed + " failed");
     if (originsRan) {
       List<String> lack = new ArrayList<>();
@@ -899,9 +944,7 @@ public class CodecTest {
       Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) entities
           .get(ae.getKey())).getOrDefault("op", Map.of());
       for (String opname : List.of("load", "update", "patch", "create")) {
-        Object pts = ((Map<String, Object>) ops.getOrDefault(opname, Map.of())).get("points");
-        for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
-          Map<String, Object> point = (Map<String, Object>) p;
+        for (Map<String, Object> point : reachable(ae.getKey(), ops, opname)) {
           Map<String, Object> rs = point.get("response") instanceof Map
               ? (Map<String, Object>) point.get("response") : Map.of();
           Map<String, Object> rb = point.get("body") instanceof Map
@@ -998,7 +1041,7 @@ public class CodecTest {
 
   @Test
   public void thisSdkHasAPointToDrive() {
-    assertFalse(cases().isEmpty(), "no form, multipart or raw point was found");
+    assertFalse(cases().isEmpty() && LEFT.isEmpty(), "no form, multipart or raw point was found");
   }
 
   // The handle over a recording entity, with the slots of every kind.
@@ -1163,12 +1206,8 @@ public class CodecTest {
       }
       Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) entities
           .get(ae.getKey())).getOrDefault("op", Map.of());
-      Object pts = ((Map<String, Object>) ops.getOrDefault("load", Map.of())).get("points");
-      for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
-        Map<String, Object> point = (Map<String, Object>) p;
-        Object rs = point.get("response");
-        if (read == null && rs instanceof Map && "raw".equals(((Map<String, Object>) rs).get("kind"))
-            && Boolean.TRUE.equals(((Map<String, Object>) rs).get("binary"))) {
+      for (Map<String, Object> point : reachable(ae.getKey(), ops, "load")) {
+        if (read == null && rawBinary(point.get("response"))) {
           read = point;
           accessor = ae.getKey();
         }
@@ -1220,15 +1259,12 @@ public class CodecTest {
     List<Map<String, Object>> probe = new ArrayList<>();
     Object first = coreHandle(probe, 200, Map.of(), file);
     Map<String, Object> entities = (Map<String, Object>) config().get("entity");
-    for (Object e : entities.values()) {
-      Object loads = ((Map<String, Object>) ((Map<String, Object>) e).getOrDefault("op", Map.of()))
-          .getOrDefault("load", Map.of());
-      Object pts = ((Map<String, Object>) loads).get("points");
-      for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
-        Object rs = ((Map<String, Object>) p).get("response");
-        if (media == null && rs instanceof Map && Boolean.TRUE.equals(
-            ((Map<String, Object>) rs).get("binary"))) {
-          media = String.valueOf(((Map<String, Object>) rs).get("media"));
+    for (Map.Entry<String, Object> e : entities.entrySet()) {
+      Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) e.getValue())
+          .getOrDefault("op", Map.of());
+      for (Map<String, Object> point : reachable(e.getKey(), ops, "load")) {
+        if (media == null && rawBinary(point.get("response"))) {
+          media = String.valueOf(((Map<String, Object>) point.get("response")).get("media"));
         }
       }
     }

@@ -1276,7 +1276,7 @@ class PipelineTest < Minitest::Test
       @hooks = {}
       off = { "retry" => { "active" => false }, "cache" => { "active" => false } }
       given = { "base" => "http://h", "auth" => { "active" => false },
-                "system" => { "fetch" => ->(_url, fetchdef) { answer(fetchdef) } } }.merge(options)
+                "system" => { "fetch" => ->(_url, fetchdef) { answer(fetchdef) } } }.merge(options).compact
       given["feature"] = off.merge(options["feature"] || {})
       @client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(given))
       @client.get_root_ctx.utility.feature_hook = lambda do |ctx, name|
@@ -1374,7 +1374,7 @@ class PipelineTest < Minitest::Test
       cached = "" != wrapped && known.key?("cache")
       ProjectNameEventStreamTest.serving(200, "application/json", RECORD_TEXT) do |base|
         sdk = Driven.new(ONE_PATH, {
-          "base" => base, "system" => {},
+          "base" => base, "system" => nil,
           "feature" => { "cache" => { "active" => cached, "ttl" => 10000 }, "timeout" => { "active" => "timeout" == wrapped } }
         })
         ent = an_entity(sdk.client, "load")
@@ -1499,7 +1499,9 @@ class ProjectNameEventStreamTest < Minitest::Test
   end
 
   def client(options)
-    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "auth" => { "active" => false } }.merge(options)))
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path(
+                         { "base" => "http://h", "auth" => { "active" => false } }.merge(options)
+                       ))
   end
 
   def ran(opname, status, ctype, text, options = {})

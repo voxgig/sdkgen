@@ -9,6 +9,8 @@ import { transform } from 'sucrase'
 import { Jostraca, Project } from 'jostraca'
 import { memfs } from 'memfs'
 
+import { withoutGoColumns } from './generateharness'
+
 const sdkgen = require('../dist/sdkgen.js')
 const { KIT, getModelPath } = require('../dist/types.js')
 
@@ -716,7 +718,7 @@ function memberShape(block: string, name: string, other: string): string {
   const owner = lines.slice(0, at).reverse().find((l) => /^\s*class\s/.test(l)) ?? ''
   const shape = [owner, own]
   if (/@return/.test(lines[at + 1] || '')) shape.push(lines[at + 1])
-  return shape.join('\n').replace(word(name), 'X').replace(new RegExp(`\\b${name}\\b`, 'gi'), 'X')
+  return withoutGoColumns(shape.join('\n')).replace(word(name), 'X').replace(new RegExp(`\\b${name}\\b`, 'gi'), 'X')
 }
 
 
@@ -759,7 +761,8 @@ describe('EntityTypes emitters — the same fixture through every emitter', () =
 
     test(`${lang}: each argument keeps a member or a mention of its own under its declared name`, async () => {
       const { files } = await render(lang, target, argumentModel())
-      const out = findFile(files, re)
+      const text = findFile(files, re)
+      const out = 'go' === lang ? withoutGoColumns(text) : text
       for (const member of ARGUMENTS[lang]) {
         strictEqual(out.split(member).length, 2, `${lang}: not once in the types: ${member}\n${out}`)
       }

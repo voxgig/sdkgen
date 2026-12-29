@@ -442,9 +442,21 @@ function preview(ctx: Context, text: unknown): string {
 }
 
 
+// Plain objects and lists are copied; any other value is handed on as it came.
+function copyValue(val: any): any {
+  if (Array.isArray(val)) {
+    return val.map((sub: any) => copyValue(sub))
+  }
+  const proto = null == val || 'object' !== typeof val ? undefined : Object.getPrototypeOf(val)
+  return null === proto || 'Object' === proto?.constructor?.name ?
+    Object.fromEntries(Object.entries(val).map(([key, sub]) => [key, copyValue(sub)])) : val
+}
+
+
 export {
   bodyError,
   cancel,
+  copyValue,
   eventRecord,
   hasBody,
   maxBuffer,

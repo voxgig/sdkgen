@@ -674,8 +674,8 @@ func cleanUsableOp() (cleanOp, bool) {
 }
 
 // The first operation with a point that sends a raw body the model marks
-// binary, with that point's path parameters filled in and its action named;
-// and the media type the point declares.
+// binary, with all that a call on that point needs filled in and its action
+// named; and the media type the point declares.
 func cleanBinaryOp() (cleanOp, string, bool) {
 	probe := cleanNew(credential(cleanCanary["credential"]))
 	entities := core.ToMapAny(probe.GetRootCtx().Config["entity"])
@@ -705,13 +705,7 @@ func cleanBinaryOp() (cleanOp, string, bool) {
 				if "raw" != body["kind"] || true != body["binary"] {
 					continue
 				}
-				match := map[string]any{}
-				params, _ := core.ToMapAny(point["args"])["params"].([]any)
-				for _, param := range params {
-					if pname, ok := core.ToMapAny(param)["name"].(string); ok {
-						match[pname] = "p1"
-					}
-				}
+				match := cleanCallArgs(point)
 				if action := core.ToMapAny(point["select"])["$action"]; action != nil {
 					match["$action"] = action
 				}

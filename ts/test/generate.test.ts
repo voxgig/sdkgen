@@ -22,7 +22,7 @@ import {
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, CLIENT_NAME_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
-  offFeature, generateFiles,
+  offFeature, generateFiles, withoutGoColumns,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
   bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
@@ -2504,8 +2504,9 @@ main: kit: feature: station: {
   function testFiles(out: Record<string, string>, target: string): [string, string][] {
     return filesFor(out, target)
       .filter(([n]) => !['ts', 'js'].includes(target) || /\.test\.(ts|js)$/.test(n))
-      // rust's crate root of the entity tests holds module lines alone.
-      .filter(([n]) => 'rust/tests/entity/main.rs' !== n)
+      // rust's crate of entity tests also holds its root, module lines alone, and
+      // a test that never goes live.
+      .filter(([n]) => !/^rust\/tests\/entity\/(main|answer_test)\.rs$/.test(n))
       .filter(([n]) => /(entity|direct)/i.test(n) &&
         (/test/i.test(n) || /\.t$/.test(n)) &&
         !/\.(json|md|txt|ya?ml)$/i.test(n))
@@ -3803,7 +3804,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   test('go: MatchTyped takes a match type that holds every route parameter', async () => {
     const out = await generate(['go'], undefined, matchSlotModel())
 
-    const types = findFile(out, 'go/entity/types.go') ?? ''
+    const types = withoutGoColumns(findFile(out, 'go/entity/types.go') ?? '')
     const struct = (name: string) =>
       (new RegExp('type ' + name + ' struct \\{[^}]*\\}').exec(types) ?? [''])[0]
     strictEqual(struct('ProjectMatch'), 'type ProjectMatch struct {\n' +
@@ -5895,7 +5896,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const plain = findFile(await generate(['go']), 'core/config.go')
     ok(!/feature\/secrets\/plugins/.test(plain!),
       'go: an inactive model still emitted plugin imports')
-    ok(/var featurePlugins = map\[string\]\[\]any\{\n\}/.test(plain!),
+    ok(/var featurePlugins = map\[string\]\[\]any\{\}\n/.test(plain!),
       'go: an inactive model must emit an EMPTY featurePlugins map')
   })
 
@@ -8193,7 +8194,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       .filter((m) => 'common' !== m).sort()
     deepStrictEqual(declared, written, 'rust: the crate root and the files it builds differ')
     for (const [path, src] of modules) {
-      ok(/^use crate::common::\*;$/m.test(src) && !/^mod common;$/m.test(src),
+      ok(/^use crate::common::(\*|\w+);$/m.test(src) && !/^mod common;$/m.test(src),
         'rust: ' + path + ' does not reach the shared helpers through the crate root')
     }
   })
@@ -8205,7 +8206,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const model = makeModel(['rust'])
     const retired = supersededPaths(model, model.main[KIT].target.rust)
     const moved = filesFor(await generate(['rust']), 'rust').map(([p]) => p.slice('rust/'.length))
-      .filter((p) => /^tests\/entity\/[^/]+\.rs$/.test(p) && !p.endsWith('/main.rs'))
+      .filter((p) => /^tests\/entity\/[^/]+_(entity|direct)_test\.rs$/.test(p))
       .map((p) => p.replace(/^tests\/entity\//, 'tests/'))
     ok(0 < moved.length, 'rust: no entity or direct test under tests/entity/')
     deepStrictEqual(moved.filter((p) => !retired.includes(p)), [],

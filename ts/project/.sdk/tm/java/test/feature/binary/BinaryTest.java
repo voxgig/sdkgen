@@ -247,6 +247,7 @@ public class BinaryTest {
         }
       }
     }
+    out.values().forEach((found) -> found.removeIf((slot) -> !BinaryArguments.reached(slot)));
     return out;
   }
 
@@ -1408,6 +1409,7 @@ public class BinaryTest {
 
   @AfterAll
   public static void report() {
+    BinaryArguments.LEFT.forEach(System.out::println);
     boolean sessions = !BinaryUpload.sessions().isEmpty();
     if (noSlot() && !sessions) {
       System.out.println("binary: skipped, " + NO_SLOT);

@@ -57,8 +57,6 @@ let is_json_media (media : string) : bool =
   m = "application/json" || m = "text/json"
   || (n >= 5 && String.sub m (n - 5) 5 = "+json")
 
-(* The declared JSON type alone, else every declared type in the model's
- * order; nothing when no success response declares a body. *)
 (* Every response type a point declares, in model order. *)
 let declared_media (point : value) : string list =
   let res = getp point "response" in
@@ -72,6 +70,8 @@ let chosen_media (point : value) (accept : string) : string option =
   let want = String.lowercase_ascii (String.trim accept) in
   List.find_opt (fun m -> String.lowercase_ascii m = want) (declared_media point)
 
+(* The declared JSON type alone, else every declared type in the model's
+ * order; nothing when no success response declares a body. *)
 let accept_of (point : value) : string option =
   let res = getp point "response" in
   match getp res "media" with

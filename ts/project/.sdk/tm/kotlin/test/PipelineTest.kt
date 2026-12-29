@@ -139,8 +139,8 @@ class PipelineTest {
     val o = resolveOpts(feature)
     assertEquals("metrics,test", featureOrder(o))
     // The list is normalized to a map for merge/init; opts are preserved.
-    assertEquals(true, Struct.getpath(o.opts, listOf("feature", "metrics", "active")))
-    assertEquals(true, Struct.getpath(o.opts, listOf("feature", "test", "active")))
+    assertEquals(true, Struct.getpath(RunnerSupport.atHome(o.opts), listOf("feature", "metrics", "active")))
+    assertEquals(true, Struct.getpath(RunnerSupport.atHome(o.opts), listOf("feature", "test", "active")))
   }
 
   @Test
@@ -1342,7 +1342,8 @@ class PipelineTest {
   }
 
   internal fun live(sdkopts: Map<String, Any?>): ProjectNameSDK =
-    ProjectNameSDK(RunnerSupport.atPath((fhMap("auth", fhMap("active", false)) + sdkopts).toMutableMap()))
+    ProjectNameSDK(RunnerSupport.atPath(
+      (fhMap("base", "http://h", "auth", fhMap("active", false)) + sdkopts).toMutableMap()))
 
   // One operation through the pipeline's own steps and the SDK's own transport.
   private fun answered(opname: String, sdkopts: Map<String, Any?>, answer: HttpHandler): Context {

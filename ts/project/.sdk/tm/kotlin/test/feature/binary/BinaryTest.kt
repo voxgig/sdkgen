@@ -201,6 +201,7 @@ class BinaryTest {
       }
     }
     return linkedMapOf("read" to read, "write" to write, "multipart" to multipart)
+      .mapValues { (_, found) -> found.filter { arguer.reached(it) } }
   }
 
   // A handle, by reflection: an SDK whose model has no slot ships no handle.
@@ -1178,6 +1179,7 @@ class BinaryTest {
 
   @AfterAll
   fun report() {
+    arguer.left.forEach { println(it) }
     if (noSlot() && sessioner.found().isEmpty()) {
       println("binary: skipped, $NO_SLOT")
       for (line in listOf("binary: ran", "binary: store ran", "binary: arguments ran",

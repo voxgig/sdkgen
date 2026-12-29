@@ -7,6 +7,7 @@ const component_1 = require("../helpers/component");
 const types_1 = require("../types");
 const codec_1 = require("../helpers/codec");
 const opShape_1 = require("../helpers/opShape");
+const opExample_1 = require("../helpers/opExample");
 const FeatureDocs_1 = require("./FeatureDocs");
 const optionkey_1 = require("../helpers/optionkey");
 const CORE_METHODS = ['bytes', 'put'];
@@ -66,6 +67,19 @@ function coreSentence(lang, feature, token, buffer) {
 const HANDLE_ARGS = `The entity's match
 gives the endpoint's arguments: path parameters, which the record can give
 too, and any in the query, a header or a cookie.`;
+// Follows an example that gives If-Match `*`.
+function tagNote(items) {
+    const tag = items.find(opExample_1.isIfMatch);
+    return null == tag ? '' : `With \`*\` for \`${tag.name}\`, the request succeeds only where a file is there
+already; with that file's ETag, only while the file is unchanged.
+
+`;
+}
+// The same for the slot an example takes, the first that is read or written.
+function slotNote(entity, slots, way) {
+    const slot = slots.find((s) => null != s[way]);
+    return null == slot ? '' : tagNote((0, opExample_1.slotMatchItems)(entity, slot, way));
+}
 // The sections of an entity's REFERENCE entry on its files: its slots, or
 // the upload session it is. Called from inside a target's own reference.
 const ReadmeRefFiles = (0, component_1.cmp)(function ReadmeRefFiles(props) {
@@ -152,7 +166,7 @@ read or a write the slot does not offer with \`binary_slot_direction\`.
 ${lang.read}
 \`\`\`
 
-`);
+${slotNote(entity, slots, 'read')}`);
     }
     if (null != lang.write && slots.some((s) => null != s.write)) {
         (0, jostraca_1.Content)(`Write a slot:
@@ -161,7 +175,7 @@ ${lang.read}
 ${lang.write}
 \`\`\`
 
-`);
+${slotNote(entity, slots, 'write')}`);
     }
     if (shown.includes('save') && shown.includes('token') && null != lang.resumeOption &&
         slots.some((s) => null != s.read)) {
@@ -244,7 +258,7 @@ those the token binds.
 ${lang.sessionExample}
 \`\`\`
 
-`);
+${tagNote([...(0, opExample_1.fileCallItems)(entity, 'create'), ...(0, opExample_1.sessionMatchItems)(entity)])}`);
     }
 });
 exports.ReadmeRefSession = ReadmeRefSession;
@@ -278,8 +292,9 @@ ${example}
 \`\`\`
 `);
     }
+    const note = null == example ? '' : slotNote(entity, slots, reads ? 'read' : 'write');
     (0, jostraca_1.Content)(`
-[REFERENCE.md](REFERENCE.md) lists every method of the handle.
+${note}[REFERENCE.md](REFERENCE.md) lists every method of the handle.
 
 `);
 });

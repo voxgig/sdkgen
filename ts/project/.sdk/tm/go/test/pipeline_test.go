@@ -1,6 +1,5 @@
 package sdktest
 
-
 import (
 	"bytes"
 	"compress/gzip"
@@ -46,8 +45,8 @@ func plCtx(client *sdk.ProjectNameSDK, utility *sdk.Utility, ctrl map[string]any
 // plEntity is a minimal fake entity for the list-wrap test.
 type plEntity struct {
 	deleted bool
-	name string
-	made *[]any
+	name    string
+	made    *[]any
 }
 
 func (e *plEntity) GetName() string  { return e.name }
@@ -62,7 +61,7 @@ func (e *plEntity) Match(args ...any) any { return nil }
 
 // Every operation resolves to the entity; `remove` marks it. The fake has
 // to satisfy the same interface the real entities do.
-func (e *plEntity) MarkDeleted() { e.deleted = true }
+func (e *plEntity) MarkDeleted()  { e.deleted = true }
 func (e *plEntity) Deleted() bool { return e.deleted }
 
 // A stream that reads from its body, and closes it as it closes.
@@ -556,7 +555,7 @@ func plAnswered(t *testing.T, opname string, sdkopts map[string]any, answer http
 	t.Helper()
 	server := httptest.NewServer(answer)
 	defer server.Close()
-	client := newClient(atPath(sdkopts))
+	client := newClient(atPath(merged(map[string]any{"base": server.URL}, sdkopts)))
 	utility := client.GetUtility()
 	ctx := plCtx(client, utility, nil)
 	ctx.Op = sdk.NewOperation(map[string]any{"name": opname})

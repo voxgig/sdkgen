@@ -1,5 +1,5 @@
 import {
-  canonScalarKey, entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems,
+  canonScalarKey, fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems,
   sessionMatchItems, fileMethods, entitySession, fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
@@ -32,10 +32,9 @@ function cljLit(type: any, placeholder: string): string {
 
 // What a file example passes, each with the literal the example writes for it.
 function exampleItems(ent: any, items: any[]): Item[] {
-  const idF = entityIdField(ent)
   return items.map((it: any) => ({
     name: it.name,
-    code: cljLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
+    code: cljLit(it.type, fileExampleText(ent, it)),
   }))
 }
 

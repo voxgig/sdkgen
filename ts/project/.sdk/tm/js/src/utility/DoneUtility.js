@@ -1,5 +1,6 @@
 
 const { clean } = require('./CleanUtility')
+const { copyValue } = require('./ResultBodyUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
@@ -40,10 +41,9 @@ function cleanExplain(ctx) {
   // With clean off, explain.result is the live result: makeError reads its
   // error, and the entity holds its data.
   if (null != explain.result) {
-    const { clone, delprop } = ctx.utility.struct
-    const result = delprop({ ...explain.result }, 'err')
+    const result = ctx.utility.struct.delprop({ ...explain.result }, 'err')
     if (cleaned === explain) {
-      for (const key of Object.keys(result)) result[key] = clone(result[key])
+      for (const key of Object.keys(result)) result[key] = copyValue(result[key])
     }
     explain.result = result
   }

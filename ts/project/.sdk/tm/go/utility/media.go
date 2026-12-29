@@ -29,7 +29,6 @@ func IsJSONMedia(media string) bool {
 	return "application/json" == m || "text/json" == m || strings.HasSuffix(m, "+json")
 }
 
-// The declared JSON type alone, else every declared type in model order; "" without a body.
 // Every response type a point declares, in model order.
 func declaredMedia(point map[string]any) []string {
 	res := vs.GetProp(point, "response")
@@ -58,6 +57,7 @@ func chosenMedia(point map[string]any, accept string) string {
 	return ""
 }
 
+// The declared JSON type alone, else every declared type in model order; "" without a body.
 func acceptOf(point map[string]any) string {
 	res := vs.GetProp(point, "response")
 	media, _ := vs.GetProp(res, "media").(string)

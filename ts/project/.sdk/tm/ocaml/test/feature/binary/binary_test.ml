@@ -229,11 +229,14 @@ let client ?(opts = []) ?(sdk = []) () : sdk_client =
 
 let arg_kinds = ["query"; "header"; "cookie"]
 
+(* Headers that state a transfer's length, range or condition. *)
+let transfer_headers = ["accept-encoding"; "content-length"; "if-match"; "if-none-match"; "if-range"; "range"]
+
 (* Headers that the client, a transfer, or a feature that is on, sends by itself. *)
 let set_headers =
-  List.map String.lowercase_ascii (keysof (getp (getp (Sdk_config.make_config ()) "options") "headers")) @ [
-    "accept"; "accept-encoding"; "content-digest"; "content-length"; "content-type"; "cookie";
-    "idempotency-key"; "if-match"; "if-none-match"; "if-range"; "range"; "repr-digest"; "traceparent";
+  List.map String.lowercase_ascii (keysof (getp (getp (Sdk_config.make_config ()) "options") "headers"))
+  @ transfer_headers @ [
+    "accept"; "content-digest"; "content-type"; "cookie"; "idempotency-key"; "repr-digest"; "traceparent";
     "user-agent"; "x-client-id"; "x-request-id"; "x-span-id"; "x-trace-id"]
 
 let args_of (point : value) (kind : string) : value list =
@@ -250,11 +253,28 @@ let points_of (entity : string) (op : string) : value list =
   | List r -> !r
   | _ -> []
 
-(* What a slot's entity holds: what the endpoint requires, less each header a
-   transfer sets where it is the operation's only one, taken whatever the match lacks. *)
+let exist_of (point : value) = named (getp (getp point "select") "exist")
+
+(* Whether a call reaches a slot's endpoint without a transfer header, for which the
+   suite has no value: else it is left out, by name. A call reaches its operation's
+   only endpoint, and the only one without an action, whatever it lacks. *)
+let reached (s : slot) : bool =
+  let rivals = List.filter (fun p -> s.s_slot <> "" || action p = "") (points_of s.s_entity s.s_op) in
+  let needed = List.filter (fun arg ->
+      List.mem (name_of arg) (exist_of s.s_point) && List.mem (String.lowercase_ascii (wire_of arg)) transfer_headers)
+      (args_of s.s_point "header") in
+  match needed with
+  | arg :: _ when 1 < List.length rivals ->
+    print_endline ("binary: " ^ s.s_entity ^ "." ^ s.s_op ^ (if s.s_slot = "" then "" else ":" ^ s.s_slot)
+                   ^ " left out, its endpoint requires " ^ wire_of arg);
+    false
+  | _ -> true
+
+(* What a slot's entity holds: what the endpoint requires, less each transfer header, and
+   less any other header sent by itself where the endpoint is its operation's only one. *)
 let held_by (s : slot) : (string * value) list =
-  let headers = if List.length (points_of s.s_entity s.s_op) = 1 then args_of s.s_point "header" else [] in
-  let set = List.filter (fun arg -> List.mem (String.lowercase_ascii (wire_of arg)) set_headers) headers in
+  let sent = if List.length (points_of s.s_entity s.s_op) = 1 then set_headers else transfer_headers in
+  let set = List.filter (fun arg -> List.mem (String.lowercase_ascii (wire_of arg)) sent) (args_of s.s_point "header") in
   List.filter (fun (name, _) -> not (List.mem name (List.map name_of set))) (params s.s_point)
 
 let handle (cl : sdk_client) (s : slot) : entity_obj * binary_handle =
@@ -1788,8 +1808,6 @@ type slot_arg = { g_kind : string; g_name : string; g_wire : string; g_value : v
 
 let same_arg (a : slot_arg) (b : slot_arg) =
   a.g_kind = b.g_kind && a.g_name = b.g_name && a.g_wire = b.g_wire
-
-let exist_of (point : value) = named (getp (getp point "select") "exist")
 
 (* A value of its own for the nth argument, where its type is a plain one. *)
 let plain_value (arg : value) (n : int) : value option =
@@ -3566,6 +3584,9 @@ let only_sessions = "this SDK declares no binary slot, only upload sessions"
 
 let () =
   let (read, write, multipart) = slots () in
+  let read = List.filter reached read in
+  let write = List.filter reached write in
+  let multipart = List.filter reached multipart in
   s_refs := session_refs ();
   let first l = match l with s :: _ -> Some s | [] -> None in
   (* An upload session drives its entity's own operations, whether or not

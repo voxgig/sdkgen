@@ -172,6 +172,14 @@ func hasOption(id string) bool {
 	return has && entry.Active
 }
 
+// Whether an option is refused as moved at a former path: a project's own list
+// of them may leave one out.
+func movedFrom(id string, was string) bool {
+	entry := core.OPTION[id]
+	return hasOption(id) && (slices.Contains(entry.Was, was) ||
+		nil != entry.Earlier && was == entry.Earlier.At && "option_moved" == entry.Earlier.Code)
+}
+
 // Whether a caller can set an option: active, or one the SDK has no record of,
 // which a feature an extend instance carries reads from the feature map.
 func settable(id string) bool {
@@ -445,66 +453,66 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 		return map[string]any{"feature": map[string]any{name: opts}}
 	}
 
+	// How many of the given options this SDK refuses as moved, each naming its path now.
+	type given struct {
+		options map[string]any
+		was, id string
+	}
+	moved := func(t *testing.T, cases ...given) int {
+		t.Helper()
+		count := 0
+		for _, c := range cases {
+			if movedFrom(c.id, c.was) {
+				says(t, c.options, "option_moved", c.was+" option has moved: set "+pathOf(c.id)+" instead")
+				count++
+			}
+		}
+		return count
+	}
+
 	t.Run("a moved option names its path now", func(t *testing.T) {
-		says(t, map[string]any{"prefix": "/v1"}, "option_moved",
-			"prefix option has moved: set "+pathOf("path.prefix")+" instead")
-		says(t, map[string]any{"suffix": ".json"}, "option_moved",
-			"suffix option has moved: set "+pathOf("path.suffix")+" instead")
-		says(t, map[string]any{"maxBuffer": 10}, "option_moved",
-			"maxBuffer option has moved: set "+pathOf("limit.buffer")+" instead")
-		says(t, map[string]any{"server": "sandbox"}, "option_moved",
-			"server option has moved: set "+pathOf("server.name")+" instead")
-		says(t, map[string]any{"server": map[string]any{"region": "us"}}, "option_moved",
-			"server option has moved: set "+pathOf("server.variable")+" instead")
+		if 0 == moved(t,
+			given{map[string]any{"prefix": "/v1"}, "prefix", "path.prefix"},
+			given{map[string]any{"suffix": ".json"}, "suffix", "path.suffix"},
+			given{map[string]any{"maxBuffer": 10}, "maxBuffer", "limit.buffer"},
+			given{map[string]any{"server": "sandbox"}, "server", "server.name"},
+			given{map[string]any{"server": map[string]any{"region": "us"}}, "server", "server.variable"},
+		) {
+			t.Skip("this SDK lists no former path of these options")
+		}
 	})
 
 	t.Run("a feature option at its source key names its path now, in either form of feature", func(t *testing.T) {
-		moved := 0
-		if hasOption("feature.retry.count") {
-			for _, given := range []any{map[string]any{"retry": map[string]any{"active": true, "retries": 3}},
-				[]any{map[string]any{"name": "retry", "active": true, "retries": 3}}} {
-				says(t, map[string]any{"feature": given}, "option_moved",
-					"feature.retry.retries option has moved: set "+pathOf("feature.retry.count")+" instead")
-			}
-			says(t, feature("retry", map[string]any{"maxDelay": 9}), "option_moved",
-				"feature.retry.maxDelay option has moved: set "+pathOf("feature.retry.delay.max")+" instead")
-			moved++
-		}
-		if hasOption("feature.proxy.bypass") {
-			says(t, feature("proxy", map[string]any{"noProxy": []any{"x"}}), "option_moved",
-				"feature.proxy.noProxy option has moved: set "+pathOf("feature.proxy.bypass")+" instead")
-			moved++
-		}
-		if hasOption("feature.binary.size.max") {
-			says(t, feature("binary", map[string]any{"maxBytes": 9}), "option_moved",
-				"feature.binary.maxBytes option has moved: set "+pathOf("feature.binary.size.max")+" instead")
-			moved++
-		}
-		if hasOption("feature.test.net.fail.times") {
-			says(t, feature("test", map[string]any{"net": map[string]any{"failTimes": 1}}), "option_moved",
-				"feature.test.net.failTimes option has moved: set "+pathOf("feature.test.net.fail.times")+" instead")
-			moved++
-		}
-		if 0 == moved {
-			t.Skip("this SDK generates none of the features whose options moved")
+		if 0 == moved(t,
+			given{feature("retry", map[string]any{"active": true, "retries": 3}),
+				"feature.retry.retries", "feature.retry.count"},
+			given{map[string]any{"feature": []any{map[string]any{"name": "retry", "active": true, "retries": 3}}},
+				"feature.retry.retries", "feature.retry.count"},
+			given{feature("retry", map[string]any{"maxDelay": 9}),
+				"feature.retry.maxDelay", "feature.retry.delay.max"},
+			given{feature("proxy", map[string]any{"noProxy": []any{"x"}}),
+				"feature.proxy.noProxy", "feature.proxy.bypass"},
+			given{feature("binary", map[string]any{"maxBytes": 9}),
+				"feature.binary.maxBytes", "feature.binary.size.max"},
+			given{feature("test", map[string]any{"net": map[string]any{"failTimes": 1}}),
+				"feature.test.net.failTimes", "feature.test.net.fail.times"},
+		) {
+			t.Skip("this SDK lists no source key of these feature options")
 		}
 	})
 
 	t.Run("a secrets credential moved to the client options names it", func(t *testing.T) {
-		if !hasOption("refresh") {
+		exchange := func(key string) map[string]any {
+			return feature("secrets", map[string]any{"exchange": map[string]any{key: "c1"}})
+		}
+		if 0 == moved(t,
+			given{exchange("refresh"), "feature.secrets.exchange.refresh", "refresh"},
+			given{exchange("clientid"), "feature.secrets.exchange.clientid", "client.id"},
+			given{exchange("clientsecret"), "feature.secrets.exchange.clientsecret", "client.secret"},
+			given{exchange("scope"), "feature.secrets.exchange.scope", "client.scope"},
+		) {
 			t.Skip("this SDK does not generate the secrets feature")
 		}
-		exchange := func(key string, value any) map[string]any {
-			return feature("secrets", map[string]any{"exchange": map[string]any{key: value}})
-		}
-		says(t, exchange("refresh", "r1"), "option_moved",
-			"feature.secrets.exchange.refresh option has moved: set "+pathOf("refresh")+" instead")
-		says(t, exchange("clientid", "c1"), "option_moved",
-			"feature.secrets.exchange.clientid option has moved: set "+pathOf("client.id")+" instead")
-		says(t, exchange("clientsecret", "c1"), "option_moved",
-			"feature.secrets.exchange.clientsecret option has moved: set "+pathOf("client.secret")+" instead")
-		says(t, exchange("scope", "s"), "option_moved",
-			"feature.secrets.exchange.scope option has moved: set "+pathOf("client.scope")+" instead")
 	})
 
 	// A former path that several options list names each of them.

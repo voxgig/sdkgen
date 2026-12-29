@@ -273,6 +273,26 @@ final class CodecTest: XCTestCase {
     return action(point).map { vm(("$action", .string($0))) } ?? VMap()
   }
 
+  // The transfer header a call must give to reach an endpoint. The suite has no value for
+  // one, so it leaves the endpoint out and says so. A call reaches its operation's only
+  // endpoint, and the only one without an action, whatever it lacks.
+  static func transferHeader(_ ops: VMap, _ opname: String, _ point: VMap) -> String? {
+    let points = (gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? []).compactMap { $0.asMap }
+    let rivals = points.filter { action(point) != nil || action($0) == nil }
+    if rivals.count < 2 {
+      return nil
+    }
+    let needed = (gpath(point, "select", "exist").asList?.items ?? []).compactMap { $0.asString }
+    for arg in gpath(point, "args", "header").asList?.items ?? [] {
+      let name = gp(arg, "name").asString ?? ""
+      let wire = gp(arg, "orig").asString ?? name
+      if needed.contains(name) && transferHeaders.contains(wire.lowercased()) {
+        return wire
+      }
+    }
+    return nil
+  }
+
   static func rawBinary(_ side: Value) -> Bool {
     return gp(side, "kind").asString == "raw" && gp(side, "binary").asBool == true
   }
@@ -436,8 +456,10 @@ final class CodecTest: XCTestCase {
     return latin1(Data(bytes))
   }
 
-  static func cases() -> [Case] {
+  // The cases, and a line for each endpoint left out.
+  static func cases() -> (cases: [Case], left: [String]) {
     var out: [Case] = []
+    var left: [String] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
 
     for ename in sorted(entities.entries.keys) {
@@ -453,6 +475,13 @@ final class CodecTest: XCTestCase {
           let rs = gp(point, "response").asMap ?? VMap()
           let rbkind = gp(rb, "kind").asString ?? ""
           let writes = ["create", "update", "patch"].contains(opname)
+
+          if let header = transferHeader(ops, opname, point) {
+            if ["form", "multipart", "raw"].contains(rbkind) || gp(rs, "kind").asString == "raw" {
+              left.append("codec: \(label) left out, its endpoint requires \(header)")
+            }
+            continue
+          }
 
           if (rbkind == "form" || rbkind == "multipart") && writes {
             out.append(Case(name: label + " sends a " + rbkind + " body") { net in
@@ -586,7 +615,7 @@ final class CodecTest: XCTestCase {
         }
       }
     }
-    return out + storeCases()
+    return (cases: out + storeCases(), left: left)
   }
 
   static func failure(_ run: () throws -> Void) -> ProjectNameError? {
@@ -619,6 +648,7 @@ final class CodecTest: XCTestCase {
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       func points(_ opname: String) -> [VMap] {
         return (gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? []).compactMap { $0.asMap }
+          .filter { transferHeader(ops, opname, $0) == nil }
       }
       if let plainCreate = points("create").first(where: { action($0) == nil && isNil(gp($0, "body")) }),
         let plainLoad = points("load").first(where: {
@@ -638,7 +668,7 @@ final class CodecTest: XCTestCase {
         })
       }
 
-      let reads = slotReads(ops)
+      let reads = slotReads(ops).filter { transferHeader(ops, "load", $0.value) == nil }
 
       // A non-throwing data() keeps the record and holds the refusal for the
       // next operation to raise.
@@ -866,7 +896,7 @@ final class CodecTest: XCTestCase {
     let net = Listener()
     defer { net.stop() }
 
-    let cases = CodecTest.cases()
+    let (cases, left) = CodecTest.cases()
     var ran = 0
     var failures: [String] = []
     for kase in cases {
@@ -880,12 +910,15 @@ final class CodecTest: XCTestCase {
       }
     }
 
+    for line in left {
+      print(line)
+    }
     print("codec: ran \(ran) case(s), \(failures.count) failed")
     for failure in failures {
       print("FAILED " + failure)
     }
 
-    XCTAssertTrue(0 < cases.count, "no form, multipart or raw point was found")
+    XCTAssertTrue(0 < cases.count + left.count, "no form, multipart or raw point was found")
     XCTAssertEqual(failures, [])
   }
   // A loopback origin that hands each request, read whole, to its handler,
@@ -1048,7 +1081,7 @@ final class CodecTest: XCTestCase {
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       for opname in ["load", "update", "patch", "create"] {
         for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {
-          guard let point = pointv.asMap else { continue }
+          guard let point = pointv.asMap, transferHeader(ops, opname, point) == nil else { continue }
           let read = opname == "load" && gpath(point, "response", "kind").asString == "raw" &&
             gpath(point, "response", "binary").asBool == true
           let write = opname != "load" && isSlotWrite(ops, point)

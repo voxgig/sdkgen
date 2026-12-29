@@ -130,6 +130,7 @@ ${slotConsts}
 func (e *${cls}) Binary(${slotParam}) *codec.BinaryHandle {
 	return codec.NewBinaryHandle(e, e.client, e.entctx, ${slotsVar}, ${slotArg})
 }
+
 `),
 
           '#StructImport': () => !reads('vs') ? undefined :
@@ -205,6 +206,7 @@ func (e *${cls}) binarySessions() (core.BinarySessions, error) {
 	return nil, e.entctx.MakeError("binary_feature_inactive", "Entity \\"${entity.name}\\" is an upload "+
 		"session: send(), token() and resume() need the binary feature.")
 }
+
 `),
 
           // For a project's own copy of the fragment that still holds the runner.

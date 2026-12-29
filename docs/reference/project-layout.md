@@ -407,6 +407,15 @@ same commands as on Linux and macOS:
 - A recipe that still needs a Unix shell is named in the target's README,
   under "On Windows", from the target's `make.unix` list. In most targets
   that includes `publish`. On Windows, run those from Git Bash or WSL.
+- The cpp `Makefile` links its tests with `-static`, since Git Bash puts an
+  older `libstdc++` of its own first on `PATH`. Link a program of your own the
+  same way, or put your compiler's folder first there. Otherwise it can end with
+  exit code 127, and prints nothing.
+- A c or cpp SDK holds the four
+  [built-in provider kinds](./features.md#provider-kinds-the-built-ins-and-the-plugin-groups)
+  of `secrets` there and no other, whichever plugin groups the model switches
+  on. The HTTP client that asks the secret stores needs headers of a Unix
+  system, such as `netdb.h`.
 
 The `recipes` job in the build workflow generates ts, js, go, csharp, rust
 and java projects on Windows and Linux, and runs each one's `build`, `test`

@@ -37,11 +37,14 @@ defmodule ProjectName.BinaryTestSlots do
 
   @kinds ["query", "header", "cookie"]
 
+  # Headers that state a transfer's length, range or condition.
+  @transfer_headers ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+
   # Headers that a transfer, or a feature that is on, sends by itself; the
   # client sends its config's own.
-  @set_headers ["accept", "accept-encoding", "content-digest", "content-length", "content-type", "cookie",
-                "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest", "traceparent",
-                "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id"]
+  @set_headers @transfer_headers ++ ["accept", "content-digest", "content-type", "cookie", "idempotency-key",
+                                     "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
+                                     "x-span-id", "x-trace-id"]
 
   def kinds, do: @kinds
 
@@ -62,11 +65,26 @@ defmodule ProjectName.BinaryTestSlots do
     if is_binary(orig) and orig != "", do: orig, else: S.getprop(arg, "name")
   end
 
-  # What a slot's entity holds: what the endpoint requires, less each header a
-  # transfer sets where it is the operation's only one, taken whatever the match lacks.
+  # The transfer header a call must give to reach a slot's endpoint, for which the suite
+  # has no value: the slot is left out, by name. A call reaches its operation's only
+  # endpoint, and the only one without an action, whatever it lacks.
+  def transfer_header(ename, opname, point) do
+    exist = named(S.getprop(S.getprop(point, "select"), "exist"))
+    rivals = Enum.filter(points(ename, opname), &(action(point) != "" or action(&1) == ""))
+
+    if length(rivals) > 1 do
+      Enum.find_value(declared(point, "header"), fn arg ->
+        if S.getprop(arg, "name") in exist and String.downcase(wire(arg)) in @transfer_headers, do: wire(arg)
+      end)
+    end
+  end
+
+  # What a slot's entity holds: what the endpoint requires, less each transfer header, and
+  # less any other header sent by itself where the endpoint is its operation's only one.
   def held(ename, opname, point) do
-    headers = if length(points(ename, opname)) == 1, do: declared(point, "header"), else: []
-    args(point) -- for(arg <- headers, set_header?(wire(arg)), do: S.getprop(arg, "name"))
+    lone = length(points(ename, opname)) == 1
+    sent? = &(String.downcase(&1) in @transfer_headers or (lone and set_header?(&1)))
+    args(point) -- for(arg <- declared(point, "header"), sent?.(wire(arg)), do: S.getprop(arg, "name"))
   end
 
   # A value of its own for the nth argument, where its type is a plain one.
@@ -138,8 +156,18 @@ defmodule ProjectName.BinaryTestSlots do
 
   def expected(args), do: Enum.sort(for arg <- args, do: "#{arg.kind} #{cased(arg.kind, arg.wire)}=#{arg.value}")
 
-  # Every slot this SDK has, and each file part, as plain data.
-  def slots do
+  # Every slot this SDK has, and each file part, as plain data, less those left out.
+  def slots, do: Enum.filter(every_slot(), &(&1.needs == nil))
+
+  # A line for each slot left out.
+  def left_out do
+    for s <- every_slot(), s.needs != nil, s.read or s.write or s.multipart do
+      label = s.entity <> "." <> s.op <> if(s.slot == "", do: "", else: ":" <> s.slot)
+      "binary: " <> label <> " left out, its endpoint requires " <> s.needs
+    end
+  end
+
+  defp every_slot do
     ents = &entries/1
     sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
     bin? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
@@ -158,6 +186,7 @@ defmodule ProjectName.BinaryTestSlots do
         slot: action || "",
         action: action,
         params: args(point),
+        needs: transfer_header(ename, opname, point),
         held: held(ename, opname, point),
         read: opname == "load" and bin?.(S.getprop(point, "response")) and slot?(ename, "read", opname, action),
         write: opname in ["update", "patch", "create"] and bin?.(rb) and slot?(ename, "write", opname, action),
@@ -278,6 +307,7 @@ defmodule ProjectName.BinaryFeatureTest do
                   url: "/" <> Enum.map_join(parts, "/", &if(String.starts_with?(&1, "{"), do: "p1", else: &1)),
                   args: ProjectName.BinaryTestSlots.args(point),
                   held: ProjectName.BinaryTestSlots.held(ename, opname, point),
+                  needs: ProjectName.BinaryTestSlots.transfer_header(ename, opname, point),
                   read: opname == "load" and S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true and
                     slot?.(ename, "read", opname, action),
                   write: opname in writes and S.getprop(rb, "kind") == "raw" and S.getprop(rb, "binary") == true and
@@ -298,8 +328,10 @@ defmodule ProjectName.BinaryFeatureTest do
                 do: ProjectName.Config.feature_plugins("binary") |> Enum.map(& &1.name) |> Enum.sort(),
                 else: []
 
-            %{read: Enum.filter(all, & &1.read), write: writes_once,
-              multipart: Enum.filter(all, & &1.multipart), plugins: plugins}
+            reached = fn some -> Enum.filter(some, &(&1.needs == nil)) end
+
+            %{read: reached.(Enum.filter(all, & &1.read)), write: reached.(writes_once),
+              multipart: reached.(Enum.filter(all, & &1.multipart)), plugins: plugins}
           end).()
 
   @plugins @found.plugins
@@ -366,6 +398,8 @@ defmodule ProjectName.BinaryFeatureTest do
            (for s <- @found.write, c <- @write_cases, do: {:write, c, s}) ++
            (for s <- @found.multipart, "fs" in @plugins or "stream" in @plugins,
               do: {:multipart, "a multipart body streams its file part", s})
+
+  for line <- ProjectName.BinaryTestSlots.left_out(), do: IO.puts(line)
 
   # An SDK built with every feature need not declare a binary slot: its tests
   # skip, and the binary lane, which requires the counted line, still fails.
@@ -1159,7 +1193,8 @@ defmodule ProjectName.BinaryStoreTest do
                     true -> nil
                   end],
                   way != nil,
-                  ProjectName.BinaryTestSlots.slot?(ename, to_string(way), opname, action) do
+                  ProjectName.BinaryTestSlots.slot?(ename, to_string(way), opname, action),
+                  ProjectName.BinaryTestSlots.transfer_header(ename, opname, point) == nil do
                 %{entity: ename, way: way, action: action, slot: action || "",
                   held: ProjectName.BinaryTestSlots.held(ename, opname, point),
                   media: S.getprop(S.getprop(point, if(way == :read, do: "response", else: "body")), "media")}

@@ -105,6 +105,15 @@ main: kit: entity: label: {
     strictEqual(address(matchSlotModel(), 'project'), ".match({ id: 'project_id' })")
   })
 
+  test('finds a file there to replace, though nothing reads the slot', () => {
+    for (const target of TARGETS) {
+      const { fileSeed } = require(Path.join(STAGE, '.sdk', 'dist', 'cmp', target, `fileexample_${target}.js`))
+      const model = makeModel([target], undefined, label(''))
+      const seed = fileSeed(model, [model.main[KIT].entity.label], model.main[KIT].target[target])
+      deepStrictEqual(Object.keys(seed.binary.label.label_id), ['print'], target)
+    }
+  })
+
   test('gives there an argument outside the path that the route requires, and no other', () => {
     const arg = (n: string, r: boolean) => `{ k: "query", n: "${n}", or: "${n}", r: ${r}, t: "\`$INTEGER\`" }`
     strictEqual(address(label(`, query: [ ${arg('copies', false)}, ${arg('dpi', true)} ]`), 'label'),

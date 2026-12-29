@@ -836,6 +836,7 @@ func extractFencedBlocks(md, lang string) []string {
 //   - a comment-only block: nothing remains after stripping // and /* */;
 //   - a /* ... */ value-slot placeholder: a fill-in-the-blank template such as
 //     "field": /* type */, that is deliberately not compilable.
+//
 // Every other block is compiled or run.
 func isIllustration(block string) bool {
 	trimmed := strings.TrimSpace(block)

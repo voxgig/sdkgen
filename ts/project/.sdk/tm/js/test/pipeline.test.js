@@ -465,6 +465,17 @@ describe('pipeline:a transform that is one path', () => {
     }
   })
 
+  test('an explain record holds the entities a list gave, with clean off', async (t) => {
+    const { client } = driven('{ "items": [{ "id": "item0" }] }', PATHS, { clean: { active: false } })
+    const ent = anEntity(client, 'list')
+    if (null == ent) { return t.skip(NONE) }
+    const ctrl = { explain: {} }
+    const listed = await ent.list({}, ctrl)
+    const { resdata } = ctrl.explain.result
+    ok(listed !== resdata && 1 === resdata.length)
+    strictEqual(resdata[0], listed[0])
+  })
+
   test('an answer is parsed once: from the server, as a miss and as a hit', async (t) => {
     const parse = t.mock.method(JSON, 'parse')
     const parsed = async (read) => {
