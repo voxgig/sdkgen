@@ -1275,8 +1275,10 @@ sub driven {
       'json' => sub { Voxgig::Struct::parse_json($RECORD_TEXT) } }, undef);
   };
   my %feature = ('retry' => { 'active' => 0 }, 'cache' => { 'active' => 0 }, %{ delete $options{feature} || {} });
-  $sdk->{client} = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'http://h',
-    'auth' => { 'active' => 0 }, 'system' => { 'fetch' => $answer }, 'feature' => \%feature, %options }));
+  my %given = ('base' => 'http://h', 'auth' => { 'active' => 0 }, 'system' => { 'fetch' => $answer },
+    'feature' => \%feature, %options);
+  delete @given{ grep { !defined $given{$_} } keys %given };
+  $sdk->{client} = ProjectNameSDK->new(ProjectNameTestRunner::at_path(\%given));
   $sdk->{client}->get_root_ctx->{utility}{feature_hook} = sub {
     my ($ctx, $name) = @_;
     if ('PrePoint' eq $name) {
@@ -1385,7 +1387,7 @@ for my $active (1, 0) {
           if 'load' eq $name && !defined an_entity(driven(\%ONE_PATH)->{client}, 'load');
         # The server answers one request, so the cache gives every later answer.
         my @seen = @{ serving(200, 'application/json', $RECORD_TEXT, sub {
-          my $sdk = driven(\%ONE_PATH, 'base' => $_[0], 'system' => {}, 'feature' => \%feature);
+          my $sdk = driven(\%ONE_PATH, 'base' => $_[0], 'system' => undef, 'feature' => \%feature);
           return [map {
             my $record;
             my $texts = struct_calls('parse_json', sub { $record = $reads{$name}->($sdk->{client}) });

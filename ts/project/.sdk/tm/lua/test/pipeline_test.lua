@@ -1325,7 +1325,7 @@ describe("pipeline", function()
         end },
       }
       for key, val in pairs(options or {}) do
-        given[key] = val
+        given[key] = val or nil
       end
       out.client = sdk.new(runner.at_path(given))
       out.client:get_root_ctx().utility.feature_hook = function(ctx, name)
@@ -1438,7 +1438,7 @@ describe("pipeline", function()
       end
       for _, wrapped in ipairs({ "", "cache", "timeout" }) do
         if wrapped == "" or CONFIG.feature[wrapped] ~= nil then
-          local run = driven(ONE_PATH, { system = {}, feature = {
+          local run = driven(ONE_PATH, { system = false, feature = {
             retry = { active = false },
             cache = { active = wrapped ~= "" and CONFIG.feature.cache ~= nil, ttl = 10000 },
             timeout = { active = wrapped == "timeout" },

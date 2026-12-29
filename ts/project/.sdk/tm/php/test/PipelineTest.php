@@ -1781,8 +1781,8 @@ class PipelineTest extends TestCase
             return [['status' => 200, 'statusText' => 'OK', 'headers' => [], 'body' => self::RECORD_TEXT,
                 'json' => fn () => $sdk->body], null];
         };
-        $sdk->client = new ProjectNameSDK(Runner::atPath($options + ['base' => 'http://h',
-            'auth' => ['active' => false], 'system' => ['fetch' => $answer]]));
+        $options += ['base' => 'http://h', 'auth' => ['active' => false], 'system' => ['fetch' => $answer]];
+        $sdk->client = new ProjectNameSDK(Runner::atPath(array_filter($options, fn ($val): bool => null !== $val)));
         $sdk->client->get_root_ctx()->utility->feature_hook = function ($ctx, $name) use ($sdk, $transform, $path) {
             if ('PrePoint' === $name) {
                 $sdk->ctx = $ctx;
@@ -1887,7 +1887,7 @@ class PipelineTest extends TestCase
         $known = ProjectNameConfig::shared_config()['feature'];
         foreach (array_intersect(['', 'cache', 'timeout'], ['', ...array_keys($known)]) as $wrapped) {
             [$served, $path] = $this->events_client([], 200, 'application/json', self::RECORD_TEXT);
-            $sdk = self::driven(self::ONE_PATH, ['base' => self::$events_base, 'system' => [],
+            $sdk = self::driven(self::ONE_PATH, ['base' => self::$events_base, 'system' => null,
                 'feature' => ['cache' => ['active' => '' !== $wrapped && isset($known['cache']), 'ttl' => 10000],
                     'timeout' => ['active' => 'timeout' === $wrapped]]], $path);
             $want = json_decode(self::RECORD_TEXT, true)['items'];

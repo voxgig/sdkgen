@@ -5,7 +5,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isJsonMedia, jsonText } from '../../utility/MediaUtility'
 import { bareOf } from '../../utility/OriginUtility'
-import { hasBody } from '../../utility/ResultBodyUtility'
+import { copyValue, hasBody } from '../../utility/ResultBodyUtility'
 import { jsonify } from '../../utility/StructUtility'
 import { cancelBody } from '../../utility/TransferUtility'
 
@@ -332,17 +332,6 @@ function cacheLifetime(headers: Record<string, any>, ttl: number): number {
 
 function parseBody(text: string): any {
   return '' === text.trim() ? undefined : JSON.parse(jsonText(text))
-}
-
-
-// Plain objects and lists are copied; any other value is handed on as it came.
-function copyValue(val: any): any {
-  if (Array.isArray(val)) {
-    return val.map((sub: any) => copyValue(sub))
-  }
-  const proto = null == val || 'object' !== typeof val ? undefined : Object.getPrototypeOf(val)
-  return null === proto || 'Object' === proto?.constructor?.name ?
-    Object.fromEntries(Object.entries(val).map(([key, sub]) => [key, copyValue(sub)])) : val
 }
 
 

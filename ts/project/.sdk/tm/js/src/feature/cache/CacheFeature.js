@@ -3,7 +3,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { headerValue, isJsonMedia, jsonText } = require('../../utility/MediaUtility')
 const { bareOf } = require('../../utility/OriginUtility')
-const { hasBody } = require('../../utility/ResultBodyUtility')
+const { copyValue, hasBody } = require('../../utility/ResultBodyUtility')
 const { jsonify } = require('../../utility/StructUtility')
 const { cancelBody } = require('../../utility/TransferUtility')
 
@@ -334,17 +334,6 @@ function cacheLifetime(headers, ttl) {
 
 function parseBody(text) {
   return '' === text.trim() ? undefined : JSON.parse(jsonText(text))
-}
-
-
-// Plain objects and lists are copied; any other value is handed on as it came.
-function copyValue(val) {
-  if (Array.isArray(val)) {
-    return val.map((sub) => copyValue(sub))
-  }
-  const proto = null == val || 'object' !== typeof val ? undefined : Object.getPrototypeOf(val)
-  return null === proto || 'Object' === proto?.constructor?.name ?
-    Object.fromEntries(Object.entries(val).map(([key, sub]) => [key, copyValue(sub)])) : val
 }
 
 
