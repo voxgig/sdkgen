@@ -7921,6 +7921,7 @@ main: kit: option: {
   'clean.min': { path: 'redact.min', was: ['clean.min'] }
   'clean.values': { path: 'redact.values', was: ['clean.values'] }
   extend: { active: false, reason: 'not in this SDK' }
+  'feature.audit.active': { path: 'trail', was: ['feature.audit.active'] }
   'feature.retry.active': { path: 'repeat', was: ['feature.retry.active'] }
   'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
@@ -12726,6 +12727,7 @@ type CleanLane = {
   needs: string,
   prepare?: (sdkroot: string) => string | null,
   command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  timeoutMs?: number,
   // Output that is noise in a consumer's run, from the sweep or the SDK.
   quiet?: RegExp,
 }
@@ -12934,6 +12936,8 @@ const CLEAN_LANES: CleanLane[] = [
     target: 'lua',
     runner: 'test/clean_test.lua',
     needs: 'lua 5.4 with busted and the dkjson rock',
+    // The vendored struct library reads a large map slowly.
+    timeoutMs: 2 * RUN_TIMEOUT_MS,
     command: () => {
       const lua = toolchain('lua5.4') || toolchain('lua')
       if (null == lua || !probeOk(lua, ['-e', 'require "dkjson"'])) return null
@@ -13102,7 +13106,7 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
   const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
   ok(null == notready, lane.target + ': ' + notready)
 
-  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, lane.timeoutMs)
 
   if (ran.unlaunchable) {
     return t.skip(lane.target + ': the toolchain could not be started here: ' +

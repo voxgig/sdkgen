@@ -7537,6 +7537,10 @@ SDK shows a program that frees everything it holds. After 20,000 loads and
 lists, such a program took 5 MB of memory, where it took 527 MB before, and its
 calls took no longer.
 
+A program can now make its clients on several threads at once, which could stop
+it before. Use each client, its entities, and their values on one thread at a
+time.
+
 If your project keeps an edited copy of a C template or component in its `.sdk`,
 move the edit into the new text, and don't keep the old file whole. A source of
 the SDK now includes `scope.h` in place of `sdk.h`. What it is handed is then
@@ -7552,6 +7556,77 @@ recorded, and released once, when the call ends:
 
 A source or a feature of your own that includes `sdk.h` needs no such edit. It
 frees what it takes, as a program does.
+
+### Expect a call to send every value in its JSON form
+
+This part is for the targets whose calls take values of any type: `ts`, `js`,
+`py`, `rb`, `php`, `perl`, `lua`, `go`, `java`, `kotlin`, `scala`, `csharp`,
+`clojure`, and `elixir`.
+
+If a program passed a date, an enum, a UUID, or a set, most of these targets sent
+`null` in its place, or its printed text, and no error said so. An `update` could
+clear a field on the server that way. Such a value now goes out in its JSON form:
+a date as its ISO 8601 text, a UUID as text, a set or an array as a list, and a
+map of any kind as an object. An entity of the SDK goes out as its data. The
+section "Values a call takes" in the `REFERENCE.md` of each target lists the types
+that it knows.
+
+Look for these in your program:
+
+- Records that it wrote before. A field that it passed as such a value may be
+  empty there, or hold a text such as `~D[2026-01-02]`.
+- A hook or a feature of your own that reads `ctx.reqdata` or `ctx.reqmatch`. It
+  finds the JSON form there, so the text of a date and not the date.
+- A body with a value that has no JSON form, such as a function. It is no longer
+  sent: the call fails with the code `request_body_encode`, and the error names
+  the place of the value.
+
+### Expect a raw request to read every kind of map
+
+In the same targets, `direct` and `prepare` dropped headers, a query, path
+parameters, or a body that came in another type than the SDK's own, and took a
+method given as an enum or a symbol for `GET`. They now read them all. A query can
+also be a text, such as `a=1&b=2`, and a body that is a number or a boolean goes
+out as its JSON text.
+
+Where the headers, the query, or the path parameters are in a type that the call
+can't read, it fails with the code `request_args_invalid`. So does a call that
+gives a list as its `params`, which filled `{0}` and `{1}` in the path before.
+Pass a map with the names that the path has.
+
+### Expect a list in a path or a header as its items
+
+In every target, a list in a path or a header goes out in the form that OpenAPI
+calls `simple`: its items with commas between them, such as `a,b`. A map goes out
+as its names and values in turn. Most targets sent the printed text of the list,
+such as `[a,b]`. An empty list fills nothing, so a call that gives one for a path
+parameter fails with the code `url_param_missing`.
+
+A header that a call gives as a number or a boolean now goes out in every target.
+Many of them dropped it.
+
+### Expect a large id to keep its digits in Java, Kotlin, and Scala
+
+An id larger than 9,007,199,254,740,992 lost its last digits in a path, a query,
+and a header. For the id 9007199254740993, the call asked for 9007199254740992,
+so a `load`, an `update`, or a `remove` reached another record. It now reaches the
+one that your program names. If your program passes such ids as numbers, check the
+records that it updated or removed.
+
+### Expect the failure of your own transport on an event stream
+
+A `system.fetch` of yours can answer a JSON call with an event stream, and its
+`json` can fail. In `perl`, `lua`, `java`, `kotlin`, `scala`, `csharp`, `clojure`,
+`elixir`, `cpp`, and `ocaml`, the call then returned the text as its record, and
+the failure was lost. The call now fails, as it does where such a function fails
+on a JSON answer. Only a text that is no JSON still becomes the record.
+
+### Read the code `fetch_no_transport` in C
+
+A C SDK has no transport of its own on Windows, nor for `https://` in a build made
+with `TLS=none`. A call without a `system.fetch` failed there with the code
+`fetch_transport`, and `retry` repeated it. The code is now `fetch_no_transport`,
+as in C++, Zig, and OCaml, and `retry` doesn't repeat it.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

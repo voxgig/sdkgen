@@ -1671,9 +1671,9 @@ pub fn param_default(ctx: *Context, name: []const u8, orig: []const u8) Value {
     return val;
 }
 
-// A model-names table beside the config it came from.
-var model_names_config: Value = .{ .null = {} };
-var model_names_table: Value = .{ .null = {} };
+// A model-names table beside the config it came from, for each thread.
+threadlocal var model_names_config: Value = .{ .null = {} };
+threadlocal var model_names_table: Value = .{ .null = {} };
 
 fn model_name_less(_: void, a: Value, b: Value) bool {
     return std.mem.lessThan(u8, a.string, b.string);
