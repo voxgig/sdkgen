@@ -22,7 +22,7 @@ import {
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, CLIENT_NAME_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
-  offFeature, generateFiles,
+  offFeature, generateFiles, withoutGoColumns,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
   bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
@@ -3804,7 +3804,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   test('go: MatchTyped takes a match type that holds every route parameter', async () => {
     const out = await generate(['go'], undefined, matchSlotModel())
 
-    const types = findFile(out, 'go/entity/types.go') ?? ''
+    const types = withoutGoColumns(findFile(out, 'go/entity/types.go') ?? '')
     const struct = (name: string) =>
       (new RegExp('type ' + name + ' struct \\{[^}]*\\}').exec(types) ?? [''])[0]
     strictEqual(struct('ProjectMatch'), 'type ProjectMatch struct {\n' +

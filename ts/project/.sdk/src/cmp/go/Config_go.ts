@@ -29,9 +29,12 @@ import {
 
 import {
   formatGoMap,
+  goEntries,
+  goMap,
   formatGoString,
   goFeatureName,
 } from './utility_go'
+import type { GoEntry } from './utility_go'
 
 import { LANG, goModule } from './Language_go'
 
@@ -55,17 +58,8 @@ const Config = cmp(async function Config(props: any) {
   const variables = configDef.options.server?.variable
   const baseUrl = configDef.options.base
 
-  const serverBlock = null == variables ? '' :
-    '\t\t\t"server": map[string]any{\n\t\t\t\t"variable": map[string]any{\n' +
-    Object.entries(variables).map(([name, dflt]: [string, any]) => `\t\t\t\t\t${JSON.stringify(name)}: ${JSON.stringify(dflt)},\n`).join('') +
-    '\t\t\t\t},\n\t\t\t},\n'
-
-  const authBlock = null != auth
-    ? `			"auth": map[string]any{
-				"prefix": "${auth.prefix}",${null == auth.name ? '' : `
-				"name": "${auth.name}",`}
-			},\n`
-    : ''
+  const entry = (name: string, value: any): GoEntry[] =>
+    null == value ? [] : [[`"${name}"`, formatGoMap(value, 3)]]
 
   const gomodule = goModule(model, target.name)
   const pluginPaths = new Set<string>()
@@ -91,9 +85,9 @@ const Config = cmp(async function Config(props: any) {
     '\n' + pluginImportLines
 
   const featurePluginsBlock =
-    'var featurePlugins = map[string][]any{\n' +
-    Object.keys(featurePlugins).sort().map((fname: string) =>
-      `\t"${fname}": {${featurePlugins[fname].join(', ')}},\n`).join('') +
+    'var featurePlugins = map[string][]any{' + (0 === Object.keys(featurePlugins).length ? '' : '\n') +
+    goEntries(Object.keys(featurePlugins).sort().map((fname: string) =>
+      [`"${fname}"`, `{${featurePlugins[fname].join(', ')}}`]), '\t') +
     '}\n'
 
   File({ name: 'config.' + target.ext }, () => {
@@ -174,33 +168,28 @@ ${pluginImportBlock})
 // rebuilds the whole structure, so prefer SharedConfig unless you need a
 // private copy you intend to mutate.
 func MakeConfig() map[string]any {
-	return map[string]any{
-		"main": map[string]any{
-			"name": "${model.const.Name}",
-			"slug": ${JSON.stringify(configDef.main.slug)},
-			"version": ${JSON.stringify(configDef.main.version)},
-			"target": ${JSON.stringify(configDef.main.target)},
-		},
-		"feature": map[string]any{
-`)
-
-    each(feature, (f: any) => {
+	return ${goMap([
+      ['"main"', formatGoMap({
+        name: model.const.Name,
+        slug: configDef.main.slug,
+        version: configDef.main.version,
+        target: configDef.main.target,
+      }, 2)],
       // From configDefinition's def, not f.config, so the literal carries
       // the feature's `transport` role (station design §8.4) beside its
       // options and cannot drift from the data rep.
-      const fconfig = configDef.feature[f.name] || {}
-      Content(`			"${f.name}": ${formatGoMap(fconfig, 3)},
-`)
-    })
-
-    Content(`		},
-		"options": map[string]any{
-			"base": "${baseUrl}",
-${serverBlock}${authBlock}			"headers": ${formatGoMap(headers, 3)},
-		},
-		"entity": ${templateSafe(LANG, formatGoMap(
-configDef.entity, 2))},
-${constructEntries(configDef)}	}
+      ['"feature"', goMap(each(feature, (f: any): GoEntry =>
+        [`"${f.name}"`, formatGoMap(configDef.feature[f.name] || {}, 3)]), 2)],
+      ['"options"', goMap([
+        ['"base"', `"${baseUrl}"`],
+        ...entry('server', null == variables ? null : { variable: variables }),
+        ...entry('auth', null == auth ? null :
+          { prefix: auth.prefix, ...(null == auth.name ? {} : { name: auth.name }) }),
+        ...entry('headers', headers),
+      ], 2)],
+      ['"entity"', templateSafe(LANG, formatGoMap(configDef.entity, 2))],
+      ...constructEntries(configDef),
+    ], 1)}
 }
 `)
     }
@@ -264,17 +253,10 @@ func makeFeature(name string) Feature {
 // The servers a caller names, the options a client is refused without, the
 // options that set its credential, the security schemes it can choose
 // between, and the sets of them a request sends together.
-function constructEntries(configDef: any): string {
-  return (null == configDef.servers ? '' :
-    `\t\t"servers": ${templateSafe(LANG, formatGoMap(configDef.servers, 2))},\n`) +
-    (null == configDef.credential ? '' :
-      `\t\t"credential": ${formatGoMap(configDef.credential, 2)},\n`) +
-    (null == configDef.needs ? '' :
-      `\t\t"needs": ${formatGoMap(configDef.needs, 2)},\n`) +
-    (null == configDef.schemes ? '' :
-      `\t\t"schemes": ${templateSafe(LANG, formatGoMap(configDef.schemes, 2))},\n`) +
-    (null == configDef.sets ? '' :
-      `\t\t"sets": ${templateSafe(LANG, formatGoMap(configDef.sets, 2))},\n`)
+function constructEntries(configDef: any): GoEntry[] {
+  return ['servers', 'credential', 'needs', 'schemes', 'sets']
+    .filter((name) => null != configDef[name])
+    .map((name) => [`"${name}"`, templateSafe(LANG, formatGoMap(configDef[name], 2))])
 }
 
 

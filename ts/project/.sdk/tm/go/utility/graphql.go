@@ -9,7 +9,6 @@ import (
 	"GOMODULE/core"
 )
 
-
 const GraphqlContentType = "application/json"
 
 // Map a GraphQL error to the same error codes the HTTP path produces, so a
@@ -135,4 +134,3 @@ func graphqlErrorsUtil(ctx *core.Context) bool {
 
 	return true
 }
-

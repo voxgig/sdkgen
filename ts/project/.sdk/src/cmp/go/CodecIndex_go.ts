@@ -3,6 +3,9 @@ import {
   codecsUsed,
 } from '@voxgig/sdkgen'
 
+import { goEntries } from './utility_go'
+import type { GoEntry } from './utility_go'
+
 
 // GENERATED, NOT COPIED: the codec sources are trimmed to what the model's
 // points use, so the index naming them is written per model.
@@ -12,15 +15,15 @@ const CodecIndex = cmp(function CodecIndex(props: any) {
 
   const used = codecsUsed(model)
 
-  const entries: string[] = []
+  const entries: GoEntry[] = []
   if (used.form) {
-    entries.push('\tForm:      EncodeForm,')
+    entries.push(['Form', 'EncodeForm'])
   }
   if (used.multipart) {
-    entries.push('\tMultipart: EncodeMultipart,')
+    entries.push(['Multipart', 'EncodeMultipart'])
   }
   if (used.raw) {
-    entries.push('\tRaw:       ReadRaw,')
+    entries.push(['Raw', 'ReadRaw'])
   }
 
   const boundary = used.multipart ? ' = multipartBoundary' : ''
@@ -34,8 +37,7 @@ package codec
 
 import "${gomodule}/core"
 
-var CODEC = core.Codec{
-${entries.join('\n')}${0 < entries.length ? '\n' : ''}}
+var CODEC = core.Codec{${0 < entries.length ? '\n' + goEntries(entries, '\t') : ''}}
 
 var MultipartBoundary func(ctx *core.Context) string${boundary}
 `)

@@ -1,6 +1,5 @@
 package sdktest
 
-
 import (
 	"encoding/json"
 	"fmt"
@@ -229,13 +228,13 @@ func fhMakeWith(sdkopts map[string]any, server sdk.FetcherFunc, features ...fhFe
 }
 
 type fhOpSpec struct {
-	entity  string
-	op      string
-	method  string
-	path    string
-	point   map[string]any
-	query   map[string]any
-	headers map[string]any
+	entity   string
+	op       string
+	method   string
+	path     string
+	point    map[string]any
+	query    map[string]any
+	headers  map[string]any
 	body     any
 	ctrl     map[string]any
 	reqmatch map[string]any

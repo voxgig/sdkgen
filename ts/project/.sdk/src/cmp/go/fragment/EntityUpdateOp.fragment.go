@@ -3,7 +3,6 @@ package entity
 type entityUpdateOp struct{}
 
 // EJECT-START
-
 func (e *EntyClass) Update(reqdata map[string]any, ctrl map[string]any) (any, error) {
 	utility := e.utility
 	ctx := utility.MakeContext(map[string]any{
@@ -30,5 +29,4 @@ func (e *EntyClass) UpdateTyped(reqdata EntityNameUpdateData, ctrl map[string]an
 	}
 	return typedFrom[EntityName](res), nil
 }
-
 // EJECT-END

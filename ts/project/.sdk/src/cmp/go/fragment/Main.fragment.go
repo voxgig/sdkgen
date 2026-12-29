@@ -428,7 +428,6 @@ func (sdk *ProjectNameSDK) Graphql(
 }
 
 // <[SLOT]>
-
 func TestSDK(testopts map[string]any, sdkopts map[string]any) *ProjectNameSDK {
 	if sdkopts == nil {
 		sdkopts = map[string]any{}

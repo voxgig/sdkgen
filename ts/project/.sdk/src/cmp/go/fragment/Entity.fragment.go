@@ -24,9 +24,7 @@ func (e *EntyClass) Make() core.Entity {
 }
 
 // #BinarySlot
-
 // #SessionDriver
-
 // DataTyped is the statically-typed accessor for this entity's data. With no
 // argument it returns the current data as an EntityName; with an argument it
 // sets the data and returns the stored value. It delegates to the untyped Data
@@ -48,17 +46,11 @@ func (e *EntyClass) MatchTyped(match ...EntyMatchType) EntyMatchType {
 }
 
 // #LoadOp
-
 // #ListOp
-
 // #CreateOp
-
 // #UpdateOp
-
 // #PatchOp
-
 // #RemoveOp
-
 // The base cannot name the entity that embeds it, so the entity hands itself on.
 func (e *EntyClass) runOp(ctx *core.Context, postDone func()) (any, error) {
 	return e.entityBase.runOp(e, ctx, postDone)

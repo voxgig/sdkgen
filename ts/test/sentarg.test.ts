@@ -9,7 +9,7 @@ import {
   opTypeShape, pointSelect, requestExampleItems, slotMatchItems,
 } from '../dist/sdkgen.js'
 
-import { bundledLanguage, generateFiles, keyedRoutes, makeModel, makeRoot } from './generateharness'
+import { bundledLanguage, generateFiles, withoutGoColumns, keyedRoutes, makeModel, makeRoot } from './generateharness'
 
 
 const TS = bundledLanguage('ts')
@@ -248,7 +248,7 @@ describe('the SDK of an API whose every route requires its key', () => {
 
   test('takes one in the query of a call, by an optional member', () => {
     const member = (path: string, opens: string, closes: string) => {
-      const text = file('query', path)
+      const text = withoutGoColumns(file('query', path))
       ok(text.includes(opens), path + ': no ' + opens)
       return text.split(opens)[1].split(closes)[0].split('\n').map((line) => line.trim()).filter((line) => '' !== line)
     }

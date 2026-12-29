@@ -1893,6 +1893,31 @@ pub fn main() void {
   })
 
 
+  // Shapes that differ in what gofmt sets in columns: a config small enough to be
+  // a literal, a field or a map key of another length, a slot that is empty.
+  test('go: the generated SDK is as gofmt writes it', async (t) => {
+    const gofmt = toolchain('gofmt')
+    if (null == gofmt) return t.skip('no gofmt here (gofmt)')
+
+    const slots = binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true) + mixed('go')
+    const shapes: [string, string, string, string[]][] = [
+      ['small', 'demo', '', ['test']],
+      ['slots', 'a', slots, FULLSET_FEATURES],
+      ['patches', 'a-long-name-of-an-api', FOLD_ENTITY + CRUD_MODEL, ['test', 'log', 'retry']],
+      ['quoted', 'demo', quotedRoute(), ['test', 'secrets']],
+    ]
+    for (const [shape, name, extra, features] of shapes) {
+      const sdkroot = Path.join(tmp, 'go-fmt-' + shape)
+      await generateTo('go', sdkroot, extra, features, { name })
+      const listed = run(gofmt, ['-l', '.'], sdkroot)
+      ok(listed.ok && '' === listed.out.trim(), shape + ': gofmt would change\n' + tail(listed.out))
+
+      Fs.writeFileSync(Path.join(sdkroot, 'control.go'), 'package sdk\n\n\nvar control  = 1\n')
+      strictEqual(run(gofmt, ['-l', '.'], sdkroot).out.trim(), 'control.go', shape + ': gofmt misses the control')
+    }
+  })
+
+
   // The README example tests find `tsc` and strip a snippet's types through
   // the TypeScript installed beside the SDK, which here is sdkgen's own. They
   // compile the snippets in the OS temp directory, whose mtime moves while the
