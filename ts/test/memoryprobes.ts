@@ -12,8 +12,8 @@ const MEMORY_CASES = [
 ]
 
 const EVERY_MEMORY_CASES = [
-  'refused-argument', 'socket', 'paging', 'stream', 'files', 'partial',
-  'callbacks', 'failing-callbacks', 'features',
+  'refused-argument', 'socket', 'paging', 'stream', 'files', 'partial', 'sessions',
+  'callbacks', 'failing-callbacks', 'features', 'each-feature',
 ]
 
 
@@ -83,16 +83,19 @@ static voxgig_value* pour(void* ud, voxgig_value* arg) {
   return voxgig_new_string_n(WAVE + AT - n, n);
 }
 
-// A body the SDK sends a chunk at a time, read to its end.
-static void take(voxgig_value* body) {
+// A body the SDK sends, whole or a chunk at a time: its length.
+static size_t take(voxgig_value* body) {
+  size_t n = voxgig_is_string(body) ? voxgig_string_len(body) : 0;
   voxgig_value* next = v_undef();
   for (bool more = voxgig_is_func(body); more;) {
     voxgig_value* chunk = call_vfn(body, next);
     more = voxgig_is_string(chunk) && 0 < voxgig_string_len(chunk);
+    if (more) n += voxgig_string_len(chunk);
     voxgig_release(chunk);
   }
   voxgig_release(next);
   voxgig_release(body);
+  return n;
 }
 
 static voxgig_value* file(voxgig_value* def) {
@@ -118,6 +121,38 @@ static voxgig_value* file(voxgig_value* def) {
   with(out, "headers", headers);
   return with(out, "stream", vfn(pour, NULL));
 }
+
+// The server of an upload session: what it holds of WHOLE. Its line drops at
+// the second append.
+static const uint8_t WHOLE[5000];
+static size_t STORED = 0;
+static int APPENDS = 0;
+
+static voxgig_value* session(const char* url, voxgig_value* def) {
+  const char* method = get_str(def, "method");
+  bool opens = 0 == strcmp("POST", method);
+  bool appends = !opens && 0 != strcmp("GET", method);
+  if (opens) STORED = 0;
+  if (appends) {
+    size_t n = take(getp(def, "body"));
+    if (2 == ++APPENDS) return one("__err__", v_str("the line went dead"));
+    STORED += n;
+  }
+  char at[256];
+  snprintf(at, sizeof(at), "{\"id\":\"s1\",\"size\":%zu,\"offset\":%zu}", sizeof(WHOLE), STORED);
+  voxgig_value* out = json(opens ? 201 : 200, at);
+  voxgig_value* headers = getp(out, "headers");
+  if (opens) {
+    snprintf(at, sizeof(at), "%s/s1", url);
+    with(headers, "location", v_str(at));
+  }
+  snprintf(at, sizeof(at), "%zu", STORED);
+  with(headers, "upload-offset", v_str(at));
+  if (NULL != strstr(url, "upload")) with(headers, "tus-resumable", v_str("1.0.0"));
+  else with(headers, "upload-complete", v_str(sizeof(WHOLE) == STORED ? "?1" : "?0"));
+  voxgig_release(headers);
+  return out;
+}
 #endif
 
 static voxgig_value* serve(void* ud, voxgig_value* args) {
@@ -127,6 +162,9 @@ static voxgig_value* serve(void* ud, voxgig_value* args) {
   if (0 == strcmp("held", SAYS)) HELD = voxgig_retain(voxgig_list_get(voxgig_as_list(args), 1));
 #ifdef EVERY
   if (NULL != strstr(url, "/audio")) return file(voxgig_list_get(voxgig_as_list(args), 1));
+  if (NULL != strstr(url, "upload") || NULL != strstr(url, "part")) {
+    return session(url, voxgig_list_get(voxgig_as_list(args), 1));
+  }
 #endif
   int asked = ASKED++;
   if (0 == strcmp("missing", SAYS)) return json(404, "{\"message\":\"no such planet\"}");
@@ -216,8 +254,7 @@ static void t_load(void) {
   demo_sdk_free(client);
 }
 
-static void t_list(void) {
-  DemoSDK* client = client_of("", NULL);
+static void list_all(DemoSDK* client) {
   Entity* planet = demo_planet(client, NULL);
   PNError* err = NULL;
   Entity** all = planet->vt->list(planet, NULL, NULL, &err);
@@ -225,11 +262,15 @@ static void t_list(void) {
   has_title(all[1], "two");
   entity_list_free(all);
   entity_free(planet);
+}
+
+static void t_list(void) {
+  DemoSDK* client = client_of("", NULL);
+  list_all(client);
   demo_sdk_free(client);
 }
 
-static void t_write(void) {
-  DemoSDK* client = client_of("", NULL);
+static void write_one(DemoSDK* client) {
   Entity* planet = demo_planet(client, NULL);
   PNError* err = NULL;
   voxgig_value* data = with(one("title", v_str("one")), "id", v_str("p01"));
@@ -247,6 +288,11 @@ static void t_write(void) {
   Entity* other = planet->vt->make(planet);
   entity_free(other);
   entity_free(planet);
+}
+
+static void t_write(void) {
+  DemoSDK* client = client_of("", NULL);
+  write_one(client);
   demo_sdk_free(client);
 }
 
@@ -660,6 +706,42 @@ static void t_partial(void) {
   CHECK(0 == system(sweep), "the folder");
 }
 
+// Each dialect: an upload whose line drops, and its rest by the token.
+static void t_sessions(void) {
+  for (int tus = 0; tus < 2; tus++) {
+    APPENDS = 0;
+    DemoSDK* client = client_of("", on("binary", one("session",
+      with(one("chunk", v_int(2000)), "attempts", v_int(1)))));
+    Entity* sent = tus ? demo_upload(client, NULL) : demo_part(client, NULL);
+    voxgig_value* size = one("size", v_int(sizeof(WHOLE)));
+    PNError* err = NULL;
+    sent->vt->create(sent, size, NULL, &err);
+    CHECK(NULL == err, NULL == err ? "" : err->msg);
+    voxgig_release(size);
+
+    BinarySource whole = binary_bytes(WHOLE, sizeof(WHOLE), NULL, NULL);
+    CHECK(NULL == entity_session_send(sent, whole, NULL, NULL, &err) && NULL != err && 2000 == STORED,
+      "an upload whose line drops");
+    pn_error_free(err);
+    err = NULL;
+    BinarySessionToken* token = entity_session_token(sent, &err);
+    CHECK(NULL != token, NULL == err ? "token" : err->msg);
+    char* text = binary_session_token_json(token);
+    BinarySessionToken* read = binary_session_token_parse(text, strlen(text));
+    free(text);
+    binary_session_token_free(token);
+
+    Entity* rest = entity_session_resume(sent, read, &err);
+    CHECK(NULL != rest, NULL == err ? "resume" : err->msg);
+    binary_session_token_free(read);
+    entity_free(sent);
+    CHECK(rest == entity_session_send(rest, whole, NULL, NULL, &err) && sizeof(WHOLE) == STORED,
+      NULL == err ? "the rest" : err->msg);
+    entity_free(rest);
+    demo_sdk_free(client);
+  }
+}
+
 // ---- what a program's functions keep, and fail with ----------------------------------------
 
 static voxgig_value* KEPT = NULL;
@@ -713,6 +795,12 @@ static void t_callbacks(void) {
   voxgig_release(SAME);
 }
 
+static voxgig_value* only(voxgig_value* own) {
+  voxgig_value* list = v_list();
+  voxgig_list_push(voxgig_as_list(list), own);
+  return list;
+}
+
 static voxgig_value* breaks(void* ud, voxgig_value* arg) {
   (void)arg;
   (*(int*)ud)++;
@@ -726,9 +814,7 @@ static void t_failing_callbacks(void) {
   CHECK(1 == COUNTED, "a sink that fails");
   demo_sdk_free(client);
 
-  voxgig_value* providers = v_list();
-  voxgig_list_push(voxgig_as_list(providers), vfn(breaks, &COUNTED));
-  client = client_with("", on("secrets", one("providers", providers)), NULL);
+  client = client_with("", on("secrets", one("providers", only(vfn(breaks, &COUNTED)))), NULL);
   load_one(client, "secrets_resolve");
   CHECK(2 == COUNTED && 0 == ASKED, "a provider that fails");
   demo_sdk_free(client);
@@ -762,6 +848,40 @@ static void t_features(void) {
   CHECK(2 == ASKED, "a retry, then an answer from the cache");
   demo_sdk_free(client);
 }
+
+// ---- each feature of the SDK alone, with what it needs to take part ----------------------------
+
+static voxgig_value* key_of(void* ud, voxgig_value* arg) { (void)ud; (void)arg; return v_str("PROBE-KEY"); }
+
+static voxgig_value* unheard(void* ud, voxgig_value* arg) { (void)ud; (void)arg; return NULL; }
+
+static voxgig_value* alone(const char* name) {
+  voxgig_value* opts = v_map();
+  if (0 == strcmp("cost", name)) with(opts, "unit", v_num(1));
+  if (0 == strcmp("log", name)) with(opts, "logger", vfn(unheard, NULL));
+  if (0 == strcmp("proxy", name)) with(opts, "url", v_str("http://127.0.0.1:1"));
+  if (0 == strcmp("rbac", name)) with(opts, "permissions", only(v_str("*")));
+  if (0 == strcmp("secrets", name)) with(opts, "providers", only(vfn(key_of, NULL)));
+  return on(name, opts);
+}
+
+static void t_each_feature(void) {
+  voxgig_map* all = voxgig_as_map(voxgig_map_get(voxgig_as_map(shared_config()), "feature"));
+  int ran = 0;
+  for (size_t i = 0; i < all->len; i++) {
+    const char* name = all->entries[i].key;
+    if (0 == strcmp("test", name)) continue;
+    DemoSDK* client = client_with("missing", alone(name), 0 == strcmp("secrets", name) ? NULL : "PROBE-KEY");
+    load_one(client, "request_status");
+    SAYS = "";
+    load_one(client, NULL);
+    list_all(client);
+    write_one(client);
+    demo_sdk_free(client);
+    ran++;
+  }
+  CHECK(18 < ran, "too few features ran");
+}
 #endif
 
 static void t_lost(void) {
@@ -789,9 +909,9 @@ static const Case CASES[] = {
   { "test-mode", t_test_mode }, { "held", t_held },
 #ifdef EVERY
   { "refused-argument", t_refused_argument }, { "socket", t_socket }, { "paging", t_paging },
-  { "stream", t_stream }, { "files", t_files }, { "partial", t_partial },
+  { "stream", t_stream }, { "files", t_files }, { "partial", t_partial }, { "sessions", t_sessions },
   { "callbacks", t_callbacks }, { "failing-callbacks", t_failing_callbacks },
-  { "features", t_features },
+  { "features", t_features }, { "each-feature", t_each_feature },
 #endif
 };
 
