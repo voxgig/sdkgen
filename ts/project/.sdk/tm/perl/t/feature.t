@@ -1298,6 +1298,24 @@ if (has_feature('idempotency')) {
       { 'method' => 'POST', 'headers' => { 'Idempotency-Key' => 'k1' } }),
       'a transfer reads an empty header option as the default');
   }
+
+  if (has_feature('clienttrack')) {
+    my @seen;
+    for (1 .. 2) {
+      srand(42);
+      my ($server, $calls) = recording_server();
+      my $h = harness([fspec('idempotency'), fspec('clienttrack')], server => $server);
+      $h->op('opname' => 'create', 'path' => '/w');
+      push @seen, @{ $calls->[0]{fetchdef}{headers} }{ 'Idempotency-Key', 'X-Client-Id', 'X-Request-Id' };
+    }
+    srand();
+    my %apart = map { $_ => 1 } @seen;
+    is(scalar(keys %apart), 6, 'idempotency keys and client ids do not follow a seed');
+    like($seen[0], qr/^[0-9a-f]{24}\z/, 'an idempotency key has 24 hex digits');
+    like($seen[1], qr/^s-[0-9a-f]{18}\z/, 'a client id has 18 hex digits');
+    like($seen[2], qr/^r-[0-9a-f]{18}\z/, 'a request id has 18 hex digits');
+  }
+  else { note('feature "clienttrack" not present in this SDK') }
 }
 else { note('feature "idempotency" not present in this SDK') }
 

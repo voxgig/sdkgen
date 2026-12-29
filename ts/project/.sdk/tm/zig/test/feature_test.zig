@@ -1378,6 +1378,22 @@ test "feature idempotency: injected keygen" {
     try testing.expect(idf.issued == 1);
 }
 
+// A generator that carries its state from one draw to the next is given away
+// by the draws of one key.
+test "feature idempotency: the draws of a key do not follow from each other" {
+    if (!fh.fh_present(&.{"idempotency"})) return;
+    const rec = fh.Recorder.new(null);
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = sdk.IdempotencyFeature.make(), .options = vnull() }});
+    _ = hh.op(.{ .op = "create", .path = "/w" });
+    const key = h.get_str(fh.rec_headers(rec, 0), "Idempotency-Key") orelse "";
+    try testing.expectEqual(@as(usize, 24), key.len);
+    var draws: [4]u64 = undefined;
+    for (&draws, 0..) |*draw, i| draw.* = try std.fmt.parseInt(u64, key[i * 6 ..][0..6], 16);
+    for (draws[0..3], draws[1..]) |draw, next| {
+        try testing.expect(next != (draw * 1103515245 + 12345) & 0xffffff);
+    }
+}
+
 test "feature idempotency: inactive is noop" {
     if (!fh.fh_present(&.{"idempotency"})) return;
     const rec = fh.Recorder.new(null);

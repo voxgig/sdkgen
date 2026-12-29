@@ -5,6 +5,7 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use Digest::SHA ();
 use Scalar::Util ();
 use Time::HiRes ();
 
@@ -103,6 +104,36 @@ sub eqv {
 
 sub now_ms {
   return int(Time::HiRes::time() * 1000);
+}
+
+my $DRAWS = 0;
+
+# Bytes of the system's random source. Where it has none to read, a digest of
+# what no other process shares: rand repeats after a fork, and in a program
+# that seeds it.
+sub random_bytes {
+  my ($n) = @_;
+  my $out = '';
+  if (open(my $fh, '<:raw', '/dev/urandom')) {
+    read($fh, $out, $n);
+    close $fh;
+  }
+  if ($n != length $out) {
+    local ($@, $SIG{__DIE__});
+    $out = eval { require Crypt::URandom; Crypt::URandom::urandom($n) } // '';
+  }
+  $out .= Digest::SHA::sha256(join ' ', ++$DRAWS, $$, Time::HiRes::time(), times,
+    Scalar::Util::refaddr([]), $ENV{COMPUTERNAME} // '') while length($out) < $n;
+  return substr($out, 0, $n);
+}
+
+# Random bytes as hex digits, never all zeros.
+sub random_hex {
+  my ($n) = @_;
+  while (1) {
+    my $hex = unpack('H*', random_bytes($n));
+    return $hex if $hex =~ /[^0]/;
+  }
 }
 
 sub sleep_ms {

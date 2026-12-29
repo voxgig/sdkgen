@@ -7351,6 +7351,44 @@ The README and the `REFERENCE.md` of such a project name each switch where it is
 set, and its generated tests look for it there. If your project moves no switch,
 nothing changes.
 
+## Upgrade to 5.8.1
+
+Regenerate your SDK, then update the programs that use it, in either of these
+cases. Other projects need do nothing beyond [the safe path](#the-safe-path):
+
+- It uses the `idempotency` feature, in any language but PHP, Elixir, or Swift.
+- It is a C SDK, and a program makes calls with it on more than one thread.
+
+With `idempotency` on, an SDK sends an `Idempotency-Key` with each write. A
+server that knows such keys answers a second write under a known key with the
+first one's answer. Before this release an SDK could send a key twice. A
+`create` then returned an earlier record, or that of another program: nothing
+was created, and no error said so. When that happened depends on the language:
+
+| Language | When a key went out twice |
+| --- | --- |
+| C++, Zig, OCaml | In every run. Each program sent the same keys in the same order, and in C++ each client did. |
+| C, Rust | Where many programs started at nearly the same time. |
+| Perl | In processes forked from one that had made its client, and in a program that seeds `rand`. |
+| Python, Ruby, Go, Lua | In a program that seeds the generator of its language, and in Lua 5.3 in every run. |
+| JavaScript, TypeScript | In a program that replaces `Math.random` with a seeded function. |
+| Java, Kotlin, Scala, Clojure, C# | In processes restored from one snapshot of a running program, as some cloud platforms do to start faster. |
+
+Each key now comes from the system's random source, in the same form as before:
+24 hex digits. So do the ids that `clienttrack` sends. A `keygen` or an `idgen`
+of your own is called as before.
+
+If you ran a C++, Zig, or OCaml program with `idempotency` on, check the records
+it was to create. A server keeps a key for some time, often a day, and the first
+writes of a program that started again within that time may be missing.
+
+In a C program that has a client for each thread, a request could go out with the
+method of another thread's request. A `load` sent as `DELETE` removed the record,
+and a `remove` sent as `GET` removed nothing, though the call succeeded. That
+happened in 20 of 120,000 calls on two threads that did nothing else. Each call
+now sends its own method. Make the clients one after the other, before the
+threads start, since two made at once can still stop the program.
+
 ## Upgrade to 5.9.0
 
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
@@ -7414,6 +7452,12 @@ JavaScript before:
 - A function given as `system.fetch` whose `json` gives one value to several
   answers shares it between the entities those answers become. Let it give each
   answer a value of its own.
+
+In C, C++, Rust, Zig, and OCaml, a `list` made the entity of each record twice,
+and dropped one of the two. It now makes one. A hook of your own at
+`PostConstructEntity`, `SetData`, or `GetData` therefore runs once for each
+record of a `list`, where it ran twice. In C and Rust, a `list` of 100,000
+records takes about half the time.
 
 ### Expect the deadline of `timeout` to hold in Lua
 
@@ -7499,6 +7543,10 @@ SDK shows a program that frees everything it holds. After 20,000 loads and
 lists, such a program took 5 MB of memory, where it took 527 MB before, and its
 calls took no longer.
 
+A program can now make its clients on several threads at once, which could stop
+it before. Use each client, its entities, and their values on one thread at a
+time.
+
 If your project keeps an edited copy of a C template or component in its `.sdk`,
 move the edit into the new text, and don't keep the old file whole. A source of
 the SDK now includes `scope.h` in place of `sdk.h`. What it is handed is then
@@ -7514,6 +7562,104 @@ recorded, and released once, when the call ends:
 
 A source or a feature of your own that includes `sdk.h` needs no such edit. It
 frees what it takes, as a program does.
+
+### Expect a call to send every value in its JSON form
+
+This part is for the targets whose calls take values of any type: `ts`, `js`,
+`py`, `rb`, `php`, `perl`, `lua`, `go`, `java`, `kotlin`, `scala`, `csharp`,
+`clojure`, and `elixir`.
+
+If a program passed a date, an enum, a UUID, or a set, most of these targets sent
+`null` in its place, or its printed text, and no error said so. An `update` could
+clear a field on the server that way. Such a value now goes out in its JSON form:
+a date as its ISO 8601 text, a UUID as text, a set or an array as a list, and a
+map of any kind as an object. An entity of the SDK goes out as its data. The
+section "Values a call takes" in the `REFERENCE.md` of each target lists the types
+that it knows. What a hook of your own puts into the record, the match, the query,
+the path parameters, or the headers of a call goes out the same way.
+
+Look for these in your program:
+
+- Records that it wrote before. A field that it passed as such a value may be
+  empty there, or hold a text such as `~D[2026-01-02]`.
+- A hook or a feature of your own that reads `ctx.reqdata` or `ctx.reqmatch`. It
+  finds the JSON form there, so the text of a date and not the date.
+- A body with a value that has no JSON form, such as a map that holds itself, or
+  in most targets a function. It is no longer sent: the call fails with the code
+  `request_body_encode`, and the error names the place of the value.
+
+Four targets change in more than this:
+
+- In `rb`, `ctx.reqdata` and `ctx.reqmatch` hold their names as text, also where
+  the call gave symbols. A hook that reads `ctx.reqdata[:name]` has to read
+  `ctx.reqdata['name']`.
+- In `perl`, an object that overloads `""` goes out as that text, and one with a
+  `TO_JSON` method as what the method gives. Both went out as their own fields.
+- In `php`, an empty object goes out as `{}`, where it went out as `[]`.
+- In `lua`, the null of a JSON library goes out as `null`, where it went out as
+  `{}`.
+
+A fraction such as `1767225600.123456` keeps all its digits in a URL, a header and
+a form field of a `php` or `perl` SDK, where it had 14 or 15, and in a header of a
+`lua` SDK.
+
+### Expect a raw request to read every kind of map
+
+In the same targets, `direct` and `prepare` dropped headers, a query, path
+parameters, or a body that came in another type than the SDK's own, and took a
+method given as an enum or a symbol for `GET`. They now read them all. A query can
+also be a text, such as `a=1&b=2`, and a body that is a number or a boolean goes
+out as its JSON text.
+
+Where the headers, the query, or the path parameters are in a type that the call
+can't read, it fails with the code `request_args_invalid`. So does a call that
+gives a list as its `params`, which filled `{0}` and `{1}` in the path before.
+Pass a map with the names that the path has.
+
+In C, C++, OCaml, Rust, Swift, and Zig, a raw request dropped its headers, query,
+or path parameters where they were no map, without an error. A query given as a
+text now goes out, after the one in the path. Any other value but a map fails with
+the same code.
+
+### Expect a list in a path or a header as its items
+
+In every target, a list in a path or a header goes out in the form that OpenAPI
+calls `simple`: its items with commas between them, such as `a,b`. A map goes out
+as its names and values in turn. Most targets sent the printed text of the list,
+such as `[a,b]`. An empty list fills nothing, so a call that gives one for a path
+parameter fails with the code `url_param_missing`.
+
+A header that a call gives as a number or a boolean now goes out in every target.
+Many of them dropped it.
+
+In a query, a null inside a list or a map now goes out as an empty value in every
+target: the items `a`, null, and `b` under the name `q` go out as `q=a&q=&q=b`.
+Python sent the text `None` in its place, and most other targets sent `null`. To
+send nothing for such an item, leave it out of the list.
+
+### Expect a large id to keep its digits in Java, Kotlin, Scala, and Go
+
+An id larger than 9,007,199,254,740,992 lost its last digits in a path, a query,
+and a header. In Go, only the typed calls such as `LoadTyped` did so, and they
+lost them in a body too. For the id 9007199254740993, the call asked for
+9007199254740992, so a `load`, an `update`, or a `remove` reached another record.
+It now reaches the one that your program names. If your program passes such ids as
+numbers, check the records that it updated or removed.
+
+### Expect the failure of your own transport on an event stream
+
+A `system.fetch` of yours can answer a JSON call with an event stream, and its
+`json` can fail. In `perl`, `lua`, `java`, `kotlin`, `scala`, `csharp`, `clojure`,
+`elixir`, `cpp`, and `ocaml`, the call then returned the text as its record, and
+the failure was lost. The call now fails, as it does where such a function fails
+on a JSON answer. Only a text that is no JSON still becomes the record.
+
+### Read the code `fetch_no_transport` in C
+
+A C SDK has no transport of its own on Windows, nor for `https://` in a build made
+with `TLS=none`. A call without a `system.fetch` failed there with the code
+`fetch_transport`, and `retry` repeated it. The code is now `fetch_no_transport`,
+as in C++, Zig, and OCaml, and `retry` doesn't repeat it.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

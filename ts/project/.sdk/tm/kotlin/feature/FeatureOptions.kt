@@ -1,5 +1,6 @@
 package KOTLINPACKAGE.feature
 
+import java.security.SecureRandom
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
@@ -225,6 +226,18 @@ object FeatureOptions {
     }
     val v = fheaderGet(headers as Map<String, Any?>, name)
     return if (v is String) v else ""
+  }
+
+  private val RANDOM = SecureRandom()
+
+  // The system's random source as lowercase hex digits, never all zeros. The
+  // ordinary generators repeat in processes restored from one snapshot.
+  fun frandomHex(bytes: Int): String {
+    val buf = ByteArray(bytes)
+    do {
+      RANDOM.nextBytes(buf)
+    } while (buf.all { it.toInt() == 0 })
+    return buf.joinToString("") { String.format("%02x", it.toInt() and 0xff) }
   }
 
   // fparseInt parses a decimal string; def when unparseable.

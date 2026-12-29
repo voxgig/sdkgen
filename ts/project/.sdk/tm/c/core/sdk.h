@@ -1273,7 +1273,7 @@ voxgig_value* media_raw_body(voxgig_value* reqdata);
 // A server's event stream: text, and no record. A 204 or a 304 has no body.
 bool media_is_event_stream(int64_t status, voxgig_value* headers);
 voxgig_value* prepare_headers_util(Context* ctx);
-const char* prepare_method_util(Context* ctx); // static string
+const char* prepare_method_util(Context* ctx); // until this thread's next call
 voxgig_value* prepare_params_util(Context* ctx);
 char* prepare_path_util(Context* ctx); // malloc'd
 voxgig_value* prepare_query_util(Context* ctx);

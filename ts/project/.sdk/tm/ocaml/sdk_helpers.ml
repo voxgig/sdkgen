@@ -237,6 +237,14 @@ let random_hex4 () = Printf.sprintf "%04x" (Random.int 0x10000)
 let random_id16 () =
   random_hex4 () ^ random_hex4 () ^ random_hex4 () ^ random_hex4 ()
 
+(* A state the system seeds at each call. The default generator starts every
+   program with the same values, and repeats in one that seeds it. *)
+let random_state () : Random.State.t = Random.State.make_self_init ()
+
+let random_hex (bytes : int) : string =
+  let st = random_state () in
+  String.concat "" (List.init bytes (fun _ -> Printf.sprintf "%02x" (Random.State.int st 256)))
+
 (* val-as-string coercion (JS String(v)) *)
 let vstring (v : value) : string =
   match v with Str s -> s | Noval | Null -> "" | _ -> js_string v

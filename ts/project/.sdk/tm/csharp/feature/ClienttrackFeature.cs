@@ -103,13 +103,6 @@ public class ClienttrackFeature : BaseFeature
         {
             return idgen(kind);
         }
-        var id = string.Format("{0}-{1:x6}{2:x6}{3:x6}", kind[..1],
-            Random.Shared.Next(0x1000000), Random.Shared.Next(0x1000000),
-            Random.Shared.Next(0x1000000));
-        if (id.Length > 20)
-        {
-            id = id[..20];
-        }
-        return id;
+        return kind[..1] + "-" + FrandomHex(9);
     }
 }

@@ -3,6 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
+import { randomHex } from '../../utility/RandomUtility'
 
 
 // Idempotency keys for mutating operations. Adds an `Idempotency-Key`
@@ -86,8 +87,7 @@ class IdempotencyFeature extends BaseFeature {
     if ('function' === typeof keygen) {
       return keygen()
     }
-    const h = () => (1e7 * Math.random() | 0).toString(16)
-    return (h() + h() + h() + h()).padEnd(24, '0').slice(0, 24)
+    return randomHex(12)
   }
 }
 

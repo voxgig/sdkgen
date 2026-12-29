@@ -1,8 +1,6 @@
 package feature
 
 import (
-	"fmt"
-	"math/rand"
 	"strings"
 	"sync"
 
@@ -106,8 +104,5 @@ func (f *IdempotencyFeature) genkey() string {
 	if keygen, ok := f.options["keygen"].(func() string); ok {
 		return keygen()
 	}
-	key := fmt.Sprintf("%06x%06x%06x%06x",
-		rand.Intn(0x1000000), rand.Intn(0x1000000),
-		rand.Intn(0x1000000), rand.Intn(0x1000000))
-	return key[:24]
+	return frandomHex(12)
 }

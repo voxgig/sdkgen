@@ -95,10 +95,7 @@ sub _genkey {
   my ($self) = @_;
   my $keygen = $self->{options}{keygen};
   return $keygen->() if ref $keygen eq 'CODE';
-  my $h = sub { sprintf('%x', int(rand(0x10000000))) };
-  my $key = $h->() . $h->() . $h->() . $h->();
-  $key .= '0' x (24 - length $key) if length($key) < 24;
-  return substr($key, 0, 24);
+  return ProjectNameHelpers::random_hex(12);
 }
 
 1;

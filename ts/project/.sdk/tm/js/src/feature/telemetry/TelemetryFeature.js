@@ -1,16 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
-
-
-// W3C trace context: lowercase hex from the platform's random source, never all zeros.
-function randomHex(bytes) {
-  const buf = new Uint8Array(bytes)
-  do {
-    globalThis.crypto.getRandomValues(buf)
-  } while (buf.every((b) => 0 === b))
-  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('')
-}
+const { randomHex } = require('../../utility/RandomUtility')
 
 
 // Distributed-tracing telemetry. Opens a span per operation (PrePoint),

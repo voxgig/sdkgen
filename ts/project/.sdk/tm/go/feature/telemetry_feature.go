@@ -1,8 +1,6 @@
 package feature
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"sync"
 
 	"GOMODULE/core"
@@ -133,22 +131,7 @@ func (f *TelemetryFeature) id(kind string) string {
 		return idgen(kind)
 	}
 	if kind == "trace" {
-		return randomHex(16)
+		return frandomHex(16)
 	}
-	return randomHex(8)
-}
-
-// W3C trace context: lowercase hex from the platform's random source, never all zeros.
-func randomHex(n int) string {
-	buf := make([]byte, n)
-	for {
-		if _, err := rand.Read(buf); err != nil {
-			panic(err)
-		}
-		for _, b := range buf {
-			if b != 0 {
-				return hex.EncodeToString(buf)
-			}
-		}
-	}
+	return frandomHex(8)
 }
