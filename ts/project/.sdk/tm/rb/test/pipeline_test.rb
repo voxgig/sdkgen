@@ -982,6 +982,10 @@ class PipelineTest < Minitest::Test
     assert_equal [200, { "id" => "5 EUR", "n" => 1 }], ran.call("load", { "id" => "5 EUR" })
     assert_equal 200, ran.call("remove", { "id" => Money.new })[0]
     assert_equal 404, ran.call("load", { "id" => "5 EUR" })[0]
+    ran.call("create", { "id" => "caf\u00e9" })
+    ["caf\u00e9".encode("ISO-8859-1"), "caf\u00e9".b].each do |id|
+      assert_equal [200, { "id" => "caf\u00e9" }], ran.call("load", { "id" => id })
+    end
   end
 
   def test_passed_an_entity_in_a_record_goes_out_as_its_data
@@ -1055,6 +1059,14 @@ class PipelineTest < Minitest::Test
     assert_equal asked({}), asked(nil)
   end
 
+  def test_passed_a_text_goes_out_in_a_url_as_its_utf_8_whatever_its_encoding
+    [Encoding::UTF_8, Encoding::ISO_8859_1, Encoding::UTF_16LE].map { |encoding| "caf\u00e9".encode(encoding) }
+      .push("caf\u00e9".b).each do |text|
+      url = asked({ path: "x/{id}", params: { id: text }, query: { q: [text, "\u00e9"] } })[1]
+      assert url.end_with?("x/caf%C3%A9?q=caf%C3%A9&q=%C3%A9"), "#{text.encoding}: #{url}"
+    end
+  end
+
   def test_passed_a_query_given_as_text_follows_the_one_in_the_path
     url = asked({ path: "x?z=0#end", query: "q=1" })[1]
     assert_equal "?z=0&q=1#end", url[url.index("?")..]
@@ -1090,7 +1102,8 @@ class PipelineTest < Minitest::Test
 
   def test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives
     [["a b", "sid=a%20b"], [DAY, "sid=2026-01-02T03%3A04%3A05%2B09%3A00"], [Set[1, nil, :low], "sid=1; sid=null; sid=low"],
-     [Names.new({ b: 2.5, a: true }), "a=true; b=2.5"], [[], nil], [nil, nil]].each do |given, text|
+     [Names.new({ b: 2.5, a: true }), "a=true; b=2.5"], ["\u00e9".encode("ISO-8859-1"), "sid=%C3%A9"], [[], nil],
+     [nil, nil]].each do |given, text|
       ctx = make_ctx
       ctx.reqmatch = { "sid" => given }
       ctx.point = { "args" => { "cookie" => [{ "name" => "sid", "orig" => "sid", "kind" => "cookie" }] } }

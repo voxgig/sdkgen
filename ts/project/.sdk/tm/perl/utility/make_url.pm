@@ -68,7 +68,7 @@ $REGISTRY{make_url} = sub {
         return ('', $ctx->make_error('url_param_invalid',
           'URL path parameter ' . $key . ' cannot be "' . $text . '".'))
           if '.' eq $text || '..' eq $text;
-        my $encoded = join(',', map { Voxgig::Struct::escurl($_) } @sent);
+        my $encoded = join(',', map { ProjectNameHelpers::escurl($_) } @sent);
         s/\Q$placeholder\E/$encoded/g for $url, $tail;
         $resmatch->{$key} = $val;
       }
@@ -112,7 +112,7 @@ my %MAKE_URL_QUERY_DELIMITER = (
   spaceDelimited => '%20', pipeDelimited => '%7C', tabDelimited => '%09',
 );
 
-sub _make_url_esc { return Voxgig::Struct::escurl(ProjectNameHelpers::wire_text($_[0])) }
+sub _make_url_esc { return ProjectNameHelpers::escurl(ProjectNameHelpers::wire_text($_[0])) }
 
 # A query value as its parameter's style and explode send it, where OpenAPI's
 # default is form and exploded. An empty list or map sends nothing.

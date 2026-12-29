@@ -7841,6 +7841,20 @@ An earlier apidef writes documents that a server refuses where a type has no
 `id`, where a field returns a union, and where a mutation takes a list of input
 objects, such as `cartLinesAdd(lines:)` of the Shopify Storefront API.
 
+### Expect text outside ASCII in a Perl or Ruby URL as UTF-8
+
+A Perl SDK wrote the characters of a text into a URL by their code points, so a
+call for the id `日本` asked for `/planet/%65E5%672C`, which a server reads as
+`eE5g2C`. The path, the query, and a cookie argument now hold the bytes of the
+text's UTF-8, as they do in every other language. It makes no difference
+whether the program holds the text as characters or as those bytes. A string of
+other bytes is read as one character a byte, in a JSON body too. If your program
+encoded its ids by itself to get around this, it may stop.
+
+A Ruby SDK sent a string in another encoding, such as one read from a file in
+ISO-8859-1, as the bytes it holds. Its URLs and cookies now hold the text's
+UTF-8, as its JSON bodies always did, and test mode finds a record by such an id.
+
 ### Find the custom actions of an entity in every reference
 
 An endpoint that is no plain operation of its entity, such as

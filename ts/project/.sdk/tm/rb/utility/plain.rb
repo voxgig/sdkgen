@@ -286,7 +286,8 @@ module ProjectNameUtilities
     case val
     when Hash then val.transform_values { |item| sent_form(item) }
     when Array then val.map { |item| sent_form(item) }
-    when nil, true, false, String, Numeric then val
+    when String then utf8(val)
+    when nil, true, false, Numeric then val
     else kept?(val) ? val : val.to_s
     end
   end

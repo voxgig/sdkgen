@@ -520,6 +520,15 @@ const MEDIA_CASES: MediaCase[] = [
     },
   },
   {
+    name: 'a text outside ASCII goes out in a URL and in a cookie as its UTF-8 bytes',
+    entity: 'finding', op: 'update',
+    input: { id: 'é€😀', session_id: 'ü', verbose: '日本' },
+    expect: {
+      method: 'PUT', path: '/finding/%C3%A9%E2%82%AC%F0%9F%98%80/seen', accept: null, noBody: true,
+      cookies: ['SESSIONID=%C3%BC'], query: { verbose: '日本' },
+    },
+  },
+  {
     name: 'a write that declares no body and is given nothing sends none',
     entity: 'finding', op: 'create', input: {},
     expect: { method: 'POST', path: '/finding', accept: null, noBody: true },

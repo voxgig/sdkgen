@@ -494,6 +494,18 @@ sub asked {
   return defined $res->{err} ? $res->{err}{code} : $ASKED;
 }
 
+# A text outside ASCII goes out as the bytes of its UTF-8, however Perl holds it.
+{
+  my $euro = "caf\x{e9}\x{20ac}";
+  utf8::encode(my $bytes = $euro);
+  for my $form (['characters', $euro, 'caf%C3%A9%E2%82%AC'], ['bytes', $bytes, 'caf%C3%A9%E2%82%AC'],
+    ['one byte a character', "caf\xe9", 'caf%C3%A9']) {
+    my ($name, $text, $sent) = @$form;
+    like(asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $text }, 'query' => { $text => $text } }])->[1],
+      qr{/x/\Q$sent?$sent=$sent\E\z}, "a URL holds a text's UTF-8, given as $name");
+  }
+}
+
 {
   my $wanted = asked([{ 'path' => 'x/{id}', 'method' => 'POST', 'headers' => { 'x-a' => 'one' },
     'query' => { 'q' => [1, 2] }, 'params' => { 'id' => 7 } }]);
@@ -601,6 +613,14 @@ for my $case (
   is(defined $err ? "$err" : undef, undef, 'a call passes: the SDK\'s own transport takes what a hook left');
   is_deeply([$arrived[0]{content}, map { $arrived[0]{headers}{$_} } qw(x-a x-b x-c)], ["a\xe2\x98\xba", 'a,1', 'true', undef],
     'a call passes: it writes a header as text and reads a body in pieces whole');
+
+  utf8::upgrade(my $marked = "caf\xe9");
+  for my $form (['characters', $marked], ['bytes', "caf\xc3\xa9"], ['one byte a character', "caf\xe9"]) {
+    my ($name, $text) = @$form;
+    @arrived = ();
+    askable()->direct({ 'path' => 'x', 'method' => 'POST', 'body' => { 'name' => $text } });
+    is($arrived[0]{content}, qq({"name":"caf\xc3\xa9"}), "a JSON body holds a text's UTF-8, given as $name");
+  }
 }
 
 for my $case (
