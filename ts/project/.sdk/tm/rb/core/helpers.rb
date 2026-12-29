@@ -1,5 +1,7 @@
 # ProjectName SDK helpers
 
+require 'securerandom'
+
 module ProjectNameHelpers
   def self.to_map(v)
     v.is_a?(Hash) ? v : nil
@@ -23,6 +25,15 @@ module ProjectNameHelpers
     when Array then v.map { |x| options_copy(x) }
     when String then v.dup
     else v
+    end
+  end
+
+  # Bytes of the system's random source as hex digits, never all zeros. rand
+  # repeats in a program that seeds it.
+  def self.random_hex(nbytes)
+    loop do
+      hex = SecureRandom.hex(nbytes)
+      return hex if hex.match?(/[^0]/)
     end
   end
 end

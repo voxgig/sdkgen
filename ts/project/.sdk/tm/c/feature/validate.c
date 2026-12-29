@@ -41,14 +41,8 @@ typedef struct {
   void* on_invalid_ud;
 } ValidateFeature;
 
-// Built rather than written, so the backticks cannot be lost in an edit.
-static const char* validate_open_key(void) {
-  static char key[8];
-  if ('\0' == key[0]) {
-    snprintf(key, sizeof(key), "%c$OPEN%c", (char)96, (char)96);
-  }
-  return key;
-}
+// By its codes, so the backticks cannot be lost in an edit.
+static const char VALIDATE_OPEN_KEY[] = { 96, '$', 'O', 'P', 'E', 'N', 96, '\0' };
 
 // The entity name for the current op: the resolved entity when present, else
 // the operation's declared entity.
@@ -83,11 +77,10 @@ static voxgig_value* validate_close(voxgig_value* node) {
 
   if (voxgig_is_map(node)) {
     voxgig_map* m = voxgig_as_map(node);
-    const char* open = validate_open_key();
     voxgig_value* out = v_map();
     for (size_t i = 0; i < voxgig_map_len(m); i++) {
       const char* k = voxgig_map_key_at(m, i);
-      if (0 == strcmp(k, open)) continue;
+      if (0 == strcmp(k, VALIDATE_OPEN_KEY)) continue;
       setp(out, k, validate_close(voxgig_map_val_at(m, i)));
     }
     return out;

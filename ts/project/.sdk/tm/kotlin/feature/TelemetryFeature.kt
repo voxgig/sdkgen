@@ -1,6 +1,5 @@
 package KOTLINPACKAGE.feature
 
-import java.security.SecureRandom
 import java.util.function.Consumer
 import java.util.function.Function
 
@@ -121,20 +120,10 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
     if (ig is Function<*, *>) {
       return (ig as Function<String, String>).apply(kind)
     }
-    return randomHex(if ("trace" == kind) 16 else 8)
-  }
-
-  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
-  private fun randomHex(bytes: Int): String {
-    val buf = ByteArray(bytes)
-    do {
-      RANDOM.nextBytes(buf)
-    } while (buf.all { it.toInt() == 0 })
-    return buf.joinToString("") { String.format("%02x", it.toInt() and 0xff) }
+    return FeatureOptions.frandomHex(if ("trace" == kind) 16 else 8)
   }
 
   companion object {
     private const val TELEMETRY_SPAN_KEY = "telemetry_span"
-    private val RANDOM = SecureRandom()
   }
 }

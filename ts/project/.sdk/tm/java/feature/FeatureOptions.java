@@ -1,5 +1,6 @@
 package JAVAPACKAGE.feature;
 
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -243,6 +244,23 @@ final class FeatureOptions {
     }
     Object v = fheaderGet((Map<String, Object>) headers, name);
     return v instanceof String ? (String) v : "";
+  }
+
+  private static final SecureRandom RANDOM = new SecureRandom();
+
+  // The system's random source as lowercase hex digits, never all zeros. The
+  // ordinary generators repeat in processes restored from one snapshot.
+  static String frandomHex(int bytes) {
+    byte[] buf = new byte[bytes];
+    StringBuilder out = new StringBuilder();
+    while (out.length() == 0 || out.chars().allMatch((c) -> c == '0')) {
+      RANDOM.nextBytes(buf);
+      out.setLength(0);
+      for (byte b : buf) {
+        out.append(String.format("%02x", b & 0xff));
+      }
+    }
+    return out.toString();
   }
 
   // fparseInt parses a decimal string; def when unparseable.

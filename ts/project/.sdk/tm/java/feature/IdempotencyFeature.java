@@ -4,7 +4,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.core.Context;
@@ -110,10 +109,6 @@ public class IdempotencyFeature extends BaseFeature {
     if (this.options.get("keygen") instanceof Supplier) {
       return String.valueOf(((Supplier<Object>) this.options.get("keygen")).get());
     }
-    ThreadLocalRandom r = ThreadLocalRandom.current();
-    String key = String.format("%06x%06x%06x%06x",
-        r.nextInt(0x1000000), r.nextInt(0x1000000),
-        r.nextInt(0x1000000), r.nextInt(0x1000000));
-    return key.substring(0, 24);
+    return FeatureOptions.frandomHex(12);
   }
 }

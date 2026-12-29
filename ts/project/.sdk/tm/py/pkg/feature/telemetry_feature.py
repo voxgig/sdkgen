@@ -1,10 +1,10 @@
 # ProjectName SDK telemetry feature
 
 from __future__ import annotations
-import os
 import threading
 import time
 
+from projectname_sdk.core.helpers import random_hex
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
@@ -129,18 +129,10 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
         idgen = self.options.get("idgen")
         if callable(idgen):
             return idgen(kind)
-        return _random_hex(16 if kind == "trace" else 8)
+        return random_hex(16 if kind == "trace" else 8)
 
     def _now(self):
         now = self.options.get("now")
         if callable(now):
             return now()
         return time.time() * 1000
-
-
-# W3C trace context: lowercase hex from the platform's random source, never all zeros.
-def _random_hex(nbytes):
-    while True:
-        buf = os.urandom(nbytes)
-        if any(buf):
-            return buf.hex()

@@ -13,6 +13,7 @@
 -- string key `span["end"]`.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 
 local TelemetryFeature = {}
 TelemetryFeature.__index = TelemetryFeature
@@ -144,29 +145,12 @@ function TelemetryFeature:_close(ctx, ok)
 end
 
 
--- W3C trace context: lowercase hex from the platform's random source, never all
--- zeros. Where /dev/urandom cannot be read, math.random stands in.
-local function random_hex(nbytes)
-  while true do
-    local f = io.open("/dev/urandom", "rb")
-    local buf = f and f:read(nbytes) or ""
-    if f then f:close() end
-    local hex = {}
-    for i = 1, nbytes do
-      local b = buf:byte(i) or math.random(0, 255)
-      hex[i] = string.format("%02x", b)
-    end
-    local out = table.concat(hex)
-    if out:find("[^0]") then return out end
-  end
-end
-
 function TelemetryFeature:_id(kind)
   local idgen = self.options["idgen"]
   if type(idgen) == "function" then
     return idgen(kind)
   end
-  return random_hex(kind == "trace" and 16 or 8)
+  return helpers.random_hex(kind == "trace" and 16 or 8)
 end
 
 
