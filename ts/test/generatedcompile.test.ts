@@ -3557,6 +3557,96 @@ int main(void) {
   })
 
 
+  // All clients read one parsed config, which no thread may count down to nothing.
+  test('c: clients made on four threads at once each get their own answers', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return t.skip('no C toolchain')
+    if (!cHasHeaders(cc, ['pthread.h'])) return t.skip('no pthread.h here')
+
+    const sdkroot = Path.join(tmp, 'c-clients')
+    await generateTo('c', sdkroot)
+    Fs.writeFileSync(Path.join(sdkroot, 'clients.c'), `#include "api.h"
+
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char* const NAMES[] = { "zero", "one", "two", "three" };
+
+typedef struct { const char* name; int right; } Job;
+
+static voxgig_value* answer(void* name, voxgig_value* args) {
+  (void)args;
+  voxgig_value* body = v_map();
+  voxgig_map_set(voxgig_as_map(body), "id", v_str("p01"));
+  voxgig_map_set(voxgig_as_map(body), "title", v_str((const char*)name));
+  voxgig_value* out = v_map();
+  voxgig_map_set(voxgig_as_map(out), "status", v_num(200));
+  voxgig_map_set(voxgig_as_map(out), "statusText", v_str("OK"));
+  voxgig_map_set(voxgig_as_map(out), "headers", v_map());
+  voxgig_map_set(voxgig_as_map(out), "json", json_thunk(body));
+  voxgig_release(body);
+  return out;
+}
+
+static void* work(void* arg) {
+  Job* job = (Job*)arg;
+  for (int c = 0; c < 4; c++) {
+    PNError* err = NULL;
+    voxgig_value* system = v_map();
+    voxgig_map_set(voxgig_as_map(system), "fetch", vfn(answer, (void*)job->name));
+    voxgig_value* opts = v_map();
+    voxgig_map_set(voxgig_as_map(opts), "system", system);
+    DemoSDK* client = demo_sdk_new(opts, &err);
+    voxgig_release(opts);
+    if (NULL == client) return NULL;
+    Entity* planet = demo_planet(client, NULL);
+    voxgig_value* match = v_map();
+    voxgig_map_set(voxgig_as_map(match), "id", v_str("p01"));
+    for (int i = 0; i < 50; i++) {
+      planet->vt->load(planet, match, NULL, &err);
+      if (NULL != err) return NULL;
+      voxgig_value* data = planet->vt->data(planet, NULL);
+      const char* title = get_str(data, "title");
+      if (NULL != title && 0 == strcmp(job->name, title)) job->right++;
+      voxgig_release(data);
+    }
+    voxgig_release(match);
+    entity_free(planet);
+    demo_sdk_free(client);
+  }
+  return NULL;
+}
+
+int main(void) {
+  pthread_t threads[4];
+  Job jobs[4];
+  for (int i = 0; i < 4; i++) {
+    jobs[i] = (Job){ NAMES[i], 0 };
+    pthread_create(&threads[i], NULL, work, &jobs[i]);
+  }
+  for (int i = 0; i < 4; i++) {
+    pthread_join(threads[i], NULL);
+    printf("%s: %d\\n", jobs[i].name, jobs[i].right);
+  }
+  return 0;
+}
+`)
+
+    const built = run(make, ['CC=' + cc, 'build'], sdkroot)
+    ok(built.ok, 'c: the SDK did not build:\n' + tail(built.out))
+    const libs = run(make, ['-s', '--no-print-directory', 'CC=' + cc, 'ldlibs'], sdkroot)
+      .out.trim().split(/\s+/)
+    const linked = run(cc, ['-std=c11', '-D_GNU_SOURCE', '-pthread', '-I', 'core', '-I',
+      Path.join('utility', 'struct'), 'clients.c', 'libsdk.a', ...libs, '-o', 'clients.out'], sdkroot)
+    ok(linked.ok, 'c: the program did not build:\n' + tail(linked.out))
+    const ran = run(Path.join(sdkroot, 'clients.out'), [], sdkroot)
+    strictEqual(ran.out.replace(/\r\n/g, '\n').trim(), 'zero: 200\none: 200\ntwo: 200\nthree: 200',
+      'c: clients made at once answered wrong')
+  })
+
+
   test('c: the default transport verifies a TLS server, pinned or not', async (t) => {
     const make = toolchain('make')
     const cc = cCompiler()

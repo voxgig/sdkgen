@@ -55,7 +55,7 @@ tm/c/core/ascii.h 43584bed44d4
 tm/c/core/context.c b81d74befe97
 tm/c/core/control.c ed1da8cc9194
 tm/c/core/error.c 01a318042338
-tm/c/core/helpers.c f5da1876aa5a
+tm/c/core/helpers.c a4145eabf6c9
 tm/c/core/noted.h ba30ee2a5f3a
 tm/c/core/operation.c a682a284d0c7
 tm/c/core/point.c 77f7aaddcc50
