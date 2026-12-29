@@ -17,6 +17,8 @@ func transformRequestUtil(ctx *core.Context) any {
 		spec.Step = "reqform"
 	}
 
+	// A hook may have set it.
+	ctx.Reqdata = core.NameMap(ctx.Reqdata)
 	data := omitKeys(ctx.Reqdata, routedArgNames(ctx))
 
 	transform := core.ToMapAny(vs.GetProp(point, "transform"))

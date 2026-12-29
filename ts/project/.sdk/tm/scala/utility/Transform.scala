@@ -8,6 +8,8 @@ object TransformRequest {
   def transformRequest(ctx: Context): Object = {
     if (ctx.spec != null) ctx.spec.step = "reqform"
 
+    // A hook may have set it.
+    ctx.reqdata = Helpers.toMapAny(Plain.plain(ctx.reqdata))
     val reqdata = omit(ctx.reqdata, routedArgNames(ctx))
 
     val transform = Helpers.toMapAny(Struct.getprop(ctx.point, "transform"))

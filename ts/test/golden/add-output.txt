@@ -273,7 +273,7 @@ tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
-tm/clojure/src/sdk/core.clj 612f4dca1088
+tm/clojure/src/sdk/core.clj 10b28da5bd93
 tm/clojure/src/sdk/features.clj d228a8d5a574
 tm/clojure/src/sdk/make_options.clj 5f5993f3c905
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
@@ -290,7 +290,7 @@ tm/clojure/test/sdk/test/feature/secrets.clj 294230dbaac2
 tm/clojure/test/sdk/test/netsim.clj 656d38e281f6
 tm/clojure/test/sdk/test/omni.clj 8a1062dba551
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
-tm/clojure/test/sdk/test/pipeline.clj ec270f1b520e
+tm/clojure/test/sdk/test/pipeline.clj 3fdb393c9342
 tm/clojure/test/sdk/test/primary.clj 2061418e93f3
 tm/clojure/test/sdk/test/struct_corpus.clj 5ab1267b1745
 tm/clojure/test/sdk/test_runner.clj aba4d2639419
@@ -539,7 +539,7 @@ tm/csharp/test/FileContentTest.cs 42ac51579409
 tm/csharp/test/NetsimTest.cs 78caad9dd1e5
 tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
-tm/csharp/test/PipelineTest.cs e5cb74ddbcaa
+tm/csharp/test/PipelineTest.cs 13d964eaf34a
 tm/csharp/test/PrimaryUtilityTest.cs 4adf7793d17c
 tm/csharp/test/Runner.cs c917898466a6
 tm/csharp/test/SharedConfigTest.cs 679dba883350
@@ -557,7 +557,7 @@ tm/csharp/utility/Fetcher.cs d90e40d32199
 tm/csharp/utility/Graphql.cs 6b8bdb457f11
 tm/csharp/utility/MakeContext.cs d3279f4ed96d
 tm/csharp/utility/MakeError.cs fa4b230a859c
-tm/csharp/utility/MakeFetchDef.cs 9b03ec414fa1
+tm/csharp/utility/MakeFetchDef.cs c847a83383aa
 tm/csharp/utility/MakeOptions.cs 2182e46aeddc
 tm/csharp/utility/MakePoint.cs 1585f0969813
 tm/csharp/utility/MakeRequest.cs 5dfabedb56d0
@@ -581,7 +581,7 @@ tm/csharp/utility/ResultBasic.cs 39ff1a3793a6
 tm/csharp/utility/ResultBody.cs ace3d67b6379
 tm/csharp/utility/ResultHeaders.cs e593a27709b5
 tm/csharp/utility/Transfer.cs 9dd27037b367
-tm/csharp/utility/TransformRequest.cs 600101d2cc27
+tm/csharp/utility/TransformRequest.cs 816e4c685880
 tm/csharp/utility/TransformResponse.cs 2cdb732f954c
 tm/csharp/utility/codec/FormCodec.cs 3ea2b42bf6c8
 tm/csharp/utility/codec/HandleCodec.cs 0163688e17ba
@@ -661,13 +661,13 @@ tm/elixir/lib/projectname/helpers.ex 337d2770c38a
 tm/elixir/lib/projectname/json.ex 805a7bf46f60
 tm/elixir/lib/projectname/make_context.ex bccc11ec52a6
 tm/elixir/lib/projectname/make_error.ex b63bf956e320
-tm/elixir/lib/projectname/make_fetch_def.ex c55d5c6587f4
+tm/elixir/lib/projectname/make_fetch_def.ex 354807696f41
 tm/elixir/lib/projectname/make_options.ex 10994199be0f
 tm/elixir/lib/projectname/make_point.ex 3cb9c5684ac6
 tm/elixir/lib/projectname/make_request.ex 0454cb1bb421
 tm/elixir/lib/projectname/make_response.ex cece2f009f62
 tm/elixir/lib/projectname/make_result.ex a20bdadf178e
-tm/elixir/lib/projectname/make_spec.ex 2566cdfd3f2e
+tm/elixir/lib/projectname/make_spec.ex 87f0c4214e51
 tm/elixir/lib/projectname/make_url.ex 44a6a612139f
 tm/elixir/lib/projectname/media.ex 903a72c04906
 tm/elixir/lib/projectname/op_key.ex 5a989f43fd0a
@@ -698,7 +698,7 @@ tm/elixir/test/feature_test.exs de1a5864dca0
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 9aa0529e2fb8
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
-tm/elixir/test/pipeline_test.exs bc2af34f96f9
+tm/elixir/test/pipeline_test.exs f3a50076d876
 tm/elixir/test/primary_utility_test.exs 326fe55a36a2
 tm/elixir/test/shared_config_test.exs a5bf221da840
 tm/elixir/test/stream_test.exs 8fc821e59b95
@@ -795,8 +795,8 @@ tm/go/test/omni/omni.go e352bc323de5
 tm/go/test/omni/util.go 7f827091a81f
 tm/go/test/omniresolver_test.go fc716e3b1001
 tm/go/test/omnismoke_test.go 5e50937ee9ef
-tm/go/test/pipeline_test.go 415cc202cbba
-tm/go/test/plain_test.go 543c8d69f7ca
+tm/go/test/pipeline_test.go a9c237426e9c
+tm/go/test/plain_test.go 2c9be3f8aa02
 tm/go/test/primary_utility_test.go b0fd7521f168
 tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
@@ -818,7 +818,7 @@ tm/go/utility/fetcher.go 47895a451428
 tm/go/utility/graphql.go fc97d90ca808
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 783b316515f4
-tm/go/utility/make_fetch_def.go e678fbce86b6
+tm/go/utility/make_fetch_def.go c7c5351ccb15
 tm/go/utility/make_options.go d42d05a87a85
 tm/go/utility/make_point.go 88d8a53e22ec
 tm/go/utility/make_request.go 947548c634f6
@@ -842,7 +842,7 @@ tm/go/utility/result_headers.go 1bf8bf65b390
 tm/go/utility/struct/voxgigstruct.go 4332da0dc300
 tm/go/utility/transfer.go ddbcd9367e4b
 tm/go/utility/transfer_test.go d44ea42ef3cc
-tm/go/utility/transform_request.go 4ab7624cc6bb
+tm/go/utility/transform_request.go d8b5a099fc2a
 tm/go/utility/transform_response.go e2c68c7d7b6a
 
 ## target go-cli
@@ -963,7 +963,7 @@ tm/java/test/FileContentTest.java 8b170dea9b17
 tm/java/test/NetsimTest.java a3a252748bc6
 tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
-tm/java/test/PipelineTest.java 6bc0dda6fb94
+tm/java/test/PipelineTest.java 959e45172c19
 tm/java/test/PrimaryUtilityTest.java ec1db1325d0d
 tm/java/test/RunnerSupport.java 69df15c3468a
 tm/java/test/SharedConfigTest.java 5413f07a9079
@@ -986,7 +986,7 @@ tm/java/utility/Graphql.java ee4d4af063d5
 tm/java/utility/Json.java 713096c771da
 tm/java/utility/MakeContext.java c7789b287936
 tm/java/utility/MakeError.java 5698aa3b3249
-tm/java/utility/MakeFetchDef.java 5bbe6ba7c019
+tm/java/utility/MakeFetchDef.java e668f7749586
 tm/java/utility/MakeOptions.java 4d42ffe9951c
 tm/java/utility/MakePoint.java 5421967cd71e
 tm/java/utility/MakeRequest.java 4ccf68ba305d
@@ -1010,7 +1010,7 @@ tm/java/utility/ResultBasic.java 634fc934c946
 tm/java/utility/ResultBody.java f5449a34c8a6
 tm/java/utility/ResultHeaders.java 9fab31e3503b
 tm/java/utility/Transfer.java 5374422cdb3d
-tm/java/utility/TransformRequest.java 40ad793c155d
+tm/java/utility/TransformRequest.java 5522b40a862b
 tm/java/utility/TransformResponse.java 342dd1702956
 tm/java/utility/codec/FormCodec.java 36c51f6b780c
 tm/java/utility/codec/HandleCodec.java f29dc866b997
@@ -1098,7 +1098,7 @@ tm/js/src/utility/FetcherUtility.js 013d1b43f615
 tm/js/src/utility/GraphqlUtility.js b09988a208ce
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
-tm/js/src/utility/MakeFetchDefUtility.js 16e0c66678b5
+tm/js/src/utility/MakeFetchDefUtility.js f03a9258c0d3
 tm/js/src/utility/MakeOptionsUtility.js 7c946e6af9bf
 tm/js/src/utility/MakePointUtility.js 2dda829e244e
 tm/js/src/utility/MakeRequestUtility.js 2d307907a1ff
@@ -1125,7 +1125,7 @@ tm/js/src/utility/ResultBodyUtility.js 0192da217df2
 tm/js/src/utility/ResultHeadersUtility.js fdce9805b2e9
 tm/js/src/utility/StructUtility.js a97ebbb616e4
 tm/js/src/utility/TransferUtility.js a6bef4bcf829
-tm/js/src/utility/TransformRequestUtility.js e315ec41c049
+tm/js/src/utility/TransformRequestUtility.js 1e08c6189ee6
 tm/js/src/utility/TransformResponseUtility.js 8b13daf2caab
 tm/js/src/utility/Utility.js 1c8eb4862f7f
 tm/js/src/utility/codec/FormCodec.js 4abe9781c737
@@ -1148,7 +1148,7 @@ tm/js/test/live-scenarios.js 9a1909229845
 tm/js/test/netsim.test.js cbf1a50c2b59
 tm/js/test/omni.js 345514561303
 tm/js/test/omni.test.js 0ddeaba756b9
-tm/js/test/pipeline.test.js 16c23accca21
+tm/js/test/pipeline.test.js 1562919e4ffc
 tm/js/test/sdk-test-control.json 91aad509f363
 tm/js/test/sharedconfig.test.js badcc0873112
 tm/js/test/utility.js b5c8d83ad502
@@ -1245,7 +1245,7 @@ tm/kotlin/test/FileContentTest.kt d57473d7c237
 tm/kotlin/test/NetsimTest.kt 0dc5244d5ea4
 tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
-tm/kotlin/test/PipelineTest.kt fc437481ef62
+tm/kotlin/test/PipelineTest.kt 01a913612bcf
 tm/kotlin/test/PrimaryUtilityTest.kt a745f17660c4
 tm/kotlin/test/RunnerSupport.kt 231ce038139f
 tm/kotlin/test/ServerVariableTest.kt 5fc3677293a1
@@ -1268,7 +1268,7 @@ tm/kotlin/utility/Graphql.kt a11645f053e2
 tm/kotlin/utility/Json.kt b9e11470b265
 tm/kotlin/utility/MakeContext.kt 9427aebf13c1
 tm/kotlin/utility/MakeError.kt 36ca236ed01e
-tm/kotlin/utility/MakeFetchDef.kt d7211c3099af
+tm/kotlin/utility/MakeFetchDef.kt 1b2c6d59ef2b
 tm/kotlin/utility/MakeOptions.kt 8bed5b308dce
 tm/kotlin/utility/MakePoint.kt 2237ae93c813
 tm/kotlin/utility/MakeRequest.kt 1bcbe47b942b
@@ -1292,7 +1292,7 @@ tm/kotlin/utility/ResultBasic.kt 2f8adb8364f4
 tm/kotlin/utility/ResultBody.kt f958c7192fb8
 tm/kotlin/utility/ResultHeaders.kt 5cc805973db8
 tm/kotlin/utility/Transfer.kt e260436a69f0
-tm/kotlin/utility/TransformRequest.kt afded4bcc457
+tm/kotlin/utility/TransformRequest.kt 28f2a29d7499
 tm/kotlin/utility/TransformResponse.kt a1076459d776
 tm/kotlin/utility/codec/FormCodec.kt f7b0715d65ca
 tm/kotlin/utility/codec/HandleCodec.kt f03c8aeb147f
@@ -2327,7 +2327,7 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala ab4f052a9b60
-tm/scala/sdktest/SdkTestMain.scala 019c74a9bc1b
+tm/scala/sdktest/SdkTestMain.scala 2a7854b7b725
 tm/scala/sdktest/SdkTestSupport.scala 56b397dfb876
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
@@ -2367,7 +2367,7 @@ tm/scala/utility/FeatureUtils.scala a0bcdd4c33c4
 tm/scala/utility/Fetcher.scala 33b68ec47e52
 tm/scala/utility/Graphql.scala be39f9134d5d
 tm/scala/utility/Json.java dd5c2c0f42a2
-tm/scala/utility/Make.scala 0d09928eda06
+tm/scala/utility/Make.scala 2ef3e13c7177
 tm/scala/utility/MakeOptions.scala 1035842ec3c0
 tm/scala/utility/MakeSpec.scala 86c622155769
 tm/scala/utility/Media.scala f6752f4334cf
@@ -2379,7 +2379,7 @@ tm/scala/utility/Register.scala cffd56fe8bb2
 tm/scala/utility/Results.scala d2f920948e25
 tm/scala/utility/StructUtility.scala 2dc27377f838
 tm/scala/utility/Transfer.scala c52c4c299b8d
-tm/scala/utility/Transform.scala 88a48eeb5661
+tm/scala/utility/Transform.scala 4afd27c6fa56
 tm/scala/utility/codec/FormCodec.scala 97fb0d1c1fa1
 tm/scala/utility/codec/HandleCodec.scala 603aea4da45d
 tm/scala/utility/codec/MultipartCodec.scala 16f0eb9f7a7b
@@ -2591,7 +2591,7 @@ tm/ts/src/utility/FetcherUtility.ts 4f1ef25a96ac
 tm/ts/src/utility/GraphqlUtility.ts 21387434c5d4
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
-tm/ts/src/utility/MakeFetchDefUtility.ts 6088e4885f83
+tm/ts/src/utility/MakeFetchDefUtility.ts 5ebf92dbb7bb
 tm/ts/src/utility/MakeOptionsUtility.ts 7303b3fda281
 tm/ts/src/utility/MakePointUtility.ts 59312718945c
 tm/ts/src/utility/MakeRequestUtility.ts 04b5e7e4bd1d
@@ -2618,7 +2618,7 @@ tm/ts/src/utility/ResultBodyUtility.ts a71c63359c06
 tm/ts/src/utility/ResultHeadersUtility.ts 3324ad7c75f2
 tm/ts/src/utility/StructUtility.ts d9559121fc2d
 tm/ts/src/utility/TransferUtility.ts b7c3cb7e478c
-tm/ts/src/utility/TransformRequestUtility.ts 011dcb54c274
+tm/ts/src/utility/TransformRequestUtility.ts 0328002e57d3
 tm/ts/src/utility/TransformResponseUtility.ts 873238e3e426
 tm/ts/src/utility/Utility.ts 14c85c4fc7e4
 tm/ts/src/utility/codec/FormCodec.ts e7330a16d504
@@ -2641,7 +2641,7 @@ tm/ts/test/live-scenarios.ts 2e59ade69a4b
 tm/ts/test/netsim.test.ts baf69fae0d23
 tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 4547922e163b
-tm/ts/test/pipeline.test.ts aa7079b9baf2
+tm/ts/test/pipeline.test.ts 05fd3883fd9e
 tm/ts/test/sdk-test-control.json fc9f12dbb98c
 tm/ts/test/sharedconfig.test.ts 73420f720137
 tm/ts/test/tsconfig.json 919b2e464c0b

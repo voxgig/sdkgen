@@ -13,6 +13,10 @@ public static partial class SdkUtility
 
         spec.Step = "prepare";
 
+        // A hook may have set these.
+        spec.Params = Helpers.ToMapAny(Plain(spec.Params)) ?? new();
+        spec.Query = Helpers.ToMapAny(Plain(spec.Query)) ?? new();
+
         var url = ctx.Utility!.MakeUrl(ctx);
 
         spec.Url = url;

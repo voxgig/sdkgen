@@ -30,6 +30,10 @@ function makeFetchDef(ctx) {
 
   spec.step = 'prepare'
 
+  // A hook may have set these.
+  spec.params = plain(spec.params)
+  spec.query = plain(spec.query)
+
   const url = makeUrl(ctx)
   if (url instanceof Error) {
     return url

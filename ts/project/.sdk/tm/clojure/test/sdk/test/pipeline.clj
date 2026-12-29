@@ -514,12 +514,15 @@
 
 ;; Gives each operation an endpoint of the test's own. Its hooks are the
 ;; test's alone, so no feature of the project takes a part.
-(defn- path-client [& {:keys [clean res hook record]
-                       :or {clean true res "`body.items`" hook (fn [_]) record path-record}}]
+(defn- path-client [& {:keys [clean res hook before record]
+                       :or {clean true res "`body.items`" hook (fn [_]) before (fn [_]) record path-record}}]
   (let [off #(vs/jm "active" false)
         sent (atom [])
+        asked (atom nil)
         seen (atom nil)
-        fetch (fn [_url fetchdef]
+        fetch (fn [url fetchdef]
+                (reset! asked (into [url (vs/getprop fetchdef "body")]
+                                    (map #(vs/getprop (vs/getprop fetchdef "headers") %) ["v" "w"])))
                 (swap! sent conj (vs/getprop fetchdef "body"))
                 [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm "items" (record)))) nil])
         sdk (client/make-sdk (t/at-path (vs/jm "base" "http://path.test" "auth" (off) "clean" (vs/jm "active" clean)
@@ -533,8 +536,9 @@
                                                 (vs/jm "method" (if (= "load" (core/op-name (core/oget ctx :op))) "GET" "POST")
                                                        "parts" (vs/jt "a") "params" (vs/jt) "args" (vs/jm)
                                                        "transform" (vs/jm "req" "`reqdata`" "res" res))))
+                    "PreSpec" (fn [ctx] (before ctx))
                     "PreRequest" (fn [ctx] (hook ctx))})])
-    {:sdk sdk :sent sent :seen seen}))
+    {:sdk sdk :sent sent :asked asked :seen seen}))
 
 ;; The operation on the first entity that has it: that entity, or nil.
 (defn- path-run [{:keys [sdk]} opname arg & [ctrl]]
@@ -731,6 +735,42 @@
                                      (let [err (core/ex->sdk e)] (str (:code err) " " (:msg err)))))]]
              (t/is-true (or (nil? said) (refused? said)) (str opname ": " said)))
            (t/is-true (< (- (System/nanoTime) start) 5000000000) "in time"))))
+  (chk "passed-what-a-hook-sets-is-read-as-what-a-call-passes"
+       (fn []
+         (let [at "2026-01-02T03:04:05Z"
+               text "2026-01-02T03%3A04%3A05Z"
+               query (str "?v=" text "&w=1&w=2")
+               all (vec (repeatedly 40 vs/jm))
+               ran (fn [run opname ctrl]
+                     (try (when (path-run run opname (vs/jm) ctrl) "sent")
+                          (catch Exception e (str (:msg (core/ex->sdk e))))))]
+           (doseq [one all] (.put ^java.util.Map one "near" (java.util.ArrayList. ^java.util.Collection all)))
+           (doseq [[place want] {:reqdata (str "{\"v\":\"" at "\",\"w\":[1,2]}") :reqmatch query :query query
+                                 :params (str "/" text "/1,2") :headers (str " " at " 1,2")}
+                   :let [held (atom {:v (java.time.Instant/parse at) :w [1 2]})
+                         opname (if (= :reqdata place) "create" "load")
+                         before (fn [ctx]
+                                  (case place
+                                    (:reqdata :reqmatch) (core/oset! ctx place @held)
+                                    :headers (core/oset! (core/oget ctx :ctrl) :headers @held)
+                                    nil))
+                         hook (fn [ctx]
+                                (let [spec (core/oget ctx :spec)]
+                                  (when (#{:query :params} place) (core/oset! spec place @held))
+                                  (when (= :params place)
+                                    (core/oset! spec :path (str (core/oget spec :path) "/{v}/{w}")))))
+                         run (path-client :before before :hook hook)
+                         said (ran run opname nil)]
+                   :when (some? said)
+                   :let [sent (clojure.string/join " " (into [said] @(:asked run)))
+                         _ (swap! held assoc :v (first all))
+                         start (System/nanoTime)
+                         said (ran run opname (vs/jm "explain" (vs/jm "on" true)))]]
+             (t/is-true (clojure.string/includes? sent want) (str place ": " sent))
+             (t/is-true (if (= "load" opname) (= "sent" said)
+                            (clojure.string/includes? said "\"v.near.0\" has no JSON form (a circular reference)"))
+                        (str place ": " said))
+             (t/is-true (< (- (System/nanoTime) start) 5000000000) (str place " in time"))))))
   (chk "passed-a-whole-body-json-has-no-form-for-is-the-transports-to-send"
        (fn []
          (let [body (java.net.http.HttpRequest$BodyPublishers/ofString "a=1")

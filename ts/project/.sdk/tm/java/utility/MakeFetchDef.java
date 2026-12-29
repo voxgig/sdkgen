@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
 
@@ -24,6 +25,10 @@ final class MakeFetchDef {
     }
 
     spec.step = "prepare";
+
+    // A hook may have set these.
+    spec.params = Helpers.toMapAny(Plain.plain(spec.params));
+    spec.query = Helpers.toMapAny(Plain.plain(spec.query));
 
     String url = ctx.utility.makeUrl.apply(ctx);
 

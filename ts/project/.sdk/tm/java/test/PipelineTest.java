@@ -1448,6 +1448,54 @@ public class PipelineTest {
   }
 
   @Test
+  public void passed_whatAHookSetsIsReadAsWhatACallPasses() {
+    String at = "2026-01-02T03:04:05Z";
+    String text = "2026-01-02T03%3A04%3A05Z";
+    Map<String, String> places = Map.of("reqdata", "{\"v\":\"" + at + "\",\"w\":[1,2]}",
+        "reqmatch", "?v=" + text + "&w=1&w=2", "query", "?v=" + text + "&w=1&w=2",
+        "params", "/" + text + "/1,2", "headers", " " + at + " 1,2");
+    places.forEach((place, wanted) -> {
+      String op = "reqdata".equals(place) ? "create" : "load";
+      String stage = Set.of("query", "params").contains(place) ? "PreRequest" : "PreSpec";
+      Map<String, Object> val = fhMap("v", Instant.parse(at), "w", new int[] {1, 2});
+      Driven driven = new Driven("`body.items`", true);
+      driven.hook = (hooked, name) -> {
+        if (stage.equals(name)) {
+          switch (place) {
+            case "reqdata" -> hooked.reqdata = new LinkedHashMap<>(val);
+            case "reqmatch" -> hooked.reqmatch = new LinkedHashMap<>(val);
+            case "headers" -> hooked.ctrl.headers = new LinkedHashMap<>(val);
+            case "query" -> hooked.spec.query = new LinkedHashMap<>(val);
+            default -> {
+              hooked.spec.params = new LinkedHashMap<>(val);
+              hooked.spec.path += "/{v}/{w}";
+            }
+          }
+        }
+      };
+      if (null == driven.run(op, fhMap(), null)) {
+        return;
+      }
+      Object headers = driven.asked.get("headers");
+      String sent = driven.asked.get("url") + " " + driven.asked.get("body") + " "
+          + Struct.getprop(headers, "v", null) + " " + Struct.getprop(headers, "w", null);
+      assertTrue(sent.contains(wanted), place + ": " + sent);
+
+      val.put("v", linked());
+      long start = System.nanoTime();
+      try {
+        driven.run(op, fhMap(), fhMap("explain", fhMap("on", true)));
+        assertEquals("load", op);
+      }
+      catch (RuntimeException err) {
+        assertTrue(err.getMessage().contains("\"v.near.0\" has no JSON form (a circular reference)"),
+            place + ": " + err.getMessage());
+      }
+      assertTrue(System.nanoTime() - start < 5_000_000_000L, place);
+    });
+  }
+
+  @Test
   public void passed_aWholeBodyJsonHasNoFormForIsTheTransportsToSend() {
     Object body = HttpRequest.BodyPublishers.ofString("a=1");
     assertSame(body, sentBody(body));
@@ -1709,12 +1757,14 @@ public class PipelineTest {
   static final class Driven {
     final ProjectNameSDK client;
     final List<Object> sent = new ArrayList<>();
+    Map<String, Object> asked;
     Context ctx;
     BiConsumer<Context, String> hook = (hooked, name) -> { };
 
     Driven(Object res, boolean clean) {
       Supplier<Map<String, Object>> off = () -> fhMap("active", false);
       BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        this.asked = fetchdef;
         this.sent.add(fetchdef.get("body"));
         return fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
             "json", (Supplier<Object>) () -> fhMap("items", plRecord()));
