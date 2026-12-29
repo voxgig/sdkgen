@@ -7595,10 +7595,13 @@ Four targets change in more than this:
   `ctx.reqdata['name']`.
 - In `perl`, an object that overloads `""` goes out as that text, and one with a
   `TO_JSON` method as what the method gives. Both went out as their own fields.
-- In `php`, an empty object goes out as `{}`, where it went out as `[]`. A fraction
-  in a URL or a form field keeps all its digits, where it had 14.
+- In `php`, an empty object goes out as `{}`, where it went out as `[]`.
 - In `lua`, the null of a JSON library goes out as `null`, where it went out as
   `{}`.
+
+A fraction such as `1767225600.123456` keeps all its digits in a URL, a header and
+a form field of a `php` or `perl` SDK, where it had 14 or 15, and in a header of a
+`lua` SDK.
 
 ### Expect a raw request to read every kind of map
 

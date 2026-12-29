@@ -1901,6 +1901,14 @@ describe("pipeline", function()
       assert.are.equal("x?a=1&b=&q=a&q=&q=b", string.match(asked({ path = "x", query = query })[2], "[^/]*$"))
     end)
 
+    it("a fraction keeps its digits in the URL, a header and a form", function()
+      local when = 1767225600.123456
+      local sent = asked({ path = "x/{id}", params = { id = 0.1 + 0.2 }, query = { q = when }, headers = { ["x-a"] = when } })
+      assert.are.equal("0.30000000000000004?q=1767225600.123456", string.match(sent[2], "[^/]*$"))
+      assert.are.equal("1767225600.123456", sent[3])
+      assert.are.equal("1767225600.123456", require("utility.binary").item_text(when))
+    end)
+
     it("a list or a map in a path goes out in the simple style, and an empty one fills nothing", function()
       for _, case in ipairs({
         { { "a", "b c" }, "a,b%20c" }, { { r = 1, g = true, n = json.null }, "g,true,r,1" }, { "a,b", "a%2Cb" },
