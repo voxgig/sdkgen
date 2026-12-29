@@ -7719,22 +7719,22 @@ send the request with `direct()`.
 ### Expect other examples of a `create`
 
 Where a `create` has both an endpoint of the list and one of a single record,
-the documents showed the one of the record. Petstore's
+the documents showed the one of the record. For the Petstore API,
 `client.Pet().create({ id: 1 })` sent `POST /pet/1`, which updates a pet by a
 form, and no example showed how to add one. The example now takes the endpoint
 of the list, `POST /pet`. The note under it that says how the data is encoded
 names its endpoint where the others of the operation send theirs another way.
 
-In a Go SDK, the type of the data of such an operation, `PetCreateData` in
-Petstore's, holds the path parameter `Id` after the other fields, where it came
-first. Code that sets the fields by name is unaffected.
+In a Go SDK, the type of the data of such an operation, such as `PetCreateData`,
+holds the path parameter `Id` after the other fields, where it came first. Code
+that sets the fields by name is unaffected.
 
 ### Move to apidef 11.4.0 for examples a server accepts
 
 apidef 11.4.0 records which fields the body of each endpoint requires, where
 earlier versions record it for an operation as a whole. With it, an example
-shows each field its endpoint requires, as `name` and `photoUrls` in Petstore's
-`create`, and the comments of the `c`, `cpp`, and `elixir` types name the
+shows each field its endpoint requires, such as the `name` and `photoUrls` of a
+new pet, and the comments of the `c`, `cpp`, and `elixir` types name the
 endpoints that require a field. The types themselves ask for no more than
 before, so a program still compiles.
 
